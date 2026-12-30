@@ -6,11 +6,12 @@
 mod session;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use bareapk_apk::native;
 use bareapk_apk::zip::Archive;
-use bareapk_native::{Jni, Start};
+use bareapk_native::{Jni, Setup};
 use bareapk_os::Os;
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Options, Ref, Registry, Thrown, Vm};
 use session::APP;
@@ -18,7 +19,7 @@ use session::APP;
 const ABI: &str = "arm64-v8a";
 
 /// Libraries of the app first, then what it would find in the platform classes, which other crates have.
-struct Linker(Jni);
+struct Linker(Arc<Jni>);
 
 impl NativeLinker for Linker {
     fn find(&self, env: &Env, method: &Method) -> Option<NativeCode> {
@@ -78,7 +79,7 @@ fn try_app(apk: &Path) -> Vec<String> {
         return vec![];
     }
     let app = apk.file_stem().unwrap().to_string_lossy().into_owned();
-    let Some(s) = session::start(vec![("base.apk".into(), apk.to_owned())], &Start::default()) else {
+    let Some((os, _folder)) = session::kernel(vec![("base.apk".into(), apk.to_owned())]) else {
         return vec![];
     };
     let device = [
@@ -87,19 +88,18 @@ fn try_app(apk: &Path) -> Vec<String> {
         ("ro.build.version.all_codenames", "REL"),
     ];
     for (key, value) in device {
-        s.os.set_property(key, value).unwrap();
+        os.set_property(key, value).unwrap();
     }
-    let names = install(&s.os, apk);
-    s.process.add_libraries(vec![]).unwrap();
+    let names = install(&os, apk);
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     registry
         .class("android/os/SystemClock")
         .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
-    let env = Vm::start(Options::new(session::image().unwrap(), s.os.clone()), registry)
+    let env = Vm::start(Options::new(session::image().unwrap(), os.clone()), registry)
         .unwrap_or_else(|e| panic!("{e}"));
-    let jni = Jni::new(env.vm(), s.process.clone(), s.main).unwrap();
-    assert!(env.vm().set_native_linker(Linker(jni)));
+    let jni = Arc::new(Jni::new(env.vm(), Setup::default()));
+    assert!(env.vm().set_native_linker(Linker(jni.clone())));
     let made = (|| -> Result<Ref, Thrown> {
         env.new_object(
             "dalvik/system/PathClassLoader",
@@ -135,7 +135,7 @@ fn try_app(apk: &Path) -> Vec<String> {
             }
         }
     }
-    for (what, times) in s.process.missing() {
+    for (what, times) in jni.process().unwrap().missing() {
         eprintln!("{app}: missing {what} ({times})");
     }
     wrong

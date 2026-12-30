@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use bareapk_os::abi::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+
 use super::call::Source;
 use super::members::{self, Target};
 use super::{Answer, Call, Runtime, data, enter, invocation};
-use crate::process::NativeError;
-use crate::thread::Thread;
+use crate::process::{NativeError, Process};
 use crate::user;
 
 pub(super) type Function = Box<dyn Fn(&mut Call<'_>) -> Answer + Send + Sync>;
@@ -129,8 +130,7 @@ pub(super) fn is_allowed_with_exception(index: usize) -> bool {
 }
 
 /// Writes the tables into the memory of the guest.
-pub(super) fn install(rt: &Arc<Runtime>, t: &mut Thread) -> Result<(), NativeError> {
-    let process = t.process().clone();
+pub(super) fn install(rt: &Arc<Runtime>, process: &Process) -> Result<(), NativeError> {
     let mut functions = [0u64; FUNCTIONS];
     for (i, f) in all() {
         debug_assert_eq!(functions[i], 0, "two functions for entry {i}");
@@ -142,9 +142,12 @@ pub(super) fn install(rt: &Arc<Runtime>, t: &mut Thread) -> Result<(), NativeErr
         let rt = rt.clone();
         *f = process.add_function(Box::new(move |t| invocation(&rt, t, i)))?;
     }
-    let malloc = t.system_symbol("libc.so", "calloc")?;
-    let size = 8 * (FUNCTIONS + INVOCATIONS + 4) as u64;
-    let at = t.call(malloc, &[1, size])?;
+    let size = 8 * (FUNCTIONS + INVOCATIONS + 4);
+    // SAFETY: a new mapping, which lives as long as the session.
+    let at = unsafe {
+        process.os().mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)? as u64
+    };
+    process.os().memory().set_name(at as usize, size, "[anon:JNI]");
     // Both values are pointers to a structure that begins with the address of its table.
     let (table, vm_table) = (at + 32, at + 32 + 8 * FUNCTIONS as u64);
     user::write(at, [table, 0, vm_table, 0])?;

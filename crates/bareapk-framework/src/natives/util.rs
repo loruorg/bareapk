@@ -1,23 +1,11 @@
 //! `android.util`: the log, the event log and small helpers.
 
-use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
-use crate::session::session;
+use crate::session::{log_level, session};
 
 /// Longest text of one line, as `logd` has it.
 const MOST_PAYLOAD: i32 = 4068;
-
-fn level(priority: i32) -> LogLevel {
-    match priority {
-        ..=2 => LogLevel::Verbose,
-        3 => LogLevel::Debug,
-        4 => LogLevel::Info,
-        5 => LogLevel::Warn,
-        6 => LogLevel::Error,
-        7.. => LogLevel::Fatal,
-    }
-}
 
 /// The least important level that a tag writes, from the property `log.tag.<tag>`.
 fn is_loggable(env: &Env, tag: Option<String>, priority: i32) -> bool {
@@ -38,7 +26,7 @@ fn is_loggable(env: &Env, tag: Option<String>, priority: i32) -> bool {
 fn println(env: &Env, _buffer: i32, priority: i32, tag: Option<String>, text: String) -> i32 {
     let tag = tag.unwrap_or_default();
     let len = tag.len() + text.len() + 3;
-    session(env).log.write(env.vm().os().gettid() as u32, level(priority), tag, text);
+    session(env).log.write(env.vm().os().gettid() as u32, log_level(priority), tag, text);
     len as i32
 }
 

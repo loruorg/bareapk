@@ -15,11 +15,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
 
+use bareapk_os::Os;
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use crate::a64::cpu::Cpu;
-use crate::process::{NativeError, Process, gate};
+use crate::hostlib::HostLibrary;
+use crate::process::{NativeError, Process, Start, gate};
 use crate::thread::{Exit, Thread};
 use crate::user;
 use call::Writer;
@@ -167,25 +169,25 @@ thread_local! {
     static OWNED: RefCell<Owned> = const { RefCell::new(Owned(vec![])) };
 }
 
-/// Guest contexts of this host thread, one for each session that it has worked for, and whether they are the main thread.
-struct Owned(Vec<(*mut Thread, bool)>);
+/// Guest contexts of this host thread, one for each session that it has worked for.
+struct Owned(Vec<*mut Thread>);
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        for (t, is_main) in self.0.drain(..) {
+        for t in self.0.drain(..) {
             // SAFETY: the pointer came from a box, and no call is active when the thread ends.
             let t = unsafe { Box::from_raw(t) };
             // The main thread has nobody to return to. A process ends with it.
-            if !is_main {
+            if t.tid() != t.os().getpid() {
                 t.detach();
             }
         }
     }
 }
 
-fn own(process: &Arc<Process>, t: Thread, is_main: bool) -> *mut Thread {
+fn own(process: &Arc<Process>, t: Thread) -> *mut Thread {
     let p = Box::into_raw(Box::new(t));
-    OWNED.with_borrow_mut(|all| all.0.push((p, is_main)));
+    OWNED.with_borrow_mut(|all| all.0.push(p));
     CURRENT.set((Arc::as_ptr(process), p));
     p
 }
@@ -199,25 +201,36 @@ fn guest_thread(process: &Arc<Process>) -> Result<*mut Thread, NativeError> {
     }
     // SAFETY: the pointers are valid until the thread ends.
     let is_mine = |t: *mut Thread| Arc::as_ptr(unsafe { (*t).process() }) == me;
-    let known = OWNED.with_borrow(|all| all.0.iter().map(|(t, _)| *t).find(|t| is_mine(*t)));
+    let known = OWNED.with_borrow(|all| all.0.iter().copied().find(|t| is_mine(*t)));
     if let Some(t) = known {
         CURRENT.set((me, t));
         return Ok(t);
     }
-    process.attach().map(|t| own(process, t, false))
+    process.attach().map(|t| own(process, t))
+}
+
+/// How the guest side starts when the first library of the app is loaded.
+#[derive(Default)]
+pub struct Setup {
+    pub start: Start,
+    /// Libraries of the host, beside those that only report what is missing.
+    pub libraries: Vec<HostLibrary>,
 }
 
 /// The guest side of a runtime: finds native methods in the libraries of the app and runs them.
+///
+/// The guest process starts with the first library, so an app without machine code needs no memory for it.
 pub struct Jni {
-    process: Arc<Process>,
     rt: Arc<Runtime>,
+    os: Arc<Os>,
+    setup: Mutex<Option<Setup>>,
+    process: OnceLock<Result<Arc<Process>, String>>,
     libraries: library::Libraries,
 }
 
 impl Jni {
-    /// Connects a runtime with a guest process. `main` is the context of the calling thread, from [`Process::start`].
     /// The result goes to `Vm::set_native_linker`.
-    pub fn new(vm: &Arc<Vm>, process: Arc<Process>, mut main: Thread) -> Result<Jni, NativeError> {
+    pub fn new(vm: &Arc<Vm>, setup: Setup) -> Jni {
         let rt = Arc::new(Runtime {
             vm: Arc::downgrade(vm),
             refs: refs::Table::default(),
@@ -226,40 +239,43 @@ impl Jni {
             java_vm: OnceLock::new(),
             checked: AtomicBool::new(false),
         });
-        table::install(&rt, &mut main)?;
-        let vm = Arc::downgrade(vm);
-        process.set_on_exit(Box::new(move |code| {
-            if let Some(vm) = vm.upgrade() {
-                vm.exit(code);
-            }
-        }));
-        own(&process, main, true);
-        Ok(Jni { process, rt, libraries: library::Libraries::default() })
+        Jni {
+            rt,
+            os: vm.os().clone(),
+            setup: Mutex::new(Some(setup)),
+            process: OnceLock::new(),
+            libraries: library::Libraries::default(),
+        }
     }
 
-    pub fn process(&self) -> &Arc<Process> {
-        &self.process
+    /// The guest process, if a library of the app was loaded.
+    pub fn process(&self) -> Option<&Arc<Process>> {
+        self.process.get()?.as_ref().ok()
+    }
+
+    /// Starts the guest process if that has not happened yet. The error is the same each time.
+    fn started(&self) -> Result<&Arc<Process>, String> {
+        let make = || {
+            let setup = self.setup.lock().take().unwrap_or_default();
+            let process = Process::start(self.os.clone(), &setup.start)?;
+            process.add_libraries(setup.libraries)?;
+            table::install(&self.rt, &process)?;
+            let vm = self.rt.vm.clone();
+            process.set_on_exit(Box::new(move |code| {
+                if let Some(vm) = vm.upgrade() {
+                    vm.exit(code);
+                }
+            }));
+            Ok(process)
+        };
+        let made = self.process.get_or_init(|| make().map_err(|e: NativeError| e.to_string()));
+        made.as_ref().map_err(String::clone)
     }
 
     /// Turns on the tests that developers have on a phone: a reference that was deleted, or a call while an exception waits,
     /// ends the process with a text. Without it, such a call does what it can.
     pub fn check_calls(&self, on: bool) {
         self.rt.checked.store(on, Relaxed);
-    }
-
-    /// Runs a guest function on the calling thread as native code of a Java method. `setup` writes the arguments. Returns the registers for the result, `x0` and `d0`.
-    fn run(
-        &self,
-        env: &Env,
-        function: u64,
-        setup: impl FnOnce(&mut Writer<'_>),
-        loader: Option<Arc<bareapk_vm::Global>>,
-    ) -> Result<(u64, u64), Thrown> {
-        run(&self.process, env, function, setup, loader)
-    }
-
-    fn code(&self, method: &Method, function: u64) -> NativeCode {
-        code(self.process.clone(), self.rt.clone(), method, function)
     }
 }
 
@@ -383,11 +399,15 @@ fn fatal(t: &mut Thread, text: &str) -> Result<(), Exit> {
 
 impl NativeLinker for Jni {
     fn find(&self, env: &Env, method: &Method) -> Option<NativeCode> {
-        self.libraries.find(self, env, method).map(|f| self.code(method, f))
+        let process = self.process()?;
+        let function = self.libraries.find(process, env, method)?;
+        Some(code(process.clone(), self.rt.clone(), method, function))
     }
 
     fn load(&self, env: &Env, path: &str, loader: Ref, _caller: Option<&Class>) -> Result<(), String> {
-        self.libraries.load(self, env, path, loader)
+        // Other threads can wait here for the one that starts the guest side.
+        let process = env.blocking(|| self.started())?;
+        self.libraries.load(self, process, env, path, loader)
     }
 }
 

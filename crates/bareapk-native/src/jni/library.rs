@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Method, Ref};
 use parking_lot::{Condvar, Mutex};
 
 use super::{Jni, VERSION};
+use crate::process::Process;
 use crate::user;
 
 /// Libraries of the platform that apps may use, as a phone lists them for each app.
@@ -58,30 +59,34 @@ impl Lent {
     }
 }
 
-impl Jni {
-    /// Calls a function of the platform's libraries.
-    fn platform(&self, env: &Env, library: &str, name: &str, arguments: &[u64]) -> Result<u64, String> {
-        let thread = super::guest_thread(&self.process).map_err(|e| e.to_string())?;
-        // SAFETY: the pointer is that of the innermost user, who waits for this call.
-        let f = unsafe { (*thread).system_symbol(library, name) }.map_err(|e| e.to_string())?;
-        let setup = |w: &mut super::Writer<'_>| arguments.iter().for_each(|a| w.integer(*a));
-        self.run(env, f, setup, None).map(|r| r.0).map_err(|t| env.describe(env.catch(t)))
-    }
+/// Calls a function of the platform's libraries.
+fn platform(
+    process: &Arc<Process>,
+    env: &Env,
+    library: &str,
+    name: &str,
+    arguments: &[u64],
+) -> Result<u64, String> {
+    let thread = super::guest_thread(process).map_err(|e| e.to_string())?;
+    // SAFETY: the pointer is that of the innermost user, who waits for this call.
+    let f = unsafe { (*thread).system_symbol(library, name) }.map_err(|e| e.to_string())?;
+    let setup = |w: &mut super::Writer<'_>| arguments.iter().for_each(|a| w.integer(*a));
+    super::run(process, env, f, setup, None).map(|r| r.0).map_err(|t| env.describe(env.catch(t)))
+}
 
-    fn dl_error(&self, env: &Env) -> String {
-        match self.platform(env, "libdl.so", "dlerror", &[]) {
-            Ok(at) if at != 0 => {
-                user::text(at).map_or_else(|e| e.to_string(), |t| String::from_utf8_lossy(&t).into_owned())
-            }
-            Ok(_) => "dlopen failed without a reason".to_owned(),
-            Err(e) => e,
+fn dl_error(process: &Arc<Process>, env: &Env) -> String {
+    match platform(process, env, "libdl.so", "dlerror", &[]) {
+        Ok(at) if at != 0 => {
+            user::text(at).map_or_else(|e| e.to_string(), |t| String::from_utf8_lossy(&t).into_owned())
         }
+        Ok(_) => "dlopen failed without a reason".to_owned(),
+        Err(e) => e,
     }
 }
 
 impl Libraries {
     /// The namespace of a class loader. Libraries of different apps and plug-ins do not see each other.
-    fn namespace(&self, jni: &Jni, env: &Env, loader: Ref) -> Result<u64, String> {
+    fn namespace(&self, process: &Arc<Process>, env: &Env, loader: Ref) -> Result<u64, String> {
         if let Some(n) = self.namespaces.lock().iter().find(|n| n.loader.get(env) == loader) {
             return Ok(n.address);
         }
@@ -100,21 +105,28 @@ impl Libraries {
         let [name, search, permitted, public] = texts.each_ref().map(|t| Lent::new(t));
         let kind = ISOLATED | if number == 1 { ANONYMOUS } else { 0 };
         let arguments = [name.at(), 0, search.at(), kind, permitted.at(), 0];
-        let address = jni.platform(env, "libdl_android.so", "android_create_namespace", &arguments)?;
+        let address = platform(process, env, "libdl_android.so", "android_create_namespace", &arguments)?;
         if address == 0 {
-            return Err(jni.dl_error(env));
+            return Err(dl_error(process, env));
         }
         let arguments = [address, 0, public.at()];
-        if jni.platform(env, "libdl_android.so", "android_link_namespaces", &arguments)? & 1 == 0 {
-            return Err(jni.dl_error(env));
+        if platform(process, env, "libdl_android.so", "android_link_namespaces", &arguments)? & 1 == 0 {
+            return Err(dl_error(process, env));
         }
         self.namespaces.lock().push(Namespace { loader: Arc::new(env.global(loader)), address });
         Ok(address)
     }
 
     /// Loads a library for the classes of a loader. The error is the text of an `UnsatisfiedLinkError`.
-    pub fn load(&self, jni: &Jni, env: &Env, path: &str, loader: Ref) -> Result<(), String> {
-        let me = jni.process.os().task().tid();
+    pub fn load(
+        &self,
+        jni: &Jni,
+        process: &Arc<Process>,
+        env: &Env,
+        path: &str,
+        loader: Ref,
+    ) -> Result<(), String> {
+        let me = process.os().task().tid();
         let library = {
             let mut all = self.all.lock();
             if let Some(known) = all.iter().find(|l| l.path == path).cloned() {
@@ -131,7 +143,7 @@ impl Libraries {
             all.push(library.clone());
             library
         };
-        let result = self.open(jni, env, &library);
+        let result = self.open(jni, process, env, &library);
         if result.is_err() {
             // The next try begins again.
             self.all.lock().retain(|l| !Arc::ptr_eq(l, &library));
@@ -141,25 +153,25 @@ impl Libraries {
         result
     }
 
-    fn open(&self, jni: &Jni, env: &Env, library: &Library) -> Result<(), String> {
-        let namespace = self.namespace(jni, env, library.loader.get(env))?;
+    fn open(&self, jni: &Jni, process: &Arc<Process>, env: &Env, library: &Library) -> Result<(), String> {
+        let namespace = self.namespace(process, env, library.loader.get(env))?;
         let path = Lent::new(&library.path);
         // `android_dlextinfo`: flags, a reserved range, two descriptors, an offset, the namespace.
         let extra = Box::new([USE_NAMESPACE, 0, 0, u64::MAX, 0, namespace]);
         let arguments = [path.at(), RTLD_NOW, extra.as_ptr() as u64];
-        let handle = jni.platform(env, "libdl.so", "android_dlopen_ext", &arguments)?;
+        let handle = platform(process, env, "libdl.so", "android_dlopen_ext", &arguments)?;
         if handle == 0 {
-            return Err(jni.dl_error(env));
+            return Err(dl_error(process, env));
         }
         let _ = library.handle.set(handle);
-        let on_load = symbol(jni, env, handle, "JNI_OnLoad")?;
+        let on_load = symbol(process, env, handle, "JNI_OnLoad")?;
         if on_load == 0 {
             return Ok(());
         }
         let vm = jni.rt.java_vm.get().copied().unwrap_or(0);
         let setup = |w: &mut super::Writer<'_>| [vm, 0].iter().for_each(|a| w.integer(*a));
         let before = env.locals().len();
-        let result = jni.run(env, on_load, setup, Some(library.loader.clone()));
+        let result = super::run(process, env, on_load, setup, Some(library.loader.clone()));
         env.locals().truncate(before);
         // An exception goes on to the caller of `loadLibrary`.
         let version = match result {
@@ -176,14 +188,14 @@ impl Libraries {
     }
 
     /// The guest function of a native method, from the libraries of its class loader.
-    pub fn find(&self, jni: &Jni, env: &Env, method: &Method) -> Option<u64> {
+    pub fn find(&self, process: &Arc<Process>, env: &Env, method: &Method) -> Option<u64> {
         let loader = env.loader_of(method.class());
         let (short, long) = names(&method.class().name(), &method.name(), &method.descriptor());
         let all: Vec<_> = self.all.lock().iter().filter(|l| l.loader.get(env) == loader).cloned().collect();
         for library in all {
             let Some(handle) = library.handle.get() else { continue };
             for name in [&short, &long] {
-                if let Ok(f) = symbol(jni, env, *handle, name)
+                if let Ok(f) = symbol(process, env, *handle, name)
                     && f != 0
                 {
                     return Some(f);
@@ -194,9 +206,9 @@ impl Libraries {
     }
 }
 
-fn symbol(jni: &Jni, env: &Env, handle: u64, name: &str) -> Result<u64, String> {
+fn symbol(process: &Arc<Process>, env: &Env, handle: u64, name: &str) -> Result<u64, String> {
     let name = Lent::new(name);
-    jni.platform(env, "libdl.so", "dlsym", &[handle, name.at()])
+    platform(process, env, "libdl.so", "dlsym", &[handle, name.at()])
 }
 
 impl Library {
