@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use bareapk_dex::Insn;
 use bareapk_vm::compiled::helper::call;
-use bareapk_vm::compiled::feedback::Path;
-use bareapk_vm::compiled::{Source, facts, is_exact};
-use bareapk_vm::{Class, Method, Vm};
+use bareapk_vm::compiled::{Path, Source, facts, is_exact};
+use bareapk_vm::{Method, Vm};
 
 use crate::Refused;
 use crate::facts::Facts;
@@ -17,6 +16,7 @@ use crate::known::Op;
 use crate::loops::{self, Counted};
 use crate::objects::{Known, Site, Use, Walk, escape};
 use crate::operands::{Bank, signature};
+use crate::profile::Feedback;
 use crate::shape::Shape;
 
 /// A method with everything that the translation needs to know.
@@ -86,9 +86,6 @@ pub const SMALL_UNITS: usize = SMALL * 3;
 pub const DEEPEST: usize = 7;
 /// A method can be a part of itself this often.
 const AGAIN: usize = 1;
-
-/// The classes of the objects of calls, by the place of the call.
-pub type Feedback = HashMap<Path, Vec<&'static Class>>;
 
 pub struct Planner<'a> {
     pub vm: &'a Vm,

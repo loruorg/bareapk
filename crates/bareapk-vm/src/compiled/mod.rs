@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use evict::Links;
-pub use feedback::{Probe, Seen};
+pub use feedback::{Path, Probe, Seen};
 pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
 pub use memory::CodeMemory;
 

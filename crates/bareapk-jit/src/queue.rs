@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -15,9 +14,8 @@ use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::compiled::{CodeMemory, Compiler, Unit};
 use bareapk_vm::{Env, Method, Vm};
 
-use crate::ahead::{Made, make_with};
 use crate::compile::{Cells, Shared, lock};
-use crate::{Options, Refused, Report};
+use crate::{Options, Refused, Report, profile};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -240,20 +238,15 @@ impl Keeper {
         new > known.len() / PART
     }
 
-    /// Writes a file for [`Part::App`] with the code of all methods that the app has compiled now or before. `key` is what
-    /// the code depends on: the app, the start images of the platform and of the app, and [`target`](crate::ahead::target).
-    /// It takes about as long as the compiler has worked in all sessions so far, so it is work for an idle moment.
-    pub fn save(&self, env: &Env, path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
-        /// The user can do something else meanwhile.
-        const THREADS: usize = 1;
-        let vm = env.vm();
+    /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
+    /// for [`make_kept`](crate::ahead::make_kept).
+    pub fn notes(&self, vm: &Vm) -> String {
         let mut methods = lock(&self.work.made).clone();
         methods.extend(vm.methods_ahead(Part::App).into_iter().map(|m| (m.number(), m)));
-        let methods: Vec<_> = methods.into_values().collect();
         let mut seen = self.work.shared.all_seen();
         for (method, calls) in vm.seen_ahead(Part::App) {
             seen.entry(method).or_insert_with(|| Arc::new(calls.into_iter().collect()));
         }
-        make_with(env, Part::App, &methods, seen, THREADS, path, key)
+        profile::write(vm, &methods.into_values().collect::<Vec<_>>(), &seen)
     }
 }

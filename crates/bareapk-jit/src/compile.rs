@@ -16,7 +16,8 @@ use cranelift_codegen::{Context, MachExceptionHandler, MachReloc, RelocTarget};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
-use crate::plan::{Feedback, Planner};
+use crate::plan::Planner;
+use crate::profile::Feedback;
 use crate::translate;
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

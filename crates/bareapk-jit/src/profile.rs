@@ -7,33 +7,128 @@
 //!  equals(Ljava/lang/Object;)Z
 //! ```
 //!
+//! A line with two spaces tells what earlier code of the method has seen at a call: the position of the call, the methods that
+//! are inside of each other there if the call is in one that became a part, and the classes of the objects:
+//!
+//! ```text
+//!   12 = Ljava/util/ArrayList;
+//!   20 Ljava/util/Objects;->equals(Ljava/lang/Object;Ljava/lang/Object;)Z@5 = Ljava/lang/String; Ljava/lang/Integer;
+//! ```
+//!
 //! A class can come several times, because the code of the methods goes into memory in the order of the list, and methods
 //! that most programs use come first. Lines that start with `#` are for people.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+use std::sync::Arc;
 
-use bareapk_vm::{Env, Method, Ref, Vm};
+use bareapk_vm::compiled::Path;
+use bareapk_vm::{Class, Env, Method, Ref, Vm};
 
 /// The list for the platform, from runs of many apps. `cargo xtask profile` makes it.
 pub const PLATFORM: &str = include_str!("platform.txt");
 
-/// The methods of a list that exist and run bytecode, in the order of the list. Other versions of the platform lack some.
-/// `loader` is a `java.lang.ClassLoader`, or null for the platform. Classes are linked, and no static initializer runs.
-pub fn methods(env: &Env, loader: Ref, list: &str) -> Vec<&'static Method> {
-    let mut found = Vec::new();
-    let mut class = None;
+/// The classes of the objects of calls, by the place of the call.
+pub type Feedback = HashMap<Path, Vec<&'static Class>>;
+
+/// What a list says, as far as this version of the platform and of the app has it.
+#[derive(Default)]
+pub struct Listed {
+    /// Methods that run bytecode, in the order of the list.
+    pub methods: Vec<&'static Method>,
+    /// What their code has seen, by the numbers of the methods.
+    pub seen: HashMap<u32, Arc<Feedback>>,
+}
+
+/// Finds what a list names. `loader` is a `java.lang.ClassLoader`, or null for the platform. Classes are linked, and no static
+/// initializer runs.
+pub fn read(env: &Env, loader: Ref, list: &str) -> Listed {
+    let mut found = Listed::default();
+    let mut classes: HashMap<&str, Option<&'static Class>> = HashMap::new();
+    let mut class_of = |name| *classes.entry(name).or_insert_with(|| env.link_class(loader, name));
+    let method_of = |class: Option<&'static Class>, text: &str| {
+        let (name, descriptor) = text.split_at(text.find('(')?);
+        env.vm().bytecode_of(class?, name, descriptor)
+    };
+    let (mut class, mut method, mut seen) = (None, None, Feedback::new());
+    let mut keep = |method: Option<&'static Method>, seen: &mut Feedback| {
+        if let Some(m) = method {
+            found.methods.push(m);
+            if !seen.is_empty() {
+                found.seen.insert(m.number(), Arc::new(std::mem::take(seen)));
+            }
+        }
+        seen.clear();
+    };
     for line in list.lines().filter(|l| !l.starts_with('#')) {
-        match line.strip_prefix(' ') {
-            None => class = env.link_class(loader, line),
-            Some(method) => {
-                let Some((name, descriptor)) = method.find('(').map(|at| method.split_at(at)) else {
-                    continue;
-                };
-                found.extend(class.and_then(|c| env.vm().bytecode_of(c, name, descriptor)));
+        if let Some(call) = line.strip_prefix("  ") {
+            let Some(outer) = method else { continue };
+            let mut one = || {
+                let (path, names) = call.split_once(" = ")?;
+                let mut steps = path.split(' ');
+                let mut path: Path = vec![(outer.number(), steps.next()?.parse().ok()?)];
+                for step in steps {
+                    let (name, pc) = step.rsplit_once('@')?;
+                    let (class, name) = name.split_once("->")?;
+                    path.push((method_of(class_of(class), name)?.number(), pc.parse().ok()?));
+                }
+                Some((path, names.split(' ').map(&mut class_of).collect::<Option<_>>()?))
+            };
+            // A class or method that is gone cannot come again.
+            seen.extend(one());
+        } else if let Some(name) = line.strip_prefix(' ') {
+            keep(method, &mut seen);
+            method = method_of(class, name);
+        } else {
+            keep(method.take(), &mut seen);
+            class = class_of(line);
+        }
+    }
+    keep(method, &mut seen);
+    found
+}
+
+/// The methods of a list that exist and run bytecode, in its order.
+pub fn methods(env: &Env, loader: Ref, list: &str) -> Vec<&'static Method> {
+    read(env, loader, list).methods
+}
+
+fn descriptor(class: &Class) -> String {
+    String::from_utf8_lossy(class.descriptor()).into_owned()
+}
+
+/// Writes a list with these methods and what their code has seen, the reverse of [`read`].
+pub fn write(vm: &Vm, methods: &[&'static Method], seen: &HashMap<u32, Arc<Feedback>>) -> String {
+    let known: HashMap<u32, &Method> = vm.linked_methods().into_iter().map(|m| (m.number(), m)).collect();
+    let (mut out, mut class) = (String::new(), None);
+    // Newer DEX files can have spaces in names, and this format cannot.
+    let is_plain = |m: &Method| !m.name().contains(' ') && !descriptor(m.class()).contains(' ');
+    for m in methods.iter().filter(|m| is_plain(m)) {
+        if class != Some(m.class().number()) {
+            class = Some(m.class().number());
+            out += &descriptor(m.class());
+            out.push('\n');
+        }
+        // Writing to a string cannot fail.
+        let _ = writeln!(out, " {}{}", m.name(), m.descriptor());
+        let mut calls: Vec<_> = seen.get(&m.number()).into_iter().flat_map(|f| f.iter()).collect();
+        calls.sort_unstable_by_key(|c| c.0);
+        for (path, classes) in calls.into_iter().filter(|c| !c.1.is_empty()) {
+            let mut line = format!("  {}", path[0].1);
+            let inner =
+                path[1..].iter().map(|(number, pc)| Some((known.get(number).filter(|m| is_plain(m))?, pc)));
+            for step in inner.collect::<Option<Vec<_>>>().into_iter().flatten() {
+                let (m, pc) = step;
+                let _ = write!(line, " {}->{}{}@{pc}", descriptor(m.class()), m.name(), m.descriptor());
+            }
+            // A path that names only a part of the methods would be another one.
+            if line.matches("->").count() == path.len() - 1 {
+                let names: Vec<String> = classes.iter().map(|c| descriptor(c)).collect();
+                let _ = writeln!(out, "{line} = {}", names.join(" "));
             }
         }
     }
-    found
+    out
 }
 
 /// The list of all methods that the interpreter has noted, with their counts in front of the names. The platform's methods are
@@ -44,7 +139,7 @@ pub fn noted(vm: &Vm) -> [String; 2] {
         let class = method.class();
         let list = &mut lists[usize::from(!class.is_from_platform())];
         let line = format!(" {count} {}{}\n", method.name(), method.descriptor());
-        list.entry(String::from_utf8_lossy(class.descriptor()).into_owned()).or_default().push(line);
+        list.entry(descriptor(class)).or_default().push(line);
     }
     lists.map(|l| l.into_iter().map(|(class, methods)| format!("{class}\n{}", methods.concat())).collect())
 }

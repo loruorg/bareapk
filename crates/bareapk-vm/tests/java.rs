@@ -98,7 +98,7 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
         bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string())?;
     }
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
-    let result = call_main(&env, name);
+    let result = loader(&env).and_then(|l| call_main(&env, l, name));
     if let Err(t) = result {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
@@ -147,14 +147,18 @@ impl Drop for Harrier {
     }
 }
 
-fn call_main(env: &Env, name: &str) -> Result<(), Thrown> {
+/// A class loader for the programs.
+fn loader(env: &Env) -> Result<Ref, Thrown> {
     let boot: Ref =
         env.call_static("java/lang/BootClassLoader", "getInstance", "()Ljava/lang/BootClassLoader;", ())?;
-    let loader = env.new_object(
+    env.new_object(
         "dalvik/system/PathClassLoader",
         "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
         (env.new_string("/data/app/test/programs.dex")?, boot),
-    )?;
+    )
+}
+
+fn call_main(env: &Env, loader: Ref, name: &str) -> Result<(), Thrown> {
     let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
     env.call::<()>(thread, "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", (loader,))?;
     let class = env.find_class_in(loader, name)?;
@@ -286,16 +290,21 @@ fn kept() {
     let env = Vm::start(options, registry()).unwrap();
     let keeper = bareapk_jit::install(env.vm(), Jit { wait: true, young: 0, ..Jit::default() }).unwrap();
     let want = std::fs::read_to_string(folder.join(format!("{NAME}.expected"))).unwrap();
+    let loader = env.global(loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t)))));
     let run = || {
         out.0.lock().unwrap().clear();
-        call_main(&env, NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        call_main(&env, loader.get(&env), NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
         assert_eq!(out.text(), want);
     };
     run();
     assert!(keeper.has_news(env.vm()));
-    let made = use_code(&env, Part::App, |path, key| keeper.save(&env, path, key)).unwrap();
+    let notes = keeper.notes(env.vm());
+    let make =
+        |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, loader.get(&env), &notes, path, key);
+    let made = use_code(&env, Part::App, make).unwrap();
     assert!(made.methods > 30, "{made:?}");
     assert!(!keeper.has_news(env.vm()));
+    assert_eq!(keeper.notes(env.vm()), notes);
     let seen = env.vm().seen_ahead(Part::App);
     assert!(
         seen.iter().any(|(_, calls)| calls.iter().any(|(_, classes)| !classes.is_empty())),

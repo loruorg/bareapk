@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_vm::compiled::ahead::{self, Digest32, Part, Piece};
-use bareapk_vm::{Class, Env, Method, Vm};
+use bareapk_vm::{Class, Env, Method, Ref, Vm};
 use cranelift_codegen::Context;
 
 use crate::Refused;
 use crate::compile::{Cells, Shared, Translated, lock};
-use crate::plan::Feedback;
+use crate::profile::{self, Feedback};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -66,8 +66,17 @@ pub fn make(
     make_with(env, part, methods, HashMap::new(), threads, path, key)
 }
 
-/// The same with what earlier code of the methods has seen.
-pub(crate) fn make_with(
+/// Makes the file of an app, for [`Part::App`], out of the [notes](crate::Keeper::notes) of a session. `loader` is the class
+/// loader of the app, whose classes are where all sessions will have them. One thread does the work, because the user can do
+/// something else meanwhile.
+pub fn make_kept(env: &Env, loader: Ref, notes: &str, path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
+    let listed = profile::read(env, loader, notes);
+    prepare(env, &listed.methods);
+    make_with(env, Part::App, &listed.methods, listed.seen, 1, path, key)
+}
+
+/// The same as [`make`] with what earlier code of the methods has seen.
+fn make_with(
     env: &Env,
     part: Part,
     methods: &[&'static Method],
