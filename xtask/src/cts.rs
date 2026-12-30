@@ -76,7 +76,12 @@ fn test(folder: &Path, jobs: usize, only: &str) -> Result<()> {
             command.arg(path.join(if cfg!(windows) { ";" } else { ":" })).arg("CoreTests").args(arguments);
             command
         };
-        let (list, _) = finish(start(&["list", &path[1]]))?;
+        // The program puts the folder of each file of the path there.
+        let inside = format!("/data/app/1/{name}.apk");
+        let (list, broken) = finish(start(&["list", &inside]))?;
+        if let Some(why) = broken {
+            return Err(format!("{name}: no list of its classes: {why}").into());
+        }
         let all: Vec<&str> = list.lines().filter(|l| !l.contains(' ') && l.contains(only)).collect();
         let known = known_failures(module)?;
         let next = AtomicUsize::new(0);
