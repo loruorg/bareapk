@@ -1,10 +1,11 @@
-//! The memory of a picture. It is packed while nobody draws, because most pictures of a user interface have large even areas.
+//! Memory of pictures and buffers. It is packed while nobody draws, because most pictures of a user interface have large even
+//! areas.
 
 use std::alloc::{Layout, handle_alloc_error};
 
-use crate::device::Pages;
+use super::Pages;
 
-/// Smaller pictures are not worth the time.
+/// Less than this is not worth the time.
 const SMALL: usize = 1 << 14;
 
 #[derive(Default)]
@@ -27,6 +28,14 @@ impl Store {
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         self.pages.bytes_mut()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     pub fn is_open(&self) -> bool {

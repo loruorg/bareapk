@@ -13,7 +13,6 @@ mod sample;
 mod samples;
 mod shader;
 mod stages;
-mod store;
 mod texture;
 mod vertex;
 

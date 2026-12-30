@@ -109,7 +109,9 @@ fn attributes_and_captures_are_found() {
 fn code_comes_back_from_the_text() {
     let vertex = "#version 300 es\nin vec4 at; float half_of(float v) { return v * 0.5; } float start = 2.0;\n\
         void main() { gl_Position = at * half_of(start); }";
-    let linked = program(vertex, "#version 300 es\nvoid main() {}", &Wishes::default()).unwrap();
+    // Long texts are packed.
+    let vertex = format!("{vertex}\n{}", "// This line says nothing.\n".repeat(200));
+    let linked = program(&vertex, "#version 300 es\nvoid main() {}", &Wishes::default()).unwrap();
     let shader = linked.shader(Stage::Vertex).unwrap();
     let before = format!("{:?}", shader.code.get(Stage::Vertex).unwrap());
     linked.forget_code();

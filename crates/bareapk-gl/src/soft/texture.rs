@@ -7,7 +7,7 @@ use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::raster::pixel::Surface;
 use super::samples::{Marks, Planes};
-use super::store::Store;
+use crate::device::store::Store;
 use crate::device::{Description, Kind, OutOfMemory, Rect, Region, Texture};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format};

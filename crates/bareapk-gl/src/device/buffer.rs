@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use super::store::Store;
+
 /// Bytes that start at a multiple of 16, for atomic numbers in them. Those that nobody has written yet are zero, and cost no
 /// memory when there are many.
 pub struct Pages {
@@ -65,7 +67,7 @@ impl Drop for Pages {
 /// What is in a buffer.
 #[derive(Default)]
 pub struct Contents {
-    pages: Pages,
+    pages: Store,
     /// Changes with the bytes.
     pub version: u64,
     /// Bytes that the back end does not have yet.
@@ -80,7 +82,7 @@ impl Contents {
     }
 
     pub fn len(&self) -> usize {
-        self.pages.len
+        self.pages.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -132,7 +134,7 @@ impl Buffer {
 
     /// Gives the buffer new bytes, all of them zero. False when there is no memory.
     pub fn allocate(&self, len: usize) -> bool {
-        let Some(pages) = Pages::new(len) else { return false };
+        let Some(pages) = Store::new(len) else { return false };
         let mut own = self.contents.write();
         let version = own.version + 1;
         *own = Contents { pages, version, dirty: 0..len, stale: false };
@@ -140,11 +142,25 @@ impl Buffer {
     }
 
     pub fn read(&self) -> RwLockReadGuard<'_, Contents> {
-        self.contents.read()
+        let own = self.contents.read();
+        if own.pages.is_open() {
+            return own;
+        }
+        drop(own);
+        RwLockWriteGuard::downgrade(self.write())
     }
 
     pub fn write(&self) -> RwLockWriteGuard<'_, Contents> {
-        self.contents.write()
+        let mut own = self.contents.write();
+        own.pages.open();
+        own
+    }
+
+    /// Packs the bytes until somebody needs them. Nobody may have their address.
+    pub fn rest(&self) {
+        if let Some(mut own) = self.contents.try_write() {
+            own.pages.pack();
+        }
     }
 
     /// What the back end keeps, which it makes when it first asks.
@@ -170,5 +186,10 @@ mod tests {
         drop(own);
         assert!(!buffer.allocate(usize::MAX / 2));
         assert_eq!(buffer.read().len(), 20);
+        assert!(buffer.allocate(1 << 16));
+        buffer.write().change(0..1 << 16)[1 << 15] = 9;
+        buffer.rest();
+        assert!(!buffer.contents.read().pages.is_open());
+        assert_eq!((buffer.read().bytes()[1 << 15], buffer.read().len()), (9, 1 << 16));
     }
 }

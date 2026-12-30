@@ -191,7 +191,7 @@ pub fn shade(
         let to = unsafe { std::slice::from_raw_parts_mut(to.get().add(from * stride), mine.len() * stride) };
         shade_some(shader, bound, fed, varyings, mine, instance, to);
     };
-    pool.run(numbers.len().div_ceil(SHARE), &share);
+    pool.run(numbers.len().div_ceil(SHARE), numbers.len() / (4 * SHARE), &share);
     out
 }
 

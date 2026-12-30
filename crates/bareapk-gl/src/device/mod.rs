@@ -8,6 +8,7 @@
 mod buffer;
 pub mod driver;
 mod state;
+pub mod store;
 pub mod tools;
 pub mod vertices;
 

@@ -10,9 +10,9 @@ use super::sample::{Pictures, Sight, View, answerer};
 use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
 use super::shader::frame::{Answer, Frame, Part};
 use super::shader::{Compile, Shader};
-use super::store::Store;
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
+use crate::device::store::Store;
 use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 

@@ -82,10 +82,11 @@ impl Pool {
         }
     }
 
-    /// Calls the function once for each number below `count`, on several threads, and returns when all calls are done. One
-    /// call of this happens at a time.
-    pub fn run(&self, count: usize, part: &(dyn Fn(usize) + Sync)) {
-        if count < 2 || self.wanted == 0 {
+    /// Calls the function once for each number below `count`, and returns when all calls are done. One call of this happens at a
+    /// time. At most `helpers` more threads work on it, because to wake one costs more than a little work.
+    pub fn run(&self, count: usize, helpers: usize, part: &(dyn Fn(usize) + Sync)) {
+        let helpers = helpers.min(self.wanted).min(count.saturating_sub(1));
+        if helpers == 0 {
             return (0..count).for_each(part);
         }
         let shared = self.start();
@@ -98,7 +99,7 @@ impl Pool {
             state.number += 1;
             state.work = Some(Work { part, count, number: state.number });
         }
-        shared.start.notify_all();
+        (0..helpers).for_each(|_| _ = shared.start.notify_one());
         shared.parts(&Work { part, count, number: 0 });
         let mut state = shared.state.lock();
         // Nobody starts with this work any more, and those who did finish it.
@@ -165,7 +166,7 @@ mod tests {
         let pool = Pool::new(4);
         for round in 0..200 {
             let seen: Vec<AtomicUsize> = (0..round).map(|_| AtomicUsize::new(0)).collect();
-            pool.run(round, &|i| _ = seen[i].fetch_add(1, Ordering::Relaxed));
+            pool.run(round, round % 5, &|i| _ = seen[i].fetch_add(1, Ordering::Relaxed));
             assert!(seen.iter().all(|s| s.load(Ordering::Relaxed) == 1), "round {round}");
             if round % 50 == 0 {
                 pool.rest();

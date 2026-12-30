@@ -160,7 +160,7 @@ fn run(
         }
     };
     let share = if group > 1 { group } else { SHARE };
-    pool.run(runs.len().div_ceil(share), &|i| {
+    pool.run(runs.len().div_ceil(share), runs.len() / SHARE, &|i| {
         let start = i * share;
         some(start, &runs[start..(start + share).min(runs.len())]);
     });

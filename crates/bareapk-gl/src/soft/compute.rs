@@ -20,7 +20,8 @@ pub fn dispatch(pool: &Pool, d: &Dispatch<'_>, shader: &Shader) {
     let count = d.groups.iter().map(|g| *g as usize).product();
     let size: u32 = shader.code.local_size.iter().product();
     shader.expect(count as u64 * u64::from(size.div_ceil(4)));
-    pool.run(count, &|i| {
+    // Nobody knows what a group costs.
+    pool.run(count, usize::MAX, &|i| {
         let (x, y) = (d.groups[0] as usize, d.groups[1] as usize);
         group(&bound, shader, d.groups, [i % x, i / x % y, i / x / y].map(|v| v as u32));
     });

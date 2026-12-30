@@ -63,8 +63,15 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// Gives up the code of shaders. It comes back when an app needs it.
+    /// Gives up the code of shaders and packs buffers. All of it comes back when an app needs it.
     pub fn rest(&self) {
+        for buffer in self.buffers.lock().objects() {
+            // An app can write into mapped bytes at any time.
+            let info = buffer.info.lock();
+            if info.mapped.is_none() {
+                buffer.data.rest();
+            }
+        }
         for object in self.programs.lock().objects() {
             match &**object {
                 ShaderOrProgram::Shader(shader) => {

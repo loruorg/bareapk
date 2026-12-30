@@ -34,6 +34,8 @@ impl Parser {
                     .fail("a geometry shader needs layouts for its input, its output and max_vertices");
             }
         }
+        // Each program keeps them as long as it lives.
+        self.variables.shrink_to_fit();
         Ok(Shader {
             stage: self.stage,
             version: self.version,

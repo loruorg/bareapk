@@ -82,8 +82,8 @@ impl Vertices {
     }
 }
 
-/// More pixels than this are shared between threads.
-const LARGE: i64 = 1 << 13;
+/// Pixels that are worth one more thread.
+const LARGE: i64 = 1 << 15;
 /// Shapes that are collected before they are drawn.
 const BATCH: usize = 1 << 12;
 
@@ -309,14 +309,15 @@ impl Scene<'_> {
                 let shaded = self.shapes.iter().filter(|s| !rows || !Rows::is_flat(s));
                 shader.expect(shaded.map(pixels).sum::<i64>() as u64 / 4);
             }
-            if count < LARGE || self.pool.threads() == 1 {
+            let helpers = (count / LARGE) as usize;
+            if helpers == 0 || self.pool.threads() == 1 {
                 self.band(&used);
             } else {
                 // Each thread takes some rows. All of them see the shapes in their order.
                 const ROWS: i32 = 16;
                 let first = used.y.div_euclid(ROWS);
                 let bands = (used.y + used.height - 1).div_euclid(ROWS) - first + 1;
-                self.pool.run(bands.max(0) as usize, &|i| {
+                self.pool.run(bands.max(0) as usize, helpers, &|i| {
                     let band = Rect::new(used.x, (first + i as i32) * ROWS, used.width, ROWS);
                     self.band(&band.intersect(&used));
                 });
