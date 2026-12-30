@@ -383,10 +383,11 @@ impl Kind {
                 out.extend(c.encode_utf16(&mut [0; 2]).iter().flat_map(put));
             }
             Kind::Utf32 { big, mark } => {
+                // ICU writes a mark and then the text in the order of the phone's processor.
                 if *mark && std::mem::take(&mut state.start) {
-                    out.extend([0, 0, 0xfe, 0xff]);
+                    out.extend([0xff, 0xfe, 0, 0]);
                 }
-                out.extend(if *big { (c as u32).to_be_bytes() } else { (c as u32).to_le_bytes() });
+                out.extend(if *big && !*mark { (c as u32).to_be_bytes() } else { (c as u32).to_le_bytes() });
             }
             Kind::Direct(max) if c as u32 <= (*max).into() => out.push(c as u8),
             Kind::Direct(_) => return false,
@@ -410,7 +411,7 @@ impl Kind {
             Kind::Utf8 => "\u{fffd}".into(),
             Kind::Utf16 { big: false, .. } => vec![0xfd, 0xff],
             Kind::Utf16 { .. } => vec![0xff, 0xfd],
-            Kind::Utf32 { big: false, .. } => vec![0xfd, 0xff, 0, 0],
+            Kind::Utf32 { big: false, .. } | Kind::Utf32 { mark: true, .. } => vec![0xfd, 0xff, 0, 0],
             Kind::Utf32 { .. } => vec![0, 0, 0xff, 0xfd],
             Kind::Direct(_) => vec![0x1a],
             Kind::Table(t) => t.substitute.clone(),
@@ -557,6 +558,14 @@ mod tests {
         assert_eq!(utf8(&[0xe2, 0x82, 0x41]), Step::Malformed(2));
         assert_eq!(utf8(&[0xed, 0xa0, 0x80]), Step::Malformed(1));
         assert_eq!(utf8(&[0xc0, 0x80]), Step::Malformed(1));
+    }
+
+    #[test]
+    fn a_mark_says_the_order_of_what_follows() {
+        let kind = Kind::Utf32 { big: true, mark: true };
+        let (mut state, mut out) = (State::new(), Vec::new());
+        assert!("a\u{666}".chars().all(|c| kind.encode(c, &mut state, &mut out)));
+        assert_eq!(out, [0xff, 0xfe, 0, 0, 0x61, 0, 0, 0, 0x66, 0x06, 0, 0]);
     }
 
     #[test]

@@ -316,9 +316,18 @@ fn encode(
         let fits = step.is_some_and(|ch| c.kind.encode(ch, &mut inner.encode, &mut made));
         if !fits {
             let malformed = step.is_none();
+            // Half of a character at the end of the text. The Java code tells it from one in the middle.
+            let is_cut = malformed && flush && at + 1 == units.len() && matches!(unit, 0xd800..0xdc00);
             match inner.on_encode[usize::from(!malformed)] {
                 Action::Report => {
-                    (code, wrong) = (if malformed { MALFORMED } else { UNMAPPABLE }, used as i32);
+                    let why = if is_cut {
+                        TRUNCATED
+                    } else if malformed {
+                        MALFORMED
+                    } else {
+                        UNMAPPABLE
+                    };
+                    (code, wrong) = (why, used as i32);
                     at += used;
                     break;
                 }
