@@ -1,13 +1,19 @@
 //! Runs an app without a window and prints its log:
-//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] app.apk`.
+//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] app.apk`.
+//!
+//! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+
+mod explore;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{Engine, EngineHost, Event, ExitReason, FrameView, Request, SessionOptions};
+use bareapk_control::{
+    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Request, SessionOptions,
+};
 use bareapk_framework::Runtime;
 
 struct Terminal {
@@ -37,6 +43,7 @@ impl EngineHost for Terminal {
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
+    let (mut steps, mut keep) = (0, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -44,6 +51,8 @@ fn main() -> ExitCode {
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(seconds),
             "--missing" => missing = true,
             "--picture" => picture = args.next(),
+            "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
+            "--keep" => keep = true,
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -53,6 +62,9 @@ fn main() -> ExitCode {
     };
     let name = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    if !keep && profile.exists() {
+        std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
+    }
     let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
@@ -63,7 +75,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _ = ended.recv_timeout(Duration::from_secs(seconds));
+    let mut is_over = false;
+    if steps > 0 {
+        is_over = use_app(&engine, &ended, steps, picture.as_deref());
+    }
+    if !is_over {
+        let _ = ended.recv_timeout(Duration::from_secs(seconds));
+    }
     if let Some(file) = picture {
         let saved =
             engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
@@ -76,4 +94,41 @@ fn main() -> ExitCode {
     }
     // Threads of the app end with the process.
     std::process::exit(0)
+}
+
+/// Takes steps through the app. Gives true if it has ended.
+fn use_app(engine: &Runtime, ended: &Receiver<ExitReason>, steps: usize, picture: Option<&str>) -> bool {
+    let mut explorer = explore::Explorer::new(engine, picture.map(std::path::Path::new));
+    let is_over = |millis: u64| ended.recv_timeout(Duration::from_millis(millis)).is_ok();
+    explorer.wait(700, 15_000);
+    explorer.picture("start");
+    for i in 0..steps {
+        if is_over(1) {
+            return true;
+        }
+        let step = match explorer.step() {
+            Some(step) => step,
+            // Nothing new is here, so one screen back there can be more.
+            None if i + 1 < steps => explorer.back(),
+            None => break,
+        };
+        match step {
+            Ok(step) => println!("step {i}: {step}"),
+            Err(e) => println!("step {i} failed: {e}"),
+        }
+        explorer.wait(250, 3000);
+        explorer.picture("step");
+    }
+    for orientation in [Orientation::Landscape, Orientation::Portrait] {
+        if is_over(1) {
+            return true;
+        }
+        match explorer.turn(orientation) {
+            Ok(step) => println!("{step}"),
+            Err(e) => println!("turn failed: {e}"),
+        }
+        explorer.wait(300, 4000);
+        explorer.picture("turned");
+    }
+    is_over(500)
 }

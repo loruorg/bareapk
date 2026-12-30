@@ -1,0 +1,60 @@
+Data: create 0
+Data: open 1 false
+Data: box 1
+Data: item 1
+Data: item 2
+Data: upgrade 1 to 2
+Data: open 2 false
+Data: columns [id, name, weight, picture, color] 2
+Data: row 1:1 3:Äpfel 2:1.5 4:[1, -1, 0] 3:red
+Data: row 1:2 3:Birnen 🍐 0:null 0:null 3:red
+Data: weight true 0.0 0 -1
+Data: update 1
+Data: count 1
+Data: replace 3
+Data: ignored -1
+Data: delete 1
+Data: left [1:3 3:Äpfel 0:null]
+Data: path /data/user/0/com.bareapk.data/databases/items.db 4096 false
+Data: names true
+Data: deleted true false
+Data: unique SQLiteConstraintException: UNIQUE constraint failed: t.a (code 2067 SQLITE_CONSTRAINT_UNIQUE)
+Data: null SQLiteConstraintException: NOT NULL constraint failed: t.b (code 1299 SQLITE_CONSTRAINT_NOTNULL)
+Data: quiet -1
+Data: syntax SQLiteException: near "SELEC": syntax error (code 1 SQLITE_ERROR): , while compiling: SELEC 1
+Data: table SQLiteException: no such table: missing (code 1 SQLITE_ERROR): , while compiling: SELECT * FROM missing
+Data: query SQLiteException: unknown error (code 0 SQLITE_OK): Queries can be performed using SQLiteDatabase query or rawQuery methods only.
+Data: empty SQLiteDoneException: null
+Data: binding IllegalArgumentException: Cannot bind argument at index 2 because the index is out of range.  The statement has 1 parameters.
+Data: mismatch SQLiteDatatypeMismatchException: datatype mismatch (code 20 SQLITE_MISMATCH)
+Data: missing SQLiteCantOpenDatabaseException: Cannot open database '/data/user/0/com.bareapk.data/files/no.db' with flags 0x0: File /data/user/0/com.bareapk.data/files/no.db doesn't exist
+Data: closed IllegalStateException: attempt to re-open an already-closed object: SQLiteDatabase: :memory:
+Data: inside 50 true
+Data: after 50 false
+Data: changed 10
+Data: text 5/6/9/14
+Data: big 5000
+Data: sum 12502500 5018893
+Data: last 5000 true 1
+Data: buffer 1001 3
+Data: large SQLiteBlobTooBigException: Row too big to fit into CursorWindow requiredPos=0, totalRows=1
+Data: window 1 16 1.23457e+06 4 1
+Data: cell IllegalStateException: Couldn't read row 1, col 0 from CursorWindow.  Make sure the Cursor is initialized correctly before accessing data from it.
+Data: binary [3:Banane,Zoo,apfel,zebra,Äpfel,éclair,öl]
+Data: localized [3:apfel,Äpfel,Banane,éclair,öl,zebra,Zoo]
+Data: unicode [3:apfel,Äpfel,Banane,éclair,öl,zebra,Zoo]
+Data: equal [1:2]
+Data: like [3:Äpfel, 3:éclair]
+Data: case [3:ÄSS 3:äö]
+Data: regexp [3:Banane, 3:Zoo]
+Data: phones [1:1 1:0]
+Data: meta [3:en_US]
+Data: scalar [3:eno, 3:eerht, 3:ruof]
+Data: aggregate [3:three]
+Data: broken SQLiteException: Exception thrown by custom scalar function (code 1 SQLITE_ERROR)
+Data: search [3:Einkauf 3:Brot und [Käse], 3:Reise 3:[Käse] aus Holland]
+Data: wal true wal
+Data: reader 1 2
+Data: writers 202
+Data: cancel OperationCanceledException: interrupted (code 9 SQLITE_INTERRUPT)
+Data: done
