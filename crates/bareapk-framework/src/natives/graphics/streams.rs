@@ -109,7 +109,7 @@ pub(super) fn read_asset(env: &Env, asset: i64) -> Result<Bytes, Thrown> {
 }
 
 /// The memory of a `java.nio.Buffer` between its position and its limit.
-pub(super) struct BufferPart {
+pub(crate) struct BufferPart {
     at: *mut u8,
     len: usize,
 }
@@ -148,6 +148,11 @@ impl BufferPart {
         };
         let offset = (offset.max(0) as usize).min(size);
         Ok(Self { at: start.wrapping_add(offset), len: len.min(size - offset) })
+    }
+
+    /// The address, and the bytes behind it.
+    pub fn place(&self) -> (u64, usize) {
+        (self.at as u64, self.len)
     }
 
     /// Copies out. The caller holds a reference to the buffer in a native method, so its memory is alive.

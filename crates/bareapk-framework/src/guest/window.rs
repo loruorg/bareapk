@@ -97,7 +97,6 @@ impl Guest {
     }
 
     /// The window that guest code names.
-    #[allow(dead_code)] // EGL draws into it.
     pub fn window(&self, name: u64) -> Option<Arc<Window>> {
         self.windows.get(name)
     }

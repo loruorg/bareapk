@@ -241,7 +241,7 @@ class Actions:
         self._act("resume", {})
 
 
-def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, height: Optional[int] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
+def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, height: Optional[int] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.
 
     ``apk``: Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
@@ -256,6 +256,7 @@ def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optiona
     ``profile``: Name of the profile. Each profile has its own data.
     ``proxy``: Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`.
     ``shared_folder``: Folder of this computer that the app sees as `/sdcard/Computer`.
+    ``software_graphics``: Draw OpenGL on the processor, also when the computer has a graphics card.
     ``sound``: Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
     ``splits``: Split APKs of the same app.
     ``system_bars``: Show the bars of a phone: time and battery above, the buttons for back and home below.
@@ -263,5 +264,5 @@ def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optiona
     ``width``: Width of the screen in pixels.
     ``window``: Show a window. Without it the app is headless.
     """
-    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "height": height, "locale": locale, "microphone": microphone, "offline": offline, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "width": width, "window": window}
+    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "height": height, "locale": locale, "microphone": microphone, "offline": offline, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "width": width, "window": window}
     return {name: value for name, value in options.items() if value is not None}

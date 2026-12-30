@@ -57,7 +57,7 @@ fn of_reveal(env: &Env, x: i32, y: i32, from: f32, to: f32) -> A {
     made
 }
 
-/// Makes a function that calls Java code with an object. It runs on threads of the runtime.
+/// Makes a function that calls Java code with an object. A thread that the runtime does not know belongs to it meanwhile.
 pub(super) fn callback(
     env: &Env,
     object: Ref,
@@ -67,9 +67,13 @@ pub(super) fn callback(
     let vm: std::sync::Weak<Vm> = Arc::downgrade(env.vm());
     Arc::new(move || {
         let Some(vm) = vm.upgrade() else { return };
-        let Some(env) = vm.current() else { return };
         // Nobody waits for a result here, so an exception of the app ends with the call.
-        env.ignore(call(env, object.get(env)));
+        let run = |env: &Env| env.managed(|| env.ignore(call(env, object.get(env))));
+        match vm.current() {
+            Some(env) => _ = run(env),
+            // Without room for one more thread, nobody hears of it.
+            None => _ = vm.attach("listener", true).map(|env| run(&env)),
+        }
     })
 }
 
