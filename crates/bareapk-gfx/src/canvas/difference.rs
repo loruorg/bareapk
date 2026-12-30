@@ -110,12 +110,13 @@ impl<'a> Walk<'a> {
                 return None;
             }
             Op::SaveLayer(bounds, paint) => {
+                if paint.image_filter.is_some() {
+                    // The filter can bring in what lies outside of the clip, and carry it out of the bounds of the layer.
+                    place.spread = place.spread.or(Some(place.clip));
+                    place.clip = EVERYWHERE;
+                }
                 if let Some(b) = bounds {
                     place.clip = place.clip.intersect(&mapped(&place.matrix, b));
-                }
-                if paint.image_filter.is_some() {
-                    // The filter can also carry it out of the bounds of the layer.
-                    place.spread = place.spread.or(Some(self.stack[last].clip));
                 }
                 self.stack.push(place);
                 return None;
@@ -156,10 +157,11 @@ impl<'a> Walk<'a> {
     }
 }
 
+const EVERYWHERE: Rect = Rect { left: -1e9, top: -1e9, right: 1e9, bottom: 1e9 };
+
 fn mapped(m: &Matrix, r: &Rect) -> Rect {
     if m.has_perspective() {
-        const FAR: f32 = 1e9;
-        return Rect::new(-FAR, -FAR, FAR, FAR);
+        return EVERYWHERE;
     }
     m.map_rect(&r.sorted())
 }

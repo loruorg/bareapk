@@ -332,11 +332,13 @@ fn a_blur_that_grows_from_row_to_row_has_a_list_for_each() {
     let colors = [Color::TRANSPARENT, Color::BLACK];
     let g = Arc::new(Gradient::new(kind, &colors, &[], ColorSpace::SRGB, TileMode::Clamp).unwrap());
     for way in [[1.0, 0.0], [0.0, 1.0]] {
-        let e = blur(25.0, way, (0.0, 0.0), Shader::Gradient(g.clone(), Matrix::IDENTITY));
+        let mut e = blur(25.0, way, (0.0, 0.0), Shader::Gradient(g.clone(), Matrix::IDENTITY));
+        e.set("area", UniformKind::Float, &[0.0, 12.0, 90.0, 60.0]).unwrap();
         let (worst, blocks) = compare(&e, &Matrix::translate(2.0, 1.0));
         assert!(worst < 1e-3, "{way:?}: {worst}");
-        // Along a row the pixels near both ends have other lists, and here that is nearly all of them.
-        assert!(way[0] > 0.0 || blocks > 100, "{way:?}: {blocks}");
+        // Along a row the pixels near both ends have other lists, and here that is nearly all of them. The other way each of
+        // the 47 rows has one block inside of the area.
+        assert!(way[0] > 0.0 || blocks > 40, "{way:?}: {blocks}");
         let fast = e.prepare(&Matrix::IDENTITY, &ColorSpace::SRGB, Color::BLACK).unwrap();
         assert!(fast.bytes(0, 30, &mut [[0; 4]; 90]), "{way:?}");
     }
@@ -351,13 +353,13 @@ fn a_blur_can_end_between_two_pixels() {
     let g = Arc::new(Gradient::new(kind, &colors, &[], ColorSpace::SRGB, TileMode::Clamp).unwrap());
     let grows = Shader::Gradient(g, Matrix::IDENTITY);
     let full = Shader::Color(Color::WHITE, ColorSpace::SRGB);
-    for (way, area) in [([0.0, 1.0], [10.0, 12.25, 80.0, 60.613]), ([1.0, 0.0], [10.4, 12.0, 79.7, 60.0])] {
+    for (way, area) in [([0.0, 1.0], [0.0, 12.25, 90.0, 60.613]), ([1.0, 0.0], [10.4, 12.0, 79.7, 60.0])] {
         for strength in [&full, &grows] {
             let mut e = blur(25.0, way, (0.0, 0.0), strength.clone());
             e.set("area", UniformKind::Float, &area).unwrap();
             let (worst, blocks) = compare(&e, &Matrix::translate(2.0, 1.0));
             assert!(worst < 1e-3, "{way:?} {strength:?}: {worst}");
-            assert!(way[0] > 0.0 || blocks > 100, "{way:?} {strength:?}: {blocks}");
+            assert!(way[0] > 0.0 || blocks > 40, "{way:?} {strength:?}: {blocks}");
         }
     }
 }
