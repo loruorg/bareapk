@@ -73,6 +73,7 @@ const SOME: &[(&str, &[&str])] = &[
     ("libcore/io/Linux", &["environ", "getenv", "geteuid", "getgid", "getpwuid", "getuid", "strerror"]),
     ("java/lang/UNIXProcess", &["initIDs"]),
     ("java/io/UnixFileSystem", &["initIDs"]),
+    ("java/io/FileDescriptor", &["isSocket"]),
     ("sun/nio/fs/UnixNativeDispatcher", &["getcwd", "init"]),
     // A channel keeps the number of a thread only while it reads, and to close a file of the maker wakes nobody.
     ("sun/nio/ch/NativeThread", &["current"]),
