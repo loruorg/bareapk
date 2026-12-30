@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use crate::natives::view::clock;
+
 /// Numbers that the main thread has written.
 const FROM_APP: usize = 12;
 const COUNT: usize = 23;
@@ -28,6 +30,22 @@ impl Times {
         }
         all[SYNC].fill(env.vm().os().monotonic_nanos());
         Self(all)
+    }
+
+    /// Those of a frame that the drawing thread makes alone, for animations. The app has spent no time on it.
+    pub fn of_animation(env: &Env, tick: i64) -> Self {
+        const FLAGS: usize = 0;
+        const FROM_DRAWING_THREAD: i64 = 1 << 1;
+        const FRAME_ID: usize = 1;
+        const INPUT_ID: usize = 4;
+        const DEADLINE: usize = 9;
+        const INTERVAL: usize = 11;
+        let interval = clock::interval(env.vm());
+        let mut times = [tick; FROM_APP];
+        times[FLAGS] = FROM_DRAWING_THREAD;
+        (times[FRAME_ID], times[INPUT_ID]) = (0, 0);
+        (times[DEADLINE], times[INTERVAL]) = (tick + interval, interval);
+        Self::new(env, &times)
     }
 
     pub fn drawing(&mut self, env: &Env) {

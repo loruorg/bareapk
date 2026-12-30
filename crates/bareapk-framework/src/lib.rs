@@ -14,6 +14,7 @@ mod instrument;
 mod java;
 mod launch;
 mod linker;
+mod mix;
 mod natives;
 mod quiet;
 mod raw;

@@ -188,6 +188,11 @@ pub(crate) fn next_tick(vm: &Vm) -> i64 {
     clock(vm).next()
 }
 
+/// Nanoseconds between two ticks.
+pub(crate) fn interval(vm: &Vm) -> i64 {
+    clock(vm).interval.load(Ordering::Relaxed)
+}
+
 /// If somebody has asked for a tick that has not come yet.
 pub(crate) fn is_awaited(vm: &Vm) -> bool {
     let clock = clock(vm);
