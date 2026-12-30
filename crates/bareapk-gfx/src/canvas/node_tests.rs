@@ -254,3 +254,36 @@ fn states_between_raised_nodes() {
     let (b, _) = frame(&root);
     assert_eq!((at(&b, 5, 5), at(&b, 35, 5), at(&b, 70, 70)), (0xffff0000, 0xffffffff, 0xff00ff00));
 }
+
+#[test]
+fn animators_run_without_the_app() {
+    use crate::animation::{Curve, NodeAnimator, Property, Subject};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let child = block([0, 0, 10, 10], RED);
+    let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(child.clone())));
+    root.sync(0);
+    let a = Arc::new(NodeAnimator::new(Subject::Property(Property::TranslationX), 50.0));
+    a.time(|t| (t.duration, t.curve) = (100, Curve::Linear));
+    let heard = Arc::new(AtomicU32::new(0));
+    let count = heard.clone();
+    a.set_listener(Some(Arc::new(move || _ = count.fetch_add(1, Ordering::Relaxed))));
+    child.add_animator(a.clone());
+    a.start(Some(&child));
+    assert_eq!(child.read(|p| p.translation[0]), 50.0);
+    const MS: i64 = 1_000_000;
+    let first = root.sync(1000 * MS);
+    assert!(first.animates && first.endings.0.is_empty());
+    // The app moves the node, but this frame does not take it over.
+    child.update(|p| (p.top, p.bottom) = (40, 50));
+    let c = root.sync_animations(1050 * MS);
+    assert!(c.animates);
+    assert_eq!(c.pixels(IRect::new(0, 0, 100, 100)), IRect::new(0, 0, 35, 10));
+    let last = root.sync(1100 * MS);
+    assert!(!last.animates);
+    last.endings.0.iter().for_each(|f| f());
+    assert_eq!(heard.load(Ordering::Relaxed), 1);
+    let b = Bitmap::new(ImageInfo::rgba(100, 100)).unwrap();
+    Surface::new(&b).draw(|c| root.draw(c));
+    assert_eq!((at(&b, 55, 45), at(&b, 45, 45), at(&b, 55, 5)), (0xffff0000, 0, 0));
+    assert!(root.sync(1200 * MS).damage.is_empty());
+}

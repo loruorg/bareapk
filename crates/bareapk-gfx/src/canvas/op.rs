@@ -15,8 +15,9 @@ use crate::raster::BlendMode;
 pub trait Live: Send + Sync {
     fn draw(&self, painter: &mut Painter);
 
-    /// Goes on to the time of a frame. True when it will look different.
-    fn advance(&self, nanos: i64) -> bool;
+    /// Goes on to the time of a frame. True when it will look different. `take` is false for frames that must not show what
+    /// the app has changed since the last one.
+    fn advance(&self, nanos: i64, take: bool) -> bool;
 
     /// True when it needs another frame.
     fn is_running(&self) -> bool;

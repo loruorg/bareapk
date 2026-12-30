@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
-use bareapk_gfx::canvas::{LayerPaint, Op, Paint, Recorder, Surface, clear_glyph_cache};
+use bareapk_gfx::canvas::{LayerPaint, Op, Paint, Painter, Recorder, Surface, clear_glyph_cache};
 use bareapk_gfx::geom::{Matrix, Rect};
 use bareapk_gfx::text::clear_cache;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
@@ -55,6 +55,53 @@ impl CanvasPeer {
 
     pub fn recording(width: i32, height: i32) -> Self {
         Self(Mutex::new(Board { kind: Kind::Recording(Recorder::new(width, height)), flags: None }))
+    }
+
+    /// Forgets everything, for another node.
+    pub fn restart(&self, width: i32, height: i32) {
+        *self.0.lock() = Self::recording(width, height).0.into_inner();
+    }
+
+    /// Draws on another bitmap from now on, with a fresh state.
+    pub fn set_bitmap(&self, bitmap: &Bitmap) {
+        *self.0.lock() = Self::on_bitmap(bitmap).0.into_inner();
+    }
+
+    /// Limits drawing to a part of the bitmap.
+    pub fn clip(&self, part: &Rect) {
+        self.op(Op::ClipRect(*part, false));
+    }
+
+    /// Ends drawing on a bitmap that somebody else owns.
+    pub fn leave_bitmap(&self) {
+        *self.0.lock() = surface(None).0.into_inner();
+    }
+
+    pub fn matrix(&self) -> Matrix {
+        self.0.lock().matrix()
+    }
+
+    /// Makes a call with the origin at the corner of a rectangle, mirrored in it if that is wanted. Bitmaps get what `now`
+    /// draws, and recordings keep the call of `later`.
+    pub fn draw_at(
+        &self,
+        place: &Rect,
+        mirrored: bool,
+        later: impl FnOnce() -> Op,
+        now: impl FnOnce(&mut Painter),
+    ) {
+        let mut m = Matrix::translate(place.left, place.top);
+        if mirrored {
+            m = m.concat(&Matrix::translate(place.width(), 0.0)).concat(&Matrix::scale(-1.0, 1.0));
+        }
+        let mut board = self.0.lock();
+        let count = board.save(Op::Save) as usize;
+        board.op(Op::Concat(m));
+        match &mut board.kind {
+            Kind::Bitmap(surface) => surface.draw(now),
+            Kind::Recording(recorder) => recorder.push(later()),
+        }
+        board.op(Op::RestoreToCount(count));
     }
 
     /// Draws a call, or keeps it.
@@ -131,7 +178,11 @@ impl Board {
             Kind::Bitmap(surface) => {
                 let painter = surface.painter();
                 let clip = painter.device_clip().to_rect();
-                painter.matrix().invert().filter(|_| !clip.is_empty()).map_or(Rect::EMPTY, |m| m.map_rect(&clip))
+                painter
+                    .matrix()
+                    .invert()
+                    .filter(|_| !clip.is_empty())
+                    .map_or(Rect::EMPTY, |m| m.map_rect(&clip))
             }
             Kind::Recording(recorder) => recorder.local_clip(),
         }
@@ -208,10 +259,14 @@ fn register_state(reg: &mut Registry) {
         .method("nGetWidth", "(J)I", |_: &Env, canvas: C| canvas.0.lock().size().0)
         .method("nGetHeight", "(J)I", |_: &Env, canvas: C| canvas.0.lock().size().1)
         .method("nSave", "(JI)I", |_: &Env, canvas: C, _: i32| canvas.0.lock().save(Op::Save))
-        .method("nSaveLayer", "(JFFFFJ)I", |_: &Env, canvas: C, l: f32, t: f32, r: f32, b: f32, p: PaintRef| {
-            let paint = p.map(|p| LayerPaint::from_paint(&canvas.paint(p.paint()))).unwrap_or_default();
-            layer(&canvas, Rect::new(l, t, r, b), paint)
-        })
+        .method(
+            "nSaveLayer",
+            "(JFFFFJ)I",
+            |_: &Env, canvas: C, l: f32, t: f32, r: f32, b: f32, p: PaintRef| {
+                let paint = p.map(|p| LayerPaint::from_paint(&canvas.paint(p.paint()))).unwrap_or_default();
+                layer(&canvas, Rect::new(l, t, r, b), paint)
+            },
+        )
         .method(
             "nSaveLayerAlpha",
             "(JFFFFI)I",
@@ -220,14 +275,10 @@ fn register_state(reg: &mut Registry) {
                 layer(&canvas, Rect::new(l, t, r, b), LayerPaint { alpha, ..LayerPaint::default() })
             },
         )
-        .method(
-            "nSaveUnclippedLayer",
-            "(JIIII)I",
-            |_: &Env, canvas: C, l: i32, t: i32, r: i32, b: i32| {
-                let bounds = Rect::new(l as f32, t as f32, r as f32, b as f32);
-                canvas.0.lock().save(Op::SaveBehind(bounds))
-            },
-        )
+        .method("nSaveUnclippedLayer", "(JIIII)I", |_: &Env, canvas: C, l: i32, t: i32, r: i32, b: i32| {
+            let bounds = Rect::new(l as f32, t as f32, r as f32, b as f32);
+            canvas.0.lock().save(Op::SaveBehind(bounds))
+        })
         .method("nRestoreUnclippedLayer", "(JIJ)V", |_: &Env, canvas: C, count: i32, p: PaintRef| {
             let paint = p.map(|p| canvas.paint(p.paint())).unwrap_or_default();
             canvas.op(Op::RestoreBehind(count.max(1) as usize, Arc::new(paint)));
@@ -261,7 +312,9 @@ fn register_places(reg: &mut Registry) {
             canvas.concat(&Matrix::translate(x, y));
         })
         .method("nScale", "(JFF)V", |_: &Env, canvas: C, x: f32, y: f32| canvas.concat(&Matrix::scale(x, y)))
-        .method("nRotate", "(JF)V", |_: &Env, canvas: C, degrees: f32| canvas.concat(&Matrix::rotate(degrees)))
+        .method("nRotate", "(JF)V", |_: &Env, canvas: C, degrees: f32| {
+            canvas.concat(&Matrix::rotate(degrees))
+        })
         .method("nSkew", "(JFF)V", |_: &Env, canvas: C, x: f32, y: f32| canvas.concat(&Matrix::skew(x, y)))
         .method("nClipRect", "(JFFFFI)Z", clip_rect)
         .method("nClipPath", "(JJI)Z", |_: &Env, canvas: C, path: Peer<PathPeer>, op: i32| {
@@ -282,10 +335,11 @@ fn register_places(reg: &mut Registry) {
         .method("nSetCompatibilityVersion", "(I)V", |env: &Env, level: i32| {
             env.vm().extension::<Compatibility>().0.store(level, Ordering::Relaxed);
         });
-    reg.class("android/graphics/PaintFlagsDrawFilter")
-        .method("nativeConstructor", "(II)J", |env: &Env, clear: i32, set: i32| {
-            Peer::new(env, DrawFilter(clear, set))
-        });
+    reg.class("android/graphics/PaintFlagsDrawFilter").method(
+        "nativeConstructor",
+        "(II)J",
+        |env: &Env, clear: i32, set: i32| Peer::new(env, DrawFilter(clear, set)),
+    );
     reg.class("android/graphics/DrawFilter")
         .method("nativeDestructor", "(J)V", |env: &Env, raw: i64| _ = env.free_peer(raw));
 }

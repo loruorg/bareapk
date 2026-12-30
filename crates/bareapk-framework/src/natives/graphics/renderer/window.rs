@@ -1,0 +1,285 @@
+//! One `HardwareRenderer`: takes over what the app has changed, and draws it.
+
+use std::sync::Arc;
+
+use bareapk_gfx::animation::Endings;
+use bareapk_gfx::canvas::{Changes, Node};
+use bareapk_gfx::filter::Light;
+use bareapk_gfx::geom::IRect;
+use bareapk_gfx::vector::VectorAnimator;
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::{Condvar, Mutex};
+
+use super::super::places::Shown;
+use super::buffers::{Buffers, Scene};
+use super::metrics::{Observer, Times};
+use super::thread;
+use crate::natives::view::surface::Target;
+use crate::session::session;
+
+/// Bits of `HardwareRenderer.SyncAndDrawResult`.
+const LOST_SURFACE: i32 = 1 << 1;
+const STOPPED: i32 = 1 << 2;
+const DROPPED: i32 = 1 << 3;
+
+pub(super) struct Window {
+    root: Arc<Node>,
+    state: Mutex<State>,
+    /// A frame is done.
+    idle: Condvar,
+    /// Only the thread that draws holds it for long.
+    buffers: Mutex<Buffers>,
+    shown: Mutex<Shown>,
+}
+
+pub(super) struct State {
+    pub target: Option<Arc<Target>>,
+    pub light: Light,
+    pub opaque: bool,
+    pub stopped: bool,
+    /// The next frame draws everything.
+    pub force: bool,
+    /// Nodes below and above the content.
+    pub behind: Vec<Arc<Node>>,
+    pub front: Vec<Arc<Node>>,
+    /// Vector pictures that move. Those that frames have taken over come first.
+    pub animators: Vec<Arc<VectorAnimator>>,
+    pub calls: Calls,
+    pub observers: Vec<Arc<Observer>>,
+    frame: i64,
+    /// A frame that waits for the thread or is being drawn.
+    work: Option<Work>,
+    drawing: bool,
+}
+
+/// Callbacks of Java. Each of them is for one frame.
+#[derive(Default)]
+pub(super) struct Calls {
+    pub draw: Option<Global>,
+    pub commit: Vec<Global>,
+    pub complete: Option<Global>,
+}
+
+struct Work {
+    damage: IRect,
+    places: Changes,
+    endings: Endings,
+    animates: bool,
+    result: i32,
+    calls: Calls,
+    times: Times,
+}
+
+impl Window {
+    pub fn new(root: Arc<Node>, opaque: bool) -> Self {
+        let state = State {
+            target: None,
+            light: Light::default(),
+            opaque,
+            stopped: false,
+            force: true,
+            behind: Vec::new(),
+            front: Vec::new(),
+            animators: Vec::new(),
+            calls: Calls::default(),
+            observers: Vec::new(),
+            frame: 0,
+            work: None,
+            drawing: false,
+        };
+        Self {
+            root,
+            state: Mutex::new(state),
+            idle: Condvar::new(),
+            buffers: Mutex::default(),
+            shown: Mutex::default(),
+        }
+    }
+
+    pub fn change<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.state.lock())
+    }
+
+    /// Waits until no frame is on its way.
+    pub fn wait(&self, env: &Env) {
+        env.blocking(|| {
+            let mut state = self.state.lock();
+            while state.drawing {
+                self.idle.wait(&mut state);
+            }
+        });
+    }
+
+    /// Gives up the pictures and the surface.
+    pub fn close(&self, env: &Env) {
+        self.wait(env);
+        self.change(|s| {
+            s.target = None;
+            s.force = true;
+        });
+        self.buffers.lock().clear();
+    }
+
+    pub fn set_target(&self, env: &Env, target: Option<Arc<Target>>) {
+        self.wait(env);
+        self.change(|s| {
+            s.target = target;
+            s.force = true;
+        });
+        self.buffers.lock().clear();
+    }
+
+    /// Takes over the changes of all nodes, or only goes on with animations.
+    fn sync(&self, state: &mut State, nanos: i64, take: bool) -> Changes {
+        const MILLI: i64 = 1_000_000;
+        let mut endings = Endings::default();
+        state.animators.retain(|a| !a.frame(nanos / MILLI, take, &mut endings));
+        let nodes: Vec<_> = state.nodes(&self.root);
+        let mut all = Changes { endings, animates: !state.animators.is_empty(), ..Changes::default() };
+        for node in nodes {
+            let changes = if take { node.sync(nanos) } else { node.sync_animations(nanos) };
+            all.damage = all.damage.union(&changes.damage);
+            all.animates |= changes.animates;
+            all.endings.0.extend(changes.endings.0);
+            all.places.extend(changes.places);
+        }
+        all
+    }
+
+    /// The part of the main thread: after this it can change nodes again. Returns bits for Java.
+    pub fn frame(self: &Arc<Self>, env: &Env, nanos: i64, times: Times) -> i32 {
+        self.wait(env);
+        let thread = thread::of(env);
+        let result = {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return STOPPED;
+            }
+            // This frame moves animations on, too.
+            thread.forget_timer(self);
+            let mut changes = self.sync(&mut state, nanos, true);
+            let result = if state.target.is_some() { 0 } else { LOST_SURFACE | DROPPED };
+            state.frame += 1;
+            state.work = Some(Work {
+                damage: self.damage(&mut state, &changes),
+                endings: std::mem::take(&mut changes.endings),
+                animates: changes.animates,
+                places: changes,
+                result,
+                calls: std::mem::take(&mut state.calls),
+                times,
+            });
+            state.drawing = true;
+            result
+        };
+        thread.draw(self.clone());
+        result
+    }
+
+    /// The pixels that a frame has to draw.
+    fn damage(&self, state: &mut State, changes: &Changes) -> IRect {
+        let Some(target) = &state.target else { return IRect::EMPTY };
+        let (width, height) = target.size();
+        let all = IRect::new(0, 0, width, height);
+        let resized = self.buffers.lock().size() != Some((width.max(0) as u32, height.max(0) as u32));
+        if std::mem::take(&mut state.force) || resized { all } else { changes.pixels(all) }
+    }
+
+    /// The part of the drawing thread for a frame that the main thread has prepared.
+    pub fn finish_frame(self: &Arc<Self>, env: &Env) -> Result<(), Thrown> {
+        let (work, frame) = {
+            let mut state = self.state.lock();
+            (state.work.take(), state.frame)
+        };
+        let Some(mut work) = work else { return Ok(()) };
+        let asked = work.calls.draw.take().map(|call| {
+            let descriptor = "(IJ)Landroid/graphics/HardwareRenderer$FrameCommitCallback;";
+            env.call::<Ref>(call.get(env), "onFrameDraw", descriptor, (work.result, frame))
+        });
+        // A frame is drawn even when a callback has thrown.
+        match asked {
+            Some(Ok(commit)) => work.calls.commit.extend(commit.non_null().map(|c| env.global(c))),
+            Some(Err(thrown)) => _ = env.catch(thrown),
+            None => {}
+        }
+        let shown = self.shown.lock().update(env, &work.places, frame);
+        env.ignore(shown);
+        work.times.drawing(env);
+        let drawn = env.blocking(|| self.draw(work.damage));
+        work.times.drawn(env);
+        self.release();
+        if work.animates {
+            self.animate_later(env);
+        }
+        let observers = self.state.lock().observers.clone();
+        for observer in observers {
+            observer.tell(env, &work.times)?;
+        }
+        for call in &work.calls.commit {
+            env.call::<()>(call.get(env), "onFrameCommit", "(Z)V", (drawn,))?;
+        }
+        if let Some(call) = &work.calls.complete {
+            env.call::<()>(call.get(env), "onFrameComplete", "()V", ())?;
+        }
+        work.endings.0.iter().for_each(|ended| ended());
+        Ok(())
+    }
+
+    fn release(&self) {
+        self.state.lock().drawing = false;
+        self.idle.notify_all();
+    }
+
+    /// Draws a frame of animations that the app does not need for.
+    pub fn animate(self: &Arc<Self>, env: &Env, nanos: i64) -> Result<(), Thrown> {
+        let changes = {
+            let mut state = self.state.lock();
+            if state.stopped || state.drawing || state.target.is_none() {
+                return Ok(());
+            }
+            state.drawing = true;
+            let changes = self.sync(&mut state, nanos, false);
+            let damage = self.damage(&mut state, &changes);
+            (changes, damage)
+        };
+        let (changes, damage) = changes;
+        env.blocking(|| self.draw(damage));
+        self.release();
+        if changes.animates {
+            self.animate_later(env);
+        }
+        changes.endings.0.iter().for_each(|ended| ended());
+        Ok(())
+    }
+
+    /// Asks for a frame at the next beat of the screen.
+    fn animate_later(self: &Arc<Self>, env: &Env) {
+        const SECOND: f64 = 1e9;
+        let rate = session(env).device.state().display.refresh_rate;
+        let interval = (SECOND / f64::from(rate.clamp(1.0, 1000.0))) as i64;
+        let next = (env.vm().os().monotonic_nanos() / interval + 1) * interval;
+        thread::of(env).draw_at(self, next);
+    }
+
+    /// False when nothing had to be drawn.
+    fn draw(&self, damage: IRect) -> bool {
+        let (target, scene) = {
+            let state = self.state.lock();
+            let Some(target) = state.target.clone() else { return false };
+            (target, Scene { nodes: state.nodes(&self.root), light: state.light, opaque: state.opaque })
+        };
+        let (width, height) = target.size();
+        if damage.is_empty() || width <= 0 || height <= 0 {
+            return false;
+        }
+        let picture = self.buffers.lock().draw(&scene, (width as u32, height as u32), damage);
+        target.present(picture);
+        true
+    }
+}
+
+impl State {
+    fn nodes(&self, root: &Arc<Node>) -> Vec<Arc<Node>> {
+        self.behind.iter().chain([root]).chain(&self.front).cloned().collect()
+    }
+}

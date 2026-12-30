@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use bareapk_gfx::bitmap::Bitmap;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -34,13 +35,17 @@ pub(crate) struct Layer {
     pub state: Mutex<LayerState>,
     parent: Mutex<Option<Arc<Layer>>>,
     picture: Mutex<Option<Arc<Picture>>>,
+    /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
+    pub by_hand: Mutex<Option<Bitmap>>,
+    /// Runs after each new picture, for a `SurfaceTexture`.
+    pub listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// The Rust side of a `SurfaceControl`.
 pub(crate) struct Control(pub Arc<Layer>);
 
 /// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
-#[allow(dead_code)] // The natives of the canvas call it.
+#[derive(Clone)]
 pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
@@ -71,8 +76,14 @@ impl Layer {
         let numbers = env.vm().extension::<Numbers>();
         let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
-        let layer =
-            Self { id, state: Mutex::new(state), parent: Mutex::default(), picture: Mutex::default() };
+        let layer = Self {
+            id,
+            state: Mutex::new(state),
+            parent: Mutex::default(),
+            picture: Mutex::default(),
+            by_hand: Mutex::default(),
+            listener: Mutex::default(),
+        };
         let layer = Arc::new(layer);
         screen::of(env.vm()).add_layer(&layer);
         layer
@@ -94,12 +105,16 @@ impl Layer {
 }
 
 impl Target {
-    #[allow(dead_code)] // The natives of the canvas call it.
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
         self.layer.state.lock().frames += 1;
         *self.layer.picture.lock() = Some(picture);
-        self.screen.show(&self.session);
+        let listener = self.layer.listener.lock().clone();
+        match listener {
+            // The picture is not on the screen by itself.
+            Some(listener) => listener(),
+            None => self.screen.show(&self.session),
+        }
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -108,7 +123,6 @@ impl Target {
     }
 }
 
-#[allow(dead_code)] // The natives of the canvas call it.
 /// The target behind a `Surface` object.
 pub(crate) fn target_of(env: &Env, surface: Ref) -> Result<Peer<Target>, Thrown> {
     let raw = env.field::<i64>(surface, "mNativeObject")?;
@@ -122,7 +136,7 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
     env.call(control, "assignNativeObject", "(JLjava/lang/String;)V", (peer.raw(), by))
 }
 
-fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
+pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
     Peer::new(env, Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()) })
 }
 
@@ -306,12 +320,6 @@ fn register_control(reg: &mut Registry) {
     );
 }
 
-/// Draws by hand into a surface. The picture comes from the bitmap of the canvas, which the graphics natives own.
-fn lock_canvas(env: &Env, _target: Peer<Target>, _canvas: Ref, _dirty: Ref) -> Result<i64, Thrown> {
-    env.vm().note_missing("android.view.Surface.lockCanvas");
-    Err(env.throw("android/view/Surface$OutOfResourcesException", "this surface cannot be drawn by hand yet"))
-}
-
 pub(super) fn register(reg: &mut Registry) {
     type S = Peer<Target>;
     register_control(reg);
@@ -345,7 +353,6 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeSetSharedBufferModeEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
         .method("nativeSetAutoRefreshEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
         .method("nativeSetFrameRate", "(JFII)I", |_: &Env, _: S, _: f32, _: i32, _: i32| 0)
-        .method("nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J", lock_canvas)
         .method("nativeReadFromParcel", "(JLandroid/os/Parcel;)J", |env: &Env, _: i64, parcel: Ref| {
             let raw = parcel::of_object(env, parcel)?.read_i64();
             let copy = Peer::<Target>::from_raw(env, raw).map_or(0, |t| new_target(env, &t.layer).raw());

@@ -49,19 +49,23 @@ fn register_shapes(reg: &mut Registry, class: &str) {
         .method("nDrawPoint", "(JFFJ)V", |_: &Env, c: C, x: f32, y: f32, p: PaintRef| {
             c.shape(p, |p| Op::Points(PointMode::Points, Arc::new([pt(x, y)]), p));
         })
-        .method("nDrawPoints", "(J[FIIJ)V", |env: &Env, c: C, from: Ref, start: i32, count: i32, p: PaintRef| {
-            draw_points(env, &c, PointMode::Points, from, (start, count), p)
-        })
         .method(
-            "nDrawLine",
-            "(JFFFFJ)V",
-            |_: &Env, c: C, x0: f32, y0: f32, x1: f32, y1: f32, p: PaintRef| {
-                c.shape(p, |p| Op::Points(PointMode::Lines, Arc::new([pt(x0, y0), pt(x1, y1)]), p));
+            "nDrawPoints",
+            "(J[FIIJ)V",
+            |env: &Env, c: C, from: Ref, start: i32, count: i32, p: PaintRef| {
+                draw_points(env, &c, PointMode::Points, from, (start, count), p)
             },
         )
-        .method("nDrawLines", "(J[FIIJ)V", |env: &Env, c: C, from: Ref, start: i32, count: i32, p: PaintRef| {
-            draw_points(env, &c, PointMode::Lines, from, (start, count), p)
+        .method("nDrawLine", "(JFFFFJ)V", |_: &Env, c: C, x0: f32, y0: f32, x1: f32, y1: f32, p: PaintRef| {
+            c.shape(p, |p| Op::Points(PointMode::Lines, Arc::new([pt(x0, y0), pt(x1, y1)]), p));
         })
+        .method(
+            "nDrawLines",
+            "(J[FIIJ)V",
+            |env: &Env, c: C, from: Ref, start: i32, count: i32, p: PaintRef| {
+                draw_points(env, &c, PointMode::Lines, from, (start, count), p)
+            },
+        )
         .method("nDrawRect", "(JFFFFJ)V", |_: &Env, c: C, l: f32, t: f32, r: f32, b: f32, p: PaintRef| {
             c.shape(p, |p| Op::Rect(Rect::new(l, t, r, b), p));
         })
@@ -232,7 +236,13 @@ fn draw_vertices(
 }
 
 /// The bitmap and the paint of a call. Pixels are mixed when `smooth` is set, whatever the paint says.
-fn parts(env: &Env, c: &CanvasPeer, b: &B, p: PaintRef, smooth: bool) -> Result<(Bitmap, Arc<Paint>), Thrown> {
+fn parts(
+    env: &Env,
+    c: &CanvasPeer,
+    b: &B,
+    p: PaintRef,
+    smooth: bool,
+) -> Result<(Bitmap, Arc<Paint>), Thrown> {
     let mut paint = c.paint(paint_or_default(p));
     paint.filter_bitmap |= smooth;
     Ok((b.live(env)?, Arc::new(paint)))
@@ -387,15 +397,11 @@ pub(super) fn register(reg: &mut Registry, class: &str) {
         .method("nDrawBitmap", "(JJFFJIII)V", draw_bitmap)
         .method("nDrawBitmap", "(JJFFFFFFFFJII)V", draw_bitmap_part)
         .method("nDrawBitmap", "(J[IIIFFIIZJ)V", draw_colors)
-        .method(
-            "nDrawBitmapMatrix",
-            "(JJJJ)V",
-            |env: &Env, c: C, b: B, m: Peer<MatrixPeer>, p: PaintRef| {
-                let (bitmap, paint) = parts(env, &c, &b, p, false)?;
-                c.op(Op::BitmapMatrix(bitmap, m.get(), paint));
-                Ok::<(), Thrown>(())
-            },
-        )
+        .method("nDrawBitmapMatrix", "(JJJJ)V", |env: &Env, c: C, b: B, m: Peer<MatrixPeer>, p: PaintRef| {
+            let (bitmap, paint) = parts(env, &c, &b, p, false)?;
+            c.op(Op::BitmapMatrix(bitmap, m.get(), paint));
+            Ok::<(), Thrown>(())
+        })
         .method("nDrawBitmapMesh", "(JJII[FI[IIJ)V", draw_mesh_of_bitmap)
         .method("nDrawNinePatch", "(JJJFFFFJII)V", draw_nine_patch);
 }
