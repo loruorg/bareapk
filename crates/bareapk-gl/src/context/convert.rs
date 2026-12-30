@@ -69,8 +69,8 @@ pub fn equation_name(v: BlendEquation) -> u32 {
 /// `GL_SCREEN`, `GL_OVERLAY`, `GL_DARKEN`, `GL_LIGHTEN`, `GL_COLORDODGE`, `GL_COLORBURN`, `GL_HARDLIGHT`, `GL_SOFTLIGHT`,
 /// `GL_DIFFERENCE`, `GL_EXCLUSION`, `GL_HSL_HUE`, `GL_HSL_SATURATION`, `GL_HSL_COLOR` and `GL_HSL_LUMINOSITY`.
 const ADVANCED: [u32; 15] = [
-    0x9294, 0x9295, 0x9296, 0x9297, 0x9298, 0x9299, 0x929a, 0x929b, 0x929c, 0x929e, 0x92a0, 0x92ad, 0x92ae, 0x92af,
-    0x92b0,
+    0x9294, 0x9295, 0x9296, 0x9297, 0x9298, 0x9299, 0x929a, 0x929b, 0x929c, 0x929e, 0x92a0, 0x92ad, 0x92ae,
+    0x92af, 0x92b0,
 ];
 
 pub fn advanced(v: u32) -> Option<u8> {

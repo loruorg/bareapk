@@ -567,7 +567,14 @@ fn a_cube_takes_its_levels_side_by_side() {
         let p = app.program(vertex, fragment);
         let (at, to) = (app.attribute(p, "at"), app.uniform(p, "to"));
         app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
-        let sides = [[1.0f32, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        let sides = [
+            [1.0f32, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ];
         for (side, [x, y, z]) in (0u8..).zip(sides) {
             gl!(app, glUniform3f(to, x, y, z));
             gl!(app, glDrawArrays(TRIANGLES, 0, 3));

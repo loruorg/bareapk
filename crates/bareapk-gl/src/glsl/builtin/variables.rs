@@ -137,7 +137,9 @@ pub fn variable(name: &str, scope: &Scope<'_>) -> Option<(Type, Storage, Variabl
             "gl_InvocationID" => (Type::INT, In, V::InvocationId),
             "gl_TessLevelOuter" => (Type::array(Type::FLOAT, 4), Out, V::TessLevelOuter),
             "gl_TessLevelInner" => (Type::array(Type::FLOAT, 2), Out, V::TessLevelInner),
-            "gl_BoundingBox" | "gl_BoundingBoxEXT" | "gl_BoundingBoxOES" => (Type::array(float(4), 2), Out, V::BoundingBox),
+            "gl_BoundingBox" | "gl_BoundingBoxEXT" | "gl_BoundingBoxOES" => {
+                (Type::array(float(4), 2), Out, V::BoundingBox)
+            }
             _ => return None,
         },
         Stage::TessEvaluation => match name {

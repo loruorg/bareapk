@@ -130,13 +130,7 @@ impl Writer<'_, '_> {
     }
 
     /// A function on an image whose texels lie in a buffer as words, behind its size.
-    fn counted_image(
-        &mut self,
-        f: Function,
-        block: u32,
-        ty: Image,
-        values: &[H],
-    ) -> Lowered<Option<H>> {
+    fn counted_image(&mut self, f: Function, block: u32, ty: Image, values: &[H]) -> Lowered<Option<H>> {
         let global = self.m.buffer(STORAGE, block, 0, Access::Atomic);
         let base = self.push(Expression::GlobalVariable(global));
         let mut size = [0; 3].map(|_| base);
@@ -187,7 +181,8 @@ impl Writer<'_, '_> {
                 let word = self.load(pointer);
                 let red = from_word(self, word);
                 let zero = self.constant(&number, &[0]);
-                let one = self.constant(&number, &[if ty.scalar == Scalar::Float { 1.0f32.to_bits() } else { 1 }]);
+                let one =
+                    self.constant(&number, &[if ty.scalar == Scalar::Float { 1.0f32.to_bits() } else { 1 }]);
                 let ty = self.m.ty(&Type::vector(ty.scalar, 4));
                 Ok(Some(self.push(Expression::Compose { ty, components: vec![red, zero, zero, one] })))
             }

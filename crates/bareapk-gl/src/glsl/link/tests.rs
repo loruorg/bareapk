@@ -143,7 +143,8 @@ fn separate_programs_must_fit_exactly() {
 
 #[test]
 fn locations_of_unused_uniforms_count() {
-    let vertex = "#version 310 es\nlayout(location = 2) uniform vec4 a[3]; void main() { gl_Position = a[1]; }";
+    let vertex =
+        "#version 310 es\nlayout(location = 2) uniform vec4 a[3]; void main() { gl_Position = a[1]; }";
     let fragment = |at: u32| {
         format!(
             "#version 310 es\nprecision mediump float; layout(location = {at}) uniform float b; void main() {{}}"

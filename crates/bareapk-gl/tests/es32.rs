@@ -210,7 +210,10 @@ fn messages_and_names_are_kept() {
     gl!(app, glEnable(DEBUG_OUTPUT));
     gl!(app, glEnable(0));
     gl!(app, glPushDebugGroup(APPLICATION, 7, -1, c"part"));
-    assert_eq!((app.context.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)), (0x500, 2, 2));
+    assert_eq!(
+        (app.context.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)),
+        (0x500, 2, 2)
+    );
     let (mut kinds, mut ids, mut lengths, mut text) = ([0u32; 4], [0u32; 4], [0i32; 4], [0u8; 64]);
     let count = gl!(app, glGetDebugMessageLog(4, 64, 0, &mut kinds, &mut ids, 0, &mut lengths, &mut text));
     assert_eq!((count, kinds[0], kinds[1], ids[1]), (2, 0x824c, PUSH_GROUP, 7));
@@ -265,7 +268,8 @@ fn a_geometry_shader_chooses_the_side_of_a_cube() {
         app.clear([0.0, 0.0, 1.0, 1.0]);
         gl!(app, glDrawArrays(POINTS, 0, 1));
         app.check();
-        let wanted = [common::BLUE, common::BLUE, [0, 102, 0, 255], common::BLUE, [255, 204, 0, 255], common::BLUE];
+        let wanted =
+            [common::BLUE, common::BLUE, [0, 102, 0, 255], common::BLUE, [255, 204, 0, 255], common::BLUE];
         for (side, color) in (0u32..).zip(wanted) {
             let target = TEXTURE_CUBE_MAP_POSITIVE_X + side;
             gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, target, cube, 0));

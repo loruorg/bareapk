@@ -288,7 +288,11 @@ impl Context {
     fn put_label(&self, place: (u32, u64), a: &Args<'_>, [room, length, at]: [usize; 3]) -> Gl<()> {
         let label = self.shared.labels.lock().get(&place).cloned().unwrap_or_default();
         super::positive(a.i(room))?;
-        if a.is_null(at) { a.put_if(length, label.len() as i32) } else { a.put_text(at, a.i(room), length, &label) }
+        if a.is_null(at) {
+            a.put_if(length, label.len() as i32)
+        } else {
+            a.put_text(at, a.i(room), length, &label)
+        }
     }
 
     pub(crate) fn object_label(&self, a: &Args<'_>) -> Gl<()> {

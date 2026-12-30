@@ -299,8 +299,7 @@ impl Sight<'_> {
             }
             Look::Size => {
                 for i in 0..4 {
-                    let l =
-                        self.view.level(self.first_level + a[LEVEL][i].min(self.named_levels - 1));
+                    let l = self.view.level(self.first_level + a[LEVEL][i].min(self.named_levels - 1));
                     [to[0][i], to[1][i], to[2][i]] = [l.width, l.height, l.depth];
                 }
             }

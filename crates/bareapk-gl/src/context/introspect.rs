@@ -587,7 +587,9 @@ fn ports<'a>(
     let mut out = Vec::new();
     for v in own {
         let mut at = v.layout.location;
-        let mut add = |name: String, ty: &Type| spread_port(name, ty, (shader.stage, v.layout.patch), &mut at, &mut out);
+        let mut add = |name: String, ty: &Type| {
+            spread_port(name, ty, (shader.stage, v.layout.patch), &mut at, &mut out)
+        };
         match (&v.block, v.ty.innermost().0) {
             // The program knows the members by the name of the block, and not by that of the variable.
             (Some(block), Type::Struct(s)) => {

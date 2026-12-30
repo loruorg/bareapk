@@ -220,14 +220,8 @@ impl Context {
             storage: false,
         };
         let store = self.device.texture(description).map_err(|_| Stop::Error(gl::OUT_OF_MEMORY))?;
-        *own = Some(Stored {
-            internal,
-            width,
-            height,
-            samples,
-            store,
-            revision: device::next_target_number(),
-        });
+        *own =
+            Some(Stored { internal, width, height, samples, store, revision: device::next_target_number() });
         Ok(())
     }
 

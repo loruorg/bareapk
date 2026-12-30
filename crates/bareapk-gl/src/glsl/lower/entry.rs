@@ -146,7 +146,8 @@ impl Writer<'_, '_> {
                             if arguments[at].is_none() {
                                 let rows = width(&varyings, slot.location);
                                 let ty = self.m.ty(&Type::vector(slot.scalar, rows));
-                                arguments[at] = Some(self.argument(ty, location(slot, self.m.options.each_sample)));
+                                arguments[at] =
+                                    Some(self.argument(ty, location(slot, self.m.options.each_sample)));
                             }
                         }
                         self.gather_slots(&v.ty, &mut slots.iter(), &varyings, &arguments)?
@@ -381,7 +382,12 @@ impl Writer<'_, '_> {
         self.varying_outputs(out)?;
         if let Some(corner) = corner {
             let slot = point_slot();
-            self.add_output(out, &Type::vector(Scalar::Float, 2), corner, location(&slot, self.m.options.each_sample));
+            self.add_output(
+                out,
+                &Type::vector(Scalar::Float, 2),
+                corner,
+                location(&slot, self.m.options.each_sample),
+            );
         }
         Ok(())
     }
