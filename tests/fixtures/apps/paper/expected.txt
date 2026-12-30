@@ -1,0 +1,19 @@
+Paper: job Report ISO_A5
+Paper: start
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'Portrait' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'Save as PDF' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'OK' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+Paper: layout ISO_A5 false
+Paper: wrote true
+Paper: finish true false
+Paper: pages 2 595 419
+> {"request": "shell", "command": "am start -n com.bareapk.paper/.Paper >/dev/null"}
+< "code":0
+Paper: job Second ISO_A5
+Paper: start
+> {"request": "shell", "command": "input keyevent BACK"}
+< "code":0
+Paper: finish false true

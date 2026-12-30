@@ -3,7 +3,9 @@
 
 mod files;
 mod home;
+mod keys;
 pub(crate) mod permissions;
+mod print;
 mod settings;
 mod share;
 mod ui;
@@ -31,15 +33,15 @@ struct Screen {
 struct More {
     resume: Open,
     pause: Open,
-    /// The activity, the request code and the result code.
-    result: fn(&Env, Ref, i32, i32) -> Result<(), Thrown>,
+    /// The activity, the request code, the result code and the intent with the result.
+    result: fn(&Env, Ref, i32, i32, Ref) -> Result<(), Thrown>,
 }
 
 /// A theme that shows what lies below, for screens that are a dialog.
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 5] = [
+static SCREENS: [Screen; 7] = [
     Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open, more: None },
     Screen {
         class: "com/bareapk/system/Share",
@@ -69,6 +71,20 @@ static SCREENS: [Screen; 5] = [
         open: home::open,
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
     },
+    Screen {
+        class: "com/bareapk/system/Print",
+        label: "Print",
+        theme: FULL,
+        open: print::open,
+        more: Some(More { resume: print::resume, pause: print::pause, result: print::result }),
+    },
+    Screen {
+        class: "com/bareapk/system/Keys",
+        label: "Certificates",
+        theme: DIALOG,
+        open: keys::open,
+        more: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -94,6 +110,7 @@ fn screen_for(action: &str, scheme: Option<&str>) -> Option<&'static Screen> {
             return matches!(scheme, Some("content" | "file")).then(|| &SCREENS[1]);
         }
         ASK => 3,
+        keys::ACTION => 6,
         _ if settings::has(action) => 2,
         _ => return None,
     };
@@ -147,6 +164,17 @@ pub(crate) fn home(env: &Env) -> Result<Ref, Thrown> {
     info(env, &SCREENS[4])
 }
 
+/// The scheme of the data of an intent for the print screen, before the number of its job.
+pub(crate) const PRINT_SCHEME: &str = "printjob";
+
+/// An intent for the print screen.
+pub(crate) fn print_intent(env: &Env) -> Result<Ref, Thrown> {
+    let intent = env.new_object("android/content/Intent", "()V", ())?;
+    let names = (env.new_string(PACKAGE)?, env.new_string(&SCREENS[5].class.replace('/', "."))?);
+    let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+    env.call(intent, "setClassName", types, names)
+}
+
 /// `ActivityInfo` of the screen where a person chooses one of several activities.
 pub(crate) fn resolver(env: &Env) -> Result<Ref, Thrown> {
     info(env, &SCREENS[1])
@@ -182,7 +210,7 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
             match (&*name, &screen.more) {
                 ("onPause", Some(more)) => (more.pause)(env, own)?,
                 ("onActivityResult", Some(more)) => {
-                    (more.result)(env, own, call.get(env, 0)?, call.get(env, 1)?)?;
+                    (more.result)(env, own, call.get(env, 0)?, call.get(env, 1)?, call.get(env, 2)?)?;
                 }
                 _ => {}
             }
@@ -227,6 +255,7 @@ mod tests {
         assert_eq!(name("android.intent.action.VIEW", Some("content")), Some("Share"));
         assert_eq!(name("android.intent.action.VIEW", Some("https")), None);
         assert_eq!(name("android.settings.WIFI_SETTINGS", None), Some("Settings"));
+        assert_eq!(name("com.android.keychain.CHOOSER", None), Some("Certificates"));
         assert_eq!(name("android.intent.action.DIAL", Some("tel")), None);
     }
 }
