@@ -7,6 +7,8 @@ export interface StartOptions {
   apk: string;
   /** Activity to open in place of the main one. */
   activity?: string;
+  /** Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the app has the address. */
+  adbPort?: number;
   /** Dark theme. */
   dark?: boolean;
   /** Dots per inch. */

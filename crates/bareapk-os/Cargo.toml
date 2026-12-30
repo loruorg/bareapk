@@ -41,5 +41,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_WindowsProgramming",
 ] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

@@ -1,6 +1,9 @@
 package com.bareapk;
 
-/** State of an app. The activity and the ABI can be null. */
+/**
+ * State of an app. The activity and the ABI can be null. {@code adb} is the address for {@code adb connect}, or null if the
+ * app was started without a port for it.
+ */
 public record Info(
         String packageName,
         String label,
@@ -13,7 +16,8 @@ public record Info(
         String orientation,
         boolean paused,
         String abi,
-        int apiLevel) {
+        int apiLevel,
+        String adb) {
     static Info read(Object value) {
         return new Info(
                 Json.text(value, "package"),
@@ -27,6 +31,7 @@ public record Info(
                 Json.text(value, "orientation"),
                 Json.bool(value, "paused"),
                 Json.text(value, "abi"),
-                Json.integer(value, "api_level"));
+                Json.integer(value, "api_level"),
+                Json.text(value, "adb"));
     }
 }

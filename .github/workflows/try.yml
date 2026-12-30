@@ -1,0 +1,37 @@
+name: try
+run-name: ${{ inputs.system }} ${{ inputs.command }}
+
+# Runs one command on a system that the author does not have at hand.
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Where to run it
+        type: choice
+        default: ubuntu-latest
+        options: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+      command:
+        description: Command for bash
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  try:
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ci
+          shared-key: try-${{ inputs.system }}
+      - run: bash -c "$COMMAND"
+        shell: bash
+        env:
+          COMMAND: ${{ inputs.command }}

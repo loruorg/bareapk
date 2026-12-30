@@ -133,6 +133,7 @@ impl Runtime {
             paused: false,
             abi: app.abi.clone(),
             api_level: self.session.device.api,
+            adb: None,
         }
     }
 
@@ -286,6 +287,7 @@ impl Engine for Runtime {
                 Reply::Shell { code, output }
             }
             Request::Stop => {
+                crate::web::end(&self.vm);
                 traffic::save(&self.vm, &self.session);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done

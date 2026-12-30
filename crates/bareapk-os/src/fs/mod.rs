@@ -33,6 +33,7 @@ pub(crate) enum Found {
 #[derive(Clone, Copy)]
 pub(crate) struct Caller<'a> {
     pub uid: u32,
+    pub gid: u32,
     pub groups: &'a [u32],
 }
 
@@ -286,10 +287,6 @@ impl Os {
     pub(crate) fn walk_at(&self, dir: Fd, path: &str, follow: bool) -> Result<Place> {
         let base = self.base_of(dir, path)?;
         self.walk(&base, path, follow)
-    }
-
-    pub(crate) fn caller(&self) -> Caller<'_> {
-        Caller { uid: self.identity.uid, groups: &self.identity.groups }
     }
 
     pub fn umask(&self, mask: Option<u32>) -> u32 {
@@ -644,7 +641,8 @@ impl Os {
 
     fn chmod_place(&self, place: &Place, mode: u32) -> Result<()> {
         let stat = self.stat_place(place)?;
-        if !place.fs.read_only() && self.identity.uid != 0 && stat.uid != self.identity.uid {
+        let uid = self.caller().uid;
+        if !place.fs.read_only() && uid != 0 && stat.uid != uid {
             return Err(Errno::EPERM);
         }
         place.fs.chmod(self, &place.rel, mode & 0o7777)?;
@@ -665,9 +663,10 @@ impl Os {
 
     fn may_own(&self, stat: &Stat, uid: u32, gid: u32) -> Result<()> {
         let same = |new: u32, old: u32| new == u32::MAX || new == old;
-        let groups = &self.identity.groups;
-        if same(uid, stat.uid)
-            && (same(gid, stat.gid) || stat.uid == self.identity.uid && groups.contains(&gid))
+        let caller = self.caller();
+        if caller.uid == 0
+            || same(uid, stat.uid)
+                && (same(gid, stat.gid) || stat.uid == caller.uid && caller.groups.contains(&gid))
         {
             return Ok(());
         }

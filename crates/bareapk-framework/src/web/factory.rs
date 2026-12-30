@@ -1,0 +1,143 @@
+//! `WebViewFactory`: how the platform gets its web views, and what belongs to all of them.
+
+use std::sync::Arc;
+
+use bareapk_vm::{Env, Kind, Ref, Registry, Thrown};
+
+use super::{Web, boolean, give, uri, view, web};
+use crate::java;
+
+const FACTORY: &str = "com/bareapk/web/Factory";
+/// The package that has the web view of a plain Android.
+const PACKAGE: &str = "com.android.webview";
+/// `Activity.RESULT_OK`.
+const OK: i32 = -1;
+
+type W = bareapk_vm::This<Arc<Web>>;
+
+pub(super) fn register(reg: &mut Registry) {
+    reg.class("android/webkit/WebViewFactory").replace(
+        "getProvider",
+        "()Landroid/webkit/WebViewFactoryProvider;",
+        provider,
+    );
+    reg.class("android/webkit/WebView")
+        .replace("getCurrentWebViewPackage", "()Landroid/content/pm/PackageInfo;", package)
+        .replace("disableWebView", "()V", |_: &Env| {});
+}
+
+/// The one provider of the process. It stays in the field where the platform keeps it.
+fn provider(env: &Env) -> Result<Ref, Thrown> {
+    const OWNER: &str = "android/webkit/WebViewFactory";
+    let known: Ref = env.static_field(OWNER, "sProviderInstance")?;
+    if !known.is_null() {
+        return Ok(known);
+    }
+    Kind::ensure(env, FACTORY, kind)?;
+    let made = env.new_of_kind(FACTORY, "()V", (), web(env))?;
+    env.set_static_field(OWNER, "sProviderInstance", made)?;
+    Ok(made)
+}
+
+fn kind() -> Kind<Arc<Web>> {
+    let interfaces =
+        ["android/webkit/WebViewFactoryProvider", "android/webkit/WebViewFactoryProvider$Statics"];
+    Kind::new(FACTORY, "java/lang/Object", &interfaces)
+        .method("getStatics", |w: &W, _: &Env| w.object())
+        .method("createWebView", |w: &W, env: &Env, view: Ref, access: Ref| {
+            view::create(env, w, view, access)
+        })
+        .method("getCookieManager", |_: &W, env: &Env| super::stores::cookie_manager(env))
+        .method("getWebStorage", |_: &W, env: &Env| super::stores::storage(env))
+        .method("getWebViewDatabase", |_: &W, env: &Env, _: Ref| super::stores::database(env))
+        .method("getGeolocationPermissions", |_: &W, env: &Env| super::stores::positions(env))
+        .method("getServiceWorkerController", |_: &W, env: &Env| super::stores::service_workers(env))
+        .method("getTracingController", |_: &W, env: &Env| super::stores::tracing(env))
+        .method("getTokenBindingService", |_: &W, _: &Env| Ref::NULL)
+        .method("getWebViewClassLoader", |_: &W, env: &Env| class_loader(env))
+        // The methods for all web views.
+        .method("getDefaultUserAgent", |w: &W, env: &Env, _: Ref| user_agent(env, w))
+        .method("findAddress", |_: &W, env: &Env, text: Option<String>| find_address(env, text))
+        .method("setWebContentsDebuggingEnabled", |_: &W, _: &Env, _: bool| {})
+        .method("freeMemoryForTests", |_: &W, _: &Env| {})
+        .method("enableSlowWholeDocumentDraw", |_: &W, _: &Env| {})
+        .method("clearClientCertPreferences", |_: &W, env: &Env, done: Ref| {
+            if done.is_null() { Ok(()) } else { env.call(done, "run", "()V", ()) }
+        })
+        // There is no list of dangerous pages on this device.
+        .method("initSafeBrowsing", |_: &W, env: &Env, _: Ref, done: Ref| {
+            give(env, done, boolean(env, false)?)
+        })
+        .method("setSafeBrowsingWhitelist", |_: &W, env: &Env, _: Ref, done: Ref| {
+            give(env, done, boolean(env, true)?)
+        })
+        .method("getSafeBrowsingPrivacyPolicyUrl", |_: &W, env: &Env| uri(env, "about:blank"))
+        .method("parseFileChooserResult", |_: &W, env: &Env, code: i32, data: Ref| chosen(env, code, data))
+}
+
+/// Libraries of apps look for the classes of the engine here.
+fn class_loader(env: &Env) -> Result<Ref, Thrown> {
+    super::support::prepare(env)?;
+    env.call_static("java/lang/ClassLoader", "getSystemClassLoader", "()Ljava/lang/ClassLoader;", ())
+}
+
+fn package(env: &Env) -> Result<Ref, Thrown> {
+    let version = web(env).version();
+    let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
+    java::set_text(env, info, "packageName", Some(PACKAGE))?;
+    java::set_text(env, info, "versionName", Some(&version))?;
+    // As the packages count: the third part of the version and two digits for the kind of the package.
+    let build: i32 = version.split('.').nth(2).and_then(|b| b.parse().ok()).unwrap_or_default();
+    env.set_field(info, "versionCode", build * 100_000 + 7)?;
+    let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
+    java::set_text(env, app, "packageName", Some(PACKAGE))?;
+    env.set_field(app, "enabled", true)?;
+    env.set_field(info, "applicationInfo", app)?;
+    Ok(info)
+}
+
+/// The name of the program that servers get.
+pub(super) fn user_agent(env: &Env, web: &Web) -> Result<String, Thrown> {
+    let text = |class: &str, name: &str| -> Result<String, Thrown> {
+        Ok(java::string(env, env.static_field(class, name)?)?.unwrap_or_default())
+    };
+    let release = text("android/os/Build$VERSION", "RELEASE")?;
+    let (model, id) = (text("android/os/Build", "MODEL")?, text("android/os/Build", "ID")?);
+    let version = web.version();
+    let state = web.session.device.state();
+    // Pages take a device for a phone when its short side is below 600 dp.
+    let short = state.display.width.min(state.display.height) * 160 / state.display.density.max(1);
+    let mobile = if short < 600 { "Mobile " } else { "" };
+    Ok(format!(
+        "Mozilla/5.0 (Linux; Android {release}; {model} Build/{id}; wv) AppleWebKit/537.36 (KHTML, like Gecko) \
+         Version/4.0 Chrome/{version} {mobile}Safari/537.36"
+    ))
+}
+
+fn find_address(env: &Env, text: Option<String>) -> Result<Ref, Thrown> {
+    let text = java::text(env, text.as_deref())?;
+    let descriptor = "(Ljava/lang/String;)Ljava/lang/String;";
+    env.call_static("android/webkit/FindAddress", "findAddress", descriptor, (text,))
+}
+
+/// The files that a file chooser has given back, or null.
+fn chosen(env: &Env, code: i32, data: Ref) -> Result<Ref, Thrown> {
+    if code != OK || data.is_null() {
+        return Ok(Ref::NULL);
+    }
+    let uris = env.ref_vec();
+    let clip: Ref = env.call(data, "getClipData", "()Landroid/content/ClipData;", ())?;
+    if !clip.is_null() {
+        for n in 0..env.call::<i32>(clip, "getItemCount", "()I", ())? {
+            let item: Ref = env.call(clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", (n,))?;
+            uris.push(env.call(item, "getUri", "()Landroid/net/Uri;", ())?);
+        }
+    } else {
+        let one: Ref = env.call(data, "getData", "()Landroid/net/Uri;", ())?;
+        if one.is_null() {
+            return Ok(Ref::NULL);
+        }
+        uris.push(one);
+    }
+    uris.to_array(env.find_class("android/net/Uri")?)
+}

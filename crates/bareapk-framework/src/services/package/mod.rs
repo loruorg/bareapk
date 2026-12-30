@@ -24,7 +24,7 @@ const SIGNATURE_MATCH: i32 = 0;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 18] = [
+const FEATURES: [&str; 19] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.ram.normal",
@@ -43,6 +43,7 @@ const FEATURES: [&str; 18] = [
     "android.software.input_methods",
     "android.software.print",
     "android.software.verified_boot",
+    "android.software.webview",
 ];
 /// OpenGL ES 3.2.
 const GL_ES: i32 = 0x3_0002;

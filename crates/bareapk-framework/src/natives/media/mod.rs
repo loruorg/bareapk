@@ -1,38 +1,54 @@
 //! `android.media`: sound and moving pictures.
 
-mod codecs;
+mod codec;
+pub(crate) mod codec_list;
+mod effect;
+mod events;
+pub(crate) mod extractor;
+pub(crate) mod format;
+mod image_reader;
+pub(crate) mod images;
+pub(crate) mod machine;
+pub(crate) mod microphone;
+pub(crate) mod muxer;
 mod player;
 mod policy;
 mod record;
+mod recorder;
 mod retriever;
-mod screen;
+pub(crate) mod screen;
 mod sound_pool;
-mod source;
-mod system;
+pub(crate) mod source;
+pub(crate) mod system;
 mod tones;
 mod track;
 
 pub(crate) use system::SPEAKER;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Weak};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_media::mixer::Mixer;
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_native::user;
-use bareapk_vm::{Env, Global, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 
 use crate::natives::graphics::bitmap::{self, NewBitmap};
-use crate::natives::os::looper;
 use crate::raw::nothing;
 use crate::screen::Picture;
 
 pub(super) fn register(reg: &mut Registry) {
-    codecs::register(reg);
+    codec::register(reg);
+    codec_list::register(reg);
+    effect::register(reg);
+    extractor::register(reg);
+    image_reader::register(reg);
+    muxer::register(reg);
     policy::register(reg);
     player::register(reg);
     record::register(reg);
+    recorder::register(reg);
     retriever::register(reg);
     sound_pool::register(reg);
     source::register(reg);
@@ -168,39 +184,29 @@ fn stream_of(env: &Env, attributes: Ref) -> Result<i32, Thrown> {
     if attributes.is_null() { Ok(3) } else { Ok(stream_for(env.field(attributes, "mUsage")?)) }
 }
 
-/// A Java object that hears about events, through a static method of its class with the usual five arguments. The weak
-/// reference of the object goes along.
-struct Listener {
-    vm: Weak<Vm>,
-    class: &'static str,
-    object: Arc<Global>,
-}
-
-impl Listener {
-    fn new(env: &Env, class: &'static str, object: Ref) -> Listener {
-        Listener { vm: Arc::downgrade(env.vm()), class, object: Arc::new(env.global(object)) }
-    }
-
-    /// Calls the method on the main thread. It only puts a message into the queue of the right one.
-    fn tell(&self, what: i32, first: i32, second: i32) {
-        let Some(main) = self.vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        let (class, object) = (self.class, self.object.clone());
-        main.post(move |env| {
-            let text = "(Ljava/lang/Object;IIILjava/lang/Object;)V";
-            env.call_static(
-                class,
-                "postEventFromNative",
-                text,
-                (object.get(env), what, first, second, Ref::NULL),
-            )
-        });
-    }
-}
-
 /// A part of a direct `ByteBuffer`. `None` when the buffer has no address or the part lies outside.
 fn direct_bytes(env: &Env, buffer: Ref, from: i32, count: i32) -> Result<Option<Vec<u8>>, Thrown> {
     let Some(at) = direct_place(env, buffer, from, count)? else { return Ok(None) };
     Ok(user::read_bytes(at, count as usize).ok())
+}
+
+/// A part of any `ByteBuffer`, counted from its start. `None` when the part lies outside.
+fn buffer_bytes(env: &Env, buffer: Ref, from: i32, count: i32) -> Result<Option<Vec<u8>>, Thrown> {
+    if buffer.is_null() || from < 0 || count < 0 {
+        return Ok(None);
+    }
+    let array = env.field::<Ref>(buffer, "hb")?;
+    if array.is_null() {
+        return direct_bytes(env, buffer, from, count);
+    }
+    let start = env.field::<i32>(buffer, "offset")?.max(0) as usize + from as usize;
+    let all = env.elements::<i8>(array)?;
+    if start + count as usize > all.len() {
+        return Ok(None);
+    }
+    let mut out = vec![0i8; count as usize];
+    all.read(start, &mut out);
+    Ok(Some(bytemuck::cast_vec(out)))
 }
 
 /// The address of a part of a direct `ByteBuffer`.

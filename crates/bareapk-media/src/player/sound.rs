@@ -1,6 +1,7 @@
 //! The thread that decodes the sound of a player.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{Shared, State};
@@ -24,6 +25,7 @@ fn track_for(shared: &Shared, pcm: &Pcm) -> Arc<Track> {
     let frames = (pcm.rate * BUFFER_MS / 1000) as usize;
     let options = Options { format, frames, group: shared.group, listener: None };
     let track = (*shared.mixer).as_ref().stream(options);
+    track.set_session(shared.session.load(Ordering::Relaxed));
     *slot = Some(track.clone());
     track
 }
