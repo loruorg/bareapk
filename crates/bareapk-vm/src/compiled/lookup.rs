@@ -168,6 +168,16 @@ impl Method {
         self.heat.load(Relaxed)
     }
 
+    /// The same without the mark that somebody has asked for code.
+    pub fn times_noted(&self) -> u32 {
+        self.heat() & !super::ASKED
+    }
+
+    /// Units of bytecode.
+    pub fn code_units(&self) -> usize {
+        self.code().map_or(0, |c| c.insns.len())
+    }
+
     /// The number of the method, which is its offset in the memory of the runtime.
     pub fn number(&self) -> u32 {
         self.id

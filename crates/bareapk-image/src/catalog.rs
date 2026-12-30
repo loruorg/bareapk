@@ -185,7 +185,8 @@ fn package(draft: Draft, licenses: &[License]) -> Result<Option<Package>> {
         return Ok(None);
     };
     let api = platform.split('.').next().and_then(|n| n.parse::<u32>().ok());
-    if api.is_none_or(|api| api < OLDEST_API) || draft.channel != "channel-0" {
+    let usable = |api: u32| api >= OLDEST_API || platform == abi.package_platform("");
+    if !api.is_some_and(usable) || draft.channel != "channel-0" {
         return Ok(None);
     }
     let bad = |what: &str| Error::malformed(WHAT, format!("{} has no {what}", draft.id));

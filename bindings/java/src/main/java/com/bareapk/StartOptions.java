@@ -62,6 +62,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Folder of this computer that the app sees as `/sdcard/Computer`. */
+    public StartOptions sharedFolder(String sharedFolder) {
+        values.put("shared_folder", sharedFolder);
+        return this;
+    }
+
     /** Split APKs of the same app. */
     public StartOptions splits(List<String> splits) {
         values.put("splits", splits);

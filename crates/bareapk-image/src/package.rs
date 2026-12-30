@@ -18,16 +18,30 @@ pub enum Abi {
     Arm64V8a,
     #[serde(rename = "x86_64")]
     X86_64,
+    /// 32-bit Arm. Packages with it end at Android 7, so it only adds libraries to a folder of a newer platform.
+    #[serde(rename = "armeabi-v7a")]
+    ArmeabiV7a,
 }
 
 impl Abi {
-    pub const ALL: [Self; 2] = [Self::Arm64V8a, Self::X86_64];
+    pub const ALL: [Self; 3] = [Self::Arm64V8a, Self::X86_64, Self::ArmeabiV7a];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Arm64V8a => "arm64-v8a",
             Self::X86_64 => "x86_64",
+            Self::ArmeabiV7a => "armeabi-v7a",
         }
+    }
+
+    /// The platform of the package that has the libraries for a folder of `platform`, for [`Catalog::find`](crate::Catalog::find).
+    pub fn package_platform(self, platform: &str) -> &str {
+        if self == Self::ArmeabiV7a { "24" } else { platform }
+    }
+
+    /// Names of the folder with libraries and of the dynamic linker on a device.
+    pub(crate) fn places(self) -> (&'static str, &'static str) {
+        if self == Self::ArmeabiV7a { ("lib", "linker") } else { ("lib64", "linker64") }
     }
 }
 
@@ -44,7 +58,7 @@ impl std::str::FromStr for Abi {
         Self::ALL
             .into_iter()
             .find(|abi| abi.name() == text)
-            .ok_or_else(|| Error::unsupported("processor type", format!("{text}; use arm64-v8a or x86_64")))
+            .ok_or_else(|| Error::unsupported("processor type", format!("{text}; use arm64-v8a, x86_64 or armeabi-v7a")))
     }
 }
 
@@ -147,7 +161,13 @@ impl OpenPackage {
         }
         for (name, disk) in parts {
             match name.as_str() {
-                "system" => tree.mount("/", fs::mount(disk)?),
+                "system" => {
+                    let files = fs::mount(disk)?;
+                    // Until Android 9 the partition is the folder itself.
+                    let names = files.list(&files.root()?)?;
+                    let old = names.iter().any(|(n, _)| n == "build.prop");
+                    tree.mount(if old { "/system" } else { "/" }, files);
+                }
                 "system_ext" | "product" => tree.mount(&format!("/{name}"), fs::mount(disk)?),
                 _ => {}
             }

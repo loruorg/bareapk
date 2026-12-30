@@ -37,6 +37,9 @@ enum Command {
         /// Android API level.
         #[arg(long, default_value_t = platform::DEFAULT_API)]
         api: u32,
+        /// Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a.
+        #[arg(long, value_name = "TYPE", conflicts_with = "package")]
+        abi: Option<bareapk_image::Abi>,
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
@@ -156,8 +159,8 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, package, accept_license } => {
-            setup::run(&runtime, api, &package, accept_license)
+        Command::Setup { api, abi, package, accept_license } => {
+            setup::run(&runtime, api, abi, &package, accept_license)
         }
         Command::Info { apk, json } => info(&apk, json),
         Command::Run(run) => open(&runtime, *run),

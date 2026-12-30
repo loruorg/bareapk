@@ -1,6 +1,7 @@
 //! Developer commands. Each command is one module.
 
 mod app_fixtures;
+mod apps;
 mod bindings;
 mod java_fixtures;
 mod native_fixtures;
@@ -13,8 +14,13 @@ use std::process::ExitCode;
 const COMMANDS: &[Command] = &[
     ("app-fixtures", "Build the apps of tests/fixtures/apps. Names pick some.", app_fixtures::run),
     (
+        "apps",
+        "Use real apps as the scripts of tests/apps say: `apps FOLDER [NAME...]`. Without a folder it prints its options.",
+        apps::run,
+    ),
+    (
         "bindings",
-        "Write the generated methods of the language packages. `--check` only compares.",
+        "Write the generated methods of the language packages. `--check` only compares, `--program FILE` is a finished `bareapk`.",
         bindings::run,
     ),
     (
