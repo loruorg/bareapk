@@ -140,7 +140,9 @@ fn kernel(
         }
     }
     if let Some(folder) = &app.unpacked {
-        config.mounts.push(Mount::host(app.library_dir(), HostFolder::read_only(folder)));
+        // An app can have a program among its libraries.
+        let folder = HostFolder { file_mode: 0o755, ..HostFolder::read_only(folder) };
+        config.mounts.push(Mount::host(app.library_dir(), folder));
     }
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
