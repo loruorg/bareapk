@@ -6,4 +6,5 @@
 pub mod browser;
 pub mod cookies;
 pub mod page;
+pub mod small;
 pub mod url;
