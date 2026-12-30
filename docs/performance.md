@@ -15,11 +15,11 @@ median of 200 frames in milliseconds. A display with 60 pictures per second leav
 
 | Threads | Apple M4 Max | Ryzen 9 7900X |
 |---|---|---|
-| 1 | 2.43 | 3.50 |
-| 2 | 1.39 | 1.87 |
-| 4 | 0.86 | 1.05 |
-| 6 | 0.70 | 0.83 |
-| 8 | 0.66 | 0.79 |
+| 1 | 2.43 | 3.36 |
+| 2 | 1.39 | 1.88 |
+| 4 | 0.86 | 1.02 |
+| 6 | 0.70 | 0.90 |
+| 8 | 0.66 | 0.78 |
 
 A session uses up to 8 threads for a frame. When only a part of the screen changes, only that part is drawn again.
 
@@ -29,18 +29,18 @@ Each operation fills the whole 1080 x 2400 screen on the Ryzen 9 7900X. The numb
 
 | Operation | 1 thread | 8 threads |
 |---|---|---|
-| One colour | 0.14 | 0.10 |
-| Half transparent colour | 0.81 | 0.19 |
-| Colour with the blend mode Multiply | 3.03 | 0.58 |
-| Linear gradient | 7.09 | 1.09 |
-| Radial gradient | 7.30 | 1.09 |
-| Bitmap, scaled to the screen | 8.07 | 1.09 |
-| Bitmap tiles, not scaled | 3.59 | 0.49 |
-| Bitmap tiles, scaled | 11.9 | 1.62 |
-| Bitmap tiles, turned | 43.7 | 5.96 |
-| AGSL shader | 13.8 | 2.40 |
-| Layer with an alpha value | 2.24 | 0.42 |
-| 60 lines of text | 1.45 | 0.41 |
+| One colour | 0.14 | 0.08 |
+| Half transparent colour | 0.81 | 0.16 |
+| Colour with the blend mode Multiply | 3.04 | 0.54 |
+| Linear gradient | 8.29 | 1.15 |
+| Radial gradient | 8.50 | 1.11 |
+| Bitmap, scaled to the screen | 7.86 | 1.47 |
+| Bitmap tiles, not scaled | 3.61 | 0.64 |
+| Bitmap tiles, scaled | 11.7 | 1.62 |
+| Bitmap tiles, turned | 43.6 | 5.95 |
+| AGSL shader | 15.0 | 1.99 |
+| Layer with an alpha value | 2.22 | 0.31 |
+| 60 lines of text | 1.47 | 0.41 |
 
 ## Java code of apps
 
