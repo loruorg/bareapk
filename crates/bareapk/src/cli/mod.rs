@@ -7,7 +7,7 @@ use std::{
 
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result,
-    Runtime, Theme, actions, platform, server,
+    Runtime, Theme, actions, platform, server, session,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -193,7 +193,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Session => {
             bareapk_mem::prepare_process();
-            bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
+            session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -248,19 +248,22 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);
     }
-    let app = app.start()?;
-    for event in app.events() {
-        match event {
-            Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {
-                println!("{} {}: {}", line.level.letter(), line.tag, line.message);
-            }
-            // A window opens it in the browser.
-            Event::OpenUrl { url } if run.headless => eprintln!("The app opens {url}"),
-            Event::OpenApp { path } => open_another(&path)?,
-            _ => {}
+    let (level, headless) = (run.log, run.headless);
+    // The app runs in this process. Nobody else controls it, and a second process would only take memory.
+    let reason = session::run_here(app.options()?, bareapk_framework::start, move |event| match event {
+        Event::Log(line) if level.is_some_and(|level| line.level >= level) => {
+            println!("{} {}: {}", line.level.letter(), line.tag, line.message);
         }
-    }
-    Ok(match app.wait() {
+        // A window opens it in the browser.
+        Event::OpenUrl { url } if headless => eprintln!("The app opens {url}"),
+        Event::OpenApp { path } => {
+            if let Err(failure) = open_another(&path) {
+                eprintln!("error: {failure}");
+            }
+        }
+        _ => {}
+    })?;
+    Ok(match reason {
         ExitReason::Stopped => ExitCode::SUCCESS,
         ExitReason::Finished { code } => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
         ExitReason::Crashed { trace } => {

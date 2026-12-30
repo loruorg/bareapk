@@ -45,8 +45,13 @@ pub struct FrameView<'a> {
 impl<'a> FrameView<'a> {
     /// A picture that is new everywhere.
     pub fn new(width: u32, height: u32, stride: usize, pixels: &'a [u8]) -> Self {
-        let damage = Bounds { left: 0, top: 0, right: width as i32, bottom: height as i32 };
-        Self { width, height, stride, pixels, damage }
+        let new = Self { width, height, stride, pixels, damage: Bounds::default() };
+        Self { damage: new.all(), ..new }
+    }
+
+    /// The whole picture as a rectangle.
+    pub fn all(&self) -> Bounds {
+        Bounds { left: 0, top: 0, right: self.width as i32, bottom: self.height as i32 }
     }
 
     /// Whether the pixels have the size that the other fields say.

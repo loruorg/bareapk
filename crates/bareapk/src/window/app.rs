@@ -29,7 +29,7 @@ use super::{
     orders::Orders,
     pointer::Pointers,
     saved::{File, Saved},
-    show::Screen,
+    show::{Screen, Step},
     view::{View, first_size},
 };
 
@@ -39,6 +39,8 @@ const BACK: i32 = 4;
 const PATIENCE: Duration = Duration::from_millis(1500);
 /// The app hears of a new size when it has not changed for this time, because it can start again for each.
 const SETTLE: Duration = Duration::from_millis(80);
+/// A window whose picture does not change for this time gives up memory.
+const REST: Duration = Duration::from_secs(2);
 /// A pinch with the wheel ends after this time without a step.
 const PINCH_END: Duration = Duration::from_millis(250);
 /// The change of size for one step of the wheel.
@@ -71,6 +73,9 @@ pub struct App {
     /// When the app hears of the size of the window.
     resize: Option<Instant>,
     end_pinch: Option<Instant>,
+    /// When to look whether the picture still changes, and how many pictures there were at the last look.
+    rest: Option<Instant>,
+    pictures: u64,
     hidden: bool,
     result: Option<Result<(), Failure>>,
 }
@@ -111,6 +116,8 @@ impl App {
             appear: None,
             resize: None,
             end_pinch: None,
+            rest: None,
+            pictures: 0,
             hidden: false,
             result: None,
         }
@@ -488,7 +495,12 @@ impl ApplicationHandler<Note> for App {
         match note {
             Note::Happened(event) => self.happened(event),
             Note::Ready(engine) => self.ready(engine),
-            Note::Shown => self.appear(),
+            Note::Shown(step) => {
+                if step == Step::First {
+                    self.appear();
+                }
+                self.rest = Some(Instant::now() + REST);
+            }
             Note::Icon(icon) => {
                 if let Some(window) = &self.window {
                     icon::show(window, &icon);
@@ -566,6 +578,14 @@ impl ApplicationHandler<Note> for App {
         if due(self.resize) {
             self.settle();
         }
+        if due(self.rest) {
+            let pictures = self.shared.screen.count();
+            let changes = std::mem::replace(&mut self.pictures, pictures) != pictures;
+            self.rest = changes.then(|| now + REST);
+            if !changes {
+                self.shared.screen.rest();
+            }
+        }
         if due(self.end_pinch) {
             self.end_pinch = None;
             let density = self.density();
@@ -574,7 +594,7 @@ impl ApplicationHandler<Note> for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        let next = [self.appear, self.resize, self.end_pinch].into_iter().flatten().min();
+        let next = [self.appear, self.resize, self.rest, self.end_pinch].into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 

@@ -161,6 +161,10 @@ impl Surface for Layer {
         Ok(())
     }
 
+    fn rest(&mut self) {
+        self.buffers[1 - self.turn] = None;
+    }
+
     fn moved(&mut self, place: Place, _: (u32, u32), scale: f64) -> bool {
         self.scale = scale;
         let area = self.frame(place);

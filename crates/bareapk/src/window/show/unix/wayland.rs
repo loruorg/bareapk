@@ -1,4 +1,4 @@
-//! Linux and other systems with X11 or Wayland: memory that the program and the display server share.
+//! Wayland: memory that the program and the compositor share.
 
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use softbuffer::{Context, Rect};
 use std::num::NonZeroU32;
 use winit::window::Window;
 
-use super::{
+use super::super::{
     super::view::Place,
     Surface,
     pixels::{Fit, touched},
@@ -37,7 +37,7 @@ impl Surface for Buffer {
             return Ok(());
         };
         let (from, to) = ((frame.width, frame.height), (place.width, place.height));
-        let all = FrameView::new(from.0, from.1, 0, &[]).damage;
+        let all = frame.all();
         let new = self.last.replace((place, window)) != Some((place, window)) || !self.fit.is_for(from, to);
         if new {
             self.fit = Fit::new(from, to);
