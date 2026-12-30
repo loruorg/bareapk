@@ -111,6 +111,7 @@ The folder appears under its name only when it is complete. `image.json` has `ve
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
 ## Memory of the process
@@ -248,8 +249,8 @@ The files are in the folder `start` of the platform, one for each version of a p
 that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
 natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
 Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
-if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
-images stay. The log and `info` of a session say if it has the image.
+if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The three newest
+images stay, and older ones as long as a session uses them. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
 An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
@@ -267,6 +268,12 @@ gets all classes at once. Else it links them one by one, as without an image.
   does not have.
 - A string that sessions have already before the app starts gets no fixed place. A literal exists only once in a session.
 - Classes lie away from their methods and fields. A session writes to each class that it starts, and to few methods.
+
+Each page of a mapped file costs the thread that needs it first a fault, and a start needs thousands of them: of the
+images, the DEX files and the program. On Linux a session that has all images writes a list of the pages that it has
+(`image/pages.rs`), and in the next start another thread brings these into the memory of the process. Pages that the
+session wrote to get their private copy in the same way. The list also has a part for all apps, beside the start image.
+Other systems do not tell which pages a process has. There the thread brings the images as a whole.
 
 ## Natives
 
