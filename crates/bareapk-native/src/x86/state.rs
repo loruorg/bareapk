@@ -42,6 +42,7 @@ pub fn set_register(c: &mut Cpu, v: u32) {
 /// Before guest code runs.
 pub fn enter(c: &mut Cpu) {
     set_register(c, c.host_flags);
+    c.fpcr |= cpu::FPCR_AH;
 }
 
 /// When it has stopped.
@@ -79,7 +80,7 @@ pub fn control(c: &Cpu) -> u32 {
 
 pub fn set_control(c: &mut Cpu, v: u32) {
     c.fpsr = NOTES.iter().filter(|(at, _)| v >> at & 1 != 0).fold(0, |s, (_, f)| s | f);
-    c.fpcr = turned(v >> ROUND & 3) << 22 | if v & FLUSH != 0 { cpu::FPCR_FZ } else { 0 };
+    c.fpcr = cpu::FPCR_AH | turned(v >> ROUND & 3) << 22 | if v & FLUSH != 0 { cpu::FPCR_FZ } else { 0 };
 }
 
 /// The control word of the older unit after a reset. The register for it has the difference from that.

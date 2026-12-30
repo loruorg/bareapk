@@ -47,7 +47,9 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
     let runtime = Arc::downgrade(vm);
     let libraries = move || runtime.upgrade().map(|vm| crate::guest::libraries(&vm)).unwrap_or_default();
     let abi = session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default();
-    let setup = Setup { start: Start { abi, ..Start::default() }, libraries: Box::new(libraries) };
+    let code_folder = Some(session.options.profile.join("app").join("code"));
+    let start = Start { abi, code_folder, ..Start::default() };
+    let setup = Setup { start, libraries: Box::new(libraries) };
     let jni = Arc::new(Jni::new(vm, setup));
     session.set_jni(jni.clone());
     vm.set_native_linker(Linker::new(jni));

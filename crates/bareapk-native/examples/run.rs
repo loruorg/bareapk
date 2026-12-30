@@ -1,8 +1,9 @@
 //! Runs a program of Android on this computer.
 //!
-//! `cargo run --release -p bareapk-native --example run -- --image DIR [--abi TYPE] [--interpret] program [arguments]`
+//! `cargo run --release -p bareapk-native --example run -- --image DIR [--abi TYPE] [--interpret] [--code DIR] program [arguments]`
 //!
 //! `program` is a file of the host. Its folder is `/data/local/tmp` in the guest, and libraries in it are found.
+//! `--code` keeps translations in a folder for the next run.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -29,11 +30,13 @@ fn main() -> ExitCode {
         abi = known;
     }
     let interpret_only = arguments.next_if(|a| a == "--interpret").is_some();
+    let code_folder = arguments.next_if(|a| a == "--code").and_then(|_| arguments.next()).map(PathBuf::from);
+    let start = Start { abi, interpret_only, code_folder, ..Start::default() };
     let (Some(image), Some(program)) = (image, arguments.next().map(PathBuf::from)) else {
-        eprintln!("usage: run --image DIR [--abi TYPE] [--interpret] program [arguments]");
+        eprintln!("usage: run --image DIR [--abi TYPE] [--interpret] [--code DIR] program [arguments]");
         return ExitCode::FAILURE;
     };
-    match run(image, abi, program, arguments.collect(), interpret_only) {
+    match run(image, program, arguments.collect(), start) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("error: {e}");
@@ -44,10 +47,9 @@ fn main() -> ExitCode {
 
 fn run(
     image: PathBuf,
-    abi: Abi,
     program: PathBuf,
     arguments: Vec<String>,
-    interpret_only: bool,
+    start: Start,
 ) -> Result<u8, Box<dyn std::error::Error>> {
     let program = program.canonicalize()?;
     let folder = program.parent().ok_or("the program has no folder")?;
@@ -59,7 +61,7 @@ fn run(
         package: "org.example".into(),
         app_dir: "/data/app/example".into(),
         apks: vec![],
-        abi: abi.name().into(),
+        abi: start.abi.name().into(),
     })?;
     config.mounts.push(Mount::host("/data/local/tmp", HostFolder::read_only(folder)));
     let os = Os::new(config)?;
@@ -89,13 +91,8 @@ fn run(
             }
         }));
     }
-    let start = Start {
-        abi,
-        environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())],
-        arguments,
-        interpret_only,
-        ..Start::default()
-    };
+    let start =
+        Start { environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())], arguments, ..start };
     let (process, exit) = Process::execute(os.clone(), &format!("/data/local/tmp/{name}"), &start)?;
     os.close_range(1, 2, false)?;
     for r in readers {
