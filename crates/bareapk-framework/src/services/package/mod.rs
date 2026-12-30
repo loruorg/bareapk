@@ -146,7 +146,7 @@ impl Packages {
         let found = self.intents.query(env, &self.session, kind, intent, kind_text.as_deref(), flags)?;
         let list = java::list(env, found, |m| m.resolve_info(env, &self.session, flags))?;
         if kind == ComponentKind::Activity {
-            for screen in crate::system::resolve(env, intent)? {
+            if let Some(screen) = crate::system::resolve(env, intent)? {
                 env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (resolve_info(env, screen)?,))?;
             }
         }

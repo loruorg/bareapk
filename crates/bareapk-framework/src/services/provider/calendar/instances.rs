@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn finds_skipped_and_doubled_times() {
-        let at = |month, day, hour| days_of(2024, month, day) * DAY + hour * 3600 + 1800;
+        let at = |month: i64, day: i64, hour: i64| days_of(2024, month, day) * DAY + hour * 3600 + 1800;
         // 02:30 does not exist on 31 March, and exists twice on 27 October.
         assert_eq!(Berlin.time("x", at(3, 31, 2)).unwrap_or_default(), utc(3, 31, 1) + 1_800_000);
         assert_eq!(Berlin.time("x", at(10, 27, 2)).unwrap_or_default(), utc(10, 27, 0) + 1_800_000);

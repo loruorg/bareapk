@@ -12,7 +12,7 @@ use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
-use self::instances::{Clocks, JavaClocks, device_zone, start_of_day};
+use self::instances::{JavaClocks, device_zone, start_of_day};
 use super::rows::{Condition, Row, Store, set, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::services::activity::broadcasts::broadcasts;

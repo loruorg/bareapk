@@ -73,6 +73,19 @@ launcher starts there. If the app is a launcher, `home` opens the app.
 The app has the whole screen. Start it with `system_bars` to get the bars of a phone: the time, the network and the battery above,
 and the buttons for back and home below.
 
+## Contacts, messages and calendar
+
+They belong to the profile and are empty at first, except for one calendar. The app fills them, or you do, with the command
+`content` of the action `shell`:
+
+```sh
+content insert --uri content://com.android.calendar/events --bind calendar_id:i:1 --bind title:s:Lunch \
+  --bind dtstart:l:1767265200000 --bind dtend:l:1767268800000 --bind eventTimezone:s:Europe/Berlin
+```
+
+A person needs a row in `content://com.android.contacts/raw_contacts` and one in `content://com.android.contacts/data` for each
+name and number.
+
 ## Events
 
 An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`, `resized`,
