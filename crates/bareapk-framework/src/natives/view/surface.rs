@@ -8,10 +8,12 @@ use std::sync::{Arc, Weak};
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
+use bareapk_os::Os;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
+use super::pace::Pace;
 use super::scale::scale;
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Picture, Screen};
@@ -46,6 +48,7 @@ pub(crate) struct Layer {
     pub listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
     pub taker: Mutex<Option<Taker>>,
+    pace: Pace,
 }
 
 /// A picture on its way to a surface.
@@ -110,6 +113,7 @@ impl Layer {
             by_hand: Mutex::default(),
             listener: Mutex::default(),
             taker: Mutex::default(),
+            pace: Pace::default(),
         }
     }
 
@@ -194,6 +198,14 @@ impl Target {
 
     pub fn hold(&self) {
         self.holders.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Waits until the screen can take the next picture of a thread that draws by itself.
+    pub fn wait_for_turn(&self, os: &Os) {
+        let goes_to_screen = self.layer.taker.lock().is_none() && self.layer.listener.lock().is_none();
+        if goes_to_screen {
+            self.layer.pace.wait(&self.session, os.monotonic_nanos());
+        }
     }
 
     /// Shows a picture of any size on the whole surface.

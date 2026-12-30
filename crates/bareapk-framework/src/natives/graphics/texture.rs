@@ -273,6 +273,9 @@ fn unlock_canvas(env: &Env, target: Peer<Target>, canvas: Ref) -> Result<(), Thr
         Arc::new(Picture { width: bitmap.width(), height: bitmap.height(), pixels })
     });
     target.present(picture);
+    // The object can be released while the thread waits.
+    let (own, os) = ((*target).clone(), env.vm().os().clone());
+    env.blocking(|| own.wait_for_turn(&os));
     Ok(())
 }
 
