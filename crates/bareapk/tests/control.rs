@@ -88,7 +88,8 @@ fn a_crash_and_an_exit_are_told_apart() {
     assert_eq!(failure.kind, FailureKind::Ended);
     assert!(matches!(app.wait(), ExitReason::Crashed { trace } if trace.contains("asked to crash")));
     let app = fixture.start();
-    assert!(app.shell("exit").is_err());
+    // The engine only knows that the app is gone. The failure names the reason all the same.
+    assert_eq!(app.shell("exit").unwrap_err().message, "the app has ended with code 7");
     assert_eq!(app.wait(), ExitReason::Finished { code: 7 });
 }
 
