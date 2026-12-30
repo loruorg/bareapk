@@ -1,5 +1,6 @@
 //! TCP and UDP. An address of the session itself is reached inside of it, everything else through the host.
 
+use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
@@ -19,6 +20,10 @@ use crate::abi::*;
 use crate::errno::{Errno, Result};
 use crate::file::{FileObject, Io, Stat, anon_stat};
 use crate::wait::{Attempt, WaitQueue};
+
+/// The ports for those who take any: the first one, and how many there are.
+const FIRST_FREE: u16 = 32_768;
+const FREE: u16 = 28_232;
 
 struct Bound {
     at: SocketAddr,
@@ -44,11 +49,19 @@ impl Bound {
 }
 
 /// The ports of the session.
-#[derive(Default)]
 pub(crate) struct Ports {
     tcp: Mutex<Vec<Bound>>,
     udp: Mutex<Vec<Bound>>,
     next: AtomicU16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        // A server for other computers has its port on this one too. Two sessions that begin at the same number would both want
+        // the same port.
+        let start = RandomState::new().hash_one(0) % u64::from(FREE);
+        Self { tcp: Mutex::default(), udp: Mutex::default(), next: AtomicU16::new(start as u16) }
+    }
 }
 
 impl Ports {
@@ -66,8 +79,8 @@ impl Ports {
             })
         };
         if new.at.port() == 0 {
-            let found = (0..28_232).any(|_| {
-                let port = 32_768 + self.next.fetch_add(1, Ordering::Relaxed) % 28_232;
+            let found = (0..FREE).any(|_| {
+                let port = FIRST_FREE + self.next.fetch_add(1, Ordering::Relaxed) % FREE;
                 new.at.set_port(port);
                 free(&new)
             });
