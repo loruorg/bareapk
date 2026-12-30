@@ -30,9 +30,9 @@ pub(crate) unsafe extern "C" fn leave() {
     let _ = (run, land);
 }
 
-/// Nobody gets there.
+/// Nobody gets there, so the contents do not matter.
 pub(crate) fn leave_stub() -> Vec<u8> {
-    vec![0]
+    vec![0; crate::compiled::helper::LEAVE]
 }
 
 macro_rules! record {

@@ -20,7 +20,6 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
-use crate::flow::is_call;
 use crate::operands::Bank;
 use crate::plan::Body;
 use crate::shape::{Shape, helper_signature, loop_signature};
