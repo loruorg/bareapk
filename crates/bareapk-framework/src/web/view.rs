@@ -58,6 +58,8 @@ pub(super) struct Known {
     /// The app has cleared the history, and what the page still tells about older entries does not count.
     pub is_clearing: bool,
     pub url: Option<String>,
+    /// The address that the app has asked for last, until something of it is there.
+    pub wanted: Option<String>,
     pub title: Option<String>,
     pub progress: i32,
     /// Size of the document in pixels.
@@ -252,7 +254,14 @@ impl View {
         if self.is_destroyed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        self.known.lock().is_loading = true;
+        {
+            let mut known = self.known.lock();
+            known.is_loading = true;
+            known.wanted = match &load {
+                Load::Url { url, .. } if !url.starts_with("data:") => Some(url.clone()),
+                _ => None,
+            };
+        }
         let page = self.page();
         let size = self.size(env)?;
         if size.width > 0 {
@@ -329,9 +338,8 @@ fn load_with_base(
     let base = base.filter(|b| !b.is_empty() && b != "about:blank");
     let mime = mime.filter(|m| !m.is_empty()).unwrap_or_else(|| "text/html".into());
     let mime = mime.split(';').next().unwrap_or_default().trim().to_owned();
-    if let Some(url) = base.as_ref().filter(|b| b.starts_with("data:")) {
+    if base.as_ref().is_some_and(|b| b.starts_with("data:")) {
         // As documented, such a base makes this the same as `loadData`.
-        let _ = url;
         return load_data(view, env, data, Some(mime), None);
     }
     let body = data.unwrap_or_default().into_bytes();
@@ -448,18 +456,14 @@ fn scroll_by_page(view: &V, env: &Env, down: bool, whole: bool) -> Result<bool, 
     Ok(to != y)
 }
 
-fn destroy(view: &V, env: &Env) -> Result<(), Thrown> {
-    if view.is_destroyed.swap(true, Ordering::AcqRel) {
-        return Ok(());
-    }
-    if let Some(page) = view.open_page() {
+fn destroy(view: &V, _: &Env) {
+    let was_destroyed = view.is_destroyed.swap(true, Ordering::AcqRel);
+    if let Some(page) = view.open_page().filter(|_| !was_destroyed) {
         page.close();
     }
-    let _ = env;
-    Ok(())
 }
 
-/// Tells an app about something that this engine does not do, once for each method in the list of missing ones.
+/// `saveWebArchive`: the page with all its parts as one file.
 fn archive(view: &V, env: &Env, name: Option<String>, is_folder: bool, callback: Ref) {
     let Some(name) = name else { return };
     let callback = (!callback.is_null()).then(|| env.global(callback));
@@ -561,15 +565,21 @@ fn loading(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
 fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     kind.method("getUrl", |view: &V, _: &Env| {
         let known = view.known.lock();
-        known.entries.get(known.current).map(|e| e.url.clone()).or_else(|| known.url.clone())
+        let shown = || known.entries.get(known.current).map(|e| e.url.clone());
+        known.wanted.clone().or_else(shown).or_else(|| known.url.clone())
     })
     .method("getOriginalUrl", |view: &V, _: &Env| {
         let known = view.known.lock();
         known.entries.get(known.current).map(|e| e.original_url.clone())
     })
+    // Without a title it is the address, and without a page it is empty. Apps rely on it that it is there.
     .method("getTitle", |view: &V, _: &Env| {
+        if view.is_destroyed.load(Ordering::Relaxed) {
+            return None;
+        }
         let known = view.known.lock();
-        known.title.clone().or_else(|| known.entries.get(known.current).map(|e| e.url.clone()))
+        let address = || known.entries.get(known.current).map(|e| e.url.clone());
+        Some(known.title.clone().or_else(address).unwrap_or_default())
     })
     .method("getFavicon", |_: &V, _: &Env| Ref::NULL)
     .method("getTouchIconUrl", |view: &V, _: &Env| view.known.lock().touch_icon.clone())
@@ -705,8 +715,8 @@ fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
                 page.clear_find();
             }
         })
-        .method("showFindDialog", |view: &V, env: &Env, text: Option<String>, _: bool| {
-            questions::find_dialog(view, env, text)
+        .method("showFindDialog", |view: &V, _: &Env, text: Option<String>, _: bool| {
+            questions::find_dialog(view, text)
         })
         .method("notifyFindDialogDismissed", |view: &V, _: &Env| {
             if let Some(page) = view.open_page() {

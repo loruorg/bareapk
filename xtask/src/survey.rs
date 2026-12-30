@@ -80,7 +80,15 @@ fn survey(folder: &Path, jobs: usize, names: &[String]) -> Result<()> {
         command
             // The program keeps its profiles in the folder for temporary files.
             .envs([("TMPDIR", &profiles), ("TMP", &profiles), ("TEMP", &profiles)])
-            .args(["--missing", "--seconds", &REST.to_string(), "--use", &steps.to_string(), "--image"])
+            .args([
+                "--offline",
+                "--missing",
+                "--seconds",
+                &REST.to_string(),
+                "--use",
+                &steps.to_string(),
+                "--image",
+            ])
             .arg(&image)
             .arg("--picture")
             .arg(out.join(format!("{name}{kind}.png")))

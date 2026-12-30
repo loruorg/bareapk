@@ -162,6 +162,16 @@ impl Connection {
 
     /// Sends a command and waits for its answer. Not for the thread that reads.
     pub fn call(&self, session: Option<&str>, method: &str, params: Value) -> Outcome {
+        self.call_within(PATIENCE, session, method, params)
+    }
+
+    pub fn call_within(
+        &self,
+        patience: Duration,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Outcome {
         let (tell, told) = sync_channel(1);
         self.send(
             session,
@@ -172,7 +182,7 @@ impl Connection {
                 let _ = tell.send(outcome);
             }),
         );
-        told.recv_timeout(PATIENCE).unwrap_or_else(|_| Err(format!("the browser does not answer {method}")))
+        told.recv_timeout(patience).unwrap_or_else(|_| Err(format!("the browser does not answer {method}")))
     }
 
     /// Ends the browser. Its pipe closes, and that is its order to stop.
