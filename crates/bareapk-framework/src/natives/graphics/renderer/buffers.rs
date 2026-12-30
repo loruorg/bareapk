@@ -53,7 +53,7 @@ impl Buffers {
         if area == all {
             sheet.fill(|pixels| scene.draw(pixels, (width, height), all));
         } else {
-            sheet.draw(|pixels| scene.draw(pixels, (width, height), area));
+            sheet.draw(area, |pixels| scene.draw(pixels, (width, height), area));
         }
         self.sheet = Some(sheet.clone());
         sheet

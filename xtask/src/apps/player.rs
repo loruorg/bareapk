@@ -213,7 +213,7 @@ impl<'a> Player<'a> {
 
     /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person.
     fn settle(&mut self) {
-        let _ = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": 1500 }));
+        let _ = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": 2500 }));
     }
 
     fn act(&mut self, action: &str, arguments: &Value) -> Result<Value, Refused> {
@@ -326,7 +326,7 @@ impl<'a> Player<'a> {
         }
     }
 
-    /// Loads the web address that a view shows, as another computer would. `path` is added to it.
+    /// Loads the web address of the app's server that a view shows. `path` is added to it.
     fn fetch(&mut self, arguments: &Value) -> Outcome {
         let node = self.do_action("wait_for", &json!({ "selector": arguments["selector"] }))?;
         let text = node["text"].as_str().unwrap_or_default();
@@ -339,7 +339,13 @@ impl<'a> Player<'a> {
         let more = arguments["path"].as_str().unwrap_or_default();
         let fail = |e: std::io::Error| format!("http://{url}{more}: {e}");
         let host = if host.contains(':') { host.to_owned() } else { format!("{host}:80") };
-        let mut server = TcpStream::connect(&host).map_err(fail)?;
+        let port = host.rsplit(':').next().and_then(|port| port.parse::<u16>().ok()).unwrap_or(80);
+        let info = self.do_action("info", &json!({}))?;
+        let open = info["open_ports"].as_array().into_iter().flatten().find(|open| open["app"] == port);
+        let own = open.and_then(|open| open["computer"].as_u64()).and_then(|port| u16::try_from(port).ok());
+        let own =
+            own.ok_or_else(|| format!("the app has no server on port {port}: {}", info["open_ports"]))?;
+        let mut server = TcpStream::connect(("127.0.0.1", own)).map_err(fail)?;
         server.set_read_timeout(Some(PATIENCE)).map_err(fail)?;
         let request = format!("GET /{path}{more} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         server.write_all(request.as_bytes()).map_err(fail)?;
@@ -417,15 +423,27 @@ impl<'a> Player<'a> {
 
     /// Taps a text field and deletes what is in it.
     fn clear(&mut self, arguments: &Value) -> Outcome {
-        let node = self.do_action("wait_for", arguments)?;
-        self.do_action("tap", arguments)?;
-        let count = node["text"].as_str().unwrap_or_default().chars().count();
-        // The end of the text, wherever the tap has put the cursor.
-        self.do_action("press_key", &json!({ "key": "123" }))?;
-        for _ in 0..count {
-            self.do_action("press_key", &json!({ "key": "delete" }))?;
+        const ROUNDS: usize = 3;
+        for round in 0..ROUNDS {
+            let node = self.do_action("wait_for", arguments)?;
+            // An empty field shows its hint.
+            let text =
+                node["text"].as_str().filter(|text| node["hint"].as_str() != Some(text)).unwrap_or_default();
+            if round == 0 {
+                self.do_action("tap", arguments)?;
+                // Some fields get the focus only with the next frame, and before that no key.
+                self.settle();
+            } else if text.is_empty() {
+                return Ok(Value::Null);
+            }
+            // The end of the text, wherever the tap has put the cursor.
+            self.do_action("press_key", &json!({ "key": "123" }))?;
+            for _ in text.chars() {
+                self.do_action("press_key", &json!({ "key": "delete" }))?;
+            }
+            self.settle();
         }
-        Ok(Value::Null)
+        Err("the text does not go away".into())
     }
 
     fn swipe(&mut self, node: &Value, direction: &str) -> Outcome {

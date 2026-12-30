@@ -1,0 +1,59 @@
+# Plays sounds that a person opens or shares. Its buttons are in the notification.
+apk com.martinmimigames.littlemusicplayer_15.apk
+sha256 0d8f33fb6f98e6d4996120848a6f6363b02df8ef01e1b1c04c982454948a3ba2
+
+tone Alpha.wav 440 6000
+tone Beta.wav 660 3000
+> start
+> wait_for text=Little Music Player
+> tap id=file_opener
+> tap text=Computer/
+> tap text~=Alpha
+> wait {"ms":1500}
+> notifications
+< Alpha.wav
+< Tap to pause
+> tap_notification {"id":1}
+> wait {"ms":300}
+> notifications
+< Tap to play
+> tap_notification {"id":1}
+> tap_notification {"id":1,"action":"loop"}
+> wait {"ms":300}
+> notifications
+< Tap to pause | looping
+> tap_notification {"id":1,"action":"loop"}
+> notifications
+~ looping
+# At its end the player goes away.
+> wait {"ms":6500}
+> notifications
+~ Alpha
+> send_intent {"action":"android.intent.action.VIEW","data":"file:///sdcard/Computer/Beta.wav","mime_type":"audio/wav"}
+> wait {"ms":1000}
+> notifications
+< Beta.wav
+> tap_notification {"id":1,"action":"Tap to close"}
+> wait {"ms":300}
+> notifications
+~ Beta
+# A text with an address is a sound too. This one is not there.
+> send_intent {"action":"android.intent.action.SEND","mime_type":"text/plain","extras":{"android.intent.extra.TEXT":"http://server.test/none.ogg"}}
+! Read error, try giving storage permission.
+
+> start
+> wait_for text=Little Music Player
+> rotate landscape
+> wait_for id=file_opener
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for id=file_opener
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for id=file_opener
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for id=file_opener
+> picture large

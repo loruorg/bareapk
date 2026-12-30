@@ -143,7 +143,9 @@ fn kernel(
         }
     }
     if let Some(folder) = &app.unpacked {
-        config.mounts.push(Mount::host(app.library_dir(), HostFolder::read_only(folder)));
+        // An app can have a program among its libraries.
+        let folder = HostFolder { file_mode: 0o755, ..HostFolder::read_only(folder) };
+        config.mounts.push(Mount::host(app.library_dir(), folder));
     }
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
@@ -206,14 +208,22 @@ pub(crate) fn start(
     let device = Device::new(&options, image.api);
     let app_locales =
         std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
-    device.change(|state| state.app_locales = app_locales);
+    let app_theme = crate::services::power::kept_theme(&options.profile);
+    device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
     let app =
         InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &app, &device, begin.as_ref())?;
     os.set_network_policy(network);
+    os.set_open_ports(crate::services::network::open_ports(options.open_ports));
     let session = Session::new(options, host, app, device, os.clone(), begin);
+    let hears = Arc::downgrade(&session);
+    os.set_port_sink(Box::new(move |ports| {
+        if let Some(session) = hears.upgrade() {
+            session.host.event(Event::OpenPorts { ports: crate::services::network::shown_ports(ports) });
+        }
+    }));
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();

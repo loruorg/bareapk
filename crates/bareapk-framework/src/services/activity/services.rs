@@ -7,11 +7,14 @@ use parking_lot::Mutex;
 
 use super::stack::Stack;
 use crate::java;
+use crate::services::notification;
 use crate::services::package::info;
 
 /// `Context.BIND_AUTO_CREATE`.
 const BIND_AUTO_CREATE: i64 = 1;
 const STATE_TOP: i32 = 2;
+/// `Service.STOP_FOREGROUND_REMOVE`.
+const STOP_FOREGROUND_REMOVE: i32 = 1;
 
 struct Connection {
     /// `IServiceConnection`.
@@ -39,7 +42,8 @@ struct Running {
     name: Arc<Global>,
     started: bool,
     last_start: i32,
-    foreground: bool,
+    /// ID of its notification.
+    foreground: Option<i32>,
     bindings: Vec<Binding>,
 }
 
@@ -102,7 +106,7 @@ impl Services {
             name: Arc::new(env.global(name)),
             started: false,
             last_start: 0,
-            foreground: false,
+            foreground: None,
             bindings: Vec::new(),
         });
         let compat = "android/content/res/CompatibilityInfo";
@@ -170,6 +174,9 @@ impl Services {
             at.map(|at| list.remove(at))
         };
         let Some(gone) = gone else { return Ok(()) };
+        if let Some(id) = gone.foreground {
+            notification::let_go(env, id, true)?;
+        }
         let thread = self.stack.thread(env);
         for binding in gone.bindings.iter().filter(|b| b.bound) {
             let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
@@ -352,9 +359,27 @@ impl Services {
         Ok(binder.map_or(Ref::NULL, |b| b.get(env)))
     }
 
-    pub fn set_foreground(&self, env: &Env, token: Ref, on: bool) {
-        if let Some(class) = self.class_of_token(env, token) {
-            self.with(&class, |s| s.foreground = on);
+    /// `startForeground`, or `stopForeground` without an ID.
+    pub fn set_foreground(
+        &self,
+        env: &Env,
+        token: Ref,
+        id: i32,
+        object: Ref,
+        flags: i32,
+    ) -> Result<(), Thrown> {
+        let Some(class) = self.class_of_token(env, token) else { return Ok(()) };
+        if id != 0 && object.is_null() {
+            return Err(env.throw("java/lang/IllegalArgumentException", "null notification"));
+        }
+        let new = (id != 0).then_some(id);
+        let old = self.with(&class, |s| std::mem::replace(&mut s.foreground, new)).flatten();
+        if new.is_some() {
+            notification::hold(env, id, object)?;
+        }
+        match old {
+            Some(old) => notification::let_go(env, old, new.is_some() || flags & STOP_FOREGROUND_REMOVE != 0),
+            None => Ok(()),
         }
     }
 
@@ -369,7 +394,7 @@ impl Services {
             env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
             java::set_text(env, out, "process", Some(process))?;
             env.set_field(out, "started", started)?;
-            env.set_field(out, "foreground", foreground)?;
+            env.set_field(out, "foreground", foreground.is_some())?;
             Ok(out)
         })
     }

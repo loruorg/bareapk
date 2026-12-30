@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::{N, Quad};
+use crate::shader::Filter;
 
 /// The numbers of `android.graphics.Gainmap`, for red, green and blue.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,7 +70,8 @@ impl GainMap {
     }
 
     /// The picture as it looks on a target that shows `headroom` times the light of white. `None` when that is the same.
-    pub(crate) fn applied(&self, base: &Bitmap, headroom: f32) -> Option<Bitmap> {
+    /// The map is read with the filter that the picture gets.
+    pub(crate) fn applied(&self, base: &Bitmap, headroom: f32, filter: Filter) -> Option<Bitmap> {
         let map = self.bitmap()?;
         let i = self.info();
         let share = (headroom.ln() - i.display_sdr.ln()) / (i.display_hdr.ln() - i.display_sdr.ln());
@@ -85,7 +87,7 @@ impl GainMap {
         };
         let out = base.converted(to)?;
         let (low, high) = (i.ratio_min.map(f32::ln), i.ratio_max.map(f32::ln));
-        let ways = [axis(out.width(), map.width()), axis(out.height(), map.height())];
+        let ways = [axis(out.width(), map.width(), filter), axis(out.height(), map.height(), filter)];
         {
             let light = Light::new(&map);
             let mut write = out.write();
@@ -110,11 +112,15 @@ impl GainMap {
 }
 
 /// For each pixel of a side the two pixels of the map around it, and the share of the second one.
-fn axis(own: u32, map: u32) -> Vec<(usize, usize, f32)> {
+fn axis(own: u32, map: u32, filter: Filter) -> Vec<(usize, usize, f32)> {
     let last = map as usize - 1;
     (0..own)
         .map(|v| {
-            let at = ((v as f32 + 0.5) * map as f32 / own as f32 - 0.5).max(0.0);
+            let middle = (v as f32 + 0.5) * map as f32 / own as f32;
+            let at = match filter {
+                Filter::Nearest => middle.floor(),
+                Filter::Linear => (middle - 0.5).max(0.0),
+            };
             let first = (at as usize).min(last);
             (first, (first + 1).min(last), at - first as f32)
         })
@@ -154,7 +160,7 @@ mod tests {
     use super::*;
     use crate::canvas::{Paint, Surface};
     use crate::color::{Color, ColorSpace, Transfer};
-    use crate::shader::{Filter, Shader, TileMode};
+    use crate::shader::{Shader, TileMode};
 
     #[test]
     fn a_map_works_on_bright_targets_only() {
@@ -180,5 +186,21 @@ mod tests {
         map.erase(Color::WHITE);
         assert!((shown(hlg) - 0.88).abs() < 0.01);
         assert!((shown(ColorSpace::SRGB) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_map_is_read_with_the_filter_of_the_picture() {
+        let base = Bitmap::new(ImageInfo::rgba(4, 1)).unwrap();
+        base.erase(Color::WHITE);
+        let map = Bitmap::new(ImageInfo::rgba(2, 1)).unwrap();
+        map.erase(Color::BLACK);
+        map.write().bytes_mut()[4..].fill(255);
+        let gain = GainMap::new(Some(map), GainInfo::default());
+        let shown = |filter: Filter| {
+            let out = gain.applied(&base, 5.0, filter).unwrap();
+            [0, 1, 2, 3].map(|x| (out.pixel(x, 0).unwrap().r * 100.0).round())
+        };
+        assert_eq!(shown(Filter::Nearest), [100.0, 100.0, 200.0, 200.0]);
+        assert_eq!(shown(Filter::Linear), [100.0, 119.0, 168.0, 200.0]);
     }
 }

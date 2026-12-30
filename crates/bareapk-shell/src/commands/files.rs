@@ -121,7 +121,7 @@ impl Copy {
             if !self.deep {
                 return Ok(report(env, "cp", from, Errno::EISDIR));
             }
-            if depth > 100 || env.path(to).starts_with(&format!("{}/", env.path(from))) {
+            if depth > 100 || env.named_path(to).starts_with(&format!("{}/", env.named_path(from))) {
                 return env.fail(1, format!("cp: '{to}' lies in '{from}'"));
             }
             if !is_folder(env, to)
