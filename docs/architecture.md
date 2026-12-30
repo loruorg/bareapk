@@ -77,6 +77,7 @@ image/
   input/                key layouts and key character maps
   lib/arm64-v8a/        bionic, `linker64`, libc++, and the public libraries of the platform
   lib/x86_64/           the same, when that package was added
+  lib/armeabi-v7a/      the same for 32-bit Arm, from Android 7, the last platform that has them
   etc/                  build.prop, permissions, sysconfig, compatconfig, public libraries, root certificates
   licenses/NOTICE.txt   licences of the software in the package
 ```
