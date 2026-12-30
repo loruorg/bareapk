@@ -38,7 +38,7 @@ pub(super) fn of(env: &Env) -> Arc<RenderThread> {
     let start = !std::mem::replace(&mut thread.queue.lock().started, true);
     if start {
         let (own, vm) = (thread.clone(), env.vm().clone());
-        let made = std::thread::Builder::new().name("RenderThread".into()).spawn(move || own.run(&vm));
+        let made = bareapk_mem::spawn("RenderThread", bareapk_mem::STACK, move || own.run(&vm));
         // Without the thread nothing is drawn. A host that has no thread left cannot run an app at all.
         made.expect("the host refuses a thread for drawing");
     }

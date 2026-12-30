@@ -34,8 +34,8 @@ pub mod session;
 pub use app::{App, Element, Events};
 pub use bareapk_control::{
     Bounds, Display, Event, ExitReason, Failure, FailureKind, Frame, Intent, IntentKind, IntentValue,
-    KeyAction, LogLevel, LogLine, Network, NotificationInfo, Orientation, PointerAction, Reply, Request,
-    SessionInfo, SessionOptions, Stats, Theme, ViewNode,
+    KeyAction, LogLevel, LogLine, MemoryPart, MemoryReport, MemorySite, Network, NotificationInfo,
+    Orientation, PointerAction, Reply, Request, SessionInfo, SessionOptions, Stats, Theme, ViewNode,
 };
 pub use key::Key;
 pub use package::AppPackage;

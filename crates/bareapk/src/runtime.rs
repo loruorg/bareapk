@@ -192,6 +192,13 @@ impl AppBuilder {
         self
     }
 
+    /// Notes which code asks for memory, so that [`App::memory`] can name it. The app gets slower.
+    #[must_use]
+    pub fn trace_memory(mut self, trace: bool) -> Self {
+        self.options.trace_memory = trace;
+        self
+    }
+
     /// The options that [`start`](Self::start) uses.
     pub fn options(&self) -> Result<SessionOptions> {
         let mut options = self.options.clone();

@@ -88,6 +88,7 @@ impl DexFile {
             let tables = sys::reserve(size).map_err(no_memory)?;
             // SAFETY: the range was reserved in the line above. Zeros are valid for each table.
             unsafe { sys::commit(tables, size).map_err(no_memory)? };
+            bareapk_mem::name_range(tables, size, "tables of DEX files");
             let (tables, strings) = (tables.cast::<Tables>(), zeros(dex.string_count() as usize));
             // SAFETY: the tables were made above. The boxed strings stay where they are when the box moves.
             unsafe { &*tables }.strings.store(strings.as_ptr().cast_mut(), Relaxed);

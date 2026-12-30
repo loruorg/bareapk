@@ -326,6 +326,7 @@ dependencies = [
  "bareapk-gfx",
  "bareapk-jit",
  "bareapk-media",
+ "bareapk-mem",
  "bareapk-native",
  "bareapk-os",
  "bareapk-pdf",
@@ -347,6 +348,7 @@ dependencies = [
 name = "bareapk-gfx"
 version = "0.1.0"
 dependencies = [
+ "bareapk-mem",
  "bytemuck",
  "gamut-av1",
  "gif",
@@ -394,6 +396,7 @@ name = "bareapk-jit"
 version = "0.1.0"
 dependencies = [
  "bareapk-dex",
+ "bareapk-mem",
  "bareapk-vm",
  "bytemuck",
  "cranelift-codegen",
@@ -423,6 +426,7 @@ name = "bareapk-native"
 version = "0.1.0"
 dependencies = [
  "bareapk-apk",
+ "bareapk-mem",
  "bareapk-os",
  "bareapk-vm",
  "libc",
@@ -469,6 +473,7 @@ dependencies = [
  "aes-gcm-siv",
  "bareapk-dex",
  "bareapk-jit",
+ "bareapk-mem",
  "bareapk-os",
  "bytemuck",
  "chacha20",

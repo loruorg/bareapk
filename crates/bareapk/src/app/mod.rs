@@ -11,8 +11,8 @@ use std::{
 };
 
 use bareapk_control::{
-    Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine, NotificationInfo,
-    Orientation, Reply, Request, SessionInfo, SessionOptions, Stats, Theme, ViewNode,
+    Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine, MemoryReport,
+    NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, Stats, Theme, ViewNode,
 };
 
 pub use self::element::Element;
@@ -100,6 +100,11 @@ impl App {
     /// Memory, processor time and frames.
     pub fn stats(&self) -> Result<Stats> {
         ask!(self, Request::Stats, Reply::Stats(stats) => stats)
+    }
+
+    /// What the memory of the session is used for.
+    pub fn memory(&self) -> Result<MemoryReport> {
+        ask!(self, Request::Memory, Reply::Memory(report) => report)
     }
 
     /// The present picture as a PNG file.

@@ -107,6 +107,9 @@ pub struct SessionOptions {
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[serde(default)]
     pub shared_folder: Option<PathBuf>,
+    /// Note which code asks for memory, for [`Request::Memory`](crate::Request::Memory). It makes the session slower.
+    #[serde(default)]
+    pub trace_memory: bool,
 }
 
 fn yes() -> bool {
@@ -131,6 +134,7 @@ impl SessionOptions {
             sound: None,
             grant_permissions: true,
             shared_folder: None,
+            trace_memory: false,
         }
     }
 }

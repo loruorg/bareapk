@@ -135,6 +135,9 @@ pub(crate) struct Started {
 }
 
 pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Started, Failure> {
+    if options.trace_memory {
+        bareapk_mem::trace_allocations();
+    }
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
@@ -150,9 +153,7 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
-    let thread = std::thread::Builder::new().name("main".into()).stack_size(MAIN_STACK);
-    thread
-        .spawn(move || main_thread(&own, os, &tell))
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })

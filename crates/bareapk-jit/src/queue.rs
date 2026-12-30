@@ -81,7 +81,7 @@ impl Jit {
         while threads.len() < self.options.threads.max(1) {
             let (shared, queue, options) = (self.shared.clone(), self.queue.clone(), self.options.clone());
             let work = move || Jit::work(&shared, &options, &queue);
-            match std::thread::Builder::new().name("compiler".into()).stack_size(STACK).spawn(work) {
+            match bareapk_mem::spawn("compiler", STACK, work) {
                 Ok(t) => threads.push(t),
                 // Without a thread, the interpreter runs all code.
                 Err(_) => break,

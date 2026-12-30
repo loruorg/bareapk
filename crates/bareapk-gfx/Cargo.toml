@@ -33,6 +33,7 @@ unicode-bidi.workspace = true
 zune-jpeg.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+bareapk-mem.workspace = true
 memmap2.workspace = true
 
 [lints]

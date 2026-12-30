@@ -18,6 +18,7 @@ aes.workspace = true
 aes-gcm.workspace = true
 aes-gcm-siv.workspace = true
 bareapk-dex.workspace = true
+bareapk-mem.workspace = true
 bareapk-os.workspace = true
 bytemuck.workspace = true
 chacha20.workspace = true

@@ -349,6 +349,13 @@ impl Pages {
         s.noted = None;
     }
 
+    /// All addresses that the heap has reserved.
+    pub fn range(&self) -> (usize, usize) {
+        let guard = self.lock.lock();
+        let s = self.state(&guard);
+        (s.maps as usize, self.address(s.limit) as usize)
+    }
+
     /// Pages in use, free pages with contents, and the number of the first page that was never used.
     pub fn count(&self) -> (usize, usize, usize) {
         let guard = self.lock.lock();

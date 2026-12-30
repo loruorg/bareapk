@@ -35,6 +35,12 @@ unsafe impl Sync for Space {}
 impl Space {
     pub fn new() -> io::Result<Space> {
         let base = reserve()?;
+        let name = |start: u32, end: u32, name| {
+            bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
+        };
+        name(META_START, HEAP_START, "data of classes");
+        name(HEAP_START, HEAP_LIMIT, "Java heap");
+        name(CODE_RUN, CODE_END, "machine code of Java methods");
         Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
     }
 
@@ -111,6 +117,7 @@ fn reserve() -> io::Result<*mut u8> {
 
 impl Drop for Space {
     fn drop(&mut self) {
+        bareapk_mem::forget_range(self.base, RESERVED);
         // SAFETY: the runtime that owns the space is gone, and with it all references.
         unsafe { sys::release(self.base, RESERVED + GUARD) }
     }
