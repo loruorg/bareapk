@@ -96,7 +96,17 @@ fn main() -> ExitCode {
         }
     };
     for request in requests {
-        match serde_json::from_str::<Request>(&request).map(|r| engine.handle(r)) {
+        let answer = serde_json::from_str::<Request>(&request).map(|r| {
+            // The app needs a moment until it can take one.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                match engine.handle(r.clone()) {
+                    Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                    answer => break answer,
+                }
+            }
+        });
+        match answer {
             Ok(Ok((reply, _))) => println!("{reply:?}"),
             Ok(Err(e)) => println!("the request failed: {e}"),
             Err(e) => println!("{request} is no request: {e}"),
