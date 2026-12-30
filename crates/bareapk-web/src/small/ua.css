@@ -1,0 +1,65 @@
+html, body, address, article, aside, blockquote, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption,
+figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, listing, main, menu, nav, ol, optgroup, p,
+plaintext, pre, search, section, summary, ul, xmp { display: block }
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title
+{ display: none }
+[hidden], dialog:not([open]), input[type=hidden] { display: none }
+body { margin: 8px }
+p, dl, blockquote, figure, pre, listing, xmp, plaintext, ul, ol, menu, dir { margin-top: 1em; margin-bottom: 1em }
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+dd { margin-left: 40px }
+ul, ol, menu, dir { padding-left: 40px }
+ul ul, ul ol, ul menu, ul dl, ol ul, ol ol, ol menu, ol dl, dl ul, dl ol, dl dl { margin-top: 0; margin-bottom: 0 }
+ol { list-style-type: decimal }
+ul, menu, dir { list-style-type: disc }
+ul ul, ol ul { list-style-type: circle }
+ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
+li { display: list-item }
+h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; font-weight: bold }
+h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; font-weight: bold }
+h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-weight: bold }
+h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em; font-weight: bold }
+h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold }
+b, strong, th { font-weight: bolder }
+i, em, cite, var, dfn, address { font-style: italic }
+u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
+tt, code, kbd, samp, pre, listing, xmp, plaintext { font-family: monospace }
+pre, listing, xmp, plaintext { white-space: pre }
+big { font-size: larger }
+small { font-size: smaller }
+sub { vertical-align: sub; font-size: smaller }
+sup { vertical-align: super; font-size: smaller }
+mark { background-color: #ff0; color: #000 }
+nobr { white-space: nowrap }
+center { text-align: -webkit-center }
+a:link { color: #0000ee; text-decoration: underline }
+abbr[title], acronym[title] { text-decoration: underline dotted }
+hr { border: 1px inset #808080; margin: 0.5em auto }
+q::before { content: "\201c" }
+q::after { content: "\201d" }
+summary { display: list-item; list-style-type: disclosure-closed; list-style-position: inside }
+details[open] > summary { list-style-type: disclosure-open }
+fieldset { border: 2px groove #c0c0c0; margin: 0 2px; padding: 0.35em 0.75em 0.625em }
+legend { padding: 0 2px }
+table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0 }
+caption { display: table-caption; text-align: -webkit-center }
+thead { display: table-header-group; vertical-align: middle }
+tbody { display: table-row-group; vertical-align: middle }
+tfoot { display: table-footer-group; vertical-align: middle }
+col { display: table-column }
+colgroup { display: table-column-group }
+tr { display: table-row; vertical-align: inherit }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px }
+th { text-align: -internal-center }
+img { display: inline-block }
+input, textarea, select, button { display: inline-block; box-sizing: border-box; font-size: 13.333px; font-weight: 400;
+  font-style: normal; font-family: sans-serif; letter-spacing: normal; line-height: normal; text-align: start;
+  text-indent: 0; text-transform: none; color: #000; background-color: #fff; border: 1px solid #767676;
+  border-radius: 2px; padding: 1px 2px; margin: 0; white-space: pre }
+textarea { font-family: monospace; padding: 2px; white-space: pre-wrap }
+button, input[type=button], input[type=submit], input[type=reset] { background-color: #efefef; padding: 1px 6px;
+  text-align: center }
+input[type=checkbox], input[type=radio] { margin: 3px 3px 3px 4px; width: 13px; height: 13px; padding: 0 }
+input[type=radio] { margin: 3px 3px 0 5px; border-radius: 50% }

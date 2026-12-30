@@ -8,13 +8,19 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.media.PlaybackParams;
 import android.media.VolumeShaper;
+import android.media.audiofx.BassBoost;
+import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.CountDownLatch;
@@ -44,12 +50,81 @@ public class Sound extends Activity {
                 fast();
                 shapes();
                 record();
+                effects();
+                file();
                 log("done");
             } catch (Throwable t) {
                 log("failed: " + t);
                 Log.e("SoundError", "failed", t);
             }
         }).start();
+    }
+
+    private void effects() {
+        MediaPlayer player = new MediaPlayer();
+        Equalizer e = new Equalizer(0, player.getAudioSessionId());
+        short[] range = e.getBandLevelRange();
+        log("equalizer " + e.getNumberOfBands() + " bands " + range[0] + " to " + range[1] + " at " + e.getCenterFreq((short) 2) / 1000
+                + " presets " + e.getNumberOfPresets() + " " + e.getPresetName((short) 9));
+        e.usePreset((short) 5);
+        log("level " + e.getBandLevel((short) 2) + " enabled " + e.getEnabled() + " " + e.setEnabled(true) + " " + e.getEnabled());
+        e.setBandLevel((short) 0, (short) -1000);
+        log("settings " + e.getProperties());
+        LoudnessEnhancer l = new LoudnessEnhancer(player.getAudioSessionId());
+        l.setTargetGain(700);
+        log("gain " + l.getTargetGain());
+        BassBoost b = new BassBoost(0, player.getAudioSessionId());
+        b.setStrength((short) 500);
+        log("bass " + b.getStrengthSupported() + " " + b.getRoundedStrength());
+        try {
+            e.setBandLevel((short) 9, (short) 0);
+        } catch (IllegalArgumentException x) {
+            log("no such band");
+        }
+        e.release();
+        l.release();
+        b.release();
+        player.release();
+    }
+
+    /** Records into files, and looks at them. */
+    private void file() throws Exception {
+        int[][] kinds = {{MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.AudioEncoder.AAC},
+            {MediaRecorder.OutputFormat.THREE_GPP, MediaRecorder.AudioEncoder.AMR_NB},
+            {MediaRecorder.OutputFormat.AAC_ADTS, MediaRecorder.AudioEncoder.AAC}};
+        for (int[] kind : kinds) {
+            File f = new File(getCacheDir(), "record");
+            MediaRecorder r = new MediaRecorder(this);
+            r.setAudioSource(MediaRecorder.AudioSource.MIC);
+            r.setOutputFormat(kind[0]);
+            r.setAudioEncoder(kind[1]);
+            r.setAudioSamplingRate(kind[1] == MediaRecorder.AudioEncoder.AAC ? 44100 : 8000);
+            r.setOutputFile(f.getPath());
+            CountDownLatch end = new CountDownLatch(1);
+            if (kind[0] == MediaRecorder.OutputFormat.AAC_ADTS) {
+                r.setMaxDuration(300);
+                r.setOnInfoListener((m, what, extra) -> {
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) end.countDown();
+                });
+            }
+            r.prepare();
+            r.start();
+            String how = kind[0] == MediaRecorder.OutputFormat.AAC_ADTS ? "limit " + end.await(5, TimeUnit.SECONDS) : "time";
+            if (end.getCount() > 0) Thread.sleep(400);
+            r.stop();
+            r.release();
+            MediaMetadataRetriever m = new MediaMetadataRetriever();
+            m.setDataSource(f.getPath());
+            long millis = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            log("recorded " + m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) + " " + how + " "
+                    + (millis > 200 && millis < 3000 ? "ok" : millis));
+            m.release();
+        }
+        try {
+            new MediaRecorder(this).start();
+        } catch (IllegalStateException e) {
+            log("not prepared");
+        }
     }
 
     private void devices() {

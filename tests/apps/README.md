@@ -16,15 +16,24 @@ apk com.example_1.apk
 sha256 0123…
 ```
 
-Then come files that the app finds in `/sdcard/Computer`, pages of a web server, and exceptions that a phone logs too. Lines with `|` are the content. `{server}` stands for the address of the server, `{host}` for the same without `http://`:
+Then come files that the app finds in `/sdcard/Computer`, the pages of servers, and exceptions that a phone logs too. Lines with `|` are the content:
 
 ```
 file notes/one.txt
 | First line
+tone music/a.wav 440 2000
+image photo.png 640 480
 serve /feed.xml application/xml
 | <link>{server}/one</link>
+serve POST https://api.example.org/items application/json 201
+| {"id": 7}
+header ETag: "a"
 allow java.net.UnknownHostException
 ```
+
+`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height.
+
+The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A page without a host belongs to `{server}`. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 
@@ -48,7 +57,10 @@ Words that only the scripts have:
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |
 | `read_file NAME` | content of a file in the shared folder |
+| `fetch SELECTOR` | loads the `http` address that a view shows, as another computer does. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
+
+`target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer.
 
 A script checks what a phone would show. It fails too when the log has an exception that no `allow` line names.

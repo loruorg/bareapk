@@ -22,6 +22,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod text;
+mod web;
 
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ pub use engine::Runtime;
 pub fn register(reg: &mut Registry) {
     natives::register(reg);
     guest::register(reg);
+    web::register(reg);
 }
 
 /// Starts an app. The call returns when its runtime exists and its main thread runs. `host` gets everything that happens

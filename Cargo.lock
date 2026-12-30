@@ -455,6 +455,7 @@ dependencies = [
  "bareapk-shell",
  "bareapk-sql",
  "bareapk-vm",
+ "bareapk-web",
  "bytemuck",
  "bytes",
  "icu_collator",
@@ -652,6 +653,20 @@ dependencies = [
  "sha2",
  "windows-sys 0.61.2",
  "x25519-dalek",
+]
+
+[[package]]
+name = "bareapk-web"
+version = "0.1.0"
+dependencies = [
+ "bareapk-gfx",
+ "base64 0.22.1",
+ "libc",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

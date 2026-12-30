@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>
+:root { --gap: 12px; --accent: #00695c }
+* { box-sizing: border-box }
+body { margin: 0; font: 15px/1.4 Roboto, sans-serif; background: #fafafa }
+header { display: flex; align-items: center; justify-content: space-between; padding: var(--gap); background: var(--accent); color: white }
+header h1 { font-size: 20px; margin: 0 }
+main { padding: var(--gap) }
+.card { background: #fff; border: 1px solid rgba(0,0,0,.12); border-radius: 8px; padding: 16px; margin-bottom: var(--gap); box-shadow: 0 1px 3px rgba(0,0,0,.2) }
+.row { display: flex; gap: 8px; flex-wrap: wrap }
+.chip { background: #e0f2f1; color: var(--accent); padding: 4px 10px; border-radius: 12px; font-size: 13px }
+.half { width: 50%; min-width: 120px; padding-right: 8px }
+.grow { flex: 1 1 100px; text-align: center; border: 2px solid #ccc; padding: 6px }
+@media (max-width: 500px) { .wide { display: none } }
+</style></head><body>
+<header><h1>Settings help</h1><span>v2</span><span class="wide">not on a phone</span></header>
+<main>
+<div class="card"><h2 style="margin:0 0 8px">Backup</h2><p style="margin:0">Your data is copied each night. You can change that in the settings of the app.</p></div>
+<div class="card"><div class="row"><span class="chip">one</span><span class="chip">two words</span><span class="chip">a third and longer one</span><span class="chip">four</span></div></div>
+<div class="row"><div class="grow">A</div><div class="grow">B<br>two lines</div><div class="grow" style="flex-grow:2">C</div></div>
+<div class="row" style="flex-direction:column;align-items:flex-end;height:120px;justify-content:center"><div>right</div><div class="half">half</div></div>
+</main></body></html>

@@ -143,7 +143,11 @@ pub(crate) struct Started {
     pub vm: Arc<Vm>,
 }
 
-pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Started, Failure> {
+pub(crate) fn start(
+    options: SessionOptions,
+    host: Arc<dyn EngineHost>,
+    compiler: bareapk_jit::Options,
+) -> Result<Started, Failure> {
     if options.trace_memory {
         bareapk_mem::trace_allocations();
     }
@@ -168,13 +172,18 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
-    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, &tell))
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, compiler, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })
 }
 
-fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc<Vm>, Failure>>) {
+fn main_thread(
+    session: &Arc<Session>,
+    os: Arc<Os>,
+    compiler: bareapk_jit::Options,
+    tell: &SyncSender<Result<Arc<Vm>, Failure>>,
+) {
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
@@ -190,7 +199,7 @@ fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), bareapk_jit::Options::default()) {
+    if let Err(error) = bareapk_jit::install(env.vm(), compiler) {
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }
@@ -216,6 +225,7 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
+    env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
 }

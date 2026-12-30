@@ -64,6 +64,11 @@ impl Sheet {
         pixels
     }
 
+    /// The present picture, for somebody who keeps it.
+    pub fn copy(&self) -> Picture {
+        Picture { width: self.width, height: self.height, pixels: self.look().to_vec() }
+    }
+
     pub fn look(&self) -> Look<'_> {
         let guard = self.pixels.read();
         match &*guard {

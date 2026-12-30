@@ -25,6 +25,7 @@ bareapk-pdf.workspace = true
 bareapk-shell.workspace = true
 bareapk-sql.workspace = true
 bareapk-vm.workspace = true
+bareapk-web.workspace = true
 bytemuck.workspace = true
 bytes.workspace = true
 icu_collator.workspace = true

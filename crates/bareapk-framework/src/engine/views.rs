@@ -20,14 +20,23 @@ pub(super) fn each_root(env: &Env, each: impl FnMut(Ref) -> Result<(), Thrown>) 
 }
 
 pub(super) fn tree(env: &Env) -> Result<Vec<ViewNode>, Thrown> {
+    let windows = crate::services::window::windows(env);
     let mut out = Vec::new();
     each_root(env, |root| {
-        if env.call::<bool>(root, "isShown", "()Z", ())? {
-            out.push(view(env, root, 0)?);
+        if !env.call::<bool>(root, "isShown", "()Z", ())? {
+            return Ok(());
+        }
+        let owner: Ref = env.call(root, "getViewRootImpl", "()Landroid/view/ViewRootImpl;", ())?;
+        // Between its removal and its end, a view has no window.
+        if !owner.is_null()
+            && let Some(height) = windows.height(env, env.field(owner, "mWindow")?)?
+        {
+            out.push((height, view(env, root, 0)?));
         }
         Ok(())
     })?;
-    Ok(out)
+    out.sort_by_key(|(height, _)| *height);
+    Ok(out.into_iter().map(|(_, node)| node).collect())
 }
 
 fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {

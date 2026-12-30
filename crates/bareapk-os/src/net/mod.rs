@@ -10,6 +10,7 @@ mod netlink;
 mod options;
 mod policy;
 mod system;
+mod traffic;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,6 +27,7 @@ pub use address::{SockAddr, UnixAddr};
 pub use interfaces::Interface;
 pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind};
 pub use system::{LogLine, LogSink};
+pub use traffic::Traffic;
 
 pub(crate) use local::LocalNames;
 use local::{Endpoint, Flavor, UnixSocket};
@@ -59,6 +61,7 @@ pub(crate) struct Net {
     pub reactor: Mutex<std::sync::Weak<host::Reactor>>,
     pub known: interfaces::Known,
     pub system: system::Sockets,
+    pub traffic: traffic::Counters,
 }
 
 /// One message on its way through a socket.

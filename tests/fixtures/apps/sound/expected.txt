@@ -21,4 +21,14 @@ Sound: too fast
 Sound: shape 0.0 to 1.0
 Sound: record 1280 state 1
 Sound: read 4800 in ok state 3
+Sound: equalizer 5 bands -1500 to 1500 at 910 presets 10 Rock
+Sound: level 900 enabled false 0 true
+Sound: settings Equalizer;curPreset=-1;numBands=5;band1Level=-1000;band2Level=100;band3Level=900;band4Level=300;band5Level=0
+Sound: gain 700.0
+Sound: bass true 500
+Sound: no such band
+Sound: recorded audio/mp4 time ok
+Sound: recorded audio/mp4 time ok
+Sound: recorded audio/aac-adts limit true ok
+Sound: not prepared
 Sound: done

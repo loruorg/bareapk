@@ -237,7 +237,7 @@ pub struct Method {
     pub(crate) heat: AtomicU32,
     /// A subclass has another method in its place.
     pub(crate) is_overridden: AtomicBool,
-    /// The offset of the machine code for calls from machine code, or zero.
+    /// The offset of the machine code for calls from machine code. Without any, it is [`LEAVE`](crate::mem::space::LEAVE).
     pub(crate) compiled: AtomicU32,
     /// The number of the [`Unit`](crate::compiled::Unit). Set before the kind says that there is machine code.
     pub(crate) unit: AtomicU32,

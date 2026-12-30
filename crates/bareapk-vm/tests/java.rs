@@ -5,54 +5,16 @@
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_jit::Options as Jit;
-use bareapk_os::{HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
 
-/// Collects what a program prints.
-#[derive(Clone, Default)]
-struct Printed(Arc<Mutex<Vec<u8>>>);
-
-impl Printed {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
-impl Write for Printed {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn session(image: &Path, programs: &Path, out: &Printed) -> Result<Arc<Os>, bareapk_os::Errno> {
-    let mut config = OsConfig::default();
-    for (at, path) in [
-        ("/system/etc", image.join("etc")),
-        ("/system/framework", image.join("framework")),
-        ("/apex/com.android.i18n/etc/icu", image.join("icu")),
-        ("/apex/com.android.tzdata/etc/tz", image.join("tz/tz")),
-        ("/apex/com.android.tzdata/etc/icu", image.join("tz/icu")),
-        ("/data/app/test", programs.into()),
-    ] {
-        config.mounts.push(Mount::host(at, HostFolder::read_only(path)));
-    }
-    let os = Os::new(config)?;
-    os.open_stream(Some(Box::new(std::io::empty())), None, "stdin")?;
-    os.open_stream(None, Some(Box::new(out.clone())), "stdout")?;
-    os.open_stream(None, Some(Box::new(out.clone())), "stderr")?;
-    Ok(os)
-}
+mod common;
+use common::{Printed, registry, session};
 
 /// Who runs the code.
 #[derive(Default)]
@@ -84,17 +46,6 @@ fn make_ahead(env: &Env, seed: usize) -> Result<(), Box<dyn std::error::Error>> 
 fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String, String> {
     let out = Printed::default();
     let os = session(image, programs, &out).map_err(|e| e.message().to_string())?;
-    let mut registry = Registry::new();
-    bareapk_vm::natives::register(&mut registry);
-    // The core libraries use these parts of the framework, whose natives are in another crate.
-    registry
-        .class("android/os/SystemClock")
-        .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
-    registry.class("android/util/StatsLog").method(
-        "writeImpl",
-        "([BII)V",
-        |_: &Env, _: Ref, _: i32, _: i32| {},
-    );
     let mut options = Options::new(image, os);
     // Machine code can keep a dead object until its method ends. With all methods compiled, that is also true for a `main`
     // that has just used up all memory.
@@ -102,7 +53,7 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.heap_max = if is_eager { 768 << 20 } else { 256 << 20 };
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
-    let env = Vm::start(options, registry).map_err(|e| e.to_string())?;
+    let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }

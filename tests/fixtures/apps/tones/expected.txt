@@ -1,0 +1,66 @@
+Tones: bad format AAUDIO_ERROR_INVALID_FORMAT
+Tones: open AAUDIO_OK
+Tones: delete 0
+Tones: rate 44100 channels 1 format 1 direction 0 usage 14
+Tones: AAUDIO_STREAM_STATE_OPEN burst 1 size 1
+Tones: start 0
+Tones: start again AAUDIO_ERROR_INVALID_STATE
+Tones: wrote 44100 ok
+Tones: stamp 0 1 1
+Tones: no change AAUDIO_ERROR_TIMEOUT
+Tones: AAUDIO_STREAM_STATE_PAUSED 1
+Tones: flush 0
+Tones: again 4410
+Tones: stop 0
+Tones: AAUDIO_STREAM_STATE_STOPPED wrote 48510
+Tones: close 0
+Tones: turn of 480
+Tones: gave 24000 in 50 turns, other thread 1, AAUDIO_STREAM_STATE_STOPPED
+Tones: time ok
+Tones: close 0
+Tones: microphone AAUDIO_OK
+Tones: read 3200 ok
+Tones: pause AAUDIO_ERROR_UNIMPLEMENTED
+Tones: stop 0
+Tones: close 0
+Tones: engine 0
+Tones: realize 0
+Tones: interface 0
+Tones: mix 0
+Tones: realize 0
+Tones: player 0
+Tones: configuration 0
+Tones: set 0
+Tones: early 1
+Tones: realize 0
+Tones: interfaces 0 0 0 no seek 12
+Tones: volume -600 too loud 2
+Tones: enqueue 0 0 full 7
+Tones: play 0
+Tones: buffers 5 left 0 index 5 ok
+Tones: cleared 0 at 0 length ffffffff
+Tones: file 0
+Tones: realize 0
+Tones: events 101 length 500 state 2 ok
+Tones: recorder 0
+Tones: realize 0
+Tones: recorded 2 ok
+Tones: format 1 7 1099511627776 1.5 audio/x abc 3
+Tones: other kind 0 no value 0
+Tones: encoder 0
+Tones: start 0
+Tones: muxer 0 stop 0
+Tones: delete 0
+Tones: open 0
+Tones: tracks 1
+Tones: decoder for audio/mp4a-latm 0
+Tones: heard 1
+Tones: own source 0
+Tones: decoder for audio/mp4a-latm 0
+Tones: callback 0
+Tones: heard 1 form 1 read 1
+Tones: reader 0
+Tones: window 0 nothing -30001
+Tones: image 0 after a call 1
+Tones: 20x10 planes 1 color ff112233 size 1
+Tones: end

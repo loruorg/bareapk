@@ -2,6 +2,9 @@
 
 use serde_json::{Value, json};
 
+use super::make;
+use super::server::HOST;
+
 /// What one app has to do.
 #[derive(Debug, Default, PartialEq)]
 pub struct Script {
@@ -17,17 +20,57 @@ pub struct Script {
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct File {
     pub name: String,
-    pub content: String,
+    pub content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Content {
+    /// It can have the address of the web server in it.
+    Text(String),
+    Bytes(Vec<u8>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
+    pub method: String,
+    pub is_secure: bool,
+    pub host: String,
+    /// With the question, when the page answers only this one.
     pub path: String,
     pub mime_type: String,
+    pub status: u16,
+    /// `Name: value`.
+    pub headers: Vec<String>,
     pub content: String,
+}
+
+impl Page {
+    /// Reads `[METHOD] ADDRESS [TYPE] [STATUS]`. An address can be only a path.
+    fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split_whitespace().peekable();
+        let is_method = |w: &&str| w.bytes().all(|b| b.is_ascii_uppercase());
+        let method = words.next_if(is_method).unwrap_or("GET").to_owned();
+        let address = words.next()?;
+        let (is_secure, rest) = match address.split_once("://") {
+            Some((scheme, rest)) => (scheme == "https", rest),
+            None => (false, address),
+        };
+        let at = rest.find('/')?;
+        let host = if at == 0 { HOST } else { &rest[..at] };
+        Some(Self {
+            method,
+            is_secure,
+            host: host.to_owned(),
+            path: rest[at..].to_owned(),
+            mime_type: words.next().unwrap_or("text/plain").to_owned(),
+            status: words.next().map_or(Some(200), |s| s.parse().ok())?,
+            headers: Vec::new(),
+            content: String::new(),
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -52,7 +95,7 @@ pub enum What {
 fn main_argument(name: &str) -> Option<&'static str> {
     Some(match name {
         "tap" | "long_press" | "wait_for" | "find" | "gone" | "scroll_to" | "swipe_left" | "swipe_right"
-        | "swipe_up" | "swipe_down" | "clear" => "selector",
+        | "swipe_up" | "swipe_down" | "clear" | "fetch" => "selector",
         "press_key" => "key",
         "type_text" | "set_clipboard" => "text",
         "open_url" => "url",
@@ -92,7 +135,10 @@ impl Script {
             if let Some(more) = line.strip_prefix('|') {
                 let more = more.strip_prefix(' ').unwrap_or(more);
                 let content = match block {
-                    Some(Block::File) => out.files.last_mut().map(|f| &mut f.content),
+                    Some(Block::File) => out.files.last_mut().and_then(|f| match &mut f.content {
+                        Content::Text(text) => Some(text),
+                        Content::Bytes(_) => None,
+                    }),
                     Some(Block::Page) => out.pages.last_mut().map(|p| &mut p.content),
                     None => None,
                 };
@@ -123,17 +169,31 @@ impl Script {
                     continue;
                 }
                 "file" => {
-                    out.files.push(File { name: rest.into(), content: String::new() });
+                    out.files.push(File { name: rest.into(), content: Content::Text(String::new()) });
                     block = Some(Block::File);
                     continue;
                 }
+                "tone" | "image" => {
+                    let wrong = || fail(format!("`{word}` needs a name and two numbers"));
+                    let parts: Vec<&str> = rest.rsplitn(3, ' ').collect();
+                    let [second, first, name] = parts[..] else { return Err(wrong()) };
+                    let number = |text: &str| text.parse::<u32>().map_err(|_| wrong());
+                    let (first, second) = (number(first)?, number(second)?);
+                    let content =
+                        if word == "tone" { make::tone(first, second) } else { make::image(first, second)? };
+                    out.files.push(File { name: name.into(), content: Content::Bytes(content) });
+                    continue;
+                }
                 "serve" => {
-                    let (path, mime_type) = rest.split_once(' ').unwrap_or((rest, "text/plain"));
-                    out.pages.push(Page {
-                        path: path.into(),
-                        mime_type: mime_type.trim().into(),
-                        content: String::new(),
-                    });
+                    let page = Page::parse(rest);
+                    out.pages.push(page.ok_or_else(|| fail("a page needs a path or an address".into()))?);
+                    block = Some(Block::Page);
+                    continue;
+                }
+                "header" => {
+                    let page = out.pages.last_mut();
+                    let page = page.ok_or_else(|| fail("`header` belongs to a line with `serve`".into()))?;
+                    page.headers.push(rest.into());
                     block = Some(Block::Page);
                     continue;
                 }
@@ -175,13 +235,18 @@ mod tests {
     #[test]
     fn reads_all_kinds_of_lines() {
         let s = script(
-            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\nserve /x text/html\n| <p>\n\
+            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\ntone my tone.wav 440 10\nserve /x text/html\n| <p>\n\
              > start {\"dark\":true}\n> tap text=A & class=Button\n< \"checked\":true\n~ no\n! \"text\":\"Saved\"\n> set_theme dark\n",
         )
         .unwrap();
         assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
-        assert_eq!(s.files, [File { name: "a.txt".into(), content: "one\n\ntwo\n".into() }]);
+        assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
+        assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
         assert_eq!((s.pages[0].mime_type.as_str(), s.pages[0].content.as_str()), ("text/html", "<p>\n"));
+        let page = Page::parse("POST https://a.example/b?c=1 application/json 201").unwrap();
+        assert_eq!((page.method.as_str(), page.is_secure, page.host.as_str()), ("POST", true, "a.example"));
+        assert_eq!((page.path.as_str(), page.status), ("/b?c=1", 201));
+        assert!(Page::parse("https://a.example").is_none() && Page::parse("/a text/html x").is_none());
         let request = |name: &str, arguments| What::Do { name: name.into(), arguments };
         let steps: Vec<&What> = s.steps.iter().map(|s| &s.what).collect();
         assert_eq!(*steps[0], request("start", json!({ "dark": true })));
@@ -190,7 +255,7 @@ mod tests {
         assert_eq!(*steps[3], What::Answer { part: "no".into(), present: false });
         assert_eq!(*steps[4], What::Event { part: "\"text\":\"Saved\"".into() });
         assert_eq!(*steps[5], request("set_theme", json!({ "dark": true })));
-        assert_eq!(s.steps[0].line, 11);
+        assert_eq!(s.steps[0].line, 12);
     }
 
     #[test]
