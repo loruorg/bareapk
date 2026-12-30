@@ -401,11 +401,6 @@ impl Env {
     pub(crate) fn clear_notified(&self) {
         self.shared.lock().notified = false;
     }
-
-    /// Sleeps until the time or an interrupt.
-    pub(crate) fn sleep_until(&self, until: Instant) -> Woken {
-        self.wait_gate(Some(until), |_| false, true)
-    }
 }
 
 impl Vm {

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::lang::deadline;
 use crate::object::Ref;
-use crate::thread::{Activity, Woken};
+use crate::thread::Activity;
 use crate::{Attached, Env, Registry, Thrown, Vm};
 
 /// The smallest stack of a thread for code of the host. Bytecode has a stack of its own.
@@ -209,7 +209,9 @@ fn status(env: &Env, this: Ref, started: bool) -> i32 {
     }
 }
 
-fn sleep(env: &Env, _lock: Ref, ms: i64, ns: i32) -> Result<(), Thrown> {
+/// The Java code holds `lock`, the lock of this thread, and expects that it is free during the sleep. `Thread.join`
+/// waits for it.
+fn sleep(env: &Env, lock: Ref, ms: i64, ns: i32) -> Result<(), Thrown> {
     if ms < 0 || !(0..1_000_000).contains(&ns) {
         return Err(env.throw_argument(&format!("timeout value is negative or too large: {ms} {ns}")));
     }
@@ -219,11 +221,7 @@ fn sleep(env: &Env, _lock: Ref, ms: i64, ns: i32) -> Result<(), Thrown> {
     }
     // A time that never comes still ends with an interrupt.
     let until = deadline(ms, ns).unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(1 << 30));
-    if env.sleep_until(until) == Woken::Interrupted {
-        env.shared.interrupted.store(false, SeqCst);
-        return Err(env.throw("java/lang/InterruptedException", ""));
-    }
-    Ok(())
+    env.monitor_wait(lock, Some(until))
 }
 
 impl Vm {
