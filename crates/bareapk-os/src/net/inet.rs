@@ -384,7 +384,7 @@ impl Socket for InetSocket {
             return Err(Errno::EADDRNOTAVAIL);
         }
         self.bind_to(os, a)?;
-        if !self.tcp && a.port() != 0 && door::is_open(os, a) {
+        if !self.tcp && a.port() != 0 && door::is_public(os, a) {
             // Packets from other computers come also before the first one has left. Without a port there, none come.
             let _ = self.udp_host(os);
         }
@@ -399,7 +399,6 @@ impl Socket for InetSocket {
         self.end.listen(backlog)?;
         if self.door().is_none()
             && let Some(SockAddr::Inet(at)) = self.end.local()
-            && door::is_open(os, at)
         {
             let only_v6 = self.options.flag(IPPROTO_IPV6, IPV6_V6ONLY);
             let at =

@@ -4,7 +4,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use bareapk_control::{Failure, FailureKind, Network, SessionInfo, Theme};
+use bareapk_control::{Failure, FailureKind, Network, OpenPorts, SessionInfo, Theme};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,10 @@ pub struct StartApp {
     /// Start without a network.
     #[serde(default)]
     offline: bool,
+    /// Who reaches the servers of the app: `off` nobody, `computer` the programs on this computer through 127.0.0.1, `network`
+    /// all computers in the network. `open_ports` in the information about the app has their ports.
+    #[serde(default)]
+    open_ports: Reach,
     /// Activity to open in place of the main one.
     activity: Option<String>,
     /// Folder of this computer that the app sees as `/sdcard/Computer`.
@@ -62,6 +66,15 @@ pub struct StartApp {
     microphone: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Reach {
+    Off,
+    #[default]
+    Computer,
+    Network,
+}
+
 impl StartApp {
     /// The app with these options, not started.
     pub(super) fn prepare(self, runtime: &Runtime) -> AppBuilder {
@@ -76,6 +89,11 @@ impl StartApp {
                 (true, _) => Network::Off,
                 (false, Some(url)) => Network::Proxy { url },
                 (false, None) => Network::Host,
+            })
+            .open_ports(match self.open_ports {
+                Reach::Off => OpenPorts::Off,
+                Reach::Computer => OpenPorts::Computer,
+                Reach::Network => OpenPorts::Network,
             });
         for split in self.splits {
             app = app.split(split);

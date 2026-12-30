@@ -7,8 +7,8 @@ use std::{
 };
 
 use bareapk::{
-    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result,
-    Runtime, Theme, actions, platform, server,
+    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPorts, Orientation,
+    Result, Runtime, Theme, actions, platform, server,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -126,6 +126,10 @@ struct Run {
     /// Send all connections through a proxy: http://host:port or socks5://user:password@host:port.
     #[arg(long, value_name = "URL")]
     proxy: Option<String>,
+    /// Who reaches the servers of the app: off, computer (programs on this computer, through 127.0.0.1) or network (all
+    /// computers in the network).
+    #[arg(long, value_name = "WHO", default_value = "computer", value_parser = reach)]
+    open_ports: OpenPorts,
     /// Activity to open in place of the main one.
     #[arg(long)]
     activity: Option<String>,
@@ -159,6 +163,15 @@ fn size(text: &str) -> Result<(u32, u32), String> {
     parts
         .filter(|(width, height)| (1..=16384).contains(width) && (1..=16384).contains(height))
         .ok_or_else(|| "use the form 1080x2400, with sides from 1 to 16384".to_owned())
+}
+
+fn reach(text: &str) -> Result<OpenPorts, String> {
+    Ok(match text {
+        "off" => OpenPorts::Off,
+        "computer" => OpenPorts::Computer,
+        "network" => OpenPorts::Network,
+        _ => return Err("use off, computer or network".to_owned()),
+    })
 }
 
 fn level(text: &str) -> Result<LogLevel, String> {
@@ -251,6 +264,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
+        .open_ports(run.open_ports)
         .window(!run.headless)
         .microphone(run.microphone);
     for split in run.splits {
@@ -286,8 +300,15 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(address) = app.info()?.adb {
         eprintln!("adb connect {address}");
     }
+    let mut known = vec![];
     for event in app.events() {
         match event {
+            Event::OpenPorts { ports } => {
+                for port in ports.iter().filter(|port| !known.contains(*port)) {
+                    eprintln!("Port {} of the app is port {} of this computer", port.app, port.computer);
+                }
+                known = ports;
+            }
             Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {
                 println!("{} {}: {}", line.level.letter(), line.tag, line.message);
             }

@@ -197,7 +197,14 @@ pub(crate) fn start(
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &app, &device, begin.as_ref())?;
     os.set_network_policy(network);
+    os.set_open_ports(crate::services::network::open_ports(options.open_ports));
     let session = Session::new(options, host, app, device, os.clone(), begin);
+    let hears = Arc::downgrade(&session);
+    os.set_port_sink(Box::new(move |ports| {
+        if let Some(session) = hears.upgrade() {
+            session.host.event(Event::OpenPorts { ports: crate::services::network::shown_ports(ports) });
+        }
+    }));
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();

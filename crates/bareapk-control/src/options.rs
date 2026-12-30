@@ -38,6 +38,20 @@ pub enum Network {
     },
 }
 
+/// Who reaches the servers of the app that listen on more than the loopback address. While the device is offline, only the
+/// app itself does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenPorts {
+    /// Only the app itself.
+    Off,
+    /// Programs on this computer, through 127.0.0.1.
+    #[default]
+    Computer,
+    /// All computers in the network, as on a phone.
+    Network,
+}
+
 /// Light or dark system theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +109,9 @@ pub struct SessionOptions {
     /// Network access.
     #[serde(default)]
     pub network: Network,
+    /// Who reaches the servers of the app. [`SessionInfo`](crate::SessionInfo) has their ports.
+    #[serde(default)]
+    pub open_ports: OpenPorts,
     /// Activity to open instead of the main one, as a full class name.
     #[serde(default)]
     pub activity: Option<String>,
@@ -145,6 +162,7 @@ impl SessionOptions {
             locale: None,
             time_zone: None,
             network: Network::default(),
+            open_ports: OpenPorts::default(),
             activity: None,
             window: false,
             fixed_screen: false,

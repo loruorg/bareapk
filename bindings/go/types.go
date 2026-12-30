@@ -48,6 +48,14 @@ type Info struct {
 	APILevel    int    `json:"api_level"`
 	// ADB is the address for "adb connect", if the app was started with a port for it.
 	ADB string `json:"adb"`
+	// OpenPorts are the servers of the app that others reach now.
+	OpenPorts []OpenPort `json:"open_ports"`
+}
+
+// OpenPort is a server of an app. It has another port on the computer when a program had that of the app already.
+type OpenPort struct {
+	App      int `json:"app"`
+	Computer int `json:"computer"`
 }
 
 // Stats is what an app uses.
@@ -92,24 +100,25 @@ type ShellResult struct {
 
 // Event is something that happened in an app. Kind says which of the other fields have a value:
 // started (Package), first_frame (AfterMillis), activity (Name), log (Level, Tag, Message), toast (Text),
-// notifications (Count), open_url (URL), resized (Width, Height), not_responding (Trace) and
+// notifications (Count), open_url (URL), open_ports (Ports), resized (Width, Height), not_responding (Trace) and
 // ended (Reason, with Code or Trace).
 type Event struct {
-	Kind        string `json:"event"`
-	Package     string `json:"package"`
-	Name        string `json:"name"`
-	AfterMillis uint64 `json:"after_ms"`
-	Level       string `json:"level"`
-	Tag         string `json:"tag"`
-	Message     string `json:"message"`
-	Text        string `json:"text"`
-	Count       int    `json:"count"`
-	URL         string `json:"url"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	Reason      string `json:"reason"`
-	Code        int    `json:"code"`
-	Trace       string `json:"trace"`
+	Kind        string     `json:"event"`
+	Package     string     `json:"package"`
+	Name        string     `json:"name"`
+	AfterMillis uint64     `json:"after_ms"`
+	Level       string     `json:"level"`
+	Tag         string     `json:"tag"`
+	Message     string     `json:"message"`
+	Text        string     `json:"text"`
+	Count       int        `json:"count"`
+	URL         string     `json:"url"`
+	Ports       []OpenPort `json:"ports"`
+	Width       int        `json:"width"`
+	Height      int        `json:"height"`
+	Reason      string     `json:"reason"`
+	Code        int        `json:"code"`
+	Trace       string     `json:"trace"`
 }
 
 type picture struct {

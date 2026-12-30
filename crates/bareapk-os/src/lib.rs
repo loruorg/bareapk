@@ -58,7 +58,7 @@ pub use mem::{Area, Memory, window};
 pub use net::{
     Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
 };
-pub use net::{SockAddr, UnixAddr};
+pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use wait::{Task, deadline_after};

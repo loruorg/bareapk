@@ -59,7 +59,7 @@ Words that only the scripts have:
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |
 | `read_file NAME` | content of a file in the shared folder |
-| `fetch SELECTOR` | loads the `http` address that a view shows, as another computer does. `path` is added to it |
+| `fetch SELECTOR` | loads the `http` address of the app's server that a view shows. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
 

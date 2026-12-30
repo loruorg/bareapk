@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Bounds;
+use crate::{Bounds, OpenPort};
 
 /// Priority of a log line, with the letters of `logcat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -124,6 +124,11 @@ pub enum Event {
     Editor {
         /// Where the text goes on the screen.
         area: Option<Bounds>,
+    },
+    /// A server of the app came or went.
+    OpenPorts {
+        /// All servers that others reach now.
+        ports: Vec<OpenPort>,
     },
     /// The app does not answer input.
     NotResponding {

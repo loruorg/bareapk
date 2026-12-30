@@ -1,8 +1,12 @@
 package com.bareapk;
 
+import java.util.List;
+
 /**
  * State of an app. The activity and the ABI can be null. {@code adb} is the address for {@code adb connect}, or null if the
  * app was started without a port for it.
+ *
+ * @param openPorts the servers of the app that others reach now
  */
 public record Info(
         String packageName,
@@ -17,7 +21,8 @@ public record Info(
         boolean paused,
         String abi,
         int apiLevel,
-        String adb) {
+        String adb,
+        List<OpenPort> openPorts) {
     static Info read(Object value) {
         return new Info(
                 Json.text(value, "package"),
@@ -32,6 +37,7 @@ public record Info(
                 Json.bool(value, "paused"),
                 Json.text(value, "abi"),
                 Json.integer(value, "api_level"),
-                Json.text(value, "adb"));
+                Json.text(value, "adb"),
+                Json.list(Json.field(value, "open_ports"), OpenPort::read));
     }
 }

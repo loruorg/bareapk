@@ -57,6 +57,14 @@ class View(_Record):
 
 
 @dataclass(frozen=True)
+class OpenPort(_Record):
+    """A server of an app. It has another port on the computer when a program had that of the app already."""
+
+    app: int
+    computer: int
+
+
+@dataclass(frozen=True)
 class Info(_Record):
     """State of an app."""
 
@@ -74,6 +82,13 @@ class Info(_Record):
     abi: Optional[str] = None
     adb: Optional[str] = None
     """Address for ``adb connect``, if the app was started with ``adb_port``."""
+    open_ports: List[OpenPort] = field(default_factory=list)
+    """The servers of the app that others reach now."""
+
+    @classmethod
+    def _read(cls, data: Mapping[str, Any]) -> Info:
+        ports = [OpenPort._read(port) for port in data.get("open_ports", [])]
+        return super()._read({**data, "open_ports": ports})
 
 
 @dataclass(frozen=True)

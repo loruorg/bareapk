@@ -400,6 +400,18 @@ pub struct SessionInfo {
     /// Address for `adb connect`, when the session was started with a port for it.
     #[serde(default)]
     pub adb: Option<String>,
+    /// The servers of the app that others reach now.
+    #[serde(default)]
+    pub open_ports: Vec<OpenPort>,
+}
+
+/// A server of the app and its port on the computer. That is another one than in the app when a program has it already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenPort {
+    /// Port in the app.
+    pub app: u16,
+    /// Port on the computer.
+    pub computer: u16,
 }
 
 /// What a session uses.

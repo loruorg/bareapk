@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use bareapk_control::{Display, Failure, FailureKind, Network, Orientation, SessionOptions, Theme};
+use bareapk_control::{
+    Display, Failure, FailureKind, Network, OpenPorts, Orientation, SessionOptions, Theme,
+};
 
 use crate::{App, AppPackage, Result};
 
@@ -176,6 +178,13 @@ impl AppBuilder {
     #[must_use]
     pub fn network(mut self, network: Network) -> Self {
         self.options.network = network;
+        self
+    }
+
+    /// Says who reaches the servers of the app: without this, the programs on this computer. [`App::info`] has their ports.
+    #[must_use]
+    pub fn open_ports(mut self, who: OpenPorts) -> Self {
+        self.options.open_ports = who;
         self
     }
 
