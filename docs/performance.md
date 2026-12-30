@@ -48,9 +48,8 @@ A program with an empty `main` ends 9.5 ms after its process started on an Apple
 7900X. This is the median of 30 and of 20 runs with the platform files in the cache of the system. It includes loading the
 core libraries of Android.
 
-BareAPK starts with an interpreter. Methods and loops that run often become machine code in the background, 1 or 2 ms after
-they get hot. JDK 21 on the same Mac runs the same programs for comparison. Each number is the best of at least 20 runs, in
-milliseconds.
+BareAPK starts with an interpreter. Methods and loops that run often become machine code in the background. JDK 21 runs the
+same programs on the same Mac for comparison. Each number is the best of at least 20 runs, in milliseconds.
 
 | Program | JDK, M4 Max | BareAPK, M4 Max | BareAPK, Ryzen 9 7900X |
 |---|---|---|---|
