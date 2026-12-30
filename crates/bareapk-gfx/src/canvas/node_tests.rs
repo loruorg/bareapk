@@ -453,7 +453,10 @@ fn a_new_recording_damages_what_looks_different() {
             calls.iter().for_each(|op| recorder.push(op.clone()));
             root.set_list(Some(recorder.finish()));
             let damage = root.sync(0).pixels(all);
-            if !damage.is_empty() {
+            // A new target gets everything once.
+            if step == 0 {
+                draw_part(&root, &shown, all);
+            } else if !damage.is_empty() {
                 draw_part(&root, &shown, damage);
             }
             let whole = Bitmap::new(info).unwrap();
