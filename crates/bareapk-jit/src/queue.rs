@@ -236,11 +236,13 @@ pub struct Keeper {
 impl Keeper {
     /// True if the session has compiled so much that is not in the file of the app that a new file pays.
     pub fn has_news(&self, vm: &Vm) -> bool {
+        /// So many methods take the compiler longer than a maker needs to start.
+        const LEAST: usize = 20;
         /// One of this many methods is new.
         const PART: usize = 20;
         let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
         let new = lock(&self.work.made).keys().filter(|m| !known.contains(m)).count();
-        new > known.len() / PART
+        new > LEAST.max(known.len() / PART)
     }
 
     /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
