@@ -173,11 +173,10 @@ impl Sheet {
 
     fn note_drawn(&self, rows: Range<usize>) {
         let mut covers = self.covers.lock();
-        let stale = &mut covers.stale;
-        if stale.is_empty() {
-            *stale = rows;
+        if covers.stale.is_empty() {
+            covers.stale = rows;
         } else if !rows.is_empty() {
-            *stale = stale.start.min(rows.start)..stale.end.max(rows.end);
+            covers.stale = covers.stale.start.min(rows.start)..covers.stale.end.max(rows.end);
         }
     }
 

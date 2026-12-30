@@ -20,7 +20,7 @@ use super::transaction::{
 };
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Content, Picture, Screen};
-use crate::session::{Session, session};
+use crate::session::{self, Session, session};
 use crate::sheet::{self, Sheet};
 
 pub(super) const FLAG_HIDDEN: i32 = 1;
@@ -230,6 +230,12 @@ impl Target {
     fn interval(&self) -> i64 {
         const SECOND: f64 = 1e9;
         (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64
+    }
+
+    /// A way to draw into a layer. `None` when the session has ended.
+    pub fn new(vm: &Vm, layer: &Arc<Layer>) -> Option<Target> {
+        let holders = Arc::new(AtomicUsize::new(1));
+        Some(Target { layer: layer.clone(), session: session::of(vm)?, screen: screen::of(vm), holders })
     }
 
     /// Whoever takes the pictures of this surface in the place of the screen.
