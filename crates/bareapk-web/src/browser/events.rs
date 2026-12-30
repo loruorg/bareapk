@@ -589,7 +589,7 @@ impl Core {
 
     pub(super) fn find_with(&self, script: String) {
         let me = self.me.clone();
-        self.ask_agent(script, move |found| {
+        self.ask_in_turn(script, move |found| {
             let number = |i: usize| found[i].as_u64().unwrap_or_default() as u32;
             if let Some(me) = me.upgrade() {
                 me.emit(Event::Found { current: number(0), count: number(1), is_done: true });

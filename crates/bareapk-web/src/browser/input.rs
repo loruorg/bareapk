@@ -22,6 +22,8 @@ const LIMIT: Duration = Duration::from_secs(1);
 /// can become a click some time after the finger has left the page.
 const HURRY: Duration = Duration::from_secs(2);
 
+type Answer = Box<dyn FnOnce(Value) + Send>;
+
 enum Order {
     /// Goes to the browser as if a person had done it.
     Give {
@@ -34,7 +36,7 @@ enum Order {
         params: Value,
     },
     /// Goes to `agent.js`, because the browser has no order for it.
-    Agent(String),
+    Agent(String, Answer),
     FinishComposing,
     /// Tells the scripts that a person uses the page.
     Hurry,
@@ -56,7 +58,7 @@ impl Order {
             Self::Give { method: "Input.dispatchTouchEvent", params } => params["type"] == "touchEnd",
             Self::Give { method, .. } => *method != "Input.dispatchMouseEvent",
             Self::Script(_) => false,
-            Self::Key { .. } | Self::Agent(_) | Self::FinishComposing | Self::Hurry => true,
+            Self::Key { .. } | Self::Agent(..) | Self::FinishComposing | Self::Hurry => true,
         }
     }
 
@@ -194,7 +196,8 @@ impl Core {
                     });
                 });
             }
-            Order::Agent(script) => self.ask_agent(script, move |_| {
+            Order::Agent(script, answer) => self.ask_agent(script, move |value| {
+                answer(value);
                 if let Some(me) = me.upgrade() {
                     me.done(number);
                 }
@@ -229,6 +232,14 @@ impl Core {
                 }
             });
         }
+    }
+
+    /// Asks `agent.js` in its turn, for something that needs a page whose scripts do not stand still.
+    pub(super) fn ask_in_turn(&self, script: String, answer: impl FnOnce(Value) + Send + 'static) {
+        self.when_there(move |me, place| {
+            me.state.lock().inputs.add(Order::Agent(script, Box::new(answer)));
+            me.give_waiting(place);
+        });
     }
 
     /// Runs a script of the embedder in its turn. `reply` gets its result as JSON.
@@ -283,6 +294,7 @@ impl Core {
 fn orders(input: Input, density: f32) -> Vec<Order> {
     let css = |pixels: f32| pixels / density;
     let give = |method, params| vec![Order::Give { method, params }];
+    let agent = |script| Order::Agent(script, Box::new(|_| {}));
     match input {
         Input::Touch { action, fingers } => {
             let point = |f: &Finger| {
@@ -315,8 +327,8 @@ fn orders(input: Input, density: f32) -> Vec<Order> {
             json!({ "text": text, "selectionStart": cursor, "selectionEnd": cursor }),
         ),
         Input::FinishComposing => vec![Order::FinishComposing],
-        Input::Delete { before, after } => vec![Order::Agent(format!("bareapk.erase({before},{after})"))],
-        Input::Select { start, end } => vec![Order::Agent(format!("bareapk.select({start},{end})"))],
+        Input::Delete { before, after } => vec![agent(format!("bareapk.erase({before},{after})"))],
+        Input::Select { start, end } => vec![agent(format!("bareapk.select({start},{end})"))],
         Input::EditorAction => {
             let enter = Key {
                 is_down: true,
@@ -369,7 +381,7 @@ mod tests {
                     }
                 }
                 Order::Key { id, .. } => format!("key {id}"),
-                Order::Agent(script) => script,
+                Order::Agent(script, _) => script,
                 Order::FinishComposing => "finish".into(),
                 Order::Hurry => "hurry".into(),
                 Order::Script(script) => script.text,

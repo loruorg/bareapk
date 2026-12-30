@@ -204,7 +204,7 @@ fn the_browser_starts_no_other_program() {
         "<a href='own://a' onclick='event.stopPropagation()'>",
         "<a onclick=\"location.href = 'own://a'\">",
         "<a onclick=\"setTimeout(() => location.assign('own://a'), 20)\">",
-        "<a onclick=\"open('own://a')\">",
+        "<a onclick=\"window.open('own://a')\">",
         "<a onclick=\"document.forms[0].submit()\">",
         "<a onclick=\"f.src = 'own://a'\">",
         "<a onclick=\"const g = document.createElement('iframe'); g.setAttribute('src', 'own://a'); document.body.append(g)\">",
