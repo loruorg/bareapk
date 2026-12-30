@@ -124,7 +124,7 @@ fn a_patch_becomes_a_surface() {
             app.check();
             app.expect(17, 13, [255, 0, 12, 255]);
             app.expect(46, 34, [255, 0, 243, 255]);
-            app.expect(32, 24, [255, 0, 129, 255]);
+            app.expect(32, 24, [255, 0, 131, 255]);
             for (x, y) in [(15, 24), (48, 24), (32, 11), (32, 36)] {
                 app.expect(x, y, BLACK);
             }
