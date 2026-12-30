@@ -7,7 +7,7 @@ mod accounts;
 pub(crate) mod activity;
 mod alarm;
 mod assist;
-mod audio;
+pub(crate) mod audio;
 pub(crate) mod clipboard;
 pub(crate) mod content;
 pub(crate) mod display;

@@ -1,11 +1,10 @@
 //! Native methods of `android.*`. One file for each area; each one adds itself in [`register`].
 
 mod animation;
-mod audio;
-mod codecs;
 pub(crate) mod content;
 mod database;
 pub(crate) mod graphics;
+pub(crate) mod media;
 mod network;
 pub(crate) mod os;
 mod sensors;
@@ -17,8 +16,7 @@ use bareapk_vm::Registry;
 
 pub(crate) fn register(reg: &mut Registry) {
     animation::register(reg);
-    audio::register(reg);
-    codecs::register(reg);
+    media::register(reg);
     network::register(reg);
     sensors::register(reg);
     util::register(reg);

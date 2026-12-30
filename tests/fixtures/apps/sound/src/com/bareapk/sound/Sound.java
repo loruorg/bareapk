@@ -1,0 +1,183 @@
+package com.bareapk.sound;
+
+import android.app.Activity;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTimestamp;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
+import android.media.PlaybackParams;
+import android.media.VolumeShaper;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Plays and records without a loudspeaker, and looks at times and positions. */
+public class Sound extends Activity {
+    private static final int RATE = 44100;
+
+    private static void log(String text) {
+        Log.i("Sound", text);
+    }
+
+    /** True when a time in milliseconds is near the expected one. A busy computer may take longer. */
+    private static String near(long took, long expected) {
+        return took >= expected * 7 / 10 && took <= expected * 3 + 200 ? "ok" : took + " for " + expected;
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        new Thread(() -> {
+            try {
+                devices();
+                stream();
+                clip();
+                fast();
+                shapes();
+                record();
+                log("done");
+            } catch (Throwable t) {
+                log("failed: " + t);
+                Log.e("SoundError", "failed", t);
+            }
+        }).start();
+    }
+
+    private void devices() {
+        AudioManager manager = getSystemService(AudioManager.class);
+        for (AudioDeviceInfo d : manager.getDevices(AudioManager.GET_DEVICES_ALL)) {
+            log("device " + d.getType() + (d.isSink() ? " out " : " in ") + d.getSampleRates().length);
+        }
+        log("rate " + manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) + " frames "
+                + manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER) + " music "
+                + manager.isMusicActive() + " native " + AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC));
+        log("smallest " + AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                + " bad " + AudioTrack.getMinBufferSize(1, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT));
+    }
+
+    private AudioTrack.Builder builder(int encoding, int mask, int bytes) {
+        return new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE).setEncoding(encoding).setChannelMask(mask).build())
+                .setBufferSizeInBytes(bytes);
+    }
+
+    private void stream() throws Exception {
+        int bytes = 4 * RATE / 10;
+        AudioTrack track = builder(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_OUT_STEREO, bytes).build();
+        log("state " + track.getState() + " play " + track.getPlayState() + " frames " + track.getBufferSizeInFrames()
+                + " session " + (track.getAudioSessionId() > 0) + " stream " + track.getStreamType());
+        CountDownLatch marker = new CountDownLatch(1), periods = new CountDownLatch(3);
+        track.setNotificationMarkerPosition(RATE / 5);
+        track.setPositionNotificationPeriod(RATE / 10);
+        track.setPlaybackPositionUpdateListener(new AudioTrack.OnPlaybackPositionUpdateListener() {
+            @Override
+            public void onMarkerReached(AudioTrack t) {
+                marker.countDown();
+            }
+
+            @Override
+            public void onPeriodicNotification(AudioTrack t) {
+                periods.countDown();
+            }
+        }, new Handler(Looper.getMainLooper()));
+        short[] sound = new short[2 * RATE / 2];
+        log("early " + track.write(sound, 0, 100, AudioTrack.WRITE_NON_BLOCKING) + " head " + track.getPlaybackHeadPosition());
+        long start = System.nanoTime();
+        track.play();
+        int written = track.write(sound, 0, sound.length);
+        log("wrote " + written + " in " + near((System.nanoTime() - start) / 1_000_000, 400) + " music "
+                + getSystemService(AudioManager.class).isMusicActive());
+        log("marker " + marker.await(2, TimeUnit.SECONDS) + " periods " + periods.await(2, TimeUnit.SECONDS));
+        AudioTimestamp stamp = new AudioTimestamp();
+        boolean known = track.getTimestamp(stamp);
+        log("stamp " + known + " " + (stamp.framePosition > RATE / 4 && Math.abs(stamp.nanoTime - System.nanoTime()) < 500_000_000L));
+        track.pause();
+        int head = track.getPlaybackHeadPosition();
+        Thread.sleep(60);
+        log("paused " + (head > RATE / 4 && head <= RATE / 2 + 50) + " same " + (head == track.getPlaybackHeadPosition()));
+        track.flush();
+        log("flushed " + track.getPlaybackHeadPosition());
+        track.play();
+        track.write(sound, 0, 2 * RATE / 20);
+        track.stop();
+        log("stopped " + track.getPlayState() + " " + track.getPlaybackHeadPosition() + " underruns " + (track.getUnderrunCount() < 3));
+        track.release();
+        try {
+            track.play();
+        } catch (IllegalStateException e) {
+            log("released " + track.getState());
+        }
+    }
+
+    private void clip() throws Exception {
+        float[] sound = new float[RATE / 10];
+        AudioTrack track = builder(AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.CHANNEL_OUT_MONO, 4 * sound.length)
+                .setTransferMode(AudioTrack.MODE_STATIC).build();
+        log("clip " + track.getState() + " wrote " + track.write(sound, 0, sound.length, AudioTrack.WRITE_BLOCKING) + " "
+                + track.getState());
+        log("loop " + track.setLoopPoints(0, sound.length / 2, 3) + " bad " + track.setLoopPoints(9, 3, 1));
+        long start = System.nanoTime();
+        track.play();
+        int all = sound.length + 3 * (sound.length / 2);
+        while (track.getPlaybackHeadPosition() < all && System.nanoTime() - start < 3_000_000_000L) Thread.sleep(5);
+        log("head " + (track.getPlaybackHeadPosition() - all) + " in " + near((System.nanoTime() - start) / 1_000_000, 250));
+        track.stop();
+        log("reload " + track.reloadStaticData());
+        track.release();
+    }
+
+    private void fast() throws Exception {
+        AudioTrack track = builder(AudioFormat.ENCODING_PCM_8BIT, AudioFormat.CHANNEL_OUT_MONO, RATE / 10).build();
+        track.setPlaybackParams(new PlaybackParams().setSpeed(2f).setPitch(1f));
+        log("speed " + track.getPlaybackParams().getSpeed() + " " + track.getPlaybackParams().getPitch());
+        ByteBuffer sound = ByteBuffer.allocateDirect(RATE).order(ByteOrder.nativeOrder());
+        long start = System.nanoTime();
+        track.play();
+        int written = track.write(sound, RATE, AudioTrack.WRITE_BLOCKING);
+        log("fast " + written + " in " + near((System.nanoTime() - start) / 1_000_000, 450) + " left " + sound.remaining());
+        try {
+            track.setPlaybackParams(new PlaybackParams().setSpeed(100f));
+        } catch (IllegalArgumentException e) {
+            log("too fast");
+        }
+        track.release();
+    }
+
+    private void shapes() throws Exception {
+        AudioTrack track = builder(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_OUT_MONO, RATE / 5).build();
+        VolumeShaper shaper = track.createVolumeShaper(new VolumeShaper.Configuration.Builder()
+                .setDuration(200).setCurve(new float[] {0f, 1f}, new float[] {0f, 1f})
+                .setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR).build());
+        float before = shaper.getVolume();
+        track.play();
+        shaper.apply(VolumeShaper.Operation.PLAY);
+        track.write(new short[RATE / 2], 0, RATE / 2);
+        log("shape " + before + " to " + shaper.getVolume());
+        shaper.close();
+        track.release();
+    }
+
+    private void record() {
+        int smallest = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, 4 * smallest);
+        log("record " + smallest + " state " + record.getState());
+        record.startRecording();
+        long start = System.nanoTime();
+        short[] sound = new short[4800];
+        log("read " + record.read(sound, 0, sound.length) + " in " + near((System.nanoTime() - start) / 1_000_000, 300)
+                + " state " + record.getRecordingState());
+        record.stop();
+        record.release();
+    }
+}

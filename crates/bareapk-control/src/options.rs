@@ -97,6 +97,10 @@ pub struct SessionOptions {
     /// Show a window on the host. Without it the session is headless.
     #[serde(default)]
     pub window: bool,
+    /// Play the sound of the app on the host. When it is absent, a session with a window has sound and a headless one is
+    /// silent.
+    #[serde(default)]
+    pub sound: Option<bool>,
     /// Grant every permission that the app asks for in its manifest.
     #[serde(default = "yes")]
     pub grant_permissions: bool,
@@ -124,6 +128,7 @@ impl SessionOptions {
             network: Network::default(),
             activity: None,
             window: false,
+            sound: None,
             grant_permissions: true,
             shared_folder: None,
         }
