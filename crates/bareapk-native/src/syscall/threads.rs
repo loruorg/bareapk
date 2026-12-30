@@ -300,12 +300,16 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 if signal == 0 || UNBLOCKABLE >> (signal - 1) & 1 != 0 && a[1] != 0 {
                     return Err(Errno::EINVAL);
                 }
-                let signals = &t.process().signals;
-                let old = if a[1] == 0 {
-                    signals.get(signal)
-                } else {
-                    let [function, flags, restorer, mask]: [u64; 4] = user::read(a[1])?;
-                    signals.set(signal, Handler { function, flags, restorer, mask })
+                let (signals, new) = (&t.process().signals, a[1]);
+                let new: Option<[u64; 4]> = if new == 0 { None } else { Some(user::read(new)?) };
+                let old = match new {
+                    // The linker's reporter of crashes needs a second process. The report comes from this program, which sees
+                    // the signal when no handler of the app takes it.
+                    Some([function, ..]) if t.process().is_in_linker(function) => signals.get(signal),
+                    Some([function, flags, restorer, mask]) => {
+                        signals.set(signal, Handler { function, flags, restorer, mask })
+                    }
+                    None => signals.get(signal),
                 };
                 if a[2] != 0 {
                     user::write(a[2], [old.function, old.flags, old.restorer, old.mask])?;

@@ -11,6 +11,7 @@ mod graphics;
 mod input;
 mod looper;
 mod misc;
+mod vulkan;
 mod window;
 
 use std::collections::HashMap;
@@ -116,7 +117,8 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let android = window::register(android);
     let native_window = buffer::register(window::register(library("libnativewindow.so")));
     let graphics = graphics::register(library("libjnigraphics.so"));
-    vec![android.library, native_window.library, graphics.library]
+    let vulkan = vulkan::register(library("libvulkan.so"));
+    vec![android.library, native_window.library, graphics.library, vulkan.library]
 }
 
 /// `-1` as C code has it.
