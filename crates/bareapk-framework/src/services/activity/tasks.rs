@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bareapk_apk::manifest::ComponentKind;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
+use super::pending::{Sending, senders};
 use super::stack::{Stack, StartOptions};
 use super::{open_url, stack};
 use crate::java;
@@ -38,6 +39,27 @@ impl Tasks {
         request_code: i32,
     ) -> Result<i32, Thrown> {
         open(env, intent, mime, StartOptions { result_to, result_who, request_code })
+    }
+
+    /// `Activity.startIntentSenderForResult`.
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn start_sender(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        sender: Ref,
+        _allowed: Ref,
+        extra: Ref,
+        mime: Option<String>,
+        result_to: Ref,
+        result_who: Option<String>,
+        request_code: i32,
+        mask: i32,
+        values: i32,
+    ) -> Result<i32, Thrown> {
+        let options = StartOptions { result_to, result_who, request_code };
+        let sending = Sending { code: 0, extra, mime, finished: Ref::NULL, flags: (mask, values), options };
+        senders(env).send_for(env, sender, sending)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -139,6 +161,7 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("startActivity", Tasks::start)
         .method("startActivityAsUser", Tasks::start)
         .method("startActivities", Tasks::start_all)
+        .method("startActivityIntentSender", Tasks::start_sender)
         .method("getActivityClientController", |t: &Tasks, env: &Env| t.controller.get(env))
         .method("getDeviceConfigurationInfo", Tasks::device_info)
         .method("getLockTaskModeState", |_: &Tasks, _: &Env| 0)

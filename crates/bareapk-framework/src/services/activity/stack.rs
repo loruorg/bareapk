@@ -111,7 +111,7 @@ pub(crate) struct Stack {
 }
 
 /// Everything that a start needs beside the intent.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct StartOptions {
     pub result_to: Ref,
     pub result_who: Option<String>,
