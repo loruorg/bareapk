@@ -8,8 +8,12 @@ use std::path::Path;
 
 use bareapk_control::{Failure, FailureKind, SessionOptions};
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
+<<<<<<< HEAD
 use bareapk_vm::image::app_make::make_app_classes as vm_make_app_classes;
 use bareapk_vm::image::make::{self, Made};
+=======
+use bareapk_vm::image::make::{self, Made, MakeCode};
+>>>>>>> wt/vm
 use bareapk_vm::{Options, Registry, StartImages};
 
 use crate::device::Device;
@@ -36,7 +40,7 @@ pub(crate) fn register(reg: &mut Registry) {
 /// `classes` takes the place of the built-in list. [`Runtime::used_classes`](crate::Runtime::used_classes) gives such lists.
 pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
     let usual = SessionOptions::new(platform, "", "");
-    make_in(&usual, classes.unwrap_or(CLASSES), images(platform))
+    make_in(&usual, classes.unwrap_or(CLASSES), images(platform), &code::make)
 }
 
 /// Links the classes of an app ahead of time for its next sessions and writes them to a file. `plan` and `to` are what
@@ -63,11 +67,16 @@ pub fn survey_start_image(platform: &Path, classes: Option<&str>) -> Result<Vec<
 
 /// The options say what the device is like while the image is made. Nothing of that may be in the image: what asks for it
 /// waits for a session.
-fn make_in(session: &SessionOptions, classes: &str, images: StartImages) -> Result<Option<Made>, Failure> {
+fn make_in(
+    session: &SessionOptions,
+    classes: &str,
+    images: StartImages,
+    code: MakeCode<'_>,
+) -> Result<Option<Made>, Failure> {
     let mut options = maker_options(session)?;
     options.start_images = Some(images);
     let failed = |e: make::MakeError| Failure::new(FailureKind::Internal, e.to_string());
-    make::make(&options, launch::registry, classes, Some(&code::make)).map_err(failed)
+    make::make(&options, launch::registry, classes, Some(code)).map_err(failed)
 }
 
 /// A device without an app.
@@ -116,8 +125,12 @@ mod tests {
         other.theme = Theme::Dark;
         other.display.density = 213;
         let files = [("one", one), ("other", other)].map(|(name, session)| {
-            let made =
-                make_in(&session, CLASSES, StartImages { folder: base.join(name), target: code::target() });
+            let images = StartImages { folder: base.join(name), target: code::target() };
+            // The threads of the compiler take their methods in another order each time, so the code differs. The image must
+            // not, and what the compiler looks up is in it.
+            let made = make_in(&session, CLASSES, images, &|env, path, key| {
+                code::make(env, path, key).map(|_| None)
+            });
             let made = made.unwrap().unwrap();
             assert!(made.started > 500, "{} classes started", made.started);
             std::fs::read(made.file).unwrap()

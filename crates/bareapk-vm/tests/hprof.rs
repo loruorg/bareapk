@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use bareapk_vm::{Options, Ref, Vm};
 
 mod common;
-use common::registry;
+use common::{Printed, registry, session};
 
 struct Reader<'a>(&'a [u8]);
 
@@ -162,7 +162,7 @@ fn a_dump_has_all_objects() {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
-    let os = bareapk_vm::plain_os(&image, Vec::new()).unwrap();
+    let os = session(&image, &std::env::temp_dir(), &Printed::default()).unwrap();
     let env = Vm::start(Options::new(&image, os), registry()).unwrap_or_else(|e| panic!("{e}"));
     let list = env.new_object("java/util/ArrayList", "()V", ()).unwrap();
     let kept = env.global(list);

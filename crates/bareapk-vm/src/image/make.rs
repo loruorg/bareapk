@@ -22,7 +22,7 @@ use crate::compiled::ahead::{Digest32, Part};
 use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::natives::proxy::Proxy;
-use crate::object::{CLASS_WORD, LOCK_WORD, Ref};
+use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data};
 use crate::registry::{NativeCode, Registry};
 use crate::vm::{Memory, Options, StartError, StartImages};
 use crate::{Env, Thrown, Vm};
@@ -560,6 +560,45 @@ fn host_number(env: &Env, object: u32, numbers: &HashSet<i64>) -> Option<String>
     None
 }
 
+/// Which objects lead to one, for a message about it.
+fn holders(env: &Env, object: u32) -> String {
+    /// So far from the object there is nearly always a static field.
+    const STEPS: usize = 12;
+    let vm = env.vm();
+    let (mut path, mut at) = (Vec::new(), object);
+    let mut seen = HashSet::from([object]);
+    for _ in 0..STEPS {
+        let mut found = None;
+        vm.heap().each_object(|o| {
+            if found.is_none() && !seen.contains(&o) && refers_to(env, o, at) {
+                found = Some(o);
+            }
+        });
+        let Some(o) = found else { break };
+        let class = vm.class_at(o);
+        if class.flags & flag::CLASS != 0 {
+            path.push(format!("the class {}", vm.class_of_mirror(o).name()));
+            break;
+        }
+        path.push(class.name());
+        seen.insert(o);
+        at = o;
+    }
+    if path.is_empty() { "no object leads to it".into() } else { format!("comes from {}", path.join(", ")) }
+}
+
+/// True if an object has a reference to another one.
+fn refers_to(env: &Env, from: u32, to: u32) -> bool {
+    let (vm, class) = (env.vm(), env.vm().class_at(from));
+    let mut parts = class.ref_fields().to_vec();
+    if class.flags & flag::CLASS != 0 {
+        parts.push(vm.class_of_mirror(from).static_refs);
+    } else if class.is_array() && class.letter == b'L' {
+        parts = vec![(array_data(2), vm.word(from + ARRAY_LENGTH))];
+    }
+    parts.iter().any(|(start, count)| (0..*count).any(|i| vm.word(from + start + i * 4) == to))
+}
+
 /// Looks for what other sessions could not use.
 fn check(env: &Env) -> Result<(), MakeError> {
     let vm = env.vm();
@@ -585,11 +624,12 @@ fn check(env: &Env) -> Result<(), MakeError> {
         threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread));
         buffers += usize::from(is_direct_buffer(vm, o));
         if stale.is_none() {
-            stale = host_number(env, o, &numbers);
+            stale = host_number(env, o, &numbers).map(|field| (field, o));
         }
     });
-    if let Some(place) = stale {
-        let text = format!("{place} has the number of a host object or of an open file");
+    if let Some((field, object)) = stale {
+        let holders = holders(env, object);
+        let text = format!("{field} has the number of a host object or of an open file, and {holders}");
         return Err(MakeError::Native(text));
     }
     if let Some(name) = locked {
