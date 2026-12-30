@@ -40,9 +40,18 @@ const BLUR: &str = "
                 weight *= next;
                 next *= k * k;
                 float2 away = way * (i + b / (a + b));
-                sum += (a + b) * look(p - away, inside);
-                sum += (a + b) * look(p + away, inside);
-                weights += 2.0 * (a + b);
+                float2 at = p - away;
+                if (at.x >= area.x && at.y >= area.y) {
+                    sum += (a + b) * look(at, inside);
+                    weights += a + b;
+                }
+                at = p + away;
+                if (at.x <= area.z && at.y <= area.w) {
+                    sum += (a + b) * look(at, inside);
+                    weights += a + b;
+                }
+            } else {
+                break;
             }
         }
         return sum / weights;

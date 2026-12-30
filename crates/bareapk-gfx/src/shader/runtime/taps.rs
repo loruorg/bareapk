@@ -4,10 +4,7 @@
 //! uniforms and with a place that stays unknown. What comes out is a list of distances and weights, and a loop over rows
 //! of the picture does the rest. Everything else gives no list, and then the program runs for each pixel.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
-use parking_lot::Mutex;
+use std::ops::Range;
 
 use super::vm::{BANK, Bin, Code, Insn, Slot, Un, binary_one, unary_one};
 use crate::raster::blit::Px;
@@ -22,6 +19,8 @@ const MOST_STEPS: usize = 50_000;
 const MOST_TERMS: usize = 1024;
 /// Distance between two weights that count as the same.
 const SAME: f32 = 1e-6;
+/// A pixel that is nearer to the border of an answer is on it.
+const EDGE: f32 = 1.0 / 512.0;
 
 /// One coordinate: the place of the pixel plus a distance, but not beyond the limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,22 +53,23 @@ enum Value {
 use Value::{Number, Sum, Unknown};
 
 /// What a child gives when the answer does not need a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ChildValue {
-    /// The program can ask for a place in a picture.
-    Picture,
+    /// The program can ask for a place in a picture. The numbers lead from there to the pixels of the bitmap.
+    Picture(f32, f32, Filter),
     Color([f32; 4]),
     Other,
 }
 
 /// The part of the plane where all comparisons have the same result, from low to high for x and y.
-type Range = [(f32, f32); 2];
+type Area = [(f32, f32); 2];
 
 struct Trace<'a> {
     bank: &'a [Lanes],
     regs: Vec<Value>,
     /// The place where comparisons are decided.
     point: [f32; 2],
-    range: Range,
+    range: Area,
 }
 
 fn scaled(v: Value, k: f32) -> Value {
@@ -144,8 +144,8 @@ impl Trace<'_> {
             (Bin::Min, Value::Place(p), Number(k)) | (Bin::Min, Number(k), Value::Place(p)) => {
                 Value::Place(Place { low: p.low.min(k), high: p.high.min(k), ..p })
             }
-            (Bin::Less | Bin::LessEqual, Value::Place(p), Number(k)) => self.compare(p, k, true),
-            (Bin::Less | Bin::LessEqual, Number(k), Value::Place(p)) => self.compare(p, k, false),
+            (Bin::Less | Bin::LessEqual, Value::Place(p), Number(k)) => self.compare(op, p, k, true),
+            (Bin::Less | Bin::LessEqual, Number(k), Value::Place(p)) => self.compare(op, p, k, false),
             (Bin::Or, Number(k), v) | (Bin::Or, v, Number(k)) => match k {
                 0.0 => v,
                 _ => Number(1.0),
@@ -156,22 +156,26 @@ impl Trace<'_> {
 
     /// Whether a place is below or above a number. The answer is that for the point, and the range gets so small that it
     /// is right everywhere in it.
-    fn compare(&mut self, p: Place, k: f32, below: bool) -> Value {
+    fn compare(&mut self, op: Bin, p: Place, k: f32, place_first: bool) -> Value {
         if p.low > f32::NEG_INFINITY || p.high < f32::INFINITY || p.slope == 0.0 {
             return Unknown;
         }
         let (border, at) = ((k - p.add) / p.slope, self.point[p.axis]);
-        if border == at || !border.is_finite() {
+        if !border.is_finite() {
             return Unknown;
         }
         let range = &mut self.range[p.axis];
-        if at < border {
-            range.1 = range.1.min(border);
+        if (at - border).abs() <= EDGE {
+            // Only the pixel on the border has this answer.
+            *range = (range.0.max(at - 0.5), range.1.min(at + 0.5));
+        } else if at < border {
+            range.1 = range.1.min(border - EDGE);
         } else {
-            range.0 = range.0.max(border);
+            range.0 = range.0.max(border + EDGE);
         }
-        let is_below = (at < border) == (p.slope > 0.0);
-        Number(if is_below == below { 1.0 } else { 0.0 })
+        let here = p.slope * at + p.add;
+        let (a, b) = if place_first { (here, k) } else { (k, here) };
+        Number(binary_one(op, a, b))
     }
 
     fn write(&mut self, to: Slot, v: Value) {
@@ -179,7 +183,7 @@ impl Trace<'_> {
     }
 
     /// Runs the code. None when the way through it depends on the pixel.
-    fn run(&mut self, code: &Code, child: &dyn Fn(u16) -> ChildValue) -> Option<()> {
+    fn run(&mut self, code: &Code, children: &[ChildValue]) -> Option<()> {
         let mut counters = vec![0u32; code.counters];
         let mut at = 0;
         for _ in 0..MOST_STEPS {
@@ -235,9 +239,9 @@ impl Trace<'_> {
                 Insn::Child { index, args, to } => {
                     let place = [self.read(args), self.read(args + 1)];
                     for channel in 0..4u8 {
-                        let v = match (child(index), &place) {
+                        let v = match (children.get(index as usize)?, &place) {
                             (ChildValue::Color(c), _) => Number(c[channel as usize]),
-                            (ChildValue::Picture, [Value::Place(x), Value::Place(y)])
+                            (ChildValue::Picture(..), [Value::Place(x), Value::Place(y)])
                                 if (x.axis, y.axis, x.slope, y.slope) == (0, 1, 1.0, 1.0) =>
                             {
                                 let term = Term { child: index, channel, at: [*x, *y], weight: 1.0 };
@@ -261,11 +265,12 @@ pub(super) struct Taps {
     pub child: u16,
     /// For each row of the picture: its distance from the row of the pixel, and the weights of its columns.
     rows: Vec<TapRow>,
+    weights: Vec<f32>,
     /// Added to each channel, as the program computes it.
     add: [f32; 4],
     /// The first and the last column and row that the program reads.
     limits: [(i32, i32); 2],
-    range: Range,
+    range: Area,
 }
 
 #[derive(Debug)]
@@ -273,17 +278,13 @@ struct TapRow {
     y: i32,
     /// Distance of the first weight.
     x: i32,
-    weights: Vec<f32>,
+    /// Its weights in the list.
+    first: usize,
+    count: usize,
 }
 
-/// Finds the list for the pixel at a point of the program's space. `moved` gives the way of a picture and its filter.
-pub(super) fn find(
-    code: &Code,
-    bank: &[Lanes],
-    point: [f32; 2],
-    child: &dyn Fn(u16) -> ChildValue,
-    moved: &dyn Fn(u16) -> Option<(f32, f32, Filter)>,
-) -> Option<Taps> {
+/// Finds the list for the pixel at a point of the program's space.
+pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[ChildValue]) -> Option<Taps> {
     let mut regs = vec![Unknown; code.registers];
     for axis in 0..2 {
         *regs.get_mut(code.input as usize + axis)? =
@@ -291,7 +292,7 @@ pub(super) fn find(
     }
     let whole = (f32::NEG_INFINITY, f32::INFINITY);
     let mut trace = Trace { bank, regs, point, range: [whole; 2] };
-    trace.run(code, child)?;
+    trace.run(code, children)?;
     let mut channels = Vec::new();
     let mut add = [0.0; 4];
     for (k, slot) in code.output.iter().enumerate().take(4) {
@@ -314,7 +315,7 @@ pub(super) fn find(
     if !same {
         return None;
     }
-    let (dx, dy, filter) = moved(first.child)?;
+    let ChildValue::Picture(dx, dy, filter) = *children.get(first.child as usize)? else { return None };
     let away = [dx, dy];
     // The limits are the same for all samples, but for their distances.
     let mut limits = [(i32::MIN, i32::MAX); 2];
@@ -362,37 +363,49 @@ pub(super) fn find(
             }
         }
     }
-    let mut rows: Vec<TapRow> = Vec::new();
+    let (mut rows, mut weights): (Vec<TapRow>, Vec<f32>) = Default::default();
     for ((y, x), w) in taps {
         match rows.last_mut() {
-            Some(r) if r.y == y && (x - r.x) as usize <= r.weights.len() + 8 => {
-                r.weights.resize((x - r.x) as usize, 0.0);
-                r.weights.push(w);
+            Some(r) if r.y == y && (x - r.x) as usize <= r.count + 8 => {
+                r.count = (x - r.x) as usize + 1;
+                weights.resize(r.first + r.count - 1, 0.0);
             }
-            _ => rows.push(TapRow { y, x, weights: vec![w] }),
+            _ => rows.push(TapRow { y, x, first: weights.len(), count: 1 }),
         }
+        weights.push(w);
     }
-    Some(Taps { child: first.child, rows, add, limits, range: trace.range })
+    (rows.shrink_to_fit(), weights.shrink_to_fit());
+    Some(Taps { child: first.child, rows, weights, add, limits, range: trace.range })
 }
 
 type Sums = [f32; N * 4];
 
 impl Taps {
-    /// Whether the list is right for the pixels from `x` on, in the space of the program.
-    pub fn covers(&self, x: f32, y: f32, n: usize) -> bool {
+    /// Whether the list is right for a pixel, in the space of the program.
+    pub fn covers(&self, x: f32, y: f32) -> bool {
         let [rx, ry] = self.range;
-        rx.0 < x && x + ((n - 1) as f32) < rx.1 && ry.0 < y && y < ry.1
+        rx.0 < x && x < rx.1 && ry.0 < y && y < ry.1
     }
 
-    /// The pixels of the picture for a row of the list, for the pixel at `x`, `y` and those after it.
+    /// For how many pixels from `x` on, at least one and at most `n`, the list is right.
+    pub fn length(&self, x: f32, n: usize) -> usize {
+        // A range without an end gives the largest number.
+        ((self.range[0].1 - x).ceil() as usize).clamp(1, n.max(1))
+    }
+
+    fn weights(&self, row: &TapRow) -> &[f32] {
+        &self.weights[row.first..row.first + row.count]
+    }
+
+    /// The pixels of the picture for a row of the list, for `n` pixels from `x`, `y` on.
     fn pixels<'a>(
         &self,
         image: &'a PreparedImage,
         row: &TapRow,
-        (x, y): (i32, i32),
+        (x, y, n): (i32, i32, usize),
         buffer: &'a mut Vec<Px>,
     ) -> Option<&'a [Px]> {
-        let count = N + row.weights.len();
+        let count = n + row.count;
         if buffer.len() < count {
             buffer.resize(count, [0; 4]);
         }
@@ -400,35 +413,81 @@ impl Taps {
         image.pixels(x + row.x, y, self.limits[0], &mut buffer[..count])
     }
 
-    /// The colours of `N` pixels from a pixel on.
-    pub fn eval(&self, image: &PreparedImage, x: i32, y: i32, out: &mut Quad) {
-        let mut sums: Sums = [0.0; N * 4];
-        BUFFERS.with_borrow_mut(|[one, two]| {
-            if self.rows.iter().any(|r| r.weights.len() > 1) {
-                for row in &self.rows {
-                    if let Some(pixels) = self.pixels(image, row, (x, y), one) {
-                        add_columns(&mut sums, pixels, &row.weights);
-                    }
-                }
+    /// The colours for a part of a block that starts at the pixel `x`, `y`.
+    pub fn eval(&self, image: &PreparedImage, x: i32, y: i32, part: Range<usize>, out: &mut Quad) {
+        /// Fewer pixels are faster one by one.
+        const FEWEST: usize = 12;
+        let x = x + part.start as i32;
+        BUFFERS.with_borrow_mut(|buffers| {
+            if part.len() < FEWEST && self.rows.iter().any(|r| r.count > 1) {
+                self.single(image, (x, y), part, buffers, out);
                 return;
             }
-            // One pixel of each row. The upper and the lower half of a blur have the same weights, so both ends go
-            // together.
-            let (mut first, mut last) = (0, self.rows.len());
-            while first < last {
-                last -= 1;
-                let (a, b) = (&self.rows[first], &self.rows[last]);
-                let above = self.pixels(image, a, (x, y), one).unwrap_or(&NONE);
-                if first < last {
-                    let below = self.pixels(image, b, (x, y), two).unwrap_or(&NONE);
-                    add_both(&mut sums, (above, a.weights[0]), (below, b.weights[0]));
-                } else {
-                    add_row(&mut sums, above, a.weights[0]);
-                }
-                first += 1;
+            let mut sums: Sums = [0.0; N * 4];
+            self.block(image, (x, y, N), buffers, &mut sums);
+            if part.start == 0 {
+                spread(&sums, &self.add, out);
+                return;
+            }
+            let mut q = Quad::default();
+            spread(&sums, &self.add, &mut q);
+            for i in part.clone() {
+                out.set(i, q.get(i - part.start));
             }
         });
-        spread(&sums, &self.add, out);
+    }
+
+    /// Adds up `N` pixels at once.
+    fn block(
+        &self,
+        image: &PreparedImage,
+        at: (i32, i32, usize),
+        [one, two]: &mut [Vec<Px>; 2],
+        sums: &mut Sums,
+    ) {
+        if self.rows.iter().any(|r| r.count > 1) {
+            for row in &self.rows {
+                if let Some(pixels) = self.pixels(image, row, at, one) {
+                    add_columns(sums, pixels, self.weights(row));
+                }
+            }
+            return;
+        }
+        // One pixel of each row. The upper and the lower half of a blur have the same weights, so both ends go together.
+        let (mut first, mut last) = (0, self.rows.len());
+        while first < last {
+            last -= 1;
+            let (a, b) = (&self.rows[first], &self.rows[last]);
+            let above = self.pixels(image, a, at, one).unwrap_or(&NONE);
+            if first < last {
+                let below = self.pixels(image, b, at, two).unwrap_or(&NONE);
+                add_both(sums, (above, self.weights[a.first]), (below, self.weights[b.first]));
+            } else {
+                add_row(sums, above, self.weights[a.first]);
+            }
+            first += 1;
+        }
+    }
+
+    /// Adds up pixel after pixel.
+    fn single(
+        &self,
+        image: &PreparedImage,
+        (x, y): (i32, i32),
+        part: Range<usize>,
+        [one, _]: &mut [Vec<Px>; 2],
+        out: &mut Quad,
+    ) {
+        let mut sums = [[0.0f32; 4]; N];
+        for row in &self.rows {
+            let Some(pixels) = self.pixels(image, row, (x, y, part.len()), one) else { continue };
+            for (i, s) in sums[..part.len()].iter_mut().enumerate() {
+                weighed(s, &pixels[i..], self.weights(row));
+            }
+        }
+        for (i, s) in part.zip(&sums) {
+            out.set(i, std::array::from_fn(|c| s[c] * (1.0 / 255.0) + self.add[c]));
+        }
     }
 }
 
@@ -468,6 +527,30 @@ fn add_both(sums: &mut Sums, (a, v): (&[Px], f32), (b, w): (&[Px], f32)) {
 }
 
 kernels! {
+    /// One pixel from the pixels of a row.
+    fn weighed(sum: &mut [f32; 4], pixels: &[Px], weights: &[f32]) {
+        // Four sums at a time, so that no addition waits for the one before.
+        let mut sums = [[0.0f32; 4]; 4];
+        let (pixels, weights) = (&pixels[..weights.len()], weights);
+        let (p4, p1) = pixels.as_chunks::<4>();
+        let (w4, w1) = weights.as_chunks::<4>();
+        for (p, w) in p4.iter().zip(w4) {
+            for k in 0..4 {
+                for c in 0..4 {
+                    sums[k][c] += p[k][c] as f32 * w[k];
+                }
+            }
+        }
+        for (p, w) in p1.iter().zip(w1) {
+            for c in 0..4 {
+                sums[0][c] += p[c] as f32 * w;
+            }
+        }
+        for c in 0..4 {
+            sum[c] += sums[0][c] + sums[1][c] + sums[2][c] + sums[3][c];
+        }
+    }
+
     fn add_row(sums: &mut Sums, row: &[Px], weight: f32) {
         let row = row[..N].as_flattened();
         for i in 0..N * 4 {
@@ -491,54 +574,5 @@ kernels! {
             out.b.0[i] = sums[i * 4 + 2] * k + add[2];
             out.a.0[i] = sums[i * 4 + 3] * k + add[3];
         }
-    }
-}
-
-/// Lists for one program.
-const MOST_LISTS: usize = 16;
-
-/// The lists that were found for a program: one for its middle and some for its borders. Threads read them without a lock.
-#[derive(Debug, Default)]
-pub(super) struct Known {
-    lists: [OnceLock<Taps>; MOST_LISTS],
-    /// Places without a list.
-    failed: AtomicU32,
-    search: Mutex<()>,
-}
-
-impl Known {
-    fn found(&self, x: f32, y: f32, n: usize) -> Option<&Taps> {
-        self.lists.iter().map_while(OnceLock::get).find(|t| t.covers(x, y, n))
-    }
-
-    /// The list for a row of pixels. `make` looks for a new one at a point.
-    pub fn get(
-        &self,
-        (x, y): (f32, f32),
-        n: usize,
-        make: impl FnOnce([f32; 2]) -> Option<Taps>,
-    ) -> Option<&Taps> {
-        /// After this many the search costs more than it gives.
-        const MOST_FAILED: u32 = 4;
-        if let Some(taps) = self.found(x, y, n) {
-            return Some(taps);
-        }
-        let middle = x + (n / 2) as f32;
-        let gave_up =
-            || self.failed.load(Relaxed) >= MOST_FAILED || self.lists[MOST_LISTS - 1].get().is_some();
-        // Pixels on both sides of a border have no list in common.
-        if gave_up() || self.found(middle, y, 1).is_some() {
-            return None;
-        }
-        let _one_search = self.search.lock();
-        if gave_up() || self.found(middle, y, 1).is_some() {
-            return self.found(x, y, n);
-        }
-        let Some(taps) = make([middle, y]) else {
-            self.failed.fetch_add(1, Relaxed);
-            return None;
-        };
-        let free = self.lists.iter().find(|l| l.get().is_none())?;
-        Some(free.get_or_init(|| taps)).filter(|t| t.covers(x, y, n))
     }
 }

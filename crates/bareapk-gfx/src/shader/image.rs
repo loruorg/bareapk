@@ -103,6 +103,13 @@ impl PreparedImage {
         self.filter = self.between;
     }
 
+    /// The colour of a bitmap with one pixel that covers everything.
+    pub fn constant(&self) -> Option<[f32; 4]> {
+        let everywhere =
+            self.tile.0 != TileMode::Decal && self.tile.1 != TileMode::Decal && self.xform.is_none();
+        ((self.width, self.height) == (1, 1) && everywhere).then(|| self.fetch(0, 0))
+    }
+
     /// The way to the pixels of the bitmap when it only moves them, and the filter. None for images whose bytes are not the
     /// colours that a shader gives.
     pub fn moved(&self) -> Option<(f32, f32, Filter)> {

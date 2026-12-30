@@ -171,7 +171,8 @@ fn errors_name_the_line() {
     );
 }
 
-/// A blur along one axis as apps write it: samples between two pixels, in pairs, inside of an area.
+/// A blur along one axis as apps write it: samples between two pixels, in pairs, and none from outside of an area. So the
+/// pixels near the border of the area have other weights.
 const BLUR: &str = "
     uniform shader content;
     uniform float radius;
@@ -195,8 +196,16 @@ const BLUR: &str = "
                 float a = exp(-0.5 * i * i / (sigma * sigma));
                 float b = exp(-0.5 * (i + 1.0) * (i + 1.0) / (sigma * sigma));
                 float2 away = way * (i + b / (a + b));
-                sum += (a + b) * (look(p - away, inside) + look(p + away, inside));
-                weights += 2.0 * (a + b);
+                float2 at = p - away;
+                if (at.x >= area.x && at.y >= area.y) {
+                    sum += (a + b) * look(at, inside);
+                    weights += a + b;
+                }
+                at = p + away;
+                if (at.x <= area.z && at.y <= area.w) {
+                    sum += (a + b) * look(at, inside);
+                    weights += a + b;
+                }
             }
         }
         return sum / weights;
@@ -239,7 +248,7 @@ fn blur(radius: f32, way: [f32; 2], place: (f32, f32), strength: Shader) -> Runt
 fn compare(e: &RuntimeEffect, matrix: &Matrix) -> (f32, usize) {
     let fast = e.prepare(matrix, &ColorSpace::SRGB, Color::BLACK).unwrap();
     let mut slow = e.prepare(matrix, &ColorSpace::SRGB, Color::BLACK).unwrap();
-    slow.taps = None;
+    slow.known = None;
     let (mut worst, mut blocks) = (0.0f32, 0);
     for y in (-30..110).step_by(3) {
         for x in (-70..130).step_by(29) {
@@ -266,8 +275,10 @@ fn a_blur_in_a_loop_becomes_a_list_of_samples() {
             for place in [(0.0, 0.0), (5.0, -3.0), (0.25, 7.5)] {
                 let e = blur(radius, way, place, full());
                 let (worst, blocks) = compare(&e, &Matrix::translate(3.0, -8.0));
-                // Limits that do not lie on pixels of a moved picture need the program.
-                assert!(place.0.fract() != 0.0 || blocks > 150, "{radius} {way:?} {place:?}: {blocks}");
+                // Limits that do not lie on pixels of a moved picture need the program, and so do slanted ways, which have
+                // too many different pixels.
+                let program = place.0.fract() != 0.0 || way[0] * way[1] != 0.0;
+                assert!(program || blocks > 300, "{radius} {way:?} {place:?}: {blocks}");
                 assert!(worst < 2e-4, "{radius} {way:?} {place:?}: {worst}");
             }
         }

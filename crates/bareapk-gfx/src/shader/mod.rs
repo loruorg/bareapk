@@ -176,6 +176,16 @@ pub(crate) enum Prepared {
 }
 
 impl Prepared {
+    /// The colour of a shader that has only one.
+    pub(crate) fn constant(&self) -> Option<[f32; 4]> {
+        match self {
+            Prepared::Color(c) => Some(*c),
+            Prepared::Gradient(g) => g.constant(),
+            Prepared::Image(i) => i.constant(),
+            _ => None,
+        }
+    }
+
     /// The caller is a program, which looks at any place and not only at the centres of target pixels.
     pub(crate) fn read_anywhere(&mut self) {
         match self {

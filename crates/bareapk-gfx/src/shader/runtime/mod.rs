@@ -8,13 +8,13 @@ mod flow;
 mod fuse;
 mod lex;
 mod mesh;
+mod samples;
 mod taps;
 pub(crate) mod vm;
 
 use std::fmt;
 use std::sync::Arc;
 
-use super::image::is_row;
 use super::{Coords, Prepared, Shader};
 use crate::color::{Color, ColorFilter, ColorSpace, Xform};
 use crate::geom::Matrix;
@@ -24,7 +24,8 @@ use ast::Ty;
 pub use compile::Kind;
 pub(crate) use mesh::PreparedPixels;
 pub use mesh::{Attribute, AttributeKind, MeshProgram, ProgramMesh};
-use taps::{ChildValue, Known, Taps};
+use samples::Known;
+pub(crate) use samples::clear_caches;
 
 /// Frees the buffers of the calling thread.
 pub(crate) fn forget_buffers() {
@@ -289,17 +290,17 @@ impl RuntimeEffect {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        // Only programs that look at a picture can be a list of its samples.
-        let samples = self.program.kind == Kind::Shader
-            && to_local.is_translate()
-            && children.iter().any(|c| matches!(c, PreparedChild::Shader(Prepared::Image(_))));
+        let bank = self.bank(space);
+        // Only a program that looks at the pixels of a picture where they are can be a list of samples.
+        let in_place = self.program.kind == Kind::Shader && to_local.is_translate();
+        let known = if in_place { samples::known(&self.program, &bank, &children) } else { None };
         Some(PreparedEffect {
             program: self.program.clone(),
-            bank: self.bank(space),
+            bank,
             matrix: *to_local,
             children,
             space: *space,
-            taps: samples.then(Box::default),
+            known,
         })
     }
 
@@ -331,7 +332,7 @@ pub(crate) struct PreparedEffect {
     children: Vec<PreparedChild>,
     space: ColorSpace,
     /// What is known of a program that may be a list of samples.
-    taps: Option<Box<Known>>,
+    known: Option<Arc<Known>>,
 }
 
 impl PreparedEffect {
@@ -340,43 +341,6 @@ impl PreparedEffect {
         if !self.add_samples(&p, n, out) {
             self.run(&[&p.x, &p.y], n, out);
         }
-    }
-
-    /// The fast way for programs that only add up samples of a picture. False when this is no such program.
-    fn add_samples(&self, p: &Coords, n: usize, out: &mut Quad) -> bool {
-        const FEWEST: usize = 8;
-        let Some(known) = self.taps.as_ref().filter(|_| n >= FEWEST && is_row(&p.x, &p.y)) else {
-            return false;
-        };
-        let (x, y) = (p.x.0[0], p.y.0[0]);
-        // The centres of the pixels must be those of the program's space.
-        let (column, row) = ((x - 0.5).round(), (y - 0.5).round());
-        if (x - 0.5 - column).abs() > 1e-3 || (y - 0.5 - row).abs() > 1e-3 {
-            return false;
-        }
-        let Some(taps) = known.get((x, y), n, |point| self.find_samples(point)) else { return false };
-        let PreparedChild::Shader(Prepared::Image(image)) = &self.children[taps.child as usize] else {
-            return false;
-        };
-        taps.eval(image, column as i32, row as i32, out);
-        true
-    }
-
-    fn find_samples(&self, point: [f32; 2]) -> Option<Taps> {
-        let child = |i: u16| match &self.children[i as usize] {
-            PreparedChild::Shader(Prepared::Color(c)) => ChildValue::Color(*c),
-            PreparedChild::Shader(Prepared::Image(_)) => ChildValue::Picture,
-            PreparedChild::Empty => ChildValue::Color([0.0; 4]),
-            PreparedChild::Missing if self.program.children[i as usize].1 == ChildKind::Shader => {
-                ChildValue::Color([0.0; 4])
-            }
-            _ => ChildValue::Other,
-        };
-        let moved = |i: u16| match &self.children[i as usize] {
-            PreparedChild::Shader(Prepared::Image(image)) => image.moved(),
-            _ => None,
-        };
-        taps::find(&self.program.code, &self.bank, point, &child, &moved)
     }
 
     pub fn filter(&self, q: &mut Quad, n: usize) {

@@ -254,6 +254,13 @@ pub(crate) struct PreparedGradient {
 }
 
 impl PreparedGradient {
+    /// The colour when all of it has the same one.
+    pub fn constant(&self) -> Option<[f32; 4]> {
+        let everywhere = self.tile != TileMode::Decal && !matches!(self.shape, Position::Focal { .. });
+        let same = |p: &Piece| p.slope == [0.0; 4] && p.base == self.first;
+        (everywhere && self.last == self.first && self.pieces.iter().all(same)).then_some(self.first)
+    }
+
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
         let p = at.mapped(&self.matrix);
         let mut t = Lanes::default();
