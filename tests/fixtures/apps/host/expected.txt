@@ -1,0 +1,46 @@
+Host: resume
+Host: focus true
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"keyboard","down":true,"code":51,"meta":1,"text":"W"}
+Host: key 0 51 times 0 shift
+> {"request":"keyboard","down":true,"code":51,"meta":0,"text":"w"}
+Host: key 0 51 times 1 plain
+> {"request":"keyboard","down":false,"code":51}
+Host: key 1 51 times 0 plain
+> {"request":"hover","at":[540,1200]}
+Host: hover 9 true 540 1200
+Host: hover 7 true 540 1200
+> {"request":"hover","at":null}
+Host: hover 10 true 540 1200
+> {"request":"scroll","x":540,"y":1200,"dx":0,"dy":-1.5}
+Host: scroll -1.5
+> {"request":"pointer","action":"down","id":0,"x":540,"y":294}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":294}
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"keyboard","down":true,"code":29,"text":"ä"}
+Host: text ä
+> {"request":"keyboard","down":false,"code":29}
+> {"request":"compose","text":"b"}
+Host: text äb
+> {"request":"compose","text":"bc"}
+Host: text äbc
+> {"request":"text","text":"bcd"}
+Host: text äbcd
+> {"request":"keyboard","down":true,"code":66}
+Host: action 3 for äbcd
+> {"request":"keyboard","down":false,"code":66}
+> {"request":"focus","focused":false}
+Host: focus false
+> {"request":"focus","focused":true}
+Host: focus true
+> {"request":"visible","visible":false}
+Host: pause
+Host: stop
+Host: trim 20
+> {"request":"visible","visible":true}
+Host: restart
+Host: resume
+Host: focus true
+> {"request":"icon","size":48}
+< {"reply":"screenshot","width":48,"height":48}
+> {"request":"stop"}

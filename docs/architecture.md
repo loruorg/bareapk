@@ -240,6 +240,22 @@ Translated and copied code must give the same result, and tests compare them wit
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
 
+## Window
+
+`crates/bareapk/src/window` shows a session in a window of the host. The main thread of the process belongs to the window,
+because macOS wants it so, and the app runs on other threads. The two sides never wait for each other:
+
+- Input becomes requests of `bareapk-control` in a queue (`orders.rs`), which a thread of its own gives to the engine. New
+  values replace old ones that still wait.
+- The thread that has drawn a picture also puts it into the window (`show`), with the part that has changed. macOS shows a
+  piece of memory that both sides share. Windows and X11 get rows of pixels, and Wayland a shared buffer.
+- After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
+
+The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
+host. `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
+
+`bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
+
 ## Sessions and control
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
