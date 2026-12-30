@@ -20,7 +20,8 @@ const FEW: u32 = 3;
 const LONGEST: u32 = 5;
 /// The daemons of Java have freed the native objects that a collection has found after this time.
 const DAEMONS: Duration = Duration::from_millis(300);
-/// The runtime sleeps for the first time this long after the rest. When it wakes up it sleeps again after this time, and after twice as long each further time, up to a minute.
+/// The runtime sleeps this long after the rest. When it wakes up it sleeps again after the same time, and after twice as long
+/// each further time, up to a minute.
 const NAP: Duration = Duration::from_millis(250);
 const LAST_NAP: u32 = 8;
 /// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
