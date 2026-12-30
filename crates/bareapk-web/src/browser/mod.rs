@@ -372,6 +372,9 @@ impl Host {
         let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
             "filter": [{ "type": "page" }, { "type": "service_worker" }] });
         link.connection.call(None, "Target.setAutoAttach", attach)?;
+        // The first script of a service worker is of this type. Pages tell about their own requests.
+        let scripts = json!({ "patterns": [{ "urlPattern": "*", "resourceType": "Other", "requestStage": "Request" }] });
+        link.connection.call(None, "Fetch.enable", scripts)?;
         let deny = json!({ "behavior": "deny", "eventsEnabled": true });
         link.connection.call(None, "Browser.setDownloadBehavior", deny)?;
         let cookies = self.cookies.for_browser();
@@ -556,8 +559,8 @@ impl Listener for Link {
             return page.event(method, params);
         }
         let me = self.host.upgrade().and_then(|host| host.link());
-        if let (Some(me), Some(session)) = (&me, session)
-            && me.service_event(session, method, params)
+        if let Some(me) = &me
+            && me.service_event(session.unwrap_or_default(), method, params)
         {
             return;
         }

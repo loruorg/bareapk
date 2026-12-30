@@ -29,6 +29,7 @@ const STILL: Duration = Duration::from_millis(80);
 #[derive(Clone)]
 pub struct Place {
     pub link: Arc<Link>,
+    /// Empty for the browser itself.
     pub session: String,
     /// Also the name of the main frame.
     pub target: String,
@@ -105,9 +106,8 @@ pub(super) struct State {
     pub is_error: bool,
     /// Why, in the words of the browser, until the page that says so is there.
     pub error: String,
+    /// The document that is there has not finished.
     pub is_loading: bool,
-    /// The browser has begun with what the embedder wants to see.
-    pub has_begun: bool,
     /// Addresses for which the proxy wanted to know who asks.
     pub asked_by_proxy: HashSet<String>,
     /// Address of a document that is on its way.
@@ -454,7 +454,6 @@ impl Core {
         {
             let mut state = self.state.lock();
             state.own = Some(own);
-            (state.is_loading, state.has_begun) = (true, false);
             state.pending = Some(url.to_owned());
         }
         self.emit(Event::Progress(10));
@@ -563,17 +562,22 @@ pub(super) fn can_navigate(url: &str) -> bool {
 }
 
 impl Place {
+    /// None for the browser itself.
+    fn name(&self) -> Option<&str> {
+        Some(self.session.as_str()).filter(|name| !name.is_empty())
+    }
+
     /// Sends a command whose answer does not matter.
     pub fn send(&self, method: &str, params: Value) {
-        self.link.connection.send(Some(&self.session), method, params, None::<fn(Outcome)>);
+        self.link.connection.send(self.name(), method, params, None::<fn(Outcome)>);
     }
 
     pub fn ask(&self, method: &str, params: Value, reply: impl FnOnce(Outcome) + Send + 'static) {
-        self.link.connection.send(Some(&self.session), method, params, Some(reply));
+        self.link.connection.send(self.name(), method, params, Some(reply));
     }
 
     pub fn call(&self, method: &str, params: Value) -> Outcome {
-        self.link.connection.call(Some(&self.session), method, params)
+        self.link.connection.call(self.name(), method, params)
     }
 }
 

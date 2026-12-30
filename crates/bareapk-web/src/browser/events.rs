@@ -257,8 +257,8 @@ impl Core {
                 {
                     let mut state = self.state.lock();
                     state.url.clone_from(&url);
-                    if is_fragment && state.pending.take().is_some() {
-                        state.is_loading = false;
+                    if is_fragment {
+                        state.pending = None;
                     }
                 }
                 let mut then = vec![Event::Visited { url: url.clone(), is_reload: false }];
@@ -273,18 +273,8 @@ impl Core {
                 }
             }
             "Page.loadEventFired" => self.finished(&place),
-            "Page.frameStartedLoading" if is_main => self.state.lock().has_begun = true,
-            "Page.frameStoppedLoading" if is_main => {
-                // A document that was stopped ends without the event above. The end of the document before can come after
-                // the embedder wanted the next one, and says nothing about it.
-                let is_own = {
-                    let state = self.state.lock();
-                    state.is_loading && state.has_begun && state.pending.is_none()
-                };
-                if is_own {
-                    self.finished(&place);
-                }
-            }
+            // A document that was stopped ends without the event for the end of its load.
+            "Page.frameStoppedLoading" if is_main => self.finished(&place),
             "Page.lifecycleEvent" if is_main && text("name") == "firstPaint" => self.became_visible(),
             "Page.frameRequestedNavigation" => self.wants_to_go(&place, value, is_main),
             "Page.windowOpen" => {
@@ -345,13 +335,9 @@ impl Core {
             let mut state = self.state.lock();
             let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
             state.own = None;
-            state.pending = None;
+            let is_wanted = state.pending.take().is_some();
             state.asked_by_proxy.clear();
-            if url == "about:blank"
-                && state.first_entry.is_none()
-                && state.entries.is_empty()
-                && !state.is_loading
-            {
+            if url == "about:blank" && state.first_entry.is_none() && state.entries.is_empty() && !is_wanted {
                 return;
             }
             // A document from memory without an address of its own.
@@ -385,8 +371,6 @@ impl Core {
             if !std::mem::take(&mut state.is_loading) || state.is_error {
                 return;
             }
-            // The embedder may want the next document already.
-            state.is_loading = state.pending.is_some();
             state.url.clone()
         };
         self.became_visible();
@@ -402,10 +386,10 @@ impl Core {
     pub(super) fn gave_up(&self, url: &str) {
         {
             let mut state = self.state.lock();
-            if !state.is_loading || state.pending.as_deref() != Some(url) {
+            if state.pending.as_deref() != Some(url) {
                 return;
             }
-            (state.own, state.pending, state.is_loading) = (None, None, false);
+            (state.own, state.pending) = (None, None);
         }
         self.emit(Event::Progress(100));
         self.emit(Event::Finished { url: url.to_owned() });

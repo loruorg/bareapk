@@ -194,7 +194,11 @@ fn a_page_asks_for_things() {
     s.wait("files [\"image/*\", \".pdf\"] false");
     s.until("f.files[0] && f.files[0].name", "\"Cargo.toml\"");
     let book = Arc::new(Book::default());
-    book.file("https://own.test/new", "text/html", "<script>opener.child = document.URL</script>");
+    book.file(
+        "https://own.test/new",
+        "text/html",
+        "<title>New</title><script>opener.child = document.URL</script>",
+    );
     let other = s.host.open(book.clone());
     other.set_size(Size { width: 800, height: 1200, density: 2.0 });
     other.set_settings(Settings { runs_scripts: true, ..Settings::default() });
@@ -202,6 +206,18 @@ fn a_page_asks_for_things() {
     s.evaluate("open('https://own.test/new')");
     s.wait("window https://own.test/new true");
     s.until("window.child", "\"https://own.test/new\"");
+    // The empty document with which a window begins is no page for the embedder.
+    let end = Instant::now() + PATIENCE;
+    let ends = loop {
+        let lines = book.lines.lock().unwrap().clone();
+        if let Some(at) = lines.iter().position(|l| l.starts_with("finished")) {
+            break lines[..=at].to_vec();
+        }
+        assert!(Instant::now() < end, "{lines:#?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(ends.last().unwrap(), "finished https://own.test/new", "{ends:#?}");
+    assert!(ends.contains(&"title New".to_owned()), "{ends:#?}");
     other.close();
 }
 

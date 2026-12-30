@@ -27,12 +27,14 @@ impl Link {
         Place { link: self.clone(), session: session.to_owned(), target: String::new() }
     }
 
-    /// Whether an event is one of a worker. All of those end here.
+    /// Whether an event is one of a worker. All of those end here. `session` is empty for the browser itself, which tells
+    /// about the first script of a worker, because that one is loaded before the worker exists.
     pub(super) fn service_event(self: &Arc<Self>, session: &str, method: &str, params: &RawValue) -> bool {
-        if !self.services.lock().contains(session) {
+        let is_request = method == "Fetch.requestPaused";
+        if !(self.services.lock().contains(session) || session.is_empty() && is_request) {
             return false;
         }
-        if method == "Fetch.requestPaused" {
+        if is_request {
             let load = self.host.upgrade().and_then(|host| host.service_load.lock().clone());
             asked(self.service(session), params, load);
         }

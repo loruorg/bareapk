@@ -184,6 +184,12 @@ pub(super) fn asked(place: Place, params: &RawValue, load: Option<super::Service
         ..Request::default()
     };
     let id = paused.request_id;
+    let is_script =
+        |(name, value): &(String, String)| name.eq_ignore_ascii_case("service-worker") && value == "script";
+    if place.session.is_empty() && !request.headers.iter().any(is_script) {
+        // The page that wants this was asked before.
+        return place.send("Fetch.continueRequest", json!({ "requestId": id }));
+    }
     let is_network = matches!(scheme(&request.url).as_deref(), Some("http" | "https"));
     let reply = Box::new(move |decision| match decision {
         Decision::Respond(response) => fulfill(&place, &id, &response),
@@ -214,8 +220,7 @@ impl Core {
 
     /// A request for a document ends without one, and nobody waits for it.
     fn nothing_comes(&self) {
-        let mut state = self.state.lock();
-        (state.is_loading, state.pending) = (false, None);
+        self.state.lock().pending = None;
     }
 
     pub(super) fn paused(&self, params: &RawValue) {
@@ -253,7 +258,14 @@ impl Core {
             let source = if access.is_some() { Source::Script } else { Source::Page };
             return self.load(place, id, request, Headers::new(), source);
         }
-        self.state.lock().is_error = false;
+        {
+            let mut state = self.state.lock();
+            state.is_error = false;
+            // The browser writes addresses in its own way, and redirects lead to others.
+            if let Some(pending) = &mut state.pending {
+                pending.clone_from(&request.url);
+            }
+        }
         match own {
             Some(Own::Data(document)) => {
                 self.emit(Event::Resource { url: request.url.clone() });
@@ -285,11 +297,7 @@ impl Core {
                         return fail(&place, &id, LoadError::Aborted);
                     }
                     if let Some(me) = me.upgrade() {
-                        {
-                            let mut state = me.state.lock();
-                            state.is_loading = true;
-                            state.pending = Some(request.url.clone());
-                        }
+                        me.state.lock().pending = Some(request.url.clone());
                         me.emit(Event::Progress(10));
                         me.load(place, id, request, Headers::new(), Source::Page);
                     }
