@@ -12,7 +12,10 @@ struct Session(Child);
 impl Session {
     /// A session whose controller says nothing.
     fn start() -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bareapk"));
+        let program = env!("CARGO_BIN_EXE_bareapk");
+        // Pages of a new program that are not on the disk yet count as changed.
+        std::fs::File::open(program).and_then(|file| file.sync_all()).expect("the program is on the disk");
+        let mut command = Command::new(program);
         let child = command.arg("session").stdin(Stdio::piped()).stdout(Stdio::null()).spawn();
         std::thread::sleep(Duration::from_millis(500));
         Self(child.expect("the program starts"))
