@@ -357,8 +357,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("forceVolumeControlStream", quiet)
         .method("unregisterRecordingCallback", quiet)
         .method("unregisterAudioServerStateDispatcher", quiet)
-        .method("registerModeDispatcher", quiet)
-        .method("unregisterModeDispatcher", quiet)
         .method("registerCommunicationDeviceDispatcher", quiet)
         .method("unregisterCommunicationDeviceDispatcher", quiet)
         .method("registerStreamAliasingDispatcher", quiet)

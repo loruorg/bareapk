@@ -14,4 +14,32 @@ sha256 59e93ecd996d65b251df124bb52ca48a8ce09fac5e3f32fdb2b80510c2a209c3
 > find id=numCalibrations
 < "text":"CALIBRATIONS STORED: 0"
 > tap text=ADD SIMPLE CALIBRATION
+> wait_for text=Test in Progress!
 > picture simple
+# The person hears the loud tones and not the quiet ones. Then the app knows the limit of an ear.
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait_for {"selector":"text=Left Ear","timeout_ms":60000}
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait_for {"selector":"text=CALIBRATIONS STORED: 1","timeout_ms":60000}
+> picture calibrated
+> press_key back
+> wait_for text=START FULL TEST
+> picture main

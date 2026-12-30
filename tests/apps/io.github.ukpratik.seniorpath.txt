@@ -32,7 +32,7 @@ sha256 2ee7163c2a9f1e9b2a831415b92dddf759a0ba1aa7c400ceece0e6e02889f88a
 > tap text=Licences and credits
 > gone text=Theme
 > press_key back
-> wait_for text=Theme
+> scroll_to text=Theme
 
 > tap text=Map
 > wait_for text=Curriculum map
@@ -65,7 +65,7 @@ sha256 2ee7163c2a9f1e9b2a831415b92dddf759a0ba1aa7c400ceece0e6e02889f88a
 > wait_for text=Progress
 > rotate portrait
 > set_theme dark
-> wait_for text=Theme
+> scroll_to text=Theme
 > set_theme light
 > resize {"width":720,"height":1280,"density":320}
 > tap text=Home

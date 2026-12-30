@@ -14,3 +14,30 @@ sha256 a978517442b40ee04239e4a58e3aee3482c69e316ea02d1a789dc2a1984300c1
 > tap text=OK
 > wait_for text=English
 > picture list
+> tap id=bEditorNewEntry
+> wait_for_idle
+> picture entry
+> type_text {"selector":"class=EditText & text=English","text":"apple"}
+> type_text {"selector":"class=EditText & text=German","text":"Apfel"}
+> tap text=OK
+> wait_for text=Apfel
+> picture words
+
+> rotate landscape
+> wait_for text=Apfel
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Apfel
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Apfel
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Apfel
+> picture large
+
+> stop
+> start
+> wait_for text=EDIT LIST

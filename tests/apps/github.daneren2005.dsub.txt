@@ -35,6 +35,14 @@ serve /rest/getMusicDirectory.view text/xml
 | <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
 | <directory id="10" name="Bells"><child id="11" parent="10" isDir="true" title="High and Low" album="High and Low" artist="Bells"/></directory>
 | </subsonic-response>
+serve /rest/getMusicDirectory.view?id=11 text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <directory id="11" parent="10" name="High and Low">
+| <child id="21" parent="11" isDir="false" title="High" album="High and Low" artist="Bells" track="1" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/High.wav" albumId="11" artistId="10" type="music"/>
+| <child id="22" parent="11" isDir="false" title="Low" album="High and Low" artist="Bells" track="2" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/Low.wav" albumId="11" artistId="10" type="music"/>
+| </directory>
+| </subsonic-response>
 serve /rest/getArtist.view text/xml
 | <?xml version="1.0" encoding="UTF-8"?>
 | <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
@@ -106,9 +114,112 @@ serve /rest/stream.view audio/x-wav
 |~ tone 440 8000
 serve /rest/download.view audio/x-wav
 |~ tone 440 8000
+# Phones log this too, for a drawable that is loaded without a theme.
+allow has unresolved theme attributes
+# The app logs it when it has no files yet.
+allow Error in cache cleaning
+# The first server is on the Internet, which this script has not.
+allow Failed to refresh album list
 
 > start
 > wait_for text=Welcome!
 > tap text=OK
 > wait_for text=Recently added
-> picture start
+> tap desc=DSub
+> wait_for_idle
+> picture drawer
+> tap text=Settings
+> wait_for_idle
+> picture settings
+> tap text=Servers
+> tap text=Demo Server
+> wait_for_idle
+> picture server
+> tap text=Name
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"Home"}
+> tap text=OK
+> tap text=Server address
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"{server}"}
+> tap text=OK
+> tap text=Username
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"anna"}
+> tap text=OK
+> tap text=Password
+> type_text {"selector":"class=EditText","text":"secret"}
+> tap text=OK
+> picture filled
+> tap text=Test connection
+> wait_for text~=Connection is OK
+> press_key back
+> press_key back
+> press_key back
+> wait_for text=Recently added
+> tap text=Recently added
+> wait_for text=High and Low
+> picture albums
+> tap text=High and Low
+> wait_for text=Low
+> picture album
+> tap text=High
+> wait_for id=download_playlist
+> wait {"ms":2500}
+> notifications
+< "title":"High"
+> picture playing
+> tap id=download_pause
+> wait_for id=download_start
+> picture paused
+> press_key back
+> wait_for_idle
+> picture after
+> press_key back
+> wait_for_idle
+> tap desc=DSub
+> tap text=Library
+> wait_for text=Bells
+> picture library
+> tap text=Bells
+> wait_for text=High and Low
+> picture artist
+> press_key back
+> tap desc=DSub
+> tap text=Playlists
+> wait_for text=Evening
+> picture playlists
+> tap text=Evening
+> wait_for text=High
+> picture playlist
+> press_key back
+> tap desc=Search
+> type_text low
+> press_key enter
+> wait_for text=Low
+> picture found
+> press_key back
+> tap desc=DSub
+> tap text=Home
+> wait_for text=Recently added
+
+> rotate landscape
+> wait_for text=Recently added
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Recently added
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Recently added
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Recently added
+> picture large
+
+> stop
+> start
+> wait_for text=Recently added
+> tap text=Recently added
+> wait_for text=High and Low

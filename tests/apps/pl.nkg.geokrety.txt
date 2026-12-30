@@ -1,7 +1,7 @@
 # Logs GeoKrety, things that travel from geocache to geocache. The server of this script stands for geokrety.org.
 apk pl.nkg.geokrety_47.apk
 sha256 b46823cf27c48600976866e18946d25b25d42c82ec80ea5c024e143b2ce1be8c
-serve http://geokrety.org/api-login2secid.php text/plain
+serve POST http://geokrety.org/api-login2secid.php text/plain
 | a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4
 serve http://geokrety.org/export2.php text/xml
 | <?xml version="1.0"?>
@@ -9,7 +9,7 @@ serve http://geokrety.org/export2.php text/xml
 | <geokret id="100" dist="250" owner_id="1" state="0" type="3" nr="XYZ789">Old coin</geokret></geokrety></gkxml>
 serve http://geokrety.org/szukaj-ajax.php text/html
 | <a href='konkret.php?id=47496'>Frog</a>
-serve http://geokrety.org/ruchy.php text/xml
+serve POST http://geokrety.org/ruchy.php text/xml
 | <?xml version="1.0"?>
 | <gkxml version="1.0"><errors><error></error></errors></gkxml>
 
@@ -20,6 +20,8 @@ serve http://geokrety.org/ruchy.php text/xml
 > type_text {"selector":"id=loginEditText","text":"anna"}
 > type_text {"selector":"id=passwordEditText","text":"secret"}
 > tap text=OK & id=button1
+> wait_for_idle
+> picture login
 > gone id=loginEditText
 > requests
 < POST http://geokrety.org/api-login2secid.php login=anna&password=secret
@@ -29,3 +31,53 @@ serve http://geokrety.org/ruchy.php text/xml
 > tap id=saveButton
 > wait_for text~=anna
 > picture users
+> press_key back
+> wait_for_idle
+> picture main
+> tap text=Inventory
+> wait_for_idle
+> picture inventory
+> press_key back
+> tap text=Log GeoKret
+> wait_for text=1. Chose log type
+> tap id=logTypeButton
+> wait_for_idle
+> picture types
+> tap text~=dropped
+> tap id=refreshButton
+> wait_for_idle
+> picture refreshed
+> tap id=inventoryButton
+> wait_for_idle
+> picture choose
+> tap text~=Frog
+> wait_for_idle
+> clear id=coordinatesEditText
+> type_text {"selector":"id=coordinatesEditText","text":"52.5 13.25"}
+> type_text {"selector":"id=commentEditText","text":"Under the bridge"}
+> picture log
+> tap id=submitButton
+> wait_for_idle
+> picture sent
+> requests
+< /ruchy.php
+> wait_for text=Inventory
+
+> rotate landscape
+> wait_for text=Inventory
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Inventory
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Inventory
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Inventory
+> picture large
+
+> stop
+> start
+> wait_for text=Inventory

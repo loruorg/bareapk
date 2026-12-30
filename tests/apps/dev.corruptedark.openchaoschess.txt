@@ -21,3 +21,31 @@ sha256 3d1d63a593bd4844a3e4948b83dbb7c2e53165d8cb62c361c0a2ab20f3834e75
 > tap text=SOLO PLAY
 > wait_for text=Player Points: 0
 > picture board
+> tap text=NEW GAME
+> wait {"ms":800}
+> picture game
+# A pawn goes two steps, and the computer answers.
+> tap_in {"selector":"id=board_layout","x":0.557,"y":0.63}
+> picture chosen
+> tap_in {"selector":"id=board_layout","x":0.557,"y":0.526}
+> wait {"ms":2500}
+> picture moved
+
+> rotate landscape
+> wait_for text=NEW GAME
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=NEW GAME
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=NEW GAME
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=NEW GAME
+> picture large
+
+> stop
+> start
+> wait_for text=SOLO PLAY
