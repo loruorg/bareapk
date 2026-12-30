@@ -2,7 +2,6 @@
 
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
-use super::Context;
 use crate::java;
 
 fn no(_: &(), _: &Env) {}
