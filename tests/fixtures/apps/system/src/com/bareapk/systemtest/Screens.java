@@ -133,6 +133,7 @@ public class Screens extends Activity {
                 try (OutputStream out = resolver.openOutputStream(uri)) {
                     out.write("written".getBytes());
                 }
+                log("wrote");
             } else if (request == 3) {
                 Uri folder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 Uri made = DocumentsContract.createDocument(resolver, folder, "text/plain", "in tree");

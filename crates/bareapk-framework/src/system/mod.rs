@@ -71,6 +71,8 @@ static SCREENS: [Screen; 5] = [
     },
 ];
 
+pub(crate) use ui::resource;
+
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
 /// `PackageManager.ACTION_REQUEST_PERMISSIONS`.

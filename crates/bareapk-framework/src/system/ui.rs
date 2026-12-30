@@ -6,7 +6,7 @@ use crate::callback::callback;
 use crate::java;
 
 /// The number of a resource of the platform. The class with these numbers has only those that its own code uses.
-pub(super) fn resource(env: &Env, kind: &str, name: &str) -> Result<i32, Thrown> {
+pub(crate) fn resource(env: &Env, kind: &str, name: &str) -> Result<i32, Thrown> {
     let class = "android/content/res/Resources";
     let resources: Ref = env.call_static(class, "getSystem", "()Landroid/content/res/Resources;", ())?;
     let types = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
