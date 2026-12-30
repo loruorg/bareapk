@@ -20,7 +20,7 @@ use crate::debug::BREAK;
 use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, Ref};
 pub(crate) use frame::run;
-use frame::{CALLED, ENTRY, Frame, HEADER, WATCHED};
+use frame::{CALLED, ENTRY, Frame, HEADER, WATCHED, copy_args, given_args};
 use switch::{compare, packed_switch, sparse_switch};
 use unwind::unwind;
 
@@ -927,33 +927,11 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 unwind!()
             }
             let args = new_regs.add(count - ins);
-            let is_range = inst as u8 >= 0x74;
-            let given = if is_range { inst >> 8 } else { inst >> 12 };
-            if usize::from(given) != ins {
+            if given_args(inst) != ins {
                 let _ = env.throw("java/lang/VerifyError", "call with a wrong number of arguments");
                 unwind!()
             }
-            let list = *pc.add(2);
-            if is_range {
-                std::ptr::copy_nonoverlapping(regs.add(list.into()), args, ins);
-            } else {
-                let copy = |i: usize, r: u16| *args.add(i) = *regs.add((r & 0xf).into());
-                if ins > 0 {
-                    copy(0, list);
-                    if ins > 1 {
-                        copy(1, list >> 4);
-                        if ins > 2 {
-                            copy(2, list >> 8);
-                            if ins > 3 {
-                                copy(3, list >> 12);
-                                if ins > 4 {
-                                    copy(4, inst >> 8);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            copy_args(regs, args, ins, inst, *pc.add(2));
             if kind == Kind::Compiled as u8 {
                 // The code takes the words first, and then nobody needs them.
                 let flags = &(*frame).flags;
