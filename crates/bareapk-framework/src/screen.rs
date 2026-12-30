@@ -17,7 +17,7 @@ use crate::natives::view::surface::Layer;
 use crate::quiet::Quiet;
 use crate::session::Session;
 use crate::sheet::{self, Sheet};
-use crate::timeline::Part;
+use crate::timeline;
 
 /// Premultiplied RGBA, rows from the top without gaps.
 pub(crate) struct Picture {
@@ -199,7 +199,7 @@ impl Screen {
             let before = self.frames.fetch_add(1, Ordering::Relaxed);
             *self.last_change.lock() = Some(Instant::now());
             if before == 0 {
-                session.timeline.end(Part::Picture);
+                session.timeline.end(timeline::Part::Picture);
                 let after_ms = session.timeline.elapsed().as_millis() as u64;
                 session.host.event(Event::FirstFrame { after_ms });
             }
