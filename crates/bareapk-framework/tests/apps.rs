@@ -144,7 +144,7 @@ fn check_alone(app: &str) -> bool {
     let test = ["--exact", "apps_log_what_a_phone_logs", "--nocapture"];
     let done = std::process::Command::new(program).args(test).env("APP", app).output().unwrap();
     if !done.status.success() {
-        eprintln!("== {app}\n{}", String::from_utf8_lossy(&done.stderr));
+        eprintln!("== {app}: {}\n{}", done.status, String::from_utf8_lossy(&done.stderr));
     }
     done.status.success()
 }
