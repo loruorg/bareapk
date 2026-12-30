@@ -347,6 +347,7 @@ impl Device for Soft {
     }
 
     fn rest(&self) {
+        self.pool.rest();
         self.pictures().iter().for_each(|t| t.rest());
     }
 }

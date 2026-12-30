@@ -1,4 +1,4 @@
-//! Threads that share the work of a draw. They exist from the first large draw on, and sleep while there is none.
+//! Threads that share the work of a draw. They exist from a large draw on until the app rests, and sleep between draws.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -35,21 +35,21 @@ struct Shared {
     done: Condvar,
     /// The next part that nobody has.
     next: AtomicUsize,
-    /// Nanoseconds that the threads have worked.
-    spent: AtomicU64,
 }
 
 pub struct Pool {
-    shared: Arc<Shared>,
+    /// None while there are no threads.
+    shared: Mutex<Option<Arc<Shared>>>,
     /// Threads beside the one that draws.
     wanted: usize,
-    started: Mutex<bool>,
+    /// Nanoseconds that the threads have worked.
+    spent: Arc<AtomicU64>,
 }
 
 impl Pool {
     /// `threads` counts all that work, with the one that asks.
     pub fn new(threads: usize) -> Self {
-        Self { shared: Arc::default(), wanted: threads.saturating_sub(1), started: Mutex::new(false) }
+        Self { shared: Mutex::default(), wanted: threads.saturating_sub(1), spent: Arc::default() }
     }
 
     pub fn threads(&self) -> usize {
@@ -58,18 +58,27 @@ impl Pool {
 
     /// How long the threads beside the one that draws have worked.
     pub fn spent(&self) -> Duration {
-        Duration::from_nanos(self.shared.spent.load(Ordering::Relaxed))
+        Duration::from_nanos(self.spent.load(Ordering::Relaxed))
     }
 
-    fn start(&self) {
-        let mut started = self.started.lock();
-        if std::mem::replace(&mut *started, true) {
-            return;
-        }
-        for _ in 0..self.wanted {
-            let shared = self.shared.clone();
-            // With fewer threads the others do more.
-            let _ = std::thread::Builder::new().name("soft gl".into()).spawn(move || shared.work());
+    fn start(&self) -> Arc<Shared> {
+        let start = || {
+            let new = Arc::<Shared>::default();
+            for _ in 0..self.wanted {
+                let (shared, spent) = (new.clone(), self.spent.clone());
+                // With fewer threads the others do more.
+                let _ = std::thread::Builder::new().name("soft gl".into()).spawn(move || shared.work(&spent));
+            }
+            new
+        };
+        self.shared.lock().get_or_insert_with(start).clone()
+    }
+
+    /// Ends the threads. The next large draw starts new ones.
+    pub fn rest(&self) {
+        if let Some(shared) = self.shared.lock().take() {
+            shared.state.lock().ended = true;
+            shared.start.notify_all();
         }
     }
 
@@ -79,8 +88,7 @@ impl Pool {
         if count < 2 || self.wanted == 0 {
             return (0..count).for_each(part);
         }
-        self.start();
-        let shared = &*self.shared;
+        let shared = self.start();
         // SAFETY: only the lifetime changes. This function returns after the last call of the function.
         let part: *const (dyn Fn(usize) + Sync) =
             unsafe { std::mem::transmute::<&(dyn Fn(usize) + Sync), &'static (dyn Fn(usize) + Sync)>(part) };
@@ -103,8 +111,7 @@ impl Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.shared.state.lock().ended = true;
-        self.shared.start.notify_all();
+        self.rest();
     }
 }
 
@@ -120,7 +127,7 @@ impl Shared {
         }
     }
 
-    fn work(&self) {
+    fn work(&self, spent: &AtomicU64) {
         let mut seen = 0;
         loop {
             let work = {
@@ -139,7 +146,7 @@ impl Shared {
             seen = work.number;
             let start = Instant::now();
             self.parts(&work);
-            self.spent.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            spent.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
             let mut state = self.state.lock();
             state.busy -= 1;
             if state.busy == 0 {
@@ -160,6 +167,9 @@ mod tests {
             let seen: Vec<AtomicUsize> = (0..round).map(|_| AtomicUsize::new(0)).collect();
             pool.run(round, &|i| _ = seen[i].fetch_add(1, Ordering::Relaxed));
             assert!(seen.iter().all(|s| s.load(Ordering::Relaxed) == 1), "round {round}");
+            if round % 50 == 0 {
+                pool.rest();
+            }
         }
     }
 }
