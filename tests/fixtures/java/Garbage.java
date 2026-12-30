@@ -21,6 +21,8 @@ public class Garbage {
         List<Throwable> errors = new ArrayList<>();
         for (int round = 0; round < 3; round++) {
             Object[] last = null;
+            List<byte[]> most = new ArrayList<>(1000);
+            try { while (true) most.add(new byte[1 << 20]); } catch (OutOfMemoryError e) { for (int i = 0; i < 4; i++) most.remove(most.size() - 1); }
             try { while (true) last = new Object[] {last, new byte[16]}; } catch (OutOfMemoryError e) { last = null; errors.add(e); }
         }
         System.out.println("full " + errors.size() + " " + (errors.get(2).getMessage() != null));
