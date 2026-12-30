@@ -1,0 +1,386 @@
+//! Plays a file: the sound goes to the mixer, and the pictures follow the sound.
+
+mod clock;
+mod pictures;
+mod sound;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use parking_lot::{Condvar, Mutex, MutexGuard};
+
+use crate::codec::Picture;
+use crate::container::{BadMedia, Container, Seek, Source, Tags, Track as Stream, open};
+use crate::mixer::{Mixer, Track};
+use clock::Clock;
+
+/// What a player tells its owner, from one of its threads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The first picture is on the screen.
+    Shown,
+    /// A jump has ended.
+    Moved,
+    /// Everything was played, and the player stands still.
+    Completed,
+    /// The player cannot go on.
+    Failed(BadMedia),
+}
+
+/// Takes pictures at the moment when they are due.
+pub type Show = Arc<dyn Fn(Picture) + Send + Sync>;
+pub type Tell = Box<dyn Fn(Event) + Send + Sync>;
+
+/// How a player begins.
+pub struct Options {
+    /// The volume group of its sound.
+    pub group: usize,
+    pub tell: Tell,
+}
+
+struct State {
+    /// The time runs.
+    playing: bool,
+    looping: bool,
+    ended: bool,
+    /// Counts the jumps. A thread that knows an older number jumps first.
+    jump: u64,
+    target: (i64, Seek),
+    /// Threads that have not done the last jump yet.
+    jumping: usize,
+    /// Threads that have nothing more to play.
+    done: usize,
+    /// Threads that play a stream.
+    threads: usize,
+    clock: Clock,
+    volume: (f32, f32),
+    speed: (f32, f32),
+    show: Option<Show>,
+    /// One picture is wanted although the time stands still.
+    wants_picture: bool,
+}
+
+struct Shared {
+    file: Mutex<Box<dyn Container>>,
+    state: Mutex<State>,
+    changed: Condvar,
+    sound: Option<(usize, Stream)>,
+    pictures: Option<(usize, Stream)>,
+    /// The track in the mixer, once there is sound.
+    track: Mutex<Option<Arc<Track>>>,
+    mixer: Arc<dyn AsRef<Mixer> + Send + Sync>,
+    group: usize,
+    tell: Tell,
+    shown: AtomicBool,
+}
+
+/// A file that is ready to play. It ends when it is dropped.
+pub struct Player {
+    shared: Arc<Shared>,
+    duration: Option<i64>,
+    tags: Tags,
+    mime: &'static str,
+}
+
+/// A sound decoder and a picture decoder have their numbers on the stack, some of them many.
+const STACK: usize = 8 << 20;
+
+impl Player {
+    /// Opens a file. This reads its start, which can take long.
+    pub fn open(
+        source: Arc<dyn Source>,
+        mixer: Arc<dyn AsRef<Mixer> + Send + Sync>,
+        options: Options,
+    ) -> Result<Player, BadMedia> {
+        let file = open(source)?;
+        let find = |f: fn(&Stream) -> bool| {
+            let known = |t: &&(usize, &Stream)| t.1.codec.is_some() && f(t.1);
+            let all: Vec<_> = file.tracks().iter().enumerate().collect();
+            let first = all.iter().filter(known).find(|t| t.1.is_default).or_else(|| all.iter().find(known));
+            first.map(|(n, t)| (*n, (*t).clone()))
+        };
+        let sound = find(|t| t.sound.is_some());
+        let pictures = find(|t| t.picture.is_some());
+        if sound.is_none() && pictures.is_none() {
+            let kinds: Vec<_> = file.tracks().iter().map(|t| t.mime.as_str()).collect();
+            return Err(BadMedia(format!("there is no decoder for {}", kinds.join(", "))));
+        }
+        let duration = file.tracks().iter().filter_map(|t| t.duration).max();
+        let (tags, mime) = (file.tags(), file.mime());
+        let state = State {
+            playing: false,
+            looping: false,
+            ended: false,
+            jump: 0,
+            target: (0, Seek::Before),
+            jumping: 0,
+            done: 0,
+            threads: 0,
+            clock: Clock::default(),
+            volume: (1.0, 1.0),
+            speed: (1.0, 1.0),
+            show: None,
+            wants_picture: false,
+        };
+        let shared = Shared {
+            file: Mutex::new(file),
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+            sound,
+            pictures,
+            track: Mutex::default(),
+            mixer,
+            group: options.group,
+            tell: options.tell,
+            shown: AtomicBool::new(false),
+        };
+        Ok(Player { shared: Arc::new(shared), duration, tags, mime })
+    }
+
+    /// In microseconds.
+    pub fn duration(&self) -> Option<i64> {
+        self.duration
+    }
+
+    pub fn tags(&self) -> &Tags {
+        &self.tags
+    }
+
+    pub fn mime(&self) -> &'static str {
+        self.mime
+    }
+
+    /// All streams of the file.
+    pub fn streams(&self) -> Vec<Stream> {
+        self.shared.file.lock().tracks().to_vec()
+    }
+
+    /// The numbers of the streams that play: sound and pictures.
+    pub fn chosen(&self) -> (Option<usize>, Option<usize>) {
+        (self.shared.sound.as_ref().map(|s| s.0), self.shared.pictures.as_ref().map(|s| s.0))
+    }
+
+    /// Width and height as they are shown, after the turn that the file asks for.
+    pub fn size(&self) -> Option<(usize, usize)> {
+        let p = self.shared.pictures.as_ref()?.1.picture?;
+        Some(if p.rotation % 180 == 90 { (p.height, p.width) } else { (p.width, p.height) })
+    }
+
+    /// Starts the threads that play, once.
+    fn run(&self, s: &mut State) {
+        if s.threads > 0 {
+            return;
+        }
+        let spawn = |name: &str, f: fn(&Shared) -> Result<(), BadMedia>| {
+            let shared = self.shared.clone();
+            let run = move || {
+                if let Err(e) = f(&shared) {
+                    shared.fail(e);
+                }
+            };
+            std::thread::Builder::new().name(name.into()).stack_size(STACK).spawn(run).is_ok()
+        };
+        if self.shared.sound.is_some() && spawn("player sound", sound::run) {
+            s.threads += 1;
+        }
+        if self.shared.pictures.is_some() && spawn("player pictures", pictures::run) {
+            s.threads += 1;
+        }
+        // The first thing that they do is the jump to the start.
+        s.jumping = s.threads;
+        s.jump += 1;
+    }
+
+    pub fn start(&self) {
+        let mut s = self.shared.state.lock();
+        if s.done > 0 && s.done == s.threads {
+            // From the beginning again, unless somebody has jumped.
+            self.shared.jump(&mut s, 0, Seek::Before);
+        }
+        self.run(&mut s);
+        s.playing = true;
+        if s.jumping == 0 {
+            s.clock.start();
+            self.shared.with_track(Track::start);
+        }
+        drop(s);
+        self.shared.changed.notify_all();
+    }
+
+    pub fn pause(&self) {
+        let mut s = self.shared.state.lock();
+        s.playing = false;
+        s.clock.stop();
+        self.shared.with_track(Track::pause);
+        drop(s);
+        self.shared.changed.notify_all();
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.shared.state.lock().playing
+    }
+
+    /// Where the player is, in microseconds.
+    pub fn position(&self) -> i64 {
+        let s = self.shared.state.lock();
+        let now = if s.jumping > 0 { s.target.0 } else { self.shared.now(&s) };
+        self.duration.map_or(now, |d| now.min(d)).max(0)
+    }
+
+    /// Goes to another time. [`Event::Moved`] tells when it is there.
+    pub fn seek(&self, time: i64, how: Seek) {
+        let mut s = self.shared.state.lock();
+        self.shared.jump(&mut s, self.duration.map_or(time, |d| time.min(d)).max(0), how);
+        self.run(&mut s);
+        s.wants_picture = true;
+        drop(s);
+        self.shared.changed.notify_all();
+    }
+
+    pub fn set_looping(&self, on: bool) {
+        self.shared.state.lock().looping = on;
+    }
+
+    pub fn is_looping(&self) -> bool {
+        self.shared.state.lock().looping
+    }
+
+    pub fn set_volume(&self, left: f32, right: f32) {
+        self.shared.state.lock().volume = (left, right);
+        self.shared.with_track(|t| t.set_volume(left, right));
+    }
+
+    /// How fast and how high it plays.
+    pub fn set_speed(&self, speed: f32, pitch: f32) {
+        let mut s = self.shared.state.lock();
+        s.speed = (speed, pitch);
+        s.clock.set_speed(speed);
+        self.shared.with_track(|t| t.set_speed(speed, pitch));
+    }
+
+    pub fn speed(&self) -> (f32, f32) {
+        self.shared.state.lock().speed
+    }
+
+    /// Where the pictures go.
+    pub fn set_screen(&self, show: Option<Show>) {
+        let mut s = self.shared.state.lock();
+        s.wants_picture = show.is_some() && self.shared.shown.load(Ordering::Relaxed);
+        s.show = show;
+        drop(s);
+        self.shared.changed.notify_all();
+    }
+
+    /// The track of the sound, for changes of the volume over time. `None` before the first start.
+    pub fn track(&self) -> Option<Arc<Track>> {
+        self.shared.track.lock().clone()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shared.state.lock().ended = true;
+        self.shared.with_track(Track::pause);
+        self.shared.changed.notify_all();
+    }
+}
+
+impl Shared {
+    fn with_track(&self, f: impl FnOnce(&Track)) {
+        if let Some(t) = &*self.track.lock() {
+            f(t);
+        }
+    }
+
+    /// The time of what is heard or seen now.
+    fn now(&self, s: &State) -> i64 {
+        let heard = self.track.lock().as_ref().and_then(|t| s.clock.heard(t));
+        heard.unwrap_or_else(|| s.clock.now())
+    }
+
+    fn jump(&self, s: &mut State, time: i64, how: Seek) {
+        s.jump += 1;
+        s.target = (time, how);
+        (s.jumping, s.done) = (s.threads, 0);
+        s.clock.stop();
+        s.clock.set(time);
+        self.with_track(|t| {
+            t.pause();
+            t.flush();
+        });
+    }
+
+    /// Waits until the thread has something to do: `f` says so, or the player has ended, or there is a jump.
+    fn wait<'a>(
+        &self,
+        mut s: MutexGuard<'a, State>,
+        known: u64,
+        f: impl Fn(&State) -> bool,
+    ) -> MutexGuard<'a, State> {
+        while !s.ended && s.jump == known && !f(&s) {
+            self.changed.wait(&mut s);
+        }
+        s
+    }
+
+    /// A thread has done its part of the last jump. The time runs again when all have.
+    fn arrived(&self, known: u64, time: Option<i64>) {
+        let mut s = self.state.lock();
+        if s.jump != known || s.jumping == 0 {
+            return;
+        }
+        if let Some(t) = time {
+            s.clock.set(t);
+        }
+        s.jumping -= 1;
+        // The first jump is the way to the start, which nobody has asked for.
+        let asked = known > 1 && s.jumping == 0;
+        if s.jumping == 0 && s.playing {
+            s.clock.start();
+            self.with_track(Track::start);
+        }
+        drop(s);
+        self.changed.notify_all();
+        if asked {
+            (self.tell)(Event::Moved);
+        }
+    }
+
+    /// A thread has nothing more to play. The last one ends the file, or begins it again. Returns false when it ends.
+    fn finished(&self, known: u64) {
+        let mut s = self.state.lock();
+        if s.jump != known || s.ended {
+            return;
+        }
+        s.done += 1;
+        if s.done < s.threads {
+            return;
+        }
+        if s.looping {
+            self.jump(&mut s, 0, Seek::Before);
+            drop(s);
+            self.changed.notify_all();
+            return;
+        }
+        let end = self.now(&s);
+        s.playing = false;
+        s.clock.stop();
+        s.clock.set(end);
+        drop(s);
+        (self.tell)(Event::Completed);
+    }
+
+    fn fail(&self, e: BadMedia) {
+        {
+            let mut s = self.state.lock();
+            if s.ended {
+                return;
+            }
+            (s.ended, s.playing) = (true, false);
+            s.clock.stop();
+        }
+        self.with_track(Track::pause);
+        self.changed.notify_all();
+        (self.tell)(Event::Failed(e));
+    }
+}

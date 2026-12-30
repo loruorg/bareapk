@@ -80,11 +80,11 @@ fn make(folder: &Path, case: &Case) -> PathBuf {
 fn nearness(ours: &[f32], theirs: &[f32], channels: usize) -> (f64, i64) {
     let score = |shift: i64, from: usize, to: usize| {
         let (mut sound, mut error) = (1e-12f64, 1e-12f64);
-        for n in from..to.min(ours.len()) {
+        for (n, own) in ours.iter().enumerate().take(to).skip(from) {
             let at = n as i64 + shift * channels as i64;
             if let Some(t) = usize::try_from(at).ok().and_then(|at| theirs.get(at)) {
                 sound += f64::from(*t).powi(2);
-                error += f64::from(ours[n] - t).powi(2);
+                error += f64::from(own - t).powi(2);
             }
         }
         10.0 * (sound / error).log10()
