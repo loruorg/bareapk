@@ -26,10 +26,25 @@ pub(crate) struct Update {
     pub version: String,
 }
 
+/// Another app that this one brings. It needs a session of its own.
+#[derive(Clone, Debug)]
+pub(crate) struct Other {
+    /// Copies in the profile, for the host.
+    pub files: Vec<PathBuf>,
+    pub package: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Prepared {
+    Update(Update),
+    Other(Other),
+}
+
 /// Puts another version in the place of the app. The session does not know who can do that.
 pub(crate) trait Updater: Send + Sync {
     /// Checks files of the device and keeps copies. An error has the form of the package manager.
-    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String>;
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Prepared, String>;
 
     /// Ends this process and starts the new version. All threads that run Java code stop, so none of them can call it.
     fn run(&self, update: Update) -> Result<(), String>;
@@ -148,8 +163,8 @@ impl Session {
         updater.ok_or_else(|| "INSTALL_FAILED_INTERNAL_ERROR: this session cannot replace its app".into())
     }
 
-    pub fn prepare_update(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
-        self.updater()?.prepare(files, downgrade)
+    pub fn prepare_install(&self, files: &[String]) -> Result<Prepared, String> {
+        self.updater()?.prepare(files, false)
     }
 
     pub fn run_update(&self, update: Update) -> Result<(), String> {

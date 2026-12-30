@@ -285,7 +285,11 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             }
             // A window opens it in the browser.
             Event::OpenUrl { url } if run.headless => eprintln!("The app opens {url}"),
-            Event::OpenApp { path } => open_another(&path)?,
+            Event::OpenApp { path } => open_another(&[path])?,
+            Event::InstallApp { number, files, .. } => {
+                let error = open_another(&files).err().map(|failure| failure.message);
+                app.answer_install(number, error)?;
+            }
             _ => {}
         }
     }
@@ -300,12 +304,12 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
 }
 
 /// Runs another app beside this one, with the same platform and data.
-fn open_another(apk: &Path) -> Result<()> {
+fn open_another(files: &[PathBuf]) -> Result<()> {
     let failed = |error| Failure::new(FailureKind::Internal, format!("cannot open another app: {error}"));
     let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
     // The options before the command are the same for every app.
     command.args(std::env::args_os().skip(1).take_while(|argument| argument != "run"));
-    command.arg("run").arg(apk).stdin(Stdio::null()).spawn().map_err(failed)?;
+    command.arg("run").args(files).stdin(Stdio::null()).spawn().map_err(failed)?;
     Ok(())
 }
 

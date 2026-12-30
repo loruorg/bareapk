@@ -106,6 +106,18 @@ pub enum Event {
         /// An APK, or an archive with split APKs.
         path: PathBuf,
     },
+    /// The app installs another app, and a person has agreed. Each session runs one app, so the host starts another session, or
+    /// does what it wants with the files. It answers with [`Request::InstallAnswer`](crate::Request::InstallAnswer).
+    InstallApp {
+        /// Names the question in the answer.
+        number: u32,
+        /// The base APK, followed by its split APKs. They are copies, which belong to the host now.
+        files: Vec<PathBuf>,
+        /// Package name.
+        package: String,
+        /// Name that a person sees.
+        label: String,
+    },
     /// The screen has another size now.
     Resized {
         /// Width in pixels.

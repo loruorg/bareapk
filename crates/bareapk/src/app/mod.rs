@@ -107,6 +107,11 @@ impl App {
         ask!(self, Request::Memory, Reply::Memory(report) => report)
     }
 
+    /// Answers [`Event::InstallApp`]: the other app is installed, or the reason why not.
+    pub fn answer_install(&self, number: u32, error: Option<String>) -> Result<()> {
+        self.order(Request::InstallAnswer { number, error })
+    }
+
     /// The present picture as a PNG file.
     pub fn screenshot(&self) -> Result<Vec<u8>> {
         match self.request(Request::Screenshot { raw: false })? {

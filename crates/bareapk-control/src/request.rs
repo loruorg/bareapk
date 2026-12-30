@@ -78,6 +78,14 @@ pub enum Request {
     Stats,
     /// What the memory is used for.
     Memory,
+    /// Answers [`Event::InstallApp`](crate::Event::InstallApp).
+    InstallAnswer {
+        /// Number of the question.
+        number: u32,
+        /// Why the other app is not installed. Without it, it is.
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// One finger.
     Pointer {
         /// Down, move, up or cancel.

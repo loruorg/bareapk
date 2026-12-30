@@ -14,7 +14,7 @@ use super::Runtime;
 use super::shell::run_command;
 use crate::launch::{Begin, Waiting};
 use crate::services::activity;
-use crate::session::{Update, Updater};
+use crate::session::{Prepared, Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
 const MOST: usize = 6;
@@ -190,7 +190,7 @@ impl Keeper {
 struct Link(Weak<Keeper>);
 
 impl Updater for Link {
-    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Prepared, String> {
         let keeper = self.0.upgrade().ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
         super::device::prepare(&App(keeper).runtime(), files, downgrade)
     }

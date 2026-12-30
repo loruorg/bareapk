@@ -31,6 +31,7 @@ use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
 use crate::services::activity::{self, broadcasts};
+use crate::services::package::installer;
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
 
@@ -254,6 +255,13 @@ impl Engine for Runtime {
         let reply = match request {
             Request::Info => Reply::Info(self.info()),
             Request::Stats => Reply::Stats(self.stats()),
+            Request::InstallAnswer { number, error } => {
+                if !self.on_main(move |env| installer::host_answers(env, number, error))? {
+                    let text = format!("the app did not ask for an installation with the number {number}");
+                    return Err(Failure::new(FailureKind::NotFound, text));
+                }
+                Reply::Done
+            }
             Request::Memory => Reply::Memory(memory()),
             Request::Logs { level, limit } => {
                 Reply::Logs { lines: self.session.log.last(level, limit as usize) }
