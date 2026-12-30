@@ -40,6 +40,8 @@ const INVALID: i32 = -38;
 
 /// Questions of `native_invoke`.
 const GET_TRACKS: i32 = 1;
+const SELECT: i32 = 4;
+const DESELECT: i32 = 5;
 const GET_SELECTED: i32 = 7;
 const USAGE_MEDIA: i32 = 1;
 /// `setParameter` with the attributes of the sound.
@@ -529,6 +531,19 @@ fn invoke(env: &Env, this: Ref, request: Ref, reply: Ref) -> Result<i32, Thrown>
             let number = if kind == Some(1) { chosen.1 } else { chosen.0 };
             reply.write_i32(number.map_or(-1, |n| n as i32));
         }
+        SELECT => {
+            let number = interface_end(&words).and_then(|at| words.get(at + 1)).copied();
+            let number = number.and_then(|n| usize::try_from(n).ok());
+            let done = number.zip(media.player()).is_some_and(|(n, p)| {
+                // There is one stream with pictures, and it always plays.
+                p.chosen().1 == Some(n) || p.choose_sound(n)
+            });
+            if !done {
+                return Ok(INVALID);
+            }
+        }
+        // Only text can be left out.
+        DESELECT => return Ok(INVALID),
         // The number of the player, and how pictures fill their surface, change nothing here.
         6 | 8 => {}
         other => {

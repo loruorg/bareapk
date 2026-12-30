@@ -66,7 +66,8 @@ struct Shared {
     file: Mutex<Box<dyn Container>>,
     state: Mutex<State>,
     changed: Condvar,
-    sound: Option<(usize, Stream)>,
+    /// The stream that is heard. Another one can take its place.
+    sound: Option<Mutex<(usize, Stream)>>,
     pictures: Option<(usize, Stream)>,
     /// The track in the mixer, once there is sound.
     track: Mutex<Option<Arc<Track>>>,
@@ -133,7 +134,7 @@ impl Player {
             file: Mutex::new(file),
             state: Mutex::new(state),
             changed: Condvar::new(),
-            sound,
+            sound: sound.map(Mutex::new),
             pictures,
             track: Mutex::default(),
             mixer,
@@ -166,7 +167,7 @@ impl Player {
 
     /// The numbers of the streams that play: sound and pictures.
     pub fn chosen(&self) -> (Option<usize>, Option<usize>) {
-        (self.shared.sound.as_ref().map(|s| s.0), self.shared.pictures.as_ref().map(|s| s.0))
+        (self.shared.sound.as_ref().map(|s| s.lock().0), self.shared.pictures.as_ref().map(|s| s.0))
     }
 
     /// Width and height as they are shown, after the turn that the file asks for.
@@ -244,6 +245,26 @@ impl Player {
         (s.wants_picture, s.asked) = (true, true);
         drop(s);
         self.shared.changed.notify_all();
+    }
+
+    /// Plays another stream of sound from here on, such as another language. False when there is no such stream.
+    pub fn choose_sound(&self, number: usize) -> bool {
+        let known = |s: &Stream| s.sound.is_some() && s.codec.is_some();
+        let stream = self.shared.file.lock().tracks().get(number).filter(|s| known(s)).cloned();
+        let (Some(stream), Some(sound)) = (stream, &self.shared.sound) else { return false };
+        if sound.lock().0 == number {
+            return true;
+        }
+        let now = self.position();
+        *sound.lock() = (number, stream);
+        let mut s = self.shared.state.lock();
+        // Without threads, nothing has read the old one yet.
+        if s.threads > 0 {
+            self.shared.jump(&mut s, now, Seek::Closest);
+            drop(s);
+            self.shared.changed.notify_all();
+        }
+        true
     }
 
     pub fn set_looping(&self, on: bool) {
@@ -405,5 +426,78 @@ impl Shared {
         self.with_track(Track::pause);
         self.changed.notify_all();
         (self.tell)(Event::Failed(e));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant as Now};
+
+    use super::*;
+    use crate::codec::{Codec, sound_encoder};
+    use crate::container::Sound;
+    use crate::container::write::{Output, Sink, Web};
+
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+
+    impl Sink for Kept {
+        fn write_at(&mut self, at: u64, data: &[u8]) -> std::io::Result<()> {
+            self.0.lock().write_at(at, data)
+        }
+    }
+
+    /// Two seconds with a stream for each tone.
+    fn tones(all: &[f32]) -> Vec<u8> {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let mut file = Web::new(Kept(kept.clone()));
+        let mut streams = Vec::new();
+        for tone in all {
+            let mut encoder = sound_encoder(Codec::Opus, 48_000, 1, 64_000).unwrap();
+            let sound = Some(Sound { rate: 48_000, channels: 1, ..Sound::default() });
+            let (codec, config) = (Some(Codec::Opus), encoder.config());
+            file.add(Stream { codec, config, sound, ..Stream::default() }).unwrap();
+            let wave = |n: usize| 0.3 * (std::f32::consts::TAU * tone * n as f32 / 48_000.0).sin();
+            let mut packets = VecDeque::new();
+            encoder.encode(&(0..96_000).map(wave).collect::<Vec<_>>(), &mut packets).unwrap();
+            streams.push(packets);
+        }
+        for n in 0..streams[0].len() {
+            for (track, packets) in streams.iter().enumerate() {
+                file.write(track, &packets[n].data, n as i64 * 20_000, true).unwrap();
+            }
+        }
+        Box::new(file).finish().unwrap();
+        kept.lock().clone()
+    }
+
+    #[test]
+    fn another_language_can_be_chosen() {
+        let mixer = Arc::new(Mixer::new(false));
+        let effects = mixer.effects(7);
+        effects.watch(true);
+        let (tell, told) = channel();
+        let tell = Mutex::new(tell);
+        let options = Options { group: 3, tell: Box::new(move |e| tell.lock().send(e).unwrap_or(())) };
+        let player = Player::open(Arc::new(tones(&[375.0, 1500.0])), mixer.clone(), options).unwrap();
+        player.set_session(7);
+        assert_eq!((player.chosen(), player.choose_sound(2)), ((Some(0), None), false));
+        player.start();
+        // Waves in the last 2048 frames.
+        let waves = || effects.last(2048).windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        let wait = |count: usize| {
+            let end = Now::now() + Duration::from_secs(10);
+            while waves().abs_diff(count) > 1 {
+                assert!(Now::now() < end, "{} waves in place of {count}", waves());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(16);
+        let before = player.position();
+        assert!(player.choose_sound(1));
+        wait(64);
+        assert!(player.chosen().0 == Some(1) && player.position() + 100_000 >= before);
+        assert!(!told.try_iter().any(|e| matches!(e, Event::Failed(_))));
     }
 }
