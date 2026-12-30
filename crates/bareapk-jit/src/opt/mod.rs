@@ -6,6 +6,8 @@
 
 mod memory;
 pub mod proof;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::hash::Hash;
