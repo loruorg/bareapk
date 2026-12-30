@@ -10,6 +10,7 @@ Parts: single onResume
 Parts: single onNewIntent
 Parts: single onResume
 Parts: steps onResume 3
+Parts: services missing
 Parts: started .Counter
 Parts: bound true
 Parts: service onCreate

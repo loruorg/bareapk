@@ -85,6 +85,20 @@ fn a_second_writer_waits_or_gets_an_error() {
 }
 
 #[test]
+fn the_page_size_needs_no_lock() {
+    let folder = Folder::new("size");
+    let mut one = folder.open();
+    one.execute("PRAGMA page_size = 8192; CREATE TABLE t(a); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1)")
+        .unwrap();
+    let mut two = Connection::open(folder.0.join("a.db").to_str().unwrap()).unwrap();
+    two.set_busy_timeout(Duration::ZERO);
+    assert_eq!(number(&mut two, "PRAGMA page_size"), 8192);
+    assert_eq!(two.query("SELECT count(*) FROM t", &[]).unwrap_err().code & 0xff, code::BUSY);
+    one.execute("COMMIT").unwrap();
+    assert_eq!(number(&mut two, "SELECT count(*) FROM t"), 1);
+}
+
+#[test]
 fn many_threads_lose_nothing() {
     for mode in ["WAL", "DELETE"] {
         let folder = Folder::new(&format!("threads-{mode}"));

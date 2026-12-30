@@ -119,6 +119,11 @@ fn out_column(column: &OutColumn) -> Column {
     Column { name: column.name.clone(), type_name: column.type_name.clone() }
 }
 
+/// Statements that say nothing about the file do not wait for a connection that writes.
+fn needs_schema(ast: &Ast) -> bool {
+    !matches!(ast, Ast::Pragma { name, .. } if name.eq_ignore_ascii_case("page_size"))
+}
+
 impl Connection {
     /// Opens a file of this computer. An empty path or `:memory:` is a database in memory.
     pub fn open(path: &str) -> Result<Connection> {
@@ -228,7 +233,11 @@ impl Connection {
             program: None,
             columns: Vec::new(),
         };
-        self.reading(|c| c.compile(&mut own))?;
+        if needs_schema(&own.ast) {
+            self.reading(|c| c.compile(&mut own))?
+        } else {
+            self.compile(&mut own)?
+        }
         Ok((Some(own), end))
     }
 

@@ -1,11 +1,12 @@
 //! Power, heat and the mode of the user interface.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_control::Theme;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
+use super::enabled::Enabled;
 use crate::session::Session;
 
 /// The screen is on while a session runs, and nothing puts the device to sleep.
@@ -27,6 +28,33 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("releaseWakeLock", |_: &(), _: &Env| {})
         .method("updateWakeLockWorkSource", |_: &(), _: &Env| {})
         .method("userActivity", |_: &(), _: &Env| {})
+        .build(env)
+}
+
+/// Nothing stops an app here to save power. But apps ask a person to allow them this, and they hear what the person said.
+#[derive(Default)]
+struct Slot(OnceLock<Enabled>);
+
+fn unlimited<R>(env: &Env, run: impl FnOnce(&Enabled) -> R) -> R {
+    let open = || Enabled::open(&crate::session::session(env), "unlimited.json");
+    run(env.vm().extension::<Slot>().0.get_or_init(open))
+}
+
+/// If a person lets a package run in the background without limits.
+pub(crate) fn is_unlimited(env: &Env, package: &str) -> bool {
+    unlimited(env, |all| all.has(package))
+}
+
+pub(crate) fn set_unlimited(env: &Env, package: &str, on: bool) {
+    unlimited(env, |all| all.set(package, on));
+}
+
+pub(super) fn idle(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    let is_listed = |_: &(), env: &Env, package: String| is_unlimited(env, &package);
+    context
+        .service(())
+        .method("isPowerSaveWhitelistApp", is_listed)
+        .method("isPowerSaveWhitelistExceptIdleApp", is_listed)
         .build(env)
 }
 

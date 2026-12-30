@@ -102,7 +102,24 @@ public final class Steps extends Activity {
         Say.it("result " + request + " " + result + " " + data.getIntExtra("answer", 0));
     }
 
+    /** Every service that the device lists can be used. */
+    private static String missingServices() {
+        StringBuilder out = new StringBuilder();
+        try {
+            Class<?> manager = Class.forName("android.os.ServiceManager");
+            for (String name : (String[]) manager.getMethod("listServices").invoke(null)) {
+                if (manager.getMethod("getService", String.class).invoke(null, name) == null) {
+                    out.append(' ').append(name);
+                }
+            }
+        } catch (ReflectiveOperationException e) {
+            out.append(' ').append(e.getCause() == null ? e : e.getCause());
+        }
+        return out.toString();
+    }
+
     private void services() {
+        Say.it("services missing" + missingServices());
         ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
         Say.it("started " + name.getShortClassName());
         startService(new Intent(this, Counter.class).putExtra("text", "two"));

@@ -24,7 +24,7 @@ struct Screen {
     label: &'static str,
     /// Name in `com.android.internal.R.style`.
     theme: &'static str,
-    /// Name in `com.android.internal.R.drawable`.
+    /// Name in `com.android.internal.R.drawable`. It must be seen on a dark and on a bright home screen.
     icon: Option<&'static str>,
     open: Open,
     /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
@@ -47,7 +47,7 @@ static SCREENS: [Screen; 5] = [
         class: "com/bareapk/system/Files",
         label: "Files",
         theme: FULL,
-        icon: Some("ic_folder_24dp"),
+        icon: Some("ic_menu_archive"),
         open: files::open,
         more: None,
     },
@@ -63,7 +63,7 @@ static SCREENS: [Screen; 5] = [
         class: "com/bareapk/system/Settings",
         label: "Settings",
         theme: FULL,
-        icon: Some("ic_settings_24dp"),
+        icon: Some("ic_menu_preferences"),
         open: settings::open,
         more: None,
     },

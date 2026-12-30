@@ -10,6 +10,7 @@ use super::switches::{self, Kind};
 use super::ui;
 use crate::app::is_dangerous;
 use crate::java;
+use crate::services::power;
 
 const PREFIX: &str = "android.settings.";
 const OTHERS: [&str; 10] = [
@@ -49,6 +50,27 @@ fn is_about_app(action: &str) -> bool {
     PAGES.iter().any(|end| action.ends_with(end))
 }
 
+/// If a page is about how much the app may do in the background.
+fn is_about_battery(action: &str) -> bool {
+    ["IGNORE_BATTERY_OPTIMIZATIONS", "IGNORE_BATTERY_OPTIMIZATION_SETTINGS"]
+        .iter()
+        .any(|end| action.ends_with(end))
+}
+
+fn open_battery(env: &Env, activity: Ref, content: Ref) -> Result<(), Thrown> {
+    let app = &crate::session::session(env).app;
+    ui::set_title(env, activity, "Battery")?;
+    let package = app.package().to_owned();
+    let on = power::is_unlimited(env, &package);
+    let text = format!("Let {} always run in the background", app.label);
+    let changed = move |env: &Env, on: bool| {
+        power::set_unlimited(env, &package, on);
+        Ok(())
+    };
+    ui::add(env, content, switches::switch(env, activity, &text, on, changed)?)?;
+    ui::show(env, activity, content)
+}
+
 /// The permissions that a person can switch, with their state.
 fn switches(env: &Env) -> Vec<(String, bool)> {
     let app = &crate::session::session(env).app;
@@ -69,6 +91,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         ui::set_title(env, activity, kind.title())?;
         switches::add(env, activity, content, Some(kind))?;
         return ui::show(env, activity, content);
+    }
+    if is_about_battery(&action) {
+        return open_battery(env, activity, content);
     }
     if !is_about_app(&action) {
         let text = "BareAPK has no such setting. Go back to the app.";
@@ -106,6 +131,7 @@ mod tests {
         assert!(has("android.settings.WIFI_SETTINGS") && !has("android.intent.action.DIAL"));
         assert_eq!(title("android.settings.WIFI_SETTINGS"), "Wifi settings");
         assert!(is_about_app("android.settings.APPLICATION_DETAILS_SETTINGS"));
+        assert!(is_about_battery("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"));
         assert_eq!(line(&("android.permission.READ_SMS".into(), true)), "\u{2611} read sms");
     }
 }

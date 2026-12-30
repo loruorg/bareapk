@@ -726,6 +726,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getAnimationScales", |_: &M, env: &Env| env.new_array_from(&[1.0f32, 1.0, 1.0]))
         .method("getDefaultDisplayRotation", |m: &M, _: &Env| m.state().rotation())
         .method("watchRotation", |m: &M, _: &Env| m.state().rotation())
+        .method("getImeDisplayId", |_: &M, _: &Env| 0)
+        // There is one display, so a window of its own has the configuration that it had.
+        .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("removeRotationWatcher", |_: &M, _: &Env| {})
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method("attachWindowContextToDisplayArea", M::configuration)

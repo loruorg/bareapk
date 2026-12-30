@@ -255,6 +255,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isHomeSoundEffectEnabled", |_: &A, _: &Env| false)
         .method("isStreamAffectedByMute", |_: &A, _: &Env| true)
         .method("isMasterMute", |_: &A, _: &Env| false)
+        // The computer changes its speakers without a word to the app.
+        .method("startWatchingRoutes", |_: &A, env: &Env| {
+            env.new_object("android/media/AudioRoutesInfo", "()V", ())
+        })
         .method("isMicrophoneMuted", |_: &A, _: &Env| false)
         .method("isVolumeFixed", |_: &A, _: &Env| false)
         .method("getRingerModeExternal", ringer)

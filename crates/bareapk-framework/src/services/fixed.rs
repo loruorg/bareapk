@@ -57,23 +57,11 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
-        // No app is stopped here to save power.
-        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| true),
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
+            .method("vibrate", no)
             .method("cancelVibrate", no),
-        // No other app shows widgets.
-        "appwidget" => service
-            .method("getAppWidgetIds", |_: &(), env: &Env| env.new_array::<i32>(0))
-            .method("getAppWidgetIdsForHost", |_: &(), env: &Env| env.new_array::<i32>(0))
-            .method("getInstalledProvidersForProfile", slice)
-            .method("notifyProviderInheritance", no)
-            .method("notifyAppWidgetViewDataChanged", no)
-            .method("updateAppWidgetIds", no)
-            .method("updateAppWidgetProvider", no)
-            .method("partiallyUpdateAppWidgetIds", no)
-            .method("isRequestPinAppWidgetSupported", never),
         // A home screen would show them. The limits are those of a phone.
         "shortcut" => service
             .method("setDynamicShortcuts", |_: &(), _: &Env| true)
@@ -158,6 +146,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getState", nothing)
             .method("setDiscoveryRequest", no)
             .method("setSelectedRoute", no)
+            .method("isPlaybackActive", never)
             .method("getSystemRoutes", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
         "servicediscovery" => {
             service.method("connect", |_: &(), env: &Env, listener: Ref| discovery(env, listener))
