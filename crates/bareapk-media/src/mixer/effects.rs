@@ -1,0 +1,176 @@
+//! Effects that change the sound of an audio session: an equalizer, more bass, and more loudness.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use parking_lot::Mutex;
+
+use super::RATE;
+use super::resample::Frame;
+
+/// The middle of each band of the equalizer, in Hz.
+pub const BANDS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14_000.0];
+/// How wide a band is: lower numbers are wider.
+const WIDTH: f32 = 0.7;
+/// The bass is everything below this, in Hz.
+const BASS: f32 = 150.0;
+
+/// All numbers are decibels, and zero changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub bands: [f32; BANDS.len()],
+    pub bass: f32,
+    pub gain: f32,
+}
+
+/// The settings of a session. The tracks look at them for each block.
+#[derive(Default)]
+pub struct Effects {
+    settings: Mutex<Settings>,
+    version: AtomicU64,
+}
+
+impl Effects {
+    pub fn set(&self, settings: Settings) {
+        *self.settings.lock() = settings;
+        self.version.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// A filter with two old values on each side of it.
+#[derive(Clone, Copy, Debug)]
+struct Filter {
+    /// The factors of the input and of the output.
+    b: [f32; 3],
+    a: [f32; 2],
+    kept: [[f32; 2]; 2],
+}
+
+impl Filter {
+    fn new(b: [f32; 3], a: [f32; 3]) -> Filter {
+        Filter { b: b.map(|v| v / a[0]), a: [a[1] / a[0], a[2] / a[0]], kept: [[0.0; 2]; 2] }
+    }
+
+    /// Raises or lowers what is near a frequency.
+    fn peak(at: f32, width: f32, gain: f32) -> Filter {
+        let (w, amplitude) = (std::f32::consts::TAU * at / RATE as f32, 10f32.powf(gain / 40.0));
+        let alpha = w.sin() / (2.0 * width);
+        let middle = -2.0 * w.cos();
+        let (more, less) = (alpha * amplitude, alpha / amplitude);
+        Filter::new([1.0 + more, middle, 1.0 - more], [1.0 + less, middle, 1.0 - less])
+    }
+
+    /// Raises or lowers all that is below a frequency.
+    fn low(at: f32, gain: f32) -> Filter {
+        let (w, a) = (std::f32::consts::TAU * at / RATE as f32, 10f32.powf(gain / 40.0));
+        let (cos, root) = (w.cos(), 2.0 * a.sqrt() * w.sin() * std::f32::consts::FRAC_1_SQRT_2);
+        let (up, down) = (a + 1.0, a - 1.0);
+        Filter::new(
+            [a * (up - down * cos + root), 2.0 * a * (down - up * cos), a * (up - down * cos - root)],
+            [up + down * cos + root, -2.0 * (down + up * cos), up + down * cos - root],
+        )
+    }
+
+    #[inline]
+    fn run(&mut self, frame: &mut Frame) {
+        for (v, kept) in frame.iter_mut().zip(&mut self.kept) {
+            let out = self.b[0] * *v + kept[0];
+            kept[0] = self.b[1] * *v - self.a[0] * out + kept[1];
+            kept[1] = self.b[2] * *v - self.a[1] * out;
+            *v = out;
+        }
+    }
+}
+
+/// The effects as one track has them.
+#[derive(Default)]
+pub(super) struct Chain {
+    version: Option<u64>,
+    filters: Vec<Filter>,
+    gain: f32,
+}
+
+impl Chain {
+    pub fn run(&mut self, effects: &Effects, frames: &mut [Frame]) {
+        let version = effects.version.load(Ordering::Acquire);
+        if self.version != Some(version) {
+            self.version = Some(version);
+            self.build(&effects.settings.lock());
+        }
+        for f in &mut self.filters {
+            frames.iter_mut().for_each(|frame| f.run(frame));
+        }
+        if self.gain != 1.0 {
+            // Loud parts are pressed together, so that they do not break.
+            frames.iter_mut().flatten().for_each(|v| *v = soft(*v * self.gain));
+        }
+    }
+
+    fn build(&mut self, s: &Settings) {
+        let near = |v: f32| v.abs() < 0.05;
+        let bands = BANDS.iter().zip(s.bands).filter(|(_, gain)| !near(*gain));
+        let mut filters: Vec<Filter> = bands.map(|(at, gain)| Filter::peak(*at, WIDTH, gain)).collect();
+        if !near(s.bass) {
+            filters.push(Filter::low(BASS, s.bass));
+        }
+        // The same filter goes on where the old one was.
+        if filters.len() == self.filters.len() {
+            filters.iter_mut().zip(&self.filters).for_each(|(new, old)| new.kept = old.kept);
+        }
+        self.filters = filters;
+        self.gain = if near(s.gain) { 1.0 } else { 10f32.powf(s.gain / 20.0) };
+    }
+}
+
+/// Goes on straight to 0.7 and then turns towards 1.
+fn soft(v: f32) -> f32 {
+    const KNEE: f32 = 0.7;
+    let size = v.abs();
+    if size <= KNEE {
+        return v;
+    }
+    let over = (size - KNEE) / (1.0 - KNEE);
+    (KNEE + (1.0 - KNEE) * over / (1.0 + over)).copysign(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How much louder a tone gets, in decibels.
+    fn gain(settings: Settings, at: f32) -> f32 {
+        let effects = Effects::default();
+        effects.set(settings);
+        let mut chain = Chain::default();
+        let tone = |n: usize| 0.1 * (std::f32::consts::TAU * at * n as f32 / RATE as f32).sin();
+        let mut frames: Vec<Frame> = (0..48_000).map(|n| [tone(n); 2]).collect();
+        frames.chunks_mut(480).for_each(|part| chain.run(&effects, part));
+        let power = |v: &mut dyn Iterator<Item = f32>| v.map(|v| v * v).sum::<f32>();
+        let (old, new) =
+            (power(&mut (24_000..48_000).map(tone)), power(&mut frames[24_000..].iter().map(|f| f[1])));
+        10.0 * (new / old).log10()
+    }
+
+    #[test]
+    fn a_band_changes_its_own_tones() {
+        let mut s = Settings::default();
+        s.bands[2] = 10.0;
+        assert!((gain(s, 910.0) - 10.0).abs() < 0.2, "{}", gain(s, 910.0));
+        assert!(gain(s, 60.0).abs() < 0.5 && gain(s, 14_000.0).abs() < 0.5);
+        s.bands[2] = -15.0;
+        assert!((gain(s, 910.0) + 15.0).abs() < 0.3);
+        assert_eq!(gain(Settings::default(), 910.0), 0.0);
+    }
+
+    #[test]
+    fn bass_and_loudness_raise_the_sound() {
+        let bass = Settings { bass: 9.0, ..Settings::default() };
+        assert!(
+            (gain(bass, 30.0) - 9.0).abs() < 0.5 && gain(bass, 5000.0).abs() < 0.3,
+            "{}",
+            gain(bass, 30.0)
+        );
+        let loud = Settings { gain: 12.0, ..Settings::default() };
+        assert!((gain(loud, 1000.0) - 12.0).abs() < 0.2);
+        assert!(soft(9.0) < 1.0 && soft(-9.0) > -1.0 && soft(0.5) == 0.5);
+    }
+}

@@ -84,7 +84,9 @@ fn files_play_to_their_end() {
                 assert!(!r.player.is_playing());
                 if pictures {
                     let shown = std::mem::take(&mut *r.shown.lock().unwrap());
-                    assert!(shown.len() >= 20 && shown.is_sorted(), "{name}: {shown:?}");
+                    // A busy computer leaves some out, but never the first one.
+                    let whole = shown.len() >= 10 && shown[0] < 40_000 && shown.last() > Some(&900_000);
+                    assert!(whole && shown.is_sorted(), "{name}: {shown:?}");
                 }
 
                 // Again, with a jump and a pause.

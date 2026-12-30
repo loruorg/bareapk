@@ -461,6 +461,12 @@ impl Translator<'_> {
     fn new_object(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let class = self.scope.body.source.class(i.index).map(facts);
         let v = match class {
+            Some(c) if self.scope.is_cold => {
+                let index = if c.ready { c.id } else { i.index };
+                let index = self.int(index);
+                let h = if c.ready { helper::NEW_OBJECT } else { helper::NEW };
+                self.call_checked(n, h, &[index]).ok_or(Refused::Damaged)?
+            }
             Some(c) if c.quick_size != 0 => {
                 let size = self.int(c.quick_size);
                 self.allocate(size, c.id, None, |t| {

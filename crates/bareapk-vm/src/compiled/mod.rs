@@ -12,7 +12,9 @@
 //! - It has no addresses. All places are offsets from the start of the memory of the runtime, and functions of the runtime
 //!   come from a table. So the same code works in each process.
 //! - Each function keeps a frame pointer. The [`Unit`] tells which site a return address belongs to.
-//! - After each call it looks for an exception in the environment. With one, the result means nothing.
+//! - After an exception a function returns to the landing place of its caller, which [`helper::LAND`] finds in the table of
+//!   the call sites. So the way after a call without an exception needs no test. Only a native method that the code calls on
+//!   its own returns to the normal place, and the exception is in the environment.
 //! - The collector looks for references on the whole stack of machine code, so they may be anywhere there. An address
 //!   inside of an object counts too.
 //! - A store of a reference must not become visible before the stores to the object behind it.
@@ -75,6 +77,51 @@ pub struct CallSite {
     /// Where the code goes on after the call, as a distance from its start.
     pub back: u32,
     pub site: u32,
+    /// Where it goes on after an exception, as such a distance. Zero if the function never throws.
+    pub landing: u32,
+}
+
+/// A direct call of another method. Its place in the code gets the distance when both places are known.
+#[derive(Clone, Copy)]
+pub struct Link {
+    /// Where the instruction is.
+    pub at: u32,
+    pub target: LinkTarget,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkTarget {
+    /// The start of the same code.
+    Own,
+    /// Code at an offset.
+    Code(u32),
+    /// The code that a method gets in the same file, by [`Method::number`].
+    Method(u32),
+}
+
+impl Link {
+    /// Writes the distance to `target` into code that starts at `start`. Both are offsets.
+    pub fn apply(&self, code: &mut [u8], start: u32, target: u32) {
+        let at = self.at as usize;
+        let from = i64::from(start) + i64::from(self.at);
+        let distance = i64::from(target) - from;
+        let word = |code: &[u8], at: usize| u32::from_le_bytes(std::array::from_fn(|i| code[at + i]));
+        let mut put = |at: usize, word: u32| code[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        if cfg!(target_arch = "x86_64") {
+            // The operand of `call`. The processor counts from its end.
+            put(at, (distance - 4) as u32);
+        } else if cfg!(target_arch = "aarch64") {
+            debug_assert!((-(1 << 27)..1 << 27).contains(&distance));
+            let call = word(code, at);
+            code[at..at + 4].copy_from_slice(&(call | (distance >> 2) as u32 & 0x3ff_ffff).to_le_bytes());
+        } else {
+            // `auipc` with the upper 20 bits, then `jalr` with the lower 12, which have a sign.
+            let (high, low) = ((distance + 0x800) as u32 & 0xffff_f000, distance as u32 & 0xfff);
+            let (first, second) = (word(code, at), word(code, at + 4));
+            code[at..at + 4].copy_from_slice(&(first & 0xfff | high).to_le_bytes());
+            code[at + 4..at + 8].copy_from_slice(&(second & 0xf_ffff | low << 20).to_le_bytes());
+        }
+    }
 }
 
 /// A place in a unit.
@@ -110,6 +157,7 @@ pub struct MachineCode<'a> {
     pub inlined: &'a [Inlined],
     /// Sorted by [`CallSite::back`].
     pub calls: &'a [CallSite],
+    pub links: &'a [Link],
 }
 
 /// A method and a position in it.
@@ -201,9 +249,19 @@ impl Vm {
         }
         let calls = bytes.len() as u32;
         for c in code.calls {
-            [c.back, c.site].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
+            [c.back, c.site, c.landing].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
         }
-        let entry = self.code_memory.add(&bytes)?;
+        let entry = self.code_memory.add_with(bytes.len(), |entry| {
+            for link in code.links {
+                let target = match link.target {
+                    LinkTarget::Own => entry,
+                    LinkTarget::Code(at) => at,
+                    LinkTarget::Method(number) => self.method_at(number).compiled.load(Acquire),
+                };
+                link.apply(&mut bytes, entry, target);
+            }
+            bytes
+        })?;
         for (field, value) in [
             (&unit.size, code.bytes.len() as u32),
             (&unit.inlined, entry + inlined),

@@ -1,6 +1,23 @@
 # bareapk-media
 
-Audio and video decoding for BareAPK, in pure Rust.
+Reads, plays, records and writes media files, in pure Rust. BareAPK uses it for the media classes of Android.
+
+| | Reads | Writes |
+|---|---|---|
+| Files | MP4, 3GP, MKV, WebM, Ogg, MP3, AAC, FLAC, WAV, AMR | MP4, 3GP |
+| Sound | AAC (LC, HE), MP3, Vorbis, Opus, FLAC, AMR-NB, AMR-WB, PCM | AAC-LC, Opus, AMR-NB |
+| Pictures | H.264, H.265, VP8, VP9, AV1, with 8 bits per sample | |
+
+- `container::open` reads a file and gives the packets of each stream. `container::write::Mp4` writes one.
+- `player::Player` plays a file. The pictures follow the clock of the sound.
+- `coder::Coder` turns packets into sound and pictures on its own thread, or sound into packets.
+- `mixer::Mixer` plays many tracks at once. It has a volume for each group of tracks, an equalizer for each audio session,
+  and other speeds without another pitch. Its thread runs only while something plays.
+
+The mixer keeps the same time with and without a loudspeaker, so a test sees the same positions as a listener. Sound goes out
+through CoreAudio on macOS, WASAPI on Windows and PulseAudio or PipeWire on Linux.
+
+`cargo test -p bareapk-media --test ffmpeg` compares the decoders with `ffmpeg`, when that is installed.
 
 Part of [BareAPK](https://bareapk.com), which runs Android apps as normal programs on macOS, Windows and Linux.
 Source: [github.com/loruorg/bareapk](https://github.com/loruorg/bareapk).

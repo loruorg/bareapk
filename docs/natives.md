@@ -247,8 +247,16 @@ machine code pays nothing.
 - `process.host_function("libEGL.so", "eglSwapBuffers")` is the address for `eglGetProcAddress`. `process.add_function` makes
   an address for a function without a name.
 - `thread.call(address, &[a, b])` runs a guest function, for example a callback.
+- `HostLibrary::pointer(name, bytes)` adds a variable that points at some bytes, such as an identifier.
+- `Objects<T>` gives guest code names for Rust values. A name looks like an address, but it is only looked up, so a wrong one
+  finds nothing. `lend` counts the names that guest code has to give back with `release`.
+- `thread.java(|java| ...)` runs a closure with the `Env` of the thread. It returns `None` when the thread is not attached.
 - `os.set_log_sink` gets what the libraries write with `__android_log_print`, and `os.set_crash_log` the report of a crash.
 - `jni.check_calls(true)` ends the session when a library uses a deleted reference or calls Java while an exception waits.
+
+The libraries of the NDK are in `bareapk-framework/src/guest`: windows, assets, input, `AAudio`, OpenSL ES and `libmediandk`.
+They work with the same Rust code as the Java classes. A function that has to call the app later uses `guest.worker`, which
+starts a thread that can run guest code, and `Busy`, which makes the end of an object wait for a callback that still runs.
 
 The Java code finds libraries by path: `<app>/lib/arm64` for those that an installer has unpacked, and
 `base.apk!/lib/arm64-v8a` for those that lie uncompressed in the APK. The second kind is mapped from the APK.

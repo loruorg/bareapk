@@ -1,19 +1,23 @@
 //! Plays many sounds at once. The loudspeaker of the computer takes the sum. Without one the time runs on in the same way, so
 //! that an app cannot tell the difference.
 
+mod effects;
 mod resample;
 mod shape;
 mod stretch;
 mod track;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
+pub use effects::{BANDS, Effects, Settings};
 pub use resample::{Frame, Resampler};
 pub use shape::{Between, Curve, Shaper};
+use track::Output;
 #[cfg(test)]
 use track::Status;
 pub use track::{Event, Format, Options, Track};
@@ -43,6 +47,9 @@ pub(crate) struct Shared {
     changed: Condvar,
     /// The volumes of the groups, as the bits of a float.
     levels: [AtomicU32; GROUPS],
+    /// By the number of the audio session.
+    effects: Mutex<HashMap<i32, Weak<Effects>>>,
+    has_effects: AtomicBool,
     /// The sound goes to the loudspeaker.
     audible: bool,
 }
@@ -58,6 +65,8 @@ impl Mixer {
             inner: Mutex::new(inner),
             changed: Condvar::new(),
             levels: [const { AtomicU32::new(1.0f32.to_bits()) }; GROUPS],
+            effects: Mutex::default(),
+            has_effects: AtomicBool::new(false),
             audible,
         }))
     }
@@ -85,6 +94,17 @@ impl Mixer {
         if let Some(l) = self.0.levels.get(group) {
             l.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// The effects for the sound of an audio session. They hold as long as somebody keeps them.
+    pub fn effects(&self, session: i32) -> Arc<Effects> {
+        let mut all = self.0.effects.lock();
+        all.retain(|_, e| e.strong_count() > 0);
+        let known = all.get(&session).and_then(Weak::upgrade);
+        let effects = known.unwrap_or_default();
+        all.insert(session, Arc::downgrade(&effects));
+        self.0.has_effects.store(true, Ordering::Release);
+        effects
     }
 
     /// True while something of a group plays.
@@ -129,6 +149,16 @@ impl Shared {
         self.changed.notify_all();
     }
 
+    fn effects_of(&self, t: &Track) -> Option<Arc<Effects>> {
+        let any = self.has_effects.load(Ordering::Acquire);
+        if !any {
+            return None;
+        }
+        let all = self.effects.lock();
+        // Number 0 stands for all sound.
+        [t.session(), 0].iter().find_map(|n| all.get(n).and_then(Weak::upgrade))
+    }
+
     /// Mixes the next frames.
     fn render(&self, out: &mut [Frame], heard: bool) {
         let mut block = [[0.0; 2]; BLOCK];
@@ -137,7 +167,9 @@ impl Shared {
             part.fill([0.0; 2]);
             for t in &tracks {
                 let level = f32::from_bits(self.levels[t.group.min(GROUPS - 1)].load(Ordering::Relaxed));
-                t.play(part, &mut block, level, heard, now);
+                // Nobody hears the difference without a loudspeaker.
+                let effects = if heard { self.effects_of(t) } else { None };
+                t.play(part, &mut block, Output { level, heard, effects }, now);
             }
             for v in part.iter_mut().flatten() {
                 *v = v.clamp(-1.0, 1.0);
@@ -276,6 +308,28 @@ mod tests {
         use Event::*;
         assert_eq!(*told.lock(), [Marker, Period, Period, Period, Period, End]);
         assert!(!mixer.is_active());
+    }
+
+    #[test]
+    fn effects_change_the_tracks_of_their_session() {
+        let mixer = Mixer::new(false);
+        let tracks = [7, 8].map(|session| {
+            let t = mixer.stream(options(RATE, 1000));
+            t.set_session(session);
+            t.write(&frames(1000, 1638), None);
+            t.state.lock().status = Status::for_test();
+            t
+        });
+        let effects = mixer.effects(7);
+        effects.set(Settings { gain: 6.02, ..Settings::default() });
+        let mut out = [[0.0; 2]; 400];
+        mixer.0.render(&mut out, true);
+        // One is twice as loud, and the other one is as before.
+        assert!((out[399][0] - 0.15).abs() < 1e-3, "{}", out[399][0]);
+        drop(effects);
+        mixer.0.render(&mut out, true);
+        assert!((out[399][0] - 0.1).abs() < 1e-3);
+        assert_eq!(tracks[0].session(), 7);
     }
 
     #[test]
