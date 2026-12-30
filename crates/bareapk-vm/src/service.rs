@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::class::synth::{ClassSpec, Dispatch, Invocation};
 use crate::object::{Ref, Value};
 use crate::registry::{Arg, Ret};
-use crate::{Class, Env, Thrown};
+use crate::{Class, Env, Method, Thrown};
 
 type Code<T> = Box<dyn Fn(&T, &Env, &Invocation<'_>) -> Result<u64, Thrown> + Send + Sync>;
 
@@ -89,7 +89,11 @@ pub struct Service<T> {
     interfaces: Vec<String>,
     value: T,
     bound: Vec<Bound<T>>,
+    otherwise: Otherwise,
 }
+
+/// The answer for methods without a function.
+type Otherwise = fn(&Env, &Method) -> Result<Value, Thrown>;
 
 impl<T: Send + Sync + 'static> Service<T> {
     /// `name` is the name of the new class. All names have slashes.
@@ -100,7 +104,14 @@ impl<T: Send + Sync + 'static> Service<T> {
             interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
             value,
             bound: Vec::new(),
+            otherwise: |_, method| Ok(Value::zero(method.shorty()[0])),
         }
+    }
+
+    /// Sets what methods without a function answer, in place of zero. They count as missing all the same.
+    pub fn otherwise(mut self, answer: fn(&Env, &Method) -> Result<Value, Thrown>) -> Self {
+        self.otherwise = answer;
+        self
     }
 
     /// Gives a method its code. If the interface has several methods with the name, all whose types fit get it.
@@ -138,7 +149,10 @@ impl<T: Send + Sync + 'static> Service<T> {
             }
         }
         let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
-        let class = env.make_class(&spec, Arc::new(Table { value: self.value, bound: self.bound }))?;
+        let class = env.make_class(
+            &spec,
+            Arc::new(Table { value: self.value, bound: self.bound, otherwise: self.otherwise }),
+        )?;
         env.new_object_of(class, "()V", ())
     }
 }
@@ -150,6 +164,7 @@ fn fits<T>(b: &Bound<T>, shorty: &[u8]) -> bool {
 struct Table<T> {
     value: T,
     bound: Vec<Bound<T>>,
+    otherwise: Otherwise,
 }
 
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
@@ -162,7 +177,7 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
             None if name == "asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
             None => {
                 env.vm().note_missing(&method.full_name());
-                Ok(Value::zero(method.shorty()[0]))
+                (self.otherwise)(env, method)
             }
         }
     }

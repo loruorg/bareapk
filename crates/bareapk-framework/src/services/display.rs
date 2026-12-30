@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::java;
@@ -79,7 +79,8 @@ impl Displays {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let value = Displays(context.session.clone());
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("getDisplayInfo", Displays::info)
         .method("getDisplayIds", |_: &Displays, env: &Env| env.new_array_from(&[DEFAULT_DISPLAY]))
         .method("getStableDisplaySize", Displays::size)

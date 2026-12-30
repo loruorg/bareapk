@@ -8,7 +8,7 @@ mod intents;
 use std::sync::Arc;
 
 use bareapk_apk::manifest::ComponentKind;
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::java;
@@ -318,7 +318,8 @@ fn platform(env: &Env, api: u32) -> Result<Ref, Thrown> {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let value = Packages { session: context.session.clone(), intents: Intents::default() };
-    let service = Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    let service = context
+        .service(value)
         .method("getPackageInfo", Packages::package_info)
         .method("getApplicationInfo", Packages::application_info)
         .method("getActivityInfo", Packages::activity_info)

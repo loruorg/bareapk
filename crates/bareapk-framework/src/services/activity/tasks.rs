@@ -105,7 +105,8 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let controller = make_controller(env, context.session)?;
     stack(env).set_controller(env, controller);
     let value = Tasks { controller: env.global(controller) };
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("startActivity", Tasks::start)
         .method("startActivityAsUser", Tasks::start)
         .method("startActivities", Tasks::start_all)

@@ -1,7 +1,6 @@
 //! `dalvik.system`: facts about the runtime, and DEX files that apps open.
 
 use std::sync::atomic::Ordering::*;
-use std::time::Instant;
 
 use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::loader::descriptor_of;

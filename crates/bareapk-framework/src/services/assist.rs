@@ -1,13 +1,14 @@
 //! Helpers of the user interface that this device has in their smallest form: accessibility, text input and suggestions.
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 
 /// No service for accessibility runs. `addClient` gives the state and the kinds of events that services want.
 pub(super) fn accessibility(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let list = |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ());
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("addClient", |_: &(), _: &Env| 0i64)
         .method("removeClient", |_: &(), _: &Env| true)
         .method("getEnabledAccessibilityServiceList", list)
@@ -27,7 +28,8 @@ pub(super) fn input_method(env: &Env, context: &Context) -> Result<Ref, Thrown> 
         env.static_field::<Ref>("com/android/internal/inputmethod/InputBindResult", "NO_IME")
     };
     let list = |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ());
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("addClient", |_: &(), _: &Env| {})
         .method("startInputOrWindowGainedFocus", none)
         .method("showSoftInput", |_: &(), _: &Env| false)

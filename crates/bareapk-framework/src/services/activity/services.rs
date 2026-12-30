@@ -294,9 +294,10 @@ impl Services {
         all.iter().try_for_each(|connection| self.tell(env, connection, &name, Some(&binder), false))
     }
 
-    pub fn unbind(&self, env: &Env, connection: Ref) -> Result<bool, Thrown> {
+    /// Ends the bindings of a connection, or only those to one service.
+    pub fn unbind(&self, env: &Env, connection: Ref, only: Option<&str>) -> Result<bool, Thrown> {
         let (mut classes, mut left) = (Vec::new(), Vec::new());
-        for s in self.list.lock().iter_mut() {
+        for s in self.list.lock().iter_mut().filter(|s| only.is_none_or(|class| s.class == class)) {
             for b in &mut s.bindings {
                 let before = b.connections.len();
                 b.connections.retain(|c| c.object.get(env) != connection);
