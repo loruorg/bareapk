@@ -188,6 +188,8 @@ allow Failed to refresh album list
 > wait_for text=High and Low
 > picture artist
 > press_key back
+> press_key back
+> wait_for text=Bells
 > tap desc=DSub
 > tap text=Playlists
 > wait_for text=Evening
@@ -196,12 +198,14 @@ allow Failed to refresh album list
 > wait_for text=High
 > picture playlist
 > press_key back
+> wait_for text=Evening
 > tap desc=Search
 > type_text low
 > press_key enter
 > wait_for text=Low
 > picture found
 > press_key back
+> wait_for text=Evening
 > tap desc=DSub
 > tap text=Home
 > wait_for text=Recently added

@@ -78,4 +78,6 @@ sha256 59e93ecd996d65b251df124bb52ca48a8ce09fac5e3f32fdb2b80510c2a209c3
 > tap text=CALIBRATION
 > wait_for text=CALIBRATIONS STORED: 1
 > tap text=DELETE CALIBRATION
+> gone text=START FULL TEST
+> tap text=CALIBRATION
 > wait_for text=CALIBRATIONS STORED: 0

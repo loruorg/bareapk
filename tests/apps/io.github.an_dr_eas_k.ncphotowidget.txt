@@ -45,7 +45,7 @@ serve https://cloud.example/index.php/core/preview image/png
 > wait {"ms":2000}
 > tap id=check
 > tap text=Done
-> wait_for text=Connected to Nextcloud
+> wait_for text=/Photos
 > scroll_to id=save
 > tap text=Refresh list
 > wait_for text~=Last sync
