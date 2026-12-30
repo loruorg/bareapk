@@ -358,6 +358,7 @@ impl Core {
             (then, state.is_error.then(|| std::mem::take(&mut state.error)))
         };
         self.read_history(place, then);
+        self.greet_document(place);
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });

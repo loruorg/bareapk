@@ -62,6 +62,29 @@ impl Core {
         self.ask_agent(zoom_script(&settings), |_| {});
     }
 
+    /// The first page of a new window that is of the same origin as its opener gets the worlds of the empty document before
+    /// it, and the browser runs no scripts for it. In all other cases the worlds of the old document have gone by now.
+    pub(super) fn greet_document(&self, place: &Place) {
+        let (agent, main, zoom, scripts) = {
+            let state = self.state.lock();
+            let Some(agent) = state.agent else { return };
+            let scripts: Vec<String> =
+                state.scripts.values().map(|(s, origins)| for_origins(s, origins)).collect();
+            (agent, state.main, zoom_script(&state.settings), scripts)
+        };
+        let run = |script: &str, world: i64| {
+            place.send(
+                "Runtime.evaluate",
+                json!({ "expression": script, "contextId": world, "silent": true }),
+            );
+        };
+        run(AGENT, agent);
+        run(&zoom, agent);
+        if let Some(main) = main {
+            scripts.iter().for_each(|script| run(script, main));
+        }
+    }
+
     /// Registers the scripts that run before those of each new document.
     pub(super) fn install_scripts(&self, place: &Place) {
         let (old, new, has_objects) = {
