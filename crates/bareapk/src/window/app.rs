@@ -7,8 +7,8 @@ use std::{
 };
 
 use bareapk_control::{
-    Engine, EngineHost, Event, Failure, FailureKind, KeyAction, PointerAction, Reply, Request, SessionInfo,
-    SessionOptions, Theme,
+    Engine, EngineHost, Event, Failure, FailureKind, KeyAction, PointerAction, PointerShape, Reply, Request,
+    SessionInfo, SessionOptions, Theme,
 };
 use winit::{
     application::ApplicationHandler,
@@ -16,7 +16,7 @@ use winit::{
     event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     monitor::MonitorHandle,
-    window::{Fullscreen, Window, WindowId},
+    window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 use super::{
@@ -341,6 +341,16 @@ impl App {
                     self.clipboard.take_from(engine);
                 }
             }
+            Event::Background => {
+                if let Some(window) = &self.window {
+                    window.set_minimized(true);
+                }
+            }
+            Event::Pointer { shape } => {
+                let Some(window) = &self.window else { return };
+                window.set_cursor_visible(shape != PointerShape::Hidden);
+                window.set_cursor(cursor(shape));
+            }
             Event::KeepAwake { on } => self.awake.want(on, !self.hidden),
             Event::Editor { area } => {
                 let Some(window) = &self.window else { return };
@@ -457,6 +467,33 @@ impl App {
             self.awake.seen(!hidden);
             self.order(Request::Visible { visible: !hidden });
         }
+    }
+}
+
+fn cursor(shape: PointerShape) -> CursorIcon {
+    use {CursorIcon as C, PointerShape as P};
+    match shape {
+        P::Hidden | P::Arrow => C::Default,
+        P::ContextMenu => C::ContextMenu,
+        P::Hand => C::Pointer,
+        P::Help => C::Help,
+        P::Wait => C::Wait,
+        P::Cell => C::Cell,
+        P::Cross => C::Crosshair,
+        P::Text => C::Text,
+        P::VerticalText => C::VerticalText,
+        P::Alias => C::Alias,
+        P::Copy => C::Copy,
+        P::NoDrop => C::NoDrop,
+        P::AllScroll => C::AllScroll,
+        P::LeftRight => C::EwResize,
+        P::UpDown => C::NsResize,
+        P::TopRight => C::NeswResize,
+        P::TopLeft => C::NwseResize,
+        P::ZoomIn => C::ZoomIn,
+        P::ZoomOut => C::ZoomOut,
+        P::Grab => C::Grab,
+        P::Grabbing => C::Grabbing,
     }
 }
 
