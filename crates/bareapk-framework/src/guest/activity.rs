@@ -97,13 +97,14 @@ fn load(
 ) -> Result<i64, Thrown> {
     let session = session(env);
     let fail = |text: String| env.throw("java/lang/IllegalArgumentException", &text);
-    let (Some(jni), Some(guest)) = (session.jni(), super::of(env.vm())) else {
-        return Err(fail("no machine code runs".to_owned()));
-    };
+    let nothing = || fail("no machine code runs".to_owned());
+    let jni = session.jni().ok_or_else(nothing)?;
     let create = jni.symbol(env, &path, loader, &function).map_err(|e| fail(format!("{path}: {e}")))?;
     if create == 0 {
         return Err(fail(format!("{path} has no function {function}")));
     }
+    // The tables are there since the library was loaded.
+    let guest = super::of(env.vm()).ok_or_else(nothing)?;
     let texts: Vec<Box<[u8]>> = [internal, external, obb]
         .into_iter()
         .map(|t| [t.unwrap_or_default().as_bytes(), &[0]].concat().into())

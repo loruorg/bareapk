@@ -30,6 +30,8 @@ struct State {
     /// The pixels between `lock` and `unlockAndPost`. The next picture starts with the last one.
     pixels: Vec<u8>,
     locked: Option<(i32, i32)>,
+    /// Size and format of the last picture.
+    posted: Option<(i32, i32, i32)>,
 }
 
 /// The window of each layer, so that a surface has the same one each time.
@@ -122,7 +124,8 @@ impl Guest {
         if let Some(window) = all.get(&key).and_then(Weak::upgrade) {
             return window;
         }
-        let state = State { width: 0, height: 0, format: RGBA, pixels: Vec::new(), locked: None };
+        let state =
+            State { width: 0, height: 0, format: RGBA, pixels: Vec::new(), locked: None, posted: None };
         let window = Arc::new(Window { target: target.clone(), state: Mutex::new(state) });
         all.insert(key, Arc::downgrade(&window));
         window
@@ -188,9 +191,16 @@ fn lock(g: &Guest, t: &mut Thread) -> Answer {
     if written.is_err() {
         return Ok(INVALID);
     }
-    if t.argument(2) != 0 {
-        // Everything is drawn again, which is always allowed.
-        let _ = user::write(t.argument(2), [0, 0, width, height]);
+    if let (true, Ok(asked)) = (t.argument(2) != 0, user::read::<[i32; 4]>(t.argument(2))) {
+        // The app draws a part again if the rest is still there from the picture before.
+        let part = if state.posted == Some((width, height, format)) {
+            let [left, top, right, bottom] = asked;
+            let part = [left.max(0), top.max(0), right.min(width), bottom.min(height)];
+            if part[0] < part[2] && part[1] < part[3] { part } else { [0; 4] }
+        } else {
+            [0, 0, width, height]
+        };
+        let _ = user::write(t.argument(2), part);
     }
     state.locked = Some((width, height));
     Ok(0)
@@ -201,6 +211,7 @@ fn unlock(g: &Guest, t: &mut Thread) -> Answer {
     let picture = {
         let mut state = window.state.lock();
         let Some((width, height)) = state.locked.take() else { return Ok(INVALID) };
+        state.posted = Some((width, height, state.format));
         to_picture(&state.pixels, width, height, state.format)
     };
     window.present(picture);

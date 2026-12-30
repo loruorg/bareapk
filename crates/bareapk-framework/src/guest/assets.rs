@@ -55,8 +55,7 @@ fn open(g: &Guest, t: &mut Thread) -> Answer {
 
 fn open_folder(g: &Guest, t: &mut Thread) -> Answer {
     let (Some(manager), Some(name)) = (manager(g, t.argument(0)), text(t.argument(1))) else { return Ok(0) };
-    let folder = format!("assets/{name}");
-    let all = manager.0.lock().list(folder.trim_end_matches('/'));
+    let all = manager.0.lock().list(name.trim_matches('/'));
     let files = all.into_iter().filter(|(_, kind)| matches!(kind, AssetKind::File));
     let names = files.map(|(name, _)| [name.as_bytes(), &[0]].concat().into()).collect();
     Ok(g.folders.lend(Arc::new(Folder { names, next: Mutex::new(0) })))

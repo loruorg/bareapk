@@ -1,10 +1,11 @@
-//! Small apps for tests. Each folder of `tests/fixtures/apps` has a manifest, resources in `res` and Java code in `src`.
-//! The result is a signed `Name.apk` in `target/fixtures/apps`.
+//! Small apps for tests. Each folder of `tests/fixtures/apps` has a manifest, resources in `res`, and Java code in `src` or C
+//! code in `jni`, which becomes one library with the name of the app. `assets` is as in the package. The result is a signed `Name.apk` in `target/fixtures/apps`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::java_fixtures::{Result, Tools, class_files, execute};
+use crate::native_fixtures;
 
 const PASSWORD: &str = "password";
 
@@ -63,6 +64,7 @@ fn java_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path) -> Result<()> {
+    let name = source.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if work.exists() {
         std::fs::remove_dir_all(work)?;
     }
@@ -77,9 +79,14 @@ fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path) 
     execute(
         Command::new(&aapt2).args(["compile", "--dir"]).arg(source.join("res")).arg("-o").arg(&resources),
     )?;
+    let mut link = Command::new(&aapt2);
+    link.arg("link");
+    let assets = source.join("assets");
+    if assets.is_dir() {
+        link.arg("-A").arg(&assets);
+    }
     execute(
-        Command::new(&aapt2)
-            .args(["link", "-I"])
+        link.arg("-I")
             .arg(&tools.platform)
             .arg("--manifest")
             .arg(source.join("AndroidManifest.xml"))
@@ -89,33 +96,25 @@ fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path) 
             .arg(&package)
             .arg(&resources),
     )?;
-    let mut code = Vec::new();
-    java_files(&source.join("src"), &mut code)?;
-    java_files(&generated, &mut code)?;
-    execute(
-        Command::new(tools.java.join("javac"))
-            .args(["-nowarn", "-g", "--release", "17", "-encoding", "UTF-8", "-cp"])
-            .arg(&tools.platform)
-            .arg("-d")
-            .arg(&classes)
-            .args(&code),
-    )?;
-    let mut made = Vec::new();
-    class_files(&classes, &mut made)?;
-    execute(
-        Command::new(tools.java.join("java"))
-            .arg("-cp")
-            .arg(&tools.d8)
-            .args(["com.android.tools.r8.D8", "--debug", "--min-api", "26", "--lib"])
-            .arg(&tools.platform)
-            .arg("--output")
-            .arg(&dex)
-            .args(&made),
-    )?;
     // Without compression and a manifest of its own, as packages have it.
-    let add = ["--update", "--no-manifest", "--no-compress", "--file"];
-    execute(Command::new(tools.java.join("jar")).args(add).arg(&package).arg("-C").arg(&dex).arg("."))?;
-    execute(Command::new(tools.android.join("zipalign")).args(["-f", "4"]).arg(&package).arg(apk))?;
+    let add = |folder: &Path, what: &str| {
+        let options = ["--update", "--no-manifest", "--no-compress", "--file"];
+        let mut jar = Command::new(tools.java.join("jar"));
+        execute(jar.args(options).arg(&package).arg("-C").arg(folder).arg(what))
+    };
+    if source.join("jni").is_dir() {
+        let libraries = folder("native/lib/arm64-v8a")?;
+        native_fixtures::app_library(&source.join("jni"), &libraries.join(format!("lib{name}.so")))?;
+        add(&work.join("native"), "lib")?;
+    }
+    if source.join("src").is_dir() {
+        let mut code = Vec::new();
+        java_files(&source.join("src"), &mut code)?;
+        java_files(&generated, &mut code)?;
+        compile(tools, &code, &classes, &dex)?;
+        add(&dex, ".")?;
+    }
+    execute(Command::new(tools.android.join("zipalign")).args(["-f", "-p", "4"]).arg(&package).arg(apk))?;
     execute(
         Command::new(tools.java.join("java"))
             .arg("-jar")
@@ -125,6 +124,30 @@ fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path) 
             .arg("--ks")
             .arg(key)
             .arg(apk),
+    )?;
+    Ok(())
+}
+
+fn compile(tools: &Tools, code: &[PathBuf], classes: &Path, dex: &Path) -> Result<()> {
+    execute(
+        Command::new(tools.java.join("javac"))
+            .args(["-nowarn", "-g", "--release", "17", "-encoding", "UTF-8", "-cp"])
+            .arg(&tools.platform)
+            .arg("-d")
+            .arg(classes)
+            .args(code),
+    )?;
+    let mut made = Vec::new();
+    class_files(classes, &mut made)?;
+    execute(
+        Command::new(tools.java.join("java"))
+            .arg("-cp")
+            .arg(&tools.d8)
+            .args(["com.android.tools.r8.D8", "--debug", "--min-api", "26", "--lib"])
+            .arg(&tools.platform)
+            .arg("--output")
+            .arg(dex)
+            .args(&made),
     )?;
     Ok(())
 }

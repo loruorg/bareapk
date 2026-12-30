@@ -79,6 +79,14 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         }
         let last = out.lines.len().saturating_sub(1);
         if out.lines.last().is_some_and(|line| expected.get(last) != Some(&line.as_str())) {
+            // What the app logs next helps to see why.
+            while let Ok(event) = told.recv_timeout(Duration::from_millis(300)) {
+                if let Event::Log(line) = event
+                    && tags.contains(line.tag.as_str())
+                {
+                    out.lines.push(format!("{}: {}", line.tag, line.message));
+                }
+            }
             break;
         }
     }
@@ -96,11 +104,16 @@ fn apps_log_what_a_phone_logs() {
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
+    // One app in place of all, while somebody works on it.
+    let only = std::env::var("APP").ok();
     let mut failed = Vec::new();
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
         let Ok(expected) = std::fs::read_to_string(folder.join("expected.txt")) else { continue };
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        if only.as_ref().is_some_and(|only| *only != name) {
+            continue;
+        }
         let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
         assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
         let expected: Vec<&str> = expected.lines().collect();
@@ -109,6 +122,9 @@ fn apps_log_what_a_phone_logs() {
             let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
             eprintln!("{name}: line {} differs", at + 1);
             eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
+            for line in run.lines.iter().skip(at + 1).take(8) {
+                eprintln!("  then     {line:?}");
+            }
             eprintln!("  end: {}", run.end);
             failed.push(name);
         }
