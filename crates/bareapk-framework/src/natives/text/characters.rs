@@ -5,10 +5,6 @@ use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 use super::out_of_bounds;
 
-/// `Character.DIRECTIONALITY_*` by the numbers of ICU.
-const DIRECTIONS: [i8; 23] =
-    [0, 1, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 2, 16, 17, 18, 8, 9, 21, 19, 20, 22];
-
 /// Writes a value for each unit of a text. Both halves of a pair have that of the character.
 fn fill(env: &Env, text: &[u16], out: Ref, value: impl Fn(u32) -> i8) -> Result<(), Thrown> {
     let mut all = Vec::with_capacity(text.len());
@@ -28,12 +24,12 @@ fn fill(env: &Env, text: &[u16], out: Ref, value: impl Fn(u32) -> i8) -> Result<
 
 fn directions(env: &Env, text: Ref, out: Ref, count: i32) -> Result<(), Thrown> {
     let text = env.array_range::<u16>(text, 0, count)?.to_vec();
-    fill(env, &text, out, |c| DIRECTIONS.get(usize::from(direction(c))).copied().unwrap_or(0))
+    fill(env, &text, out, direction)
 }
 
 fn widths(env: &Env, text: Ref, start: i32, count: i32, out: Ref) -> Result<(), Thrown> {
     let text = env.array_range::<u16>(text, start, count)?.to_vec();
-    fill(env, &text, out, |c| east_asian_width(c) as i8)
+    fill(env, &text, out, east_asian_width)
 }
 
 /// Puts mirror images in the place of characters. Gives false if there are none.

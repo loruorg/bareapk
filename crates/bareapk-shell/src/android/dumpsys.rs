@@ -8,7 +8,7 @@ use crate::device::ActivityState;
 use crate::io::{Done, Stop};
 use crate::run::Env;
 
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 15] = [
     "activity",
     "alarm",
     "battery",
