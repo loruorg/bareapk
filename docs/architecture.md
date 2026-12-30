@@ -225,7 +225,8 @@ through the page cache.
 - When an initializer calls another native, nothing of it may stay. The maker starts again without that class and without
   those that needed it, until no initializer does so. A session starts those classes when it needs them.
 - `ahead_again` is for natives that make objects of the host, such as fonts. The image has a list of these calls. A session
-  repeats them first, so the numbers in Java fields are right.
+  repeats them first and asks for the same numbers, so the Java fields are right. Calls for objects that the maker has freed
+  are not in the list. These natives do as little as possible then: a pattern compiles when somebody uses it.
 - Objects of the image are never freed. The collector follows their references as those of all others.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
 - A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
