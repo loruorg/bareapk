@@ -28,6 +28,10 @@ pub enum Kind {
     Shader,
     ColorFilter,
     Blender,
+    /// Runs for each corner of a mesh.
+    Corner,
+    /// Runs for each pixel of a mesh.
+    Pixel,
 }
 
 #[derive(Clone, Debug)]
@@ -82,10 +86,11 @@ pub(super) type Res<T> = Result<T, CompileError>;
 
 /// The code, the constants, and the kind of the program.
 pub(super) fn compile(module: &Module, kind: Kind) -> Res<(Code, Vec<f32>)> {
+    let root = if kind == Kind::Pixel { "shown_" } else { "main" };
     let main = module
         .functions
         .iter()
-        .find(|f| f.name == "main")
+        .find(|f| f.name == root)
         .ok_or_else(|| CompileError::new(1, "the program has no function 'main'"))?;
     let mut c = Compiler {
         module,
@@ -105,13 +110,20 @@ pub(super) fn compile(module: &Module, kind: Kind) -> Res<(Code, Vec<f32>)> {
         line: 1,
         calls: 0,
     };
-    let wanted: &[usize] = match kind {
-        Kind::Shader => &[2],
-        Kind::ColorFilter => &[4],
-        Kind::Blender => &[4, 4],
+    let is_named = |ty: &Ty, name: &str| matches!(ty, Ty::Struct(i) if module.structs[*i].0 == name);
+    let widths: Vec<usize> = main.params.iter().map(|p| c.size(&p.0)).collect::<Res<_>>()?;
+    let numbers = main.params.iter().all(|p| p.0.width().is_some());
+    let fits = match kind {
+        Kind::Shader => numbers && widths == [2],
+        Kind::ColorFilter => numbers && widths == [4],
+        Kind::Blender => numbers && widths == [4, 4],
+        Kind::Corner => {
+            matches!(&main.params[..], [p] if is_named(&p.0, "Attributes"))
+                && is_named(&main.result, "Varyings")
+        }
+        Kind::Pixel => true,
     };
-    let widths: Vec<usize> = main.params.iter().map(|p| p.0.width().unwrap_or(0)).collect();
-    if widths != wanted {
+    if !fits {
         return Err(CompileError::new(1, format!("'main' has wrong parameters for a {kind:?}")));
     }
     c.declare_uniforms()?;
@@ -119,22 +131,21 @@ pub(super) fn compile(module: &Module, kind: Kind) -> Res<(Code, Vec<f32>)> {
         c.line = *line;
         c.declare(g)?;
     }
-    let total: usize = wanted.iter().sum();
-    let input = c.alloc(total);
+    let input = c.alloc(widths.iter().sum());
     let mut args = Vec::new();
     let mut at = input as usize;
-    for p in &main.params {
-        let n = p.0.width().unwrap_or(0);
+    for (p, n) in main.params.iter().zip(widths) {
         args.push(Value { ty: p.0.clone(), parts: (at..at + n).map(|i| Part::Reg(i as Slot)).collect() });
         at += n;
     }
     let out = c.inline(main, args, &[])?;
     let out = match out.ty.width() {
+        _ if matches!(kind, Kind::Corner | Kind::Pixel) => out.parts,
         Some(4) => out.parts,
         Some(3) => [&out.parts[..], &[Part::Const(1.0)]].concat(),
         _ => return Err(CompileError::new(1, "'main' must return half4")),
     };
-    let output = std::array::from_fn(|i| c.slot(out[i]));
+    let mut output: Vec<Slot> = out.into_iter().map(|part| c.slot(part)).collect();
     let mut insns = c.insns;
     let uniforms = c.uniform_count as u16;
     // Constants lie behind the uniforms, whose count is known only now.
@@ -143,7 +154,6 @@ pub(super) fn compile(module: &Module, kind: Kind) -> Res<(Code, Vec<f32>)> {
             *s = BANK | ((*s & !(BANK | CONST)) + uniforms);
         }
     };
-    let mut output: [Slot; 4] = output;
     output.iter_mut().for_each(fix);
     for i in &mut insns {
         match i {

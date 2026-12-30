@@ -1,8 +1,9 @@
 //! Triangles with colours and texture positions at their corners.
 
 use super::blend::{BlendMode, blend};
-use super::lanes::{N, Quad};
+use super::lanes::{Lanes, N, Quad};
 use crate::geom::{IRect, Matrix, Point, Rect};
+use crate::shader::runtime::PreparedPixels;
 use crate::shader::{Coords, Prepared};
 
 /// Triangles in device space.
@@ -20,6 +21,8 @@ pub(crate) struct Mesh {
     pub mode: BlendMode,
     /// The colour of a mesh without colours and shader.
     pub color: [f32; 4],
+    /// The program of the app for each pixel, the numbers for it at each corner, and whether its colour counts.
+    pub program: Option<(PreparedPixels, Vec<f32>, bool)>,
 }
 
 impl Mesh {
@@ -81,6 +84,25 @@ impl Mesh {
         let (w2, d2) = (e1.cross(from) * k, -e1.y * k);
         let weights = |i: usize| (w1 + d1 * i as f32, w2 + d2 * i as f32);
         let mut shaded = Quad::splat(self.color);
+        if let Some((program, values, has_color)) = &self.program {
+            let width = program.width();
+            let mut lanes = vec![Lanes::default(); width];
+            for (k, lane) in lanes.iter_mut().enumerate() {
+                let v = ids.map(|i| values[i * width + k]);
+                for i in 0..n {
+                    let (a, b) = weights(i);
+                    lane.0[i] = v[0] + (v[1] - v[0]) * a + (v[2] - v[0]) * b;
+                }
+            }
+            let (at, color) = program.eval(&lanes, n);
+            if let Some(s) = &self.shader {
+                s.eval(&at, n, &mut shaded);
+            }
+            if *has_color {
+                blend(self.mode, &mut shaded, &color, n);
+            }
+            return shaded;
+        }
         if let Some(s) = &self.shader {
             if self.texture.is_empty() {
                 s.eval(&at, n, &mut shaded);
