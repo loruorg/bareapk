@@ -46,6 +46,8 @@ From frameworks/base, libs/hwui and libs/androidfw, android-14.0.0_r1 (Copyright
 Project):
 
 - crates/bareapk-gfx/src/canvas/node.rs: the order in which children and shadows are drawn, projection and damage.
+- crates/bareapk-gfx/src/canvas/dark.rs: when the content of a node is a background, and how its colours and pictures get
+  dark or light. From CanvasTransform.cpp, RenderNode.cpp and hwui/Bitmap.cpp.
 - crates/bareapk-gfx/src/canvas/stretch.rs: the formula of the overscroll stretch.
 - crates/bareapk-gfx/src/path/parser.rs: the rules for path data of vector drawables.
 - crates/bareapk-gfx/src/animation: the curves of interpolators, and when animators of the render thread start, run, end

@@ -97,6 +97,7 @@ impl Receiver {
             InputEvent::Motion(motion) if motion.can_wait() => match &mut *batch {
                 Some(waiting) if waiting.goes_on_with(&motion) => {
                     waiting.samples.extend(motion.samples);
+                    waiting.cursor = motion.cursor;
                     return;
                 }
                 _ => {
