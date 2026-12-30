@@ -243,10 +243,10 @@ impl Inner {
                 // SAFETY: these pages lie in a part, which can be read, and nobody can write to it now.
                 let pages = unsafe { std::slice::from_raw_parts(start as *const u8, len) };
                 let at = self.bytes.len();
-                let is_difference = mapped.iter().any(|mapped| mapped.read(start, &mut room[..len]));
-                if is_difference {
+                let is_difference = mapped.iter().any(|mapped| mapped.read(start, &mut room[..len])) && {
                     change_by(&mut room[..len], pages);
-                }
+                    is_small_change(&room[..len])
+                };
                 let contents = if is_difference { &room[..len] } else { pages };
                 if crate::pack(contents, &mut self.bytes, len / 8 * 7) {
                     self.runs.push(Run { start, len, end: self.bytes.len(), is_difference });
@@ -359,6 +359,12 @@ impl Mapped {
 /// Makes a difference from two contents, or one content from the other and the difference.
 fn change_by(contents: &mut [u8], other: &[u8]) {
     contents.iter_mut().zip(other).for_each(|(a, b)| *a ^= b);
+}
+
+/// Whether most of the contents are as before. Otherwise the difference is only noise.
+fn is_small_change(difference: &[u8]) -> bool {
+    let words = difference.as_chunks::<4>().0;
+    words.iter().filter(|word| **word != [0; 4]).count() < words.len() / 4
 }
 
 /// The places between pages that lie in a part, in order. All are start and length.
