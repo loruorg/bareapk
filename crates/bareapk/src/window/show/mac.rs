@@ -19,6 +19,9 @@ use winit::{
 
 use super::{super::view::Place, Surface};
 
+#[cfg(test)]
+mod tests;
+
 const PIXEL: usize = 4;
 const RGBA: u32 = u32::from_be_bytes(*b"RGBA");
 
@@ -113,6 +116,11 @@ impl Layer {
         let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         view.setWantsLayer(true);
         let root = view.layer().ok_or("the view of the window has no layer")?;
+        Ok(Self::inside(&root, window.scale_factor()))
+    }
+
+    /// Puts the pictures above everything else in a layer.
+    fn inside(root: &CALayer, scale: f64) -> Self {
         let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
         let layer = CALayer::new();
         change(|| {
@@ -124,7 +132,7 @@ impl Layer {
             layer.setOpaque(true);
             root.addSublayer(&layer);
         });
-        Ok(Self { layer, buffers: [None, None], turn: 0, scale: window.scale_factor() })
+        Self { layer, buffers: [None, None], turn: 0, scale }
     }
 
     /// The place in points of the window.
