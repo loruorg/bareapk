@@ -217,7 +217,8 @@ fn unpack_parts(packed: &[u8], lines: &mut [[u8; LINE]], room: &mut Room) -> Opt
         }
         let kept: &[Word; WORDS] = room.kept.get(from..)?.first_chunk()?;
         let mut k = 0;
-        for (part, shift) in line.as_chunks_mut::<4>().0.as_chunks_mut::<4>().0.iter_mut().zip([0, 4, 8, 12]) {
+        for (part, shift) in line.as_chunks_mut::<4>().0.as_chunks_mut::<4>().0.iter_mut().zip([0, 4, 8, 12])
+        {
             match bits >> shift & 15 {
                 0 => *part = [[0; 4]; 4],
                 15 => {
