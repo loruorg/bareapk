@@ -105,6 +105,41 @@ public class Sockets {
             System.out.println("closed while it waited");
         }
         closer.join();
+        lost();
+    }
+
+    /** A stream that waits for data ends with these texts when its socket is closed here, or cut off by the other side. */
+    static void lost() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, HERE)) {
+            Socket client = new Socket(HERE, server.getLocalPort());
+            Socket other = server.accept();
+            Thread closer = new Thread(() -> {
+                try {
+                    Thread.sleep(30);
+                    client.close();
+                } catch (Exception e) {
+                    System.out.println(e);
+                }
+            });
+            closer.start();
+            try {
+                client.getInputStream().read();
+            } catch (SocketException e) {
+                System.out.println(e.getMessage());
+            }
+            closer.join();
+            other.close();
+            Socket second = new Socket(HERE, server.getLocalPort());
+            Socket rude = server.accept();
+            rude.setSoLinger(true, 0);
+            rude.close();
+            try {
+                second.getInputStream().read();
+            } catch (SocketException e) {
+                System.out.println(e.getMessage());
+            }
+            second.close();
+        }
     }
 
     static void selector() throws Exception {
