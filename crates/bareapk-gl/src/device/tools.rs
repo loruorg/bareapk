@@ -10,7 +10,7 @@ use super::{
 };
 use crate::glsl::link::{Wishes, link};
 use crate::glsl::{Stage, compile};
-use crate::pixels::format::Class;
+use crate::pixels::format::{Base, Class};
 
 /// The corners of a rectangle, and where they lie in the source.
 const VERTEX: &str = "#version 310 es
@@ -124,6 +124,8 @@ pub struct Source<'a> {
     pub texture: &'a Arc<dyn Texture>,
     pub level: u32,
     pub layer: u32,
+    /// The alpha of the texture has no meaning and counts as 1.
+    pub opaque: bool,
 }
 
 /// The programs, which are made when they are needed.
@@ -216,7 +218,11 @@ impl Tools {
                 texture: Some(s.texture.clone()),
                 first_level: s.level,
                 levels: 1,
-                order: Channel::PLAIN,
+                order: if s.opaque {
+                    [Channel::R, Channel::G, Channel::B, Channel::One]
+                } else {
+                    Channel::PLAIN
+                },
                 stencil: job.kernel.is_stencil(),
                 skip_srgb: false,
                 state: SamplerState {
@@ -339,7 +345,9 @@ impl Tools {
                 };
                 let mut raster = nothing.clone();
                 raster.color_mask[0] = 15;
-                let of = Source { texture: &source.texture, level: source.level, layer: source.layer };
+                let opaque = source.base == Base::Rgb;
+                let of =
+                    Source { texture: &source.texture, level: source.level, layer: source.layer, opaque };
                 let job = Job {
                     kernel,
                     source: Some((of, filter)),
@@ -355,7 +363,7 @@ impl Tools {
         if b.depth
             && let Some(source) = &b.from.depth
         {
-            let of = Source { texture: &source.texture, level: source.level, layer: source.layer };
+            let of = Source { texture: &source.texture, level: source.level, layer: source.layer, opaque: false };
             let kernel = if samples { Kernel::CopyDepthSamples } else { Kernel::CopyDepth };
             let raster = Raster { depth: Some(Compare::Always), depth_write: true, ..nothing.clone() };
             let source = Some((of, Filter::Nearest));
@@ -368,7 +376,7 @@ impl Tools {
             // No shader can write the stencil, so each bit is a draw that leaves out some pixels.
             let clear = Clear { stencil: Some((0, 255)), area: scissor, ..Clear::default() };
             self.clear(device, &bare, &clear);
-            let of = Source { texture: &source.texture, level: source.level, layer: source.layer };
+            let of = Source { texture: &source.texture, level: source.level, layer: source.layer, opaque: false };
             let kernel = if samples { Kernel::CopyStencilSamples } else { Kernel::CopyStencil };
             for bit in 0..8 {
                 let side =
@@ -388,7 +396,7 @@ impl Tools {
         let filter = if p.smooth { Filter::Linear } else { Filter::Nearest };
         let job = Job {
             kernel: Kernel::Show,
-            source: Some((Source { texture: p.picture, level: 0, layer: 0 }, filter)),
+            source: Some((Source { texture: p.picture, level: 0, layer: 0, opaque: false }, filter)),
             place,
             from: p.from,
             value: [p.alpha, f32::from(u8::from(p.opaque)), 0.0, 0.0].map(f32::to_bits),

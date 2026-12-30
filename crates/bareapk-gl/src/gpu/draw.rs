@@ -11,7 +11,7 @@ use super::work::{Place, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    BlendFactor, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology,
+    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology,
     Vertices,
 };
 use crate::glsl::Stage;
@@ -193,6 +193,7 @@ impl Gpu {
         r: &Resources<'_>,
         target: Option<(&Target, crate::device::Rect, (f32, f32))>,
         instance: u32,
+        tint: [f32; 4],
     ) -> Result<Bound, String> {
         let linked = r.program.linked();
         let (slots, options) = self.slots(work, r, target.map(|t| t.0));
@@ -206,6 +207,7 @@ impl Gpu {
         let own = work.stream.put(self, &uniforms, 256);
         let mut numbers = numbers(r, target);
         numbers[driver::INSTANCE as usize..][..4].copy_from_slice(&instance.to_le_bytes());
+        numbers[driver::TINT as usize..][..16].copy_from_slice(bytemuck::cast_slice(&tint));
         numbers.resize(numbers.len().next_multiple_of(16), 0);
         let given = work.stream.put(self, &numbers, 256);
         let mut key = vec![0, own.number, uniforms.len() as u64, given.number, numbers.len() as u64];
@@ -432,7 +434,9 @@ impl Gpu {
         let mut work = self.work.lock();
         let work = &mut *work;
         let target = Some((d.target, d.viewport, d.depth_range));
-        let mut bound = self.bind(work, program, &d.resources, target, 0)?;
+        let tint = d.raster.blend.iter().flatten().find_map(formats::one_constant);
+        let tint = tint.map_or([1.0; 4], |(_, factor)| formats::tint(factor, d.blend_color));
+        let mut bound = self.bind(work, program, &d.resources, target, 0, tint)?;
         // The state of the card that depends on the vertices.
         let strip = matches!(d.topology, Topology::LineStrip | Topology::TriangleStrip);
         let indexed = matches!(d.vertices, Vertices::Indexed { .. });
@@ -450,7 +454,7 @@ impl Gpu {
         for instance in 0..instances {
             if instance > 0 {
                 // The number of the instance is among the numbers of the driver.
-                bound = self.bind(work, program, &d.resources, target, instance)?;
+                bound = self.bind(work, program, &d.resources, target, instance, tint)?;
             }
             let span = self.span(d, points, instance);
             let Some(inputs) = self.inputs(work, &linked, d.attributes, &span) else {
@@ -576,7 +580,7 @@ impl Gpu {
     ) -> Key {
         let features = self.card.features;
         let linked = d.resources.program.linked();
-        let mut dropped = 0u8;
+        let (mut dropped, mut tinted) = (0u8, 0u8);
         let last = d.target.colors.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
         let colors = (0..last)
             .map(|i| {
@@ -599,10 +603,15 @@ impl Gpu {
                 }
                 let mixes = own.is_filterable()
                     || (own.class() == Class::Float && features.contains(wgpu::Features::FLOAT32_BLENDABLE));
+                let mut blend = d.raster.blend[i].filter(|_| mixes && fits);
+                if let Some((other, _)) = blend.as_ref().filter(|_| formats::has_limit(own)).and_then(formats::one_constant)
+                {
+                    (blend, tinted) = (Some(other), tinted | 1 << i);
+                }
                 Some(Color {
                     format,
                     mask: if fits { d.raster.color_mask[i] } else { 0 },
-                    blend: d.raster.blend[i].filter(|_| mixes && fits),
+                    blend,
                     no_alpha: a.base == crate::pixels::format::Base::Rgb,
                 })
             })
@@ -641,7 +650,7 @@ impl Gpu {
             }
         };
         let fragment =
-            Options { points, dropped, ..self.stage_options(&bound.options, linked, Stage::Fragment) };
+            Options { points, dropped, tinted, ..self.stage_options(&bound.options, linked, Stage::Fragment) };
         let topology = if points {
             wgpu::PrimitiveTopology::TriangleList
         } else if apart {
@@ -740,9 +749,8 @@ impl Gpu {
         if d.raster.blend.iter().any(Option::is_some) {
             // The constant is a color here. Factors that want its alpha get it in all places.
             let alpha = d.raster.blend.iter().flatten().any(|b| {
-                [b.source[0], b.target[0]]
-                    .iter()
-                    .any(|f| matches!(f, BlendFactor::ConstantAlpha | BlendFactor::OneMinusConstantAlpha))
+                let b = formats::one_constant(b).map_or(*b, |(b, _)| b);
+                b.source[0].is_constant_alpha() || b.target[0].is_constant_alpha()
             });
             let c = if alpha { [d.blend_color[3]; 4] } else { d.blend_color };
             let bits = c.map(f32::to_bits);
@@ -780,7 +788,7 @@ impl Gpu {
             super::program::own(d.resources.program).ok_or("the program belongs to another device")?;
         let mut work = self.work.lock();
         let work = &mut *work;
-        let bound = self.bind(work, program, &d.resources, None, 0)?;
+        let bound = self.bind(work, program, &d.resources, None, 0, [1.0; 4])?;
         let kinds: Vec<SlotKind> = bound.slots.iter().map(|s| s.kind).collect();
         let pipeline = program.compute(&bound.options, &kinds)?;
         let encoder = work.encoder(self);

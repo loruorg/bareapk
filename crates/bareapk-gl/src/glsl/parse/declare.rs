@@ -203,6 +203,9 @@ impl Parser {
                 return self.fail("a member of a structure has only a precision and a type");
             }
             if let Some(of_block) = of_block.as_deref_mut() {
+                if q.has_packing {
+                    return self.fail("only a whole block has a rule for the places of its members");
+                }
                 if q.storage.is_some() && q.storage != of_block.storage {
                     return self.fail("a member lives in another place than its block");
                 }
@@ -296,6 +299,12 @@ impl Parser {
             .any(|v| v.storage == storage && v.block.as_ref().is_some_and(|b| *b == name));
         if again {
             return self.fail(format!("two blocks have the name '{name}'"));
+        }
+        if !io {
+            self.name(&name, Symbol::Block)?;
+            if q.layout.invariant {
+                return self.fail("a block of uniforms cannot be invariant");
+            }
         }
         let ty = self.sized_input(ty, storage, q.layout.patch);
         let id = self.add_variable(instance.clone(), ty.clone(), storage, q.layout);
@@ -397,6 +406,10 @@ impl Parser {
                 return self.fail(format!("'{name}' has the type {ty}, but its value has {}", value.ty));
             }
         }
+        let varies = storage == Storage::Out || (storage == Storage::In && self.stage != Stage::Vertex);
+        if q.layout.invariant && !varies {
+            return self.fail(format!("'{name}' goes to no other shader, so it cannot be invariant"));
+        }
         self.check_variable(&ty, storage, q, value.is_some())?;
         self.refuse_own_names(&name)?;
         let id = self.add_variable(name.clone(), ty, storage, q.layout.clone());
@@ -410,11 +423,6 @@ impl Parser {
                 Some(v) => {
                     self.variables[id as usize].value = Some(v);
                     return Ok(None);
-                }
-                // A constant of a function can have any value in version 1.00 of many devices.
-                None if local && self.version < 300 => {
-                    self.warnings.push(crate::glsl::Failure::new(self.line(), "the value is no constant"));
-                    self.variables[id as usize].storage = Storage::Local;
                 }
                 None => return self.fail(format!("the value of '{name}' is no constant")),
             }
@@ -537,6 +545,12 @@ impl Parser {
                 return self.fail("a varying must be a float");
             }
             return Ok(());
+        }
+        if self.version < 310
+            && let Type::Struct(s) = inner
+            && (ty.is_array() || s.members.iter().any(|m| m.ty.is_array() || matches!(m.ty, Type::Struct(_))))
+        {
+            return self.fail("a structure between two shaders has only numbers, and no array of it exists");
         }
         let flat = layout.interpolation == Interpolation::Flat;
         if whole && !flat && self.stage == Stage::Fragment && storage == Storage::In {

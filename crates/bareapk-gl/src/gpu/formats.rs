@@ -3,7 +3,7 @@
 use wgpu::TextureFormat as T;
 
 use crate::device::{
-    BlendEquation, BlendFactor, Channel, Compare, Element, Filter, Kind, Number, StencilOp, Topology, Wrap,
+    Blend, BlendEquation, BlendFactor, Channel, Compare, Element, Filter, Kind, Number, StencilOp, Topology, Wrap,
 };
 use crate::pixels::format::{Compressed, Format as F};
 
@@ -166,6 +166,30 @@ pub fn blend_factor(f: BlendFactor, no_alpha: bool) -> wgpu::BlendFactor {
         BlendFactor::SrcAlphaSaturate if no_alpha => W::Zero,
         BlendFactor::SrcAlphaSaturate => W::SrcAlphaSaturated,
     }
+}
+
+/// The card knows one constant for red, green and blue: the color or its alpha. When a blend wants both, the shader multiplies
+/// its color by the second result, and the card does the first one.
+pub fn one_constant(b: &Blend) -> Option<(Blend, BlendFactor)> {
+    let [source, target] = [b.source[0], b.target[0]];
+    let both = source.is_constant_color() && target.is_constant_alpha()
+        || source.is_constant_alpha() && target.is_constant_color();
+    let has_factors = !matches!(b.equation[0], BlendEquation::Min | BlendEquation::Max);
+    (both && has_factors).then(|| (Blend { source: [BlendFactor::One, b.source[1]], ..*b }, source))
+}
+
+/// The numbers for a factor that the shader has taken over.
+pub fn tint(factor: BlendFactor, constant: [f32; 4]) -> [f32; 4] {
+    let [r, g, b, a] = constant;
+    let [r, g, b] = if factor.is_constant_alpha() { [a; 3] } else { [r, g, b] };
+    let turns = matches!(factor, BlendFactor::OneMinusConstant | BlendFactor::OneMinusConstantAlpha);
+    let [r, g, b] = [r, g, b].map(|v| if turns { 1.0 - v } else { v });
+    [r, g, b, 1.0]
+}
+
+/// Whether the numbers of a color lie between 0 and 1.
+pub fn has_limit(f: F) -> bool {
+    matches!(f, F::R8 | F::Rg8 | F::Rgba8 | F::Srgba8 | F::Rgb10a2)
 }
 
 pub fn blend_equation(e: BlendEquation) -> wgpu::BlendOperation {

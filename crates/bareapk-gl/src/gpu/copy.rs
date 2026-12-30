@@ -49,6 +49,15 @@ impl Gpu {
         if data.len() < needed {
             return;
         }
+        let [width, height, _] = t.description.size(region.level);
+        let whole = Region { at: [0, 0, region.at[2]], size: [width, height, region.size[2]], ..region };
+        if t.description.format.class() == Class::Depth && whole != region {
+            // The card takes only whole layers of depth and stencil.
+            let texel = row / region.size[0].max(1);
+            let mut all = self.read_part(t, whole, aspect, width * texel);
+            paste(&mut all, whole, data, region, texel as usize);
+            return self.write_part(t, whole, &all, aspect, width * texel);
+        }
         let mut work = self.work.lock();
         if t.used.load(Ordering::Relaxed) < work.batch {
             // The batch does not know the picture yet.
@@ -114,7 +123,7 @@ impl Gpu {
                 layers: 1,
                 base: Base::Depth,
             };
-            let source = Source { texture: &from, level: 0, layer };
+            let source = Source { texture: &from, level: 0, layer, opaque: false };
             self.tools.write_depth(&me, source, &attachment, [region.at[0], region.at[1]], region.size);
         }
     }
@@ -203,7 +212,7 @@ impl Gpu {
             for layer in 0..size[2] {
                 let attachment =
                     Attachment { texture: texture.clone(), level, layer, layers: 1, base: Base::Rgba };
-                let source = Source { texture: &texture, level: level - 1, layer };
+                let source = Source { texture: &texture, level: level - 1, layer, opaque: false };
                 self.tools.halve(&me, source, &attachment, size, before);
             }
         }
@@ -216,15 +225,22 @@ impl Gpu {
 
 /// Takes a part out of rows without gaps.
 fn cut(all: &[u8], whole: Region, part: Region, texel: usize) -> Vec<u8> {
-    let [width, height, _] = whole.size.map(|v| v as usize);
-    let [w, h, d] = part.size.map(|v| v as usize);
-    let (x, y) = (part.at[0] as usize, part.at[1] as usize);
-    let mut out = Vec::with_capacity(w * h * d * texel);
-    for z in 0..d {
-        for row in y..y + h {
-            let start = ((z * height + row) * width + x) * texel;
-            out.extend(&all[start..start + w * texel]);
-        }
+    let len = part.size[0] as usize * texel;
+    rows_of(whole, part, texel).flat_map(|start| &all[start..start + len]).copied().collect()
+}
+
+/// The opposite of [`cut`].
+fn paste(all: &mut [u8], whole: Region, data: &[u8], part: Region, texel: usize) {
+    let len = part.size[0] as usize * texel;
+    for (start, row) in rows_of(whole, part, texel).zip(data.chunks_exact(len.max(1))) {
+        all[start..start + len].copy_from_slice(row);
     }
-    out
+}
+
+/// Where the rows of a part start in the bytes of a whole.
+fn rows_of(whole: Region, part: Region, texel: usize) -> impl Iterator<Item = usize> {
+    let [width, height, _] = whole.size.map(|v| v as usize);
+    let [_, h, d] = part.size.map(|v| v as usize);
+    let (x, y) = (part.at[0] as usize, part.at[1] as usize);
+    (0..d).flat_map(move |z| (y..y + h).map(move |row| ((z * height + row) * width + x) * texel))
 }

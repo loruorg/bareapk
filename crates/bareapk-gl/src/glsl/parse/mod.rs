@@ -29,6 +29,8 @@ enum Symbol {
     Struct(Arc<Struct>),
     /// All functions of this name.
     Functions(Vec<FunctionId>),
+    /// The name of a block, which has no other use.
+    Block,
 }
 
 /// Brackets and lists inside each other at most. Deeper ones would need too much stack.
