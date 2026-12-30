@@ -150,6 +150,8 @@ public final class Webkit extends Activity {
         steps.add(this::cookies);
         steps.add(this::storage);
         steps.add(this::network);
+        steps.add(this::provider);
+        steps.add(this::zoom);
         steps.add(this::server);
         steps.add(this::library);
         steps.add(this::printing);
@@ -494,6 +496,27 @@ public final class Webkit extends Activity {
                     next();
                 });
             });
+        });
+    }
+
+    private void provider() {
+        finished = () -> {
+            say("content " + web.getTitle());
+            next();
+        };
+        web.loadUrl("content://com.bareapk.webkit.pages/page");
+    }
+
+    private void zoom() {
+        web.getSettings().setBuiltInZoomControls(true);
+        data("<p>zoom", () -> {
+            say("can zoom " + web.canZoomIn() + web.canZoomOut());
+            web.zoomBy(2);
+            web.postDelayed(() -> evaluate("Math.round(visualViewport.scale * 10) / 10", scale -> {
+                float density = getResources().getDisplayMetrics().density;
+                say("zoomed " + scale + " " + Math.round(web.getScale() / density * 10) / 10f + web.canZoomOut());
+                next();
+            }), 1500);
         });
     }
 

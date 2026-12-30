@@ -49,6 +49,9 @@ Webkit: storage on 1
 Webkit: deleted 0
 Webkit: on line false true
 Webkit: scripts off quiet
+Webkit: content from a provider
+Webkit: can zoom truefalse
+Webkit: zoomed 2 2.0true
 Webkit: server /first "from localhost"
 Webkit: features truetruefalse
 Webkit: dark 1 false
