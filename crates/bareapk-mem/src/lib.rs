@@ -3,6 +3,8 @@
 //!
 //! In a browser there are only the files, which are read into memory there.
 
+#[cfg(not(target_family = "wasm"))]
+mod cold;
 mod file;
 #[cfg(not(target_family = "wasm"))]
 mod heap;
@@ -19,16 +21,20 @@ mod rest;
 mod stack;
 mod store;
 
+#[cfg(not(target_family = "wasm"))]
+pub use cold::{Cold, on_fault};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
 pub use file::{is_in_file, release_files};
 #[cfg(not(target_family = "wasm"))]
 pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
 #[cfg(not(target_family = "wasm"))]
-pub use map::{Part, forget_range, name_range, parts};
+pub use map::{Part, forget_range, name_range, parts, writable_parts};
 #[cfg(not(target_family = "wasm"))]
 pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};
+#[cfg(not(target_family = "wasm"))]
+pub use pages::page_size;
 #[cfg(not(target_family = "wasm"))]
 pub use rest::Rest;
 #[cfg(not(target_family = "wasm"))]

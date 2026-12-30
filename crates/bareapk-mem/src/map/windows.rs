@@ -77,3 +77,13 @@ fn file_at(address: usize) -> String {
     };
     if length == 0 { "shared memory".to_owned() } else { String::from_utf16_lossy(&path[..length as usize]) }
 }
+
+/// The system does not say it for pages that it has taken out of the working set.
+pub fn changed_pages(_: usize, _: usize) -> Option<Vec<(usize, usize)>> {
+    None
+}
+
+/// Nobody asks for it here, because [`changed_pages`] has no answer.
+pub fn writable_parts(_: usize, _: usize) -> Vec<(usize, usize)> {
+    Vec::new()
+}

@@ -11,12 +11,12 @@ use crate::natives::media;
 use crate::natives::os::looper;
 use crate::{natives, screen, session};
 
-/// How long the frames of an app are counted before it can rest.
-const DELAY: Duration = Duration::from_secs(2);
-/// An app that shows no more pictures than this in that time stands still. A cursor blinks twice in a second.
-const FEW: u32 = 6;
-/// The longest time between the rests of an app that shows a picture now and then is `DELAY` doubled so often.
-const LONGEST: u32 = 3;
+/// How often the frames of an app are counted while it works.
+const DELAY: Duration = Duration::from_secs(1);
+/// An app that shows no more pictures than this in a second stands still. A cursor blinks twice.
+const FEW: u32 = 3;
+/// The longest time between the rests of an app that does something now and then is `DELAY` doubled so often.
+const LONGEST: u32 = 5;
 /// The daemons of Java have freed the native objects that a collection has found after this time.
 const DAEMONS: Duration = Duration::from_millis(300);
 /// An app that never stops gives the pages of files back after each such time. Those that it needs come back at once, and
@@ -34,17 +34,28 @@ pub(crate) struct Quiet {
 }
 
 /// Tells an app that works from one that shows a picture now and then.
-#[derive(Default)]
 struct Frames {
-    /// Pictures since the last check.
+    /// Pictures since the last check, and between the two before.
     count: AtomicU32,
+    before: AtomicU32,
     /// Rests since the app has worked.
     rests: AtomicU32,
 }
 
+impl Default for Frames {
+    fn default() -> Self {
+        // The start is work.
+        Self { count: AtomicU32::new(0), before: AtomicU32::new(u32::MAX), rests: AtomicU32::new(0) }
+    }
+}
+
 impl Frames {
     fn check(&self) -> bool {
-        let still = self.count.swap(0, Relaxed) <= FEW;
+        let (count, seconds) = (self.count.swap(0, Relaxed), self.seconds());
+        let before = self.before.swap(count, Relaxed);
+        // One second is too short to tell, for example while an app waits for its data.
+        let still =
+            if seconds == 1 { count.saturating_add(before) <= 2 * FEW } else { count <= seconds * FEW };
         if still {
             self.rests.fetch_add(1, Relaxed)
         } else {
@@ -53,9 +64,13 @@ impl Frames {
         still
     }
 
+    fn seconds(&self) -> u32 {
+        1 << self.rests.load(Relaxed).min(LONGEST)
+    }
+
     /// Time until the next check. The caches of a cursor that blinks should not be filled again all the time.
     fn delay(&self) -> Duration {
-        DELAY * (1 << self.rests.load(Relaxed).min(LONGEST))
+        DELAY * self.seconds()
     }
 }
 
@@ -138,6 +153,16 @@ fn give_up(vm: &Arc<Vm>) {
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_files();
+    // Last, because the work above can need the runtime.
+    let own = Arc::downgrade(vm);
+    vm.sleep(move || {
+        // An app that wakes up without a picture can sleep again, too.
+        if let Some(vm) = own.upgrade()
+            && let Some(quiet) = screen::of(&vm).quiet.get()
+        {
+            quiet.check.used_a_little(quiet.frames.delay());
+        }
+    });
 }
 
 #[cfg(test)]
@@ -147,16 +172,18 @@ mod tests {
     #[test]
     fn a_cursor_is_no_work() {
         let frames = Frames::default();
-        let show = |count| (0..count).for_each(|_| _ = frames.count.fetch_add(1, Relaxed));
+        let show = |count| _ = frames.count.fetch_add(count, Relaxed);
+        assert!(!frames.check(), "it has started a moment ago");
         show(60);
         assert!(!frames.check());
-        assert_eq!(frames.delay(), DELAY);
-        for times in [2, 4, 8, 8] {
-            show(4);
+        show(2);
+        assert!(!frames.check(), "it has worked a moment ago");
+        for seconds in [1, 2, 4, 8, 16, 32, 32] {
+            assert_eq!(frames.delay(), DELAY * seconds);
+            show(2 * seconds);
             assert!(frames.check());
-            assert_eq!(frames.delay(), DELAY * times);
         }
-        show(FEW + 1);
+        show(32 * 20);
         assert!(!frames.check(), "it works again");
         assert_eq!(frames.delay(), DELAY);
     }

@@ -107,7 +107,9 @@ impl Env {
             return Err(self.throw_null("null buffer"));
         }
         if self.class_of(buffer).is_array() {
-            return Ok(self.array_range::<i8>(buffer, at, count)?.as_ptr().cast());
+            let place = self.array_range::<i8>(buffer, at, count)?;
+            self.lend(place.as_ptr().cast(), place.len());
+            return Ok(place.as_ptr().cast());
         }
         let address: i64 = self.field(buffer, "address")?;
         Ok((address as usize as *mut u8).wrapping_offset(at as isize))

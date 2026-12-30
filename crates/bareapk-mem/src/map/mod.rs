@@ -5,6 +5,9 @@
 #[cfg_attr(windows, path = "windows.rs")]
 mod host;
 
+pub(crate) use host::changed_pages;
+pub use host::writable_parts;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -30,6 +33,20 @@ pub struct Part {
     pub resident: u64,
     /// Changed pages that only this process has.
     pub dirty: u64,
+}
+
+/// Start and length of the pages next to each other that are marked, from marks for the pages from `start` on.
+#[cfg(unix)]
+fn runs(start: usize, page: usize, marks: impl Iterator<Item = bool>) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, _) in marks.enumerate().filter(|(_, own)| *own) {
+        let at = start + i * page;
+        match out.last_mut() {
+            Some((first, len)) if *first + *len == at => *len += page,
+            _ => out.push((at, page)),
+        }
+    }
+    out
 }
 
 struct Named {

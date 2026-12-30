@@ -83,3 +83,53 @@ pub fn mappings() -> Vec<Mapping> {
         at += size;
     }
 }
+
+/// Start and length of the pages next to each other that a process has for itself.
+pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    let page = crate::pages::page_size();
+    let mut entries = vec![0i8; len / page];
+    // SAFETY: the list has an entry for each page of the range.
+    let done = unsafe { libc::mincore(start as *const _, len, entries.as_mut_ptr()) };
+    // A page that was never touched has no marks. One that the system has packed has another mark than one in memory.
+    (done == 0).then(|| super::runs(start, page, entries.iter().map(|entry| *entry != 0)))
+}
+
+/// Start and length of the private memory in a range that can be read and written, without code.
+pub fn writable_parts(start: usize, len: usize) -> Vec<(usize, usize)> {
+    const READ_AND_WRITE: c_int = 3;
+    /// `SM_SHARED`, `SM_TRUESHARED` and `SM_SHARED_ALIASED`.
+    const SHARED: [u8; 3] = [4, 5, 7];
+    let mut out = Vec::new();
+    let mut at = start;
+    while let Some((low, size, info)) = region(at as u64) {
+        let (low, high) = ((low as usize).max(start), (low as usize).saturating_add(size as usize));
+        if low >= start + len {
+            break;
+        }
+        if info.protection == READ_AND_WRITE && !SHARED.contains(&info.share_mode) {
+            out.push((low, high.min(start + len) - low));
+        }
+        at = high;
+    }
+    out
+}
+
+/// The first mapping at an address or behind it: start, size and what the system knows about it.
+fn region(address: u64) -> Option<(u64, u64, Info)> {
+    let (mut at, mut depth) = (address, 0u32);
+    loop {
+        let (mut size, mut info) = (0u64, Info::default());
+        let mut count = (size_of::<Info>() / 4) as u32;
+        // SAFETY: all pointers lead to local variables, and `count` is the size of `info` in words.
+        let result = unsafe {
+            mach_vm_region_recurse(mach_task_self_, &mut at, &mut size, &mut depth, &mut info, &mut count)
+        };
+        if result != 0 || size == 0 {
+            return None;
+        }
+        if info.is_submap == 0 {
+            return Some((at, size, info));
+        }
+        depth += 1;
+    }
+}

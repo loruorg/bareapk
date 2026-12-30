@@ -165,6 +165,21 @@ impl Threads {
         self.slots.read().unwrap_or_else(|e| e.into_inner()).iter().flatten().cloned().collect()
     }
 
+    /// Lets all threads go on after [`Stopped::stay`]. `change` happens before one of them notices.
+    pub fn go_on(&self, change: impl FnOnce()) {
+        let _door = self.door.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        change();
+        for thread in self.all() {
+            // SAFETY: a thread goes through the door before its `Env` goes away, and the door is closed.
+            if let Some(env) = unsafe { thread.env.load(Acquire).as_ref() } {
+                env.poll.fetch_and(!POLL_STOP, SeqCst);
+            }
+        }
+        drop(guard);
+        self.resume.notify_all();
+    }
+
     pub fn has_user_threads(&self, except: u32) -> bool {
         self.all().iter().any(|t| t.id != except && !t.daemon.load(Relaxed))
     }
@@ -182,6 +197,7 @@ pub(crate) struct Stopped<'a> {
 impl Vm {
     /// Stops all other threads. `world` is the guard of [`Threads::world`].
     pub(crate) fn stop_world<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
+        self.wake();
         let threads = &self.threads;
         let door = threads.door.lock().unwrap_or_else(|e| e.into_inner());
         let mut others = Vec::new();
@@ -215,6 +231,7 @@ impl Vm {
     /// All threads with what they do and where, for reports about a program that does not answer. It works from any host
     /// thread and takes a second at most. A thread that does not stop in this time has no trace.
     pub fn describe_threads(&self) -> String {
+        self.wake();
         const LIMIT: Duration = Duration::from_millis(500);
         let end = Instant::now() + LIMIT;
         let world = loop {
@@ -276,6 +293,24 @@ impl Drop for Stopped<'_> {
         }
         drop(guard);
         self.threads.resume.notify_all();
+    }
+}
+
+impl Stopped<'_> {
+    /// Ends the hold of this thread, but lets the others stand still. `change` happens before one of them notices.
+    pub(crate) fn stay(self, change: impl FnOnce()) {
+        let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        change();
+        drop(guard);
+        self.threads.resume.notify_all();
+        let Stopped { threads, others, _door, _world } = &mut *std::mem::ManuallyDrop::new(self);
+        let _ = threads;
+        // SAFETY: the value is not dropped, so each field is dropped once, here.
+        unsafe {
+            std::ptr::drop_in_place(others);
+            std::ptr::drop_in_place(_door);
+            std::ptr::drop_in_place(_world);
+        }
     }
 }
 
@@ -348,6 +383,12 @@ impl Env {
             threads.arrived.notify_all();
             let mut guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
             while self.poll.load(SeqCst) & POLL_STOP != 0 {
+                if self.vm().sleep.is_asleep() {
+                    drop(guard);
+                    self.vm().wake();
+                    guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
                 guard = threads.resume.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
         }
@@ -429,6 +470,10 @@ impl Vm {
         // A collection that runs does not know this thread, and could not stop it.
         let door = self.threads.door.lock().unwrap_or_else(|e| e.into_inner());
         shared.env.store(env, Release);
+        if self.sleep.is_asleep() {
+            // SAFETY: the pointer comes from the box above.
+            unsafe { (*env).ask(POLL_STOP) };
+        }
         drop(door);
         CURRENT.with_borrow_mut(|all| all.push((self.id, env)));
         let guard = Attached(env);

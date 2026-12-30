@@ -114,7 +114,7 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
 session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
-again after 4, 8 and then each 16 seconds. While the app plays sound there is no collection, because apps forget to keep
+again after 2, 4, 8 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
 their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
 
 `bareapk memory APP.apk --code` prints what the memory of an app is used for.
