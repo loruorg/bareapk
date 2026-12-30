@@ -2,20 +2,24 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::ops::Range;
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::AsRawHandle;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 
+use parking_lot::Mutex;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_COPY, FILE_MAP_READ, FILE_MAP_WRITE, FlushViewOfFile, MEM_COMMIT,
-    MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEM_RESET, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS,
-    MapViewOfFileEx, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS,
-    PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY, UnmapViewOfFile, VirtualAlloc, VirtualFree,
-    VirtualProtect, VirtualQuery,
+    CreateFileMappingW, FILE_MAP_COPY, FILE_MAP_READ, FILE_MAP_WRITE, FlushViewOfFile,
+    MEM_COALESCE_PLACEHOLDERS, MEM_COMMIT, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEM_RESET, MEMORY_BASIC_INFORMATION,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3, MapViewOfFileEx, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY, UnmapViewOfFile,
+    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
 };
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-use super::{Errno, Result, Table};
+use super::{Errno, Result, Table, window};
 use crate::abi::{GUEST_PAGE, PROT_EXEC, PROT_READ, PROT_WRITE};
 
 const UNIT: usize = 0x10000;
@@ -43,8 +47,12 @@ pub unsafe fn close(at: usize, len: usize) {
     unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) };
 }
 
-/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides.
-pub fn reserve(size: usize, guard: usize) -> Result<usize> {
+/// Free pieces of the part of the window for views, as the system knows them: start and length.
+static PLACES: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+
+/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides. A view cannot lie in a usual
+/// reservation, so the part `views` is one that views can replace.
+pub fn reserve(size: usize, guard: usize, views: Range<usize>) -> Result<usize> {
     for _ in 0..16 {
         // SAFETY: a reservation changes nothing that exists, and it is given back at once.
         let found = unsafe {
@@ -56,14 +64,71 @@ pub fn reserve(size: usize, guard: usize) -> Result<usize> {
             p as usize
         };
         let base = (found + guard).next_multiple_of(size);
+        let place = MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+        let parts = [
+            (base - guard, guard + views.start, MEM_RESERVE),
+            (base + views.start, views.len(), place),
+            (base + views.end, size - views.end + guard, MEM_RESERVE),
+        ];
         // SAFETY: a reservation fails when somebody has taken a part of the range in the meantime.
-        let p =
-            unsafe { VirtualAlloc((base - guard) as *const _, size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS) };
-        if !p.is_null() {
+        let take = |(at, len, how): &(usize, usize, u32)| unsafe {
+            !VirtualAlloc2(null_mut(), *at as *const _, *len, *how, PAGE_NOACCESS, null_mut(), 0).is_null()
+        };
+        let done = parts.iter().take_while(|p| take(*p)).count();
+        if done == parts.len() {
+            PLACES.lock().insert(base + views.start, views.len());
             return Ok(base);
+        }
+        for (at, ..) in &parts[..done] {
+            // SAFETY: the reservation is from above, and nobody knows it yet.
+            unsafe { VirtualFree(*at as *mut _, 0, MEM_RELEASE) };
         }
     }
     Err(Errno::ENOMEM)
+}
+
+/// Makes a free piece of the part for views that has this place and this length.
+fn cut_place(at: usize, len: usize) -> Result<()> {
+    let mut places = PLACES.lock();
+    let around = places.range(..=at).next_back().map(|(s, l)| (*s, *l));
+    let (start, whole) = around.filter(|(s, l)| at + len <= s + l).ok_or(Errno::ENOMEM)?;
+    if (start, whole) != (at, len) {
+        // SAFETY: the piece is free, and stays reserved in up to three parts.
+        if unsafe { VirtualFree(at as *mut _, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
+            return Err(Errno::last());
+        }
+    }
+    places.remove(&start);
+    if start < at {
+        places.insert(start, at - start);
+    }
+    if at + len < start + whole {
+        places.insert(at + len, start + whole - at - len);
+    }
+    Ok(())
+}
+
+/// A piece is free again, and becomes one with those next to it.
+fn give_place(at: usize, len: usize) {
+    let mut places = PLACES.lock();
+    let (mut start, mut end) = (at, at + len);
+    if let Some((s, l)) = places.range(..at).next_back().map(|(s, l)| (*s, *l)).filter(|(s, l)| s + l == at) {
+        places.remove(&s);
+        (start, end) = (s, end.max(s + l));
+    }
+    if let Some(l) = places.remove(&end) {
+        end += l;
+    }
+    if (start, end) != (at, at + len) {
+        // SAFETY: the range has free pieces only. When the call fails, they stay apart, and only a large view misses that.
+        unsafe { VirtualFree(start as *mut _, end - start, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS) };
+    }
+    places.insert(start, end - start);
+}
+
+/// True for an address in the part of the window for views.
+fn is_for_views(at: usize) -> bool {
+    window::contains(at) && window::VIEWS.contains(&(at - window::base() as usize))
 }
 
 impl Host {
@@ -73,6 +138,11 @@ impl Host {
 
     pub fn page_size(&self) -> usize {
         GUEST_PAGE
+    }
+
+    /// Where a shared mapping can begin: at multiples of this.
+    pub fn view_unit(&self) -> usize {
+        UNIT
     }
 
     fn bits(&self, prot: i32, kind: Kind) -> u32 {
@@ -94,9 +164,15 @@ impl Host {
     }
 
     fn block_at(&self, at: usize) -> Option<(usize, usize, Kind)> {
-        if super::window::contains(at) {
-            // The whole window is one reservation.
-            return Some((super::window::base() as usize, 1 << 32, Kind::Private));
+        if window::contains(at) && !is_for_views(at) {
+            // On both sides of the part for views, the window is one reservation.
+            let base = window::base() as usize;
+            let part = if at - base < window::VIEWS.start {
+                0..window::VIEWS.start
+            } else {
+                window::VIEWS.end..1 << 32
+            };
+            return Some((base + part.start, part.len(), Kind::Private));
         }
         let (&start, &(len, kind)) = self.blocks.range(..=at).next_back()?;
         (at < start + len).then_some((start, len, kind))
@@ -186,6 +262,47 @@ impl Host {
         }
     }
 
+    /// A shared mapping in the window, at a free place.
+    fn map_view(&mut self, at: usize, len: usize, prot: i32, file: &File, offset: u64) -> Result<()> {
+        let size = file.metadata()?.len();
+        let slack = offset as usize % UNIT;
+        let (start, from) = (at - slack, offset - slack as u64);
+        if !start.is_multiple_of(UNIT) || offset >= size {
+            return Err(Errno::ENOMEM);
+        }
+        // Pages behind the end of the file cannot be mapped.
+        let bytes = ((len + slack) as u64).min(size - from) as usize;
+        let whole = bytes.next_multiple_of(GUEST_PAGE);
+        cut_place(start, whole)?;
+        let handle = file.as_raw_handle();
+        // SAFETY: the handle belongs to `file`. The section stays alive through its view after its handle is closed. The view
+        // replaces the piece that was cut out for it.
+        let view = unsafe {
+            let mut access = PAGE_READWRITE;
+            let mut section = CreateFileMappingW(handle, null(), access, 0, 0, null());
+            if section.is_null() {
+                access = PAGE_READONLY;
+                section = CreateFileMappingW(handle, null(), access, 0, 0, null());
+            }
+            if section.is_null() {
+                null_mut()
+            } else {
+                let (me, place) = (GetCurrentProcess(), start as *const _);
+                let how = MEM_REPLACE_PLACEHOLDER;
+                let v = MapViewOfFile3(section, me, place, from, whole, how, access, null_mut(), 0);
+                CloseHandle(section);
+                v.Value
+            }
+        };
+        if view.is_null() {
+            let error = Errno::last();
+            give_place(start, whole);
+            return Err(error);
+        }
+        self.blocks.insert(start, (whole, Kind::SharedView));
+        self.set(start, whole, self.bits(prot, Kind::SharedView))
+    }
+
     fn set(&self, at: usize, len: usize, bits: u32) -> Result<()> {
         let mut old = 0;
         // SAFETY: the range lies in a block of ours.
@@ -197,8 +314,8 @@ impl Host {
     }
 
     pub fn claim(&mut self, at: usize, len: usize) -> Result<()> {
-        if super::window::contains(at) {
-            super::window::claim(at, len);
+        if window::contains(at) {
+            window::claim(at, len);
             return Ok(());
         }
         let from = at & !(UNIT - 1);
@@ -258,6 +375,9 @@ impl Host {
         offset: u64,
         shared: bool,
     ) -> Result<()> {
+        if shared && is_for_views(at) && self.block_at(at).is_none() {
+            return self.map_view(at, len, prot, file, offset);
+        }
         if shared {
             if !at.is_multiple_of(UNIT) || !offset.is_multiple_of(UNIT as u64) || self.block_at(at).is_some()
             {
@@ -295,13 +415,23 @@ impl Host {
     pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
         for (from, to, kind) in self.parts(at, len) {
             let Some(kind) = kind else { continue };
-            if super::window::contains(from) {
+            if window::contains(from) && !is_for_views(from) {
                 // SAFETY: the guest gave this range back. The window stays reserved.
                 unsafe { VirtualFree(from as *mut _, to - from, MEM_DECOMMIT) };
-                super::window::give(from, to - from);
+                window::give(from, to - from);
                 continue;
             }
             let Some((start, size, _)) = self.block_at(from) else { continue };
+            if is_for_views(start) && table.union(start, start + size).is_none() {
+                self.blocks.remove(&start);
+                let view = MEMORY_MAPPED_VIEW_ADDRESS { Value: start as *mut _ };
+                // SAFETY: no guest area lies in this view any more. Its place stays reserved.
+                if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } != 0 {
+                    give_place(start, size);
+                    window::give(start, size.next_multiple_of(UNIT));
+                }
+                continue;
+            }
             if table.union(start, start + size).is_none() {
                 self.blocks.remove(&start);
                 // SAFETY: no guest area lies in this block any more, and it was made by the matching call.

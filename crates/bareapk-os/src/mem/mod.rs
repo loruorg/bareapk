@@ -290,9 +290,9 @@ impl Os {
                 }
             } else {
                 // A place that is free is a fixed place. Files can be mapped there when both have the same part of a page.
-                let page = host.page_size();
+                let page = if shared { host.view_unit() } else { host.page_size() };
                 let slack = area.offset as usize % page;
-                hint = window::take((len + slack).next_multiple_of(page), page)? + slack;
+                hint = window::take((len + slack).next_multiple_of(page), page, shared)? + slack;
                 (end, fixed, flags) = (hint + len, true, flags & !MAP_FIXED_NOREPLACE);
             }
         }
