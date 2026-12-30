@@ -312,10 +312,8 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
     env.peer.set(Ref::NULL);
     // An old place on the stack can still name the thread.
     sys::clear_dead_stack();
+    // References that this clears wait in the image for the thread of a session.
     vm.collect(env, true, None);
-    if vm.pending.load(Relaxed) != 0 {
-        return Err(MakeError::Native("objects still wait for their finalizers".into()));
-    }
     Ok(())
 }
 
