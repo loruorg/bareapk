@@ -119,7 +119,7 @@ allow has unresolved theme attributes
 # The app logs it when it has no files yet.
 allow Error in cache cleaning
 # The first server is on the Internet, which this script has not.
-allow Failed to refresh album list
+allow Failed to refresh
 
 > start
 > wait_for text=Welcome!

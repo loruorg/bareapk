@@ -52,7 +52,7 @@ serve ftp://files.example/docs/notes.txt
 > wait_for text=Save to Download
 > tap text=Save to Download
 ! "event":"toast","text":"Saved to Download: notes.txt"
-> read_file Download/notes.txt
+> shell cat /sdcard/Download/notes.txt
 < First note
 > press_key back
 > press_key back
