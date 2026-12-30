@@ -79,6 +79,22 @@ fn notify(
     Ok(())
 }
 
+/// Tells the observers of the app that content of the system has changed.
+pub(crate) fn changed(env: &Env, uri: Ref) -> Result<(), Thrown> {
+    let app: Ref = env.call_static(
+        "android/app/ActivityThread",
+        "currentApplication",
+        "()Landroid/app/Application;",
+        (),
+    )?;
+    if app.is_null() {
+        return Ok(());
+    }
+    let resolver: Ref = env.call(app, "getContentResolver", "()Landroid/content/ContentResolver;", ())?;
+    let types = "(Landroid/net/Uri;Landroid/database/ContentObserver;)V";
+    env.call(resolver, "notifyChange", types, (uri, Ref::NULL))
+}
+
 /// Accounts are not synchronized, so everything about that has its empty answer.
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type O = Observers;

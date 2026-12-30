@@ -169,6 +169,11 @@ impl Engine for Runtime {
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
             Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
+            Request::SetNetwork { network } => {
+                let policy = crate::services::network::policy(&network)?;
+                self.on_main(move |env| crate::services::network::change(env, policy))?;
+                Reply::Done
+            }
             Request::Notifications => Reply::Notifications {
                 items: match notification::of(&self.vm) {
                     Some(all) => self.on_main(move |env| all.infos(env))?,
