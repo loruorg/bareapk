@@ -7,8 +7,8 @@ use crate::{Env, Registry, Thrown};
 
 /// What the Java code of channels expects in place of a count.
 const END: i64 = -1;
-const NOT_READY: i64 = -2;
-const INTERRUPTED: i64 = -3;
+pub(super) const NOT_READY: i64 = -2;
+pub(super) const INTERRUPTED: i64 = -3;
 
 pub(super) fn register(reg: &mut Registry) {
     dispatcher(reg);
@@ -26,7 +26,12 @@ pub(super) fn register(reg: &mut Registry) {
 }
 
 /// Turns a result into the number that channels expect. Errors become `IOException`.
-fn count(env: &Env, done: bareapk_os::Result<usize>, wanted: usize, reading: bool) -> Result<i64, Thrown> {
+pub(super) fn count(
+    env: &Env,
+    done: bareapk_os::Result<usize>,
+    wanted: usize,
+    reading: bool,
+) -> Result<i64, Thrown> {
     match done {
         Ok(0) if reading && wanted > 0 => Ok(END),
         Ok(n) => Ok(n as i64),
@@ -49,7 +54,7 @@ pub(super) unsafe fn bytes<'a>(at: i64, len: usize) -> &'a mut [u8] {
 }
 
 /// The parts of an `iovec` array.
-fn vectors(at: i64, n: i32) -> Vec<(i64, usize)> {
+pub(super) fn vectors(at: i64, n: i32) -> Vec<(i64, usize)> {
     let row = |i: usize| {
         // SAFETY: the Java code has filled `n` pairs of address and length.
         unsafe { ((at as usize + i * 16) as *const [u64; 2]).read_unaligned() }

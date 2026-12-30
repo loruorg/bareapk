@@ -57,6 +57,10 @@ fn run(image: &Path, programs: &Path, name: &str) -> Result<String, String> {
     let os = session(image, programs, &out).map_err(|e| e.message().to_string())?;
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
+    // The core libraries ask the framework for this clock, whose natives are in another crate.
+    registry
+        .class("android/os/SystemClock")
+        .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
     let mut options = Options::new(image, os);
     options.heap_max = 256 << 20;
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];

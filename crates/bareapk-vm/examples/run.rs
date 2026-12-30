@@ -57,6 +57,10 @@ fn main() -> ExitCode {
     options.class_path = path.clone();
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
+    // The core libraries ask the framework for this clock, whose natives are in another crate.
+    registry
+        .class("android/os/SystemClock")
+        .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
     let start = std::time::Instant::now();
     let env = match Vm::start(options, registry) {
         Ok(env) => env,

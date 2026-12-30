@@ -370,6 +370,8 @@ dependencies = [
  "p521",
  "rand_core 0.10.1",
  "rsa",
+ "rustls",
+ "rustls-rustcrypto",
  "sha1 0.11.0",
  "sha2",
  "windows-sys 0.61.2",

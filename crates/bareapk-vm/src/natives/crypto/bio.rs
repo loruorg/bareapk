@@ -1,5 +1,7 @@
 //! Java streams as OpenSSL sees them, and the text form of keys and certificates.
 
+use std::sync::{Arc, Mutex};
+
 use super::keys::{PARSING, PKey, PKeyPeer};
 use super::{named, native, range};
 use crate::object::Ref;
@@ -10,6 +12,15 @@ pub(super) enum Bio {
     Input(Global),
     /// An `OutputStream`.
     Output(Global),
+    /// The side of a TLS connection that faces the network.
+    Network(Arc<Mutex<Network>>),
+}
+
+/// Encrypted bytes on their way to and from a TLS connection.
+#[derive(Default)]
+pub(super) struct Network {
+    pub input: Vec<u8>,
+    pub output: Vec<u8>,
 }
 
 const STREAM: &str = "com/android/org/conscrypt/OpenSSLBIOInputStream";
@@ -24,7 +35,7 @@ impl Bio {
                 let method = env.method(class, method, "([B)I")?;
                 env.invoke(method, s.get(env), (array,))
             }
-            Bio::Output(_) => Err(env.throw_state("the stream is for output")),
+            _ => Err(env.throw_state("the stream is not for input")),
         }
     }
 
@@ -118,7 +129,7 @@ impl Bio {
                 let method = env.method(class, "write", "([B)V")?;
                 env.invoke(method, s.get(env), (super::array(env, data)?,))
             }
-            Bio::Input(_) => Err(env.throw_state("the stream is for input")),
+            _ => Err(env.throw_state("the stream is not for output")),
         }
     }
 }

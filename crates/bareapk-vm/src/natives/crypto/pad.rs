@@ -132,7 +132,7 @@ pub(super) fn open_oaep(block: &[u8], (md, mgf, label): (Md, Md, &[u8])) -> Resu
     let (mut found, mut at) = (0usize, 0usize);
     for (i, b) in db.iter().enumerate().skip(h) {
         let is_one = usize::from(*b == 1) & (1 - found);
-        wrong |= (*b * (1 - (found | is_one) as u8)) & 0xff;
+        wrong |= *b * (1 - (found | is_one) as u8);
         at |= is_one * i;
         found |= is_one;
     }

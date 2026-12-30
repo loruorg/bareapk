@@ -33,6 +33,15 @@ macro_rules! sig {
     (@ [$($d:literal)*] CERT $($t:tt)*) => {
         sig!(@ [$($d)* "JLcom/android/org/conscrypt/OpenSSLX509Certificate;"] $($t)*)
     };
+    (@ [$($d:literal)*] SSL $($t:tt)*) => {
+        sig!(@ [$($d)* "JLcom/android/org/conscrypt/NativeSsl;"] $($t)*)
+    };
+    (@ [$($d:literal)*] SSL_CTX $($t:tt)*) => {
+        sig!(@ [$($d)* "JLcom/android/org/conscrypt/AbstractSessionContext;"] $($t)*)
+    };
+    (@ [$($d:literal)*] CALLBACKS $($t:tt)*) => {
+        sig!(@ [$($d)* "Lcom/android/org/conscrypt/NativeCrypto$SSLHandshakeCallbacks;"] $($t)*)
+    };
     (@ [$($d:literal)*] CRL $($t:tt)*) => {
         sig!(@ [$($d)* "JLcom/android/org/conscrypt/OpenSSLX509CRL;"] $($t)*)
     };
@@ -52,6 +61,7 @@ mod names;
 mod pad;
 mod pkcs7;
 mod sign;
+mod tls;
 mod x509;
 
 use std::convert::Infallible;
@@ -180,4 +190,5 @@ pub(super) fn register(reg: &mut Registry) {
     x509::register(reg);
     crl::register(reg);
     pkcs7::register(reg);
+    tls::register(reg);
 }

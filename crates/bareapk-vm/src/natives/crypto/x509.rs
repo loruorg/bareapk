@@ -343,7 +343,7 @@ fn bits(env: &Env, body: &[u8]) -> Result<Ref, Thrown> {
 pub(super) fn oids(env: &Env, list: &[Extension], critical: i32) -> Result<Ref, Thrown> {
     let found: Vec<&str> =
         list.iter().filter(|e| e.critical == (critical != 0)).map(|e| e.oid.as_str()).collect();
-    if found.is_empty() { Ok(Ref::NULL) } else { env.new_string_array(&found) }
+    env.new_string_array(&found)
 }
 
 pub(super) fn parse(env: &Env, data: &[u8]) -> Result<CertPeer, Thrown> {
