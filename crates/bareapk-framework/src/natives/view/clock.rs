@@ -1,7 +1,7 @@
 //! `DisplayEventReceiver`: tells an app when to draw its next frame.
 //!
-//! While somebody draws, the ticks have the distance of the display's refresh rate. The thread of the clock sleeps while
-//! nobody asks for a tick.
+//! The ticks are the refreshes of the host's screen when the host says them. Else they have the distance of the display's
+//! refresh rate while somebody draws. The thread of the clock sleeps while nobody asks for a tick.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -12,6 +12,7 @@ use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::natives::os::looper::{self, GuestCall, Looper};
+use crate::session::Session;
 
 const SECOND: f64 = 1e9;
 const PRIMARY_DISPLAY: i64 = 0;
@@ -32,6 +33,8 @@ struct Handle(Arc<Receiver>);
 /// The clock of a runtime.
 struct Clock {
     os: Arc<Os>,
+    /// Knows the screen of the host. A runtime of a test has none.
+    session: Option<Arc<Session>>,
     /// Nanoseconds between two frames.
     interval: AtomicI64,
     /// Time of the last tick.
@@ -61,10 +64,12 @@ impl Drop for Shared {
 }
 
 impl Clock {
-    fn start(os: Arc<Os>, rate: f32) -> Arc<Self> {
+    fn start(os: Arc<Os>, session: Option<Arc<Session>>) -> Arc<Self> {
+        let rate = session.as_ref().map_or(60.0, |s| s.device.state().display.refresh_rate);
         let interval = SECOND / f64::from(rate.clamp(1.0, 1000.0));
         let clock = Arc::new(Self {
             os,
+            session,
             interval: AtomicI64::new(interval as i64),
             last: AtomicI64::new(0),
             waiting: Mutex::default(),
@@ -77,26 +82,36 @@ impl Clock {
         clock
     }
 
+    /// The time of the next tick.
+    fn next(&self) -> i64 {
+        let (now, last) = (self.os.monotonic_nanos(), self.last.load(Ordering::Relaxed));
+        let Some(beat) = self.session.as_ref().and_then(|s| s.host.beat()) else {
+            // Nobody waits for a beat while the screen stands still. The first frame after that starts a new beat at once.
+            return (last + self.interval.load(Ordering::Relaxed)).max(now);
+        };
+        let interval = beat.interval.as_nanos() as i64;
+        self.interval.store(interval, Ordering::Relaxed);
+        let tick = now + beat.until.as_nanos() as i64;
+        // Small errors of both clocks must not make two ticks from one refresh.
+        if tick - last < interval / 2 { tick + interval } else { tick }
+    }
+
     /// Sleeps until the next tick that somebody waits for, and gives its time. None at the end of the session.
-    fn next_tick(&self) -> Option<i64> {
+    fn sleep(&self) -> Option<i64> {
         let mut waiting = self.waiting.lock();
         loop {
             if waiting.ended {
                 return None;
             }
-            let (now, interval) = (self.os.monotonic_nanos(), self.interval.load(Ordering::Relaxed));
-            // Nobody waits for a beat while the screen stands still. The first frame after that starts a new beat at once.
-            let next = (self.last.load(Ordering::Relaxed) + interval).max(now);
-            let wanted = if waiting.receivers.is_empty() {
-                waiting.calls.iter().map(|(after, ..)| (*after).max(next)).min()
-            } else {
-                Some(next)
-            };
-            let Some(tick) = wanted else {
+            if waiting.receivers.is_empty() && waiting.calls.is_empty() {
                 self.asked.wait(&mut waiting);
                 continue;
-            };
-            let left = tick - now;
+            }
+            let next = self.next();
+            let first = waiting.calls.iter().map(|(after, ..)| *after).min();
+            // Whoever draws wants the next one. A call can be for a later time.
+            let tick = if waiting.receivers.is_empty() { first.map_or(next, |f| f.max(next)) } else { next };
+            let (left, interval) = (tick - self.os.monotonic_nanos(), self.interval.load(Ordering::Relaxed));
             if left > interval {
                 // A sleep is more exact, but it hears of nothing new.
                 self.asked.wait_for(&mut waiting, Duration::from_nanos((left - interval) as u64));
@@ -113,7 +128,7 @@ impl Clock {
 
     fn run(&self) {
         let mut frame = 0;
-        while let Some(tick) = self.next_tick() {
+        while let Some(tick) = self.sleep() {
             let interval = self.interval.load(Ordering::Relaxed);
             frame += 1;
             let (due, calls) = {
@@ -164,9 +179,13 @@ fn fill(env: &Env, data: Ref, time: i64, interval: i64, frame: i32) -> Result<()
 }
 
 fn clock(vm: &Vm) -> Arc<Clock> {
-    let rate = || crate::session::of(vm).map_or(60.0, |s| s.device.state().display.refresh_rate);
     let os = vm.os().clone();
-    vm.extension_or(|| Shared(Clock::start(os, rate()))).0.clone()
+    vm.extension_or(|| Shared(Clock::start(os, crate::session::of(vm)))).0.clone()
+}
+
+/// The time of the next tick, for code that draws without the app.
+pub(crate) fn next_tick(vm: &Vm) -> i64 {
+    clock(vm).next()
 }
 
 /// Runs a function of guest code on the thread of a looper at the next tick, or at the first one after a delay.

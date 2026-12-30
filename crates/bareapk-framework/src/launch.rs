@@ -326,6 +326,12 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
+    if let Some(window) = session.host.window() {
+        session.device.change(|state| {
+            (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));
+            state.display.density = window.density.max(1);
+        });
+    }
     session.timeline.end(Part::Zygote);
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))

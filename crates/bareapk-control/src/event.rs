@@ -64,6 +64,36 @@ pub enum ExitReason {
     },
 }
 
+/// What the mouse looks like above a view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum PointerShape {
+    Hidden,
+    #[default]
+    Arrow,
+    ContextMenu,
+    Hand,
+    Help,
+    Wait,
+    Cell,
+    Cross,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    NoDrop,
+    AllScroll,
+    LeftRight,
+    UpDown,
+    TopRight,
+    TopLeft,
+    ZoomIn,
+    ZoomOut,
+    Grab,
+    Grabbing,
+}
+
 /// Something that happened in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event")]
@@ -136,6 +166,13 @@ pub enum Event {
     KeepAwake {
         /// Whether it wants that.
         on: bool,
+    },
+    /// The user went back from the first screen of the app, or the app put itself behind the others. It still runs.
+    Background,
+    /// The mouse has another shape now.
+    Pointer {
+        /// The new shape.
+        shape: PointerShape,
     },
     /// The view that has the focus takes text, or no longer.
     Editor {

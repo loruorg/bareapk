@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use bareapk_apk::manifest::ComponentKind;
+use bareapk_control::Event;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use super::pending::{Sending, senders};
@@ -202,8 +203,22 @@ impl Controller {
         self.stack.finish(env, token, code, data)
     }
 
+    /// Back on the first screen puts the app behind the others. Without a window there is nothing behind it to come back
+    /// from, so the stack decides.
     fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        if self.to_background(env, token, false) {
+            return Ok(());
+        }
         self.stack.back(env, token)
+    }
+
+    /// False when the app has to stay where it is.
+    fn to_background(&self, env: &Env, token: Ref, also_not_first: bool) -> bool {
+        let goes = self.session.options.window && (also_not_first || self.stack.is_root(env, token));
+        if goes {
+            self.session.host.event(Event::Background);
+        }
+        goes
     }
 
     fn up(
@@ -283,10 +298,12 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 c.stack.set_translucent(env, token, false) == Some(true)
             })
             .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
-            .method("moveActivityTaskToBack", |_: &C, _: &Env, _: Ref| true)
             // Without a lock screen a device answers that there is nothing to leave.
             .method("dismissKeyguard", |_: &C, env: &Env, _: Ref, callback: Ref| {
                 if callback.is_null() { Ok(()) } else { env.call(callback, "onDismissError", "()V", ()) }
+            })
+            .method("moveActivityTaskToBack", |c: &C, env: &Env, token: Ref, also_not_first: bool| {
+                c.to_background(env, token, also_not_first) || also_not_first || c.stack.is_root(env, token)
             })
             // These change nothing on a device with one app and without a list of recent tasks.
             .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})

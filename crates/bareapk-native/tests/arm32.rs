@@ -581,3 +581,28 @@ fn programs_on_older_processors() {
     random_programs(false, 0x0f1e_2d3c_4b5a_6978, How::Old);
     random_programs(true, 0x8796_a5b4_c3d2_e1f0, How::Old);
 }
+
+/// A piece of translated code has a limited number of instructions. The next piece needs the flags of a comparison also when
+/// the last instruction of the piece before has a condition.
+#[test]
+fn flags_pass_from_piece_to_piece() {
+    const MOST: usize = 600;
+    let mut memory = Memory::new();
+    // `add r3, r3, #1` many times, `cmp r0, r1`, `ldrne r2, [r8]`, `movne r5, #1`, `svc #0`.
+    let mut words = vec![0xe283_3001u32; MOST];
+    words.extend([0xe150_0001, 0x1598_2000, 0x13a0_5001, 0xef00_0000]);
+    let code: Vec<u16> = words.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]).collect();
+    let end = memory.put(&code).unwrap() + 4 * MOST as u32;
+    let buffer = (memory.at + CODE) as u32;
+    let shared = Shared::new(0..0, Abi::Arm32, How::Best);
+    shared.translate_all();
+    let mut engine = Engine::default();
+    for before in 0..=MOST as u32 {
+        // The carry alone, which is what `ne` accepts.
+        let mut c = Cpu::default();
+        (c.pc, c.nzcv) = ((end - 4 * before) as u64, 1 << 29);
+        (c.x[0], c.x[1], c.x[BUFFER as usize]) = (7, 7, buffer as u64);
+        assert_eq!(engine.run(&mut c, &shared, 10_000, &|_| true), Ok(Stop::Service));
+        assert_eq!((c.x[3], c.x[5]), (before as u64, 0), "{before} instructions before the comparison");
+    }
+}

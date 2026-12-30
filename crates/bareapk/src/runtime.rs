@@ -3,7 +3,7 @@ use std::time::UNIX_EPOCH;
 
 use bareapk_control::{Display, Failure, FailureKind, Network, Orientation, SessionOptions, Theme};
 
-use crate::{App, AppPackage, Result};
+use crate::{App, AppPackage, Result, host};
 
 /// Where BareAPK keeps its platform folders and profiles, and which program runs the sessions.
 #[derive(Clone, Debug)]
@@ -224,6 +224,20 @@ impl AppBuilder {
         self
     }
 
+    /// Shows the notifications of the app as notifications of the host. This needs a window.
+    #[must_use]
+    pub fn host_notifications(mut self, show: bool) -> Self {
+        self.options.host_notifications = show;
+        self
+    }
+
+    /// Changes between light and dark together with the host. This needs a window.
+    #[must_use]
+    pub fn follow_theme(mut self, follow: bool) -> Self {
+        self.options.follow_theme = follow;
+        self
+    }
+
     /// Draws OpenGL on the processor, also when the computer has a graphics card. Many apps at once can be faster with it, and
     /// each computer gives the same picture.
     #[must_use]
@@ -259,6 +273,8 @@ impl AppBuilder {
         let mut options = self.options.clone();
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
+        options.locale = options.locale.or_else(host::locale);
+        options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {
             Profile::Folder(folder) => folder.clone(),
             Profile::Named(name) => {

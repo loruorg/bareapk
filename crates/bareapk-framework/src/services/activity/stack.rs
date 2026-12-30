@@ -26,6 +26,8 @@ const PROCESS_STATE_TOP: i32 = 2;
 const START_SUCCESS: i32 = 0;
 const START_DELIVERED_TO_TOP: i32 = 3;
 const RESULT_CANCELED: i32 = 0;
+/// `ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN`.
+const TRIM_UI_HIDDEN: i32 = 20;
 
 /// Flags of an intent.
 const FLAG_NEW_TASK: i32 = 0x1000_0000;
@@ -670,7 +672,8 @@ impl Stack {
         Ok(())
     }
 
-    pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) {
+    /// The app has stopped an activity and gives its state.
+    pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) -> Result<(), Thrown> {
         let saved = saved.non_null().map(|s| env.global(s));
         if let Some(id) = self.find(env, token) {
             self.with(id, |r| r.saved = saved);
@@ -683,6 +686,13 @@ impl Stack {
                 }
             }
         }
+        let shows = |r: &Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
+        let hidden = !self.records.lock().list.iter().any(shows);
+        if hidden && self.unseen.load(Ordering::Relaxed) {
+            // Nobody sees the app now, so it gives up what it only needs for drawing.
+            env.call::<()>(self.thread(env), "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,))?;
+        }
+        Ok(())
     }
 
     /// Stops all activities because the session ends, and tells `done` when they have saved their state. The platform waits

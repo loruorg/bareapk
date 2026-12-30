@@ -1,6 +1,7 @@
 //! Drawing calls with a matrix, a clip and layers, as `android.graphics.Canvas` has them.
 
 mod clip;
+mod dark;
 mod nine;
 mod node;
 #[cfg(test)]

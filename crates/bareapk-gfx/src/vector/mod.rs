@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 
 use crate::bitmap::{Bitmap, ImageInfo};
-use crate::canvas::{Live, Paint, Painter, Surface};
+use crate::canvas::{Live, Op, Paint, Painter, Surface};
 use crate::color::{Color, ColorFilter};
 use crate::geom::{Matrix, Rect};
 
@@ -160,16 +160,21 @@ impl Vector {
 
     /// Draws what the app has set, on a canvas that draws at once.
     pub fn draw_staged(&self, c: &mut Painter) {
+        if let Some(op) = self.staged_op() {
+            op.play(c, &Matrix::IDENTITY);
+        }
+    }
+
+    fn staged_op(&self) -> Option<Op> {
         let version = self.versions.staged.load(Ordering::Relaxed);
         let (look, filter, smooth, old) = {
             let mut s = self.state.lock();
             (s.staged.clone(), s.staged_filter.clone(), s.anti_alias, s.staged_cache.take())
         };
         let cache = self.picture(old, &look, version, true, smooth);
-        if let Some((bitmap, _)) = &cache {
-            show(c, bitmap, &look, filter);
-        }
+        let op = cache.as_ref().map(|(bitmap, _)| shown(bitmap, &look, filter));
         self.state.lock().staged_cache = cache;
+        op
     }
 
     /// The picture for a look, made anew if the old one does not fit.
@@ -195,7 +200,8 @@ impl Vector {
     }
 }
 
-fn show(c: &mut Painter, bitmap: &Bitmap, look: &Look, filter: Option<Arc<ColorFilter>>) {
+/// The call that draws the picture of a look.
+fn shown(bitmap: &Bitmap, look: &Look, filter: Option<Arc<ColorFilter>>) -> Op {
     let paint = Paint {
         color: Color::BLACK.with_alpha((look.alpha * 255.0).floor() / 255.0),
         color_filter: filter,
@@ -203,7 +209,8 @@ fn show(c: &mut Painter, bitmap: &Bitmap, look: &Look, filter: Option<Arc<ColorF
         anti_alias: false,
         ..Paint::default()
     };
-    c.draw_bitmap_rect(bitmap, &bitmap.info().bounds().to_rect(), &look.bounds, &paint);
+    let src = bitmap.info().bounds().to_rect();
+    Op::Bitmap { bitmap: bitmap.clone(), src, dst: look.bounds, paint: Arc::new(paint) }
 }
 
 /// A drawing call for a vector picture in a display list.
@@ -233,7 +240,7 @@ impl Live for VectorDraw {
         }
         let cache = v.picture(old, &look, version, false, smooth);
         if let Some((bitmap, _)) = &cache {
-            show(c, bitmap, &look, filter);
+            shown(bitmap, &look, filter).play(c, &Matrix::IDENTITY);
         }
         v.state.lock().cache = cache;
     }
@@ -263,6 +270,10 @@ impl Live for VectorDraw {
 
     fn bounds(&self) -> Rect {
         self.vector.state.lock().shown.bounds
+    }
+
+    fn still(&self) -> Option<Op> {
+        self.vector.staged_op()
     }
 }
 

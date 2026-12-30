@@ -160,6 +160,9 @@ fn register_window(reg: &mut Registry) {
         .method("nSetLightAlpha", "(JFF)V", |_: &Env, w: W, ambient: f32, spot: f32| {
             w.0.change(|s| (s.light.ambient_alpha, s.light.spot_alpha) = (ambient, spot));
         })
+        .method("nSetForceDark", "(JZ)V", |_: &Env, w: W, dark: bool| {
+            w.0.change(|s| (s.dark, s.force) = (dark, true));
+        })
         .method("nSetColorMode", "(JI)F", |_: &Env, _: W, _: i32| 1.0f32)
         .method("nForceDrawNextFrame", "(J)V", |_: &Env, w: W| w.0.change(|s| s.force = true))
         .method("nAddRenderNode", "(JJZ)V", add_node)
@@ -272,7 +275,6 @@ pub(super) fn register(reg: &mut Registry) {
             ("nSetIsLowRam", "(Z)V"),
             ("nSetIsSystemOrPersistent", "(Z)V"),
             ("nSetContentDrawBounds", "(JIIII)V"),
-            ("nSetForceDark", "(JZ)V"),
             ("nSetHighContrastText", "(Z)V"),
             ("nSetDebuggingEnabled", "(Z)V"),
             ("nSetIsolatedProcess", "(Z)V"),
