@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bareapk_media::codec::{BadMedia, Pcm, picture_decoder, sound_decoder};
+use bareapk_media::codec::{BadMedia, Codec, Pcm, picture_decoder, sound_decoder};
 use bareapk_media::container::open;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,7 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             let mut decoder = picture_decoder(codec)?;
             let mut out = Vec::new();
-            for part in &track.config {
+            // AV1 has its headers in the packets.
+            for part in track.config.iter().filter(|_| codec != Codec::Av1) {
                 decoder.decode(part, 0, &mut out)?;
             }
             for p in &packets {
