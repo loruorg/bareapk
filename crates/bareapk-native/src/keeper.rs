@@ -48,6 +48,10 @@ impl Keeper {
             key.update(n.to_le_bytes());
         }
         key.update([is_c_library as u8]);
+        if bareapk_os::window::contains(range.start as usize) {
+            // Code of 32 bits has addresses as numbers.
+            key.update((range.start as u32).to_le_bytes());
+        }
         for k in 0..SAMPLES {
             let inside = len.saturating_sub(SAMPLE as u64) * k / (SAMPLES - 1);
             let at = range.start + inside / 4096 * 4096;

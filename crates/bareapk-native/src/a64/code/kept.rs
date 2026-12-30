@@ -19,11 +19,17 @@ use crate::abi::Abi;
 /// What a file needs beside the code: places in it, and jumps with the guest addresses to which they go.
 pub(super) type Kept = Box<(Places, Vec<(u32, u64)>)>;
 
+/// True for guests whose translations hold no address that changes from one session to the next, except that of the library.
+/// Code for 32-bit Arm has numbers that count from the start of the window, so the place in the window is a part of the key.
+pub fn is_kept(guest: Abi) -> bool {
+    guest != Abi::X86_64
+}
+
 impl Code {
     /// Notes that a range has the code of a library, and takes what a file in `folder` has for it. `key` names the library and
     /// the translator.
     pub fn open_library(&self, range: Range<u64>, folder: &Path, key: [u8; 32]) {
-        if self.options.guest != Abi::Arm64 || self.options.default_nan || !self.is_on() {
+        if !is_kept(self.options.guest) || self.options.default_nan || !self.is_on() {
             return;
         }
         let slot = {
@@ -117,9 +123,13 @@ impl Code {
 
     /// Forgets the translation of one guest address, in files too, because the host does something else there from now on.
     pub fn replace(&self, pc: u64) {
-        self.libraries.write().iter_mut().for_each(|l| l.hide(pc));
+        // The last bit of an address can name the instruction set.
+        let both = [pc, pc | 1];
+        self.libraries.write().iter_mut().for_each(|l| both.iter().for_each(|pc| l.hide(*pc)));
         self.remove(pc..pc + 1);
-        self.disconnect(&self.state.lock(), pc);
+        let state = self.state.lock();
+        both.iter().for_each(|pc| self.disconnect(&state, *pc));
+        drop(state);
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 

@@ -25,6 +25,8 @@ use crate::functions::Function;
 #[cfg(target_arch = "x86_64")]
 mod kept;
 #[cfg(target_arch = "x86_64")]
+pub use kept::is_kept;
+#[cfg(target_arch = "x86_64")]
 mod range;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.

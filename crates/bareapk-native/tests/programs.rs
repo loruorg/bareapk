@@ -275,53 +275,65 @@ programs!(arm32_interpreted, Abi::Arm32, How::Interpreted);
 programs!(arm32_translated, Abi::Arm32, How::Translated);
 
 /// A second run takes its code from files, and a damaged file is no more than a missing one.
-fn kept(name: &str, exit: Exit) {
+fn kept(abi: Abi, name: &str, exit: Exit) {
     if !cfg!(target_arch = "x86_64") {
         return;
     }
-    let folder = std::env::temp_dir().join(format!("bareapk-code-{}-{name}", std::process::id()));
-    let next = || run_with(Abi::Arm64, name, &[], How::Translated, Some(&folder));
+    let folder =
+        std::env::temp_dir().join(format!("bareapk-code-{}-{}-{name}", std::process::id(), abi.name()));
+    let next = || run_with(abi, name, &[], How::Translated, Some(&folder));
     let Some(first) = next() else { return };
-    check(Abi::Arm64, name, &first, &exit);
+    check(abi, name, &first, &exit);
     let files = || std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path());
     assert!(files().count() > 1, "{:?}", files().collect::<Vec<_>>());
     let second = next().unwrap();
-    check(Abi::Arm64, name, &second, &exit);
+    check(abi, name, &second, &exit);
     let (before, now) = (first.translations, second.translations);
-    eprintln!("{name}: {before} translations, then {now}");
+    eprintln!("{} {name}: {before} translations, then {now}", abi.name());
     assert!(now * 10 < before, "{before} translations, then {now}");
     for file in files() {
         let bytes = std::fs::read(&file).unwrap();
         std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
     }
-    check(Abi::Arm64, name, &next().unwrap(), &exit);
+    check(abi, name, &next().unwrap(), &exit);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[test]
-fn kept_threads() {
-    kept("threads", Exit::Process(0));
+macro_rules! kept_programs {
+    ($module:ident, $abi:expr) => {
+        mod $module {
+            use super::*;
+
+            #[test]
+            fn threads() {
+                kept($abi, "threads", Exit::Process(0));
+            }
+
+            #[test]
+            fn signals() {
+                kept($abi, "signals", Exit::Signal { number: 6, report: "".into() });
+            }
+
+            #[test]
+            fn cxx() {
+                kept($abi, "cxx", Exit::Process(0));
+            }
+
+            #[test]
+            fn loader() {
+                kept($abi, "loader", Exit::Process(0));
+            }
+
+            #[test]
+            fn bench() {
+                kept($abi, "bench", Exit::Process(0));
+            }
+        }
+    };
 }
 
-#[test]
-fn kept_signals() {
-    kept("signals", Exit::Signal { number: 6, report: "".into() });
-}
-
-#[test]
-fn kept_cxx() {
-    kept("cxx", Exit::Process(0));
-}
-
-#[test]
-fn kept_loader() {
-    kept("loader", Exit::Process(0));
-}
-
-#[test]
-fn kept_bench() {
-    kept("bench", Exit::Process(0));
-}
+kept_programs!(kept_arm64, Abi::Arm64);
+kept_programs!(kept_arm32, Abi::Arm32);
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]
