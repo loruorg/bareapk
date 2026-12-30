@@ -101,6 +101,15 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     out
 }
 
+/// A program can have one runtime with 32-bit code, which stays until the program ends. So such a package gets a program of
+/// its own, which is this test again.
+fn passes_alone(package: &str) -> bool {
+    let test = std::env::current_exe().unwrap();
+    let mut command = std::process::Command::new(test);
+    command.args(["--exact", "apps_log_what_a_phone_logs", "--nocapture"]).env("APP", package);
+    command.status().unwrap().success()
+}
+
 #[test]
 fn apps_log_what_a_phone_logs() {
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
@@ -109,28 +118,35 @@ fn apps_log_what_a_phone_logs() {
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    // One app in place of all, while somebody works on it.
+    // One app or one of its packages in place of all.
     let only = std::env::var("APP").ok();
     let mut failed = Vec::new();
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
         let Ok(expected) = std::fs::read_to_string(folder.join("expected.txt")) else { continue };
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
-        if only.as_ref().is_some_and(|only| *only != name) {
-            continue;
-        }
         let expected: Vec<&str> = expected.lines().collect();
         // An app with C code has a package for each processor type.
         let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", "armeabi-v7a"] } else { &[""] };
         for kind in kinds {
             let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
-            let name = if kind.is_empty() { name.clone() } else { format!("{name}-{kind}") };
+            let app = &name;
+            let name = if kind.is_empty() { app.clone() } else { format!("{app}-{kind}") };
+            if only.as_ref().is_some_and(|only| only != app && *only != name) {
+                continue;
+            }
             if folder.join("jni").is_dir() && !image.join("lib").join(abi).is_dir() {
                 eprintln!("skipped: {name}, because the image has no libraries for {abi}");
                 continue;
             }
             let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
             assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
+            if *kind == "armeabi-v7a" && only.as_ref() != Some(&name) {
+                if !passes_alone(&name) {
+                    failed.push(name);
+                }
+                continue;
+            }
             let run = run(&image, &apk, &expected);
             if run.lines == expected {
                 continue;
