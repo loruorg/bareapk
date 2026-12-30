@@ -856,7 +856,9 @@ impl Stack {
                 return self.start(env, intent, info, options).map(|_| ());
             }
         }
-        if let Some(id) = &self.session.options.shortcut {
+        // The icon of the app opens its main activity later.
+        let is_first = self.records.lock().next == 0;
+        if let Some(id) = self.session.options.shortcut.as_ref().filter(|_| is_first) {
             if shortcut::open(env, id)? {
                 return Ok(());
             }

@@ -1,5 +1,6 @@
-//! The home screen: the app with its icon, its widgets, its tiles, its notifications and the services that a phone switches
-//! on in its settings. An app without an activity for the home screen starts here. For the others it is behind the home key.
+//! The home screen: the app with its icon and shortcuts, its widgets, its tiles, its notifications and the services that a
+//! phone switches on in its settings. An app without an activity for the home screen starts here. For the others it is behind
+//! the home key.
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use crate::callback::callback;
 use crate::java;
 use crate::services::input_method::keyboards;
 use crate::services::notification;
+use crate::services::shortcut;
 use crate::services::tiles::{self, Face};
 use crate::services::widgets::{self, widgets};
 use crate::services::{accessibility, bound};
@@ -43,6 +45,16 @@ fn page(env: &Env) -> Option<Arc<Page>> {
 }
 
 type Tap = Box<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
+
+/// Size of the text in sp and of the icon in dp.
+#[derive(Clone, Copy)]
+struct EntryLook {
+    text: f32,
+    icon: i32,
+}
+
+const APP: EntryLook = EntryLook { text: 20.0, icon: 48 };
+const SHORTCUT: EntryLook = EntryLook { text: 16.0, icon: 32 };
 
 pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     // `Window.FEATURE_NO_TITLE`: the name of the app is the first line of the content.
@@ -175,6 +187,7 @@ impl Page {
     fn fill(&self, env: &Env) -> Result<(), Thrown> {
         env.call::<()>(self.content.get(env), "removeAllViews", "()V", ())?;
         self.app(env)?;
+        self.shortcuts(env)?;
         self.notifications(env)?;
         self.widgets(env)?;
         self.tiles(env)?;
@@ -207,12 +220,9 @@ impl Page {
 
     /// The icon of the app. It opens the app.
     fn app(&self, env: &Env) -> Result<(), Thrown> {
-        let (session, activity) = (session(env), self.activity(env));
-        let view = ui::paragraph(env, activity, &session.app.label)?;
-        env.call::<()>(view, "setTextSize", "(F)V", (20.0f32,))?;
-        env.call::<()>(view, "setGravity", "(I)V", (16,))?;
+        let session = session(env);
         let packages: Ref =
-            env.call(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
+            env.call(self.activity(env), "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
         let types = "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;";
         let info: Ref = env.call(
             bound::application(env)?,
@@ -221,16 +231,47 @@ impl Page {
             (),
         )?;
         let icon: Ref = env.call(info, "loadIcon", types, (packages,))?;
-        let size = ui::dp(env, activity, 48)?;
-        env.call::<()>(icon, "setBounds", "(IIII)V", (0, 0, size, size))?;
-        const ICON: &str = "Landroid/graphics/drawable/Drawable;";
-        let types = format!("({ICON}{ICON}{ICON}{ICON})V");
-        let icons = (icon, Ref::NULL, Ref::NULL, Ref::NULL);
-        env.call::<()>(view, "setCompoundDrawablesRelative", &types, icons)?;
-        env.call::<()>(view, "setCompoundDrawablePadding", "(I)V", (ui::dp(env, activity, 16)?,))?;
-        if session.app.manifest.main_activity().is_some() {
-            let open = callback(env, "android/view/View$OnClickListener", |env, _| {
-                crate::services::activity::stack(env).open_main(env).map(|()| Value::Void)
+        let open: Tap = Box::new(|env| crate::services::activity::stack(env).open_main(env));
+        let open = session.app.manifest.main_activity().map(|_| open);
+        self.entry(env, &session.app.label, icon, APP, open)
+    }
+
+    /// The shortcuts of the app, which a phone shows after a long press on the icon.
+    fn shortcuts(&self, env: &Env) -> Result<(), Thrown> {
+        for one in shortcut::infos(env)? {
+            let icon = shortcut::icon(env, &one.id)?;
+            let open: Tap = Box::new(move |env| shortcut::open(env, &one.id).map(|_| ()));
+            self.entry(env, one.long_label.as_deref().unwrap_or(&one.label), icon, SHORTCUT, Some(open))?;
+        }
+        Ok(())
+    }
+
+    /// A line with an icon that opens something.
+    fn entry(
+        &self,
+        env: &Env,
+        label: &str,
+        icon: Ref,
+        look: EntryLook,
+        open: Option<Tap>,
+    ) -> Result<(), Thrown> {
+        let activity = self.activity(env);
+        let view = ui::paragraph(env, activity, label)?;
+        env.call::<()>(view, "setTextSize", "(F)V", (look.text,))?;
+        // `Gravity.CENTER_VERTICAL`.
+        env.call::<()>(view, "setGravity", "(I)V", (16,))?;
+        if !icon.is_null() {
+            let size = ui::dp(env, activity, look.icon)?;
+            env.call::<()>(icon, "setBounds", "(IIII)V", (0, 0, size, size))?;
+            const ICON: &str = "Landroid/graphics/drawable/Drawable;";
+            let types = format!("({ICON}{ICON}{ICON}{ICON})V");
+            let icons = (icon, Ref::NULL, Ref::NULL, Ref::NULL);
+            env.call::<()>(view, "setCompoundDrawablesRelative", &types, icons)?;
+            env.call::<()>(view, "setCompoundDrawablePadding", "(I)V", (ui::dp(env, activity, 16)?,))?;
+        }
+        if let Some(open) = open {
+            let open = callback(env, "android/view/View$OnClickListener", move |env, _| {
+                open(env).map(|()| Value::Void)
             })?;
             let types = "(Landroid/view/View$OnClickListener;)V";
             env.call::<()>(view, "setOnClickListener", types, (open,))?;
