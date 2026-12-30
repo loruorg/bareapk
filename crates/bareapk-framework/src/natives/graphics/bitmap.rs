@@ -89,7 +89,9 @@ impl BitmapPeer {
     }
 
     fn change(&self, f: impl FnOnce(&mut Bitmap)) {
-        self.0.lock().bitmap.iter_mut().for_each(f);
+        if let Some(bitmap) = &mut self.0.lock().bitmap {
+            f(bitmap);
+        }
     }
 
     fn info(&self) -> Option<ImageInfo> {

@@ -28,7 +28,7 @@ unicode-bidi.workspace = true
 bytemuck.workspace = true
 kurbo.workspace = true
 linesweeper.workspace = true
-parking_lot = { workspace = true, features = ["arc_lock"] }
+parking_lot = { workspace = true, features = ["arc_lock", "send_guard"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 memmap2.workspace = true

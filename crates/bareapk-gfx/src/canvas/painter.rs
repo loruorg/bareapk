@@ -258,7 +258,7 @@ impl Painter {
 
     fn end_layer(&mut self, b: Below) {
         match b {
-            Below::Aside(area) => self.scene.items.push(Item::Back(area)),
+            Below::Aside(_) => self.scene.items.push(Item::Back),
             Below::Step { push, bounds, mut clip, paint } => {
                 if self.scene.items.len() == push + 1 && keeps(&paint) {
                     // Nothing was painted.
@@ -406,6 +406,18 @@ impl Painter {
         let m = s.matrix;
         s.clip.rrect(r, &m, difference, true);
         !s.clip.bounds.is_empty()
+    }
+
+    /// Everything can be painted again, or the whole layer when one is open. Old apps do this with
+    /// `Region.Op.REPLACE`.
+    pub fn reset_clip(&mut self) {
+        let layer = self.stack.iter().rev().find_map(|s| match s.layer.as_ref()? {
+            Below::Step { bounds, .. } => Some(ClipState::new(*bounds)),
+            Below::Scene { .. } => Some(ClipState::new(self.scene.bounds)),
+            Below::Aside(_) => None,
+        });
+        let clip = layer.unwrap_or_else(|| self.stack[0].clip.clone());
+        self.top_mut().clip = clip;
     }
 
     /// The colours for a shape. `None` when a shader cannot be drawn.

@@ -16,7 +16,6 @@ use crate::raw::nothing;
 pub(crate) struct MeasuredPeer(Arc<MeasuredText>);
 
 impl MeasuredPeer {
-    #[allow(dead_code)] // The natives of the canvas call it.
     pub fn measured(&self) -> Arc<MeasuredText> {
         self.0.clone()
     }
