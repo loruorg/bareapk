@@ -74,7 +74,9 @@ pub struct DirEntry {
 /// What `mmap` maps for a descriptor.
 pub(crate) enum MapSource<'a> {
     Host(&'a std::fs::File),
-    /// Contents that exist only in memory. They can be mapped privately.
+    /// A hidden file of the host that holds the contents of a file in memory.
+    Hidden(Arc<std::fs::File>),
+    /// Contents that exist only in memory. A mapping gets a copy.
     Bytes(Arc<Vec<u8>>),
     /// `/dev/zero`: the same as anonymous memory.
     Zero,
@@ -139,7 +141,8 @@ pub(crate) trait FileObject: Send + Sync + Any {
         Err(Errno::EINVAL)
     }
 
-    fn map_source(&self) -> Result<MapSource<'_>> {
+    /// `shared`: changes through the mapping must reach the file.
+    fn map_source(&self, _os: &Os, _shared: bool) -> Result<MapSource<'_>> {
         Err(Errno::ENODEV)
     }
 

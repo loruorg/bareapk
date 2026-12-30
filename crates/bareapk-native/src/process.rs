@@ -1,0 +1,485 @@
+//! The guest side of a session: one Linux process with Android's own linker and C library in it.
+//!
+//! The linker of the platform is a guest program here, not a part of this crate. It has the rules that apps depend on:
+//! namespaces, search paths, versions of symbols, packed relocations, thread-local storage, the order of constructors, texts of
+//! errors, and `dlopen` out of an APK. A second linker in Rust would have to be equal in all of this, and `libc.so` would still
+//! need its private interface to it. The price is a start of a few milliseconds.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use bareapk_os::abi::*;
+use bareapk_os::{Errno, Os, fault};
+use parking_lot::{Mutex, RwLock};
+
+use crate::a64::cpu::Cpu;
+use crate::elf::{Builder, EM_AARCH64, Header, Loaded, Symbol};
+use crate::signal::Signals;
+use crate::thread::{Exit, Thread, ThreadLink};
+use crate::user;
+
+/// A function of the host that guest code calls. Arguments are in the registers of the thread.
+pub type HostFunction = Box<dyn Fn(&mut Thread) -> Result<(), Exit> + Send + Sync>;
+
+/// Numbers of `HLT` that the thread loop itself understands.
+pub mod gate {
+    /// A guest function that the host has called returns.
+    pub const RETURN: u16 = 0;
+    /// The linker has done its work, and the program begins.
+    pub const START: u16 = 1;
+    /// A thread that was made for the host is ready.
+    pub const PARK: u16 = 2;
+    /// First number for functions.
+    pub const FIRST: u16 = 16;
+}
+
+const FUNCTIONS: usize = 1 << 16;
+/// Path of the program that the process runs.
+const PROGRAM: &str = "/system/bin/app_process64";
+const LINKER: &str = "/system/bin/linker64";
+const MAIN_STACK: usize = 8 << 20;
+const STACK_GUARD: usize = 1 << 20;
+
+/// Search paths of the linker. A phone makes this file when it starts, from the modules that it has. Here all libraries of the
+/// platform are in one namespace, and those of the app get their own when they are loaded.
+const LINKER_CONFIG: &str = "\
+dir.system = /system/bin/
+dir.system = /data
+[system]
+namespace.default.isolated = false
+namespace.default.visible = true
+namespace.default.search.paths = /system/${LIB}
+namespace.default.search.paths += /apex/com.android.i18n/${LIB}
+namespace.default.search.paths += /vendor/${LIB}
+";
+
+/// `HWCAP` bits: what the guest processor can do.
+pub(crate) const HWCAP: u64 = 1 // fp
+    | 1 << 1 // asimd
+    | 1 << 3 // aes
+    | 1 << 4 // pmull
+    | 1 << 5 // sha1
+    | 1 << 6 // sha2
+    | 1 << 7 // crc32
+    | 1 << 8 // atomics
+    | 1 << 12 // asimdrdm
+    | 1 << 15 // lrcpc
+    | 1 << 16 // dcpop
+    | 1 << 20; // asimddp
+
+/// Why the native side of a session did not start, or a library did not load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeError {
+    /// A file of the platform is missing or damaged.
+    Platform {
+        path: String,
+        reason: String,
+    },
+    /// The text of `dlerror`.
+    Library(String),
+    /// The guest ended while it was started.
+    Ended(Exit),
+    Os(Errno),
+}
+
+impl fmt::Display for NativeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NativeError::Platform { path, reason } => {
+                write!(f, "{path}: {reason}. Make the platform folder again")
+            }
+            NativeError::Library(text) => f.write_str(text),
+            NativeError::Ended(Exit::Signal { report, .. }) => {
+                write!(f, "guest code crashed while it started\n{report}")
+            }
+            NativeError::Ended(e) => write!(f, "guest code ended early: {e:?}"),
+            NativeError::Os(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for NativeError {}
+
+impl From<Errno> for NativeError {
+    fn from(e: Errno) -> NativeError {
+        NativeError::Os(e)
+    }
+}
+
+impl From<Exit> for NativeError {
+    fn from(e: Exit) -> NativeError {
+        NativeError::Ended(e)
+    }
+}
+
+/// Hears the code when the guest ends the process.
+pub type OnExit = Box<dyn Fn(i32) + Send + Sync>;
+
+pub struct Process {
+    os: Arc<Os>,
+    /// Counts changes of code that was there before. Threads drop what they made from old code.
+    pub(crate) code_changes: AtomicU32,
+    functions: Box<[OnceLock<HostFunction>]>,
+    next_function: AtomicU16,
+    /// Start of the stubs, one of 8 bytes for each number of `HLT`.
+    stubs: u64,
+    pub(crate) signals: Signals,
+    pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
+    /// A guest thread that only makes others. Whoever needs one borrows it.
+    maker: Mutex<Option<Thread>>,
+    symbols: RwLock<HashMap<String, u64>>,
+    libraries: Mutex<HashMap<String, Arc<Loaded>>>,
+    exit: OnceLock<i32>,
+    /// Calls and options that nobody has written yet, with their number of uses.
+    missing: Mutex<BTreeMap<String, u64>>,
+    /// Called with the code when the guest ends the process.
+    on_exit: Mutex<Option<OnExit>>,
+    pub(crate) system_calls: AtomicU64,
+}
+
+/// The parts of the session that the guest program starts with.
+#[derive(Clone, Debug, Default)]
+pub struct Start {
+    /// More variables, beside those of the session.
+    pub environment: Vec<(String, String)>,
+    /// Libraries that the program needs beside the C library.
+    pub needed: Vec<String>,
+    /// Arguments of [`Process::execute`], without the name of the program.
+    pub arguments: Vec<String>,
+}
+
+impl Process {
+    /// Starts the guest side. The calling thread becomes its main thread.
+    pub fn start(os: Arc<Os>, start: &Start) -> Result<(Arc<Process>, Thread), NativeError> {
+        let process = Process::new(os)?;
+        let mut program = Builder::new(EM_AARCH64);
+        program.interpreter = Some(LINKER.to_owned());
+        program.needed = ["libc.so", "libdl.so"].map(str::to_owned).to_vec();
+        program.needed.extend(start.needed.iter().cloned());
+        program.code = [hlt(gate::START), RET].concat();
+        process.os.add_file(PROGRAM, program.build(), 0o755)?;
+        let cpu = process.load_program(PROGRAM, start)?;
+        let task = process.os.task();
+        let mut main = Thread::new(process.clone(), task, cpu);
+        match main.run() {
+            Exit::Gate(gate::START) => {}
+            other => return Err(NativeError::Ended(other)),
+        }
+        let maker = main.make_thread(process.os.new_thread("maker"))?;
+        *process.maker.lock() = Some(maker);
+        Ok((process, main))
+    }
+
+    /// Runs a guest program from its start to its end, as `execve` does. `path` is a guest path.
+    pub fn execute(os: Arc<Os>, path: &str, start: &Start) -> Result<(Arc<Process>, Exit), NativeError> {
+        let process = Process::new(os)?;
+        let cpu = process.load_program(path, start)?;
+        let mut main = Thread::new(process.clone(), process.os.task(), cpu);
+        let exit = main.run();
+        Ok((process, exit))
+    }
+
+    fn new(os: Arc<Os>) -> Result<Arc<Process>, NativeError> {
+        fault::install();
+        os.become_main_thread();
+        let size = FUNCTIONS * 8;
+        // SAFETY: a new mapping, which lives as long as the session.
+        let stubs =
+            unsafe { os.mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)? } as u64;
+        os.memory().set_name(stubs as usize, size, "[anon:host functions]");
+        let process = Arc::new(Process {
+            signals: Signals::default(),
+            code_changes: AtomicU32::new(0),
+            functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
+            next_function: AtomicU16::new(gate::FIRST),
+            stubs,
+            threads: Mutex::default(),
+            maker: Mutex::new(None),
+            symbols: RwLock::default(),
+            libraries: Mutex::default(),
+            exit: OnceLock::new(),
+            missing: Mutex::default(),
+            on_exit: Mutex::new(None),
+            system_calls: AtomicU64::new(0),
+            os,
+        });
+        for n in [gate::RETURN, gate::START, gate::PARK] {
+            process.write_stub(n)?;
+        }
+        process.describe_processor()?;
+        process.os.add_file("/linkerconfig/ld.config.txt", LINKER_CONFIG.into(), 0o644)?;
+        Ok(process)
+    }
+
+    pub fn os(&self) -> &Arc<Os> {
+        &self.os
+    }
+
+    fn describe_processor(&self) -> Result<(), Errno> {
+        self.os.add_synthetic("/proc/cpuinfo", |os| {
+            let mut s = String::new();
+            for i in 0..os.cpu_count() {
+                s += &format!(
+                    "processor\t: {i}\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics asimdrdm \
+                     lrcpc dcpop asimddp\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\n\
+                     CPU part\t: 0xd0b\nCPU revision\t: 0\n\n"
+                );
+            }
+            s.into_bytes()
+        })
+    }
+
+    /// Maps a program as the kernel does. Returns the base, the header and the path of its interpreter.
+    fn map(&self, path: &str) -> Result<(u64, Header, Option<String>), NativeError> {
+        let bad = |reason: String| NativeError::Platform { path: path.to_owned(), reason };
+        let os = &self.os;
+        let fd = os.open(path, O_RDONLY | O_CLOEXEC, 0).map_err(|e| bad(e.message().to_owned()))?;
+        let mut head = vec![0; 4096];
+        let n = os.pread(fd, &mut head, 0)?;
+        let h = Header::parse(&head[..n]).map_err(|e| bad(e.to_string()))?;
+        if h.machine != EM_AARCH64 {
+            return Err(bad(format!("it is for processor type {}, not for arm64", h.machine)));
+        }
+        let (from, to) = h.span().ok_or_else(|| bad("it has nothing to load".to_owned()))?;
+        let len = (to - from) as usize;
+        let interpreter = match h.interpreter() {
+            Some((at, len)) => {
+                let mut b = vec![0; len.min(256) as usize];
+                let n = os.pread(fd, &mut b, at as i64)?;
+                Some(String::from_utf8_lossy(&b[..n]).trim_end_matches('\0').to_owned())
+            }
+            None => None,
+        };
+        // SAFETY: the first mapping is new, or at the fixed place of a program that comes before everything else. The others
+        // replace parts of it.
+        let base = unsafe {
+            let place = if h.fixed { MAP_FIXED } else { 0 };
+            let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+            let base = os.mmap(if h.fixed { from as usize } else { 0 }, len, 0, anon | place, -1, 0)? as u64;
+            let bias = base.wrapping_sub(from);
+            for s in h.loads() {
+                let slack = s.vaddr & 4095;
+                let at = bias.wrapping_add(s.vaddr - slack);
+                let file_end = bias.wrapping_add(s.vaddr + s.filesz);
+                let end = bias.wrapping_add(s.vaddr + s.memsz);
+                if s.filesz > 0 {
+                    let offset = (s.offset - slack) as i64;
+                    let len = (s.filesz + slack) as usize;
+                    os.mmap(at as usize, len, s.prot(), MAP_PRIVATE | MAP_FIXED, fd, offset)?;
+                }
+                let page_end = file_end.next_multiple_of(4096);
+                if s.memsz > s.filesz && s.prot() & PROT_WRITE != 0 && s.filesz > 0 {
+                    // What the file has behind the segment does not belong to it.
+                    user::write_bytes(file_end, &vec![0; (page_end - file_end) as usize])?;
+                }
+                let from = if s.filesz > 0 { page_end } else { at };
+                if end > from {
+                    let len = (end - from) as usize;
+                    os.mmap(from as usize, len, s.prot(), MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0)?;
+                }
+            }
+            base
+        };
+        os.close(fd)?;
+        Ok((base, h, interpreter))
+    }
+
+    /// Loads the program and the linker, and builds the first stack.
+    fn load_program(&self, path: &str, start: &Start) -> Result<Cpu, NativeError> {
+        let os = &self.os;
+        let (base, h, interpreter) = self.map(path)?;
+        // A static program begins at once.
+        let (linker, entry) = match interpreter {
+            Some(i) => {
+                let (linker, h, _) = self.map(&i)?;
+                (linker, linker + h.entry)
+            }
+            None => (0, base - h.span().map_or(0, |s| s.0) + h.entry),
+        };
+
+        // SAFETY: a new mapping, whose lower part stays closed, so that a stack that grows too far does not reach others.
+        let stack = unsafe {
+            let anon = MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK;
+            let guard = os.mmap(0, STACK_GUARD + MAIN_STACK, 0, anon, -1, 0)?;
+            os.mprotect(guard + STACK_GUARD, MAIN_STACK, PROT_READ | PROT_WRITE)?;
+            guard + STACK_GUARD
+        };
+        os.memory().set_name(stack, MAIN_STACK, "[stack]");
+        let mut top = (stack + MAIN_STACK) as u64 - 4096;
+        let mut push = |b: &[u8]| {
+            top -= b.len() as u64;
+            user::write_bytes(top, b).map(|()| top)
+        };
+        let mut text = |s: &str| push(&[s.as_bytes(), &[0]].concat());
+        let name = text(path)?;
+        let mut arguments = vec![name];
+        for a in &start.arguments {
+            arguments.push(text(a)?);
+        }
+        let platform = text("aarch64")?;
+        let mut variables = vec![];
+        for (k, v) in os.environment().iter().chain(&start.environment) {
+            variables.push(text(&format!("{k}={v}"))?);
+        }
+        let mut random = [0; 16];
+        os.getrandom(&mut random);
+        let random = push(&random)?;
+        let id = os.identity();
+        let auxv: [(u64, u64); 18] = [
+            (3, base + h.phoff),
+            (4, 56),
+            (5, h.segments.len() as u64),
+            (6, 4096),
+            (7, linker),
+            (8, 0),
+            (9, base - h.span().map_or(0, |s| s.0) + h.entry),
+            (11, id.uid as u64),
+            (12, id.uid as u64),
+            (13, id.gid as u64),
+            (14, id.gid as u64),
+            (15, platform),
+            (16, HWCAP),
+            (17, 100),
+            (23, 0),
+            (25, random),
+            (31, name),
+            (0, 0),
+        ];
+        let mut words = vec![arguments.len() as u64];
+        words.extend(&arguments);
+        words.push(0);
+        words.extend(&variables);
+        words.push(0);
+        let auxv: Vec<u64> = auxv.iter().flat_map(|(k, v)| [*k, *v]).collect();
+        os.set_auxv(auxv.iter().flat_map(|w| w.to_le_bytes()).collect());
+        words.extend(auxv);
+        let sp = (top - words.len() as u64 * 8) & !15;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        user::write_bytes(sp, &bytes)?;
+        os.set_start_stack(sp);
+
+        Ok(Cpu { sp, pc: entry, ..Cpu::default() })
+    }
+
+    fn write_stub(&self, n: u16) -> Result<(), Errno> {
+        user::write_bytes(self.stubs + n as u64 * 8, &[hlt(n), RET].concat())
+    }
+
+    /// The address that guest code calls for a number of `HLT`.
+    pub fn gate_address(&self, n: u16) -> u64 {
+        self.stubs + n as u64 * 8
+    }
+
+    /// Gives a function of the host an address that guest code can call.
+    pub fn add_function(&self, f: HostFunction) -> Result<u64, Errno> {
+        let n = self.next_function.fetch_add(1, Ordering::Relaxed);
+        // The counter would begin again with the numbers of the gates.
+        if n < gate::FIRST || n == u16::MAX {
+            self.next_function.store(u16::MAX, Ordering::Relaxed);
+            return Err(Errno::ENOSPC);
+        }
+        let _ = self.functions[n as usize].set(f);
+        self.write_stub(n)?;
+        Ok(self.gate_address(n))
+    }
+
+    pub(crate) fn function(&self, n: u16) -> Option<&HostFunction> {
+        self.functions[n as usize].get()
+    }
+
+    /// Makes a guest context for the calling thread of the host, so that it can call guest functions.
+    pub fn attach(self: &Arc<Process>) -> Result<Thread, NativeError> {
+        let task = self.os.task();
+        let mut maker = self.maker.lock();
+        let maker = maker.as_mut().ok_or(NativeError::Os(Errno::ESRCH))?;
+        maker.make_thread(task)
+    }
+
+    /// The loaded library whose path ends in `/name`.
+    fn library(&self, name: &str) -> Option<Arc<Loaded>> {
+        let mut known = self.libraries.lock();
+        if let Some(l) = known.get(name) {
+            return Some(l.clone());
+        }
+        let areas = self.os.memory().areas();
+        let mut found = areas.iter().filter(|a| a.file && a.offset == 0);
+        let a = found.find(|a| a.name.rsplit('/').next() == Some(name))?;
+        let l = Arc::new(Loaded::at(a.start as u64)?);
+        known.insert(name.to_owned(), l.clone());
+        Some(l)
+    }
+
+    /// A symbol of a platform library that is loaded from the start: `libc.so` or `libdl.so`.
+    pub(crate) fn find_symbol(&self, library: &str, name: &str) -> Result<Symbol, NativeError> {
+        if let Some(a) = self.symbols.read().get(&format!("{library}:{name}")) {
+            return Ok(Symbol::At(*a));
+        }
+        let missing = || NativeError::Platform {
+            path: format!("/system/lib64/{library}"),
+            reason: format!("it has no symbol {name}"),
+        };
+        self.library(library).and_then(|l| l.symbol(name)).ok_or_else(missing)
+    }
+
+    pub(crate) fn remember_symbol(&self, library: &str, name: &str, address: u64) {
+        self.symbols.write().insert(format!("{library}:{name}"), address);
+    }
+
+    /// The guest wants the process to end.
+    pub(crate) fn exit(&self, code: i32) {
+        if self.exit.set(code).is_err() {
+            return;
+        }
+        // Threads that run or wait notice it soon. Threads in functions of the host go on until they come back.
+        for t in self.threads.lock().values() {
+            t.poke();
+        }
+        if let Some(f) = &*self.on_exit.lock() {
+            f(code);
+        }
+    }
+
+    /// The code that the guest has ended with.
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit.get().copied()
+    }
+
+    pub fn set_on_exit(&self, f: OnExit) {
+        *self.on_exit.lock() = Some(f);
+    }
+
+    /// Notes something that the guest wanted and that does not exist here.
+    pub fn note_missing(&self, what: impl Into<String>) {
+        *self.missing.lock().entry(what.into()).or_default() += 1;
+    }
+
+    /// Everything that was missing so far, with counts.
+    pub fn missing(&self) -> Vec<(String, u64)> {
+        self.missing.lock().iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+
+    /// True when a part of the range could be run until now.
+    pub(crate) fn code_in(&self, at: u64, len: u64) -> bool {
+        self.os.memory().any(at as usize, len as usize, PROT_EXEC)
+    }
+
+    /// Notes a change of the memory map. Code from before must not run again when its place got other contents.
+    pub(crate) fn mapped(&self, _at: u64, _len: u64, prot: i32, had_code: bool) {
+        if had_code || prot & PROT_EXEC != 0 {
+            self.code_changes.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Number of system calls that guest code has made.
+    pub fn system_call_count(&self) -> u64 {
+        self.system_calls.load(Ordering::Relaxed)
+    }
+}
+
+const RET: [u8; 4] = 0xd65f_03c0u32.to_le_bytes();
+
+fn hlt(n: u16) -> [u8; 4] {
+    (0xd440_0000 | (n as u32) << 5).to_le_bytes()
+}

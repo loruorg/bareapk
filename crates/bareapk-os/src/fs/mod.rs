@@ -348,13 +348,13 @@ impl Os {
 
     /// Opens what a link in `/proc/self/fd` leads to. The new file has its own position.
     fn reopen(&self, file: &Arc<OpenFile>, flags: i32) -> Result<Arc<OpenFile>> {
-        if file.object.queue().is_some() || file.object.map_source().is_err() {
+        if file.object.queue().is_some() || file.object.map_source(self, false).is_err() {
             // Pipes and terminals: the same object. Linux would make a second end, which nobody can tell apart.
             return Ok(file.clone());
         }
         match self.open_file(AT_FDCWD, &file.path(), flags & !(O_CREAT | O_EXCL), 0) {
             Ok(new) if new.object.stat()?.ino == file.object.stat()?.ino => Ok(new),
-            _ => match file.object.map_source()? {
+            _ => match file.object.map_source(self, false)? {
                 crate::file::MapSource::Host(host) => {
                     let object = host::HostFile::unnamed(host.try_clone()?, file.object.stat()?);
                     if flags & O_TRUNC != 0 {

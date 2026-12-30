@@ -165,3 +165,23 @@ fn a_huge_reservation_costs_nothing() {
         s.munmap(at, size).unwrap();
     }
 }
+
+#[test]
+fn files_in_memory_can_be_shared() {
+    let s = session();
+    let fd = s.open("/tmp/f", O_CREAT | O_RDWR, 0o600).unwrap();
+    s.write(fd, &[1; 5000]).unwrap();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let at = s.mmap(0, 2 * PAGE, RW, MAP_SHARED, fd, 0).unwrap();
+        bytes(at, 5000)[4500] = 7;
+        let mut b = [0; 1];
+        s.pread(fd, &mut b, 4500).unwrap();
+        assert_eq!(b, [7]);
+        s.pwrite(fd, &[8], 0).unwrap();
+        assert_eq!(bytes(at, 1)[0], 8);
+        assert_eq!(s.stat("/tmp/f").unwrap().size, 5000);
+        s.ftruncate(fd, 10).unwrap();
+        assert_eq!(s.fstat(fd).unwrap().size, 10);
+    }
+}

@@ -158,6 +158,11 @@ impl Memory {
         at >= end
     }
 
+    /// True when a page of the range is mapped with one of the bits of `prot`.
+    pub fn any(&self, addr: usize, len: usize, prot: i32) -> bool {
+        self.state.lock().table.overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
+    }
+
     /// Notes memory that somebody else owns, for `/proc/self/maps`. Unmapping it only removes the note.
     pub fn note(&self, start: usize, len: usize, prot: i32, name: &str) {
         let Ok(len) = round(len) else { return };
@@ -259,7 +264,7 @@ impl Os {
             if let Some(m) = f.downcast::<crate::shm::SharedMemory>() {
                 m.check_map(len, prot, shared)?;
             }
-            source = f.object.map_source()?;
+            source = f.object.map_source(self, shared)?;
             area.name = f.path().into();
             area.file = true;
             area.offset = offset as u64;
@@ -279,6 +284,7 @@ impl Os {
             table.cut(hint, end);
             match &source {
                 MapSource::Host(file) => host.map_file_at(table, hint, len, prot, file, offset, shared)?,
+                MapSource::Hidden(file) => host.map_file_at(table, hint, len, prot, file, offset, shared)?,
                 MapSource::Zero => host.map_zero_at(table, hint, len, prot)?,
                 MapSource::Bytes(bytes) => {
                     host.map_zero_at(table, hint, len, PROT_READ | PROT_WRITE)?;
@@ -291,6 +297,7 @@ impl Os {
         } else {
             match &source {
                 MapSource::Host(file) => host.map_file(hint, len, prot, file, offset, shared)?,
+                MapSource::Hidden(file) => host.map_file(hint, len, prot, file, offset, shared)?,
                 MapSource::Zero => host.map_zero(hint, len, prot)?,
                 MapSource::Bytes(bytes) => {
                     let at = host.map_zero(hint, len, PROT_READ | PROT_WRITE)?;

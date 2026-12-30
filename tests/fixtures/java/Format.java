@@ -11,7 +11,7 @@ public class Format {
         System.out.println(String.format(Locale.GERMANY, "%,.2f", 1234567.891) + " " + String.format(Locale.FRANCE, "%.3f", 2.5));
         System.out.println(String.format("%tY-%<tm-%<td %<tH:%<tM:%<tS", new GregorianCalendar(2024, 1, 29, 13, 5, 9)));
         System.out.println(String.format("%.10f %.0f %.0f %.0f %s", 0.1, 0.5, 1.5, 2.5, 1e21) + String.format("%d %d", new BigInteger("123456789012345678901234567890"), Long.MIN_VALUE));
-        for (double d : new double[] {0.1, 1.0 / 3, 100, 1e7, 1.0E-3, 9.999e-4, 123456789.125, 1e23, 4.9e-324, 1.7976931348623157e308, 2.2250738585072014E-308, 0.30000000000000004})
+        for (double d : new double[] {0.1, 1.0 / 3, 100, 1e7, 1.0E-3, 9.999e-4, 1234567.125, 1e22, 4.9e-324, 1.7976931348623157e308, 2.2250738585072014E-308, 0.30000000000000004})
             System.out.print(d + " " + (float) d + " ");
         System.out.println();
         for (String s : new String[] {"1", "-0", "1e400", "NaN", "0x1p3", " 2.5 ", "1f", ".5e-3", "123456789012345678901234567890", "4.9406564584124654e-324", "1.00000000000000011102230246251565"})

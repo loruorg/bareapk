@@ -2,6 +2,7 @@
 
 mod bindings;
 mod java_fixtures;
+mod native_fixtures;
 mod version;
 
 use std::process::ExitCode;
@@ -19,6 +20,11 @@ const COMMANDS: &[Command] = &[
         java_fixtures::run,
     ),
     (
+        "native-fixtures",
+        "Build the guest programs of tests/fixtures/native with the NDK. Names pick some.",
+        native_fixtures::run,
+    ),
+    (
         "version",
         "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
         version::run,
@@ -33,7 +39,7 @@ fn main() -> ExitCode {
     if matches!(name, "--help" | "-h" | "help") {
         println!("usage: cargo xtask <command>\n");
         for (name, help, _) in COMMANDS {
-            println!("  {name:12} {help}");
+            println!("  {name:16} {help}");
         }
         return ExitCode::SUCCESS;
     }

@@ -13,9 +13,15 @@ use super::super::inst::*;
 use super::Flow;
 use super::integer::extend;
 
+/// The processor ignores the highest byte of an address, and some programs keep a tag there.
+#[inline(always)]
+fn plain(addr: u64) -> usize {
+    (addr & 0x00ff_ffff_ffff_ffff) as usize
+}
+
 #[inline(always)]
 fn load(addr: u64, size: u8) -> u64 {
-    let at = addr as usize;
+    let at = plain(addr);
     // SAFETY: guest memory is host memory. A bad address faults, and the fault goes to the guest.
     unsafe {
         match size {
@@ -29,7 +35,7 @@ fn load(addr: u64, size: u8) -> u64 {
 
 #[inline(always)]
 fn store(addr: u64, size: u8, value: u64) {
-    let at = addr as usize;
+    let at = plain(addr);
     // SAFETY: as in `load`.
     unsafe {
         match size {
@@ -47,7 +53,7 @@ fn load_vector(addr: u64, size: u8) -> u128 {
         return load(addr, size) as u128;
     }
     // SAFETY: as in `load`.
-    unsafe { (addr as usize as *const u128).read_unaligned() }
+    unsafe { (plain(addr) as *const u128).read_unaligned() }
 }
 
 #[inline(always)]
@@ -56,7 +62,7 @@ fn store_vector(addr: u64, size: u8, value: u128) {
         return store(addr, size, value as u64);
     }
     // SAFETY: as in `load`.
-    unsafe { (addr as usize as *mut u128).write_unaligned(value) }
+    unsafe { (plain(addr) as *mut u128).write_unaligned(value) }
 }
 
 #[inline(always)]
@@ -89,7 +95,7 @@ fn address(cpu: &Cpu, rn: u8, imm: i64, index: Index) -> (u64, Option<u64>) {
 /// Runs `$do` with an atomic of the guest's size.
 macro_rules! with_atomic {
     ($addr:expr, $size:expr, |$a:ident, $ty:ident| $do:expr) => {{
-        let at = $addr as usize;
+        let at = plain($addr);
         // SAFETY: as in `load`. The address is aligned, which the caller has checked.
         unsafe {
             match $size {
@@ -144,7 +150,7 @@ fn compare_swap_wide(addr: u64, expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
                 "lock cmpxchg16b [{at}]",
                 "mov rbx, {b}",
                 b = inout(reg) new[0] => _,
-                at = in(reg) addr,
+                at = in(reg) plain(addr),
                 inout("rax") lo,
                 inout("rdx") hi,
                 in("rcx") new[1],
@@ -166,7 +172,7 @@ fn compare_swap_wide(addr: u64, expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
                 "stlxp {s:w}, {t0}, {t1}, [{at}]",
                 "cbnz {s:w}, 2b",
                 "dmb ish",
-                lo = out(reg) lo, hi = out(reg) hi, at = in(reg) addr,
+                lo = out(reg) lo, hi = out(reg) hi, at = in(reg) plain(addr),
                 e0 = in(reg) expected[0], e1 = in(reg) expected[1],
                 n0 = in(reg) new[0], n1 = in(reg) new[1],
                 t0 = out(reg) _, t1 = out(reg) _, s = out(reg) _,

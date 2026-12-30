@@ -397,6 +397,9 @@ fn memory(raw: u32) -> Option<Inst> {
     if raw & 0x3a00_0000 != 0x3800_0000 {
         return None;
     }
+    if !vector && !bit(raw, 24) && bit(raw, 21) && bits(raw, 11, 10) == 0 {
+        return atomic(raw, size, rs, rt, rn);
+    }
     let opc = bits(raw, 23, 22);
     // Size, whether it loads, and for general registers what the load does.
     let vector_size = if opc & 2 != 0 { if size == 0 { 4 } else { 9 } } else { size };
@@ -452,27 +455,28 @@ fn memory(raw: u32) -> Option<Inst> {
                 Inst::LoadReg { size, op: access, rt, rn, rm: rs, ext, amount: if scaled { size } else { 0 } }
             })
         }
-        0 if !vector => {
-            let order = Order { acquire: bit(raw, 23), release: bit(raw, 22) };
-            let op = match (bit(raw, 15), bits(raw, 14, 12)) {
-                (false, 0) => Atomic::Add,
-                (false, 1) => Atomic::Clr,
-                (false, 2) => Atomic::Eor,
-                (false, 3) => Atomic::Set,
-                (false, 4) => Atomic::Smax,
-                (false, 5) => Atomic::Smin,
-                (false, 6) => Atomic::Umax,
-                (false, 7) => Atomic::Umin,
-                (true, 0) => Atomic::Swp,
-                (true, 4) if order.acquire && !order.release && rs == 31 => {
-                    return Some(Inst::LoadAcquire { size, rt, rn });
-                }
-                _ => return None,
-            };
-            Some(Inst::Atomic { op, size, order, rs, rt, rn })
-        }
         _ => None,
     }
+}
+
+fn atomic(raw: u32, size: u8, rs: u8, rt: u8, rn: u8) -> Option<Inst> {
+    let order = Order { acquire: bit(raw, 23), release: bit(raw, 22) };
+    let op = match (bit(raw, 15), bits(raw, 14, 12)) {
+        (false, 0) => Atomic::Add,
+        (false, 1) => Atomic::Clr,
+        (false, 2) => Atomic::Eor,
+        (false, 3) => Atomic::Set,
+        (false, 4) => Atomic::Smax,
+        (false, 5) => Atomic::Smin,
+        (false, 6) => Atomic::Umax,
+        (false, 7) => Atomic::Umin,
+        (true, 0) => Atomic::Swp,
+        (true, 4) if order.acquire && !order.release && rs == 31 => {
+            return Some(Inst::LoadAcquire { size, rt, rn });
+        }
+        _ => return None,
+    };
+    Some(Inst::Atomic { op, size, order, rs, rt, rn })
 }
 
 fn exclusive(raw: u32, size: u8, rs: u8, rt: u8, rt2: u8, rn: u8) -> Option<Inst> {

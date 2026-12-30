@@ -7,8 +7,6 @@ pub(crate) mod convert;
 pub(crate) mod data;
 mod iso;
 mod locale;
-// Regular expressions will use the rest of it.
-#[allow(dead_code)]
 pub(crate) mod props;
 
 use crate::{Env, Registry, Thrown};

@@ -12,7 +12,7 @@ pub struct Cpu {
     pub nzcv: u32,
     pub fpcr: u32,
     pub fpsr: u32,
-    _pad: u32,
+    pub(crate) pad: u32,
     pub tpidr: u64,
     /// The address, value and size of the last `LDXR`. Size 0: none.
     pub exclusive_addr: u64,

@@ -127,6 +127,11 @@ fn change(env: &Env, s: Ref, locale: &str, to: Case) -> Result<Ref, Thrown> {
             (Case::Lower, DOT_ABOVE) if turkic && i > 0 && text[i - 1] == 0x49 => {}
             (Case::Lower, 0x49) if turkic => push(if above(i) { 0x69 } else { 0x131 }),
             (Case::Upper, 0x69) if turkic => push(0x130),
+            // The dot stays, so that the way back gives the same letter.
+            (Case::Lower, 0x130) => {
+                push(0x69);
+                push(DOT_ABOVE);
+            }
             (Case::Lower, 0x3a3) => push(if ends_word(p, &text, i) { 0x3c2 } else { 0x3c3 }),
             // Lithuanian keeps the dot of an i under other accents.
             (Case::Lower, 0x49 | 0x4a | 0x12e) if language == "lt" => {
