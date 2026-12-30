@@ -91,6 +91,8 @@ pub struct Space {
     pub(crate) fixed: OnceLock<Fixed>,
     /// Mapped files that nobody writes to: start and length.
     mapped: Mutex<Vec<(usize, usize)>>,
+    /// Images with a lock that tells makers to leave them.
+    held: Mutex<Vec<File>>,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -129,6 +131,7 @@ impl Space {
         for s in &sections {
             let file = &image.expect("only an image has sections").file;
             range.map_file(s.place as usize, file, s.offset, s.length as usize, Access::Copy)?;
+            sys::read_ahead(base.wrapping_add(s.place as usize), s.length as usize);
             // Files go behind this place, each to a place of its own. In front of it everything else is memory.
             if s.place < FILES_START {
                 open_between(&range, free, s.place)?;
@@ -165,6 +168,7 @@ impl Space {
             fixed: OnceLock::new(),
             shared,
             mapped: Mutex::default(),
+            held: Mutex::default(),
         };
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
@@ -224,8 +228,16 @@ impl Space {
         }
         for s in &image.head.sections {
             self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
+            sys::read_ahead(self.at(s.place), s.length as usize);
         }
         Ok(())
+    }
+
+    /// Keeps makers from removing the file of an image as long as this session uses it.
+    pub fn hold(&self, file: File) {
+        // A session works without the name of the file too, so nobody has to hear of an error.
+        let _ = file.try_lock_shared();
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).push(file);
     }
 
     /// Makes room for the counters of methods in class data between the files.

@@ -328,6 +328,7 @@ impl Vm {
             let work = || unsafe {
                 let signature = head.name.length as usize - head.contents;
                 sys::map_code(to, head.contents, &file, signature, self.listing.is_some())?;
+                sys::read_ahead(to, head.contents);
                 if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
             };
             if let Err(e) = work() {

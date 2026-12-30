@@ -208,6 +208,25 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
     }
 }
 
+/// Lets the system read a mapped file in one go. A start needs pages all over it, and a disk is slow with single ones. Nothing
+/// happens for what is in memory already.
+pub fn read_ahead(p: *mut u8, len: usize) {
+    #[cfg(unix)]
+    // SAFETY: this advice changes no memory. An error means that the pages come one by one.
+    unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_WILLNEED);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{PrefetchVirtualMemory, WIN32_MEMORY_RANGE_ENTRY};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let part = WIN32_MEMORY_RANGE_ENTRY { VirtualAddress: p.cast(), NumberOfBytes: len };
+        // SAFETY: the entry lives until the end of the call, and the call changes no memory. An error means the same.
+        unsafe { PrefetchVirtualMemory(GetCurrentProcess(), 1, &raw const part, 0) };
+    }
+}
+
 /// The size of the pages of this system.
 pub fn page_size() -> usize {
     static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();

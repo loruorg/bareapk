@@ -230,6 +230,7 @@ impl Vm {
         }
         let space = self.space();
         space.add_sections(&image).ok()?;
+        space.hold(image.file);
         // SAFETY: the section is long enough, and the maker wrote a value of this type at its start.
         let roots: &'static AppRoots = unsafe { &*space.at(members.0).cast() };
         let is_whole =
