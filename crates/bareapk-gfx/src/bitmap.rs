@@ -59,17 +59,36 @@ impl ImageInfo {
 /// The memory of a bitmap, aligned to 16 bytes.
 #[derive(Debug, Default)]
 pub struct PixelBuf {
-    /// Empty while the pixels are packed.
+    /// Empty while the pixels rest.
     words: Box<[u128]>,
     len: usize,
-    packed: Option<Box<[u8]>>,
+    resting: Option<Resting>,
+}
+
+/// Makes the pixels of a bitmap again.
+type Origin = Arc<dyn Fn() -> Option<Bitmap> + Send + Sync>;
+
+/// Where the pixels are while they take no memory of their own.
+enum Resting {
+    Packed(Box<[u8]>),
+    /// They are not there at all.
+    Origin(Origin),
+}
+
+impl std::fmt::Debug for Resting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Resting::Packed(bytes) => write!(f, "Packed({} bytes)", bytes.len()),
+            Resting::Origin(_) => f.write_str("Origin"),
+        }
+    }
 }
 
 impl PixelBuf {
     /// Zeroed memory, or `None` when there is not enough of it.
     fn new(len: usize) -> Option<PixelBuf> {
         let words = bytemuck::allocation::try_zeroed_slice_box(len.div_ceil(16)).ok()?;
-        Some(PixelBuf { words, len, packed: None })
+        Some(PixelBuf { words, len, resting: None })
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -80,21 +99,39 @@ impl PixelBuf {
         &mut bytemuck::cast_slice_mut(&mut self.words)[..self.len]
     }
 
-    /// Packs the pixels if that saves half of the memory.
-    fn pack(&mut self) {
+    /// Packs the pixels if that saves half of the memory. Pixels that can be made again are only packed when that takes almost
+    /// nothing, and else dropped.
+    fn rest(&mut self, origin: Option<Origin>) {
+        if self.resting.is_some() {
+            return;
+        }
         let mut out = Vec::new();
-        if self.packed.is_none() && bareapk_mem::pack(self.bytes(), &mut out, self.len / 2) {
-            self.packed = Some(out.into());
+        let most = self.len / if origin.is_some() { 16 } else { 2 };
+        self.resting = if bareapk_mem::pack(self.bytes(), &mut out, most) {
+            Some(Resting::Packed(out.into()))
+        } else {
+            origin.map(Resting::Origin)
+        };
+        if self.resting.is_some() {
             self.words = Box::default();
         }
     }
 
-    fn unpack(&mut self) {
-        if let Some(packed) = self.packed.take() {
-            self.words = bytemuck::zeroed_slice_box(self.len.div_ceil(16));
-            let whole = bareapk_mem::unpack(&packed, self.bytes_mut());
-            debug_assert!(whole, "packed pixels come back");
-        }
+    fn wake(&mut self) {
+        let Some(resting) = self.resting.take() else { return };
+        self.words = bytemuck::zeroed_slice_box(self.len.div_ceil(16));
+        let whole = match resting {
+            Resting::Packed(packed) => bareapk_mem::unpack(&packed, self.bytes_mut()),
+            Resting::Origin(origin) => origin().is_some_and(|made| {
+                let (made, own) = (made.read(), self.bytes_mut());
+                let same = made.bytes().len() == own.len();
+                if same {
+                    own.copy_from_slice(made.bytes());
+                }
+                same
+            }),
+        };
+        debug_assert!(whole, "resting pixels come back");
     }
 }
 
@@ -104,9 +141,9 @@ const WORTH: usize = 16 << 10;
 /// The large bitmaps of the process.
 static LARGE: Mutex<Vec<Weak<Memory>>> = Mutex::new(Vec::new());
 
-/// Packs the pixels of all bitmaps and drops their smaller copies. For a time when nothing is drawn. The next use of a bitmap
-/// brings its pixels back.
-pub fn pack_bitmaps() {
+/// Packs or drops the pixels of all bitmaps, and drops their smaller copies. For a time when nothing is drawn. The next use of a
+/// bitmap brings its pixels back.
+pub fn rest_bitmaps() {
     let all: Vec<Arc<Memory>> = {
         let mut list = LARGE.lock();
         list.retain(|m| m.strong_count() > 0);
@@ -118,19 +155,28 @@ pub fn pack_bitmaps() {
         if let Some(mut pixels) = memory.pixels.try_write()
             && !memory.lent.load(Ordering::SeqCst)
         {
-            pixels.pack();
+            let origin = memory.origin.lock().clone();
+            let now = memory.generation.load(Ordering::Acquire);
+            pixels.rest(origin.filter(|(of, _)| *of == now).map(|(_, origin)| origin));
         }
     }
 }
 
 /// What all clones of a bitmap share.
-#[derive(Debug)]
 struct Memory {
     pixels: Arc<RwLock<PixelBuf>>,
     generation: AtomicU32,
     /// Somebody has the address of the pixels, so they stay where they are.
     lent: AtomicBool,
     levels: Mutex<Option<(u32, Arc<Vec<Bitmap>>)>>,
+    /// How to make the pixels again, and the generation that they had.
+    origin: Mutex<Option<(u32, Origin)>>,
+}
+
+impl std::fmt::Debug for Memory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Memory").field("pixels", &self.pixels).finish_non_exhaustive()
+    }
 }
 
 pub type PixelsRead = ArcRwLockReadGuard<RawRwLock, PixelBuf>;
@@ -164,6 +210,7 @@ impl Bitmap {
             generation: AtomicU32::new(0),
             lent: AtomicBool::new(false),
             levels: Mutex::default(),
+            origin: Mutex::default(),
         });
         if size as usize >= WORTH {
             let mut list = LARGE.lock();
@@ -230,21 +277,27 @@ impl Bitmap {
     /// Locks the pixels for reading. Several readers may hold the lock, also on one thread.
     pub fn read(&self) -> PixelsRead {
         let pixels = self.memory.pixels.read_arc_recursive();
-        if pixels.packed.is_none() {
+        if pixels.resting.is_none() {
             return pixels;
         }
         drop(pixels);
         let mut pixels = self.memory.pixels.write_arc();
-        pixels.unpack();
+        pixels.wake();
         ArcRwLockWriteGuard::downgrade(pixels)
     }
 
     /// Locks the pixels for writing and counts a change.
     pub fn write(&self) -> PixelsWrite {
         let mut w = self.memory.pixels.write_arc();
-        w.unpack();
+        w.wake();
         self.notify_changed();
         w
+    }
+
+    /// Says how the present pixels can be made again. Then they need no memory while nobody uses them. A change of the pixels
+    /// ends this.
+    pub fn set_origin(&self, again: impl Fn() -> Option<Bitmap> + Send + Sync + 'static) {
+        *self.memory.origin.lock() = Some((self.generation(), Arc::new(again)));
     }
 
     /// The address of the pixels, for guest code that locks them. It stays valid while a clone lives.
@@ -474,7 +527,10 @@ mod tests {
             let mut w = b.write();
             w.bytes_mut()[..40_000].fill(7);
         };
-        let packed = |b: &Bitmap| b.memory.pixels.read().packed.as_ref().map(|p| p.len());
+        let packed = |b: &Bitmap| match &b.memory.pixels.read().resting {
+            Some(Resting::Packed(p)) => Some(p.len()),
+            _ => None,
+        };
         let (plain, lent, used) = (
             Bitmap::new(ImageInfo::rgba(300, 200)).unwrap(),
             Bitmap::new(ImageInfo::rgba(300, 200)).unwrap(),
@@ -486,14 +542,14 @@ mod tests {
         let before = plain.converted(*plain.info()).unwrap();
         let generation = plain.generation();
         // Other tests use the list at the same time, so a bitmap of theirs can hold a lock, but none of these.
-        pack_bitmaps();
+        rest_bitmaps();
         assert!(packed(&plain).is_some_and(|len| len < 2000), "{:?}", packed(&plain));
         assert_eq!((packed(&lent), packed(&used)), (None, None));
         drop(reader);
         assert_eq!(plain.allocation(), 240_000);
         assert!(plain.same_as(&before) && packed(&plain).is_none());
         assert_eq!((lent.address(), plain.generation()), (address, generation));
-        pack_bitmaps();
+        rest_bitmaps();
         plain.write().bytes_mut()[0] = 1;
         assert_eq!((plain.read().bytes()[0], plain.read().bytes()[1]), (1, 7));
         // Noise stays as it is.
@@ -503,8 +559,33 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (seed >> 16) as u8
         });
-        pack_bitmaps();
+        rest_bitmaps();
         assert_eq!(packed(&noise), None);
+    }
+
+    #[test]
+    fn noise_is_made_again() {
+        fn noise() -> Option<Bitmap> {
+            let b = Bitmap::new(ImageInfo::rgba(100, 100))?;
+            let mut seed = 7u32;
+            b.write().bytes_mut().fill_with(|| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            });
+            Some(b)
+        }
+        let is_gone = |b: &Bitmap| matches!(b.memory.pixels.read().resting, Some(Resting::Origin(_)));
+        let (kept, changed) = (noise().unwrap(), noise().unwrap());
+        [&kept, &changed].into_iter().for_each(|b| b.set_origin(noise));
+        changed.write().bytes_mut()[5] ^= 1;
+        rest_bitmaps();
+        assert!(is_gone(&kept) && !is_gone(&changed));
+        assert!(kept.same_as(&noise().unwrap()) && !changed.same_as(&noise().unwrap()));
+        assert!(!is_gone(&kept));
+        // The first change after a rest has all the other pixels.
+        rest_bitmaps();
+        kept.write().bytes_mut()[5] ^= 1;
+        assert!(kept.same_as(&changed));
     }
 
     #[test]

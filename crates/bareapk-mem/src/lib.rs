@@ -21,7 +21,7 @@ mod store;
 
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
-pub use file::release_files;
+pub use file::{is_in_file, release_files};
 #[cfg(not(target_family = "wasm"))]
 pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
 #[cfg(not(target_family = "wasm"))]

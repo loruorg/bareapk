@@ -69,7 +69,7 @@ impl Drop for MappedFile {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use clean::release_files;
+pub use clean::{is_in_file, release_files};
 
 #[cfg(not(target_family = "wasm"))]
 mod clean {
@@ -87,6 +87,13 @@ mod clean {
         if let Some(i) = all.iter().position(|m| *m == (start as usize, len)) {
             all.swap_remove(i);
         }
+    }
+
+    /// Whether these bytes lie in a mapped file, so that they cost nothing to keep.
+    pub fn is_in_file(bytes: &[u8]) -> bool {
+        let (start, end) = (bytes.as_ptr() as usize, bytes.as_ptr() as usize + bytes.len());
+        let all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+        all.iter().any(|(at, len)| *at <= start && end <= at + len)
     }
 
     /// Takes the pages of all mapped files, and of the code of this program, out of the memory of this process. They stay in
@@ -165,6 +172,7 @@ mod tests {
             assert!(resident() < 1 << 20, "{} of {before} bytes stay", resident());
         }
         assert!(*file == contents[..]);
+        assert!(is_in_file(&file[100..200]) && !is_in_file(&contents[..10]));
         drop(file);
         std::fs::write(&path, b"").unwrap();
         assert!(MappedFile::open(&path).unwrap().is_empty());

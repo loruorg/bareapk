@@ -82,6 +82,6 @@ fn give_up(vm: &Vm) {
     natives::database::release_memory(vm);
     bareapk_gfx::canvas::clear_glyph_cache();
     bareapk_gfx::text::clear_cache();
-    bareapk_gfx::bitmap::pack_bitmaps();
+    bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_files();
 }
