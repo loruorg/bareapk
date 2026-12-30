@@ -422,6 +422,8 @@ impl<'a> Player<'a> {
     fn clear(&mut self, arguments: &Value) -> Outcome {
         let node = self.do_action("wait_for", arguments)?;
         self.do_action("tap", arguments)?;
+        // Some fields get the focus only with the next frame, and before that no key.
+        self.settle();
         let count = node["text"].as_str().unwrap_or_default().chars().count();
         // The end of the text, wherever the tap has put the cursor.
         self.do_action("press_key", &json!({ "key": "123" }))?;

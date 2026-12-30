@@ -190,7 +190,8 @@ pub(crate) fn start(
     let device = Device::new(&options, image.api);
     let app_locales =
         std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
-    device.change(|state| state.app_locales = app_locales);
+    let app_theme = crate::services::power::kept_theme(&options.profile);
+    device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
     let app =
         InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;

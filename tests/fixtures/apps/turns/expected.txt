@@ -58,5 +58,5 @@ Turns: below onStop
 > {"request":"send","component":".Doorway"}
 Turns: doorway ends true
 Turns: doorway ends true
-Turns: handles changed 411x842 portrait night en-GB Turns 0
+Turns: handles changed 411x842 portrait day de-DE Dreht sich 0
 Turns: handles focus

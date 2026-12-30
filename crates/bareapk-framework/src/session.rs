@@ -137,6 +137,11 @@ impl Session {
         {
             process.freeze();
         }
+        // What the system keeps for the app goes too. Most apps have neither of the two files.
+        let profile = &self.options.profile;
+        for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
+            let _ = std::fs::remove_file(file);
+        }
         let erased = crate::files::remove_all(vm.os(), &self.app.data_dir());
         self.end(ExitReason::Stopped);
         erased
