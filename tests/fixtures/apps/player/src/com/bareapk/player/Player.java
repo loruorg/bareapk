@@ -5,6 +5,7 @@ import android.media.AudioAttributes;
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.media.SoundPool;
 import android.os.Bundle;
 import android.os.Handler;
@@ -215,19 +216,20 @@ public class Player extends Activity {
 
     /** A file on a web server that gives any part of it. */
     private void web() throws IOException {
-        byte[] data = tone(3000);
+        byte[] tone = tone(3000);
         ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"));
         new Thread(() -> {
             while (true) {
                 try (Socket s = server.accept()) {
                     BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
                     int from = 0;
-                    boolean live = false;
+                    String path = "";
                     for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
-                        live |= line.startsWith("GET /live");
+                        if (line.startsWith("GET ")) path = line.split(" ")[1];
                         if (line.toLowerCase().startsWith("range: bytes=")) from = Integer.parseInt(line.substring(13).split("-")[0]);
                     }
-                    if (live) {
+                    byte[] data = path.equals("/film/list.m3u8") ? LIST.getBytes() : path.equals("/film/part.aac") ? part : tone;
+                    if (path.startsWith("/live")) {
                         // A stream without an end, which is as fast as its sound.
                         s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: audio/x-wav\r\nConnection: close\r\n\r\n".getBytes());
                         s.getOutputStream().write(data, 0, 40);
@@ -272,6 +274,10 @@ public class Player extends Activity {
         MediaPlayer p = new MediaPlayer();
         p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/live.wav");
         long asked = System.nanoTime();
+        p.setOnErrorListener((m, what, extra) -> {
+            log("live error " + what + " " + extra);
+            return true;
+        });
         p.setOnPreparedListener(m -> {
             m.start();
             // A second of sound was not sent yet when the first of it is heard.
@@ -279,13 +285,51 @@ public class Player extends Activity {
             main.postDelayed(() -> {
                 log("live " + early + " plays " + (m.isPlaying() && m.getCurrentPosition() > 100));
                 m.release();
-                try {
-                    server.close();
-                } catch (IOException e) {
-                    log("server " + e);
-                }
-                step(this::pool);
+                step(() -> list(server));
             }, 700);
+        });
+        p.prepareAsync();
+    }
+
+    private static final String LIST = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+            + "#EXTINF:0.5,\npart.aac\n#EXTINF:0.5,\npart.aac\n#EXTINF:0.5,\n../film/part.aac\n#EXT-X-ENDLIST\n";
+    private volatile byte[] part;
+
+    /** A list of files that play as one. */
+    private void list(ServerSocket server) throws Exception {
+        File file = new File(getFilesDir(), "part.aac");
+        MediaRecorder r = new MediaRecorder(this);
+        r.setAudioSource(MediaRecorder.AudioSource.MIC);
+        r.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS);
+        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        r.setAudioSamplingRate(44100);
+        r.setOutputFile(file);
+        r.prepare();
+        r.start();
+        Thread.sleep(500);
+        r.stop();
+        r.release();
+        part = Files.readAllBytes(file.toPath());
+        MediaPlayer p = new MediaPlayer();
+        p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/film/list.m3u8");
+        p.setOnErrorListener((m, what, extra) -> {
+            log("list error " + what + " " + extra);
+            return true;
+        });
+        p.setOnPreparedListener(m -> {
+            log("list " + m.getDuration());
+            started = System.nanoTime();
+            m.start();
+        });
+        p.setOnCompletionListener(m -> {
+            log("list is over in " + near(1500));
+            m.release();
+            try {
+                server.close();
+            } catch (IOException e) {
+                log("server " + e);
+            }
+            step(this::pool);
         });
         p.prepareAsync();
     }
