@@ -27,6 +27,7 @@ const RETRIES: usize = 50;
 struct Database {
     connection: Arc<Mutex<Connection>>,
     interrupt: Interrupt,
+    loaded: collations::Loaded,
 }
 
 /// All open connections.
@@ -80,10 +81,10 @@ fn open(
     let opened = env.blocking(|| {
         let mut connection = Connection::open_with(files, &path, Flags { mode, auto_vacuum: AUTO_VACUUM })?;
         connection.set_busy_timeout(BUSY);
-        collations::register(&mut connection, env.vm(), &locale)?;
-        Ok::<_, Error>(connection)
+        let loaded = collations::register(&mut connection, env.vm(), &locale)?;
+        Ok::<_, Error>((connection, loaded))
     });
-    let connection = opened.map_err(|e| {
+    let (connection, loaded) = opened.map_err(|e| {
         let unknown = Error::new(e.code, "unknown error");
         throw(env, &unknown, "Could not open database")
     })?;
@@ -95,7 +96,7 @@ fn open(
     let connection = Arc::new(Mutex::new(connection));
     let connections = env.vm().extension::<Connections>();
     connections.0.lock().push(Arc::downgrade(&connection));
-    Ok(Peer::new(env, Database { connection, interrupt }))
+    Ok(Peer::new(env, Database { connection, interrupt, loaded }))
 }
 
 /// Gives a function of the app to the database.
@@ -219,7 +220,9 @@ fn run(
     };
     let result = env.blocking(|| {
         let params = statement.params.lock().clone();
-        db.connection.lock().run(&mut statement.statement.lock(), &params, &mut each)
+        let mut connection = db.connection.lock();
+        connection.run(&mut statement.statement.lock(), &params, &mut each)?;
+        collations::add_loaded(&mut connection, &db.loaded)
     });
     result.map_err(|e| throw(env, &e, ""))
 }

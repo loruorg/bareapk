@@ -185,6 +185,11 @@ pub trait Device: Send + Sync {
     /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
     fn content(&self, question: Content) -> Result<Vec<Row>, String>;
 
+    /// What the app says about its open databases, with the connections of each.
+    fn databases(&self) -> String {
+        String::new()
+    }
+
     /// Ends the app and deletes its data.
     fn clear_data(&self) -> Result<(), String>;
 

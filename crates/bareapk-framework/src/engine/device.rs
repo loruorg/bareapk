@@ -200,6 +200,10 @@ impl Device for App {
         self.runtime().content(question)
     }
 
+    fn databases(&self) -> String {
+        self.runtime().databases()
+    }
+
     fn clear_data(&self) -> Result<(), String> {
         self.runtime().clear_data()
     }

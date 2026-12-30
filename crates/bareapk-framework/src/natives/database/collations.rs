@@ -8,12 +8,14 @@ use bareapk_sql::{Collation, Connection, Error, Result, Value};
 use bareapk_vm::{Env, Ref, Vm};
 use icu_collator::options::{CollatorOptions, Strength};
 use icu_collator::{CollatorBorrowed, CollatorPreferences};
+use parking_lot::Mutex;
 
 const PHONES: &str = "android/telephony/PhoneNumberUtils";
 
 fn by_language(name: &str, locale: &str, strength: Option<Strength>) -> Result<Collation> {
-    let locale =
-        locale.replace('_', "-").parse::<icu_locale::Locale>().unwrap_or(icu_locale::Locale::UNKNOWN);
+    // `zh@collation=stroke` is the older form of `zh-u-co-stroke`.
+    let locale = locale.replace('_', "-").replace("@collation=", "-u-co-");
+    let locale = locale.parse::<icu_locale::Locale>().unwrap_or(icu_locale::Locale::UNKNOWN);
     let mut options = CollatorOptions::default();
     options.strength = strength;
     let collator = CollatorBorrowed::try_new(CollatorPreferences::from(&locale), options)
@@ -29,6 +31,18 @@ fn by_language(name: &str, locale: &str, strength: Option<Strength>) -> Result<C
 pub(super) fn localized(connection: &mut Connection, locale: &str) -> Result<()> {
     connection.add_collation(by_language("LOCALIZED", locale, Some(Strength::Primary))?);
     Ok(())
+}
+
+/// Orders of texts that a statement has asked for with `icu_load_collation`: the locale and the new name.
+pub(super) type Loaded = Arc<Mutex<Vec<(String, String)>>>;
+
+/// Adds the orders that the last statement has asked for.
+pub(super) fn add_loaded(connection: &mut Connection, loaded: &Loaded) -> Result<()> {
+    let new = std::mem::take(&mut *loaded.lock());
+    new.iter().try_for_each(|(locale, name)| {
+        connection.add_collation(by_language(name, locale, None)?);
+        Ok(())
+    })
 }
 
 /// Runs Java code from the inside of a statement.
@@ -79,8 +93,16 @@ fn delete_file(os: &Os, path: &str) -> Value {
 }
 
 /// Adds all functions that each connection of Android has.
-pub(super) fn register(connection: &mut Connection, vm: &Arc<Vm>, locale: &str) -> Result<()> {
+pub(super) fn register(connection: &mut Connection, vm: &Arc<Vm>, locale: &str) -> Result<Loaded> {
     connection.use_unicode();
+    let loaded = Loaded::default();
+    let new = loaded.clone();
+    connection.add_function("icu_load_collation", Some(2), false, move |a| {
+        if let (Some(locale), Some(name)) = (text_of(&a[0]), text_of(&a[1])) {
+            new.lock().push((locale, name));
+        }
+        Ok(Value::Null)
+    });
     connection.add_collation(by_language("UNICODE", locale, None)?);
     for count in 2..=4 {
         let vm = Arc::downgrade(vm);
@@ -103,5 +125,5 @@ pub(super) fn register(connection: &mut Connection, vm: &Arc<Vm>, locale: &str) 
     connection.add_function("_DELETE_FILE", Some(1), false, move |a| {
         Ok(text_of(&a[0]).map_or(Value::Null, |path| delete_file(&os, &path)))
     });
-    Ok(())
+    Ok(loaded)
 }

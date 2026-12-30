@@ -132,7 +132,12 @@ impl Connection {
                 self.reading(|c| Ok(one(c.core.dbs[db].pager.page_size as i64)))?
             }
             "page_count" => self.reading(|c| Ok(one(i64::from(c.core.dbs[db].pager.count()))))?,
-            "max_page_count" => one(4_294_967_294_i64),
+            "max_page_count" => {
+                if let Some(count) = value.map(number).filter(|count| *count > 0) {
+                    self.core.dbs[db].pager.set_max_pages(count);
+                }
+                self.reading(|c| Ok(one(i64::from(c.core.dbs[db].pager.max_pages()))))?
+            }
             "cache_size" => {
                 let pager = &mut self.core.dbs[db].pager;
                 let Some(value) = value else { return Ok(one(pager.cache_setting)) };

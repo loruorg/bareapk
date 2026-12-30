@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_control::{Engine, ExitReason, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_os::Os;
+use bareapk_os::abi::MFD_CLOEXEC;
+use bareapk_os::{Errno, Os};
 use bareapk_shell::{ActivityState, App, Content, Device, Row, Shell, Streams, User};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -202,6 +203,28 @@ fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
     }
 }
 
+/// Lets the app write about its databases into a file, and reads it.
+fn databases(env: &Env) -> Result<String, Thrown> {
+    let os = env.vm().os();
+    let fail = |e: Errno| env.throw_io(e.message());
+    let file = os.memfd_create("dbinfo", MFD_CLOEXEC).map_err(fail)?;
+    let result = (|| {
+        let types = "(I)Landroid/os/ParcelFileDescriptor;";
+        let copy: Ref = env.call_static("android/os/ParcelFileDescriptor", "fromFd", types, (file,))?;
+        let thread = activity::stack(env).thread(env);
+        let types = "(Landroid/os/ParcelFileDescriptor;[Ljava/lang/String;)V";
+        env.call::<()>(thread, "dumpDbInfo", types, (copy, env.new_string_array::<&str>(&[])?))?;
+        let size = os.fstat(file).map_err(fail)?.size.clamp(0, MOST_OUTPUT as i64) as usize;
+        let mut text = vec![0; size];
+        let count = os.pread(file, &mut text, 0).map_err(fail)?;
+        text.truncate(count);
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    })();
+    // Nothing was written to it that anybody else needs.
+    let _ = os.close(file);
+    result
+}
+
 impl Runtime {
     fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
@@ -313,6 +336,10 @@ impl Device for Runtime {
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {
         self.on_main(move |env| as_shell(|| ask_provider(env, question))).map_err(|e| e.message)
+    }
+
+    fn databases(&self) -> String {
+        self.on_main(databases).unwrap_or_default()
     }
 
     fn clear_data(&self) -> Result<(), String> {

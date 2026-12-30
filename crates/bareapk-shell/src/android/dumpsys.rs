@@ -13,6 +13,7 @@ const NAMES: [&str; 14] = [
     "alarm",
     "battery",
     "cpuinfo",
+    "dbinfo",
     "deviceidle",
     "display",
     "gfxinfo",
@@ -120,6 +121,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             Some(name) => package(env, name),
             None => package(env, &env.device.app().package),
         },
+        "dbinfo" => databases(env, &words),
         "meminfo" => memory(env, &words),
         "gfxinfo" => graphics(env),
         "cpuinfo" => {
@@ -318,6 +320,17 @@ pub(super) fn package(env: &Env, name: &str) -> String {
         }
     }
     out
+}
+
+fn databases(env: &Env, words: &[&str]) -> String {
+    let own = env.device.packages();
+    let named = words.iter().find(|w| !w.starts_with('-'));
+    if let Some(name) = named.filter(|name| !own.iter().any(|p| p.package == **name)) {
+        return format!("No process found for: {name}\n");
+    }
+    let (name, pid) = (&own[0].package, env.os().getpid());
+    let text = env.device.databases();
+    format!("Applications Database Info:\n\n** Database info for pid {pid} [{name}] **\n{text}\n")
 }
 
 fn stats(env: &Env) -> Stats {
