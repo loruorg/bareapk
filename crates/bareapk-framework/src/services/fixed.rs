@@ -29,6 +29,8 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
         "game" => service.method("isAngleEnabled", never).method("notifyGraphicsEnvironmentSetup", no),
+        // The device has nothing that vibrates.
+        "vibrator_manager" => service.method("vibrate", no).method("cancelVibrate", no),
         "textservices" => {
             service.method("getCurrentSpellCheckerSubtype", nothing).method("isSpellCheckerEnabled", never)
         }
