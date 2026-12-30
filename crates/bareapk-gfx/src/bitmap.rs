@@ -213,7 +213,12 @@ impl Bitmap {
 
     /// Fills everything with one colour, given in sRGB.
     pub fn erase(&self, color: Color) {
-        let c = Xform::new(&ColorSpace::SRGB, &self.info.space).color(color);
+        self.erase_in(color, &ColorSpace::SRGB);
+    }
+
+    /// Fills everything with one colour of a space.
+    pub fn erase_in(&self, color: Color, space: &ColorSpace) {
+        let c = Xform::new(space, &self.info.space).color(color);
         let c = match self.info.alpha {
             AlphaType::Unpremultiplied => [c.r, c.g, c.b, c.a],
             AlphaType::Premultiplied => c.premultiplied(),

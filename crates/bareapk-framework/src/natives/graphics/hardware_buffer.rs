@@ -66,6 +66,9 @@ fn of_bitmap(env: &Env, b: Peer<BitmapPeer>) -> Result<Ref, Thrown> {
     // `USAGE_GPU_SAMPLED_IMAGE`
     const USAGE: i64 = 0x100;
     let bitmap = b.live(env)?;
+    if !b.0.lock().hardware {
+        return Err(env.throw_state("Hardware config is only supported config in Bitmap_getHardwareBuffer"));
+    }
     let buffer = BufferPeer {
         format: number_of(bitmap.info().format),
         width: bitmap.width() as i32,

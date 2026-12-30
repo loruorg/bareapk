@@ -50,7 +50,7 @@ impl NinePatch {
                 Order::Memory => u32::from_le_bytes(b),
             })
         };
-        let [_, x, y, c] = *bytes.first_chunk::<4>()?;
+        let [_, x, y, c] = *bytes.first_chunk::<HEADER>()?.first_chunk::<4>()?;
         let [x, y, c] = [x, y, c].map(usize::from);
         let numbers = |from: usize, count: usize| {
             (0..count).map(|i| word(HEADER + (from + i) * 4)).collect::<Option<Vec<u32>>>()

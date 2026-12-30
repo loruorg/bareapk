@@ -1,7 +1,7 @@
 //! The pixels of a `Bitmap`: single colors, arrays, buffers and parcels.
 
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo, convert};
-use bareapk_gfx::color::{Color, ColorSpace, Transfer, Xform};
+use bareapk_gfx::color::{Color, ColorSpace, Transfer};
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::raster::{PixelFormat, f32_to_f16};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
@@ -73,7 +73,11 @@ pub(super) fn write_colors(
 
 /// A part of a bitmap as colors of Java.
 fn read_colors(bitmap: &Bitmap, [x, y, width, height]: [usize; 4]) -> Vec<i32> {
-    let info = *bitmap.info();
+    let mut info = *bitmap.info();
+    if info.alpha == AlphaType::Opaque && info.format.has_alpha() {
+        // Apps see the alpha that they have written, although drawing ignores it.
+        info.alpha = AlphaType::Unpremultiplied;
+    }
     let from = ImageInfo { width: width as u32, height: height as u32, ..info };
     let start = y * bitmap.stride() + x * info.format.bytes();
     let mut bytes = vec![0; width * height * 4];
@@ -145,15 +149,15 @@ fn set_pixel(env: &Env, b: B, x: i32, y: i32, color: i32) -> Result<(), Thrown> 
     Ok(())
 }
 
-fn erase(env: &Env, b: B, color: Color) -> Result<(), Thrown> {
+fn erase(env: &Env, b: B, color: Color, space: &ColorSpace) -> Result<(), Thrown> {
     let bitmap = b.live(env)?;
-    env.blocking(|| bitmap.erase(color));
+    env.blocking(|| bitmap.erase_in(color, space));
     Ok(())
 }
 
 fn erase_long(env: &Env, b: B, space: Option<Peer<SpacePeer>>, long: i64) -> Result<(), Thrown> {
     let space = space.map_or(ColorSpace::SRGB, |s| s.0);
-    erase(env, b, Xform::new(&space, &ColorSpace::SRGB).color(color(long)))
+    erase(env, b, color(long), &space)
 }
 
 fn to_buffer(env: &Env, b: B, buffer: Ref) -> Result<(), Thrown> {
@@ -208,8 +212,14 @@ fn write_parcel(env: &Env, b: B, density: i32, to: Ref) -> Result<bool, Thrown> 
         AlphaType::Premultiplied => 2,
         AlphaType::Unpremultiplied => 3,
     };
-    let flags = i32::from(state.immutable) | i32::from(state.hardware) << 1;
-    for number in [flags, format_number(info.format), alpha, info.width as i32, info.height as i32, density] {
+    for number in [
+        i32::from(state.immutable),
+        format_number(info.format),
+        alpha,
+        info.width as i32,
+        info.height as i32,
+        density,
+    ] {
         parcel.write_i32(number);
     }
     let t = info.space.transfer;
@@ -224,7 +234,7 @@ fn write_parcel(env: &Env, b: B, density: i32, to: Ref) -> Result<bool, Thrown> 
 fn read_parcel(env: &Env, from: Ref) -> Result<Ref, Thrown> {
     let broken = || env.throw("android/os/BadParcelableException", "the parcel has no bitmap here");
     let parcel = parcel::of_object(env, from)?;
-    let [flags, format, alpha, width, height, density] = std::array::from_fn(|_| parcel.read_i32());
+    let [immutable, format, alpha, width, height, density] = std::array::from_fn(|_| parcel.read_i32());
     let numbers: [f32; 16] = std::array::from_fn(|_| parcel.read_f32());
     let [g, a, b, c, d, e, f, ..] = numbers;
     let to_xyz = std::array::from_fn(|i| numbers[i + 7]);
@@ -246,18 +256,17 @@ fn read_parcel(env: &Env, from: Ref) -> Result<Ref, Thrown> {
         return Err(broken());
     }
     let bitmap = Bitmap::from_bytes(info, &bytes).ok_or_else(|| no_memory(env, width, height))?;
-    let how = NewBitmap {
-        mutable: flags & 1 == 0,
-        hardware: flags & 2 != 0,
-        density: Some(density),
-        ..NewBitmap::default()
-    };
+    // The pixels of hardware bitmaps come out as usual ones.
+    let mutable = immutable == 0;
+    let how = NewBitmap { mutable, shared: !mutable, density: Some(density), ..NewBitmap::default() };
     new_object(env, bitmap, how)
 }
 
 pub(super) fn register(reg: &mut Registry) {
     reg.class("android/graphics/Bitmap")
-        .method("nativeErase", "(JI)V", |env: &Env, b: B, c: i32| erase(env, b, Color::from_argb(c as u32)))
+        .method("nativeErase", "(JI)V", |env: &Env, b: B, c: i32| {
+            erase(env, b, Color::from_argb(c as u32), &ColorSpace::SRGB)
+        })
         .method("nativeErase", "(JJJ)V", erase_long)
         .method("nativeGetPixel", "(JII)I", get_pixel)
         .method("nativeGetColor", "(JII)J", get_color)

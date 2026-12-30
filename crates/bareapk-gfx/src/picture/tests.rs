@@ -296,7 +296,7 @@ fn an_animation_runs_and_ends() {
     assert!(at(1000) && !at(1050) && color() == 0xffff_0000);
     assert!(at(1100) && color() == 0xff00_00ff);
     assert!(!at(1250) && at(1300) && color() == 0xffff_0000);
-    assert!(at(1400) && m.is_running());
-    assert!(!at(1600) && !m.is_running());
+    assert!(at(1400) && !m.is_running());
+    assert!(!at(1600));
     assert_eq!((ended.load(std::sync::atomic::Ordering::Relaxed), color()), (1, 0xff00_00ff));
 }

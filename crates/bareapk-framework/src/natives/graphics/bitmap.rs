@@ -64,9 +64,41 @@ pub(crate) struct BitmapPeer(pub(super) Mutex<State>);
 pub(super) struct State {
     /// None after `recycle`.
     pub bitmap: Option<Bitmap>,
+    /// What was true when `recycle` came. Apps can ask for it later.
+    last: Option<Facts>,
     pub immutable: bool,
     pub hardware: bool,
+    /// Its pixels were made for sending to other processes.
+    pub shared: bool,
     pub gainmap: Option<Arc<Gainmap>>,
+}
+
+/// What a bitmap knows about itself without its pixels.
+#[derive(Clone, Copy)]
+struct Facts {
+    info: ImageInfo,
+    stride: usize,
+    allocation: usize,
+    generation: u32,
+    mipmaps: bool,
+}
+
+impl State {
+    fn facts(&self) -> Option<Facts> {
+        let of = |b: &Bitmap| Facts {
+            info: *b.info(),
+            stride: b.stride(),
+            allocation: b.allocation(),
+            generation: b.generation(),
+            mipmaps: b.mipmaps,
+        };
+        self.bitmap.as_ref().map(of).or(self.last)
+    }
+
+    fn recycle(&mut self) {
+        self.last = self.facts();
+        self.bitmap = None;
+    }
 }
 
 /// How a new `Bitmap` object of Java begins.
@@ -74,6 +106,7 @@ pub(super) struct State {
 pub(crate) struct NewBitmap {
     pub mutable: bool,
     pub hardware: bool,
+    pub shared: bool,
     /// 0 for the density of the display.
     pub density: Option<i32>,
     pub nine_patch: Option<Ref>,
@@ -97,16 +130,26 @@ impl BitmapPeer {
         }
     }
 
+    fn facts(&self) -> Option<Facts> {
+        self.0.lock().facts()
+    }
+
     fn info(&self) -> Option<ImageInfo> {
-        self.0.lock().bitmap.as_ref().map(|b| *b.info())
+        self.facts().map(|f| f.info)
     }
 }
 
 /// Makes the Java object for a bitmap.
 pub(crate) fn new_object(env: &Env, bitmap: Bitmap, how: NewBitmap) -> Result<Ref, Thrown> {
     let info = *bitmap.info();
-    let state =
-        State { bitmap: Some(bitmap), immutable: !how.mutable, hardware: how.hardware, gainmap: how.gainmap };
+    let state = State {
+        bitmap: Some(bitmap),
+        last: None,
+        immutable: !how.mutable,
+        hardware: how.hardware,
+        shared: how.shared,
+        gainmap: how.gainmap,
+    };
     let peer = Peer::new(env, BitmapPeer(Mutex::new(state)));
     let premultiplied = info.alpha != AlphaType::Unpremultiplied;
     env.new_object(
@@ -200,7 +243,7 @@ fn frozen_copy(env: &Env, from: Peer<BitmapPeer>, config: Option<i32>) -> Result
     let format = config.map_or(bitmap.info().format, |c| Config::from_number(c).format());
     let made = env.blocking(|| copy_as(&bitmap, format));
     let made = made.ok_or_else(|| no_memory(env, bitmap.width(), bitmap.height()))?;
-    new_object(env, made, NewBitmap::default())
+    new_object(env, made, NewBitmap { shared: true, ..NewBitmap::default() })
 }
 
 fn reconfigure(
@@ -315,12 +358,10 @@ fn register_making(reg: &mut Registry) {
             frozen_copy(env, b, Some(config))
         })
         .method("nativeCopyPreserveInternalConfig", "(J)Landroid/graphics/Bitmap;", |env: &Env, b: B| {
-            let state = b.0.lock().clone();
-            let bitmap = state.bitmap.ok_or_else(|| env.throw_state("this bitmap was recycled"))?;
-            new_object(env, bitmap, NewBitmap { hardware: state.hardware, ..NewBitmap::default() })
+            new_object(env, b.live(env)?, NewBitmap::default())
         })
         .method("nativeGetNativeFinalizer", "()J", |env: &Env| Peer::<BitmapPeer>::finalizer(env))
-        .method("nativeRecycle", "(J)V", |_: &Env, b: B| b.0.lock().bitmap = None)
+        .method("nativeRecycle", "(J)V", |_: &Env, b: B| b.0.lock().recycle())
         .method("nativeReconfigure", "(JIIIZ)V", reconfigure)
         .method("nativeCompress", "(JIILjava/io/OutputStream;[B)Z", compress)
         .method("nativeExtractAlpha", "(JJ[I)Landroid/graphics/Bitmap;", make_alpha);
@@ -332,16 +373,15 @@ fn is(b: &BitmapPeer, f: impl FnOnce(&ImageInfo) -> bool) -> bool {
 
 fn register_facts(reg: &mut Registry) {
     reg.class("android/graphics/Bitmap")
-        .method("nativeRowBytes", "(J)I", |_: &Env, b: B| b.get().map_or(0, |b| b.stride() as i32))
+        .method("nativeRowBytes", "(J)I", |_: &Env, b: B| b.facts().map_or(0, |f| f.stride as i32))
         .method("nativeGetAllocationByteCount", "(J)I", |_: &Env, b: B| {
-            b.get().map_or(0, |b| b.allocation() as i32)
+            b.facts().map_or(0, |f| f.allocation as i32)
         })
         .method("nativeConfig", "(J)I", |_: &Env, b: B| {
             let state = b.0.lock();
-            let format = state.bitmap.as_ref().map(|b| b.info().format);
-            if state.hardware { HARDWARE } else { format.map_or(0, number_of) }
+            if state.hardware { HARDWARE } else { state.facts().map_or(0, |f| number_of(f.info.format)) }
         })
-        .method("nativeGenerationId", "(J)I", |_: &Env, b: B| b.get().map_or(0, |b| b.generation() as i32))
+        .method("nativeGenerationId", "(J)I", |_: &Env, b: B| b.facts().map_or(0, |f| f.generation as i32))
         .method("nativeIsPremultiplied", "(J)Z", |_: &Env, b: B| {
             is(&b, |i| i.alpha == AlphaType::Premultiplied)
         })
@@ -363,11 +403,11 @@ fn register_facts(reg: &mut Registry) {
                 }
             });
         })
-        .method("nativeHasMipMap", "(J)Z", |_: &Env, b: B| b.get().is_some_and(|b| b.mipmaps))
+        .method("nativeHasMipMap", "(J)Z", |_: &Env, b: B| b.facts().is_some_and(|f| f.mipmaps))
         .method("nativeSetHasMipMap", "(JZ)V", |_: &Env, b: B, has: bool| b.change(|b| b.mipmaps = has))
         .method("nativeIsImmutable", "(J)Z", |_: &Env, b: B| b.0.lock().immutable)
         .method("nativeSetImmutable", "(J)V", |_: &Env, b: B| b.0.lock().immutable = true)
-        .method("nativeIsBackedByAshmem", "(J)Z", |_: &Env, _: B| false)
+        .method("nativeIsBackedByAshmem", "(J)Z", |_: &Env, b: B| b.0.lock().shared)
         .method("nativeGetAshmemFD", "(J)I", |_: &Env, _: B| -1)
         .method("nativePrepareToDraw", "(J)V", |_: &Env, _: B| {})
         .method("nativeIsSRGB", "(J)Z", |_: &Env, b: B| b.info().is_none_or(|i| i.space.is_srgb()))
@@ -381,6 +421,9 @@ fn register_facts(reg: &mut Registry) {
             b.change(|b| b.set_color_space(space.map_or(ColorSpace::SRGB, |s| s.0)));
         })
         .method("nativeSameAs", "(JJ)Z", |env: &Env, a: B, b: B| {
+            if a.0.lock().hardware != b.0.lock().hardware {
+                return false;
+            }
             let (Some(a), Some(b)) = (a.get(), b.get()) else { return false };
             env.blocking(|| a.same_as(&b))
         })
