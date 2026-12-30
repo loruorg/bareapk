@@ -1,4 +1,4 @@
-//! Providers of things that this device has none of, such as calls and calendars.
+//! Providers of things that this device has none of, such as calls.
 
 use bareapk_vm::{Env, Ref, Thrown};
 
@@ -7,11 +7,10 @@ use super::{Provider, Query, Uri, table};
 pub(super) struct Empty;
 
 pub(super) fn has(authority: &str) -> bool {
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 8] = [
         "call_log",
         "icc",
         "telephony",
-        "com.android.calendar",
         "user_dictionary",
         "com.android.voicemail",
         "com.android.blockednumber",

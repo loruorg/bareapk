@@ -1,0 +1,90 @@
+# A map of fruit trees. The answers of the servers come from this script.
+apk eu.quelltext.mundraub_237.apk
+sha256 3af7c0137c852c879c0d81e7f1aa6ebf3c12a167a2dfa6fa7a552aa886dc4bf9
+
+> start
+> wait_for text~=open the Privacy Policy
+> tap text=NO
+> wait_for id=fab
+> wait {"ms":4000}
+> picture map
+
+# The local dummy takes the plants in place of a server.
+> tap desc=More options
+> tap text=Settings
+> wait_for text=Offline Settings
+> scroll_to id=radioButton_dummy
+> tap id=radioButton_dummy
+> picture settings
+> press_key back
+> wait_for id=fab
+> tap id=fab
+> wait_for text~=Please add more information
+> tap id=button_plant_type
+> wait_for text=Apple
+> picture types
+> tap id=button_choose_plant_type
+> wait_for id=text_description
+> clear id=number_of_plants
+> type_text {"selector":"id=number_of_plants","text":"3"}
+> type_text {"selector":"id=text_description","text":"Three old trees"}
+> picture plant
+> tap id=button_map
+> wait_for_idle
+> wait {"ms":2000}
+> picture place
+> press_key back
+> wait_for id=button_save
+> tap id=button_save
+> wait_for text=contributors
+> picture saved
+> tap desc=More options
+> wait_for text=Find Places
+> picture menu
+> tap text=Find Places
+> wait_for_idle
+> picture places
+> press_key back
+> tap desc=More options
+> tap text=My Plants
+> wait_for text=3x Apple
+> picture mine
+> tap desc=More options
+> tap text=About
+> wait_for text=VIEW MIT
+> picture about
+> press_key back
+> tap desc=More options
+> tap text=Community Codex
+> wait_for_idle
+> picture rules
+> press_key back
+> tap desc=More options
+> tap text=Map
+> wait_for text=contributors
+> wait {"ms":1500}
+
+> rotate landscape
+> wait_for text=contributors
+> wait {"ms":1500}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=contributors
+> wait {"ms":1500}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=contributors
+> wait {"ms":1500}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=contributors
+> picture large
+
+> stop
+> start
+> wait_for text=contributors
+> tap desc=More options
+> tap text=My Plants
+> wait_for text=3x Apple

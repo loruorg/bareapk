@@ -32,6 +32,7 @@ pub(crate) mod category {
     pub const CONTROL: u8 = 15;
     pub const FORMAT: u8 = 16;
     pub const CONNECTOR: u8 = 22;
+    pub const CURRENCY: u8 = 25;
 }
 
 /// Bits of the second column of the property vectors.

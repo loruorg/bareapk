@@ -1,0 +1,95 @@
+# Leads through a training with timers.
+apk org.secuso.privacyfriendlycircuittraining_100.apk
+sha256 887104974726cfddbe247941e76301ef0d66f6d095cfdcc2d7ffee2695867ed4
+
+> start
+> wait_for text=Welcome!
+> tap text=NEXT
+> tap text=SKIP
+> wait_for text~=personalize
+> tap text=YES
+> tap text=Age
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"40"}
+> tap text=OK
+> find text=40
+< "text":"40"
+> tap text=Gender
+> tap text=female
+> find text=female
+< "text":"female"
+> press_key back
+
+# A short training: 10 seconds of work and 10 of rest, one set.
+> wait_for text=Please choose:
+> find id=main_workout_interval_time
+< "text":"01 : 00"
+> tap id=main_workout_interval_plus
+> find id=main_workout_interval_time
+< "text":"01 : 10"
+> tap id=main_workout_interval_minus
+> tap id=main_workout_interval_minus
+> tap id=main_workout_interval_minus
+> tap id=main_workout_interval_minus
+> tap id=main_workout_interval_minus
+> tap id=main_workout_interval_minus
+> find id=main_workout_interval_time
+< "text":"00 : 10"
+> tap id=main_sets_minus
+> tap id=main_sets_minus
+> tap id=main_sets_minus
+> tap id=main_sets_minus
+> tap id=main_sets_minus
+> find id=main_sets_amount
+< "text":"1"
+> picture choose
+> tap id=start_workout
+> wait_for text=START IN
+> find id=current_sets_info
+< "text":"Set: 1/1"
+> wait_for {"selector":"text=WORKOUT","timeout_ms":15000}
+> picture workout
+# A tap on the time stops it and starts it again.
+> tap id=workout_timer
+> tap id=workout_timer
+> wait_for {"selector":"text~=done","timeout_ms":20000}
+> picture done
+> tap text=Okay
+
+> tap desc=Open navigation drawer
+> tap text=Exercises
+> find id=exercise_name
+< "text":"Squat"
+< "text":"Pushup"
+> press_key back
+> tap desc=Open navigation drawer
+> tap text=Exercise Sets
+> find id=name
+< "text":"Example"
+> press_key back
+> tap desc=Open navigation drawer
+> tap text=Statistics
+> wait_for text=Statistics
+> picture statistics
+> press_key back
+> tap desc=Open navigation drawer
+> tap text=Help
+> press_key back
+> tap desc=Open navigation drawer
+> tap text=About
+> press_key back
+
+# The choices stay.
+> stop
+> start
+> find id=main_workout_interval_time
+< "text":"00 : 10"
+> rotate landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Please choose:
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Please choose:
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Please choose:

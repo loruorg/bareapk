@@ -49,3 +49,7 @@ pub use write::{BootDex, Info, Library, Source};
 
 /// Version of the folder format. A program must refuse a folder with a larger number.
 pub const FORMAT: u32 = 1;
+
+/// Number of the rules that choose the files of the folder. A program must refuse a folder with a smaller number. Add one when
+/// the runtime needs files that older folders do not have.
+pub const RULES: u32 = 1;

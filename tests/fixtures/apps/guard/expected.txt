@@ -1,0 +1,9 @@
+Guard: first 1*
+Guard: other 2*
+Guard: detached 2
+Guard: again 2 3*
+Guard: kept 2 3
+Guard: back 2 3*
+Guard: removed 2
+Guard: last 2 4*
+Guard: ended 2

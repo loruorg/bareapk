@@ -1,0 +1,42 @@
+# Shows the state of the character of an online game. The server of this script stands for the game.
+apk fr.bux.rollingdashboard_4.apk
+sha256 a0e8bcc7bcb83cb66b1dad5508becf64b15ea8b9535abb8264c370c2f58157c1
+serve https://rolling.example/account/current_character_id text/plain
+| 42
+serve https://rolling.example/character/42 application/json
+| {"id":"42","name":"Bruna","action_points":7.5,"max_action_points":24.0,"is_attack_ready":true,"is_defend_ready":false,"is_exhausted":false,"is_hunger":false,"is_thirsty":true,"is_tired":false,"is_vulnerable":true,"avatar_uuid":null}
+
+> start
+> wait_for text=Veuillez configurer votre compte
+> tap desc=More options
+> tap text=Settings
+> type_text {"selector":"id=text_input_server_address","text":"https://rolling.example"}
+> type_text {"selector":"id=text_input_user_name","text":"anna"}
+> type_text {"selector":"id=password_password","text":"secret"}
+> tap id=switch_thirst
+> tap id=button_save
+> wait {"ms":3000}
+> picture saved
+> wait_for text=Personnage : Bruna
+> find id=textView_character_ap
+< 7.5
+> requests
+< GET https://rolling.example/character/42
+> tap id=refresh_now
+> wait_for text~=moins d'une minute
+
+> stop
+> start
+> wait_for text=Personnage : Bruna
+> rotate landscape
+> wait_for text=Personnage : Bruna
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Personnage : Bruna
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Personnage : Bruna
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Personnage : Bruna
