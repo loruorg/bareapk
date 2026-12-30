@@ -1,0 +1,115 @@
+package com.bareapk.programs;
+
+import android.app.Activity;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.Bundle;
+import android.os.FileObserver;
+import android.provider.Settings;
+import android.util.Log;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+
+/** Programs that an app starts, and what the shell of the device does to it. */
+public class Programs extends Activity {
+    private FileObserver observer;
+
+    private static void log(String text) {
+        Log.i("Programs", text);
+    }
+
+    private static String read(InputStream in) throws IOException {
+        return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim().replace('\n', '|');
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        new Thread(() -> {
+            try {
+                run();
+            } catch (Exception e) {
+                log("failed " + Log.getStackTraceString(e));
+            }
+            runOnUiThread(this::watch);
+        }).start();
+    }
+
+    private void run() throws Exception {
+        Process one = Runtime.getRuntime().exec("echo one two");
+        log("out " + read(one.getInputStream()) + " code " + one.waitFor());
+        Process words = Runtime.getRuntime().exec(new String[] {"sh", "-c", "echo $A; echo err >&2; exit 3"},
+                new String[] {"A=b c"});
+        log("out " + read(words.getInputStream()) + " err " + read(words.getErrorStream()) + " code " + words.waitFor());
+        ProcessBuilder builder = new ProcessBuilder("sh", "-c", "pwd; echo err >&2").directory(getFilesDir());
+        builder.redirectErrorStream(true);
+        String both = read(builder.start().getInputStream());
+        log("both " + both.replace(getFilesDir().getPath(), "FILES"));
+        Process cat = Runtime.getRuntime().exec("tr a-z A-Z");
+        cat.getOutputStream().write("hello\nthere\n".getBytes());
+        cat.getOutputStream().close();
+        log("piped " + read(cat.getInputStream()) + " code " + cat.waitFor());
+        Process sleep = Runtime.getRuntime().exec("sleep 100");
+        log("waits " + sleep.waitFor(50, TimeUnit.MILLISECONDS) + " alive " + sleep.isAlive());
+        sleep.destroy();
+        log("killed " + sleep.waitFor());
+        try {
+            Runtime.getRuntime().exec("su");
+        } catch (IOException e) {
+            log("su: " + e.getMessage());
+        }
+        File file = new File(getFilesDir(), "out.txt");
+        new ProcessBuilder("sh", "-c", "seq 3").redirectOutput(file).start().waitFor();
+        log("file " + file.length());
+        Process prop = Runtime.getRuntime().exec("getprop ro.build.version.sdk");
+        log("sdk " + read(prop.getInputStream()));
+    }
+
+    private void watch() {
+        File folder = new File(getFilesDir(), "watched");
+        folder.mkdir();
+        observer = new FileObserver(folder, FileObserver.CREATE | FileObserver.CLOSE_WRITE | FileObserver.DELETE) {
+            @Override
+            public void onEvent(int event, String path) {
+                log("event " + (event & FileObserver.ALL_EVENTS) + " " + path);
+                if ((event & FileObserver.DELETE) != 0) {
+                    runOnUiThread(Programs.this::connect);
+                }
+            }
+        };
+        observer.startWatching();
+        File file = new File(folder, "a");
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(1);
+        } catch (IOException e) {
+            log("failed " + e);
+        }
+        file.delete();
+    }
+
+    private void connect() {
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        manager.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                log("network online " + (manager.getActiveNetwork() != null));
+            }
+
+            @Override
+            public void onLost(Network network) {
+                log("network lost " + (manager.getActiveNetwork() != null));
+            }
+        });
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        log("intent " + intent.getAction() + " " + intent.getIntExtra("n", 0) + " "
+                + Settings.System.getString(getContentResolver(), "a"));
+    }
+}

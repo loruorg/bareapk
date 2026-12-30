@@ -7,7 +7,8 @@ use bareapk_os::abi::*;
 use bareapk_os::{EpollEvent, Errno, Os, PollFd, Result};
 
 use super::files::{here, not_here};
-use super::{Answer, Args, ok};
+use super::{Answer, Args, ok, x86_64};
+use crate::abi::Abi;
 use crate::signal::UNBLOCKABLE;
 use crate::thread::Thread;
 use crate::user;
@@ -74,14 +75,26 @@ fn epoll_wait(t: &mut Thread, a: Args, timeout: Option<Duration>) -> Result<Answ
     let mut events = vec![EpollEvent::default(); max.min(1024) as usize];
     let n = with_mask(t, a[4], |os| os.epoll_wait(a[0] as i32, &mut events, timeout))?;
     for (i, e) in events[..n].iter().enumerate() {
-        // On arm64 the data begin at a multiple of 8.
-        user::write(a[1] + 16 * i as u64, [e.events as u64, e.data])?;
+        if t.abi() == Abi::X86_64 {
+            // Without a gap between both parts.
+            let parts = [e.events, e.data as u32, (e.data >> 32) as u32];
+            user::write(a[1] + 12 * i as u64, parts)?;
+        } else {
+            // On arm64 the data begin at a multiple of 8.
+            user::write(a[1] + 16 * i as u64, [e.events as u64, e.data])?;
+        }
     }
     Ok(n.into())
 }
 
-/// `pselect6` over `poll`.
-fn select(t: &mut Thread, a: Args) -> Result<Answer> {
+/// `pselect6` over `poll`. The last argument leads to a mask and its size.
+fn pselect(t: &mut Thread, a: Args) -> Result<Answer> {
+    let mask = if a[5] == 0 { 0 } else { user::read::<u64>(a[5])? };
+    let limit = time_limit(a[4])?;
+    select(t, a, limit, mask)
+}
+
+fn select(t: &mut Thread, a: Args, limit: Option<Duration>, mask: u64) -> Result<Answer> {
     let count = a[0] as i32;
     if !(0..=1024).contains(&count) {
         return Err(Errno::EINVAL);
@@ -102,9 +115,6 @@ fn select(t: &mut Thread, a: Args) -> Result<Answer> {
             fds.push(PollFd { fd, events: events as i16, revents: 0 });
         }
     }
-    let limit = time_limit(a[4])?;
-    // The last argument leads to a mask and its size.
-    let mask = if a[5] == 0 { 0 } else { user::read::<u64>(a[5])? };
     with_mask(t, mask, |os| os.poll(&mut fds, limit))?;
     if fds.iter().any(|p| p.revents as u32 & POLLNVAL != 0) {
         return Err(Errno::EBADF);
@@ -125,6 +135,28 @@ fn select(t: &mut Thread, a: Args) -> Result<Answer> {
         }
     }
     Ok(found.into())
+}
+
+/// `ppoll`, or `poll` without a mask.
+fn poll(t: &mut Thread, a: Args, limit: Option<Duration>, mask: u64) -> Result<Answer> {
+    if a[1] > 32768 {
+        return Err(Errno::EINVAL);
+    }
+    let mut fds = vec![];
+    for i in 0..a[1] {
+        let [fd, events] = user::read::<[i32; 2]>(a[0] + 8 * i)?;
+        fds.push(PollFd { fd, events: events as i16, revents: 0 });
+    }
+    let n = with_mask(t, mask, |os| os.poll(&mut fds, limit))?;
+    for (i, p) in fds.iter().enumerate() {
+        user::write(a[0] + 8 * i as u64 + 6, p.revents.to_le_bytes())?;
+    }
+    Ok(n.into())
+}
+
+/// A time of 0 milliseconds or more. A negative one is "for ever".
+fn millis(v: i32) -> Option<Duration> {
+    u64::try_from(v).ok().map(Duration::from_millis)
 }
 
 /// `struct flock`: type, whence, start, length.
@@ -185,13 +217,20 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             19 => ok(os.eventfd(a[0] as u32, i1)),
             20 => ok(os.epoll_create(fd)),
             21 => {
-                let event = if a[3] == 0 { [0; 2] } else { user::read::<[u64; 2]>(a[3])? };
-                ok(os.epoll_ctl(fd, i1, i2, EpollEvent { events: event[0] as u32, data: event[1] }))
+                let event = match t.abi() {
+                    _ if a[3] == 0 => EpollEvent::default(),
+                    Abi::X86_64 => {
+                        let [events, low, high]: [u32; 3] = user::read(a[3])?;
+                        EpollEvent { events, data: low as u64 | (high as u64) << 32 }
+                    }
+                    _ => {
+                        let [events, data]: [u64; 2] = user::read(a[3])?;
+                        EpollEvent { events: events as u32, data }
+                    }
+                };
+                ok(os.epoll_ctl(fd, i1, i2, event))
             }
-            22 => {
-                let limit = if i3 < 0 { None } else { Some(Duration::from_millis(i3 as u64)) };
-                epoll_wait(t, a, limit)
-            }
+            22 => epoll_wait(t, a, millis(i3)),
             441 => epoll_wait(t, a, time_limit(a[3])?),
             23 => ok(os.dup(fd)),
             24 => {
@@ -203,6 +242,9 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             25 => match i1 {
                 F_GETLK | F_SETLK | F_SETLKW | F_OFD_GETLK | F_OFD_SETLK | F_OFD_SETLKW => {
                     record_lock(os, fd, i1, a[2])
+                }
+                F_GETFL if t.abi() == Abi::X86_64 => {
+                    ok(os.fcntl(fd, i1, 0).map(|f| x86_64::open_flags_back(f as u64)))
                 }
                 _ => ok(os.fcntl(fd, i1, a[2] as i64)),
             },
@@ -272,23 +314,22 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 }
                 Ok(n.into())
             }
-            72 => select(t, a),
-            73 => {
-                if a[1] > 32768 {
+            72 => pselect(t, a),
+            73 => poll(t, a, time_limit(a[2])?, a[3]),
+            x86_64::POLL => poll(t, a, millis(i2), 0),
+            x86_64::SELECT => {
+                // Seconds and microseconds.
+                let limit = if a[4] == 0 { None } else { Some(user::read::<[i64; 2]>(a[4])?) };
+                if limit.is_some_and(|[s, us]| s < 0 || us < 0) {
                     return Err(Errno::EINVAL);
                 }
-                let mut fds = vec![];
-                for i in 0..a[1] {
-                    let [fd, events] = user::read::<[i32; 2]>(a[0] + 8 * i)?;
-                    fds.push(PollFd { fd, events: events as i16, revents: 0 });
-                }
-                let limit = time_limit(a[2])?;
-                let n = with_mask(t, a[3], |os| os.poll(&mut fds, limit))?;
-                for (i, p) in fds.iter().enumerate() {
-                    user::write(a[0] + 8 * i as u64 + 6, p.revents.to_le_bytes())?;
-                }
-                Ok(n.into())
+                let limit = limit.map(|[s, us]| {
+                    Duration::from_secs(s as u64).saturating_add(Duration::from_micros(us as u64))
+                });
+                select(t, a, limit, 0)
             }
+            x86_64::DUP2 if fd == i1 => ok(os.file(fd).map(|_| i1)),
+            x86_64::DUP2 => ok(os.dup2(fd, i1, false)),
             85 => ok(os.timerfd_create(fd, i1)),
             86 => {
                 // Period, then the first end.

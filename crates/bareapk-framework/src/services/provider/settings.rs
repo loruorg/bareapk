@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::INTERFACE;
@@ -65,6 +65,20 @@ impl Settings {
                 ]),
             ],
         }
+    }
+
+    /// The values of a table: `system`, `secure` or `global`.
+    pub fn all(&self, table: &str) -> Vec<(String, String)> {
+        let table = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n]);
+        table.map(|t| t.lock().iter().map(|(n, v)| (n.clone(), v.clone())).collect()).unwrap_or_default()
+    }
+
+    pub fn set(&self, table: &str, name: &str, value: Option<&str>) {
+        let Some(table) = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n]) else { return };
+        match value {
+            Some(value) => table.lock().insert(name.to_owned(), value.to_owned()),
+            None => table.lock().remove(name),
+        };
     }
 
     /// `GET_secure`, `PUT_system`, `DELETE_global`, `LIST_global` and others.
@@ -141,10 +155,23 @@ fn android_id(session: &Session) -> String {
     format!("{:016x}", hash(0xcbf2_9ce4_8422_2325))
 }
 
+/// The place of the settings in the extensions of a runtime.
+#[derive(Default)]
+struct Slot(std::sync::OnceLock<Arc<Settings>>);
+
+/// The settings of a session.
+pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
+    let session = crate::session::of(vm)?;
+    Some(vm.extension::<Slot>().0.get_or_init(|| Arc::new(Settings::new(&session))).clone())
+}
+
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let class = "com/bareapk/service/settings_provider";
-    let service = Service::new(class, "android/os/Binder", &[INTERFACE], Settings::new(session))
-        .method("call", Settings::call)
-        .build(env)?;
+    let settings = of(env.vm()).unwrap_or_else(|| Arc::new(Settings::new(session)));
+    let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
+        s.call(env, source, authority, method, name, extras)
+    };
+    let service =
+        Service::new(class, "android/os/Binder", &[INTERFACE], settings).method("call", call).build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

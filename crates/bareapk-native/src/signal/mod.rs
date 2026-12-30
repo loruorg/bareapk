@@ -3,13 +3,16 @@
 //! A signal of the guest is never a signal of the host. Other threads set a bit and wake the thread, and the thread itself
 //! builds the frame before it goes on with guest code.
 
+mod arm64;
+mod x86_64;
+
 use std::sync::atomic::Ordering;
 
 use bareapk_os::fault::{Fault, Kind};
 use bareapk_os::{Errno, Result};
 use parking_lot::Mutex;
 
-use crate::a64::cpu::Cpu;
+use crate::abi::Abi;
 use crate::thread::{Exit, Thread};
 use crate::user;
 
@@ -24,6 +27,7 @@ pub const SIGCONT: i32 = 18;
 pub const SIGSTOP: i32 = 19;
 pub const SIGURG: i32 = 23;
 pub const SIGWINCH: i32 = 28;
+const SIGSYS: i32 = 31;
 
 pub const SA_ONSTACK: u64 = 0x0800_0000;
 pub const SA_RESTART: u64 = 0x1000_0000;
@@ -206,92 +210,32 @@ fn end(thread: &mut Thread, info: &Info, signal: i32) -> Exit {
     Exit::Signal { number: signal, report: report.into() }
 }
 
-/// Offsets in the frame: `siginfo`, then `ucontext` with the registers.
-const CONTEXT: u64 = 128;
-const MASK: u64 = CONTEXT + 40;
-const MACHINE: u64 = CONTEXT + 176;
-const RESERVED: u64 = MACHINE + 288;
-const FRAME: u64 = RESERVED + 4096;
-/// Number of the record with the vector registers.
-const FPSIMD: u32 = 0x4650_8001;
-
-/// `mov x8, #139; svc #0`: unwinders know a signal frame by these two instructions.
-const TRAMPOLINE: [u8; 8] = [0x68, 0x11, 0x80, 0xd2, 0x01, 0x00, 0x00, 0xd4];
-
 fn push_frame(thread: &mut Thread, info: &Info, handler: &Handler) -> Result<()> {
-    let c = &thread.cpu;
-    let on_alt = thread.alt_stack.has(c.sp);
-    let top = if handler.flags & SA_ONSTACK != 0 && thread.alt_stack.size != 0 && !on_alt {
-        thread.alt_stack.start + thread.alt_stack.size
-    } else {
-        c.sp
-    };
-    // Below the frame of the kernel, a pair for the unwinder and the code that ends the handler.
-    let record = (top & !15).checked_sub(32).ok_or(Errno::EFAULT)?;
-    let frame = record.checked_sub(FRAME).ok_or(Errno::EFAULT)? & !15;
-    let mut b = vec![0u8; FRAME as usize];
-    let mut put = |at: u64, v: &[u8]| b[at as usize..at as usize + v.len()].copy_from_slice(v);
-    put(0, &info.bytes());
-    put(CONTEXT + 16, &thread.alt_stack.start.to_le_bytes());
-    let state: u32 = if thread.alt_stack.size == 0 { 2 } else { on_alt as u32 };
-    put(CONTEXT + 24, &state.to_le_bytes());
-    put(CONTEXT + 32, &thread.alt_stack.size.to_le_bytes());
-    put(MASK, &thread.saved_mask.unwrap_or(thread.sigmask).to_le_bytes());
-    put(MACHINE, &info.address.to_le_bytes());
-    for i in 0..31 {
-        put(MACHINE + 8 + 8 * i, &c.x[i as usize].to_le_bytes());
+    match thread.abi() {
+        Abi::Arm64 => arm64::push(thread, info, handler),
+        Abi::X86_64 => x86_64::push(thread, info, handler),
+        Abi::Arm32 => Err(Errno::ENOSYS),
     }
-    put(MACHINE + 256, &c.sp.to_le_bytes());
-    put(MACHINE + 264, &c.pc.to_le_bytes());
-    put(MACHINE + 272, &(c.nzcv as u64).to_le_bytes());
-    put(RESERVED, &FPSIMD.to_le_bytes());
-    put(RESERVED + 4, &528u32.to_le_bytes());
-    put(RESERVED + 8, &c.fpsr.to_le_bytes());
-    put(RESERVED + 12, &c.fpcr.to_le_bytes());
-    for i in 0..32 {
-        put(RESERVED + 16 + 16 * i, &c.v[i as usize].to_le_bytes());
-    }
-    user::write_bytes(frame, &b)?;
-    user::write_bytes(record, &[c.x[29], c.x[30]].map(u64::to_le_bytes).concat())?;
-    user::write_bytes(record + 16, &TRAMPOLINE)?;
-    let c = &mut thread.cpu;
-    thread.saved_mask = None;
-    c.x[0] = info.signal as u64;
-    c.x[1] = frame;
-    c.x[2] = frame + CONTEXT;
-    c.x[29] = record;
-    c.x[30] = if handler.flags & SA_RESTORER != 0 { handler.restorer } else { record + 16 };
-    c.sp = frame;
-    c.pc = handler.function;
-    c.exclusive_size = 0;
-    Ok(())
 }
 
 /// `rt_sigreturn`: the registers come back from the frame, with what the handler has changed in it.
 pub fn end_handler(thread: &mut Thread) -> Result<()> {
-    let frame = thread.cpu.sp;
-    let b = user::read_bytes(frame, FRAME as usize)?;
-    let word = |at: u64| u64::from_le_bytes(b[at as usize..at as usize + 8].try_into().unwrap_or([0; 8]));
-    let attention = thread.cpu.attention;
-    let mut c = Cpu { tpidr: thread.cpu.tpidr, tagging: thread.cpu.tagging, attention, ..Cpu::default() };
-    for (i, x) in c.x[..31].iter_mut().enumerate() {
-        *x = word(MACHINE + 8 + 8 * i as u64);
+    match thread.abi() {
+        Abi::Arm64 => arm64::pop(thread),
+        Abi::X86_64 => x86_64::pop(thread),
+        Abi::Arm32 => Err(Errno::ENOSYS),
     }
-    c.sp = word(MACHINE + 256);
-    c.pc = word(MACHINE + 264);
-    c.nzcv = word(MACHINE + 272) as u32 & 0xf000_0000;
-    if word(RESERVED) as u32 == FPSIMD {
-        let control = word(RESERVED + 8);
-        c.fpsr = control as u32;
-        c.fpcr = (control >> 32) as u32;
-        for (i, v) in c.v.iter_mut().enumerate() {
-            let at = RESERVED + 16 + 16 * i as u64;
-            *v = word(at) as u128 | (word(at + 8) as u128) << 64;
-        }
+}
+
+/// The top of the stack for a handler, and whether the thread is on the other stack already.
+fn stack_for(thread: &Thread, handler: &Handler) -> (u64, bool) {
+    let sp = thread.abi().sp(&thread.cpu);
+    let on_alt = thread.alt_stack.has(sp);
+    if handler.flags & SA_ONSTACK != 0 && thread.alt_stack.size != 0 && !on_alt {
+        (thread.alt_stack.start + thread.alt_stack.size, on_alt)
+    } else {
+        (sp - thread.abi().red_zone(), on_alt)
     }
-    *thread.cpu = c;
-    thread.sigmask = word(MASK) & !UNBLOCKABLE;
-    Ok(())
 }
 
 /// Guest code has touched memory that it may not touch.
@@ -309,6 +253,8 @@ pub fn fault(thread: &mut Thread, f: &Fault) -> std::result::Result<(), Exit> {
         Kind::Illegal => (SIGILL, 1),
         Kind::Arithmetic => (SIGFPE, 1),
         Kind::Trap => (SIGTRAP, 1),
+        // Code that asks the kernel does not come here, because the engine answers it.
+        Kind::SystemCall | Kind::Interrupt => (SIGSYS, 1),
     };
     raise(thread, Info { signal, code, address: f.address as u64, value: 0 }, true)
 }
@@ -360,10 +306,11 @@ pub fn report(thread: &Thread, info: &Info) -> String {
     if let Some(text) = thread.process().abort_message() {
         s += &format!("Abort message: '{text}'\n");
     }
-    for row in 0..8 {
+    let names = register_names(thread.abi());
+    for row in names.chunks(4).zip(c.x.chunks(4)) {
         let mut line = String::from("   ");
-        for (i, x) in c.x[..31].iter().enumerate().skip(row * 4).take(4) {
-            line += &format!(" x{i:<2} {x:016x}");
+        for (name, x) in row.0.iter().zip(row.1) {
+            line += &format!(" {name:<3} {x:016x}");
         }
         s += &line;
         s.push('\n');
@@ -373,9 +320,15 @@ pub fn report(thread: &Thread, info: &Info) -> String {
     {
         s += &format!("    instruction {raw:08x}\n");
     }
-    s += &format!("    sp  {:016x}  pc  {:016x}  nzcv {:x}\nbacktrace:\n", c.sp, c.pc, c.nzcv >> 28);
-    let mut frame = c.x[29];
-    let mut all = vec![c.pc, c.x[30]];
+    let sp = thread.abi().sp(c);
+    s += &format!("    sp  {sp:016x}  pc  {:016x}  nzcv {:x}\nbacktrace:\n", c.pc, c.nzcv >> 28);
+    // A function without a frame of its own comes back to the address in the link register, or on top of the stack.
+    let (mut frame, back) = match thread.abi() {
+        Abi::Arm64 => (c.x[29], c.x[30]),
+        Abi::X86_64 => (c.x[5], user::read(sp).unwrap_or(0)),
+        Abi::Arm32 => (0, c.x[14]),
+    };
+    let mut all = vec![c.pc, back];
     while all.len() < 32 {
         let Ok([next, lr]) = user::read::<[u64; 2]>(frame) else { break };
         if lr == 0 || next <= frame {
@@ -390,4 +343,21 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         s += &format!("    #{i:02} pc {}\n", place(thread, *at));
     }
     s
+}
+
+fn register_names(abi: Abi) -> &'static [&'static str] {
+    match abi {
+        Abi::Arm64 => &[
+            "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
+            "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28",
+            "x29", "x30",
+        ],
+        Abi::X86_64 => &[
+            "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14", "r15",
+        ],
+        Abi::Arm32 => {
+            &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "ip", "sp", "lr"]
+        }
+    }
 }

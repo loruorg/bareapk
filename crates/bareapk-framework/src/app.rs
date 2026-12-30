@@ -116,7 +116,11 @@ impl InstalledApp {
         grant_all: bool,
     ) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
-        let abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
+        let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
+        // The libraries for old 32-bit Arm processors run on newer ones.
+        if abis.contains(&"armeabi-v7a") {
+            abis.push("armeabi");
+        }
         // All languages are installed, so the language can change while the app runs.
         let device =
             BundleDevice { abis: &abis, density: config.density, languages: &[], sdk: image.api as i32 };
