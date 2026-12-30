@@ -144,10 +144,11 @@ fn main() -> ExitCode {
         let [platform, _] = engine.runtime().noted_methods();
         println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
-    println!("classes of an earlier session: {}", engine.app_classes_used());
+    println!("classes of an earlier session: {}", engine.runtime().app_classes_used());
     if link {
         let start = Instant::now();
         let made = engine
+            .runtime()
             .plan_app_classes()
             .map(|(plan, to)| bareapk_framework::make_app_classes(image.as_ref(), &plan, &to));
         println!("classes for the next session: {made:?} in {:?}", start.elapsed());
