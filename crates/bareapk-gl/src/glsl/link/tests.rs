@@ -104,3 +104,14 @@ fn attributes_and_captures_are_found() {
     let list = linked.shaders[0].variables.iter().position(|v| &*v.name == "list").unwrap();
     assert!(matches!(linked.place(Stage::Vertex, list as u32), Some(Place::Slots(s)) if s.len() == 2));
 }
+
+#[test]
+fn code_comes_back_from_the_text() {
+    let vertex = "#version 300 es\nin vec4 at; float half_of(float v) { return v * 0.5; } float start = 2.0;\n\
+        void main() { gl_Position = at * half_of(start); }";
+    let linked = program(vertex, "#version 300 es\nvoid main() {}", &Wishes::default()).unwrap();
+    let shader = linked.shader(Stage::Vertex).unwrap();
+    let before = format!("{:?}", shader.code.get(Stage::Vertex).unwrap());
+    linked.forget_code();
+    assert_eq!(format!("{:?}", shader.code.get(Stage::Vertex).unwrap()), before);
+}

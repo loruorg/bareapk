@@ -16,7 +16,7 @@ mod texture;
 mod vertex;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
@@ -71,9 +71,36 @@ pub fn open(settings: Settings) -> Soft {
 
 struct SoftProgram {
     linked: Arc<Linked>,
+    interpret: bool,
+    /// They are made by the first draw, because apps link many programs that they never use.
+    shaders: OnceLock<Result<Shaders, String>>,
+}
+
+struct Shaders {
     vertices: Option<Vertices>,
     fragment: Option<Shader>,
     compute: Option<Shader>,
+}
+
+impl SoftProgram {
+    fn shaders(&self) -> Result<&Shaders, String> {
+        self.shaders.get_or_init(|| self.make()).as_ref().map_err(String::clone)
+    }
+
+    fn make(&self) -> Result<Shaders, String> {
+        let linked = &self.linked;
+        let make = |stage| {
+            linked
+                .shader(stage)
+                .map(|_| Shader::new(&lower(linked, stage, &Options::default())?, self.interpret))
+                .transpose()
+        };
+        let vertices = linked.shader(Stage::Vertex).map(|_| Vertices::new(linked, self.interpret));
+        let (vertices, fragment) = (vertices.transpose()?, make(Stage::Fragment)?);
+        let made = Shaders { vertices, fragment, compute: make(Stage::Compute)? };
+        linked.forget_code();
+        Ok(made)
+    }
 }
 
 impl Program for SoftProgram {
@@ -142,20 +169,7 @@ impl Device for Soft {
     }
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
-        let make = |stage| {
-            linked
-                .shader(stage)
-                .map(|_| Shader::new(&lower(&linked, stage, &Options::default())?, self.interpret))
-                .transpose()
-        };
-        let vertices = linked.shader(Stage::Vertex).map(|_| Vertices::new(&linked, self.interpret));
-        let (fragment, compute) = (make(Stage::Fragment)?, make(Stage::Compute)?);
-        Ok(Arc::new(SoftProgram {
-            linked: linked.clone(),
-            vertices: vertices.transpose()?,
-            fragment,
-            compute,
-        }))
+        Ok(Arc::new(SoftProgram { linked, interpret: self.interpret, shaders: OnceLock::new() }))
     }
 
     fn clear(&self, target: &Target, clear: &Clear) {
@@ -165,7 +179,7 @@ impl Device for Soft {
 
     fn draw(&self, d: &Draw<'_>) -> Result<(), String> {
         let _work = self.work.lock();
-        let own = program(d.resources.program)?;
+        let own = program(d.resources.program)?.shaders()?;
         let shaders = draw::Shaders {
             vertices: own.vertices.as_ref().ok_or("the program has no vertex shader")?,
             fragment: own.fragment.as_ref(),
@@ -180,7 +194,7 @@ impl Device for Soft {
 
     fn dispatch(&self, d: &Dispatch<'_>) -> Result<(), String> {
         let _work = self.work.lock();
-        let own = program(d.resources.program)?;
+        let own = program(d.resources.program)?.shaders()?;
         compute::dispatch(&self.pool, d, own.compute.as_ref().ok_or("the program has no compute shader")?);
         Ok(())
     }

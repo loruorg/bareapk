@@ -97,6 +97,8 @@ impl Egl {
     pub fn rest(&self) {
         let surfaces: Vec<_> = self.surfaces.lock().values().cloned().collect();
         surfaces.iter().for_each(|s| s.rest());
+        let contexts: Vec<_> = self.contexts.lock().values().cloned().collect();
+        contexts.iter().for_each(|c| c.shared.rest());
         if let Some(device) = self.running_device() {
             device.rest();
         }

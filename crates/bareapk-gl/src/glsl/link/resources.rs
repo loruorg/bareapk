@@ -2,11 +2,11 @@
 
 use super::uniforms::{Walk, same_type, template};
 use super::{Linked, Place, Stages, Wishes};
-use crate::glsl::Stage;
 use crate::glsl::builtin::Variable as Known;
 use crate::glsl::layout::Rules;
 use crate::glsl::tree::{ExprKind, FunctionId, Shader, Storage, Variable, VariableId};
 use crate::glsl::types::Type;
+use crate::glsl::{Code, Stage};
 use crate::limits;
 
 /// A block of uniforms or a storage buffer. Each element of an array of blocks is one of its own.
@@ -169,14 +169,14 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stage: Stage) -> Res
 
 /// All variables that `main` and its functions use, in the order of their first use.
 fn first_uses(shader: &Shader) -> Vec<VariableId> {
-    fn walk(shader: &Shader, function: FunctionId, seen: &mut Vec<FunctionId>, out: &mut Vec<VariableId>) {
+    fn walk(code: &Code, function: FunctionId, seen: &mut Vec<FunctionId>, out: &mut Vec<VariableId>) {
         // A second call uses nothing new.
         if seen.contains(&function) {
             return;
         }
         seen.push(function);
         let mut found = Vec::new();
-        for s in shader.functions[function as usize].body.iter().flatten() {
+        for s in code.functions[function as usize].body.iter().flatten() {
             s.visit(&mut |e| match &e.kind {
                 ExprKind::Variable(id) => found.push(Ok(*id)),
                 ExprKind::Call(id, _) => found.push(Err(*id)),
@@ -187,12 +187,14 @@ fn first_uses(shader: &Shader) -> Vec<VariableId> {
             match one {
                 Ok(id) if out.contains(&id) => {}
                 Ok(id) => out.push(id),
-                Err(function) => walk(shader, function, seen, out),
+                Err(function) => walk(code, function, seen, out),
             }
         }
     }
     let mut out = Vec::new();
-    walk(shader, shader.main, &mut Vec::new(), &mut out);
+    if let Ok(code) = shader.code.get(shader.stage) {
+        walk(&code, shader.main, &mut Vec::new(), &mut out);
+    }
     out
 }
 

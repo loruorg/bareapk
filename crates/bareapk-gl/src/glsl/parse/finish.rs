@@ -3,7 +3,7 @@
 use super::{Parsed, Parser, Symbol};
 use crate::glsl::builtin::Variable as Known;
 use crate::glsl::tree::{ExprKind, FunctionId, Shader, Storage};
-use crate::glsl::{Failure, Stage};
+use crate::glsl::{Code, Failure, Kept, Stage};
 use crate::limits;
 
 /// Calls a function for each expression of some code.
@@ -38,9 +38,8 @@ impl Parser {
             stage: self.stage,
             version: self.version,
             variables: self.variables,
-            functions: self.functions,
+            code: Kept::new(Code { functions: self.functions, start: self.start }),
             main,
-            start: self.start,
             local_size: self.local_size.unwrap_or([1; 3]),
             early_tests: self.early_tests,
             geometry: self.geometry,

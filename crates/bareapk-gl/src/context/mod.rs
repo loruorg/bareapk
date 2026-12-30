@@ -62,6 +62,26 @@ pub struct Shared {
     pub(crate) syncs: Mutex<Names<sync::Sync>>,
 }
 
+impl Shared {
+    /// Gives up the code of shaders. It comes back when an app needs it.
+    pub fn rest(&self) {
+        for object in self.programs.lock().objects() {
+            match &**object {
+                ShaderOrProgram::Shader(shader) => {
+                    if let Some(compiled) = &shader.inner.lock().compiled {
+                        compiled.code.forget();
+                    }
+                }
+                ShaderOrProgram::Program(program) => {
+                    if let Some(active) = &program.0.lock().active {
+                        active.linked.forget_code();
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Pictures that `eglCreateImage` gave names to.
 #[derive(Default)]
 pub struct Images(pub Mutex<std::collections::HashMap<u64, Arc<dyn device::Texture>>>);

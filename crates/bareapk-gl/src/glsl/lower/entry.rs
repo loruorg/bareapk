@@ -61,7 +61,8 @@ impl<'a> Builder<'a> {
         let shader = self.shader;
         let mut w = Writer::new(&mut self);
         w.inputs()?;
-        for (id, value) in &shader.start {
+        let code = w.m.code;
+        for (id, value) in &code.start {
             let value = w.value(value)?;
             let global = w.m.global(*id);
             let pointer = w.push(Expression::GlobalVariable(global));

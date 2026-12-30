@@ -114,7 +114,8 @@ pub fn lower(linked: &Linked, stage: Stage, options: &Options) -> Lowered<Module
         return Ok(pass::build(linked));
     }
     let shader = linked.shader(stage).ok_or("the program has no such shader")?;
-    module::Builder::new(linked, shader, options).build()
+    let code = shader.code.get(stage)?;
+    module::Builder::new(linked, shader, &code, options).build()
 }
 
 #[cfg(test)]
