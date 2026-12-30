@@ -6,8 +6,8 @@ use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Op, Recorder};
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::picture::{
-    After, DecodeOptions, Flaw, Moving, NinePatchFile, Orientation, Picture, PictureError, PictureInfo, Shape, Target,
-    decode_later, decode_to, inspect, needs_scaling, sampled_size,
+    After, DecodeOptions, Flaw, Moving, NinePatchFile, Orientation, Picture, PictureError, PictureInfo,
+    Shape, Target, decode_later, decode_to, inspect, needs_scaling, sampled_size,
 };
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};

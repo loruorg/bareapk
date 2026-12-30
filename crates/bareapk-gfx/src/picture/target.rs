@@ -212,7 +212,8 @@ mod tests {
         clear.erase(Color::new(0.0, 1.0, 0.0, 0.5));
         let mut half = Vec::new();
         assert!(encode(&clear, EncodeFormat::Png, &mut half));
-        for (png, unpremultiplied) in [(file(EncodeFormat::Png), false), (half.clone(), false), (half, true)] {
+        for (png, unpremultiplied) in [(file(EncodeFormat::Png), false), (half.clone(), false), (half, true)]
+        {
             let info = inspect(&png).unwrap();
             let target = Target { width: info.width, height: info.height, crop: None };
             let options = DecodeOptions { unpremultiplied, ..DecodeOptions::default() };
