@@ -76,7 +76,7 @@ pub fn reserve(size: usize, guard: usize, views: Range<usize>) -> Result<usize> 
         let take = |(at, len, how): &(usize, usize, u32)| unsafe {
             !VirtualAlloc2(null_mut(), *at as *const _, *len, *how, PAGE_NOACCESS, null_mut(), 0).is_null()
         };
-        let done = parts.iter().take_while(|p| take(*p)).count();
+        let done = parts.iter().take_while(|p| take(p)).count();
         if done == parts.len() {
             PLACES.lock().insert(base + views.start, views.len());
             return Ok(base);
