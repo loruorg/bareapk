@@ -207,13 +207,25 @@ impl Runtime {
     }
 
     /// What [`make_app_image`](crate::make_app_image) needs to prepare the next sessions of this app, and the file for its
-    /// result. None if they would not start faster.
+    /// result. None if they would not start faster. This is for the time right after the start: an app that has an image does more
+    /// later, see [`Runtime::plan_more_code`].
     pub fn plan_app_image(&self) -> Option<(String, std::path::PathBuf)> {
+        self.plan(|keeper| !self.vm.has_app_image() && keeper.has_news(&self.vm))
+    }
+
+    /// The same, if the compiler has worked so much in this session that a file with the code pays. This costs nothing most of the
+    /// time, so it can be asked now and then.
+    pub fn plan_more_code(&self) -> Option<(String, std::path::PathBuf)> {
+        let has_worked = self.keeper.as_ref().is_some_and(|k| k.has_worked());
+        has_worked.then(|| self.plan(|keeper| keeper.has_news(&self.vm)))?
+    }
+
+    fn plan(&self, has_news: impl Fn(&bareapk_jit::Keeper) -> bool) -> Option<(String, std::path::PathBuf)> {
         /// To link fewer classes takes less than the maker needs to start.
         const LEAST: usize = 40;
         // The runtime can sleep, and its classes with it.
         let _awake = self.vm.attach("prepare", true).ok()?;
-        let has_news = self.keeper.as_ref().is_some_and(|k| k.has_news(&self.vm));
+        let has_news = self.keeper.as_ref().is_some_and(has_news);
         self.vm.plan_app_image(LEAST, has_news, || {
             self.keeper.as_ref().map(|k| k.notes_of_start(&self.vm)).unwrap_or_default()
         })

@@ -14,6 +14,9 @@ use crate::{Failure, FailureKind, Result};
 const AT_MOST: Duration = Duration::from_secs(8);
 /// What an app does right after its first picture also belongs to its start.
 const SETTLED: Duration = Duration::from_secs(1);
+/// Times between later looks for code that the session had to compile. An app that loads something works long after its first
+/// picture.
+const LATER: [Duration; 2] = [Duration::from_secs(9), Duration::from_secs(50)];
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
@@ -67,7 +70,6 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
         let (has_start_image, addresses) = (runtime.has_start_image(), runtime.addresses());
         drop(runtime);
         let made = if has_start_image {
-            std::thread::sleep(SETTLED);
             make_for_app(&platform, &app, addresses)
         } else {
             make(&platform, None, addresses)
@@ -82,15 +84,24 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
     }
 }
 
-/// Makes the image of an app that still runs.
+/// Makes the image of an app that still runs, once in a session at most.
 fn make_for_app(
     platform: &Path,
     app: &Weak<bareapk_framework::App>,
     addresses: Addresses,
 ) -> std::result::Result<(), String> {
-    let Some(app) = app.upgrade() else { return Ok(()) };
-    let Some((plan, to)) = app.runtime().plan_app_image() else { return Ok(()) };
-    drop(app);
+    std::thread::sleep(SETTLED);
+    let Some(running) = app.upgrade() else { return Ok(()) };
+    let mut plan = running.runtime().plan_app_image();
+    drop(running);
+    for time in LATER {
+        if plan.is_none() {
+            std::thread::sleep(time);
+            let Some(running) = app.upgrade() else { return Ok(()) };
+            plan = running.runtime().plan_more_code();
+        }
+    }
+    let Some((plan, to)) = plan else { return Ok(()) };
     let file = to.with_extension("plan");
     let write = || {
         std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;

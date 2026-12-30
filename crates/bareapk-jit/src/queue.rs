@@ -26,6 +26,10 @@ const IDLE: Duration = Duration::from_millis(500);
 const URGENT: u32 = 4;
 /// A method has much of the time if one of this many notes is about it.
 const MUCH: u32 = 10;
+/// The work for quick code of a method is one. This is the work for the code of a method that runs often.
+const BETTER: u32 = 6;
+/// A maker of a file that saves less than this work for each session costs more to start.
+const LEAST: u32 = 20;
 
 impl Options {
     /// How often a method must be seen before it is compiled.
@@ -46,6 +50,7 @@ pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
         changed: Condvar::new(),
         notes: AtomicU32::new(0),
         made: Mutex::default(),
+        worked: AtomicU32::new(0),
     });
     if vm.set_compiler(Jit { work: work.clone() }) {
         Ok(Keeper { work })
@@ -85,6 +90,8 @@ struct Work {
     notes: AtomicU32,
     /// The methods that got code, by their numbers.
     made: Mutex<BTreeMap<u32, &'static Method>>,
+    /// The work for code that a file for the app can have.
+    worked: AtomicU32,
 }
 
 struct Jit {
@@ -132,6 +139,10 @@ impl Work {
             .unwrap_or_else(|_| (Err(Refused::Failed("the compiler panicked".into())), String::new()));
         if result.is_ok() {
             lock(&self.made).insert(method.number(), method);
+            if vm.can_have_code_ahead(method) {
+                let work = if self.shared.is_often(method.number()) { BETTER } else { 1 };
+                self.worked.fetch_add(work, Relaxed);
+            }
         }
         if let Some(report) = &self.options.report {
             report(Report { method: method.full_name(), loop_at, result, time: start.elapsed(), text });
@@ -238,18 +249,27 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    /// True if a new file for the app pays: many methods that are worth code are not in the file, or got better code now.
+    /// True if the compiler has worked so much that the answer of [`has_news`](Keeper::has_news) can be yes. This needs nothing of
+    /// the runtime, which can sleep.
+    pub fn has_worked(&self) -> bool {
+        self.work.worked.load(Relaxed) >= LEAST
+    }
+
+    /// True if a new file for the app pays, because it saves the sessions after this one more work than it costs.
     pub fn has_news(&self, vm: &Vm) -> bool {
-        /// Fewer methods cost less than a maker needs to start.
-        const LEAST: usize = 20;
-        /// One of this many methods is new.
-        const PART: usize = 20;
+        /// So many sessions pay for the file.
+        const SESSIONS: usize = 20;
+        let work = |is_often: bool| if is_often { BETTER as usize } else { 1 };
         let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
         let often: HashSet<u32> = vm.seen_ahead(Part::App).into_iter().map(|(number, _)| number).collect();
-        let seen = self.work.shared.all_seen();
-        let is_new = |n: &u32| !known.contains(n) || seen.contains_key(n) && !often.contains(n);
-        let new = self.worth_code(vm).iter().filter(|(n, m)| is_new(n) && vm.can_have_code_ahead(m)).count();
-        new > LEAST.max(known.len() / PART)
+        let saved = |(n, _): (&u32, _)| {
+            let is_often = self.work.shared.is_often(*n);
+            let is_there = known.contains(n) && (often.contains(n) || !is_often);
+            if is_there { 0 } else { work(is_often) }
+        };
+        let saves: usize = self.worth_code(vm).iter().filter(|(_, m)| vm.can_have_code_ahead(m)).map(saved).sum();
+        let costs = saves + known.iter().map(|n| work(often.contains(n))).sum::<usize>();
+        saves >= LEAST as usize && saves * SESSIONS >= costs
     }
 
     /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
