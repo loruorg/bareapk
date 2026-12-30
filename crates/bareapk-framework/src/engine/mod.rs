@@ -176,6 +176,11 @@ impl Runtime {
         self.vm.has_start_image()
     }
 
+    /// Waits until the app has drawn. False if it has not when the time is over.
+    pub fn wait_for_picture(&self, limit: Duration) -> bool {
+        screen::of(&self.vm).wait_for_first(limit)
+    }
+
     /// The classes of the platform that the session has used so far, for [`make_start_image`](crate::make_start_image).
     pub fn used_classes(&self) -> String {
         self.vm.used_classes()
@@ -221,6 +226,7 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            start_image: self.vm.has_start_image(),
         }
     }
 
