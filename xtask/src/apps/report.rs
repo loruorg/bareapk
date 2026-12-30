@@ -14,7 +14,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { first_ms: 110, private_mb: 15, resident_mb: 24, cpu_ms: 120 }
+        Self { first_ms: 110, private_mb: 8, resident_mb: 14, cpu_ms: 120 }
     }
 }
 
