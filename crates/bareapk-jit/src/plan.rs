@@ -191,10 +191,11 @@ impl<'a> Planner<'a> {
             return Ok(Target::Native(method));
         }
         let plain = Target::Method { method, exact };
-        if !exact && !is_cold {
-            if let Some(seen) = self.seen(method)? {
-                return Ok(seen);
-            }
+        if !exact
+            && !is_cold
+            && let Some(seen) = self.seen(method)?
+        {
+            return Ok(seen);
         }
         // An object of another class has another method in the table, so one look tells. Interfaces have no such place.
         let certain = exact || !method.is_of_interface() && method.is_only();
