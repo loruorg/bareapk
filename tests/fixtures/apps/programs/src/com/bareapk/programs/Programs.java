@@ -107,6 +107,19 @@ public class Programs extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        getSharedPreferences("state", 0).edit().putInt("stops", 1).apply();
+        log("onStop finishing " + isFinishing());
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        log("saved");
+    }
+
+    @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
         log("intent " + intent.getAction() + " " + intent.getIntExtra("n", 0) + " "

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_native::{Jni, Thread, user};
+use bareapk_native::{Abi, Jni, Loan, Thread, user};
 use bareapk_vm::{Env, Global, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -34,14 +34,16 @@ mod event {
 
 /// Words of `ANativeActivity`: callbacks, runtime, environment, object, two folders, API level, a word of the app, assets, one
 /// more folder.
-const WORDS: usize = 10;
+type Words = [u64; 10];
 
-/// What the guest sees. The boxes stay where they are as long as the activity lives.
+/// What the guest sees, in memory that stays where it is as long as the activity lives.
 pub(crate) struct Activity {
-    words: Box<[u64; WORDS]>,
-    callbacks: Box<[u64; event::COUNT]>,
-    /// The folders, which end in zero.
-    _texts: Vec<Box<[u8]>>,
+    abi: Abi,
+    words: Loan,
+    callbacks: Loan,
+    _texts: Vec<Loan>,
+    /// The reference to `object` in the words.
+    handle: u64,
     object: Global,
     window: Mutex<Option<(u64, (i32, i32))>>,
 }
@@ -49,17 +51,33 @@ pub(crate) struct Activity {
 impl Activity {
     /// The `ANativeActivity *`.
     fn name(&self) -> u64 {
-        self.words.as_ptr() as u64
+        self.abi.address(self.words.address())
     }
 
     /// Calls one of the functions that the app has set. Those that it leaves out are zero.
     fn call(&self, env: &Env, jni: &Jni, event: usize, more: &[u64]) -> Result<u64, Thrown> {
         // The app writes to this memory at any time.
-        let function: u64 = user::read(self.callbacks.as_ptr() as u64 + 8 * event as u64).unwrap_or(0);
+        let at = self.callbacks.address() + self.abi.word() * event as u64;
+        let function = read_word(self.abi, at);
         if function == 0 {
             return Ok(0);
         }
         jni.call(env, function, |_| [&[self.name()], more].concat())
+    }
+}
+
+fn read_word(abi: Abi, at: u64) -> u64 {
+    let word = if abi.is_wide() { user::read(at) } else { user::read::<u32>(at).map(u64::from) };
+    word.unwrap_or(0)
+}
+
+/// Bytes that a function of the app can read. The memory of a small guest has an end.
+fn lend(env: &Env, jni: &Jni, bytes: Vec<u8>) -> Result<Loan, Thrown> {
+    let lent = jni.process().map(|p| p.lend(bytes));
+    match lent {
+        Some(Ok(loan)) => Ok(loan),
+        Some(Err(e)) => Err(env.throw_state(&format!("no memory for machine code: {}", e.message()))),
+        None => Err(env.throw_state("no machine code runs")),
     }
 }
 
@@ -105,28 +123,32 @@ fn load(
     }
     // The tables are there since the library was loaded.
     let guest = super::of(env.vm()).ok_or_else(nothing)?;
-    let texts: Vec<Box<[u8]>> = [internal, external, obb]
-        .into_iter()
-        .map(|t| [t.unwrap_or_default().as_bytes(), &[0]].concat().into())
-        .collect();
-    let callbacks = Box::new([0; event::COUNT]);
+    let abi = jni.process().map(|p| p.abi()).unwrap_or_default();
+    let mut texts = Vec::new();
+    for text in [internal, external, obb] {
+        texts.push(lend(env, &jni, [text.unwrap_or_default().as_bytes(), &[0]].concat())?);
+    }
+    let callbacks = lend(env, &jni, abi.words(&[0; event::COUNT]))?;
     let (environment, runtime) = jni.interfaces();
     let assets = if assets.is_null() { 0 } else { env.field::<i64>(assets, "mObject")? };
-    let at = |i: usize| texts[i].as_ptr() as u64;
-    let words = Box::new([
-        callbacks.as_ptr() as u64,
+    let at = |i: usize| texts[i].address();
+    let handle = jni.global(env, this);
+    let words: Words = [
+        callbacks.address(),
         runtime,
         environment,
-        jni.global(env, this),
+        handle,
         at(0),
         at(1),
         api as u64,
         0,
-        assets as u64,
+        guest.name_of(abi.is_wide(), assets),
         at(2),
-    ]);
+    ];
     let activity = Arc::new(Activity {
-        words,
+        abi,
+        words: lend(env, &jni, abi.words(&words))?,
+        handle,
         callbacks,
         _texts: texts,
         object: env.global(this),
@@ -135,8 +157,10 @@ fn load(
     let name = activity.name();
     guest.activities.lock().insert(name, activity);
     let saved: Vec<i8> = if saved.is_null() { Vec::new() } else { env.read_array(saved)? };
-    let place = if saved.is_empty() { 0 } else { saved.as_ptr() as u64 };
-    jni.call(env, create, |_| vec![name, place, saved.len() as u64])?;
+    let size = saved.len() as u64;
+    let saved =
+        if saved.is_empty() { None } else { Some(lend(env, &jni, bytemuck::cast_slice(&saved).to_vec())?) };
+    jni.call(env, create, |_| vec![name, saved.as_ref().map_or(0, Loan::address), size])?;
     Ok(name as i64)
 }
 
@@ -144,18 +168,18 @@ fn unload(env: &Env, _this: Ref, name: i64) -> Result<(), Thrown> {
     let (activity, guest, jni) = state(env, name)?;
     let result = activity.call(env, &jni, event::DESTROY, &[]);
     guest.activities.lock().remove(&(name as u64));
-    jni.drop_global(activity.words[3]);
+    jni.drop_global(activity.handle);
     result.map(|_| ())
 }
 
 fn save(env: &Env, _this: Ref, name: i64) -> Result<Ref, Thrown> {
     let (activity, _, jni) = state(env, name)?;
-    let mut size = Box::new(0u64);
-    let at = activity.call(env, &jni, event::SAVE, &[&raw mut *size as u64])?;
+    let size = lend(env, &jni, activity.abi.words(&[0]))?;
+    let at = activity.call(env, &jni, event::SAVE, &[size.address()])?;
     if at == 0 {
         return Ok(Ref::NULL);
     }
-    let bytes = user::read_bytes(at, *size as usize).unwrap_or_default();
+    let bytes = user::read_bytes(at, read_word(activity.abi, size.address()) as usize).unwrap_or_default();
     // The app gives the memory away.
     jni.free(env, at)?;
     env.new_array_from::<i8>(bytemuck::cast_slice(&bytes))
@@ -209,14 +233,15 @@ fn window_event(env: &Env, name: i64, event: usize) -> Result<(), Thrown> {
 }
 
 fn with_queue(env: &Env, name: i64, event: usize, queue: i64) -> Result<(), Thrown> {
-    let (activity, _, jni) = state(env, name)?;
-    activity.call(env, &jni, event, &[queue as u64]).map(|_| ())
+    let (activity, guest, jni) = state(env, name)?;
+    let queue = guest.name_of(activity.abi.is_wide(), queue);
+    activity.call(env, &jni, event, &[queue]).map(|_| ())
 }
 
 fn content_rect(env: &Env, _: Ref, name: i64, x: i32, y: i32, w: i32, h: i32) -> Result<(), Thrown> {
     let (activity, _, jni) = state(env, name)?;
-    let rect = Box::new([x, y, x + w, y + h]);
-    activity.call(env, &jni, event::CONTENT_RECT, &[rect.as_ptr() as u64]).map(|_| ())
+    let rect = lend(env, &jni, [x, y, x + w, y + h].map(i32::to_ne_bytes).concat())?;
+    activity.call(env, &jni, event::CONTENT_RECT, &[rect.address()]).map(|_| ())
 }
 
 pub(crate) fn register_natives(reg: &mut Registry) {

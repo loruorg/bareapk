@@ -60,7 +60,7 @@ fn set_code(g: &Guest, t: &Thread, is_country: bool) -> Answer {
 }
 
 fn from_assets(g: &Guest, t: &mut Thread) -> Answer {
-    let assets = g.vm().and_then(|vm| Peer::<Assets>::from_raw_in(&vm, t.argument(1) as i64));
+    let assets = g.vm().and_then(|vm| Peer::<Assets>::from_raw_in(&vm, g.number_of(t, t.argument(1))));
     if let (Some(c), Some(assets)) = (g.configurations.get(t.argument(0)), assets) {
         *c.0.lock() = *assets.0.lock().config();
     }

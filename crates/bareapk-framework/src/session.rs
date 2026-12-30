@@ -1,6 +1,8 @@
 //! What a session knows about itself: its options, its app, its device and its log.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,17 +14,44 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::app::InstalledApp;
 use crate::device::Device;
+use crate::launch::{Begin, Waiting};
+
+/// Another version of the app that was checked and waits.
+#[derive(Clone, Debug)]
+pub(crate) struct Update {
+    /// Copies in the profile.
+    pub files: Vec<PathBuf>,
+    /// Name of the version.
+    pub version: String,
+}
+
+/// Puts another version in the place of the app. The session does not know who can do that.
+pub(crate) trait Updater: Send + Sync {
+    /// Checks files of the device and keeps copies. An error has the form of the package manager.
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String>;
+
+    /// Ends this process and starts the new version. All threads that run Java code stop, so none of them can call it.
+    fn run(&self, update: Update) -> Result<(), String>;
+}
 
 pub(crate) struct Session {
     pub options: SessionOptions,
     pub host: Arc<dyn EngineHost>,
+    /// `android:process` of what runs here. Parts of the app with another one run here too.
+    pub process: String,
+    /// What this process was started for. The first activity takes it.
+    pub waiting: Mutex<Option<Waiting>>,
+    /// This process has another version of the app than the one before it.
+    pub is_update: bool,
     pub app: InstalledApp,
     pub device: Device,
     pub os: Arc<Os>,
-    pub log: Log,
+    pub log: Arc<Log>,
     pub start: Instant,
     ended: OnceLock<ExitReason>,
+    retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
+    updater: OnceLock<Box<dyn Updater>>,
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -36,18 +65,33 @@ impl Session {
         app: InstalledApp,
         device: Device,
         os: Arc<Os>,
+        begin: Option<Begin>,
     ) -> Arc<Self> {
-        let log = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
+        let is_update = begin.as_ref().is_some_and(|b| b.waiting.is_none());
+        let (log, waiting) = match begin {
+            Some(begin) => (begin.log, begin.waiting),
+            None => {
+                let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
+                (Arc::new(new), None)
+            }
+        };
+        let main = &app.manifest.application.process;
+        let process = waiting.as_ref().map_or_else(|| main.clone(), |w| w.process.clone());
         Arc::new(Self {
             options,
             host,
+            process,
+            waiting: Mutex::new(waiting),
+            is_update,
             app,
             device,
             os,
             log,
             start: Instant::now(),
             ended: OnceLock::new(),
+            retired: AtomicBool::new(false),
             jni: OnceLock::new(),
+            updater: OnceLock::new(),
         })
     }
 
@@ -80,6 +124,34 @@ impl Session {
         if self.ended.set(reason.clone()).is_ok() {
             self.host.event(Event::Ended(reason));
         }
+    }
+
+    /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Relaxed);
+        self.end(ExitReason::Stopped);
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Relaxed)
+    }
+
+    pub fn set_updater(&self, updater: impl Updater + 'static) {
+        // A session belongs to one keeper for its whole life.
+        let _ = self.updater.set(Box::new(updater));
+    }
+
+    fn updater(&self) -> Result<&dyn Updater, String> {
+        let updater = self.updater.get().map(|u| &**u);
+        updater.ok_or_else(|| "INSTALL_FAILED_INTERNAL_ERROR: this session cannot replace its app".into())
+    }
+
+    pub fn prepare_update(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
+        self.updater()?.prepare(files, downgrade)
+    }
+
+    pub fn run_update(&self, update: Update) -> Result<(), String> {
+        self.updater()?.run(update)
     }
 
     pub fn has_ended(&self) -> bool {

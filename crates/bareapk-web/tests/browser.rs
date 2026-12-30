@@ -3,14 +3,18 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::page::*;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+/// Far more than a page needs, also when the browser of a small computer starts for the first time.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// One test after the other. A browser for each of them at the same time is too much for a small computer.
+static TURN: Mutex<()> = Mutex::new(());
 
 /// An embedder that writes down what it hears and answers from tables.
 #[derive(Default)]
@@ -144,10 +148,13 @@ struct Session {
     told: Receiver<()>,
     seen: usize,
     _folder: tempfile::TempDir,
+    _turn: MutexGuard<'static, ()>,
 }
 
 /// A page of 400 x 600 pixels at twice the density of a page.
 fn open(change: impl FnOnce(&mut Settings)) -> Option<Session> {
+    // A test that failed says nothing about the next one.
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let folder = tempfile::tempdir().unwrap();
     let options = Options { folder: folder.path().join("browser"), density: 2.0, ..Options::default() };
     let host = Host::new(options, Arc::new(Jar::open(None)));
@@ -163,7 +170,7 @@ fn open(change: impl FnOnce(&mut Settings)) -> Option<Session> {
     let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
     change(&mut settings);
     page.set_settings(settings);
-    Some(Session { book, page, host, told, seen: 0, _folder: folder })
+    Some(Session { book, page, host, told, seen: 0, _folder: folder, _turn: turn })
 }
 
 impl Session {

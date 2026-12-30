@@ -1,9 +1,10 @@
 //! Products, fields of bits, and operations on the parts of a register.
 
-use super::expand::{Expand, Item, reg};
+use super::expand::{Expand, reg};
 use super::op::*;
-use super::words::{self, *};
 use crate::a64::inst::sysreg;
+use crate::front::words::{self, *};
+use crate::front::{Item, Rare};
 use reg::{T, V};
 
 /// `fmov s, w` and `fmov w, s`.
@@ -223,7 +224,7 @@ impl Expand {
                     self.put(three(ADD, rd, ra, T[0]));
                 }
             }
-            other => self.push(Item::Rare(other)),
+            other => self.push(Item::Rare(Rare::Arm32(other))),
         }
     }
 

@@ -10,8 +10,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
-use bareapk_framework::Runtime;
+use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -46,7 +45,7 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         ..SessionOptions::new(image, apk, &profile)
     };
     let (tell, told) = channel();
-    let engine = Runtime::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
+    let engine = bareapk_framework::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
     let mut reply = String::new();
@@ -85,10 +84,12 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         if out.lines.last().is_some_and(|line| expected.get(last) != Some(&line.as_str())) {
             // What the app logs next helps to see why.
             while let Ok(event) = told.recv_timeout(Duration::from_millis(300)) {
-                if let Event::Log(line) = event
-                    && tags.contains(line.tag.as_str())
-                {
-                    out.lines.push(format!("{}: {}", line.tag, line.message));
+                match event {
+                    Event::Log(line) if tags.contains(line.tag.as_str()) => {
+                        out.lines.push(format!("{}: {}", line.tag, line.message));
+                    }
+                    Event::Ended(reason) => out.end = format!("{reason:?}"),
+                    _ => {}
                 }
             }
             break;

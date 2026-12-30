@@ -150,13 +150,24 @@ impl Settings {
                 };
                 let value = value.non_null().map(|v| env.string(v)).transpose()?;
                 self.set(place, &name, value.as_deref());
+                changed(env, place, &name)?;
             }
-            "DELETE" => self.set(place, &name, None),
+            "DELETE" => {
+                self.set(place, &name, None);
+                changed(env, place, &name)?;
+            }
             "LIST" => put_map(env, out, &table.lock().clone())?,
             _ => env.vm().note_missing(&format!("settings provider, method {method}")),
         }
         Ok(out)
     }
+}
+
+/// Tells those who watch a value that it is another one.
+pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
+    let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
+    let types = "(Ljava/lang/String;)Landroid/net/Uri;";
+    crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
 }
 
 fn put_text(env: &Env, bundle: Ref, key: &str, value: Option<&str>) -> Result<(), Thrown> {
@@ -200,7 +211,15 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
-    let service =
-        Service::new(class, "android/os/Binder", &[INTERFACE], settings).method("call", call).build(env)?;
+    // The tables have the names of sounds and pictures. There are no files behind them.
+    let no_file = |_: &Arc<Settings>, env: &Env| -> Result<Ref, Thrown> {
+        Err(env.throw("java/io/FileNotFoundException", "the device has no such sound"))
+    };
+    let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
+        .method("call", call)
+        .method("openFile", no_file)
+        .method("openAssetFile", no_file)
+        .method("openTypedAssetFile", no_file)
+        .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod fp;
 mod integer;
 pub(crate) mod memory;
+pub(crate) mod ops;
 pub mod soft;
 mod vector;
 mod vector_fp;
@@ -15,9 +16,10 @@ mod vector_fp;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::cpu::{Cpu, FPCR_MASK, FPSR_MASK, N, Stop, V};
+use super::cpu::{C, Cpu, FPCR_MASK, FPSR_MASK, N, Stop, V};
 use super::decode::decode_at;
 use super::inst::*;
+use ops::{Builder, End, Row};
 
 /// What comes after an instruction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -116,10 +118,11 @@ pub fn execute(cpu: &mut Cpu, inst: &Inst) -> Flow {
             return Flow::Stop(Stop::Host(imm));
         }
         Inst::Brk { imm } => return Flow::Stop(Stop::Break(imm)),
-        Inst::Undefined => return Flow::Stop(Stop::Undefined),
+        Inst::Undefined | Inst::Rare(_) => return Flow::Stop(Stop::Undefined),
         Inst::Nop => {}
         Inst::Yield => std::hint::spin_loop(),
         Inst::Clrex => cpu.exclusive_size = 0,
+        Inst::Cfinv => cpu.nzcv ^= C,
         Inst::Barrier(b) => {
             if b != Barrier::Isb {
                 std::sync::atomic::fence(Ordering::SeqCst);
@@ -199,12 +202,12 @@ pub fn step(cpu: &mut Cpu) -> Flow {
     flow
 }
 
-/// Decoded code of one thread. Blocks end at jumps and at page borders.
+/// Decoded code of one thread. A row ends at a jump without a condition and at the border of a page.
 #[derive(Default)]
 pub struct Interpreter {
-    blocks: HashMap<u64, Box<[Inst]>, Hash>,
-    /// Blocks by the low bits of their address.
-    recent: Vec<(u64, *const [Inst])>,
+    rows: HashMap<u64, Box<Row>, Hash>,
+    /// Rows by the low bits of their address.
+    recent: Vec<(u64, *const Row)>,
     generation: u32,
 }
 
@@ -229,29 +232,27 @@ impl std::hash::Hasher for AddressHasher {
 }
 
 const RECENT: usize = 4096;
-const LONGEST: usize = 256;
+const LONGEST: usize = 128;
 
-fn decode_block(pc: u64, tagging: [u64; 2]) -> Box<[Inst]> {
-    let mut all = Vec::with_capacity(16);
+fn decode_row(pc: u64, tagging: [u64; 2]) -> Row {
+    let mut row = Builder::default();
     let mut at = pc;
     loop {
-        // SAFETY: the address of guest code, as in `step`. Nothing is owned across the read but `all`, which leaks at worst.
+        // SAFETY: the address of guest code, as in `step`. Nothing is owned across the read but the row, which leaks at worst.
         let (_, inst) = unsafe { decode_at(at, tagging) };
-        all.push(inst);
+        row.inst(at, &inst);
         at += 4;
-        if inst.ends_block() || at & 0xfff == 0 || all.len() == LONGEST {
-            return all.into();
+        let goes_on = matches!(inst, Inst::BCond { .. } | Inst::Cbz { .. } | Inst::Tbz { .. });
+        if inst.ends_block() && !goes_on || at & 0xfff == 0 || row.len() == LONGEST {
+            return row.finish(at);
         }
     }
 }
 
 impl Interpreter {
     /// Runs until something stops the processor. `code_changes` counts how often guest code was replaced; decoded code from
-    /// before is not used again. `budget` is the number of blocks at most.
+    /// before is not used again. `budget` is the number of rows at most.
     pub fn run(&mut self, cpu: &mut Cpu, code_changes: &AtomicU32, budget: u64) -> Stop {
-        if self.recent.is_empty() {
-            self.recent = vec![(u64::MAX, &[] as *const [Inst]); RECENT];
-        }
         for _ in 0..budget {
             if cpu.attention != 0 {
                 // SAFETY: the field is an aligned word. Another thread may write it at the same time.
@@ -259,25 +260,22 @@ impl Interpreter {
                 return Stop::Attention;
             }
             let now = code_changes.load(Ordering::Acquire);
-            if now != self.generation {
+            if now != self.generation || self.recent.is_empty() {
                 self.generation = now;
-                self.recent.fill((u64::MAX, &[] as *const [Inst]));
-                self.blocks.clear();
+                self.recent.clear();
+                self.recent.resize(RECENT, (u64::MAX, std::ptr::null()));
+                self.rows.clear();
             }
             let pc = cpu.pc;
             let slot = (pc >> 2) as usize % RECENT;
             if self.recent[slot].0 != pc {
-                let block = self.blocks.entry(pc).or_insert_with(|| decode_block(pc, cpu.tagging));
-                self.recent[slot] = (pc, &**block);
+                let row = self.rows.entry(pc).or_insert_with(|| Box::new(decode_row(pc, cpu.tagging)));
+                self.recent[slot] = (pc, &**row);
             }
-            // SAFETY: blocks live in boxes that only `clear` above frees, and that empties `recent` too.
-            let block = unsafe { &*self.recent[slot].1 };
-            for inst in block {
-                match execute(cpu, inst) {
-                    Flow::Next => cpu.pc = cpu.pc.wrapping_add(4),
-                    Flow::Jump => break,
-                    Flow::Stop(s) => return s,
-                }
+            // SAFETY: rows live in boxes that only `clear` above frees, and that empties `recent` too.
+            let row = unsafe { &*self.recent[slot].1 };
+            if row.run(cpu) == End::Stop {
+                return cpu.stopped;
             }
         }
         Stop::Budget
