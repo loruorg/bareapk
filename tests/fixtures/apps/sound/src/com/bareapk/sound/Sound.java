@@ -14,8 +14,11 @@ import android.media.MediaRecorder;
 import android.media.PlaybackParams;
 import android.media.VolumeShaper;
 import android.media.audiofx.BassBoost;
+import android.media.audiofx.EnvironmentalReverb;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.LoudnessEnhancer;
+import android.media.audiofx.PresetReverb;
+import android.media.audiofx.Virtualizer;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -76,6 +79,21 @@ public class Sound extends Activity {
         BassBoost b = new BassBoost(0, player.getAudioSessionId());
         b.setStrength((short) 500);
         log("bass " + b.getStrengthSupported() + " " + b.getRoundedStrength());
+        Virtualizer v = new Virtualizer(0, player.getAudioSessionId());
+        v.setStrength((short) 800);
+        log("virtualizer " + v.getStrengthSupported() + " " + v.getRoundedStrength());
+        PresetReverb r = new PresetReverb(0, 0);
+        r.setPreset(PresetReverb.PRESET_LARGEHALL);
+        log("hall " + r.getPreset() + " " + r.setEnabled(true) + " " + r.getDescriptor().connectMode);
+        player.attachAuxEffect(r.getId());
+        player.setAuxEffectSendLevel(0.5f);
+        EnvironmentalReverb room = new EnvironmentalReverb(0, player.getAudioSessionId());
+        room.setDecayTime(2000);
+        room.setReverbLevel((short) -300);
+        log("room " + room.getDecayTime() + " " + room.getReverbLevel() + " " + room.getDescriptor().connectMode);
+        v.release();
+        r.release();
+        room.release();
         try {
             e.setBandLevel((short) 9, (short) 0);
         } catch (IllegalArgumentException x) {
@@ -91,14 +109,15 @@ public class Sound extends Activity {
     private void file() throws Exception {
         int[][] kinds = {{MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.AudioEncoder.AAC},
             {MediaRecorder.OutputFormat.THREE_GPP, MediaRecorder.AudioEncoder.AMR_NB},
-            {MediaRecorder.OutputFormat.AAC_ADTS, MediaRecorder.AudioEncoder.AAC}};
+            {MediaRecorder.OutputFormat.AAC_ADTS, MediaRecorder.AudioEncoder.AAC},
+            {MediaRecorder.OutputFormat.OGG, MediaRecorder.AudioEncoder.OPUS}};
         for (int[] kind : kinds) {
             File f = new File(getCacheDir(), "record");
             MediaRecorder r = new MediaRecorder(this);
             r.setAudioSource(MediaRecorder.AudioSource.MIC);
             r.setOutputFormat(kind[0]);
             r.setAudioEncoder(kind[1]);
-            r.setAudioSamplingRate(kind[1] == MediaRecorder.AudioEncoder.AAC ? 44100 : 8000);
+            r.setAudioSamplingRate(kind[1] == MediaRecorder.AudioEncoder.AAC ? 44100 : kind[1] == MediaRecorder.AudioEncoder.OPUS ? 48000 : 8000);
             r.setOutputFile(f.getPath());
             CountDownLatch end = new CountDownLatch(1);
             if (kind[0] == MediaRecorder.OutputFormat.AAC_ADTS) {

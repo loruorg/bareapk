@@ -331,7 +331,10 @@ impl Env {
                 wanted.push(m);
             }
         }
-        for m in abstract_methods(superclass, &interfaces) {
+        // Methods of interfaces that have code of their own already are replaced too, if somebody wants to.
+        let with_code = every_interface(&interfaces).flat_map(Class::virtual_methods);
+        let with_code = with_code.filter(|m| !m.is_abstract() && replaces(m));
+        for m in abstract_methods(superclass, &interfaces).into_iter().chain(with_code) {
             if !wanted.iter().any(|w| w.same_signature(m)) {
                 wanted.push(m);
             }
@@ -358,12 +361,15 @@ fn dispatched(m: &'static Method, dispatch: Arc<dyn Dispatch>) -> NativeCode {
     })
 }
 
+/// The interfaces and those that they extend.
+fn every_interface(interfaces: &[&'static Class]) -> impl Iterator<Item = &'static Class> {
+    interfaces.iter().flat_map(|i| i.rows().iter().map(Implements::interface).chain(std::iter::once(*i)))
+}
+
 /// The methods of the interfaces that need code, each signature once.
 fn abstract_methods(superclass: &'static Class, interfaces: &[&'static Class]) -> Vec<&'static Method> {
     let mut found: Vec<&'static Method> = Vec::new();
-    let all =
-        interfaces.iter().flat_map(|i| i.rows().iter().map(Implements::interface).chain(std::iter::once(*i)));
-    for m in all.flat_map(Class::virtual_methods) {
+    for m in every_interface(interfaces).flat_map(Class::virtual_methods) {
         let inherited = superclass
             .slots_with(m.hash)
             .map(|s| superclass.vtable_method(s))

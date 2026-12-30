@@ -36,6 +36,7 @@ public final class Web extends Activity {
     private WebView web;
     private int step;
     private boolean scrolled;
+    private boolean failed;
 
     private static void say(String text) {
         Log.i("Web", text);
@@ -96,7 +97,10 @@ public final class Web extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            say("finished " + url + " title " + view.getTitle() + " progress " + view.getProgress());
+            // The page that says what is wrong has a title of its own.
+            String title = failed ? "of an error" : view.getTitle();
+            failed = false;
+            say("finished " + url + " title " + title + " progress " + view.getProgress());
             next();
         }
 
@@ -128,6 +132,7 @@ public final class Web extends Activity {
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            failed = true;
             say("error " + error.getErrorCode() + " " + error.getDescription() + " " + request.getUrl());
         }
 
@@ -233,12 +238,15 @@ public final class Web extends Activity {
                 web.loadUrl("https://127.0.0.1:64999/refused");
                 break;
             case 7:
-                web.loadData("<title>Percent</title><p id=x>100% sure %26 %23", "text/html", "utf-8");
+                web.loadUrl("http://plain.test/x");
                 break;
             case 8:
-                evaluate("document.getElementById('x').textContent + origin", this::cookies);
+                web.loadData("<title>Percent</title><p id=x>100% sure %26 %23", "text/html", "utf-8");
                 break;
             case 9:
+                evaluate("document.getElementById('x').textContent + origin", this::cookies);
+                break;
+            case 10:
                 messages();
                 break;
             default:

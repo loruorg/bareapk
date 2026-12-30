@@ -1,5 +1,7 @@
 //! Small apps for tests. Each folder of `tests/fixtures/apps` has a manifest, resources in `res`, and Java code in `src` or C
-//! code in `jni`, which becomes one library with the name of the app. `assets` is as in the package. The result is a signed `Name.apk` in `target/fixtures/apps`.
+//! code in `jni`, which becomes one library with the name of the app. `assets` is as in the package. The result is a signed
+//! `name.apk` in `target/fixtures/apps`. An app with C code has arm64 code there, and packages for the other processor types
+//! as `name-x86_64.apk` and `name-armeabi-v7a.apk`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,7 +45,13 @@ fn build(names: &[String]) -> Result<()> {
         let source = entry?.path();
         let name = source.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
         if source.join("AndroidManifest.xml").is_file() && (names.is_empty() || names.contains(&name)) {
-            build_app(&tools, &source, &out.join(&name), &key, &out.join(format!("{name}.apk")))?;
+            let abis: &[&str] =
+                if source.join("jni").is_dir() { &["", "x86_64", "armeabi-v7a"] } else { &[""] };
+            for abi in abis {
+                let end = if abi.is_empty() { String::new() } else { format!("-{abi}") };
+                let apk = out.join(format!("{name}{end}.apk"));
+                build_app(&tools, &source, &out.join(&name), &key, &apk, abi)?;
+            }
             count += 1;
         }
     }
@@ -63,7 +71,8 @@ fn java_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path) -> Result<()> {
+/// `abi` is the processor type of the C code. An empty one is arm64.
+fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path, abi: &str) -> Result<()> {
     let name = source.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if work.exists() {
         std::fs::remove_dir_all(work)?;
@@ -103,8 +112,9 @@ fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path) 
         execute(jar.args(options).arg(&package).arg("-C").arg(folder).arg(what))
     };
     if source.join("jni").is_dir() {
-        let libraries = folder("native/lib/arm64-v8a")?;
-        native_fixtures::app_library(&source.join("jni"), &libraries.join(format!("lib{name}.so")))?;
+        let abi = if abi.is_empty() { "arm64-v8a" } else { abi };
+        let libraries = folder(&format!("native/lib/{abi}"))?;
+        native_fixtures::app_library(&source.join("jni"), &libraries.join(format!("lib{name}.so")), abi)?;
         add(&work.join("native"), "lib")?;
     }
     if source.join("src").is_dir() {

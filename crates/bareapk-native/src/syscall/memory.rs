@@ -26,7 +26,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                     let r = os.mmap(at, len, prot, flags, a[4] as i32, a[5] as i64)?;
                     process.mapped(r as u64, a[1], had_code);
                     if prot & PROT_EXEC != 0 && flags & MAP_ANONYMOUS == 0 {
-                        process.loaded(&os.file(a[4] as i32)?.path(), r as u64, a[1]);
+                        process.loaded(a[4] as i32, a[5], r as u64..r as u64 + a[1])?;
                         t.cpu.tagging = process.tagging();
                     }
                     Ok(r.into())

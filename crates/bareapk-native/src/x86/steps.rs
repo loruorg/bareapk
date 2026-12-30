@@ -15,6 +15,11 @@ mod atomic {
 }
 
 impl Expand {
+    /// True for an operation that reads and writes memory at once, where the host cannot do that.
+    fn is_split(&self) -> bool {
+        self.loose && matches!(self.line.rm, Rm::Mem(_))
+    }
+
     /// The operand in memory as one register with the address.
     fn address(&mut self) -> Option<u8> {
         let Rm::Mem(m) = self.line.rm else { return None };
@@ -24,6 +29,9 @@ impl Expand {
     }
 
     pub(super) fn exchange(&mut self, size: u8) {
+        if self.is_split() {
+            return self.rare();
+        }
         let i = self.line;
         let v = self.get(size, i.reg, T[1]);
         if let Rm::Reg(r) = i.rm {
@@ -38,6 +46,9 @@ impl Expand {
     }
 
     pub(super) fn exchange_add(&mut self, size: u8) {
+        if self.is_split() {
+            return self.rare();
+        }
         let i = self.line;
         let v = self.get(size, i.reg, T[1]);
         if let Rm::Reg(r) = i.rm {
@@ -57,6 +68,9 @@ impl Expand {
 
     /// An operation on memory that other threads see as one step.
     pub(super) fn locked(&mut self, op: u8, size: u8, b: Source) {
+        if self.is_split() {
+            return self.rare();
+        }
         let b = match b {
             Source::Reg(r) => self.get(size, r, T[1]),
             Source::Imm(v) => {
@@ -87,6 +101,9 @@ impl Expand {
     }
 
     pub(super) fn compare_exchange(&mut self, size: u8) {
+        if self.is_split() {
+            return self.rare();
+        }
         let i = self.line;
         let v = self.get(size, i.reg, T[1]);
         let live = self.live;
@@ -102,6 +119,13 @@ impl Expand {
             }
         };
         if let Rm::Reg(r) = i.rm {
+            if size >= 2 {
+                // A register that is written loses its upper half with 32 bits. The other one keeps it.
+                self.put(three(ORR | width(size), T[0], ZR, r));
+                self.put(three(ORR | width(size), T[5], ZR, v));
+                compare(self);
+                return self.put(csel(r, T[5], r, cond::EQ) | WIDE);
+            }
             let o = self.get(size, r, T[4]);
             self.put(mov_wide(T[0], o));
             self.put(mov_wide(T[5], v));
@@ -116,7 +140,7 @@ impl Expand {
     }
 
     pub(super) fn compare_exchange_pair(&mut self) {
-        if self.live & !Z != 0 {
+        if self.live & !Z != 0 || self.is_split() {
             return self.rare();
         }
         let Some(at) = self.address() else { return self.undefined() };

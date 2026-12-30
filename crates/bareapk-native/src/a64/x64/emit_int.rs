@@ -25,15 +25,11 @@ impl Emit<'_> {
                             let n = self.value(rn, RAX);
                             self.a.alu(sf, Alu::Cmp, n, self.place(rm));
                         } else {
-                            self.copy(sf, rn, RAX);
-                            self.a.alu(sf, if sub { Alu::Sub } else { Alu::Add }, RAX, self.place(rm));
-                            self.put(rd, RAX);
+                            self.apply(sf, if sub { Alu::Sub } else { Alu::Add }, rd, rn, self.place(rm));
                         }
                     } else {
                         self.shifted(sf, rm, shift, amount, RCX);
-                        self.copy(sf, rn, RAX);
-                        self.a.alu(sf, if sub { Alu::Sub } else { Alu::Add }, RAX, Rm::Reg(RCX));
-                        self.put(rd, RAX);
+                        self.apply(sf, if sub { Alu::Sub } else { Alu::Add }, rd, rn, Rm::Reg(RCX));
                     }
                     self.set_flags(kind);
                 } else if rd != 31 {
@@ -42,6 +38,13 @@ impl Emit<'_> {
             }
             Inst::AddExt { sf, sub, flags, rd, rn, rm, ext, amount } => {
                 self.extended(rm, ext, RCX);
+                if !sub && !flags && amount <= 3 {
+                    let n = self.value_sp(rn, RAX);
+                    let d = self.target_of(rd, RAX);
+                    self.a.lea(sf, d, Rm::Mem(n, Some((RCX, amount)), 0));
+                    self.put_sp(rd, d);
+                    return true;
+                }
                 self.a.shift_imm(true, Sh::Shl, Rm::Reg(RCX), amount);
                 self.a.mov(sf, RAX, self.place(rn));
                 self.a.alu(sf, if sub { Alu::Sub } else { Alu::Add }, RAX, Rm::Reg(RCX));
@@ -81,19 +84,27 @@ impl Emit<'_> {
                     self.set_flags(Kind::Add);
                     return true;
                 }
-                self.copy(sf, rn, RAX);
+                // Here, 31 is the stack pointer, except with flags.
+                let d = if op == Logic::Ands && rd == 31 { RAX } else { self.target_of(rd, RAX) };
+                if self.place(rn) != Rm::Reg(d) || rn == 31 {
+                    self.copy(sf, rn, d);
+                }
                 match small {
-                    Some(v) => self.a.alu_imm(sf, alu, Rm::Reg(RAX), v),
+                    Some(v) => self.a.alu_imm(sf, alu, Rm::Reg(d), v),
+                    // The upper half becomes zero by itself.
+                    None if op == Logic::And && imm >> 32 == 0 => {
+                        self.a.alu_imm(false, alu, Rm::Reg(d), imm as u32 as i32);
+                    }
                     None => {
                         self.a.mov_imm(RCX, imm);
-                        self.a.alu(sf, alu, RAX, Rm::Reg(RCX));
+                        self.a.alu(sf, alu, d, Rm::Reg(RCX));
                     }
                 }
                 if op == Logic::Ands {
-                    self.put(rd, RAX);
+                    self.put(rd, d);
                     self.set_flags(Kind::Add);
                 } else {
-                    self.put_sp(rd, RAX);
+                    self.put_sp(rd, d);
                 }
             }
             Inst::LogicReg { sf, op, invert, rd, rn, rm, shift, amount } => {
@@ -135,7 +146,7 @@ impl Emit<'_> {
                 if rd != 31 {
                     let base = if page { self.pc & !0xfff } else { self.pc };
                     let d = self.target_of(rd, RAX);
-                    self.a.mov_imm(d, base.wrapping_add(offset as u64));
+                    self.a.mov_guest(d, base.wrapping_add(offset as u64));
                     self.put(rd, d);
                 }
             }
@@ -193,14 +204,17 @@ impl Emit<'_> {
             Inst::B { .. } => {
                 let l = self.goal();
                 match self.back() {
-                    Some(back) => self.call(l, back),
+                    Some(back) => {
+                        self.a.mov_guest(RCX, back);
+                        self.call(l, RCX, back);
+                    }
                     None => self.a.jmp(l),
                 }
             }
             Inst::Bl { .. } => {
-                self.link_register();
+                let r = self.link_register();
                 let l = self.goal();
-                self.call(l, self.pc + 4);
+                self.call(l, r, self.pc + 4);
             }
             Inst::BCond { cond, .. } => {
                 let t = self.test(cond);
@@ -292,11 +306,12 @@ impl Emit<'_> {
         true
     }
 
-    /// Writes the address behind a call to register 30, without a change of RAX.
-    fn link_register(&mut self) {
+    /// Writes the address behind a call to register 30, without a change of RAX. Returns the register of the host with it.
+    fn link_register(&mut self) -> u8 {
         let d = self.target_of(30, RCX);
-        self.a.mov_imm(d, self.pc + 4);
+        self.a.mov_guest(d, self.pc + 4);
         self.put(30, d);
+        d
     }
 
     fn add_imm(&mut self, sf: bool, sub: bool, flags: bool, rd: u8, rn: u8, imm: u32) {
@@ -320,11 +335,40 @@ impl Emit<'_> {
             }
             // A test against zero has no borrow, as the subtraction of zero.
         } else {
-            self.a.mov(sf, RAX, self.place(rn));
-            self.a.alu_imm(sf, if sub { Alu::Sub } else { Alu::Add }, Rm::Reg(RAX), v);
-            self.put(rd, RAX);
+            let d = if rd == 31 { RAX } else { self.target_of(rd, RAX) };
+            let from = self.place(rn);
+            if from != Rm::Reg(d) {
+                self.a.mov(sf, d, from);
+            }
+            self.a.alu_imm(sf, if sub { Alu::Sub } else { Alu::Add }, Rm::Reg(d), v);
+            self.put(rd, d);
         }
         self.set_flags(if sub { Kind::Sub } else { Kind::Add });
+    }
+
+    /// `rd = rn op m`, in the place of `rd` when that is possible. 31 is zero, or nothing for `rd`.
+    fn apply(&mut self, sf: bool, op: Alu, rd: u8, rn: u8, m: Rm) {
+        let d = if rd == 31 { RAX } else { self.target_of(rd, RAX) };
+        let n = if rn == 31 { None } else { Some(self.place(rn)) };
+        if n == Some(Rm::Reg(d)) {
+            return self.a.alu(sf, op, d, m);
+        }
+        if m == Rm::Reg(d) {
+            // The second operand is the target.
+            let free = if let (Some(n), true) = (n, matches!(op, Alu::Add | Alu::And | Alu::Or | Alu::Xor)) {
+                self.a.alu(sf, op, d, n);
+                d
+            } else {
+                let free = if d == RAX { RCX } else { RAX };
+                self.copy(sf, rn, free);
+                self.a.alu(sf, op, free, m);
+                free
+            };
+            return self.put(rd, free);
+        }
+        self.copy(sf, rn, d);
+        self.a.alu(sf, op, d, m);
+        self.put(rd, d);
     }
 
     /// Puts a shifted register into `to`.
@@ -353,19 +397,10 @@ impl Emit<'_> {
         }
         let op = if sub { Alu::Sub } else { Alu::Add };
         if amount == 0 && rm != 31 {
-            if rd == rn && d != RAX {
-                self.a.alu(sf, op, d, self.place(rm));
-            } else {
-                self.copy(sf, rn, RAX);
-                self.a.alu(sf, op, RAX, self.place(rm));
-                self.put(rd, RAX);
-            }
-            return;
+            return self.apply(sf, op, rd, rn, self.place(rm));
         }
         self.shifted(sf, rm, shift, amount, RCX);
-        self.copy(sf, rn, RAX);
-        self.a.alu(sf, op, RAX, Rm::Reg(RCX));
-        self.put(rd, RAX);
+        self.apply(sf, op, rd, rn, Rm::Reg(RCX));
     }
 
     /// Puts an extended register into `to`.
@@ -413,22 +448,25 @@ impl Emit<'_> {
             return;
         }
         if !invert && amount == 0 && rm != 31 {
-            let d = self.target_of(rd, RAX);
-            if rd == rn && rd != 31 && d != RAX {
-                self.a.alu(sf, alu, d, self.place(rm));
+            self.apply(sf, alu, rd, rn, self.place(rm));
+        } else if alu == Alu::And && invert && !self.a.old {
+            let m = if amount == 0 {
+                self.value(rm, RCX)
             } else {
-                self.copy(sf, rn, RAX);
-                self.a.alu(sf, alu, RAX, self.place(rm));
-                self.put(rd, RAX);
-            }
+                self.shifted(sf, rm, shift, amount, RCX);
+                RCX
+            };
+            let d = if rd == 31 { RAX } else { self.target_of(rd, RAX) };
+            // The flags are those of a test of the result.
+            let n = self.value(rn, RAX);
+            self.a.andn(sf, d, m, Rm::Reg(n));
+            self.put(rd, d);
         } else {
             self.shifted(sf, rm, shift, amount, RCX);
             if invert {
                 self.a.not(sf, Rm::Reg(RCX));
             }
-            self.copy(sf, rn, RAX);
-            self.a.alu(sf, alu, RAX, Rm::Reg(RCX));
-            self.put(rd, RAX);
+            self.apply(sf, alu, rd, rn, Rm::Reg(RCX));
         }
         if op == Logic::Ands {
             self.set_flags(Kind::Add);
@@ -474,16 +512,25 @@ impl Emit<'_> {
             (0, 0, 32) => self.a.mov(false, d, source),
             // A shift to the left keeps all lower bits, and one to the right all upper ones.
             (0, _, _) if to + len == width => {
-                self.a.mov(sf, d, source);
+                self.begin(sf, d, source);
                 self.a.shift_imm(sf, Sh::Shl, Rm::Reg(d), to);
             }
             (_, 0, _) if from + len == width => {
-                self.a.mov(sf, d, source);
+                self.begin(sf, d, source);
                 self.a.shift_imm(sf, if signed { Sh::Sar } else { Sh::Shr }, Rm::Reg(d), from);
+            }
+            (0, _, 8 | 16 | 32) => {
+                // An index with its sign or without, times the size of an element.
+                match (signed, len) {
+                    (true, _) => self.a.movsx(sf, len.trailing_zeros() as u8 - 3, d, source),
+                    (false, 32) => self.a.mov(false, d, source),
+                    (false, _) => self.a.movzx(len.trailing_zeros() as u8 - 3, d, source),
+                }
+                self.a.shift_imm(sf, Sh::Shl, Rm::Reg(d), to);
             }
             _ => {
                 // To the top, and back down to its place.
-                self.a.mov(sf, d, source);
+                self.begin(sf, d, source);
                 self.a.shift_imm(sf, Sh::Shl, Rm::Reg(d), width - from - len);
                 self.a.shift_imm(sf, if signed { Sh::Sar } else { Sh::Shr }, Rm::Reg(d), width - len);
                 self.a.shift_imm(sf, Sh::Shl, Rm::Reg(d), to);
@@ -495,6 +542,13 @@ impl Emit<'_> {
         self.put(rd, d);
     }
 
+    /// Copies an operand to the place of the result, before an operation that clears the upper half itself.
+    fn begin(&mut self, sf: bool, d: u8, from: Rm) {
+        if from != Rm::Reg(d) {
+            self.a.mov(sf, d, from);
+        }
+    }
+
     fn select(&mut self, sf: bool, op: Select, rd: u8, rn: u8, rm: u8, cond: u8) {
         if rd == 31 {
             return;
@@ -502,9 +556,10 @@ impl Emit<'_> {
         let t = self.test(cond);
         if op == Select::Csinc && rn == 31 && rm == 31 {
             // `CSET` of the opposite condition.
-            self.a.mov_imm(RAX, 0);
+            let d = if matches!(t, Test::One(_)) { self.target_of(rd, RAX) } else { RAX };
+            self.a.mov_imm(d, 0);
             match t {
-                Test::One(c) => self.a.setcc(c.not(), RAX),
+                Test::One(c) => self.a.setcc(c.not(), d),
                 Test::Always => {}
                 Test::And(c) => {
                     self.a.mov_imm(RCX, 1);
@@ -517,20 +572,27 @@ impl Emit<'_> {
                     self.a.cmov(false, Cc::P, RAX, Rm::Reg(RCX));
                 }
             }
-            self.put(rd, RAX);
+            self.put(rd, d);
             return;
         }
         // The value for "no". None of these instructions changes a flag.
-        self.copy(sf, rm, RAX);
-        match op {
-            Select::Csel => {}
-            Select::Csinc => self.a.lea(sf, RAX, Rm::Mem(RAX, None, 1)),
-            Select::Csinv => self.a.not(sf, Rm::Reg(RAX)),
-            Select::Csneg => {
-                self.a.not(sf, Rm::Reg(RAX));
-                self.a.lea(sf, RAX, Rm::Mem(RAX, None, 1));
+        if let Test::One(c) = t {
+            let d = self.target_of(rd, RAX);
+            if op == Select::Csel && rm != 31 && self.place(rn) == Rm::Reg(d) && rn != 31 {
+                // The value for "yes" is there already.
+                self.a.cmov(sf, c.not(), d, self.place(rm));
+                return;
+            }
+            let n = self.value(rn, RCX);
+            if n != d {
+                self.copy(sf, rm, d);
+                self.change(sf, op, d);
+                self.a.cmov(sf, c, d, Rm::Reg(n));
+                return self.put(rd, d);
             }
         }
+        self.copy(sf, rm, RAX);
+        self.change(sf, op, RAX);
         let n = self.value(rn, RCX);
         match t {
             Test::Always => self.a.mov(sf, RAX, Rm::Reg(n)),
@@ -546,6 +608,16 @@ impl Emit<'_> {
             }
         }
         self.put(rd, RAX);
+    }
+
+    /// What an instruction that selects does to its second operand.
+    fn change(&mut self, sf: bool, op: Select, r: u8) {
+        if matches!(op, Select::Csinv | Select::Csneg) {
+            self.a.not(sf, Rm::Reg(r));
+        }
+        if matches!(op, Select::Csinc | Select::Csneg) {
+            self.a.lea(sf, r, Rm::Mem(r, None, 1));
+        }
     }
 
     /// Swaps bits in groups: `(x >> by & mask) | (x & mask) << by`.
@@ -595,7 +667,11 @@ impl Emit<'_> {
                     Data2::Lsrv => Sh::Shr,
                     _ => Sh::Sar,
                 };
-                self.a.shiftx(sf, kind, RAX, Rm::Reg(n), m);
+                // On older processors, the target gets its value before the distance is read.
+                let d = if self.a.old || rd == 31 { RAX } else { self.target_of(rd, RAX) };
+                self.a.shiftx(sf, kind, d, Rm::Reg(n), m);
+                self.put(rd, d);
+                return true;
             }
             Data2::Rorv => {
                 self.copy(sf, rn, RAX);
@@ -655,6 +731,15 @@ impl Emit<'_> {
             return;
         }
         match op {
+            Data3::Madd if ra == 31 && rm != 31 => {
+                // The product goes to its place at once.
+                let d = self.target_of(rd, RAX);
+                let (first, second) = if self.place(rm) == Rm::Reg(d) { (rm, rn) } else { (rn, rm) };
+                let second = self.value(second, RCX);
+                self.copy(sf, first, d);
+                self.a.imul(sf, d, Rm::Reg(second));
+                return self.put(rd, d);
+            }
             Data3::Madd | Data3::Msub => {
                 self.copy(sf, rn, RAX);
                 let m = self.value(rm, RCX);
@@ -679,14 +764,11 @@ impl Emit<'_> {
             }
         }
         if matches!(op, Data3::Msub | Data3::Smsubl | Data3::Umsubl) {
-            self.copy(sf, ra, RCX);
-            self.a.alu(sf, Alu::Sub, RCX, Rm::Reg(RAX));
-            self.put(rd, RCX);
-        } else {
-            if ra != 31 {
-                self.a.alu(sf, Alu::Add, RAX, self.place(ra));
-            }
+            self.apply(sf, Alu::Sub, rd, ra, Rm::Reg(RAX));
+        } else if ra == 31 {
             self.put(rd, RAX);
+        } else {
+            self.apply(sf, Alu::Add, rd, ra, Rm::Reg(RAX));
         }
     }
 }

@@ -7,7 +7,8 @@ use super::{Answer, FAILED, Guest, Library, text};
 
 const INVALID: u64 = -22i64 as u64;
 
-fn manager(g: &Guest, t: &mut Thread) -> Answer {
+/// Something to point at that is empty.
+pub(super) fn manager(g: &Guest, t: &mut Thread) -> Answer {
     if let Some(known) = g.manager.get() {
         return Ok(known.address());
     }

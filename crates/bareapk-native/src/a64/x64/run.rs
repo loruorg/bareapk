@@ -6,15 +6,18 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use bareapk_os::fault::Context;
 
-use super::super::code::{Options, Translation};
+use super::super::cache::SLOTS;
+use super::super::code::{Options, Translation, reason};
 use super::super::cpu::{
-    C, Cpu, FPCR_DN, FPCR_FZ, FPSR_DZC, FPSR_IOC, FPSR_IXC, FPSR_OFC, FPSR_UFC, N, V, Z,
+    C, Cpu, FPCR_AH, FPCR_DN, FPCR_FZ, FPSR_DZC, FPSR_IOC, FPSR_IXC, FPSR_OFC, FPSR_UFC, N, V, Z,
 };
+use super::super::decode::decode;
 use super::super::inst::Inst;
 use super::super::interp::{Flow, execute};
 use super::super::region::{Region, Set};
 use super::Consts;
-use super::emit::{BIAS, Kind, Place, Runtime as Addresses};
+use super::asm::{Asm, RAX, RCX, Rm};
+use super::emit::{BIAS, Kind, Place, Runtime as Addresses, fixed, home};
 use crate::front::Rare;
 
 /// Kinds of translations of the same code. The second is for threads whose FPCR asks for the default NaN as the only result.
@@ -32,9 +35,48 @@ pub struct Recovery {
     pub vector: [Option<u8>; 32],
     /// The registers of the guest that have one of the host.
     pub held: Set,
+    /// Those of them that are at the place that they have in all regions. Memory never has their value.
+    pub settled: u32,
     /// Instructions that the code gives to the interpreter by their address.
     pub _helped: Box<[Inst]>,
 }
+
+impl Recovery {
+    /// What [`from_words`](Self::from_words) needs.
+    pub fn to_words(&self, out: &mut Vec<u32>) {
+        let hosts = |all: &[Option<u8>; 32]| all.map(|h| h.unwrap_or(NONE)).as_chunks::<4>().0.to_vec();
+        for four in [hosts(&self.general), hosts(&self.vector)].concat() {
+            out.push(u32::from_le_bytes(four));
+        }
+        out.extend([self.held.0, self.held.1, self.settled, self.places.len() as u32]);
+        for p in &self.places {
+            let flags = p.flags.map_or(3, |k| k as u32);
+            out.extend([p.at, p.index | flags << 30]);
+        }
+    }
+
+    pub fn from_words(words: &mut impl Iterator<Item = u32>) -> Option<Recovery> {
+        let mut hosts = || -> Option<[Option<u8>; 32]> {
+            let mut all = [None; 32];
+            for four in all.as_chunks_mut::<4>().0 {
+                *four = words.next()?.to_le_bytes().map(|h| (h < 16).then_some(h));
+            }
+            Some(all)
+        };
+        let (general, vector) = (hosts()?, hosts()?);
+        let (held, settled, count) = (Set(words.next()?, words.next()?), words.next()?, words.next()?);
+        let mut places = vec![];
+        for _ in 0..count {
+            let (at, index) = (words.next()?, words.next()?);
+            let flags = [Some(Kind::Sub), Some(Kind::Add), Some(Kind::Fp), None][(index >> 30) as usize];
+            places.push(Place { at, index: index & 0x3fff_ffff, flags });
+        }
+        Some(Recovery { places, general, vector, held, settled, _helped: Box::default() })
+    }
+}
+
+/// In the place of the number of a register of the host.
+const NONE: u8 = 255;
 
 /// Things at the start of each piece of code memory.
 pub struct Runtime {
@@ -46,21 +88,52 @@ impl Runtime {
     /// The bytes belong to the address `base`.
     pub fn new(base: u64, options: Options) -> (Runtime, Vec<u8>) {
         let (consts, mut bytes) = Consts::new(base);
-        // The way out lies far away in the program, so the code jumps to it through a step nearby.
+        // The way out lies far away in the program, so the code jumps to it through a step nearby, which also stores the
+        // registers with a fixed place. The way in loads them, and goes to the address in RAX.
         let leave = base + bytes.len() as u64;
-        bytes.extend([0x48, 0xb9]);
-        bytes.extend((leave_code as *const () as u64).to_le_bytes());
-        bytes.extend([0xff, 0xe1]);
+        let mut a = Asm::new(leave, base, options.is_old);
+        for (g, h) in fixed(options) {
+            a.store(3, home(*g), *h);
+        }
+        a.mov_imm(RCX, leave_code as *const () as u64);
+        a.jmp_rm(Rm::Reg(RCX));
+        let enter = a.here();
+        for (g, h) in fixed(options) {
+            a.mov(true, *h, home(*g));
+        }
+        a.jmp_rm(Rm::Reg(RAX));
+        bytes.extend(a.code);
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let mut place = |function: u64| {
+            bytes.extend(function.to_le_bytes());
+            base + bytes.len() as u64 - 8
+        };
         let addresses = Addresses {
             options,
+            head: base,
             leave,
-            helper: helper as *const () as u64,
-            rare: rare as *const () as u64,
+            enter,
+            helper: place(helper as *const () as u64),
+            rare: place(rare as *const () as u64),
+            function: place(function as *const () as u64),
             is_old: options.is_old || !has_avx2(),
             has_aes: is_x86_feature_detected!("aes") && is_x86_feature_detected!("pclmulqdq"),
         };
+        debug_assert!(bytes.len() <= SLOTS);
         (Runtime { consts, addresses }, bytes)
     }
+
+    /// Loads the registers with a fixed place, and goes on at the address in RAX.
+    pub fn way_in(&self) -> u64 {
+        self.addresses.enter
+    }
+}
+
+/// What decides which code comes out.
+pub fn features(options: Options) -> u64 {
+    let (runtime, _) = Runtime::new(0, options);
+    let all = [options.no_registers, runtime.addresses.is_old, runtime.addresses.has_aes];
+    all.iter().fold(0, |all, has| all << 1 | *has as u64)
 }
 
 /// True when this processor has all instructions that translations use. Every one since 2010 has these.
@@ -104,9 +177,17 @@ pub fn write(to: *mut u8, code: &[u8]) {
     unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), to, code.len()) }
 }
 
-pub fn translate(region: &mut Region, base: u64, runtime: &Runtime) -> Translation {
+///
+/// `library` has the address of the library that the region belongs to, and the number of the place with that address.
+pub fn translate(
+    region: &mut Region,
+    base: u64,
+    runtime: &Runtime,
+    library: Option<(u64, usize)>,
+) -> Translation {
     region.delay_flags();
-    super::emit::translate(region, base, runtime.addresses, &runtime.consts)
+    let library = library.map(|(at, slot)| (at, runtime.addresses.head + (SLOTS + 8 * slot) as u64));
+    super::emit::translate(region, base, runtime.addresses, &runtime.consts, library)
 }
 
 /// Changes the distance of a jump. Other threads may run it: they see the old or the new one.
@@ -124,11 +205,12 @@ pub fn disconnect(site: u64) {
     connect(site, site + 4);
 }
 
-pub fn enter(cpu: &mut Cpu, entry: u64) -> u32 {
+/// Runs translated code. `way_in` is that of [`Runtime`].
+pub fn enter(cpu: &mut Cpu, entry: u64, way_in: u64) -> u32 {
     cpu.host_flags = to_host(cpu.nzcv);
     cpu.control[0] = control(cpu.fpcr);
     // SAFETY: `entry` is the start of a region, and the state lives through the call. A fault ends in `recover`.
-    let why = unsafe { enter_code(cpu, entry) };
+    let why = unsafe { enter_code(cpu, entry, way_in) };
     cpu.nzcv = from_host(cpu.host_flags);
     cpu.fpsr |= flags_of(cpu.control[0]);
     why
@@ -161,7 +243,7 @@ fn from_register(r: u64, kind: Kind) -> u32 {
     }
 }
 
-/// The control word of the host for FPCR: all faults off but "invalid".
+/// The control word of the host for FPCR: all faults off but "invalid", and that too when the guest has the rules of x86.
 fn control(fpcr: u32) -> u32 {
     let round = match fpcr >> 22 & 3 {
         0 => 0,
@@ -170,7 +252,8 @@ fn control(fpcr: u32) -> u32 {
         _ => 3,
     };
     let flush = if fpcr & FPCR_FZ != 0 { 1 << 15 | 1 << 6 } else { 0 };
-    0x1f00 | round << 13 | flush
+    let quiet = if fpcr & FPCR_AH != 0 { 0x80 } else { 0 };
+    0x1f00 | quiet | round << 13 | flush
 }
 
 fn flags_of(control: u32) -> u32 {
@@ -180,9 +263,19 @@ fn flags_of(control: u32) -> u32 {
 
 /// Runs an instruction that has no translation.
 extern "C" fn helper(cpu: *mut Cpu, inst: *const Inst) -> u32 {
-    // SAFETY: translated code passes the state it runs on, and an instruction of its region, which lives as long.
-    unsafe { (execute(&mut *cpu, &*inst) != Flow::Next) as u32 }
+    // SAFETY: translated code passes the state it runs on.
+    let cpu = unsafe { &mut *cpu };
+    let raw = inst.addr() as u64;
+    if raw & RAW != 0 {
+        // Code from a file has the instruction itself.
+        return (execute(cpu, &decode(raw as u32)) != Flow::Next) as u32;
+    }
+    // SAFETY: code of this session has the address of an instruction of its region, which lives as long.
+    (execute(cpu, unsafe { &*inst }) != Flow::Next) as u32
 }
+
+/// Set in the place of the address of an instruction when the rest is the instruction. No address has this bit.
+pub const RAW: u64 = 1 << 63;
 
 /// Runs an operation of a front end for which there is only a function. When something stops the processor, the interpreter
 /// runs it again and says what.
@@ -198,6 +291,12 @@ extern "C" fn rare(cpu: *mut Cpu, op: *const Rare) -> u32 {
     stopped as u32
 }
 
+/// Runs a function of the C library. It computes nothing with a point, so the control word of the guest can stay.
+extern "C" fn function(cpu: *mut Cpu, op: *const Rare) -> u32 {
+    // SAFETY: as in `helper`.
+    unsafe { (*op).run(&mut *cpu) }.is_some() as u32
+}
+
 /// The state after a fault of the interpreter that translated code has called.
 pub fn fault_in_helper(cpu: &mut Cpu) {
     cpu.nzcv = from_host(cpu.host_flags);
@@ -211,7 +310,7 @@ pub fn recover(context: &mut Context<'_>, i: &Recovery, region: &Region, at: u32
     cpu.pc = region.pcs[index as usize];
     let vectors = context.vectors();
     // The others are in memory still, and those of the host have nothing.
-    let written = region.flow().written[index as usize] & i.held;
+    let written = region.flow().written[index as usize] & i.held | Set(i.settled, 0);
     for r in 0..32 {
         if let Some(h) = i.general[r]
             && written.0 >> r & 1 != 0
@@ -242,7 +341,7 @@ const DEEPEST: usize = 64 << 10;
 /// Saves the registers of the host, and jumps into translated code.
 #[cfg(not(windows))]
 #[unsafe(naked)]
-unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
+unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64, way_in: u64) -> u32 {
     naked_asm!(
         "push rbp",
         "push rbx",
@@ -255,15 +354,26 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
         "stmxcsr [rbp + {control} + 4 - {bias}]",
         "ldmxcsr [rbp + {control} - {bias}]",
         "mov [rbp + {stack} - {bias}], rsp",
-        "lea rax, [rsp - {deepest}]",
-        "mov [rbp + {stack} + 8 - {bias}], rax",
         // No return of the guest goes to this address.
         "mov qword ptr [rsp + 8], -1",
-        "jmp rsi",
+        "lea rax, [rsp - {deepest}]",
+        // Whoever wants attention sets the flag first and then the limit. So the limit goes to memory before the look.
+        "xchg [rbp + {limit} - {bias}], rax",
+        "cmp dword ptr [rbp + {attention} - {bias}], 0",
+        "jne 2f",
+        "mov rax, rsi",
+        "jmp rdx",
+        "2:",
+        "mov eax, {why}",
+        "jmp {leave}",
         bias = const BIAS,
         stack = const offset_of!(Cpu, stack),
         deepest = const DEEPEST,
         control = const offset_of!(Cpu, control),
+        limit = const offset_of!(Cpu, limit),
+        attention = const offset_of!(Cpu, attention),
+        why = const reason::ATTENTION,
+        leave = sym leave_code,
     )
 }
 
@@ -292,7 +402,7 @@ unsafe extern "C" fn leave_code() {
 /// Saves the registers of the host, and jumps into translated code.
 #[cfg(windows)]
 #[unsafe(naked)]
-unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
+unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64, way_in: u64) -> u32 {
     naked_asm!(
         "push rbp",
         "push rbx",
@@ -318,15 +428,26 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
         "stmxcsr [rbp + {control} + 4 - {bias}]",
         "ldmxcsr [rbp + {control} - {bias}]",
         "mov [rbp + {stack} - {bias}], rsp",
-        "lea rax, [rsp - {deepest}]",
-        "mov [rbp + {stack} + 8 - {bias}], rax",
         // No return of the guest goes to this address.
         "mov qword ptr [rsp + 8], -1",
-        "jmp rdx",
+        "lea rax, [rsp - {deepest}]",
+        // As above.
+        "xchg [rbp + {limit} - {bias}], rax",
+        "cmp dword ptr [rbp + {attention} - {bias}], 0",
+        "jne 2f",
+        "mov rax, rdx",
+        "jmp r8",
+        "2:",
+        "mov eax, {why}",
+        "jmp {leave}",
         bias = const BIAS,
         stack = const offset_of!(Cpu, stack),
         deepest = const DEEPEST,
         control = const offset_of!(Cpu, control),
+        limit = const offset_of!(Cpu, limit),
+        attention = const offset_of!(Cpu, attention),
+        why = const reason::ATTENTION,
+        leave = sym leave_code,
     )
 }
 

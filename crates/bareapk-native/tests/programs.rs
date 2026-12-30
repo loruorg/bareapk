@@ -4,7 +4,7 @@
 #[path = "common/session.rs"]
 mod session;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use bareapk_native::{Abi, Exit, Process, Start};
@@ -59,6 +59,8 @@ struct Run {
     output: String,
     exit: Exit,
     missing: Vec<(String, u64)>,
+    /// Pieces of code that this run has translated.
+    translations: usize,
 }
 
 /// How guest code runs that no processor of the host can run.
@@ -72,6 +74,11 @@ enum How {
 
 /// Runs a program and collects what it prints.
 fn run(abi: Abi, name: &str, arguments: &[&str], how: How) -> Option<Run> {
+    run_with(abi, name, arguments, how, None)
+}
+
+/// The same with a folder where translations stay.
+fn run_with(abi: Abi, name: &str, arguments: &[&str], how: How, code: Option<&Path>) -> Option<Run> {
     let (image, folder) = (session::image_for(abi)?, built(abi)?);
     let dir =
         std::env::temp_dir().join(format!("bareapk-program-{}-{abi:?}-{how:?}-{name}", std::process::id()));
@@ -109,6 +116,7 @@ fn run(abi: Abi, name: &str, arguments: &[&str], how: How) -> Option<Run> {
         arguments: arguments.iter().map(|a| a.to_string()).collect(),
         interpret_only: how == How::Interpreted,
         translate_all: how == How::Translated,
+        code_folder: code.map(Path::to_owned),
         ..Start::default()
     };
     let path = format!("/data/local/tmp/{name}");
@@ -128,7 +136,7 @@ fn run(abi: Abi, name: &str, arguments: &[&str], how: How) -> Option<Run> {
         .filter(|l| !l.starts_with("WARNING: linker: "))
         .fold(String::new(), |all, l| all + l + "\n");
     let _ = std::fs::remove_dir_all(dir);
-    Some(Run { output, exit, missing: process.missing() })
+    Some(Run { output, exit, missing: process.missing(), translations: process.translations() })
 }
 
 fn compare(name: &str, exit: Exit) {
@@ -139,9 +147,14 @@ fn compare(name: &str, exit: Exit) {
 fn compare_as(abi: Abi, name: &str, exit: Exit, how: How) {
     let begin = Instant::now();
     let Some(r) = run(abi, name, &[], how) else { return };
+    check(abi, name, &r, &exit);
+    eprintln!("{abi:?} {how:?} {name}: {:?}", begin.elapsed());
+}
+
+fn check(abi: Abi, name: &str, r: &Run, exit: &Exit) {
     let expected = expected(abi, name).replace("\r\n", "\n");
     if let Exit::Signal { report, number } = &r.exit
-        && !matches!(exit, Exit::Signal { number: n, .. } if n == *number)
+        && !matches!(exit, Exit::Signal { number: n, .. } if n == number)
     {
         panic!("{}\n{report}", r.output);
     }
@@ -149,12 +162,11 @@ fn compare_as(abi: Abi, name: &str, exit: Exit, how: How) {
         assert_eq!(a, b, "line {} of {name}", i + 1);
     }
     assert_eq!(r.output.lines().count(), expected.lines().count(), "{}", r.output);
-    match (&r.exit, &exit) {
+    match (&r.exit, exit) {
         (Exit::Signal { number: a, .. }, Exit::Signal { number: b, .. }) => assert_eq!(a, b),
         (a, b) => assert_eq!(a, b),
     }
     assert_eq!(r.missing, vec![], "{name}");
-    eprintln!("{abi:?} {how:?} {name}: {:?}", begin.elapsed());
 }
 
 #[test]
@@ -261,6 +273,55 @@ programs!(x86_64_translated, Abi::X86_64, How::Translated);
 programs!(arm32, Abi::Arm32, How::Usual);
 programs!(arm32_interpreted, Abi::Arm32, How::Interpreted);
 programs!(arm32_translated, Abi::Arm32, How::Translated);
+
+/// A second run takes its code from files, and a damaged file is no more than a missing one.
+fn kept(name: &str, exit: Exit) {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("bareapk-code-{}-{name}", std::process::id()));
+    let next = || run_with(Abi::Arm64, name, &[], How::Translated, Some(&folder));
+    let Some(first) = next() else { return };
+    check(Abi::Arm64, name, &first, &exit);
+    let files = || std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path());
+    assert!(files().count() > 1, "{:?}", files().collect::<Vec<_>>());
+    let second = next().unwrap();
+    check(Abi::Arm64, name, &second, &exit);
+    let (before, now) = (first.translations, second.translations);
+    eprintln!("{name}: {before} translations, then {now}");
+    assert!(now * 10 < before, "{before} translations, then {now}");
+    for file in files() {
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+    }
+    check(Abi::Arm64, name, &next().unwrap(), &exit);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn kept_threads() {
+    kept("threads", Exit::Process(0));
+}
+
+#[test]
+fn kept_signals() {
+    kept("signals", Exit::Signal { number: 6, report: "".into() });
+}
+
+#[test]
+fn kept_cxx() {
+    kept("cxx", Exit::Process(0));
+}
+
+#[test]
+fn kept_loader() {
+    kept("loader", Exit::Process(0));
+}
+
+#[test]
+fn kept_bench() {
+    kept("bench", Exit::Process(0));
+}
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]

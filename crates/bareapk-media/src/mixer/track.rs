@@ -145,6 +145,9 @@ pub(super) struct State {
     volume: [f32; 2],
     /// Made when an effect belongs to the session.
     chain: Option<Box<Chain>>,
+    /// Where a part of the sound goes too, and how much of it.
+    send: Option<(Arc<Effects>, Box<Chain>)>,
+    send_level: f32,
     /// Curves for the volume, with their numbers.
     shapers: Vec<(i32, Shaper)>,
     /// Volume at the end of the last block, from which the next one starts, so that a change makes no noise.
@@ -239,6 +242,8 @@ impl Track {
             pitch: 1.0,
             volume: [1.0; 2],
             chain: None,
+            send: None,
+            send_level: 0.0,
             shapers: Vec::new(),
             heard: [1.0; 2],
             limit: capacity,
@@ -274,6 +279,16 @@ impl Track {
     /// Effects change the sound of a whole session.
     pub fn set_session(&self, session: i32) {
         self.session.store(session, Ordering::Relaxed);
+    }
+
+    /// Sends a part of the sound through other effects, and adds what comes back.
+    pub fn set_send(&self, to: Option<Arc<Effects>>) {
+        self.state.lock().send = to.map(|effects| (effects, Box::default()));
+    }
+
+    /// How much of the sound goes there, from 0 to 1.
+    pub fn set_send_level(&self, level: f32) {
+        self.state.lock().send_level = level.clamp(0.0, 1.0);
     }
 
     fn wake_mixer(&self) {
@@ -588,6 +603,17 @@ impl Track {
                 s.chain.get_or_insert_default().run(&effects, &mut block[..made]);
                 if effects.is_watched() {
                     effects.show(&block[..made], s.volume, now);
+                }
+            }
+            if let Some((effects, chain)) = s.send.as_mut().filter(|_| to.heard && s.send_level > 0.0) {
+                let mut part = [[0.0; 2]; super::BLOCK];
+                let part = &mut part[..made];
+                for (to, from) in part.iter_mut().zip(&*block) {
+                    *to = from.map(|v| v * s.send_level);
+                }
+                chain.run(effects, part);
+                for (to, from) in block.iter_mut().flatten().zip(part.iter().flatten()) {
+                    *to += from;
                 }
             }
             if to.heard {

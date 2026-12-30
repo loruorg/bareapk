@@ -31,7 +31,7 @@ impl Emit<'_> {
                 self.access(size, op, rt, at);
             }
             Inst::LoadLit { size, signed, rt, offset } => {
-                self.a.mov_imm(RAX, self.pc.wrapping_add(offset as i64 as u64));
+                self.a.mov_guest(RAX, self.pc.wrapping_add(offset as i64 as u64));
                 self.access(
                     size,
                     if signed { Access::LoadS64 } else { Access::Load },
@@ -68,7 +68,7 @@ impl Emit<'_> {
                 self.vaccess(size, load, rt, at);
             }
             Inst::FLoadLit { size, rt, offset } => {
-                self.a.mov_imm(RAX, self.pc.wrapping_add(offset as i64 as u64));
+                self.a.mov_guest(RAX, self.pc.wrapping_add(offset as i64 as u64));
                 self.vaccess(size, true, rt, Rm::Mem(RAX, None, 0));
             }
             Inst::FPair { size, load, rt, rt2, rn, imm, index } => {

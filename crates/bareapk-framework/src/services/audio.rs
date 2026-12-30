@@ -46,6 +46,8 @@ struct Audio {
     ringer: AtomicI32,
     mode: AtomicI32,
     players: AtomicI32,
+    /// `AudioAttributes.ALLOW_CAPTURE_BY_*`.
+    capture: AtomicI32,
     /// The last one holds the focus.
     focus: Mutex<Vec<Focus>>,
 }
@@ -235,11 +237,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
         players: AtomicI32::new(0),
+        // Everybody may, as long as the app does not say something else.
+        capture: AtomicI32::new(1),
         focus: Mutex::default(),
     };
     let ringer = |a: &A, _: &Env| a.ringer.load(Ordering::Relaxed);
     let next = |a: &A, _: &Env| a.players.fetch_add(1, Ordering::Relaxed) + 1;
     fn quiet(_: &A, _: &Env) {}
+    /// Nobody is told what other apps play or record.
+    fn empty(_: &A, env: &Env) -> Result<Ref, Thrown> {
+        env.new_object("java/util/ArrayList", "()V", ())
+    }
     context
         .service(audio)
         .method("getStreamVolume", A::volume)
@@ -289,6 +297,52 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("unregisterPlaybackCallback", quiet)
         .method("registerRecordingCallback", quiet)
         .method("registerAudioServerStateDispatcher", quiet)
+        .method("getActivePlaybackConfigurations", empty)
+        .method("getActiveRecordingConfigurations", empty)
+        .method("getAllowedCapturePolicy", |a: &A, _: &Env| a.capture.load(Ordering::Relaxed))
+        .method("setAllowedCapturePolicy", |a: &A, _: &Env, policy: i32| {
+            a.capture.store(policy, Ordering::Relaxed);
+            0
+        })
+        .method("isStreamAffectedByRingerMode", |_: &A, _: &Env, stream: i32| {
+            matches!(index(stream), 1 | 2 | 5)
+        })
+        .method("isValidRingerMode", |_: &A, _: &Env, mode: i32| (0..=RINGER_NORMAL).contains(&mode))
+        .method("getAvailableCommunicationDeviceIds", |_: &A, env: &Env| {
+            env.new_array_from(&[media::SPEAKER])
+        })
+        .method("setCommunicationDevice", |_: &A, _: &Env, _: Ref, device: i32| {
+            device == 0 || device == media::SPEAKER
+        })
+        .method("startWatchingRoutes", |_: &A, env: &Env| {
+            // A new one says that the sound comes from the loudspeaker.
+            env.new_object("android/media/AudioRoutesInfo", "()V", ())
+        })
+        // The device has one loudspeaker and one microphone, which never change, no surround sound, and no sounds for keys.
+        .method("isUltrasoundSupported", |_: &A, _: &Env| false)
+        .method("isHotwordStreamSupported", |_: &A, _: &Env| false)
+        .method("isVolumeControlUsingVolumeGroups", |_: &A, _: &Env| false)
+        .method("isSurroundFormatEnabled", |_: &A, _: &Env| false)
+        .method("getEncodedSurroundMode", |_: &A, _: &Env| 0)
+        .method("getReportedSurroundFormats", empty)
+        .method("loadSoundEffects", |_: &A, _: &Env| false)
+        .method("getRingtonePlayer", |_: &A, _: &Env| Ref::NULL)
+        .method("getFocusRampTimeMs", |_: &A, _: &Env| 0)
+        .method("getFadeOutDurationOnFocusLossMillis", |_: &A, _: &Env| 0i64)
+        .method("unloadSoundEffects", quiet)
+        .method("forceVolumeControlStream", quiet)
+        .method("unregisterRecordingCallback", quiet)
+        .method("unregisterAudioServerStateDispatcher", quiet)
+        .method("registerModeDispatcher", quiet)
+        .method("unregisterModeDispatcher", quiet)
+        .method("registerCommunicationDeviceDispatcher", quiet)
+        .method("unregisterCommunicationDeviceDispatcher", quiet)
+        .method("registerStreamAliasingDispatcher", quiet)
+        .method("registerSpatializerCallback", quiet)
+        .method("unregisterSpatializerCallback", quiet)
+        .method("registerSpatializerHeadTrackerAvailableCallback", quiet)
+        .method("registerStrategyPreferredDevicesDispatcher", quiet)
+        .method("unregisterStrategyPreferredDevicesDispatcher", quiet)
         .build(env)
 }
 

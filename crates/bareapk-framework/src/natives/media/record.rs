@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use bareapk_media::pcm::Sample;
+use bareapk_media::mixer::Format;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -29,8 +29,6 @@ struct State {
 
 struct Recorder {
     microphone: Microphone,
-    sample: Sample,
-    frame: usize,
     state: Mutex<State>,
     listener: Listener,
 }
@@ -80,16 +78,16 @@ fn set_up(
     let Some(sample) = sample_of(encoding) else { return Ok(BAD_FORMAT) };
     let rates = env.elements::<i32>(rates)?;
     let rate = if rates.get(0) == 0 { 48_000 } else { rates.get(0) };
-    let frame = places.count_ones() as usize * sample.size();
-    let frames = bytes.max(0) as usize / frame;
+    let format = Format { rate: rate.max(0) as u32, places, sample };
+    let frames = bytes.max(0) as usize / format.frame_size();
     if frames == 0 || !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) {
         return Ok(NOT_MADE);
     }
+    let Some(microphone) = Microphone::new(env.vm(), format, frames) else { return Ok(NOT_MADE) };
     rates.set(0, rate);
     let state = State { total: 0, marker: 0, period: 0, next_period: 0 };
     let listener = Listener::new(env, CLASS, weak);
-    let microphone = Microphone::new(rate as u32, frames);
-    let recorder = Recorder { microphone, sample, frame, state: Mutex::new(state), listener };
+    let recorder = Recorder { microphone, state: Mutex::new(state), listener };
     let ids = env.elements::<i32>(session)?;
     if ids.get(0) == 0 {
         ids.set(0, new_number(env.vm()));
@@ -108,15 +106,12 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Reads silence, and returns its bytes.
+/// Reads whole frames, and returns their bytes.
 fn read(env: &Env, this: Ref, bytes: usize, wait: bool) -> Result<Vec<u8>, Thrown> {
     let r = recorder(env, this)?;
-    let count = bytes / r.frame;
+    let count = bytes / r.microphone.format.frame_size();
     let wait = if wait { None } else { Some(Duration::ZERO) };
-    let done = env.blocking(|| r.microphone.read(count, wait, |n| r.count(n)));
-    // Samples of one byte have their middle at 128.
-    let quiet = if r.sample == Sample::U8 { 128 } else { 0 };
-    Ok(vec![quiet; done * r.frame])
+    Ok(env.blocking(|| r.microphone.read(count, wait, |n| r.count(n))))
 }
 
 fn read_array<T: bareapk_vm::JavaType + bytemuck::Pod>(

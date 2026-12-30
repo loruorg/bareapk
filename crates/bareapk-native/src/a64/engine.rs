@@ -137,6 +137,35 @@ impl Shared {
         let _ = range;
     }
 
+    /// The host does something else at an address from now on.
+    pub fn replace(&self, pc: u64) {
+        #[cfg(target_arch = "x86_64")]
+        if self.guest == Abi::Arm64 {
+            self.changes.fetch_add(1, Ordering::AcqRel);
+            return self.code.iter().for_each(|code| code.replace(pc));
+        }
+        self.invalidate(pc..pc + 1);
+    }
+
+    /// Regions that were translated here.
+    pub fn translations(&self) -> usize {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        return self.code.iter().map(Code::translations).sum();
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        0
+    }
+
+    /// True when translations of libraries can be kept in files.
+    pub fn keeps(&self) -> bool {
+        cfg!(target_arch = "x86_64") && self.guest == Abi::Arm64 && self.translates()
+    }
+
+    /// The part that keeps translations of libraries in files.
+    #[cfg(target_arch = "x86_64")]
+    pub fn keeper(&self) -> &Code {
+        &self.code[0]
+    }
+
     /// The place in this program for an address of the guest.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn place(&self, pc: u64) -> u64 {

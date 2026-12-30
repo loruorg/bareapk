@@ -6,18 +6,22 @@
 
 mod asks;
 mod cdp;
+mod certificate;
 mod events;
 mod find;
 mod frames;
 mod input;
+mod loopback;
 mod page;
 mod pipe;
+mod proxy;
 mod requests;
+mod service;
 mod setup;
 mod values;
 
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -33,8 +37,10 @@ use crate::worker::Worker;
 use cdp::{Connection, Listener};
 pub(crate) use events::error_page;
 pub use find::{Program, find};
+pub use loopback::Loopback;
 use page::Core;
 pub(crate) use page::Opened;
+pub use service::ServiceLoad;
 
 /// How long the browser stays after the last page is gone.
 const REST: Duration = Duration::from_secs(10);
@@ -46,7 +52,7 @@ pub struct Options {
     pub folder: PathBuf,
     /// Pixels of the screen for each pixel of a page.
     pub density: f32,
-    /// `http://host:port` or `socks5://host:port`.
+    /// `http://name:password@host:port` or `socks5://host:port`.
     pub proxy: Option<String>,
     /// The device has no network.
     pub is_offline: bool,
@@ -68,6 +74,8 @@ pub struct Host {
     cookies: Arc<Jar>,
     /// Work for a later time that does not wait for the browser.
     pub(crate) later: Worker,
+    service_load: Mutex<Option<ServiceLoad>>,
+    loopback: Mutex<Option<Arc<dyn Loopback>>>,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
     me: Weak<Host>,
@@ -89,6 +97,8 @@ pub(crate) struct Link {
     /// Sessions by the page that they belong to, as the browser announces them.
     sessions: Mutex<HashMap<String, String>>,
     announced: Condvar,
+    /// Sessions of service workers.
+    services: Mutex<HashSet<String>>,
     has_ended: AtomicBool,
     pub decoder: frames::Decoder,
     child: Mutex<std::process::Child>,
@@ -106,6 +116,8 @@ impl Host {
             link: Mutex::default(),
             cookies,
             later: Worker::new("web-later"),
+            service_load: Mutex::default(),
+            loopback: Mutex::default(),
             forgets: AtomicBool::new(false),
             me: me.clone(),
         })
@@ -117,7 +129,68 @@ impl Host {
             Some(path) => path.is_file().then_some(Program { path, version: None }),
             None => find(),
         };
+        let find = || {
+            let mut program = find()?;
+            if program.version.is_none() {
+                program.version = self.last_version(&program.path);
+            }
+            Some(program)
+        };
         self.program.get_or_init(find).as_ref()
+    }
+
+    fn version_file(&self) -> PathBuf {
+        self.options.lock().folder.with_extension("version")
+    }
+
+    /// The version that the browser told when it ran the last time, if it is still the same program.
+    fn last_version(&self, program: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(self.version_file()).ok()?;
+        let (version, stamp) = text.split_once('\n')?;
+        (stamp == stamp_of(program)?).then(|| version.to_owned())
+    }
+
+    fn keep_version(&self, version: &str) {
+        let Some(program) = self.program().filter(|p| p.version.as_deref() != Some(version)) else { return };
+        if let Some(stamp) = stamp_of(&program.path) {
+            // Without the file, pages see the usual version at the next start too.
+            let _ = std::fs::write(self.version_file(), format!("{version}\n{stamp}"));
+        }
+    }
+
+    /// Who answers the requests of service workers. Without one, they go to the network.
+    pub fn set_service_load(&self, load: Option<ServiceLoad>) {
+        *self.service_load.lock() = load;
+    }
+
+    fn proxy(&self) -> Option<proxy::Proxy> {
+        self.options.lock().proxy.as_deref().map(proxy::Proxy::read)
+    }
+
+    /// Whether this computer reaches the server of an address in the same way as the browser does.
+    fn has_direct_way(&self, url: &str) -> bool {
+        let is_inside =
+            || crate::url::host_and_port(url).is_some_and(|(host, _)| crate::url::is_loopback(host));
+        if self.loopback.lock().is_some() && is_inside() {
+            return false;
+        }
+        let options = self.options.lock();
+        !options.is_offline && options.proxy.is_none()
+    }
+
+    /// The network of the device has changed. Pages feel at once whether there is one. A browser that runs keeps its proxy.
+    pub fn set_network(&self, proxy: Option<String>, is_offline: bool) {
+        {
+            let mut options = self.options.lock();
+            (options.proxy, options.is_offline) = (proxy, is_offline);
+        }
+        let pages: Vec<_> =
+            self.link().map(|link| link.pages.lock().values().cloned().collect()).unwrap_or_default();
+        pages.iter().filter_map(Weak::upgrade).for_each(|page| page.network_changed());
+    }
+
+    fn is_offline(&self) -> bool {
+        self.options.lock().is_offline
     }
 
     /// Makes a page. The browser starts when the page gets something to show.
@@ -269,7 +342,10 @@ impl Host {
             old.reap();
         }
         let program = self.program().ok_or("this computer has no browser")?.clone();
-        let options = self.options.lock().clone();
+        let mut options = self.options.lock().clone();
+        // The browser and its font library have a working folder of their own.
+        options.folder = std::path::absolute(&options.folder)
+            .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
         if self.forgets.swap(false, Ordering::AcqRel) {
             for name in ["Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases"] {
                 // Most of them do not exist.
@@ -279,10 +355,15 @@ impl Host {
         std::fs::create_dir_all(&options.folder)
             .map_err(|e| format!("cannot make the folder {}: {e}", options.folder.display()))?;
         let mut command = std::process::Command::new(&program.path);
-        command.args(arguments(&options)).arg(format!("--user-data-dir={}", options.folder.display()));
+        let relay = self.loopback.lock().as_ref().and_then(|way| way.relay());
+        command.args(arguments(&options, relay)).arg(format!("--user-data-dir={}", options.folder.display()));
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        if let Some(list) = options.fonts.as_deref().filter(|_| cfg!(target_os = "linux")).and_then(font_list)
+        if let Some(list) = options
+            .fonts
+            .as_deref()
+            .filter(|_| cfg!(target_os = "linux"))
+            .and_then(|fonts| font_list(fonts, &options.folder))
         {
             command.env("FONTCONFIG_FILE", list);
         }
@@ -299,6 +380,7 @@ impl Host {
                 pages: Mutex::default(),
                 sessions: Mutex::default(),
                 announced: Condvar::new(),
+                services: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 decoder: frames::Decoder::default(),
                 child: Mutex::new(started.child),
@@ -309,10 +391,15 @@ impl Host {
         made.map_err(|e| format!("cannot read from the browser: {e}"))?;
         let version = link.connection.call(None, "Browser.getVersion", json!({}))?;
         let product = version["product"].as_str().unwrap_or_default();
-        let _ = link.version.set(product.rsplit('/').next().unwrap_or_default().to_owned());
+        let version = product.rsplit('/').next().unwrap_or_default().to_owned();
+        self.keep_version(&version);
+        let _ = link.version.set(version);
         let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
-            "filter": [{ "type": "page" }] });
+            "filter": [{ "type": "page" }, { "type": "service_worker" }] });
         link.connection.call(None, "Target.setAutoAttach", attach)?;
+        // The first script of a service worker is of this type. Pages tell about their own requests.
+        let scripts = json!({ "patterns": [{ "urlPattern": "*", "resourceType": "Other", "requestStage": "Request" }] });
+        link.connection.call(None, "Fetch.enable", scripts)?;
         let deny = json!({ "behavior": "deny", "eventsEnabled": true });
         link.connection.call(None, "Browser.setDownloadBehavior", deny)?;
         let cookies = self.cookies.for_browser();
@@ -336,14 +423,23 @@ impl Drop for Host {
     }
 }
 
-fn arguments(options: &Options) -> Vec<String> {
+/// Changes when a program is replaced.
+fn stamp_of(program: &Path) -> Option<String> {
+    let data = std::fs::metadata(program).ok()?;
+    let time = data.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{} {} {}", program.display(), data.len(), time.as_secs()))
+}
+
+fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
     // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser.
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
         PaintHolding,LocalNetworkAccessChecks";
-    const FIXED: [&str; 27] = [
+    const FIXED: [&str; 28] = [
         "--headless=new",
+        // Each page has a setting for this, which is obeyed where its requests are looked at.
+        "--allow-file-access-from-files",
         "--no-first-run",
         "--no-default-browser-check",
         "--no-startup-window",
@@ -373,13 +469,26 @@ fn arguments(options: &Options) -> Vec<String> {
     ];
     let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
     out.push(format!("--force-device-scale-factor={}", options.density.max(0.5)));
+    let mut rules: Vec<String> = relay.into_iter().flat_map(loopback::rules).collect();
+    let mut server = None;
     if options.is_offline {
-        out.push("--host-resolver-rules=MAP * ~NOTFOUND".into());
-        out.push("--proxy-server=http://127.0.0.1:9".into());
-        out.push("--proxy-bypass-list=<-loopback>".into());
+        rules.push("MAP * ~NOTFOUND".into());
+        // Addresses without a name need no rule, so they go to a proxy that does not exist.
+        server = Some("http://proxy.bareapk.invalid:9".into());
     } else if let Some(proxy) = &options.proxy {
-        out.push(format!("--proxy-server={proxy}"));
-        out.push("--proxy-bypass-list=<-loopback>".into());
+        let (address, rule) = proxy::Proxy::read(proxy).arguments();
+        rules.extend(rule);
+        server = Some(address);
+    }
+    if let Some(server) = server {
+        out.push(format!("--proxy-server={server}"));
+        // The device itself is never behind the proxy.
+        if relay.is_none() {
+            out.push("--proxy-bypass-list=<-loopback>".into());
+        }
+    }
+    if !rules.is_empty() {
+        out.push(format!("--host-resolver-rules={}", rules.join(",")));
     }
     // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
     #[cfg(target_os = "linux")]
@@ -393,8 +502,8 @@ fn arguments(options: &Options) -> Vec<String> {
 }
 
 /// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.
-fn font_list(fonts: &std::path::Path) -> Option<PathBuf> {
-    let file = std::env::temp_dir().join(format!("bareapk-fonts-{}.conf", std::process::id()));
+fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBuf> {
+    let file = folder.join("fonts.conf");
     let alias = |generic: &str, family: &str| {
         format!(
             "<match target=\"pattern\"><test name=\"family\"><string>{generic}</string></test>\
@@ -472,6 +581,8 @@ struct Attached {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Target {
     pub target_id: String,
+    #[serde(default, rename = "type")]
+    kind: String,
     #[serde(default)]
     pub opener_id: Option<String>,
     #[serde(default)]
@@ -485,9 +596,21 @@ impl Listener for Link {
         {
             return page.event(method, params);
         }
+        let me = self.host.upgrade().and_then(|host| host.link());
+        if let Some(me) = &me
+            && me.service_event(session.unwrap_or_default(), method, params)
+        {
+            return;
+        }
         match method {
             "Target.attachedToTarget" => {
                 let Some(new) = cdp::read::<Attached>(params) else { return };
+                if new.target_info.kind == "service_worker" {
+                    if let Some(me) = me {
+                        me.service_begins(new.session_id);
+                    }
+                    return;
+                }
                 // A window that a page opens belongs to that page until the embedder has decided.
                 match new.target_info.opener_id.as_deref().and_then(|id| self.page_of_frame(id)) {
                     Some(opener) => opener.window_opened(new.session_id, new.target_info),
