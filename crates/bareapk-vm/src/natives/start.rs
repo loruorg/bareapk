@@ -23,6 +23,14 @@ pub(crate) fn run(env: &Env) -> Result<(), Thrown> {
     for class in ["java/lang/System", "java/lang/ref/FinalizerReference", "libcore/util/EmptyArray"] {
         env.initialize(env.find_class_static(class)?)?;
     }
+    if vm.has_start_image() {
+        for name in crate::image::AGAIN {
+            let class = env.find_class_static(name)?;
+            if let Some(m) = class.find_own_method("<clinit>", "()V").filter(|_| class.is_initialized()) {
+                env.invoke_raw(m, &[])?;
+            }
+        }
+    }
     vm.index_boot_path();
     Ok(())
 }

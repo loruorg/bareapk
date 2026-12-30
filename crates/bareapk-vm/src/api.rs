@@ -223,7 +223,7 @@ impl Env {
         }
         args.put(&mut words);
         let skip = usize::from(!method.is_static());
-        if words.letters[skip..words.count] != method.shorty[1..] || R::RETURNS != method.shorty[0] {
+        if words.letters[skip..words.count] != method.letters()[1..] || R::RETURNS != method.letters()[0] {
             let text = format!(
                 "Rust code calls {} with the types ({}){}",
                 method.full_name(),
@@ -307,7 +307,7 @@ impl Env {
             return Ok(());
         }
         let class = self.class_of_static(Ref::from_raw(value.to_raw()));
-        let loader = crate::class::resolve::field_class(f).loader();
+        let loader = f.class_static().loader();
         match self.load(loader, f.descriptor())? {
             Some(want) if !class.is_subclass_of(want) => {
                 let text = format!("Rust code stores a {} into {f:?} of type {}", class.name(), want.name());
@@ -321,7 +321,7 @@ impl Env {
     pub fn static_field<T: JavaType>(&self, class: &str, name: &str) -> Result<T, Thrown> {
         let class = self.find_class_static(class)?;
         let f = self.field_named(class, name, T::LETTER, true)?;
-        let holder = crate::class::resolve::field_class(f);
+        let holder = f.class_static();
         self.initialize(holder)?;
         Ok(self.load_at(holder.object(), f.offset, order(f)))
     }
@@ -329,7 +329,7 @@ impl Env {
     pub fn set_static_field<T: JavaType>(&self, class: &str, name: &str, value: T) -> Result<(), Thrown> {
         let class = self.find_class_static(class)?;
         let f = self.field_named(class, name, T::LETTER, true)?;
-        let holder = crate::class::resolve::field_class(f);
+        let holder = f.class_static();
         self.initialize(holder)?;
         self.check_store(f, value)?;
         self.store_at(holder.object(), f.offset, value, store_order(f));
@@ -352,7 +352,7 @@ impl Env {
     /// Like [`field_id`](Self::field_id) for a static field. Runs the static initializer of its class.
     pub fn static_field_id<T: JavaType>(&self, class: &Class, name: &str) -> Result<FieldId<T>, Thrown> {
         let f = self.field_named(self.keep_class(class), name, T::LETTER, true)?;
-        let holder = crate::class::resolve::field_class(f);
+        let holder = f.class_static();
         self.initialize(holder)?;
         let holder = holder.object().offset();
         Ok(FieldId {

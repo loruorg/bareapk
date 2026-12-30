@@ -85,6 +85,7 @@ known! {
         element_file = dex_element."dexFile",
         dex_cookie = dex_file."mCookie",
         class_name = class."name",
+        class_methods = class."methods",
         executable_class = executable."declaringClass",
         executable_method = executable."artMethod",
         executable_access = executable."accessFlags",

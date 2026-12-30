@@ -1,7 +1,6 @@
 //! The activation of a method on the stack for bytecode. Its registers follow it.
 
 use std::cell::Cell;
-use std::sync::atomic::Ordering::Relaxed;
 
 use crate::class::dexfile::Tables;
 use crate::class::{Class, Method};
@@ -68,7 +67,7 @@ impl Frame {
 
     /// The position of the instruction in the code, in units.
     pub fn pc_offset(&self) -> u32 {
-        let (pc, start) = (self.pc.get(), self.method().insns.load(Relaxed));
+        let (pc, start) = (self.pc.get(), self.method().insns());
         if pc.is_null() || start.is_null() { 0 } else { ((pc as usize - start as usize) / 2) as u32 }
     }
 

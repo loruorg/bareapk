@@ -69,7 +69,9 @@ impl Drop for MappedFile {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use clean::{is_in_file, release_files, release_pages};
+pub use clean::{
+    add as note_file_pages, is_in_file, release_files, release_pages, remove as forget_file_pages,
+};
 
 #[cfg(not(target_family = "wasm"))]
 mod clean {
@@ -78,10 +80,12 @@ mod clean {
     /// Start and length of each mapping.
     static ALL: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
+    /// Notes a mapping of a file that somebody else has made. Nobody can write to its pages.
     pub fn add(start: *const u8, len: usize) {
         ALL.lock().unwrap_or_else(PoisonError::into_inner).push((start as usize, len));
     }
 
+    /// Forgets a mapping, before it goes away.
     pub fn remove(start: *const u8, len: usize) {
         let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(i) = all.iter().position(|m| *m == (start as usize, len)) {

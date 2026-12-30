@@ -7,6 +7,7 @@ mod java_fixtures;
 mod native_fixtures;
 mod no_c;
 mod profile;
+mod start_classes;
 mod survey;
 mod version;
 
@@ -40,6 +41,11 @@ const COMMANDS: &[Command] = &[
         "profile",
         "Find the methods of the platform that apps use most, for code ahead of time: `profile FOLDER [JOBS]`.",
         profile::run,
+    ),
+    (
+        "start-classes",
+        "Find the classes of the platform that a start image has: `start-classes FOLDER [JOBS]`.",
+        start_classes::run,
     ),
     (
         "survey",

@@ -26,8 +26,6 @@ const FILES: Duration = Duration::from_secs(3);
 /// to a minute. To pack and unpack its memory takes about 50 ms.
 const NAP: Duration = Duration::from_secs(1);
 const LAST_NAP: u32 = 3;
-/// Less garbage than this is not worth a collection.
-const GARBAGE: usize = 1 << 20;
 
 pub(crate) struct Quiet {
     frames: Frames,
@@ -104,6 +102,9 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         releases: AtomicU32::new(0),
     };
     screen::of(vm).quiet.get_or_init(quiet).check.used();
+    // Apps forget to keep their players, and a phone in use collects so rarely that they play to the end.
+    let of = Arc::downgrade(vm);
+    vm.keep_garbage_while(move || of.upgrade().is_some_and(|vm| media::is_playing(&vm)));
 }
 
 impl Quiet {
@@ -132,19 +133,10 @@ fn check(vm: &Arc<Vm>) {
         return;
     }
     if media::is_playing(vm) {
-        // Apps forget to keep their players, and a phone in use collects so rarely that they play to the end.
         quiet.check.used_a_little(quiet.frames.delay());
-    } else if vm.allocated_since_collection() >= GARBAGE
-        // Small apps never fill enough of the heap for a collection, so their dead objects would stay for ever.
-        && let Some(main) = looper::main(vm)
-    {
-        main.post(|env| {
-            // The app may have started a sound before this had its turn.
-            if media::is_playing(env.vm()) {
-                return Ok(());
-            }
-            env.collect_garbage();
-            env.vm().trim_heap();
+    } else if let Some(main) = looper::main(vm) {
+        // The heap looks after its garbage alone.
+        main.post(|_| {
             tidy_thread();
             Ok(())
         });

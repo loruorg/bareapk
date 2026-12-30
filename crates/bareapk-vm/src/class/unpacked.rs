@@ -1,0 +1,128 @@
+//! DEX files that an app has in compressed form. The first start unpacks them into a folder of the profile, and each start
+//! maps them, so that their pages belong to the page cache and not to the session.
+
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+/// What tells one DEX file from another: the archive with its length and date, and the entry with its checksum.
+pub(crate) struct Name<'a> {
+    pub archive: &'a File,
+    pub entry: &'a str,
+    pub checksum: u32,
+    pub size: u64,
+}
+
+impl Name<'_> {
+    fn path(&self, folder: &Path) -> io::Result<PathBuf> {
+        let facts = self.archive.metadata()?;
+        let changed = facts.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let mut hash = Sha256::new();
+        hash.update(facts.len().to_le_bytes());
+        hash.update(changed.as_nanos().to_le_bytes());
+        hash.update(self.checksum.to_le_bytes());
+        hash.update(self.size.to_le_bytes());
+        hash.update(self.entry.as_bytes());
+        let digest: [u8; 32] = hash.finalize().into();
+        let name: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
+        Ok(folder.join(name).with_extension("dex"))
+    }
+}
+
+/// Another file with this name says that the DEX file is completely on the disk. A computer that stops too early leaves
+/// files without it.
+fn mark(path: &Path) -> PathBuf {
+    path.with_extension("complete")
+}
+
+/// The unpacked file. `fill` writes the contents if they are not there yet.
+pub(crate) fn open(
+    folder: &Path,
+    name: &Name<'_>,
+    fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
+) -> io::Result<File> {
+    let path = name.path(folder)?;
+    if mark(&path).exists()
+        && let Ok(file) = File::open(&path)
+        && file.metadata()?.len() == name.size
+    {
+        return Ok(file);
+    }
+    std::fs::create_dir_all(folder)?;
+    let own = path.with_extension(format!("{}.new", std::process::id()));
+    let made = write(&own, name.size, fill).and_then(|()| std::fs::rename(&own, &path));
+    if let Err(e) = made {
+        // Another session can have made and mapped the same file, which some systems then do not replace.
+        let _ = std::fs::remove_file(&own);
+        return File::open(&path).and_then(|f| if f.metadata()?.len() == name.size { Ok(f) } else { Err(e) });
+    }
+    let file = File::open(&path)?;
+    // To wait for the disk would make the start of the app longer.
+    let finish =
+        move || File::options().write(true).open(&path)?.sync_all().and_then(|()| File::create(mark(&path)));
+    let work = move || {
+        if let Err(e) = finish() {
+            eprintln!("the next start unpacks the code of the app again: {e}");
+        }
+    };
+    drop(std::thread::Builder::new().name("unpacked dex".into()).spawn(work));
+    Ok(file)
+}
+
+fn write(path: &Path, size: u64, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<()> {
+    let file = File::options().read(true).write(true).create(true).truncate(true).open(path)?;
+    file.set_len(size)?;
+    // SAFETY: the file has a name of its own, so nobody else changes it.
+    let mut memory = unsafe { memmap2::MmapMut::map_mut(&file)? };
+    fill(&mut memory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpacks_once() {
+        let folder = std::env::temp_dir().join(format!("bareapk-unpacked-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let archive = folder.join("app.apk");
+        std::fs::write(&archive, [7; 100]).unwrap();
+        let archive = File::open(&archive).unwrap();
+        let dex = folder.join("dex");
+        let get = |checksum, value: Option<u8>| {
+            let name = Name { archive: &archive, entry: "classes.dex", checksum, size: 5000 };
+            let fill = |to: &mut [u8]| match value {
+                Some(v) => {
+                    to.fill(v);
+                    Ok(())
+                }
+                None => Err(io::Error::other("it is there already")),
+            };
+            let file = open(&dex, &name, fill)?;
+            // SAFETY: the test does not change the file.
+            Ok::<_, io::Error>(unsafe { memmap2::Mmap::map(&file)? }.to_vec())
+        };
+        assert_eq!(get(1, Some(1)).unwrap(), vec![1; 5000]);
+        // The mark comes from another thread.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !std::fs::read_dir(&dex).unwrap().any(|e| e.unwrap().path().extension().unwrap() == "complete")
+        {
+            assert!(std::time::Instant::now() < end, "no mark");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(get(1, None).unwrap(), vec![1; 5000]);
+        assert_eq!(get(2, Some(2)).unwrap(), vec![2; 5000], "another file has another name");
+        assert!(get(3, None).is_err());
+        // Without the mark nobody knows if the contents are complete.
+        for e in std::fs::read_dir(&dex).unwrap().map(|e| e.unwrap().path()) {
+            if e.extension().unwrap() == "complete" {
+                std::fs::remove_file(e).unwrap();
+            }
+        }
+        assert_eq!(get(1, Some(9)).unwrap(), vec![9; 5000]);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

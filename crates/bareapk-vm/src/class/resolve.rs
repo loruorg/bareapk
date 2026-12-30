@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering::*;
 
 use bareapk_dex::access;
 
-use super::dexfile::DexFile;
+use super::at::Later;
+use super::dexfile::{DexFile, FieldEntry};
 use super::{Class, Field, Method, dotted, mflag};
 use crate::hash;
 use crate::object::Ref;
@@ -44,8 +45,8 @@ impl Env {
                 format!("Illegal class access: '{}' attempting to access '{}'", from.name(), class.name());
             return Err(self.throw("java/lang/IllegalAccessError", &text));
         }
-        if let Some(slot) = file.type_slot(index) {
-            slot.store(std::ptr::from_ref(class).cast_mut(), Release);
+        if let Some(slot) = file.tables().ty(index) {
+            slot.set(class);
         }
         Ok(class)
     }
@@ -56,7 +57,7 @@ impl Env {
     }
 
     pub(crate) fn resolve_string(&self, file: &'static DexFile, index: u32) -> Result<Ref, Thrown> {
-        let Some(slot) = file.string_slot(index) else {
+        let Some(slot) = file.tables().string(index) else {
             return Err(self.throw("java/lang/VerifyError", "string index out of range"));
         };
         let known = slot.load(Acquire);
@@ -75,8 +76,8 @@ impl Env {
     /// The field of an index, whatever kind it has.
     pub(crate) fn lookup_field(&self, from: &'static Class, index: u32) -> Result<&'static Field, Thrown> {
         let file = file_of(from);
-        // SAFETY: only fields of the runtime are stored, and they live as long as it.
-        if let Some(f) = unsafe { file.tables().fields[index as usize & 0xffff].load(Acquire).as_ref() } {
+        let entry = file.tables().field(index);
+        if let Some(f) = entry.and_then(FieldEntry::field) {
             return Ok(f);
         }
         let bad = |e: bareapk_dex::Error| self.throw("java/lang/VerifyError", &e.to_string());
@@ -101,11 +102,13 @@ impl Env {
             );
             return Err(self.throw("java/lang/NoSuchFieldError", &text));
         };
-        if !from.may_use(field.class(), field.access) {
+        if !from.may_use(field.class(), field.access_flags()) {
             let text = format!("Field '{field:?}' is inaccessible to class '{}'", from.name());
             return Err(self.throw("java/lang/IllegalAccessError", &text));
         }
-        file.tables().fields[index as usize & 0xffff].store(std::ptr::from_ref(field).cast_mut(), Release);
+        if let Some(entry) = entry {
+            entry.set_field(field);
+        }
         Ok(field)
     }
 
@@ -123,24 +126,22 @@ impl Env {
             let text = format!("Expected '{field:?}' to be a {want} field rather than a {is} field");
             return Err(self.throw("java/lang/IncompatibleClassChangeError", &text));
         }
-        let is_final = field.access & access::FINAL != 0;
+        let is_final = field.is_final();
         if write && is_final && !std::ptr::eq(field.class(), from) {
             let text =
                 format!("Final field '{field:?}' cannot be written to by method of class '{}'", from.name());
             return Err(self.throw("java/lang/IllegalAccessError", &text));
         }
         if want_static {
-            self.initialize(field_class(field))?;
+            self.initialize(field.class_static())?;
         }
         // A final field of another class must keep coming here when it is written.
         let plain = !field.is_volatile() && !(is_final && !std::ptr::eq(field.class(), from));
-        if plain {
-            let tables = file_of(from).tables();
-            let i = index as usize & 0xffff;
+        if plain && let Some(entry) = file_of(from).tables().field(index) {
             if !want_static {
-                tables.instance[i].store(field.offset, Release);
+                entry.set_place(field.offset);
             } else if field.class().is_initialized() {
-                tables.statics[i].store(field.class().object().offset() + field.offset, Release);
+                entry.set_place(field.class().object().offset() + field.offset);
             }
         }
         Ok(field)
@@ -154,9 +155,8 @@ impl Env {
         call: Call,
     ) -> Result<&'static Method, Thrown> {
         let file = file_of(from);
-        let slot = &file.tables().methods[index as usize & 0xffff];
-        // SAFETY: only methods of the runtime are stored, and they live as long as it.
-        let known = unsafe { slot.load(Acquire).as_ref() };
+        let slot = file.tables().method(index);
+        let known = slot.and_then(Later::get);
         let method = match known {
             Some(m) => m,
             None => self.lookup_method(from, file, index, call)?,
@@ -185,8 +185,10 @@ impl Env {
             );
             return Err(self.throw("java/lang/IncompatibleClassChangeError", &text));
         }
-        if known.is_none() {
-            slot.store(std::ptr::from_ref(method).cast_mut(), Release);
+        if known.is_none()
+            && let Some(slot) = slot
+        {
+            slot.set(method);
         }
         Ok(method)
     }
@@ -266,11 +268,6 @@ pub(crate) fn innermost(mut class: &'static Class) -> &'static Class {
     class
 }
 
-pub(crate) fn field_class(field: &'static Field) -> &'static Class {
-    // SAFETY: the linker stores the class before anybody can get the field.
-    unsafe { &*field.class.load(Relaxed) }
-}
-
 fn dotted_slashes(class: &Class) -> String {
     super::mutf8_str(class.desc()).into_owned()
 }
@@ -281,7 +278,7 @@ fn file_of(class: &'static Class) -> &'static DexFile {
 
 /// The hash of a prototype's descriptor, remembered for each file.
 pub(crate) fn proto_hash(file: &DexFile, index: u32) -> u32 {
-    let slot = file.tables().protos.get(index as usize);
+    let slot = file.tables().proto(index);
     if let Some(known) = slot.map(|s| s.load(Relaxed)).filter(|h| *h != 0) {
         return known;
     }
