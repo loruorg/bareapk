@@ -62,7 +62,7 @@ const ACTION_MASK: i32 = 0xff;
 const TOUCH_ACTIONS: [i32; 7] = [0, 1, 2, 3, 4, 5, 6];
 const SOURCE_CLASS_POINTER: i32 = 0x2;
 /// `getHistorical...` calls this for the present sample.
-const CURRENT: i32 = i32::MIN;
+pub(crate) const CURRENT: i32 = i32::MIN;
 
 /// Values of the axes of one pointer. Axes that are zero take no place.
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -317,7 +317,7 @@ fn set_end_listener(env: &Env, a: A, listener: Ref) -> Result<(), Thrown> {
         a.0.set_listener(None);
         return Ok(());
     };
-    let looper = Looper::of_this_thread(env).ok_or_else(|| {
+    let looper = Looper::of_this_thread(env.vm()).ok_or_else(|| {
         env.throw_state("Must set AnimatedImageDrawable's AnimationCallback on a thread with a looper!")
     })?;
     let weak = Arc::new(env.global(weak));

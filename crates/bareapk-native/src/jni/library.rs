@@ -60,7 +60,7 @@ impl Lent {
 }
 
 /// Calls a function of the platform's libraries.
-fn platform(
+pub(super) fn platform(
     process: &Arc<Process>,
     env: &Env,
     library: &str,
@@ -153,16 +153,33 @@ impl Libraries {
         result
     }
 
-    fn open(&self, jni: &Jni, process: &Arc<Process>, env: &Env, library: &Library) -> Result<(), String> {
-        let namespace = self.namespace(process, env, library.loader.get(env))?;
-        let path = Lent::new(&library.path);
+    /// Opens a library in the namespace of a loader. Returns the answer of `dlopen`.
+    fn open_file(&self, process: &Arc<Process>, env: &Env, path: &str, loader: Ref) -> Result<u64, String> {
+        let namespace = self.namespace(process, env, loader)?;
+        let path = Lent::new(path);
         // `android_dlextinfo`: flags, a reserved range, two descriptors, an offset, the namespace.
         let extra = Box::new([USE_NAMESPACE, 0, 0, u64::MAX, 0, namespace]);
         let arguments = [path.at(), RTLD_NOW, extra.as_ptr() as u64];
         let handle = platform(process, env, "libdl.so", "android_dlopen_ext", &arguments)?;
-        if handle == 0 {
-            return Err(dl_error(process, env));
-        }
+        if handle == 0 { Err(dl_error(process, env)) } else { Ok(handle) }
+    }
+
+    /// The address of a function, without `JNI_OnLoad`.
+    pub fn symbol(
+        &self,
+        process: &Arc<Process>,
+        env: &Env,
+        path: &str,
+        loader: Ref,
+        function: &str,
+    ) -> Result<u64, String> {
+        // A library that is there already is only counted once more.
+        let handle = self.open_file(process, env, path, loader)?;
+        symbol(process, env, handle, function)
+    }
+
+    fn open(&self, jni: &Jni, process: &Arc<Process>, env: &Env, library: &Library) -> Result<(), String> {
+        let handle = self.open_file(process, env, &library.path, library.loader.get(env))?;
         let _ = library.handle.set(handle);
         let on_load = symbol(process, env, handle, "JNI_OnLoad")?;
         if on_load == 0 {
