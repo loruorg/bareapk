@@ -10,7 +10,6 @@ mod launch;
 mod linker;
 mod natives;
 mod raw;
-mod recorder;
 mod screen;
 mod services;
 mod session;

@@ -1,4 +1,8 @@
-# Native methods and services in Rust
+---
+title: Native methods
+description: How to write the native methods and services of Android in Rust.
+order: 30
+---
 
 Java code of the platform calls native methods for everything below it. In BareAPK those methods are Rust functions.
 This file shows how to write them. The types are in the crate `bareapk-vm`, and their documentation has the details.

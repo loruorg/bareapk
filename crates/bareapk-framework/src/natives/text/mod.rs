@@ -4,6 +4,7 @@ mod breaks;
 mod fonts;
 mod measure;
 mod metrics;
+mod old_family;
 mod paint;
 mod shaper;
 mod typeface;
@@ -113,6 +114,7 @@ pub(super) fn register(reg: &mut Registry) {
     fonts::register(reg);
     measure::register(reg);
     metrics::register(reg);
+    old_family::register(reg);
     paint::register(reg);
     shaper::register(reg);
     typeface::register(reg);
