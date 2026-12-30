@@ -21,7 +21,7 @@ impl Linker {
 
 impl NativeLinker for Linker {
     fn find(&self, env: &Env, method: &Method) -> Option<NativeCode> {
-        self.app.find(env, method)
+        crate::gl::find(env, method).or_else(|| self.app.find(env, method))
     }
 
     fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String> {

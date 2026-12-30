@@ -105,6 +105,9 @@ pub struct SessionOptions {
     /// density of the window, so that each pixel of the app is one of the host.
     #[serde(default)]
     pub fixed_screen: bool,
+    /// Draw OpenGL on the processor, also when the computer has a graphics card.
+    #[serde(default)]
+    pub software_graphics: bool,
     /// Play the sound of the app on the host. When it is absent, a session with a window has sound and a headless one is
     /// silent.
     #[serde(default)]
@@ -148,6 +151,7 @@ impl SessionOptions {
             activity: None,
             window: false,
             fixed_screen: false,
+            software_graphics: false,
             sound: None,
             microphone: false,
             grant_permissions: true,

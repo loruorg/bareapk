@@ -1,0 +1,362 @@
+//! The pictures of the back end behind textures.
+
+use std::sync::Arc;
+
+use super::texture::{Content, Texture};
+use super::{Context, sampler::Sampling};
+use crate::device::{self, Channel, Description, Device, Kind, Region, Sampled, SamplerState};
+use crate::glsl::lower::BUFFER_TEXTURE_WIDTH;
+use crate::glsl::types::{Dim, Sampler};
+use crate::pixels::convert::{read_texel, write_texel};
+use crate::pixels::format::{Base, Class, Format, Internal};
+
+/// The form in which texels of a format are kept.
+pub fn stored_format(i: &Internal, device: &dyn Device, kind: Kind) -> Format {
+    match i.format {
+        Format::Compressed(c) if !device.keeps(c, kind) => c.unpacked(i.srgb),
+        format => format,
+    }
+}
+
+/// Texels in another format.
+pub fn converted(from: &Internal, to: &Internal, texels: &[u8]) -> Vec<u8> {
+    let (read, write) = (from.format.bytes(), to.format.bytes());
+    if read == 0 || write == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0; texels.len() / read * write];
+    for (a, b) in texels.chunks_exact(read).zip(out.chunks_exact_mut(write)) {
+        let v = read_texel(from.format, a);
+        let one = if from.format.class() == Class::Float { 1.0f32.to_bits() } else { 1 };
+        let alpha = if from.base == Base::Rgb { one } else { v[3] };
+        let v = match to.base {
+            Base::Alpha => [alpha, 0, 0, one],
+            Base::LuminanceAlpha => [v[0], alpha, 0, one],
+            _ => [v[0], v[1], v[2], alpha],
+        };
+        write_texel(to.format, v, b);
+    }
+    out
+}
+
+/// Where the components of a texel come from, for a format and the wishes of the program.
+fn order(base: Base, wishes: [Channel; 4]) -> [Channel; 4] {
+    use Channel::{A, B, G, One, R, Zero};
+    let own = match base {
+        Base::Red => [R, Zero, Zero, One],
+        Base::Rg => [R, G, Zero, One],
+        Base::Rgb => [R, G, B, One],
+        Base::Luminance => [R, R, R, One],
+        Base::Alpha => [Zero, Zero, Zero, R],
+        Base::LuminanceAlpha => [R, R, R, G],
+        Base::Depth | Base::DepthStencil | Base::Stencil => return Channel::PLAIN,
+        Base::Rgba => [R, G, B, A],
+    };
+    wishes.map(|c| match c {
+        R => own[0],
+        G => own[1],
+        B => own[2],
+        A => own[3],
+        fixed => fixed,
+    })
+}
+
+impl Content {
+    /// Whether a level is a part of a picture.
+    pub fn fits_store(
+        &self,
+        store: &dyn device::Texture,
+        number: u32,
+        level: &super::texture::Level,
+        device: &dyn Device,
+        kind: Kind,
+    ) -> bool {
+        let d = store.description();
+        let mut size = d.size(number.min(31));
+        if kind == Kind::Cube {
+            size[2] = 1;
+        }
+        number < d.levels
+            && d.format == stored_format(&level.internal, device, kind)
+            && size == level.size
+            && d.samples == level.samples
+    }
+}
+
+impl Context {
+    /// The picture of a texture for a shader that reads and writes its texels by their numbers.
+    pub(crate) fn prepare_stored(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
+        texture.content.lock().stored = true;
+        self.prepare(texture)
+    }
+
+    /// The picture of a texture with all its levels, made or changed when it is necessary. None when the texture has no
+    /// level, or there is no memory.
+    pub(crate) fn prepare(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
+        let mut own = texture.content.lock();
+        if own.buffer.is_some() {
+            return self.prepare_buffer(&mut own);
+        }
+        let shape = texture.shape();
+        if shape.external {
+            return own.store.clone();
+        }
+        let kind = shape.kind;
+        let faces = if kind == Kind::Cube { 6 } else { 1 };
+        // The first level that exists decides the size of all others.
+        let (first, level) =
+            (0..own.levels[0].len() as u32).find_map(|i| own.level(0, i).map(|l| (i, l.clone())))?;
+        if level.size.contains(&0) {
+            return None;
+        }
+        let larger = |v: u32| v.checked_shl(first).unwrap_or(u32::MAX);
+        let depth = match kind {
+            Kind::D3 => larger(level.size[2]),
+            Kind::Cube => 6,
+            _ => level.size[2],
+        };
+        let format = self.stored(&level.internal, kind);
+        let mut wanted = Description {
+            kind,
+            format,
+            width: larger(level.size[0]),
+            height: larger(level.size[1]),
+            depth,
+            levels: first + 1,
+            samples: level.samples,
+            target: level.internal.renderable,
+            storage: own.stored,
+        };
+        let whole = wanted.clone();
+        let belongs = |own: &Content, face: usize, i: u32| {
+            own.level(face, i).is_some_and(|l| {
+                let mut size = whole.size(i.min(31));
+                if kind == Kind::Cube {
+                    size[2] = 1;
+                }
+                l.size == size && self.stored(&l.internal, kind) == format
+            })
+        };
+        let count = (first..own.levels[0].len() as u32).take_while(|i| belongs(&own, 0, *i)).last();
+        let count = count.map_or(first + 1, |i| i + 1);
+        let old = own.store.clone();
+        let keeps = old.as_ref().is_some_and(|s| {
+            let d = s.description();
+            (d.format, d.width, d.height, d.depth, d.samples)
+                == (format, wanted.width, wanted.height, wanted.depth, wanted.samples)
+                && d.levels >= count
+                && d.storage >= wanted.storage
+        });
+        let store = match old.clone().filter(|_| keeps) {
+            Some(store) => store,
+            None => {
+                wanted.levels = if own.immutable > 0 {
+                    own.immutable
+                } else if count > 1 {
+                    // More levels will follow.
+                    Content::full_chain([wanted.width, wanted.height, wanted.depth], kind)
+                } else {
+                    1
+                };
+                let made = self.device.texture(wanted.clone()).ok()?;
+                own.revision += 1;
+                made
+            }
+        };
+        for face in 0..faces {
+            for i in first..count {
+                if !belongs(&own, face, i) {
+                    continue;
+                }
+                let Some(level) = own.levels[face][i as usize].as_mut() else { continue };
+                let at = [0, 0, face as u32];
+                let region = Region { level: i, at, size: level.size };
+                if let Some(data) = level.data.take() {
+                    store.write(region, &data);
+                    continue;
+                }
+                let level = level.clone();
+                if let Some(old) = old.as_ref().filter(|_| !keeps)
+                    && own.fits_store(&**old, i, &level, &*self.device, kind)
+                {
+                    store.copy(region, old, region);
+                }
+            }
+        }
+        own.store = Some(store.clone());
+        Some(store)
+    }
+
+    /// Brings the bytes of a buffer into the picture that stands for them.
+    fn prepare_buffer(&self, own: &mut Content) -> Option<Arc<dyn device::Texture>> {
+        let part = own.buffer.clone()?;
+        self.bring_back(&part.buffer.data);
+        let bytes = part.buffer.data.read();
+        if part.version == bytes.version
+            && let Some(store) = &own.store
+        {
+            return Some(store.clone());
+        }
+        let all = &bytes.bytes()[(part.offset as usize).min(bytes.len())..];
+        let all = &all[..part.size.map_or(all.len(), |s| (s as usize).min(all.len()))];
+        // Three numbers in the buffer are four in the picture.
+        let texel = part.internal.format.bytes();
+        let packed = if part.internal.base == Base::Rgb { texel / 4 * 3 } else { texel };
+        let count = (all.len() / packed).max(1);
+        let width = BUFFER_TEXTURE_WIDTH as usize;
+        let rows = count.div_ceil(width);
+        let mut texels = vec![0; width * rows * texel];
+        if packed == texel {
+            let len = all.len() / texel * texel;
+            texels[..len].copy_from_slice(&all[..len]);
+        } else {
+            let one: [u8; 4] = if part.internal.format.class() == Class::Float {
+                1.0f32.to_le_bytes()
+            } else {
+                1u32.to_le_bytes()
+            };
+            for (from, to) in all.chunks_exact(packed).zip(texels.chunks_exact_mut(texel)) {
+                to[..packed].copy_from_slice(from);
+                to[packed..].copy_from_slice(&one[..texel - packed]);
+            }
+        }
+        let description = Description {
+            kind: Kind::D2,
+            format: part.internal.format,
+            width: width as u32,
+            height: rows as u32,
+            depth: 1,
+            levels: 1,
+            samples: 1,
+            target: false,
+            storage: false,
+        };
+        let keeps = own.store.as_ref().filter(|s| *s.description() == description).cloned();
+        let store = match keeps {
+            Some(store) => store,
+            None => self.device.texture(description).ok()?,
+        };
+        store.write(Region { level: 0, at: [0; 3], size: [width as u32, rows as u32, 1] }, &texels);
+        let version = bytes.version;
+        drop(bytes);
+        if let Some(part) = &mut own.buffer {
+            part.version = version;
+        }
+        own.store = Some(store.clone());
+        own.revision += 1;
+        Some(store)
+    }
+
+    /// What a sampler of a program reads from a unit.
+    pub(crate) fn sampled(&self, ty: Sampler, unit: usize) -> Sampled {
+        let place = match (ty.dim, ty.array, ty.multisample) {
+            _ if ty.external => 4,
+            (Dim::D2, false, false) => 0,
+            (Dim::Cube, false, _) => 1,
+            (Dim::D3, ..) => 2,
+            (Dim::D2, true, false) => 3,
+            (Dim::D2, false, true) => 5,
+            (Dim::D2, true, true) => 6,
+            (Dim::Buffer, ..) => 7,
+            (Dim::Cube, true, _) => 8,
+        };
+        let unit = unit.min(self.textures.units.len() - 1);
+        let texture = self.textures.texture(unit, place);
+        let nothing = Sampled {
+            texture: None,
+            first_level: 0,
+            levels: 1,
+            order: Channel::PLAIN,
+            stencil: false,
+            skip_srgb: false,
+            state: SamplerState::default(),
+            texels: 0,
+        };
+        let store = self.prepare(texture);
+        let own = texture.content.lock();
+        let set = self.textures.samplers[unit].object.as_ref().map(|s| *s.0.lock());
+        let Sampling { state, decode_srgb, .. } = set.unwrap_or(own.sampling);
+        let Some(store) = store else { return Sampled { state, ..nothing } };
+        if let Some(part) = &own.buffer {
+            let len = part.buffer.data.read().len() as u64;
+            let bytes = part.size.unwrap_or(len.saturating_sub(part.offset));
+            let texel = part.internal.format.bytes() as u64;
+            let texel = if part.internal.base == Base::Rgb { texel / 4 * 3 } else { texel };
+            let texels = (bytes / texel) as u32;
+            let order = order(part.internal.base, Channel::PLAIN);
+            return Sampled { texture: Some(store), order, state, texels, ..nothing };
+        }
+        let shape = texture.shape();
+        let window =
+            if shape.external || shape.multisample { Some((0, 1)) } else { own.complete(shape.kind, &state) };
+        let Some((first_level, levels)) = window else { return Sampled { state, ..nothing } };
+        let base = own.level(0, first_level).map_or(Base::Rgba, |l| l.internal.base);
+        Sampled {
+            texture: Some(store),
+            first_level,
+            levels,
+            order: order(base, own.swizzle),
+            stencil: own.read_stencil && base == Base::DepthStencil,
+            skip_srgb: !decode_srgb,
+            state,
+            texels: 0,
+        }
+    }
+
+    /// The picture of a texture with one level, for `eglCreateImage`.
+    pub fn picture_of_texture(&mut self, name: u32) -> Option<Arc<dyn device::Texture>> {
+        let texture = self.shared.textures.lock().get(name)?;
+        (texture.shape().kind == Kind::D2).then(|| self.prepare(&texture)).flatten()
+    }
+
+    pub fn picture_of_renderbuffer(&mut self, name: u32) -> Option<Arc<dyn device::Texture>> {
+        self.shared.renderbuffers.lock().get(name)?.store()
+    }
+
+    /// `glEGLImageTargetTexture2DOES`
+    pub(crate) fn image_target(&mut self, target: u32, image: u64) -> crate::api::Gl<()> {
+        if !matches!(target, crate::gl::TEXTURE_2D | crate::gl::TEXTURE_EXTERNAL_OES) {
+            return super::fail(crate::gl::INVALID_ENUM);
+        }
+        let picture = self.images.0.lock().get(&image).cloned();
+        let Some(picture) = picture else { return super::fail(crate::gl::INVALID_VALUE) };
+        self.set_external(target, Some(picture));
+        Ok(())
+    }
+
+    /// Binds an external texture.
+    pub fn bind_external(&mut self, name: u32) {
+        // Only a texture of another kind refuses, and then the program sees the error at its next draw.
+        let _ = self.bind_texture(crate::gl::TEXTURE_EXTERNAL_OES, name);
+    }
+
+    /// Binds an external texture and shows a picture in it. This makes the texture if the name is new.
+    pub fn show_external(
+        &mut self,
+        name: u32,
+        picture: Option<Arc<dyn device::Texture>>,
+    ) -> crate::api::Gl<()> {
+        self.bind_texture(crate::gl::TEXTURE_EXTERNAL_OES, name)?;
+        self.set_external(crate::gl::TEXTURE_EXTERNAL_OES, picture);
+        Ok(())
+    }
+
+    /// Puts a picture from outside behind a texture: a frame of a video, or an image of EGL.
+    pub fn set_external(&mut self, target: u32, picture: Option<Arc<dyn device::Texture>>) -> bool {
+        let Ok(texture) = self.texture_at(target) else { return false };
+        let mut own = texture.content.lock();
+        own.revision += 1;
+        if let (false, Some(p)) = (texture.shape().external, &picture) {
+            // The texture has the size of the picture from now on.
+            let d = p.description();
+            let Some(internal) = crate::pixels::format::find(crate::gl::RGBA8) else { return false };
+            let internal = Internal { format: d.format, ..internal };
+            let level =
+                super::texture::Level { internal, size: [d.width, d.height, 1], samples: 1, data: None };
+            own.levels = Default::default();
+            own.levels[0] = vec![Some(level)];
+        }
+        own.store = picture;
+        true
+    }
+}

@@ -1,0 +1,144 @@
+//! Buffers. Their bytes are in the memory of the processor. A back end with memory of its own keeps a copy.
+
+use std::any::Any;
+use std::ops::Range;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+/// Bytes that start at a multiple of 16, for atomic numbers in them.
+#[derive(Default)]
+pub struct Pages {
+    blocks: Vec<u128>,
+    len: usize,
+}
+
+impl Pages {
+    pub fn new(len: usize) -> Option<Self> {
+        let count = len.div_ceil(16);
+        let mut blocks = Vec::new();
+        blocks.try_reserve_exact(count).ok()?;
+        blocks.resize(count, 0);
+        Some(Self { blocks, len })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &bytemuck::cast_slice(&self.blocks)[..self.len]
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut bytemuck::cast_slice_mut(&mut self.blocks)[..self.len]
+    }
+}
+
+/// What is in a buffer.
+#[derive(Default)]
+pub struct Contents {
+    pages: Pages,
+    /// Changes with the bytes.
+    pub version: u64,
+    /// Bytes that the back end does not have yet.
+    dirty: Range<usize>,
+    /// A shader has written into the copy of the back end, so these bytes are old.
+    pub stale: bool,
+}
+
+impl Contents {
+    pub fn bytes(&self) -> &[u8] {
+        self.pages.bytes()
+    }
+
+    pub fn len(&self) -> usize {
+        self.pages.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The bytes to change. `range` says which ones will be other ones.
+    pub fn change(&mut self, range: Range<usize>) -> &mut [u8] {
+        self.version += 1;
+        self.dirty = if self.dirty.is_empty() {
+            range
+        } else {
+            self.dirty.start.min(range.start)..self.dirty.end.max(range.end)
+        };
+        self.pages.bytes_mut()
+    }
+
+    /// The bytes that changed since the last call.
+    pub fn take_dirty(&mut self) -> Range<usize> {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Bytes that came from the back end, which has them already.
+    pub fn refresh(&mut self, bytes: &[u8]) {
+        let len = bytes.len().min(self.len());
+        self.pages.bytes_mut()[..len].copy_from_slice(&bytes[..len]);
+        self.version += 1;
+        self.stale = false;
+    }
+}
+
+/// A buffer object. Several contexts can share it.
+#[derive(Default)]
+pub struct Buffer {
+    contents: RwLock<Contents>,
+    /// What the back end keeps for it.
+    side: OnceLock<Box<dyn Any + Send + Sync>>,
+    /// Tells buffers apart.
+    number: OnceLock<u64>,
+}
+
+static NUMBERS: AtomicU64 = AtomicU64::new(1);
+
+impl Buffer {
+    /// A number that no other buffer has.
+    pub fn number(&self) -> u64 {
+        *self.number.get_or_init(|| NUMBERS.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Gives the buffer new bytes, all of them zero. False when there is no memory.
+    pub fn allocate(&self, len: usize) -> bool {
+        let Some(pages) = Pages::new(len) else { return false };
+        let mut own = self.contents.write();
+        let version = own.version + 1;
+        *own = Contents { pages, version, dirty: 0..len, stale: false };
+        true
+    }
+
+    pub fn read(&self) -> RwLockReadGuard<'_, Contents> {
+        self.contents.read()
+    }
+
+    pub fn write(&self) -> RwLockWriteGuard<'_, Contents> {
+        self.contents.write()
+    }
+
+    /// What the back end keeps, which it makes when it first asks.
+    pub fn side<T: Any + Send + Sync>(&self, make: impl FnOnce() -> T) -> Option<&T> {
+        self.side.get_or_init(|| Box::new(make())).downcast_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_are_collected() {
+        let buffer = Buffer::default();
+        assert!(buffer.allocate(20));
+        let mut own = buffer.write();
+        assert_eq!((own.take_dirty(), own.take_dirty()), (0..20, 0..0));
+        own.change(4..6)[4] = 7;
+        own.change(1..2);
+        assert_eq!((own.take_dirty(), own.bytes()[4]), (1..6, 7));
+        assert_eq!(own.bytes().as_ptr() as usize % 16, 0);
+        drop(own);
+        assert!(!buffer.allocate(usize::MAX / 2));
+        assert_eq!(buffer.read().len(), 20);
+    }
+}
