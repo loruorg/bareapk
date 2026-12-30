@@ -34,3 +34,47 @@ Web: ready
 > {"request":"pointer","action":"down","id":0,"x":540,"y":604}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":604}
 Web: override bareapk://command?x=1 main true GET
+> {"request":"pointer","action":"down","id":0,"x":540,"y":761}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":761}
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
+> {"request":"text","text":"Zoë"}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":919}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":919}
+Web: pressed with Zoë
+Web: found 0 of 2
+> {"request":"pointer","action":"down","id":0,"x":540,"y":2000}
+> {"request":"pointer","action":"move","id":0,"x":540,"y":1800}
+> {"request":"pointer","action":"move","id":0,"x":540,"y":1500}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":1500}
+Web: scrolled down
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
+> {"request":"scroll","x":540,"y":1200,"dx":0,"dy":100}
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":446}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":446}
+Web: override https://bareapk.test/second.html main true GET
+Web: intercept /second.html main frame true main thread false
+Web: started https://bareapk.test/second.html
+Web: finished https://bareapk.test/second.html title Second progress 100
+Web: history 3 at 2 file:///android_asset/first.html Second
+Web: started file:///android_asset/first.html
+Web: finished file:///android_asset/first.html title First progress 100
+Web: url file:///android_asset/first.html forward true
+Web: http error 404 https://bareapk.test/missing
+Web: started https://bareapk.test/missing
+Web: finished https://bareapk.test/missing title https://bareapk.test/missing progress 100
+Web: started https://127.0.0.1:64999/refused
+Web: error -6 net::ERR_CONNECTION_REFUSED https://127.0.0.1:64999/refused
+Web: finished https://127.0.0.1:64999/refused title of an error progress 100
+Web: started http://plain.test/x
+Web: error -1 net::ERR_CLEARTEXT_NOT_PERMITTED http://plain.test/x
+Web: finished http://plain.test/x title of an error progress 100
+Web: started data:text/html,<title>Percent</title><p id=x>100% sure %26 %23
+Web: finished data:text/html,<title>Percent</title><p id=x>100% sure %26 %23 title Percent progress 100
+Web: result "100% sure & #null"
+Web: cookie set true one=1
+Web: cookies gone true null
+Web: started https://bareapk.test/
+Web: finished https://bareapk.test/ title about:blank progress 100
+Web: message to window to port
+Web: tall page has its height

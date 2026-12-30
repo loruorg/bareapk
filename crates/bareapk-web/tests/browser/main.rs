@@ -142,22 +142,58 @@ fn a_person_uses_a_page() {
     s.wait("scrolled 0");
 }
 
+/// A person who types and taps, in all the ways in which apps use a page.
 #[test]
 fn no_tap_is_lost() {
-    for wide in [true, false] {
+    /// Whether the page may name its width, whether it has an object of the app, whether words were selected before.
+    const KINDS: [(bool, bool, bool); 5] = [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, true, true),
+    ];
+    let mut lost = Vec::new();
+    for (wide, has_object, selects) in KINDS {
         let Some(mut s) = open(|s| s.wide_viewport = wide) else { return };
-        s.show(
-            "<style>*{margin:0}</style><input id=i style='display:block;width:200px;height:60px'>\
-             <button id=b style='width:200px;height:60px' onclick='count++'>press</button><script>count = 0</script>",
-        );
-        for n in 1..=15 {
-            s.tap(100.0, 60.0);
+        if has_object {
+            s.page.add_object("App".into(), 7, vec!["pressed".into()]);
+        }
+        let press = if has_object { "App.pressed(i.value);" } else { "" };
+        s.show(&format!(
+            "<style>*{{margin:0;box-sizing:border-box}}input,button,p{{display:block;height:60px;width:100%}}</style>\
+             <p>Words</p><input id=i><button id=b onclick='{press}count++'>press</button><script>count = 0</script>"
+        ));
+        if selects {
+            let (tell, told) = sync_channel(1);
+            s.page.input(Input::Touch {
+                action: TouchAction::Down,
+                fingers: vec![Finger { id: 0, x: 20.0, y: 30.0, pressure: 1.0 }],
+            });
+            s.page.select_at(20.0, 30.0, Box::new(move |is_there| tell.send(is_there).unwrap()));
+            assert!(told.recv_timeout(PATIENCE).unwrap());
+            s.page.input(Input::Touch { action: TouchAction::Cancel, fingers: vec![] });
+            s.tap(700.0, 1100.0);
+        }
+        // A person needs a moment between two things, and it matters for what the browser takes for a double tap.
+        for (n, pause) in (1..).zip([0, 330, 0, 330, 450]) {
+            s.tap(400.0, 180.0);
             s.until("document.activeElement.id", "\"i\"");
+            std::thread::sleep(Duration::from_millis(pause));
             s.page.input(Input::Text("ë".into()));
-            s.tap(100.0, 180.0);
-            s.until("[count, i.value.length]", &format!("[{n},{n}]"));
+            s.tap(400.0, 300.0);
+            let end = Instant::now() + Duration::from_secs(5);
+            while s.evaluate("count") != n.to_string() {
+                if Instant::now() > end {
+                    lost.push((wide, has_object, selects, pause, s.evaluate("[count, i.value]")));
+                    s.evaluate(&format!("count = {n}"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
+    assert!(lost.is_empty(), "{lost:#?}");
 }
 
 #[test]
