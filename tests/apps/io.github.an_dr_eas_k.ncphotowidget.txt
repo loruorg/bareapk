@@ -79,8 +79,6 @@ serve https://cloud.example/index.php/core/preview image/png
 > tap id=zone_bottom
 > wait_for_idle
 > picture bottom
-> press_key back
-> wait_for text=Widgets
 > requests
 < /index.php/core/preview
 

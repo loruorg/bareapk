@@ -38,8 +38,44 @@ sha256 59e93ecd996d65b251df124bb52ca48a8ce09fac5e3f32fdb2b80510c2a209c3
 > tap id=frequency
 > wait {"ms":900}
 > tap id=frequency
-> wait_for {"selector":"text=CALIBRATIONS STORED: 1","timeout_ms":60000}
+> wait_for {"selector":"text=START FULL TEST","timeout_ms":60000}
+> tap text=CALIBRATION
+> wait_for text=CALIBRATIONS STORED: 1
 > picture calibrated
 > press_key back
 > wait_for text=START FULL TEST
 > picture main
+> tap text=TEST SINGLE FREQUENCY
+> wait_for_idle
+> picture single
+> press_key back
+> tap text=TEST RESULTS
+> wait_for_idle
+> picture results
+> press_key back
+> tap text=START FULL TEST
+> wait_for text=Test in Progress!
+> press_key back
+> wait_for text=START FULL TEST
+
+> rotate landscape
+> wait_for text=START FULL TEST
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=START FULL TEST
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=START FULL TEST
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=START FULL TEST
+> picture large
+
+> stop
+> start
+> tap text=CALIBRATION
+> wait_for text=CALIBRATIONS STORED: 1
+> tap text=DELETE CALIBRATION
+> wait_for text=CALIBRATIONS STORED: 0

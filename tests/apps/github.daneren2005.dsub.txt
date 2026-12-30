@@ -164,19 +164,22 @@ allow Failed to refresh album list
 > wait_for text=Low
 > picture album
 > tap text=High
-> wait_for id=download_playlist
-> wait {"ms":2500}
+> wait_for text=Playing: 1/2
 > notifications
 < "title":"High"
+< "ongoing":true
+< "Pause"
+> wait_for id=download_position & text=0:02
 > picture playing
 > tap id=download_pause
 > wait_for id=download_start
 > picture paused
 > press_key back
-> wait_for_idle
+> wait_for text=High and Low
 > picture after
 > press_key back
-> wait_for_idle
+> press_key back
+> wait_for text=Album Lists
 > tap desc=DSub
 > tap text=Library
 > wait_for text=Bells
