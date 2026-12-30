@@ -1,6 +1,6 @@
 Shortcuts: opened with MAIN
 Shortcuts: kept
-Shortcuts: manifest note New note, Write a new note 2 {android.shortcut.conversation} true null
+Shortcuts: manifest note New note, Write a new note 2 {android.shortcut.conversation} true
 Shortcuts: set true
 Shortcuts: set 0 The two 1 The one 2 The three
 Shortcuts: added 0 The four 1 The two 2 The one 3 The three

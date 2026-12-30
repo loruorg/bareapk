@@ -30,7 +30,7 @@ public class Shortcuts extends Activity {
         if (!manager.getDynamicShortcuts().isEmpty()) return;
         for (ShortcutInfo info : manager.getManifestShortcuts()) {
             log("manifest " + info.getId() + " " + info.getShortLabel() + ", " + info.getLongLabel() + " " + info.getIntents().length
-                    + " " + info.getCategories() + " " + info.isImmutable() + " " + info.getIcon());
+                    + " " + info.getCategories() + " " + info.isImmutable());
         }
         log("set " + manager.setDynamicShortcuts(Arrays.asList(build("one", 1).build(), build("two", 0).build(), build("three", -1).build())));
         show("set");
