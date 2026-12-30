@@ -202,6 +202,7 @@ impl Switch {
         if let Some(title) = title {
             tell(Event::Title(title));
         }
+        tell(Event::ZoomRange(size.density, size.density * 5.0));
         tell(Event::Scale(size.density));
         tell(Event::ContentSize { width: size.width as i32, height: height.ceil() as i32 });
         self.client.redraw();

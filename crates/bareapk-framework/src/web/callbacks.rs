@@ -208,8 +208,16 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             // The first size of a document is also the moment of its first picture.
             new_picture(env, view)
         }
+        Event::ZoomRange(least, most) => {
+            view.known.lock().zoom_range = Some((least, most));
+            Ok(())
+        }
         Event::Scale(scale) => {
-            let old = std::mem::replace(&mut view.known.lock().scale, scale);
+            let old = {
+                let mut known = view.known.lock();
+                known.next_scale = None;
+                std::mem::replace(&mut known.scale, scale)
+            };
             let (client, Some(object)) = (view.get(env, Slot::Client)?, view.java(env)) else {
                 return Ok(());
             };

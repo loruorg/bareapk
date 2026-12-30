@@ -58,6 +58,10 @@ impl Core {
         let sizes = json!({ "standard": settings.font_size, "fixed": settings.fixed_font_size });
         place.send("Page.setFontSizes", json!({ "fontSizes": sizes }));
         place.send("Network.setCacheDisabled", json!({ "cacheDisabled": settings.cache == Cache::Never }));
+        // Browsers that do not know the order take the cookies of other sites.
+        let cookies = json!({ "enableThirdPartyCookieRestriction": !settings.third_party_cookies,
+            "disableThirdPartyCookieMetadata": true, "disableThirdPartyCookieHeuristics": true });
+        place.send("Network.setCookieControls", cookies);
         let is_offline = !settings.is_online || self.host.is_offline();
         let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
             "uploadThroughput": -1 });

@@ -150,6 +150,8 @@ pub enum Event {
     },
     /// Pixels of the screen for each pixel of the page.
     Scale(f32),
+    /// The smallest and the largest [`Scale`](Self::Scale) that the page allows.
+    ZoomRange(f32, f32),
     Download {
         url: String,
         disposition: String,

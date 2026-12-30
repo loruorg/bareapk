@@ -156,6 +156,32 @@ fn forms_redirects_and_downloads() {
 }
 
 #[test]
+fn cookies_of_other_sites_need_a_permission() {
+    for is_allowed in [false, true] {
+        let Some(mut s) = open(|s| s.third_party_cookies = is_allowed) else { return };
+        s.book.has_network.store(true, Relaxed);
+        let port = serve(|line, head, _| {
+            let script = "Content-Type: text/javascript\r\n";
+            match line.split(' ').nth(1).unwrap_or_default() {
+                "/set.js" => {
+                    http("200 OK", &format!("Set-Cookie: a=1; SameSite=None; Secure\r\n{script}"), "")
+                }
+                "/tell.js" => http("200 OK", script, &format!("document.title = {}", head.contains("a=1"))),
+                port => {
+                    // The page is of one site, and its scripts are of the other.
+                    let other = format!("http://localhost:{}", port.trim_start_matches('/'));
+                    let page =
+                        format!("<script src={other}/set.js></script><script src={other}/tell.js></script>");
+                    http("200 OK", "Content-Type: text/html\r\n", &page)
+                }
+            }
+        });
+        s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/{port}"), headers: Vec::new() });
+        s.wait(&format!("title {is_allowed}"));
+    }
+}
+
+#[test]
 fn the_embedder_decides_about_certificates() {
     let Some(mut s) = open_with_network() else { return };
     let port =

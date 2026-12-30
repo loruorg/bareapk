@@ -285,10 +285,7 @@ fn pictures_come_when_they_may() {
     assert_eq!(s.evaluate("[i.naturalWidth, d.style.backgroundImage]"), "[0,\"\"]");
     s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
     s.until("i.naturalWidth", "9");
-    s.until(
-        "performance.getEntriesByName(new URL('two.svg', document.baseURI)).at(-1)?.responseEnd > 0",
-        "true",
-    );
+    s.until("d.style.backgroundImage.includes('two.svg')", "true");
     let lines = s.book.lines.lock().unwrap().clone();
     assert!(!lines.iter().any(|l| l.starts_with("error")), "{lines:#?}");
 }

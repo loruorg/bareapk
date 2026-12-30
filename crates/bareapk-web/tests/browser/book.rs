@@ -88,7 +88,7 @@ impl Client for Book {
             }
             Event::Closed => "closed".into(),
             Event::Fullscreen(on) => format!("fullscreen {on}"),
-            Event::Progress(_) | Event::Scale(_) | Event::ContentSize { .. } => return,
+            Event::Progress(_) | Event::Scale(_) | Event::ZoomRange(..) | Event::ContentSize { .. } => return,
             Event::Icon(_) | Event::TouchIcon { .. } => return,
         });
     }

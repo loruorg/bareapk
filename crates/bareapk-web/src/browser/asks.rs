@@ -281,6 +281,7 @@ impl Core {
                 let pixels = |css: f32| (css * scale).round() as i32;
                 let now = (pixels(part(0)), pixels(part(1)));
                 self.state.lock().scroll = now;
+                self.emit(Event::ZoomRange(part(5) * density, part(6) * density));
                 self.emit(Event::Scale(scale));
                 self.emit(Event::ContentSize { width: pixels(part(3)), height: pixels(part(4)) });
                 if now != old {

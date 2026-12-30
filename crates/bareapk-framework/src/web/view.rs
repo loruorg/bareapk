@@ -70,6 +70,10 @@ pub(super) struct Known {
     pub content: (i32, i32),
     /// Pixels of the screen for each pixel of the page.
     pub scale: f32,
+    /// The scale after what the app has ordered already.
+    pub next_scale: Option<f32>,
+    /// The smallest and the largest scale that the page allows.
+    pub zoom_range: Option<(f32, f32)>,
     pub editing: Option<Editing>,
     pub touch_icon: Option<String>,
     pub found: (i32, i32),
@@ -339,7 +343,7 @@ fn load_with_base(
     base: Option<String>,
     data: Option<String>,
     mime: Option<String>,
-    _encoding: Option<String>,
+    encoding: Option<String>,
     history: Option<String>,
 ) -> Result<(), Thrown> {
     let base = base.filter(|b| !b.is_empty() && b != "about:blank");
@@ -347,7 +351,7 @@ fn load_with_base(
     let mime = mime.split(';').next().unwrap_or_default().trim().to_owned();
     if base.as_ref().is_some_and(|b| b.starts_with("data:")) {
         // As documented, such a base makes this the same as `loadData`.
-        return load_data(view, env, data, Some(mime), None);
+        return load_data(view, env, data, Some(mime), encoding);
     }
     let body = data.unwrap_or_default().into_bytes();
     view.load(env, Load::Data { body, mime, base, history: history.filter(|h| !h.is_empty()) })
@@ -355,7 +359,8 @@ fn load_with_base(
 
 fn post_url(view: &V, env: &Env, url: Option<String>, data: Ref) -> Result<(), Thrown> {
     let Some(url) = url else { return Ok(()) };
-    if data.is_null() {
+    let is_network = matches!(bareapk_web::url::scheme(&url).as_deref(), Some("http" | "https"));
+    if data.is_null() || !is_network {
         return load_url(view, env, Some(url), Ref::NULL);
     }
     let body = env.read_array::<i8>(data)?.into_iter().map(|b| b as u8).collect();
@@ -655,23 +660,14 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     .method("clearView", |view: &V, env: &Env| {
         view.load(env, Load::Url { url: "about:blank".into(), headers: Vec::new() })
     })
-    .method("canZoomIn", |view: &V, _: &Env| view.values().can_zoom)
-    .method("canZoomOut", |view: &V, _: &Env| {
-        let density = view.web.session.device.state().display.density as f32 / 160.0;
-        view.values().can_zoom && view.known.lock().scale > density * 1.01
-    })
+    .method("canZoomIn", |view: &V, _: &Env| zoomed(view, 1.25).is_some())
+    .method("canZoomOut", |view: &V, _: &Env| zoomed(view, 0.8).is_some())
     .method("zoomBy", |view: &V, _: &Env, factor: f32| {
-        view.page().zoom_by(factor, None);
+        zoom(view, factor);
         true
     })
-    .method("zoomIn", |view: &V, _: &Env| {
-        view.page().zoom_by(1.25, None);
-        true
-    })
-    .method("zoomOut", |view: &V, _: &Env| {
-        view.page().zoom_by(0.8, None);
-        true
-    })
+    .method("zoomIn", |view: &V, _: &Env| zoom(view, 1.25))
+    .method("zoomOut", |view: &V, _: &Env| zoom(view, 0.8))
     .method("invokeZoomPicker", |_: &V, _: &Env| {})
     // Only very old apps ask for it, and they do not check whether it is there.
     .method("getZoomControls", |view: &V, env: &Env| {
@@ -690,6 +686,26 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     .method("findHierarchyView", |_: &V, _: &Env, _: Ref, _: i32| Ref::NULL)
     .method("capturePicture", |view: &V, env: &Env| delegate::capture(view, env))
     .method("createPrintDocumentAdapter", super::printing::adapter)
+}
+
+/// The scale after a zoom, if the page allows one in this direction.
+fn zoomed(view: &View, factor: f32) -> Option<f32> {
+    /// Less than this is no difference.
+    const LEAST: f32 = 0.007;
+    let density = view.web.session.device.state().display.density as f32 / 160.0;
+    let known = view.known.lock();
+    let now = known.next_scale.unwrap_or(known.scale);
+    let (least, most) = known.zoom_range.unwrap_or((density, density * 5.0));
+    let next = (now * factor).clamp(least, most.max(least));
+    ((next - now).abs() > LEAST * density).then_some(next)
+}
+
+/// Whether the page can do it. The answer counts what is on its way, because apps zoom until it is no.
+fn zoom(view: &View, factor: f32) -> bool {
+    let Some(next) = zoomed(view, factor) else { return false };
+    view.known.lock().next_scale = Some(next);
+    view.page().zoom_by(factor, None);
+    true
 }
 
 fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {

@@ -364,6 +364,7 @@ impl Core {
                 // The browser has no words of its own for these.
                 let text = match error {
                     LoadError::FileNotFound => Some("net::ERR_FILE_NOT_FOUND"),
+                    LoadError::UnsupportedScheme => Some("net::ERR_UNKNOWN_URL_SCHEME"),
                     LoadError::Cleartext => Some("net::ERR_CLEARTEXT_NOT_PERMITTED"),
                     _ => None,
                 };
@@ -381,7 +382,10 @@ impl Core {
             Decision::Fail(error) => refuse(error),
             // Files of the computer are never for a page.
             Decision::Continue if !is_network && !matches!(kind.as_str(), "data" | "blob") => {
-                refuse(LoadError::FileNotFound);
+                refuse(match kind.as_str() {
+                    "file" | "content" => LoadError::FileNotFound,
+                    _ => LoadError::UnsupportedScheme,
+                });
             }
             Decision::Continue if blocks_network => refuse(LoadError::Blocked),
             Decision::Continue if is_refused => refuse(LoadError::Connect),

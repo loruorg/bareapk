@@ -24,7 +24,22 @@
     // The element fills the window at least, so its own box tells more about short documents.
     const own = Math.max(root.getBoundingClientRect().height, body ? body.scrollHeight : 0);
     const height = root.scrollHeight > innerHeight ? root.scrollHeight : own;
-    return [view.pageLeft, view.pageTop, view.scale, root.scrollWidth, Math.ceil(height)];
+    return [view.pageLeft, view.pageTop, view.scale, root.scrollWidth, Math.ceil(height), ...zoomRange(root)];
+  };
+  /** The smallest and the largest scale that the page allows. */
+  const zoomRange = (root) => {
+    const rules = {};
+    for (const meta of document.querySelectorAll("meta[name=viewport]")) {
+      for (const rule of meta.content.split(/[,;]/)) {
+        const [name, value] = rule.split("=");
+        if (value) rules[name.trim().toLowerCase()] = value.trim().toLowerCase();
+      }
+    }
+    if (["no", "0"].includes(rules["user-scalable"])) return [view.scale, view.scale];
+    const number = (name, usual) => Math.min(Math.max(parseFloat(rules[name]) || usual, 0.25), 5);
+    const fits = (view.width * view.scale) / Math.max(root.scrollWidth, 1);
+    const least = Math.max(number("minimum-scale", 0.25), Math.min(fits, 1));
+    return [least, Math.max(number("maximum-scale", 5), least)];
   };
   let last = "";
   const report = () => {
