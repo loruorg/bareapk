@@ -370,7 +370,7 @@ fn overrides_finalize(class: &Class) -> bool {
 /// Everything after the members are known: native code, slots and interfaces.
 pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Result<&'static Class, Thrown> {
     let vm = env.vm();
-    let natives = if draft.loader.is_boot() { vm.registry().find(draft.descriptor) } else { None };
+    let natives = if draft.loader.is_boot() { vm.natives().find(draft.descriptor) } else { None };
     // Strings and classes have their size in the object.
     if !(draft.loader.is_boot() && matches!(draft.descriptor, b"Ljava/lang/String;" | b"Ljava/lang/Class;")) {
         draft.object_size = draft.fields_end.next_multiple_of(8);

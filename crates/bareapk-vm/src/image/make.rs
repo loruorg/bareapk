@@ -200,7 +200,7 @@ pub fn make(
     if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         return Ok(None);
     }
-    let key = key::of(options, &natives(), target).map_err(failed)?;
+    let key = key::of(options, &natives().into(), target).map_err(failed)?;
     let there = format::open(&key::image_in(folder, &key), &key);
     let has_code = |i: &format::ImageFile| i.head.code.is_none() || key::code_in(folder, &key).exists();
     if there.is_ok_and(|mut i| has_code(&i) && i.check_contents().is_ok()) {
@@ -211,7 +211,7 @@ pub fn make(
         let before = maker.refused.get_mut().unwrap_or_else(|e| e.into_inner()).len();
         let memory = Memory::new(options)?;
         let tables = memory.tables;
-        let env = Vm::begin(options.clone(), Arc::new(natives()), memory, Some(maker))?;
+        let env = Vm::begin(options.clone(), Arc::new(natives().into()), memory, Some(maker))?;
         let result = run(&env, list);
         let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
         let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -240,7 +240,7 @@ pub fn survey(
     list: &str,
 ) -> Result<(BTreeMap<String, BTreeSet<String>>, Vec<(String, String)>), MakeError> {
     let maker = Maker { survey: Some(Mutex::default()), ..Maker::default() };
-    let env = Vm::begin(options.clone(), Arc::new(natives), Memory::new(options)?, Some(maker))?;
+    let env = Vm::begin(options.clone(), Arc::new(natives.into()), Memory::new(options)?, Some(maker))?;
     let result = run(&env, list);
     if let Err(thrown) = result {
         return Err(MakeError::Native(env.describe(env.catch(thrown))));

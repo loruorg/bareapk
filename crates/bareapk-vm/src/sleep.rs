@@ -115,7 +115,8 @@ impl Vm {
             watch_faults();
             Cold::new()
         });
-        let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+        let mut parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+        parts.extend(self.natives().pages());
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
         unsafe { cold.as_ref()?.close(parts) }

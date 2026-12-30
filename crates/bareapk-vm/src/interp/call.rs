@@ -50,8 +50,8 @@ impl Env {
             && (m.is_native() || m.native().is_some())
             && m.class().flags & flag::PROXY == 0
         {
-            match self.vm().registry().entry_of(m).map_or(Ahead::No, |e| e.ahead) {
-                Ahead::No if maker.surveys() && self.vm().registry().entry_of(m).is_some() => {
+            match self.vm().natives().entry_of(m).map_or(Ahead::No, |e| e.ahead) {
+                Ahead::No if maker.surveys() && self.vm().natives().entry_of(m).is_some() => {
                     m.set_code_ahead(self.vm(), |env, m, args| {
                         env.vm().maker.iter().for_each(|maker| maker.note_call(m));
                         Ok(env.call_registered(m, args))
@@ -116,7 +116,7 @@ impl Env {
 
     /// Calls a native method of a start image for the first time in this session.
     pub(crate) fn call_first(&self, m: &Method, args: &[u32]) -> Result<u64, Thrown> {
-        let Some(entry) = self.vm().registry().entry_of(m) else {
+        let Some(entry) = self.vm().natives().entry_of(m) else {
             // The key of the image says that the natives are the same.
             return Err(self.throw("java/lang/InternalError", &format!("no code for {}", m.full_name())));
         };

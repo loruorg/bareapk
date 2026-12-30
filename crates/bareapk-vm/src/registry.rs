@@ -1,6 +1,7 @@
 //! Native methods written in Rust.
 
 use std::any::type_name;
+use std::ops::Range;
 
 use crate::class::{Class, Method, dotted};
 use crate::hash::{self, Map};
@@ -362,43 +363,11 @@ impl Registry {
         ClassNatives { entries: self.classes.entry(crate::class::loader::descriptor_of(name)).or_default() }
     }
 
-    /// Gives up the room for more natives.
-    pub(crate) fn finish(mut self) -> Registry {
-        self.classes.values_mut().for_each(Vec::shrink_to_fit);
-        self
-    }
-
-    pub(crate) fn find(&self, descriptor: &[u8]) -> Option<&[Entry]> {
-        self.classes.get(descriptor).map(Vec::as_slice)
-    }
-
-    /// The entry for a method of the boot class path.
-    pub(crate) fn entry_of(&self, m: &Method) -> Option<&Entry> {
-        if !m.class().loader().is_boot() {
-            return None;
-        }
-        self.find(m.class().desc())?.iter().rev().find(|e| e.is_for(m))
-    }
-
-    /// A number that changes with the names of the natives and their marks, but not with their order.
-    pub(crate) fn digest(&self) -> u64 {
-        let mut sum = 0u64;
-        for (class, entries) in &self.classes {
-            let class = hash::add(hash::START, class);
-            for e in entries {
-                let name = hash::add(hash::add(class, e.name.as_bytes()), e.descriptor.as_bytes());
-                let one = u64::from(name) << 2 | e.ahead.number();
-                sum = sum.wrapping_add(one.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            }
-        }
-        sum
-    }
-
     /// Compares every entry with the classes of the platform. Returns one line for each entry that has no method, or
     /// whose types differ. Tests of a crate with natives call this, so a typing error shows at once.
     pub fn check(env: &Env) -> Vec<String> {
         let mut wrong = Vec::new();
-        for (descriptor, entries) in &env.vm().registry().classes {
+        for (descriptor, entries) in env.vm().natives().all() {
             let class = match env.load(env.vm().boot_loader(), descriptor) {
                 Ok(Some(c)) => c,
                 Ok(None) => {
@@ -427,6 +396,88 @@ impl Registry {
     pub fn missing(class: &Class) -> Vec<String> {
         let missing = |m: &&Method| m.is_native() && m.native().is_none();
         class.declared_methods().iter().filter(missing).map(Method::full_name).collect()
+    }
+}
+
+/// The natives of a runtime that has started. A session seldom looks at them, so they lie together and can be packed.
+pub(crate) struct Natives {
+    /// The names of the classes, one after the other.
+    names: Box<[u8]>,
+    /// In the order of their names.
+    classes: Box<[Row]>,
+    entries: Box<[Entry]>,
+}
+
+/// Where the name of a class and its natives are.
+struct Row {
+    name: Range<u32>,
+    entries: Range<u32>,
+}
+
+impl From<Registry> for Natives {
+    fn from(registry: Registry) -> Natives {
+        let mut lists: Vec<_> = registry.classes.into_iter().collect();
+        lists.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut names = Vec::new();
+        let mut entries = Vec::with_capacity(lists.iter().map(|(_, list)| list.len()).sum());
+        let add = |(name, list): (Vec<u8>, Vec<Entry>)| {
+            let (first, start) = (names.len() as u32, entries.len() as u32);
+            names.extend(name);
+            entries.extend(list);
+            Row { name: first..names.len() as u32, entries: start..entries.len() as u32 }
+        };
+        let classes = lists.into_iter().map(add).collect();
+        Natives { names: names.into(), classes, entries: entries.into() }
+    }
+}
+
+impl Natives {
+    fn name(&self, row: &Row) -> &[u8] {
+        &self.names[row.name.start as usize..row.name.end as usize]
+    }
+
+    fn list(&self, row: &Row) -> &[Entry] {
+        &self.entries[row.entries.start as usize..row.entries.end as usize]
+    }
+
+    /// Each class with its natives.
+    fn all(&self) -> impl Iterator<Item = (&[u8], &[Entry])> {
+        self.classes.iter().map(|row| (self.name(row), self.list(row)))
+    }
+
+    pub fn find(&self, descriptor: &[u8]) -> Option<&[Entry]> {
+        let found = self.classes.binary_search_by(|row| self.name(row).cmp(descriptor)).ok()?;
+        Some(self.list(&self.classes[found]))
+    }
+
+    /// The entry for a method of the boot class path.
+    pub fn entry_of(&self, m: &Method) -> Option<&Entry> {
+        if !m.class().loader().is_boot() {
+            return None;
+        }
+        self.find(m.class().desc())?.iter().rev().find(|e| e.is_for(m))
+    }
+
+    /// A number that changes with the names of the natives and their marks, but not with their order.
+    pub fn digest(&self) -> u64 {
+        let mut sum = 0u64;
+        for (class, entries) in self.all() {
+            let class = hash::add(hash::START, class);
+            for e in entries {
+                let name = hash::add(hash::add(class, e.name.as_bytes()), e.descriptor.as_bytes());
+                let one = u64::from(name) << 2 | e.ahead.number();
+                sum = sum.wrapping_add(one.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            }
+        }
+        sum
+    }
+
+    /// Start and length of the pages that have nothing but entries. Only threads in managed code and the compiler read them.
+    pub fn pages(&self) -> Option<(usize, usize)> {
+        let page = bareapk_mem::page_size();
+        let bytes = self.entries.as_ptr_range();
+        let (start, end) = ((bytes.start as usize).next_multiple_of(page), bytes.end as usize / page * page);
+        (start < end).then(|| (start, end - start))
     }
 }
 
@@ -500,5 +551,40 @@ impl ClassNatives<'_> {
     /// Adds code that takes the raw arguments, for methods whose types [`IntoNative`] cannot say.
     pub fn raw(&mut self, name: &'static str, descriptor: &'static str, code: NativeCode) -> &mut Self {
         self.add(name, descriptor, code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natives_are_found_by_class() {
+        let make = |classes: &[&str]| {
+            let mut registry = Registry::new();
+            for class in classes {
+                registry.class(class).method("one", "()I", |_: &Env| 1).method("two", "()I", |_: &Env| 2);
+            }
+            // The list of a class can go on.
+            registry.class("b/B").method("one", "()I", |_: &Env| 3);
+            Natives::from(registry)
+        };
+        let natives = make(&["c/C", "a/A", "b/B"]);
+        let names = |class: &[u8]| {
+            let list = natives.find(class).unwrap_or_default();
+            list.iter().map(|e| e.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(b"La/A;"), ["one", "two"]);
+        assert_eq!(names(b"Lb/B;"), ["one", "two", "one"]);
+        assert_eq!(names(b"Lc/C;"), ["one", "two"]);
+        assert_eq!([names(b"La/B;"), names(b"")], [[""; 0]; 2]);
+        assert_eq!(natives.all().map(|(name, _)| name).collect::<Vec<_>>(), [b"La/A;", b"Lb/B;", b"Lc/C;"]);
+        assert_eq!(natives.digest(), make(&["b/B", "c/C", "a/A"]).digest());
+        assert_ne!(natives.digest(), make(&["b/B", "a/A"]).digest());
+        assert_eq!(natives.pages(), None, "the list is too short");
+        let many: Vec<String> = (0..500).map(|n| format!("p/C{n}")).collect();
+        let (start, len) = make(&many.iter().map(String::as_str).collect::<Vec<_>>()).pages().unwrap();
+        let page = bareapk_mem::page_size();
+        assert!(start.is_multiple_of(page) && len.is_multiple_of(page) && len > 1000 * size_of::<Entry>() - 2 * page);
     }
 }
