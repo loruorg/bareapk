@@ -137,7 +137,7 @@ impl Source {
         if f.is_static() != is_static || write && foreign {
             return None;
         }
-        let class = crate::class::resolve::field_class(f);
+        let class = f.class_static();
         Some(FieldPlace {
             class,
             inside: f.offset,
