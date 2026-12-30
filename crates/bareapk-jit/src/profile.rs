@@ -18,7 +18,7 @@
 //! A class can come several times, because the code of the methods goes into memory in the order of the list, and methods
 //! that most programs use come first. Lines that start with `#` are for people.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -53,8 +53,10 @@ pub fn read(env: &Env, loader: Ref, list: &str) -> Listed {
     let mut class: Option<&'static Class> = None;
     let mut method: Option<&'static Method> = None;
     let mut seen = Feedback::new();
+    let mut there = HashSet::new();
     let mut keep = |method: Option<&'static Method>, seen: &mut Feedback| {
-        if let Some(m) = method {
+        // Lists of several runs can follow each other. The first one with a method counts.
+        if let Some(m) = method.filter(|m| there.insert(m.number())) {
             found.methods.push(m);
             if !seen.is_empty() {
                 found.seen.insert(m.number(), Arc::new(std::mem::take(seen)));
