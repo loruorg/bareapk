@@ -6,6 +6,7 @@
 mod basic;
 mod calls;
 mod memory;
+mod objects;
 mod operations;
 
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use crate::flow::Kind;
+use crate::objects::Site;
 use crate::operands::Bank;
 use crate::opt::proof;
 use crate::plan::Body;
@@ -126,6 +128,10 @@ pub struct Translator<'a> {
     inlined: Vec<Inlined>,
     /// Calls that note the classes of their objects.
     probes: Vec<Probe>,
+    /// The instructions that make objects.
+    sites: Vec<Site>,
+    /// The fields of objects without memory, by the site and the offset.
+    fields: HashMap<(usize, u32), Variable>,
     /// Where the code counts, if it notes anything.
     counter: Option<u32>,
     scope: Scope,
@@ -142,6 +148,7 @@ pub fn translate(
     shared: &Shared,
     vm: &Vm,
     body: Body,
+    sites: Vec<Site>,
     loop_at: Option<u32>,
     unit: u32,
     looks: bool,
@@ -177,6 +184,8 @@ pub fn translate(
         signatures: HashMap::new(),
         inlined: Vec::new(),
         probes: Vec::new(),
+        sites,
+        fields: HashMap::new(),
         counter: if looks { Some(shared.new_cells(1)?) } else { None },
         scope,
     };

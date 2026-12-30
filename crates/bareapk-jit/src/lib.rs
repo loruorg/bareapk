@@ -24,7 +24,7 @@ macro_rules! parts {
         mod $name;
     )* };
 }
-parts! { compile facts flow known loops operands opt plan queue shape translate }
+parts! { compile facts flow known loops objects operands opt plan queue shape translate }
 
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
 mod tests;

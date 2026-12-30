@@ -24,6 +24,9 @@ impl Translator<'_> {
     }
 
     pub(super) fn access(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        if self.known_object(n, i)? {
+            return Ok(());
+        }
         match i.code {
             0x1a | 0x1b => {
                 let v = match self.scope.body.source.string(i.index) {

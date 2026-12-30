@@ -196,6 +196,9 @@ fn append(body: &mut Body, l: &Loop, again: Option<usize>) -> (HashMap<usize, us
             if let Some(call) = body.calls.get(&n).cloned() {
                 body.calls.insert(body.flow.insns.len() - 1, call);
             }
+            if let Some(known) = body.known.get(&n).copied() {
+                body.known.insert(body.flow.insns.len() - 1, known);
+            }
         }
         let insns = start..body.flow.insns.len();
         body.flow.blocks.push(Block { insns, next, is_loop: false, is_cold, kind: Kind::Code });

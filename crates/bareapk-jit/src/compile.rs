@@ -266,7 +266,12 @@ impl Shared {
         // Code that knows what there is to see does not look again.
         let looks = feedback.is_none() && planner.open_calls > 0;
         let mut builder = FunctionBuilderContext::new();
-        let made = translate::translate(self, vm, body, loop_at, unit, looks, &mut context.func, &mut builder)?;
+        let mut sites = planner.sites;
+        if looks {
+            // Better code can take over in the middle of an activation, and it takes all from registers.
+            sites.iter_mut().for_each(|s| s.escapes = true);
+        }
+        let made = translate::translate(self, vm, body, sites, loop_at, unit, looks, &mut context.func, &mut builder)?;
         self.finish(context, made)
     }
 }

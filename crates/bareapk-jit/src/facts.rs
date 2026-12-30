@@ -64,6 +64,10 @@ pub struct Facts {
     pub makes_string: HashMap<usize, Vec<u16>>,
     /// For each instruction, the register that it writes, and if the next one belongs to it.
     writes: Vec<Option<(u16, bool)>>,
+    /// For each instruction of the method, but not for copies, the registers that it reads as one word.
+    pub reads: Vec<Vec<u16>>,
+    /// What is wanted at the start of each block.
+    live: Vec<Set>,
     /// Values that are read before they are written, from the start of the code on.
     pub at_entry: Vec<(u16, Bank)>,
     /// The same from the head of each loop on.
@@ -127,6 +131,8 @@ impl Facts {
         if !all.iter().all(|o| o.reads.iter().chain(&o.writes).all(fits)) {
             return Err(Refused::Damaged);
         }
+        let narrow = |o: &Operands| o.reads.iter().filter(|r| !r.1.is_wide()).map(|r| r.0).collect();
+        let reads = all.iter().map(narrow).collect();
         let writes = all.iter().map(|o| o.writes.map(|(r, k)| (r, k.is_wide()))).collect();
         let a = Analysis { flow, operands: all, registers: registers.into() };
         let mut start = State { floats: Set::empty(a.registers), not_null: Set::empty(a.registers) };
@@ -141,12 +147,18 @@ impl Facts {
         let live = |b: usize| at[b].iter().map(|n| ((n / 4) as u16, Bank::ALL[n % 4])).collect();
         let loops = (0..flow.blocks.len()).filter(|b| flow.blocks[*b].is_loop);
         let at_loops = loops.map(|b| (b, live(b))).collect();
-        Ok(Facts { wanted, stored, not_null, makes_string, writes, at_entry: live(flow.entry), at_loops })
+        let at_entry = live(flow.entry);
+        Ok(Facts { wanted, stored, not_null, makes_string, writes, reads, live: at, at_entry, at_loops })
     }
 
     /// The registers that an instruction writes.
     pub fn written(&self, n: usize) -> impl Iterator<Item = u16> {
         self.writes[n].into_iter().flat_map(|(r, is_wide)| r..=r + u16::from(is_wide))
+    }
+
+    /// True if a word that the register has at the start of a block is read later. For blocks of the method, not for copies.
+    pub fn is_live(&self, block: usize, register: u16) -> bool {
+        [Bank::Int, Bank::Float].iter().any(|b| self.live[block].has(place(register, *b)))
     }
 
     /// Appends what is known about an instruction, for a copy of it at the end of the list. A copy is on fewer ways, so

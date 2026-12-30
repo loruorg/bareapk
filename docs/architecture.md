@@ -125,8 +125,12 @@ volatile ones), because Java programs race.
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
    what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method can be compiled
    twice: the first code notes the classes of the objects at calls whose target depends on them, and when it is hot, the
-   second code has the likely targets as parts of it.
-4. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
+   second code has the likely targets as parts of it. Calls that still reach the first code go on in the second.
+4. The machine code of a process has a limit. Above it, the next collection of garbage frees all code in which no thread
+   stands, and what is still hot is compiled again.
+5. An object that the code makes and that never leaves it gets no memory: its fields are variables. A small loop has three
+   copies: the first round, a main part without the checks that the first round has answered, and the original.
+6. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
    to one computer: its key has the processor, the program and the platform.
 
 Machine code has no addresses. Classes, methods, strings and code have fixed offsets in the memory range of the runtime, and
