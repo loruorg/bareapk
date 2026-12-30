@@ -44,25 +44,40 @@ Each operation fills the whole 1080 x 2400 screen on the Ryzen 9 7900X. The numb
 
 ## Java code of apps
 
-A program with an empty `main` ends 9.5 ms after its process started on an Apple M4 Max, and after 13.6 ms on a Ryzen 9
+A program with an empty `main` ends 9.5 ms after its process started on an Apple M4 Max, and after 13.7 ms on a Ryzen 9
 7900X. This is the median of 30 and of 20 runs with the platform files in the cache of the system. It includes loading the
 core libraries of Android.
 
-BareAPK interprets the DEX code. The first two columns are the times of the same programs on JDK 21 on the same Mac, with
-its compiler and with its interpreter alone (`-Xint`). The numbers are the best of 5 runs, in milliseconds.
+BareAPK starts with an interpreter. Methods and loops that run often become machine code in the background. JDK 21 runs the
+same programs on the same Mac for comparison. Each number is the best of at least 20 runs, in milliseconds.
 
-| Program | JDK, compiled | JDK, interpreted | M4 Max | Ryzen 9 7900X |
-|---|---|---|---|---|
-| Sieve up to 2,000,000 | 3.5 | 56.8 | 35.2 | 42.3 |
-| Fannkuch of 8 | 1.4 | 8.8 | 4.6 | 7.1 |
-| Binary trees, depth 16 | 1.6 | 47.9 | 20.4 | 21.5 |
-| 60,000 built strings | 3.7 | 171.1 | 69.4 | 70.5 |
-| `HashMap`, 200,000 changes and look-ups | 3.3 | 133.5 | 83.3 | 100.4 |
-| Fibonacci of 27, recursive | 0.3 | 9.1 | 7.1 | 8.8 |
-| Bodies in space, 100,000 steps | 3.0 | 31.9 | 31.3 | 42.5 |
-| 3,000,000 calls through an interface | 5.5 | 59.2 | 47.6 | 57.3 |
-| Matrix of `long`, 120 x 120 | 0.9 | 14.0 | 11.6 | 20.1 |
-| Sorting 30,000 `Integer` with a lambda | 4.8 | 37.2 | 23.3 | 34.2 |
+| Program | JDK, M4 Max | BareAPK, M4 Max | BareAPK, Ryzen 9 7900X |
+|---|---|---|---|
+| Sieve up to 2,000,000 | 3.4 | 4.0 | 4.5 |
+| Fannkuch of 8 | 1.1 | 0.8 | 0.8 |
+| Binary trees, depth 16 | 1.6 | 3.9 | 4.0 |
+| 60,000 built strings | 3.7 | 7.4 | 6.5 |
+| `HashMap`, 200,000 changes and look-ups | 2.6 | 6.6 | 11.7 |
+| Fibonacci of 27, recursive | 0.3 | 0.8 | 0.6 |
+| Bodies in space, 100,000 steps | 2.6 | 2.8 | 2.9 |
+| 3,000,000 calls through an interface | 5.2 | 4.5 | 5.4 |
+| Matrix of `long`, 120 x 120 | 0.8 | 1.7 | 2.3 |
+| Sorting 30,000 `Integer` with a lambda | 4.5 | 3.4 | 3.8 |
+
+The interpreter alone, against the interpreter of the JDK (`-Xint`):
+
+| Program | JDK, M4 Max | BareAPK, M4 Max | BareAPK, Ryzen 9 7900X |
+|---|---|---|---|
+| Sieve up to 2,000,000 | 56.8 | 35.2 | 42.3 |
+| Fannkuch of 8 | 8.8 | 4.5 | 6.5 |
+| Binary trees, depth 16 | 47.9 | 20.4 | 20.0 |
+| 60,000 built strings | 171.1 | 47.4 | 50.5 |
+| `HashMap`, 200,000 changes and look-ups | 133.5 | 83.3 | 95.0 |
+| Fibonacci of 27, recursive | 9.1 | 6.8 | 8.2 |
+| Bodies in space, 100,000 steps | 31.9 | 31.0 | 42.5 |
+| 3,000,000 calls through an interface | 59.2 | 47.6 | 53.5 |
+| Matrix of `long`, 120 x 120 | 14.0 | 11.6 | 20.1 |
+| Sorting 30,000 `Integer` with a lambda | 37.2 | 23.3 | 32.0 |
 
 ## Machine code of apps
 
@@ -103,6 +118,8 @@ For Java code, build the test programs, and run `Speed` with the argument `time`
 ANDROID_HOME=/path/to/sdk JAVA_HOME=/path/to/jdk cargo xtask java-fixtures Speed
 cargo run --release -p bareapk-vm --example run -- --image /path/to/image target/fixtures/java/programs.dex Speed time
 ```
+
+`--jit off` in front of the file measures the interpreter alone.
 
 For machine code, build the test programs with the Android NDK, and run one with and without the interpreter:
 
