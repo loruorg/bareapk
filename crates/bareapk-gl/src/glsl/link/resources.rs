@@ -9,6 +9,9 @@ use crate::glsl::types::Type;
 use crate::glsl::{Code, Stage};
 use crate::limits;
 
+/// Bytes in front of the texels of an image that is a buffer: its width, its height, and the number of its layers.
+pub const IMAGE_HEAD: u32 = 16;
+
 /// A block of uniforms or a storage buffer. Each element of an array of blocks is one of its own.
 #[derive(Clone, Debug)]
 pub struct Block {
@@ -23,6 +26,8 @@ pub struct Block {
     /// Places in the list of uniforms, or in that of buffer variables.
     pub members: Vec<u32>,
     pub readonly: bool,
+    /// The image whose texels these are. The app does not know this block. Such blocks are the last ones.
+    pub image: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +100,23 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             return Err("a shader uses too many blocks".into());
         }
     }
+    for i in 0..linked.images.len() {
+        let slot = &mut linked.images[i];
+        if slot.block.is_none() {
+            continue;
+        }
+        slot.block = Some(linked.storage.len() as u32);
+        linked.storage.push(Block {
+            name: "image".into(),
+            binding: 0,
+            size: IMAGE_HEAD + 4,
+            tail: 4,
+            stages: slot.stages,
+            members: Vec::new(),
+            readonly: false,
+            image: Some(i as u32),
+        });
+    }
     Ok(())
 }
 
@@ -130,16 +152,13 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stages: Stages) -> R
         let from = variables(linked, v.storage).len();
         let out = variables(linked, v.storage);
         let mut walk = Walk { rules, out, template: template(stages, Some(first)), slot: 0 };
-        // Of an array of structures in a storage buffer, only the first element has names.
+        // Of an array of structures or arrays in a storage buffer, only the first element has names.
         let (ty, outer) = match &m.ty {
-            Type::Array(of, len) if v.storage == Storage::Buffer => {
+            Type::Array(of, len)
+                if v.storage == Storage::Buffer && matches!(**of, Type::Struct(_) | Type::Array(..)) =>
+            {
                 let stride = rules.array_stride(of, m.row_major);
-                let first = if matches!(**of, Type::Struct(_) | Type::Array(..)) {
-                    Type::Array(of.clone(), Some(1))
-                } else {
-                    m.ty.clone()
-                };
-                (first, (len.unwrap_or(0), stride))
+                (Type::Array(of.clone(), Some(1)), (len.unwrap_or(0), stride))
             }
             ty => (ty.clone(), (1, 0)),
         };
@@ -157,6 +176,7 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stages: Stages) -> R
             stages,
             members: members.clone(),
             readonly: v.layout.readonly,
+            image: None,
         };
         let bindings = if v.storage == Storage::Buffer {
             limits::STORAGE_BUFFER_BINDINGS

@@ -56,6 +56,28 @@ pub struct Struct {
     pub id: u32,
 }
 
+/// `lowp`, `mediump` or `highp`, or none for types that have no precision. The code always calculates in full precision,
+/// but two shaders must agree on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Precision {
+    #[default]
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl Precision {
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "lowp" => Self::Low,
+            "mediump" => Self::Medium,
+            "highp" => Self::High,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Member {
     pub name: Arc<str>,
@@ -64,6 +86,7 @@ pub struct Member {
     pub row_major: bool,
     /// From `layout(offset = N)`.
     pub offset: Option<u32>,
+    pub precision: Precision,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -151,6 +174,18 @@ impl Type {
         }
     }
 
+    /// Whether the members of two equal types have the same precisions.
+    pub fn same_precision(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Array(a, _), Self::Array(b, _)) => a.same_precision(b),
+            (Self::Struct(a), Self::Struct(b)) => {
+                let mut pairs = a.members.iter().zip(&b.members);
+                pairs.all(|(a, b)| a.precision == b.precision && a.ty.same_precision(&b.ty))
+            }
+            _ => true,
+        }
+    }
+
     /// Whether the type is one of these, or has a part that is.
     pub fn contains(&self, test: &dyn Fn(&Self) -> bool) -> bool {
         test(self)
@@ -159,6 +194,15 @@ impl Type {
                 Self::Array(of, _) => of.contains(test),
                 _ => false,
             }
+    }
+
+    /// How many locations a uniform of this type takes.
+    pub fn locations(&self) -> u32 {
+        match self {
+            Self::Array(of, len) => of.locations().saturating_mul(len.unwrap_or(1)),
+            Self::Struct(s) => s.members.iter().fold(0, |n, m| n.saturating_add(m.ty.locations())),
+            _ => 1,
+        }
     }
 
     /// Samplers, images and counters: names for something outside of the shader.

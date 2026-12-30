@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::builtin::{Function as Builtin, Variable as Known};
-use super::types::{Shape, Type};
+use super::types::{Precision, Shape, Type};
 use super::{Failure, Kept, Stage};
 
 pub type VariableId = u32;
@@ -123,12 +123,15 @@ pub struct Layout {
     pub packing: Packing,
     /// Of an image, as the number of its GL format.
     pub format: Option<u32>,
+    pub precision: Precision,
     pub interpolation: Interpolation,
     pub sampling: Sampling,
     pub invariant: bool,
     pub readonly: bool,
     pub writeonly: bool,
     pub coherent: bool,
+    /// The shader counts in the image with `imageAtomic...`.
+    pub counted: bool,
     /// `patch`: one for all corners.
     pub patch: bool,
     /// `noncoherent`/`index` of outputs for blending with two colors.

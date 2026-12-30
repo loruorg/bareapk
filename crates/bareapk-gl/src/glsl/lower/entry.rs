@@ -265,7 +265,10 @@ impl Writer<'_, '_> {
             Known::SamplePosition => {
                 return Ok(self.constant(&Type::vector(Scalar::Float, 2), &[0.5f32.to_bits(); 2]));
             }
-            Known::Layer => return Ok(self.int(0)),
+            Known::Layer => {
+                let number = Memory::driver(driver::LAYER, Type::INT);
+                return self.load_spot(&Spot::Memory(number), &Type::INT);
+            }
             Known::SampleMaskIn => {
                 let mask = self.builtin_argument(BuiltIn::SampleMask, one(Scalar::Uint));
                 let mask = self.convert(mask, naga::Scalar::I32);

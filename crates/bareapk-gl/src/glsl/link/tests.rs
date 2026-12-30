@@ -91,6 +91,7 @@ fn attributes_and_captures_are_found() {
     let wishes = Wishes {
         attributes: [("normal".to_owned(), 3)].into(),
         captured: vec!["gl_Position".into(), "list[1]".into()],
+        ..Wishes::default()
     };
     let vertex = "attribute vec3 normal; attribute vec4 at; attribute mat4 m; varying vec2 list[2];\n\
         void main() { list[0] = list[1] = normal.xy; gl_Position = m * at; }";
@@ -116,4 +117,39 @@ fn code_comes_back_from_the_text() {
     let before = format!("{:?}", shader.code.get(Stage::Vertex).unwrap());
     linked.forget_code();
     assert_eq!(format!("{:?}", shader.code.get(Stage::Vertex).unwrap()), before);
+}
+
+#[test]
+fn separate_programs_must_fit_exactly() {
+    let link = |vertex: &str, fragment: &str| {
+        let vertex = format!("#version 310 es\nprecision mediump float; {vertex} void main() {{}}");
+        let fragment = format!("#version 310 es\nprecision mediump float; {fragment} void main() {{}}");
+        let wishes = Wishes { borders: vec![Stage::Fragment], ..Wishes::default() };
+        program(&vertex, &fragment, &wishes).map(drop)
+    };
+    assert_eq!(link("out vec2 a; centroid out highp float b;", "in highp float b; in vec2 a;"), Ok(()));
+    let refused = [
+        ("out vec2 a;", "", "does not read"),
+        ("", "in vec2 a;", "does not write"),
+        ("out vec2 a;", "in highp vec2 a;", "another precision"),
+        ("flat out vec2 a;", "in vec2 a;", "flat in one program"),
+        ("struct S { lowp float a; }; out S s;", "struct S { float a; }; in S s;", "another precision"),
+    ];
+    for (vertex, fragment, reason) in refused {
+        let text = link(vertex, fragment).unwrap_err();
+        assert!(text.contains(reason), "{vertex} {fragment}: {text}");
+    }
+}
+
+#[test]
+fn locations_of_unused_uniforms_count() {
+    let vertex = "#version 310 es\nlayout(location = 2) uniform vec4 a[3]; void main() { gl_Position = a[1]; }";
+    let fragment = |at: u32| {
+        format!(
+            "#version 310 es\nprecision mediump float; layout(location = {at}) uniform float b; void main() {{}}"
+        )
+    };
+    assert!(program(vertex, &fragment(5), &Wishes::default()).is_ok());
+    let text = program(vertex, &fragment(4), &Wishes::default()).unwrap_err();
+    assert!(text.contains("the same location"), "{text}");
 }

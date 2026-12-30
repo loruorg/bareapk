@@ -490,6 +490,9 @@ impl Parser {
                 if (f != Builtin::ImageStore && no_read) || (f != Builtin::ImageLoad && no_write) {
                     return self.fail("the image does not allow this access");
                 }
+                if let (Builtin::ImageAtomic(_), Some(id)) = (f, args[0].root()) {
+                    self.variables[id as usize].layout.counted = true;
+                }
             }
             Builtin::Atomic(_) => {
                 let storage = args[0].root().map(|id| self.variables[id as usize].storage);
