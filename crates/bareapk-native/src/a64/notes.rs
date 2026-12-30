@@ -173,7 +173,8 @@ mod tests {
     const ENTRY: u64 = 0x7f12_3456_7000;
 
     fn places() -> Vec<Place> {
-        let place = |at, distance: i64, kind, set| Place { at, pc: ENTRY.wrapping_add_signed(distance), kind, set };
+        let place =
+            |at, distance: i64, kind, set| Place { at, pc: ENTRY.wrapping_add_signed(distance), kind, set };
         vec![
             place(0, 0, 3, 0),
             place(0, 4, 3, 0),
