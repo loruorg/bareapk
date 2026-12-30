@@ -321,30 +321,50 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     fs
 }
 
+/// Files of one processor below `/sys/devices/system/cpu/cpu<n>/`. `#` stands for its number and `~` for that of the last one.
+const PROCESSOR: [(&str, &str); 9] = [
+    ("cpufreq/cpuinfo_max_freq", "2800000\n"),
+    ("cpufreq/cpuinfo_min_freq", "300000\n"),
+    ("cpufreq/scaling_cur_freq", "2800000\n"),
+    ("cpufreq/scaling_max_freq", "2800000\n"),
+    ("cpufreq/scaling_min_freq", "300000\n"),
+    ("topology/core_id", "#\n"),
+    ("topology/physical_package_id", "0\n"),
+    ("topology/core_siblings_list", "0-~\n"),
+    ("online", "1\n"),
+];
+
+/// Files and folders of the processors, made when somebody asks, because a computer can have hundreds.
+fn processor_files(os: &Os, path: &str) -> Option<Result<Item>> {
+    let count = os.cpu_count();
+    let rest = path.strip_prefix("devices/system/cpu")?;
+    if rest.is_empty() {
+        return Some(Ok(Item::Dir((0..count).map(|c| (format!("cpu{c}"), S_IFDIR)).collect())));
+    }
+    let (number, below) = rest.strip_prefix("/cpu").map(|r| r.split_once('/').unwrap_or((r, "")))?;
+    let own = number.parse::<usize>().ok().filter(|n| *n < count && n.to_string() == number)?;
+    if let Some((_, text)) = PROCESSOR.iter().find(|(name, _)| *name == below) {
+        let text = text.replace('#', &own.to_string()).replace('~', &(count - 1).to_string());
+        return Some(Ok(Item::fixed(&text)));
+    }
+    let mut names: Vec<(String, u32)> = Vec::new();
+    let folder = if below.is_empty() { String::new() } else { format!("{below}/") };
+    for (name, _) in PROCESSOR.iter().filter_map(|(n, _)| Some((n.strip_prefix(&*folder)?, ()))) {
+        let (name, kind) = name.split_once('/').map_or((name, S_IFREG), |(first, _)| (first, S_IFDIR));
+        if !names.iter().any(|(n, _)| n == name) {
+            names.push((name.to_owned(), kind));
+        }
+    }
+    (!names.is_empty()).then_some(Ok(Item::Dir(names)))
+}
+
 pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("sysfs", None);
+    let fs = SyntheticFs::new("sysfs", Some(processor_files));
     let range = |os: &Os| format!("0-{}\n", os.cpu_count() - 1);
     for name in ["possible", "present", "online"] {
         fs.put(&format!("devices/system/cpu/{name}"), Item::text(range));
     }
     fs.put("devices/system/cpu/kernel_max", Item::fixed("63\n"));
-    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    for c in 0..cpus {
-        let cpu = format!("devices/system/cpu/cpu{c}");
-        for (name, value) in [
-            ("cpufreq/cpuinfo_max_freq", "2800000\n".to_owned()),
-            ("cpufreq/cpuinfo_min_freq", "300000\n".to_owned()),
-            ("cpufreq/scaling_cur_freq", "2800000\n".to_owned()),
-            ("cpufreq/scaling_max_freq", "2800000\n".to_owned()),
-            ("cpufreq/scaling_min_freq", "300000\n".to_owned()),
-            ("topology/core_id", format!("{c}\n")),
-            ("topology/physical_package_id", "0\n".to_owned()),
-            ("topology/core_siblings_list", format!("0-{}\n", cpus - 1)),
-            ("online", "1\n".to_owned()),
-        ] {
-            fs.put(&format!("{cpu}/{name}"), Item::fixed(&value));
-        }
-    }
     fs.put("kernel/mm/transparent_hugepage/enabled", Item::fixed("always [madvise] never\n"));
     fs.put("fs/selinux/enforce", Item::Denied);
     fs

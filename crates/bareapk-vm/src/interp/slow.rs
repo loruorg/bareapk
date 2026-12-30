@@ -172,8 +172,13 @@ impl Env {
         if is.is_subclass_of(class) {
             return Ok(());
         }
-        let text = format!("{} cannot be cast to {}", dotted(is.descriptor()), dotted(class.descriptor()));
-        Err(self.throw("java/lang/ClassCastException", &text))
+        Err(self.throw_cast(is, class))
+    }
+
+    #[cold]
+    pub(crate) fn throw_cast(&self, is: &Class, wanted: &Class) -> Thrown {
+        let text = format!("{} cannot be cast to {}", dotted(is.descriptor()), dotted(wanted.descriptor()));
+        self.throw("java/lang/ClassCastException", &text)
     }
 
     #[inline(never)]

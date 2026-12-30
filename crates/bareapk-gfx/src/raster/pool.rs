@@ -1,7 +1,8 @@
 //! Threads that draw together.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 /// A job that is running: a function that takes the number of a part.
 struct Job {
@@ -42,31 +43,33 @@ impl Job {
 }
 
 #[derive(Default)]
+struct State {
+    jobs: Vec<Arc<Job>>,
+    /// Threads that exist, and those of them that wait for a job.
+    alive: usize,
+    waiting: usize,
+}
+
+#[derive(Default)]
 struct Shared {
-    jobs: Mutex<Vec<Arc<Job>>>,
+    state: Mutex<State>,
     wake: Condvar,
 }
 
-/// A group of threads for drawing. The thread that asks for work helps, so a pool without threads also works.
+/// A thread without work ends after this time. To start one again takes less than a tenth of a millisecond.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// A group of threads for drawing. The thread that asks for work helps, so a pool without threads also works. Threads start
+/// with the first work, and end when there is none for some time.
 pub struct Pool {
     shared: Arc<Shared>,
     threads: usize,
 }
 
 impl Pool {
-    /// A pool with this many threads in addition to the caller.
+    /// A pool with at most this many threads in addition to the caller.
     pub fn new(threads: usize) -> Pool {
-        let shared = Arc::new(Shared::default());
-        let mut started = 0;
-        for i in 0..threads {
-            let shared = shared.clone();
-            let thread = std::thread::Builder::new().name(format!("raster-{i}"));
-            // Without threads (WebAssembly) or when the system refuses one, the caller does the work.
-            if thread.spawn(move || worker(&shared)).is_ok() {
-                started += 1;
-            }
-        }
-        Pool { shared, threads: started }
+        Pool { shared: Arc::default(), threads }
     }
 
     /// The pool of this process, with a thread for each fast core up to eight.
@@ -99,11 +102,25 @@ impl Pool {
             done: AtomicUsize::new(0),
             failed: AtomicUsize::new(0),
         });
-        self.shared.jobs.lock().unwrap_or_else(PoisonError::into_inner).push(job.clone());
-        if count > self.threads {
+        let wanted = (count - 1).min(self.threads);
+        let new = {
+            let mut state = self.shared.lock();
+            state.jobs.push(job.clone());
+            let new = wanted.saturating_sub(state.waiting).min(self.threads - state.alive);
+            state.alive += new;
+            new
+        };
+        if wanted == self.threads {
             self.shared.wake.notify_all();
         } else {
-            (1..count).for_each(|_| self.shared.wake.notify_one());
+            (0..wanted).for_each(|_| self.shared.wake.notify_one());
+        }
+        for _ in 0..new {
+            let shared = self.shared.clone();
+            // Without threads (WebAssembly) or when the system refuses one, the caller does the work.
+            if start(move || worker(&shared)).is_err() {
+                self.shared.lock().alive -= 1;
+            }
         }
         job.help();
         // The last parts take microseconds, so waiting for them is cheaper than sleeping.
@@ -116,21 +133,43 @@ impl Pool {
                 std::thread::yield_now();
             }
         }
-        self.shared.jobs.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| !Arc::ptr_eq(j, &job));
+        self.shared.lock().jobs.retain(|j| !Arc::ptr_eq(j, &job));
         assert!(job.failed.load(Ordering::Relaxed) == 0, "a drawing thread panicked");
     }
 }
 
+fn start(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(not(target_family = "wasm"))]
+    let started = bareapk_mem::spawn("raster", bareapk_mem::STACK, work);
+    #[cfg(target_family = "wasm")]
+    let started = std::thread::Builder::new().spawn(work);
+    started.map(drop)
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 fn worker(shared: &Shared) {
-    let mut jobs = shared.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = shared.lock();
     loop {
-        match jobs.iter().find(|j| j.has_parts()).cloned() {
-            Some(job) => {
-                drop(jobs);
-                job.help();
-                jobs = shared.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-            }
-            None => jobs = shared.wake.wait(jobs).unwrap_or_else(PoisonError::into_inner),
+        if let Some(job) = state.jobs.iter().find(|j| j.has_parts()).cloned() {
+            drop(state);
+            job.help();
+            state = shared.lock();
+            continue;
+        }
+        state.waiting += 1;
+        let idle = |s: &mut State| !s.jobs.iter().any(|j| j.has_parts());
+        let waited = shared.wake.wait_timeout_while(state, PATIENCE, idle);
+        let (guard, result) = waited.unwrap_or_else(PoisonError::into_inner);
+        state = guard;
+        state.waiting -= 1;
+        if result.timed_out() {
+            state.alive -= 1;
+            return;
         }
     }
 }
@@ -149,6 +188,26 @@ mod tests {
                     hits[i].fetch_add(1, Ordering::Relaxed);
                 });
                 assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn threads_end_and_come_back() {
+        let pool = Pool::new(3);
+        assert_eq!(pool.shared.lock().alive, 0, "no thread before the first work");
+        for _ in 0..2 {
+            let hits = AtomicUsize::new(0);
+            pool.run(64, &|_| {
+                hits.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(1));
+            });
+            assert_eq!(hits.load(Ordering::Relaxed), 64);
+            assert_eq!(pool.shared.lock().alive, 3);
+            let start = std::time::Instant::now();
+            while pool.shared.lock().alive > 0 {
+                assert!(start.elapsed() < PATIENCE * 20, "threads without work stay");
+                std::thread::sleep(PATIENCE / 10);
             }
         }
     }

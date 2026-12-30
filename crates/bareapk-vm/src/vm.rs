@@ -14,6 +14,7 @@ use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::Ahead;
+use crate::compiled::evict::Evictions;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -216,9 +217,11 @@ pub struct Vm {
     heap: Heap,
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
+    pub(crate) evictions: Evictions,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
-    pub(crate) ahead: OnceLock<Ahead>,
+    /// Mapped files with code, by [`Part`](crate::compiled::ahead::Part).
+    pub(crate) ahead: [OnceLock<Ahead>; 2],
     /// How often the units of the file had to look for something.
     pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
     registry: Registry,
@@ -289,8 +292,9 @@ impl Vm {
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
+            evictions: Evictions::default(),
             units: RwLock::default(),
-            ahead: OnceLock::new(),
+            ahead: Default::default(),
             ahead_misses: Mutex::default(),
             registry,
             space,
@@ -577,6 +581,16 @@ impl Vm {
         self.extension_or(T::default)
     }
 
+    /// Bytes that Java code has allocated since the last collection.
+    pub fn allocated_since_collection(&self) -> usize {
+        self.heap().since()
+    }
+
+    /// Gives the empty parts of the Java heap back to the system.
+    pub fn trim_heap(&self) {
+        self.heap().trim();
+    }
+
     /// Like [`extension`](Self::extension), for state that needs arguments.
     pub fn extension_or<T: Send + Sync + 'static>(&self, make: impl FnOnce() -> T) -> Arc<T> {
         let key = TypeId::of::<T>();
@@ -587,6 +601,13 @@ impl Vm {
             self.extensions.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(made).clone()
         });
         found.downcast().unwrap_or_else(|_| unreachable!("the key is the type"))
+    }
+
+    /// The state of an extension, if somebody has asked for it before.
+    pub fn known_extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        let known =
+            self.extensions.lock().unwrap_or_else(|e| e.into_inner()).get(&TypeId::of::<T>()).cloned();
+        known.and_then(|any| any.downcast().ok())
     }
 
     /// Counts a call of something that nobody has written.

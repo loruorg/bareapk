@@ -441,98 +441,98 @@ impl State {
     }
 }
 
-/// The table of names: `cnvalias.icu`.
+/// The table of names: `cnvalias.icu`. It is read in place.
 pub(crate) struct Aliases {
-    converters: Vec<String>,
-    /// Each name with letters and digits only, with its converter.
-    names: Map<String, usize>,
-    /// Names by converter and standard.
-    standards: Vec<(String, Vec<Vec<String>>)>,
+    data: Data<'static>,
+    /// Where the sections start: converters, tags, names, converters of names, lists by tag and converter, those lists,
+    /// options, texts.
+    starts: [usize; 8],
+    converters: usize,
+    tags: usize,
+    names: usize,
 }
 
-/// Names are the same if their letters and numbers are, without leading zeros.
-fn plain(name: &str) -> String {
-    let mut out = String::new();
+/// The letters and digits of a name. Names are the same if these are, without leading zeros.
+fn plain(name: &str) -> impl Iterator<Item = char> + '_ {
     let mut after_digit = false;
     let mut rest = name.chars().peekable();
-    while let Some(c) = rest.next() {
-        if !c.is_ascii_alphanumeric() {
-            after_digit = false;
-            continue;
+    std::iter::from_fn(move || {
+        while let Some(c) = rest.next() {
+            if !c.is_ascii_alphanumeric() {
+                after_digit = false;
+                continue;
+            }
+            // A zero in front of another digit counts only inside of a number.
+            if c == '0' && !after_digit && rest.peek().is_some_and(char::is_ascii_digit) {
+                continue;
+            }
+            after_digit = c.is_ascii_digit();
+            return Some(c.to_ascii_lowercase());
         }
-        // A zero in front of another digit counts only inside of a number.
-        if c == '0' && !after_digit && rest.peek().is_some_and(char::is_ascii_digit) {
-            continue;
-        }
-        after_digit = c.is_ascii_digit();
-        out.push(c.to_ascii_lowercase());
-    }
-    out
+        None
+    })
 }
 
 impl Aliases {
-    pub fn load(p: &Package) -> Option<Aliases> {
-        let d: Data<'_> = p.item("cnvalias.icu")?.body;
-        let count = d.u32(0) as usize;
-        let sizes: Vec<usize> = (1..=count).map(|i| d.u32(i * 4) as usize).collect();
-        let mut starts = vec![(count + 1) * 4];
-        for s in &sizes {
-            starts.push(starts.last()? + s * 2);
+    pub fn load(p: &'static Package) -> Option<Aliases> {
+        let data = p.item("cnvalias.icu")?.body;
+        let count = data.u32(0) as usize;
+        let size = |section: usize| data.u32((section + 1) * 4) as usize;
+        let mut starts = [(count + 1) * 4; 8];
+        for i in 1..starts.len() {
+            starts[i] = starts[i - 1] + if i <= count { size(i - 1) * 2 } else { 0 };
         }
-        let word = |section: usize, i: usize| d.u16(starts[section] + i * 2);
-        let text =
-            |offset: u16| String::from_utf8_lossy(d.text(starts[7] + usize::from(offset) * 2)).into_owned();
-        let converters: Vec<String> = (0..sizes[0]).map(|i| text(word(0, i))).collect();
-        let mut names = Map::default();
-        for i in 0..sizes[2] {
-            names.insert(plain(&text(word(2, i))), usize::from(word(3, i) & 0xfff));
-        }
-        let tags: Vec<String> = (0..sizes[1]).map(|i| text(word(1, i))).collect();
-        let list = |tag: usize, converter: usize| -> Vec<String> {
-            let at = usize::from(word(4, tag * converters.len() + converter));
-            if at == 0 {
-                return Vec::new();
-            }
-            (1..=usize::from(word(5, at))).map(|i| word(5, at + i)).filter(|o| *o != 0).map(text).collect()
-        };
-        let standards = tags
-            .iter()
-            .enumerate()
-            .map(|(t, n)| (n.clone(), (0..converters.len()).map(|c| list(t, c)).collect()))
-            .collect();
-        Some(Aliases { converters, names, standards })
+        Some(Aliases { data, starts, converters: size(0), tags: size(1), names: size(2) })
     }
 
-    fn index(&self, name: &str) -> Option<usize> {
-        self.names.get(&plain(name)).copied().filter(|i| *i < self.converters.len())
+    fn word(&self, section: usize, i: usize) -> u16 {
+        self.data.u16(self.starts[section] + i * 2)
+    }
+
+    fn text(&self, offset: u16) -> &'static str {
+        let bytes = self.data.text(self.starts[7] + usize::from(offset) * 2);
+        // All names of character sets are ASCII.
+        std::str::from_utf8(bytes).unwrap_or_default()
+    }
+
+    /// The names of a converter in one standard, the usual one first.
+    fn list(&self, tag: usize, converter: usize) -> impl Iterator<Item = &'static str> + '_ {
+        let at = usize::from(self.word(4, tag * self.converters + converter));
+        let count = if at == 0 { 0 } else { usize::from(self.word(5, at)) };
+        (1..=count).map(move |i| self.word(5, at + i)).filter(|o| *o != 0).map(|o| self.text(o))
     }
 
     /// The converter for a name.
-    pub fn converter(&self, name: &str) -> Option<&str> {
-        self.index(name).map(|i| &*self.converters[i])
+    pub fn converter(&self, name: &str) -> Option<&'static str> {
+        // Of equal names, the last one counts.
+        let found = (0..self.names).rev().find(|i| plain(self.text(self.word(2, *i))).eq(plain(name)))?;
+        let index = usize::from(self.word(3, found) & 0xfff);
+        (index < self.converters).then(|| self.text(self.word(0, index)))
     }
 
     /// The name that Java shows, and all other names.
     pub fn java_names(&self, converter: &str) -> Option<(String, Vec<String>)> {
-        let i = self.converters.iter().position(|c| c == converter)?;
-        let of = |tag: &str| self.standards.iter().find(|s| s.0 == tag).map_or(&[][..], |s| &s.1[i][..]);
-        let mut all: Vec<String> = Vec::new();
-        for n in self.standards.iter().flat_map(|s| &s.1[i]) {
+        let i = self.converters().position(|c| c == converter)?;
+        let first = |standard: &str| {
+            let tag = (0..self.tags).find(|t| self.text(self.word(1, *t)) == standard)?;
+            self.list(tag, i).next()
+        };
+        let mut all: Vec<&str> = Vec::new();
+        for n in (0..self.tags).flat_map(|tag| self.list(tag, i)) {
             // Commas and the like are not allowed in names.
             let fits = n.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:+".contains(c));
             if fits && !all.iter().any(|a| a.eq_ignore_ascii_case(n)) {
-                all.push(n.clone());
+                all.push(n);
             }
         }
-        let shown = of("MIME").first().or(of("IANA").first()).cloned();
-        let shown = shown.or_else(|| all.iter().find(|a| a.starts_with("x-")).cloned());
-        let shown = shown.unwrap_or_else(|| format!("x-{}", of("UTR22").first().map_or(converter, |n| n)));
-        all.retain(|a| *a != shown);
-        Some((shown, all))
+        let shown = first("MIME").or_else(|| first("IANA"));
+        let shown = shown.or_else(|| all.iter().find(|a| a.starts_with("x-")).copied());
+        let shown = shown.map_or_else(|| format!("x-{}", first("UTR22").unwrap_or(converter)), str::to_owned);
+        Some((shown.clone(), all.into_iter().filter(|a| **a != shown).map(str::to_owned).collect()))
     }
 
-    pub fn converters(&self) -> &[String] {
-        &self.converters
+    pub fn converters(&self) -> impl Iterator<Item = &'static str> + '_ {
+        (0..self.converters).map(|i| self.text(self.word(0, i)))
     }
 }
 
@@ -552,8 +552,8 @@ mod tests {
 
     #[test]
     fn names_ignore_signs_and_leading_zeros() {
-        assert_eq!(plain("ISO_8859-01"), plain("iso88591"));
-        assert_eq!(plain("ibm-037"), plain("IBM37"));
-        assert_ne!(plain("cp100"), plain("cp1"));
+        assert!(plain("ISO_8859-01").eq(plain("iso88591")));
+        assert!(plain("ibm-037").eq(plain("IBM37")));
+        assert!(plain("cp100").ne(plain("cp1")));
     }
 }

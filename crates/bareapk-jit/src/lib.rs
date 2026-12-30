@@ -5,8 +5,8 @@
 //!
 //! 1. `flow` splits the code of a method into blocks, from its start or from the head of a loop on.
 //! 2. `facts` finds out which kind of value the readers of each register want, and which references cannot be null.
-//! 3. `plan` decides which methods become a part of their caller.
-//! 4. `translate` makes Cranelift's instructions. What the runtime does not know yet, such as a field that no code has
+//! 3. `plan` decides which methods become a part of their caller, and `loops` copies small loops.
+//! 4. `translate` makes Cranelift's instructions, and `opt` removes checks and loads whose result is certain. What the runtime does not know yet, such as a field that no code has
 //!    used so far, becomes a call of the runtime. There are no assumptions that can turn out wrong later, so machine code
 //!    never has to give an activation back to the interpreter.
 //! 5. The code goes to the memory of the runtime for it, and the runtime sends the next calls there. An activation that is in a loop enters the
@@ -24,7 +24,7 @@ macro_rules! parts {
         mod $name;
     )* };
 }
-parts! { compile facts flow known operands plan queue shape translate }
+parts! { compile facts flow known loops objects operands opt plan queue shape translate }
 
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
 mod tests;
@@ -84,6 +84,8 @@ pub struct Options {
     pub young: u32,
     /// A young program needs this many times more. Most code of the start of an app never runs again.
     pub patience: f32,
+    /// Calls and rounds of loops in machine code until the compiler looks at what the code has seen.
+    pub rounds: u32,
     /// Not zero: about half of the methods, chosen by this number, stay with the interpreter. For tests.
     pub seed: u32,
     /// The thread that asks for code waits for it. For tests, because it makes programs do the same in each run.
@@ -106,6 +108,7 @@ impl Default for Options {
             per_unit: 1.0,
             young: 1 << 16,
             patience: 10.0,
+            rounds: 1000,
             seed: 0,
             wait: false,
             report: None,
@@ -117,7 +120,15 @@ impl Default for Options {
 impl Options {
     /// Compiles every method before its first call and every loop at its first round, so all code runs as machine code.
     pub fn eager() -> Options {
-        Options { period: 1, threshold: 1, per_unit: 0.0, patience: 1.0, wait: true, ..Options::default() }
+        Options {
+            period: 1,
+            threshold: 1,
+            per_unit: 0.0,
+            patience: 1.0,
+            rounds: 10,
+            wait: true,
+            ..Options::default()
+        }
     }
 
     /// The same for about half of all methods. So machine code and the interpreter call each other in many ways.
@@ -131,9 +142,15 @@ impl Options {
     }
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+pub use queue::Keeper;
+/// Keeps what the compiler of a runtime has made. There is none for this processor.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+pub enum Keeper {}
+
 /// Gives a runtime a compiler. On a processor that Cranelift does not know, the result is an error, and the interpreter
 /// goes on to run all code.
-pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
+pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
     return queue::install(vm, options);
     #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]

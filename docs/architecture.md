@@ -107,6 +107,18 @@ The folder appears under its name only when it is complete. `image.json` has `ve
 A session has one allocator on every system, `bareapk_mem::Allocator`. A thread keeps at most a few free objects, and free
 pages go back to the system after 100 ms. Huge pages are off, because a session has many small areas.
 
+Files that nobody changes are opened as `bareapk_mem::MappedFile`, so that all sessions share them. Compressed code and
+tables of an app are unpacked once into the profile and mapped from there. The program on Linux has a fixed place above
+4 GB, because the correction of its addresses would cost each session 2 MB.
+
+`bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
+session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
+(`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
+again after 4, 8 and then each 16 seconds. While the app plays sound there is no collection, because apps forget to keep
+their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
+
+`bareapk memory APP.apk --code` prints what the memory of an app is used for.
+
 ## Threads
 
 A Java thread is a host thread. A thread is in one of two states. In `Managed` it may touch the heap and it polls for
@@ -123,12 +135,14 @@ volatile ones), because Java programs race.
    the interpreter. Where Cranelift has no backend, the interpreter stays.
 3. A method that was compiled gets its next calls as machine code. An activation that is in a loop goes on in machine code
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
-   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way.
-
-Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
-memory, so pages that nobody uses cost nothing.
-
-4. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
+   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method can be compiled
+   twice: the first code notes the classes of the objects at calls whose target depends on them, and when it is hot, the
+   second code has the likely targets as parts of it. Calls that still reach the first code go on in the second.
+4. The machine code of a process has a limit. Above it, the next collection of garbage frees all code in which no thread
+   stands, and what is still hot is compiled again.
+5. An object that the code makes and that never leaves it gets no memory: its fields are variables. A small loop has three
+   copies: the first round, a main part without the checks that the first round has answered, and the original.
+6. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
    to one computer: its key has the processor, the program and the platform.
 
 Machine code has no addresses. Classes, methods, strings and code have fixed offsets in the memory range of the runtime, and
@@ -198,8 +212,9 @@ of a controller (`> `) and parts of the reply (`< `).
 ## Drawing
 
 `android.graphics` natives record display lists (`bareapk-gfx`). The render thread of the session rasterizes damaged
-tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. OpenGL ES
-runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
+tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
+has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
+OpenGL ES runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
 
 ## The Linux that guests see
 
@@ -245,8 +260,9 @@ Translated and copied code must give the same result, and tests compare them wit
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
 session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
 there is no port, no path and no permission to manage, and a session ends when its controller ends. Only `adb` needs a
-port. The session opens it when the options ask for one, on 127.0.0.1, for the `adb` keys of the current user. Screens travel through
-a memory-mapped file with a sequence counter.
+port. The session opens it when the options ask for one, on 127.0.0.1, for the `adb` keys of the current user. Screens
+travel through a memory-mapped file with a sequence counter. The session puts its layers together and writes pixels only
+while somebody looks.
 
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language

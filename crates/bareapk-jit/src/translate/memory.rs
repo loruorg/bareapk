@@ -24,6 +24,9 @@ impl Translator<'_> {
     }
 
     pub(super) fn access(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        if self.known_object(n, i)? {
+            return Ok(());
+        }
         match i.code {
             0x1a | 0x1b => {
                 let v = match self.scope.body.source.string(i.index) {
@@ -91,8 +94,8 @@ impl Translator<'_> {
 
     fn length(&mut self, array: Value) -> Value {
         let at = self.heap(array);
-        let fixed = self.fixed();
-        self.b.ins().load(I32, fixed, at, layout::ARRAY_LENGTH as i32)
+        let flags = self.flags(region::LENGTH).with_readonly(true);
+        self.b.ins().load(I32, flags, at, layout::ARRAY_LENGTH as i32)
     }
 
     /// Checks an access to an element, and gives its address without the offset of the first one.
@@ -107,6 +110,7 @@ impl Translator<'_> {
             self.b.seal_block(next);
         }
         let length = self.length(array);
+        self.note_comparison(n, index, length);
         let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, index, length);
         let next = self.b.create_block();
         self.b.ins().brif(inside, next, &[], bad, &[]);
@@ -353,9 +357,11 @@ impl Translator<'_> {
         self.b.switch_to_block(look);
         self.b.seal_block(look);
         let word = self.class_word(object);
-        let index = self.int(i.index);
+        // A class that is known has a number, and the others an index that leads to them.
+        let (cast, wanted) = class.map_or((helper::CHECK_CAST, i.index), |c| (helper::CAST, c.id));
+        let wanted = self.int(wanted);
         match class.and_then(|c| self.is_below(word, &c)) {
-            Some(fits) => self.guard(fits, |t| t.throw(n, helper::CHECK_CAST, &[index, object])),
+            Some(fits) => self.guard(fits, |t| t.throw(n, cast, &[wanted, object])),
             None => {
                 // The last class that passed is in a cell.
                 let cell = self.int(self.shared.new_cells(1)?);
@@ -364,7 +370,7 @@ impl Translator<'_> {
                 let known = self.b.ins().load(I32, flags, cell, 0);
                 let differs = self.b.ins().icmp(IntCC::NotEqual, known, word);
                 self.sometimes(differs, |t| {
-                    if let Some(passed) = t.call_checked(n, helper::CHECK_CAST, &[index, object]) {
+                    if let Some(passed) = t.call_checked(n, cast, &[wanted, object]) {
                         t.b.ins().store(flags, passed, cell, 0);
                     }
                 });
@@ -393,7 +399,11 @@ impl Translator<'_> {
         let word = self.class_word(object);
         let v = match self.is_below(word, &class) {
             Some(is) => self.b.ins().uextend(I32, is),
-            None => self.call_checked(n, helper::INSTANCE_OF, &[index, object]).ok_or(Refused::Damaged)?,
+            None => {
+                let id = self.int(class.id);
+                self.at_site(self.scope.body.flow.insns[n].pc);
+                self.call_helper(helper::IS_INSTANCE, &[id, object]).ok_or(Refused::Damaged)?
+            }
         };
         self.b.ins().jump(next, &[v.into()]);
         self.b.switch_to_block(next);
@@ -515,9 +525,9 @@ impl Translator<'_> {
                     t.call_checked(n, helper::NEW_ARRAY, &[id, length])
                 });
                 let at = self.heap(made);
-                let fixed = self.flags(region::FIXED);
+                let flags = self.flags(region::LENGTH);
                 // The slow way has written it already.
-                self.b.ins().store(fixed, length, at, layout::ARRAY_LENGTH as i32);
+                self.b.ins().store(flags, length, at, layout::ARRAY_LENGTH as i32);
                 made
             }
         };

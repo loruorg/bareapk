@@ -1,12 +1,12 @@
 //! `SQLiteConnection`
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_os::Fd;
 use bareapk_os::abi::{ASHMEM_SET_SIZE, O_CLOEXEC, O_RDWR};
 use bareapk_sql::{Aggregate, Connection, Error, Flags, Interrupt, OpenMode, Statement, Value, code};
-use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::errors::{throw, throw_done, throw_text, throw_too_big};
@@ -26,8 +26,21 @@ const RETRIES: usize = 50;
 
 /// The Rust side of a connection.
 struct Database {
-    connection: Mutex<Connection>,
+    connection: Arc<Mutex<Connection>>,
     interrupt: Interrupt,
+}
+
+/// All open connections.
+#[derive(Default)]
+struct Connections(Mutex<Vec<Weak<Mutex<Connection>>>>);
+
+/// Drops what the connections keep to save reading. Gives the bytes. Those that work at this moment are left out.
+pub(crate) fn release_memory(vm: &Vm) -> usize {
+    let connections = vm.extension::<Connections>();
+    let mut all = connections.0.lock();
+    all.retain(|c| c.strong_count() > 0);
+    let release = |c: Arc<Mutex<Connection>>| c.try_lock().map_or(0, |mut c| c.release_memory());
+    all.iter().filter_map(Weak::upgrade).map(release).sum()
 }
 
 /// The Rust side of a prepared statement.
@@ -80,7 +93,10 @@ fn open(
         return Err(throw(env, &none, "Could not open the database in read/write mode."));
     }
     let interrupt = connection.interrupt();
-    Ok(Peer::new(env, Database { connection: Mutex::new(connection), interrupt }))
+    let connection = Arc::new(Mutex::new(connection));
+    let connections = env.vm().extension::<Connections>();
+    connections.0.lock().push(Arc::downgrade(&connection));
+    Ok(Peer::new(env, Database { connection, interrupt }))
 }
 
 /// Gives a function of the app to the database.
