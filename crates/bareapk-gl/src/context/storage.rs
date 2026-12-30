@@ -296,6 +296,27 @@ impl Context {
         }
     }
 
+    /// The picture of a texture with one level, for `eglCreateImage`.
+    pub fn picture_of_texture(&mut self, name: u32) -> Option<Arc<dyn device::Texture>> {
+        let texture = self.shared.textures.lock().get(name)?;
+        (texture.shape().kind == Kind::D2).then(|| self.prepare(&texture)).flatten()
+    }
+
+    pub fn picture_of_renderbuffer(&mut self, name: u32) -> Option<Arc<dyn device::Texture>> {
+        self.shared.renderbuffers.lock().get(name)?.store()
+    }
+
+    /// `glEGLImageTargetTexture2DOES`
+    pub(crate) fn image_target(&mut self, target: u32, image: u64) -> crate::api::Gl<()> {
+        if !matches!(target, crate::gl::TEXTURE_2D | crate::gl::TEXTURE_EXTERNAL_OES) {
+            return super::fail(crate::gl::INVALID_ENUM);
+        }
+        let picture = self.images.0.lock().get(&image).cloned();
+        let Some(picture) = picture else { return super::fail(crate::gl::INVALID_VALUE) };
+        self.set_external(target, Some(picture));
+        Ok(())
+    }
+
     /// Puts a picture from outside behind a texture: a frame of a video, or an image of EGL.
     pub fn set_external(&mut self, target: u32, picture: Option<Arc<dyn device::Texture>>) -> bool {
         let Ok(texture) = self.texture_at(target) else { return false };

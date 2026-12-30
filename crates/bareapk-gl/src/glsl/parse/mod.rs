@@ -218,9 +218,6 @@ impl Parser {
         if known {
             return self.fail(format!("'{name}' has another meaning already"));
         }
-        if self.is_global() && self.version >= 300 && builtin::is_function(name, &self.scope()) {
-            return self.fail(format!("'{name}' is a function of the language"));
-        }
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.clone(), symbol);
         }

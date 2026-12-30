@@ -357,7 +357,7 @@ pub const FUNCTIONS: &[Function] = &[
         Ok(0)
     }),
     function("glGetVertexAttribPointerv", "iip", 'v', |c, a| {
-        a.put(2, &[c.attribute_address(a.u(0), a.u(1))?])?;
+        a.put_address(2, c.attribute_address(a.u(0), a.u(1))?)?;
         Ok(0)
     }),
     function("glHint", "ii", 'v', |c, a| done(c.hint(a.u(0), a.u(1)))),

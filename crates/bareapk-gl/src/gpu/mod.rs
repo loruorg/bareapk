@@ -1,0 +1,285 @@
+//! The back end for graphics cards, over `wgpu`: Metal, Direct3D 12 and Vulkan.
+
+mod bind;
+mod buffers;
+mod copy;
+mod counter;
+mod draw;
+mod formats;
+mod program;
+mod start;
+mod texture;
+mod vertices;
+mod work;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+
+use self::start::Card;
+use self::texture::{CardTexture, next_number};
+use self::work::{Start, Work};
+use crate::device::tools::Tools;
+use crate::device::{
+    Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory, Program,
+    SamplerState, Target, Texture,
+};
+use crate::glsl::link::Linked;
+use crate::glsl::types::{Dim, Sampler, Scalar};
+use crate::pixels::format::{Class, Compressed, Format};
+
+/// A sampler, with the one thing that the shader decides.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SamplerKey {
+    state: SamplerState,
+    shadow: bool,
+}
+
+pub struct Gpu {
+    me: Weak<Gpu>,
+    card: Card,
+    work: Mutex<Work>,
+    tools: Tools,
+    samplers: Mutex<HashMap<SamplerKey, (u64, wgpu::Sampler)>>,
+    /// Black pictures for textures that are not complete.
+    blacks: Mutex<HashMap<Sampler, Option<Arc<CardTexture>>>>,
+    usages: Mutex<HashMap<wgpu::TextureFormat, wgpu::TextureUsages>>,
+}
+
+/// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
+pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
+    let card = start::open(wish)?;
+    Some(Arc::new_cyclic(|me| Gpu {
+        me: me.clone(),
+        card,
+        work: Mutex::new(Work::new()),
+        tools: Tools::default(),
+        samplers: Mutex::default(),
+        blacks: Mutex::default(),
+        usages: Mutex::default(),
+    }))
+}
+
+impl Gpu {
+    /// Whether the card can use a format in this way.
+    fn allows(&self, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> bool {
+        let known = |f: &wgpu::TextureFormat| {
+            if self.card.features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
+                self.card.adapter.get_texture_format_features(*f).allowed_usages
+            } else {
+                f.guaranteed_format_features(self.card.features).allowed_usages
+            }
+        };
+        self.usages.lock().entry(format).or_insert_with_key(known).contains(usage)
+    }
+
+    fn sampler(&self, key: SamplerKey) -> (u64, wgpu::Sampler) {
+        let make = |key: &SamplerKey| {
+            let s = &key.state;
+            let border = self.card.features.contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+            let [u, v, w] = s.wrap.map(|w| formats::wrap(w, border));
+            let lod = s.lod.map(|b| f32::from_bits(b).clamp(0.0, 32.0));
+            let color = s.border.map(f32::from_bits);
+            let opaque = color[3] > 0.5;
+            let white = color[0] > 0.5;
+            let smooth = formats::filter(s.magnify) == wgpu::FilterMode::Linear
+                && formats::filter(s.minify) == wgpu::FilterMode::Linear
+                && s.levels != Some(crate::device::Filter::Nearest);
+            let sampler = self.card.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: None,
+                address_mode_u: u,
+                address_mode_v: v,
+                address_mode_w: w,
+                mag_filter: formats::filter(s.magnify),
+                min_filter: formats::filter(s.minify),
+                mipmap_filter: match s.levels {
+                    Some(crate::device::Filter::Linear) => wgpu::MipmapFilterMode::Linear,
+                    _ => wgpu::MipmapFilterMode::Nearest,
+                },
+                lod_min_clamp: lod[0],
+                lod_max_clamp: lod[1].max(lod[0]),
+                compare: key
+                    .shadow
+                    .then(|| formats::compare(s.compare.unwrap_or(crate::device::Compare::LessEqual))),
+                anisotropy_clamp: if smooth { s.anisotropy.max(1).into() } else { 1 },
+                border_color: border.then_some(match (opaque, white) {
+                    (false, _) => wgpu::SamplerBorderColor::TransparentBlack,
+                    (true, false) => wgpu::SamplerBorderColor::OpaqueBlack,
+                    (true, true) => wgpu::SamplerBorderColor::OpaqueWhite,
+                }),
+            });
+            (next_number(), sampler)
+        };
+        self.samplers.lock().entry(key).or_insert_with_key(make).clone()
+    }
+
+    /// A picture with one black texel, whose alpha is 1.
+    fn black(self: &Arc<Self>, s: &Sampler) -> Option<Arc<CardTexture>> {
+        if let Some(known) = self.blacks.lock().get(s) {
+            return known.clone();
+        }
+        let format = match s.scalar {
+            Scalar::Int => Format::Rgba8Sint,
+            Scalar::Uint => Format::Rgba8Uint,
+            _ if s.shadow => Format::Depth16,
+            _ => Format::Rgba8,
+        };
+        let (kind, depth) = match (s.dim, s.array) {
+            (Dim::D3, _) => (Kind::D3, 1),
+            (Dim::Cube, false) => (Kind::Cube, 6),
+            (Dim::Cube, true) => (Kind::CubeArray, 6),
+            (Dim::D2, true) => (Kind::D2Array, 1),
+            _ => (Kind::D2, 1),
+        };
+        let samples = if s.multisample { crate::limits::SAMPLES as u32 } else { 1 };
+        let target = s.multisample;
+        let (levels, storage) = (1, false);
+        let d = Description { kind, format, width: 1, height: 1, depth, levels, samples, target, storage };
+        let made = CardTexture::new(self, d).ok();
+        if let Some(t) = made.as_ref().filter(|_| samples == 1) {
+            let texel: &[u8] = match format.class() {
+                Class::Depth => &[0, 0],
+                Class::Float => &[0, 0, 0, 255],
+                _ => &[0, 0, 0, 1],
+            };
+            let region = crate::device::Region { level: 0, at: [0; 3], size: [1, 1, depth] };
+            self.fill_new(t, region, &texel.repeat(depth as usize));
+        }
+        self.blacks.lock().insert(*s, made.clone());
+        made
+    }
+
+    /// Starts all commands that wait.
+    pub fn send(&self) -> u64 {
+        self.work.lock().send(self)
+    }
+
+    /// Texts about wrong calls of ours.
+    pub fn take_errors(&self) -> Vec<String> {
+        std::mem::take(&mut *self.card.errors.lock())
+    }
+}
+
+/// A batch that the card may still work on.
+struct CardFence {
+    gpu: Arc<Gpu>,
+    batch: u64,
+}
+
+impl Fence for CardFence {
+    fn wait(&self, nanos: u64) -> bool {
+        let work = self.gpu.work.lock();
+        if work.batch <= self.batch {
+            // The batch has not started.
+            drop(work);
+            if nanos == 0 {
+                return false;
+            }
+            self.gpu.send();
+            return self.wait(nanos);
+        }
+        work.wait(&self.gpu, self.batch, Some(Duration::from_nanos(nanos.min(1 << 60))))
+    }
+}
+
+impl Device for Arc<Gpu> {
+    fn name(&self) -> String {
+        let system = match self.card.info.backend {
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Dx12 => "Direct3D 12",
+            wgpu::Backend::Vulkan => "Vulkan",
+            _ => "wgpu",
+        };
+        format!("BareAPK ({}, {system})", self.card.info.name)
+    }
+
+    fn keeps(&self, format: Compressed, kind: Kind) -> bool {
+        self.card.features.contains(formats::feature(format)) && kind != Kind::D3
+    }
+
+    fn texture(&self, d: Description) -> Result<Arc<dyn Texture>, OutOfMemory> {
+        Ok(CardTexture::new(self, d)?)
+    }
+
+    fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
+        Ok(Arc::new(program::CardProgram::new(self, linked)?))
+    }
+
+    fn clear(&self, target: &Target, clear: &Clear) {
+        let whole = clear.area == crate::device::Rect::new(0, 0, target.width as i32, target.height as i32);
+        let full = clear.colors.iter().enumerate().all(|(i, c)| {
+            let base = target.colors.get(i).and_then(|a| a.as_ref()).map(|a| a.base);
+            c.is_none_or(|(_, mask)| {
+                mask == 15 || (mask & 7 == 7 && base == Some(crate::pixels::format::Base::Rgb))
+            })
+        }) && clear.stencil.is_none_or(|s| s.1 == 255);
+        // The depth and the stencil of a picture are cleared together, or not at all, when one of them has no attachment.
+        if !whole || !full {
+            return self.tools.clear(self, target, clear);
+        }
+        let mut start =
+            Start { depth: clear.depth, stencil: clear.stencil.map(|s| s.0.into()), ..Start::default() };
+        for (i, color) in clear.colors.iter().enumerate() {
+            let (Some((bits, _)), Some(a)) = (color, target.colors.get(i).and_then(|a| a.as_ref())) else {
+                continue;
+            };
+            let class = a.texture.description().format.class();
+            let mut v = bits.map(|b| match class {
+                Class::Int => f64::from(b as i32),
+                Class::Uint => f64::from(b),
+                _ => f64::from(f32::from_bits(b)),
+            });
+            if a.base == crate::pixels::format::Base::Rgb {
+                v[3] = 1.0;
+            }
+            start.colors[i] = Some(wgpu::Color { r: v[0], g: v[1], b: v[2], a: v[3] });
+        }
+        self.work.lock().pass(self, target, Some(&start));
+    }
+
+    fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {
+        self.run_draw(draw)
+    }
+
+    fn dispatch(&self, dispatch: &Dispatch<'_>) -> Result<(), String> {
+        self.run_dispatch(dispatch)
+    }
+
+    fn blit(&self, blit: &Blit<'_>) {
+        self.tools.blit(self, blit);
+    }
+
+    fn start_counter(&self) -> Arc<dyn Counter> {
+        let counter = Arc::new(counter::CardCounter::new(self.clone()));
+        self.work.lock().counters.start(counter.clone());
+        counter
+    }
+
+    fn stop_counter(&self, _: &Arc<dyn Counter>) {
+        let mut work = self.work.lock();
+        work.counters.stop();
+        work.stop_question();
+    }
+
+    fn fetch(&self, buffer: &Arc<Buffer>) {
+        self.fetch_buffer(buffer);
+    }
+
+    fn fence(&self) -> Arc<dyn Fence> {
+        let work = self.work.lock();
+        let batch = if work.encoder.is_some() || work.pass.is_some() { work.batch } else { work.batch - 1 };
+        Arc::new(CardFence { gpu: self.clone(), batch })
+    }
+
+    fn flush(&self) {
+        self.send();
+    }
+
+    fn finish(&self) {
+        let mut work = self.work.lock();
+        let batch = work.send(self);
+        work.wait(self, batch, None);
+    }
+}

@@ -43,6 +43,7 @@ fn whole_values(c: &mut Context, a: &Args<'_>, scalar: Scalar) -> Gl<u64> {
 }
 
 pub const FUNCTIONS: &[Function] = &[
+    function("glEGLImageTargetTexture2D", "il", 'v', |c, a| done(c.image_target(a.u(0), a.address(1)))),
     function("glReadBuffer", "i", 'v', |c, a| {
         c.since(30)?;
         done(c.read_buffer(a.u(0)))
@@ -103,7 +104,7 @@ pub const FUNCTIONS: &[Function] = &[
         if a.u(1) != gl::BUFFER_MAP_POINTER {
             return Err(gl::INVALID_ENUM.into());
         }
-        a.put(2, &[c.buffer_pointer(a.u(0))?])?;
+        a.put_address(2, c.buffer_pointer(a.u(0))?)?;
         Ok(0)
     }),
     function("glDrawBuffers", "ip", 'v', |c, a| {
@@ -224,10 +225,10 @@ pub const FUNCTIONS: &[Function] = &[
     function("glFenceSync", "ii", 'l', |c, a| c.fence_sync(a.u(0), a.u(1))),
     function("glIsSync", "l", 'i', |c, a| Ok(c.is_sync(a.address(0)).into())),
     function("glDeleteSync", "l", 'v', |c, a| done(c.delete_sync(a.address(0)))),
-    function("glClientWaitSync", "lil", 'i', |c, a| {
+    function("glClientWaitSync", "liq", 'i', |c, a| {
         c.client_wait(a.address(0), a.u(1), a.address(2)).map(u64::from)
     }),
-    function("glWaitSync", "lil", 'v', |c, a| done(c.server_wait(a.address(0), a.u(1), a.address(2)))),
+    function("glWaitSync", "liq", 'v', |c, a| done(c.server_wait(a.address(0), a.u(1), a.address(2)))),
     function("glGetInteger64v", "ip", 'v', |c, a| {
         a.put(1, &c.get(a.u(0))?.ints())?;
         Ok(0)

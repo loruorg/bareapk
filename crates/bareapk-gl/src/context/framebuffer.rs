@@ -1,7 +1,6 @@
 //! Framebuffer objects and renderbuffers.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
@@ -104,13 +103,6 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
-}
-
-static NUMBERS: AtomicU64 = AtomicU64::new(1);
-
-/// A number that no other target has.
-pub fn next_number() -> u64 {
-    NUMBERS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Framebuffers {
@@ -236,7 +228,8 @@ impl Context {
             storage: false,
         };
         let store = self.device.texture(description).map_err(|_| Stop::Error(gl::OUT_OF_MEMORY))?;
-        *own = Some(Stored { internal, width, height, samples, store, revision: next_number() });
+        *own =
+            Some(Stored { internal, width, height, samples, store, revision: device::next_target_number() });
         Ok(())
     }
 
@@ -480,7 +473,7 @@ impl Context {
             None => return Err(gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT),
         };
         (target.width, target.height, target.samples) = (width, height, samples);
-        target.number = next_number();
+        target.number = device::next_target_number();
         Ok(target)
     }
 
@@ -536,7 +529,11 @@ impl Context {
                 return Ok(target);
             }
             let colors = vec![None; target.colors.len()];
-            return Ok(Arc::new(Target { colors, number: next_number(), ..(*target).clone() }));
+            return Ok(Arc::new(Target {
+                colors,
+                number: device::next_target_number(),
+                ..(*target).clone()
+            }));
         };
         let whole = self.whole_target(&object).map_err(|_| Stop::Error(gl::INVALID_FRAMEBUFFER_OPERATION))?;
         let buffers = object.lock().draw_buffers;
@@ -550,7 +547,7 @@ impl Context {
                 *color = None;
             }
         }
-        target.number = next_number();
+        target.number = device::next_target_number();
         Ok(Arc::new(target))
     }
 
@@ -608,7 +605,7 @@ impl Context {
             width: target.width,
             height: target.height,
             samples: 1,
-            number: next_number(),
+            number: device::next_target_number(),
             ..Target::default()
         };
         let whole = [0, 0, target.width as i32, target.height as i32];

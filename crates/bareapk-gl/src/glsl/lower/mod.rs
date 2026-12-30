@@ -33,6 +33,10 @@ pub struct Options {
     pub swizzles: Vec<(u32, [Component; 4])>,
     /// Colors that the framebuffer has with another type of number than the shader: one bit for each. They are not written.
     pub dropped: u8,
+    /// Attributes that come as whole numbers and are floats for the shader. True is for those with a sign.
+    pub scaled: Vec<(u32, bool)>,
+    /// The near end of the depth has a larger number than the far end.
+    pub reversed: bool,
 }
 
 /// A component of a texel, or a number in its place.

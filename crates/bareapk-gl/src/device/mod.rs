@@ -7,9 +7,11 @@
 
 mod buffer;
 mod state;
+pub mod tools;
 
 use std::any::Any;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use buffer::{Buffer, Contents, Pages};
 pub use state::{
@@ -120,6 +122,13 @@ pub struct Target {
     pub samples: u32,
     /// Changes with each new target, so that two of them can be told apart quickly.
     pub number: u64,
+}
+
+static TARGETS: AtomicU64 = AtomicU64::new(1);
+
+/// A number that no other target has.
+pub fn next_target_number() -> u64 {
+    TARGETS.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

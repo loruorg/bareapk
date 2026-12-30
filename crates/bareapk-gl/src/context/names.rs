@@ -55,10 +55,6 @@ impl<T> Names<T> {
     pub fn remove(&mut self, name: u32) -> Option<Arc<T>> {
         self.all.remove(&name).flatten()
     }
-
-    pub fn name_of(&self, object: &Arc<T>) -> Option<u32> {
-        self.all.iter().find(|(_, o)| o.as_ref().is_some_and(|o| Arc::ptr_eq(o, object))).map(|(n, _)| *n)
-    }
 }
 
 #[cfg(test)]

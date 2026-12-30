@@ -144,7 +144,8 @@ fn color(c: &mut Context, v: [f32; 4]) -> Gl<u64> {
 }
 
 fn point_size(c: &mut Context, size: f32) -> Gl<u64> {
-    if !(size > 0.0) {
+    // A number that is none fails, too.
+    if size.is_nan() || size <= 0.0 {
         return Err(gl::INVALID_VALUE.into());
     }
     c.fixed()?.point.size = size;
@@ -376,14 +377,14 @@ pub const FUNCTIONS: &[Function] = &[
             gl::POINT_SIZE_ARRAY_POINTER_OES => gl::POINT_SIZE_ARRAY_OES,
             // Functions for messages to developers, which nobody has set.
             gl::DEBUG_CALLBACK_FUNCTION | gl::DEBUG_CALLBACK_USER_PARAM if c.version >= 32 => {
-                a.put(1, &[0u64])?;
+                a.put_address(1, 0)?;
                 return Ok(0);
             }
             _ => return Err(gl::INVALID_ENUM.into()),
         };
         let location = c.fixed_array(array)?;
         let address = c.vertices.current().attributes[location].pointer;
-        a.put(1, &[address])?;
+        a.put_address(1, address)?;
         Ok(0)
     }),
     // The same as functions of version 2.0, with other numbers.

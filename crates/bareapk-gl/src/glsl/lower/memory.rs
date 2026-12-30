@@ -319,7 +319,7 @@ impl Writer<'_, '_> {
             }
             self.compose(Shape::vector(Scalar::Uint, rows), parts)
         };
-        Ok(self.from_words(words, shape))
+        Ok(self.typed_words(words, shape))
     }
 
     /// Some components of a vector that stand side by side.
@@ -343,7 +343,7 @@ impl Writer<'_, '_> {
     }
 
     /// Numbers of a buffer with their type.
-    fn from_words(&mut self, words: H, shape: Shape) -> H {
+    fn typed_words(&mut self, words: H, shape: Shape) -> H {
         match shape.scalar {
             Scalar::Uint => words,
             Scalar::Bool => {
@@ -358,7 +358,7 @@ impl Writer<'_, '_> {
         }
     }
 
-    pub fn to_word(&mut self, value: H, scalar: Scalar) -> H {
+    pub fn as_word(&mut self, value: H, scalar: Scalar) -> H {
         match scalar {
             Scalar::Uint => value,
             Scalar::Bool => self.convert(value, naga::Scalar::U32),
@@ -408,7 +408,7 @@ impl Writer<'_, '_> {
             }),
             Type::Value(s) => (0..u32::from(s.rows)).try_for_each(|i| {
                 let word = if s.is_scalar() { value } else { part(self, i) };
-                let word = self.to_word(word, s.scalar);
+                let word = self.as_word(word, s.scalar);
                 let (pointer, _) = self.word(m, block, m.offset + i * m.step)?;
                 self.store(pointer, word);
                 Ok(())

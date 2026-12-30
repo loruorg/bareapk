@@ -350,7 +350,7 @@ impl Writer<'_, '_> {
             w.push(Expression::Select { condition, accept, reject })
         };
         let pair = self.m.ty(&Type::vector(Scalar::Float, 2));
-        let mut side = |w: &mut Self, of: H, sides: [(H, H, i32); 2]| {
+        let side = |w: &mut Self, of: H, sides: [(H, H, i32); 2]| {
             let positive = w.binary(Op::GreaterEqual, of, zero);
             let [a, b] = sides.map(|(s, t, face)| {
                 let at = w.push(Expression::Compose { ty: pair, components: vec![s, t] });
@@ -423,7 +423,7 @@ impl Writer<'_, '_> {
             (Some(lod), _) => lod,
             (None, Some((x, y))) => {
                 let size = self.convert(largest, naga::Scalar::F32);
-                let mut square = |w: &mut Self, d| {
+                let square = |w: &mut Self, d| {
                     let d = w.binary(Op::Multiply, d, size);
                     w.math(M::Dot, &[d, d])
                 };

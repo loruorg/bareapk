@@ -19,7 +19,7 @@ type Run = fn(&mut Context, &Args<'_>) -> Gl<u64>;
 /// What a caller must know about a function.
 pub struct Function {
     pub name: &'static str,
-    /// One letter for each argument: `i` 32 bits, `l` 64 bits, `f` a float, `p` an address.
+    /// One letter for each argument: `i` 32 bits, `q` 64 bits, `l` as many as an address has, `f` a float, `p` an address.
     pub args: &'static str,
     /// The same for the result, and `v` for none.
     pub result: char,
@@ -73,7 +73,9 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), count);
-        assert!(functions().all(|f| f.args.chars().all(|c| "ilfp".contains(c)) && "vilp".contains(f.result)));
+        assert!(
+            functions().all(|f| f.args.chars().all(|c| "ilqfp".contains(c)) && "vilp".contains(f.result))
+        );
         assert!(find("glBindVertexArrayOES").is_some() && find("glDrawArrays").is_some());
         assert!(find("glNothing").is_none());
     }

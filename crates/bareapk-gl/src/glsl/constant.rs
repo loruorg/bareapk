@@ -146,10 +146,10 @@ pub fn call(function: Function, args: &[Typed<'_>], result: Shape) -> Option<Vec
     let f = |n: usize, i: usize| float(at(n, i));
     let floats = |g: &dyn Fn(usize) -> f32| Some((0..count).map(|i| g(i).to_bits()).collect());
     let words = |g: &dyn Fn(usize) -> u32| Some((0..count).map(g).collect());
-    if scalar != Scalar::Float {
-        if let Some(values) = integers(math, scalar, &at, count) {
-            return Some(values);
-        }
+    if scalar != Scalar::Float
+        && let Some(values) = integers(math, scalar, &at, count)
+    {
+        return Some(values);
     }
     let size = args[0].1.len();
     let dot = |a: usize, b: usize| (0..size).map(|i| f(a, i) * f(b, i)).sum::<f32>();

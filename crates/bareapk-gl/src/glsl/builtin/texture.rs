@@ -83,10 +83,8 @@ fn read_name(name: &str, scope: &Scope<'_>) -> Option<Named> {
         (r, Dim::D2)
     } else if let Some(r) = rest.strip_prefix("Cube") {
         (r, Dim::Cube)
-    } else if let Some(r) = rest.strip_prefix("3D").filter(|_| scope.has("GL_OES_texture_3D")) {
-        (r, Dim::D3)
     } else {
-        return None;
+        (rest.strip_prefix("3D").filter(|_| scope.has("GL_OES_texture_3D"))?, Dim::D3)
     };
     let (rest, proj) = rest.strip_prefix("Proj").map_or((rest, false), |r| (r, true));
     let lod = scope.has("GL_EXT_shader_texture_lod") && scope.stage == Stage::Fragment;

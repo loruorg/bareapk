@@ -372,7 +372,7 @@ fn fits(letter: char, ty: &Type, size: &mut Option<u8>) -> bool {
     if letter.is_ascii_lowercase() {
         return shape.rows == 1;
     }
-    let long_enough = !matches!(letter, 'V' | 'W' | 'X' | 'Y') || shape.rows > 1;
+    let long_enough = !matches!(letter, 'V'..='Y') || shape.rows > 1;
     long_enough && *size.get_or_insert(shape.rows) == shape.rows
 }
 

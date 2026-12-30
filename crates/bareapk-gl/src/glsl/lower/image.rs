@@ -181,7 +181,7 @@ impl Writer<'_, '_> {
         let mut values = Vec::new();
         for a in &args[1..] {
             let value = self.value(a)?;
-            values.push(if in_buffer && signed { self.to_word(value, Scalar::Int) } else { value });
+            values.push(if in_buffer && signed { self.as_word(value, Scalar::Int) } else { value });
         }
         let pointer = self.atomic_pointer(&spot)?;
         let scalar = if in_buffer || !signed { naga::Scalar::U32 } else { naga::Scalar::I32 };

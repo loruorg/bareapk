@@ -12,6 +12,10 @@ pub trait Memory {
     fn write(&self, at: u64, bytes: &[u8]) -> Option<()>;
     /// A text that ends with zero, without the zero.
     fn text(&self, at: u64) -> Option<Vec<u8>>;
+    /// Bytes of an address in memory. Programs with 32 bits have 4.
+    fn word(&self) -> usize {
+        8
+    }
 }
 
 /// Why a function ended early.
@@ -135,17 +139,24 @@ impl<'a> Args<'a> {
         Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
-    /// Reads several addresses, as `glShaderSource` has them.
+    /// Reads the text behind one of several addresses, as `glShaderSource` has them.
     pub fn text_of_pointer(&self, i: usize, index: usize, len: Option<usize>) -> Gl<Vec<u8>> {
-        let fault = Stop::Fault { argument: i, needed: 8 * (index + 1) };
-        let at = self.bytes_at(i, 8 * index, 8)?;
-        let at = u64::from_le_bytes(at.try_into().map_err(|_| fault)?);
+        let word = self.memory.word();
+        let fault = Stop::Fault { argument: i, needed: word * (index + 1) };
+        let mut at = [0; 8];
+        at[..word].copy_from_slice(self.bytes_at(i, word * index, word)?);
+        let at = u64::from_le_bytes(at);
         match len {
             _ if at == 0 => Err(fault),
             Some(0) => Ok(Vec::new()),
             Some(len) => self.memory.read(at, len).map(<[u8]>::to_vec).ok_or(fault),
             None => self.memory.text(at).ok_or(fault),
         }
+    }
+
+    /// Writes an address.
+    pub fn put_address(&self, i: usize, address: u64) -> Gl<()> {
+        self.put_bytes(i, 0, &address.to_le_bytes()[..self.memory.word()])
     }
 
     /// Writes a text with a zero at its end into `room` bytes, and its length without the zero.

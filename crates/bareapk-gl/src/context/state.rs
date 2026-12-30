@@ -347,7 +347,7 @@ impl Context {
 
     pub(crate) fn set_line_width(&mut self, width: f32) -> Gl<()> {
         // A number that is none fails, too.
-        if !(width > 0.0) {
+        if width.is_nan() || width <= 0.0 {
             return fail(gl::INVALID_VALUE);
         }
         self.state.line_width = width;

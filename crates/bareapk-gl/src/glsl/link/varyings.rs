@@ -103,11 +103,11 @@ fn key(v: &Variable) -> String {
 
 /// The type for one corner. Some stages have an array with one element for each.
 fn for_one_corner(v: &Variable, stage: Stage) -> Type {
-    let many = match (stage, v.storage) {
-        (Stage::Geometry | Stage::TessControl | Stage::TessEvaluation, Storage::In) => true,
-        (Stage::TessControl, Storage::Out) => true,
-        _ => false,
-    };
+    let many = matches!(
+        (stage, v.storage),
+        (Stage::Geometry | Stage::TessControl | Stage::TessEvaluation, Storage::In)
+            | (Stage::TessControl, Storage::Out)
+    );
     match &v.ty {
         Type::Array(of, _) if many && !v.layout.patch => (**of).clone(),
         ty => ty.clone(),

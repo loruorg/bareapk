@@ -85,14 +85,6 @@ fn to_snorm(v: u32, bits: u32) -> i32 {
     (f64::from(of(v).clamp(-1.0, 1.0)) * most).round_ties_even() as i32
 }
 
-pub fn from_srgb(v: f32) -> f32 {
-    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-}
-
-pub fn to_srgb(v: f32) -> f32 {
-    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-}
-
 fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[2 * i], b[2 * i + 1]])
 }

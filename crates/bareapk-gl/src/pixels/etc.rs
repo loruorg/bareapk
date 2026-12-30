@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn numbers_with_eleven_bits_reach_both_ends() {
-        assert_eq!(eleven([255, 0x10, 0, 0, 0, 0, 0, 0], false)[0], (2047 - 3 - 24 + 0) as f32 / 2047.0);
+        assert_eq!(eleven([255, 0x10, 0, 0, 0, 0, 0, 0], false)[0], (2047 - 3 - 24) as f32 / 2047.0);
         assert!(eleven([0x80, 0, 0, 0, 0, 0, 0, 0], true)[0] < -0.99);
         assert_eq!(alpha([100, 0, 0, 0, 0, 0, 0, 0]), [100.0; 16]);
     }

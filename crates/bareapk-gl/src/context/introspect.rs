@@ -135,7 +135,6 @@ enum Resource<'a> {
         name: String,
         ty: Type,
         count: u32,
-        is_array: bool,
         location: Option<u32>,
         stage: Option<Stage>,
     },
@@ -423,7 +422,6 @@ impl Context {
                         name: a.name.clone(),
                         ty: a.ty.clone(),
                         count: 1,
-                        is_array: false,
                         location: a.location,
                         stage,
                     };
@@ -443,7 +441,6 @@ impl Context {
                             name: array_name(&o.name, is_array),
                             ty: inner.clone(),
                             count,
-                            is_array,
                             location: (!o.name.starts_with("gl_")).then_some(o.location),
                             stage,
                         }
@@ -458,7 +455,6 @@ impl Context {
                     name: c.name.clone(),
                     ty: c.ty.clone(),
                     count: c.count,
-                    is_array: false,
                     location: None,
                     stage: None,
                 };
@@ -570,7 +566,6 @@ fn ports<'a>(
             name: array_name(&v.name, v.ty.is_array()),
             ty: inner.clone(),
             count,
-            is_array: v.ty.is_array(),
             location: v.layout.location,
             stage: Some(shader.stage),
         }
@@ -673,7 +668,7 @@ impl Resource<'_> {
             (Self::Port { ty, .. }, gl::TYPE) => type_name(ty) as i32,
             (Self::Port { count, .. }, gl::ARRAY_SIZE) => *count as i32,
             (Self::Port { location, stage: Some(_), .. }, gl::LOCATION) => signed(*location),
-            (Self::Port { is_array: _, stage: Some(_), .. }, gl::IS_PER_PATCH) => 0,
+            (Self::Port { stage: Some(_), .. }, gl::IS_PER_PATCH) => 0,
             _ => return fail(gl::INVALID_OPERATION),
         });
         Ok(())

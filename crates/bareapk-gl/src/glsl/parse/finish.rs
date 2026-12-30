@@ -6,6 +6,9 @@ use crate::glsl::tree::{ExprKind, FunctionId, Shader, Storage};
 use crate::glsl::{Failure, Stage};
 use crate::limits;
 
+/// Calls a function for each expression of some code.
+type Visit<'a> = dyn FnMut(&mut dyn FnMut(&crate::glsl::tree::Expr)) + 'a;
+
 impl Parser {
     pub(super) fn finish(mut self) -> Parsed<Shader> {
         let main = match self.scopes[0].get("main") {
@@ -66,11 +69,7 @@ impl Parser {
         Ok(())
     }
 
-    fn mark_uses(
-        &mut self,
-        visit: &mut dyn FnMut(&mut dyn FnMut(&crate::glsl::tree::Expr)),
-        open: &mut Vec<bool>,
-    ) -> Parsed<()> {
+    fn mark_uses(&mut self, visit: &mut Visit<'_>, open: &mut Vec<bool>) -> Parsed<()> {
         let mut calls = Vec::new();
         visit(&mut |e| match &e.kind {
             ExprKind::Variable(id) => self.variables[*id as usize].used = true,

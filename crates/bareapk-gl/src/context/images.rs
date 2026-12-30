@@ -176,7 +176,7 @@ impl Context {
         let needed = if empty { 0 } else { start + (d - 1) * picture + (h - 1) * row + line };
         let from_buffer;
         let data: &[u8] = if let Some(buffer) = &self.buffers.unpack.object {
-            if buffer.info.lock().mapped.is_some() || a.address(at) as usize % o.unit() != 0 {
+            if buffer.info.lock().mapped.is_some() || !(a.address(at) as usize).is_multiple_of(o.unit()) {
                 return fail(gl::INVALID_OPERATION);
             }
             self.bring_back(&buffer.data);
@@ -428,8 +428,9 @@ impl Context {
         let (w, h, _) = format.1.block();
         // A part has whole blocks, or it ends where the picture ends.
         let good = |i: usize, block: usize| {
-            region.at[i] as usize % block == 0
-                && (region.size[i] as usize % block == 0 || region.at[i] + region.size[i] == whole[i])
+            (region.at[i] as usize).is_multiple_of(block)
+                && ((region.size[i] as usize).is_multiple_of(block)
+                    || region.at[i] + region.size[i] == whole[i])
         };
         if !good(0, w) || !good(1, h) {
             return fail(gl::INVALID_OPERATION);
@@ -481,8 +482,8 @@ impl Context {
             own.levels = Default::default();
             own.store = None;
             own.immutable = levels;
-            for face in 0..faces {
-                own.levels[face] = (0..levels)
+            for list in &mut own.levels[..faces] {
+                *list = (0..levels)
                     .map(|l| {
                         let half = |v: u32| (v >> l).max(1);
                         let depth = if shape.kind == Kind::D3 { half(size[2]) } else { size[2] };
@@ -523,8 +524,7 @@ impl Context {
             if own.immutable > 0 {
                 last = last.min(own.immutable - 1);
             }
-            for face in 0..faces {
-                let list = &mut own.levels[face];
+            for list in &mut own.levels[..faces] {
                 if list.len() <= last as usize {
                     list.resize(last as usize + 1, None);
                 }

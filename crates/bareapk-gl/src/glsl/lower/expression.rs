@@ -193,7 +193,7 @@ impl Writer<'_, '_> {
             Some((at, first, chosen)) => (at, first, Some(chosen)),
             None => (usize::MAX, 0, None),
         };
-        let value = self.choose(first, chosen, Some(result).filter(|_| has_result), &mut |w, slot| {
+        let value = self.choose(first, chosen, has_result.then_some(result), &mut |w, slot| {
             let mut firsts = firsts.clone();
             if let Some(own) = firsts.get_mut(at) {
                 *own = slot;

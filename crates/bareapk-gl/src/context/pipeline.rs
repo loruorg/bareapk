@@ -12,6 +12,9 @@ use crate::gl;
 use crate::glsl::link::Wishes;
 use crate::glsl::{Shader, Stage};
 
+/// The code of each stage.
+type Parts = Vec<(Stage, Arc<Executable>)>;
+
 #[derive(Default)]
 pub struct Pipeline {
     /// By stage.
@@ -21,7 +24,7 @@ pub struct Pipeline {
     pub log: String,
     pub valid: bool,
     /// The code for the programs of the last draw.
-    made: Option<(Vec<(Stage, Arc<Executable>)>, Arc<Executable>)>,
+    made: Option<(Parts, Arc<Executable>)>,
 }
 
 const STAGES: [(u32, Stage); 6] = [
@@ -180,7 +183,7 @@ impl Context {
     /// Puts the stages together, and brings the uniforms of all programs into the common code.
     pub(super) fn pipeline_executable(&self, object: &Arc<Mutex<Pipeline>>) -> Gl<Arc<Executable>> {
         let mut own = object.lock();
-        let parts: Vec<(Stage, Arc<Executable>)> = Stage::ALL
+        let parts: Parts = Stage::ALL
             .into_iter()
             .filter(|s| *s != Stage::Compute)
             .filter_map(|s| code(&own.stages[s as usize]).map(|c| (s, c)))

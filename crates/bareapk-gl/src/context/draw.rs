@@ -281,7 +281,7 @@ impl Context {
                 Origin::Constant(bits) => Source::Constant(*bits),
                 Origin::Buffer(buffer, offset) => {
                     self.bring_back(buffer);
-                    let last = if w.divisor > 0 { (instances - 1) / w.divisor } else { highest } as u64;
+                    let last = (instances - 1).checked_div(w.divisor).unwrap_or(highest) as u64;
                     let end = offset + last * stride as u64 + size as u64;
                     if (plain || w.divisor > 0) && end > buffer.read().len() as u64 {
                         return Ok(None);
@@ -290,7 +290,7 @@ impl Context {
                 }
                 Origin::Client(at, room) => {
                     let (low, high) =
-                        if w.divisor > 0 { (0, (instances - 1) / w.divisor) } else { (lowest, highest) };
+                        (instances - 1).checked_div(w.divisor).map_or((lowest, highest), |last| (0, last));
                     let start = low as usize * stride;
                     let len = (high - low) as usize * stride + size;
                     let fault = Stop::Fault { argument: usize::MAX, needed: start + len };

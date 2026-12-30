@@ -61,6 +61,10 @@ pub struct Shared {
     pub(crate) syncs: Mutex<Names<sync::Sync>>,
 }
 
+/// Pictures that `eglCreateImage` gave names to.
+#[derive(Default)]
+pub struct Images(pub Mutex<std::collections::HashMap<u64, Arc<dyn device::Texture>>>);
+
 /// What a context draws into when no framebuffer object is bound: the surface of a window, or memory.
 pub trait DefaultFramebuffer: Send + Sync {
     /// The pictures of the surface. None when it is gone.
@@ -85,6 +89,8 @@ pub struct Context {
     pub(crate) feedback: feedback::Feedbacks,
     pub(crate) strings: strings::Strings,
     pub(crate) es1: Option<Box<crate::es1::Fixed>>,
+    /// Pictures from outside.
+    pub images: Arc<Images>,
     /// Texts about calls that went wrong, for the log.
     notes: Vec<String>,
 }
@@ -106,6 +112,7 @@ impl Context {
             feedback: feedback::Feedbacks::default(),
             strings: strings::Strings::default(),
             es1: (version < 20).then(Box::default),
+            images: Arc::default(),
             notes: Vec::new(),
         }
     }

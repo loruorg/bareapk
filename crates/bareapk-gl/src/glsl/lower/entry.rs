@@ -2,7 +2,7 @@
 
 use naga::{
     BinaryOperator as Op, Binding, BuiltIn, EntryPoint, Expression, FunctionArgument, FunctionResult, Handle,
-    Module, ShaderStage, Span, Statement, StructMember, Type as Ty, TypeInner,
+    Module, ShaderStage, Statement, StructMember, Type as Ty, TypeInner,
 };
 
 use super::function::{H, Writer};
@@ -138,13 +138,23 @@ impl Writer<'_, '_> {
     fn attribute(&mut self, at: u32, ty: &Type) -> Lowered<H> {
         let shape = ty.shape().ok_or("an attribute must be a number, a vector or a matrix")?;
         if !shape.is_matrix() {
-            let ty = self.m.ty(ty);
-            return Ok(self.argument(ty, plain_location(at)));
+            return Ok(self.attribute_column(at, shape));
         }
-        let column = self.m.ty(&Type::Value(shape.element()));
-        let columns = (0..u32::from(shape.columns)).map(|i| self.argument(column, plain_location(at + i)));
+        let columns = (0..u32::from(shape.columns)).map(|i| self.attribute_column(at + i, shape.element()));
         let columns = columns.collect();
         Ok(self.compose(shape, columns))
+    }
+
+    fn attribute_column(&mut self, at: u32, shape: Shape) -> H {
+        let scaled = self.m.options.scaled.iter().find(|s| s.0 == at).map(|s| s.1);
+        let given = match scaled {
+            Some(true) => shape.with_scalar(Scalar::Int),
+            Some(false) => shape.with_scalar(Scalar::Uint),
+            None => shape,
+        };
+        let ty = self.m.ty(&Type::Value(given));
+        let value = self.argument(ty, plain_location(at));
+        self.with_scalar(value, given, shape.scalar)
     }
 
     /// Puts a value together from the columns that came from the stage before.
@@ -305,7 +315,11 @@ impl Writer<'_, '_> {
             let part = |w: &mut Self, i| w.push(Expression::AccessIndex { base: position, index: i });
             let [x, y, z, last] = [0, 1, 2, 3].map(|i| part(self, i));
             let y = self.push(Expression::Unary { op: naga::UnaryOperator::Negate, expr: y });
-            let z = self.binary(Op::Add, z, last);
+            let z = if self.m.options.reversed {
+                self.binary(Op::Subtract, last, z)
+            } else {
+                self.binary(Op::Add, z, last)
+            };
             let half = self.float(0.5);
             let z = self.binary(Op::Multiply, z, half);
             position = self.compose(Shape::vector(Scalar::Float, 4), vec![x, y, z, last]);

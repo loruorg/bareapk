@@ -53,6 +53,10 @@ impl Contents {
         self.pages.len
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// The bytes to change. `range` says which ones will be other ones.
     pub fn change(&mut self, range: Range<usize>) -> &mut [u8] {
         self.version += 1;

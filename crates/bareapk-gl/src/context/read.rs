@@ -160,7 +160,7 @@ impl Context {
             let offset = a.address(at) as usize;
             let mut own = buffer.data.write();
             let end = offset.checked_add(needed).filter(|end| *end <= own.len());
-            if end.is_none() || offset % o.unit() != 0 || buffer.info.lock().mapped.is_some() {
+            if end.is_none() || !offset.is_multiple_of(o.unit()) || buffer.info.lock().mapped.is_some() {
                 return fail(gl::INVALID_OPERATION);
             }
             let to = own.change(offset..offset + needed);

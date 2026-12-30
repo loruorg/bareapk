@@ -118,7 +118,7 @@ impl Sampling {
                 s.compare = s.compare.map(|_| self.compare);
             }
             gl::TEXTURE_MAX_ANISOTROPY_EXT => {
-                if !(v.float() >= 1.0) {
+                if v.float().is_nan() || v.float() < 1.0 {
                     return fail(gl::INVALID_VALUE);
                 }
                 self.anisotropy = v.float();
