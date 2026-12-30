@@ -1,0 +1,82 @@
+package com.bareapk.place;
+
+import android.app.Activity;
+import android.location.GnssStatus;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import java.util.Locale;
+
+/** Follows the position that a controller sets. */
+public class Place extends Activity {
+    private LocationManager manager;
+
+    private static void log(String text) {
+        Log.i("Place", text);
+    }
+
+    private static String text(Location at) {
+        return at == null ? "nowhere" : String.format(Locale.ROOT, "%s %.4f %.4f %.1f %.1f", at.getProvider(),
+                at.getLatitude(), at.getLongitude(), at.getAltitude(), at.getAccuracy());
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        manager = getSystemService(LocationManager.class);
+        log("on " + manager.isLocationEnabled() + " " + manager.isProviderEnabled("gps") + " "
+                + manager.getAllProviders().contains("gps"));
+        log("last " + text(manager.getLastKnownLocation("gps")));
+        try {
+            manager.getLastKnownLocation("moon");
+            log("moon");
+        } catch (IllegalArgumentException e) {
+            log("moon " + e.getMessage());
+        }
+        manager.registerGnssStatusCallback(getMainExecutor(), new GnssStatus.Callback() {
+            private boolean seen;
+
+            @Override
+            public void onStarted() {
+                log("receiver on");
+            }
+
+            @Override
+            public void onStopped() {
+                log("receiver off");
+            }
+
+            @Override
+            public void onFirstFix(int millis) {
+                log("fix");
+            }
+
+            @Override
+            public void onSatelliteStatusChanged(GnssStatus status) {
+                if (!seen) {
+                    log("satellites " + (status.getSatelliteCount() > 3) + " " + status.usedInFix(0));
+                }
+                seen = true;
+            }
+        });
+        LocationListener listener = new LocationListener() {
+            private int count;
+
+            @Override
+            public void onLocationChanged(Location at) {
+                log("at " + text(at) + " " + (System.currentTimeMillis() - at.getTime() < 10_000));
+                if (++count == 2) {
+                    manager.removeUpdates(this);
+                    log("last " + text(manager.getLastKnownLocation("network")));
+                }
+            }
+        };
+        // The second position is 2 km away, and the one between them is too near.
+        manager.requestLocationUpdates("gps", 0, 100, listener, Looper.getMainLooper());
+        new Handler(Looper.getMainLooper()).post(() -> log("ready"));
+    }
+}
