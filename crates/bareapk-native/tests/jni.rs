@@ -58,7 +58,11 @@ fn run(arguments: &[&str], checked: bool) -> Option<String> {
     for standard in [1, 2] {
         s.os.dup2(fd, standard, false).unwrap();
     }
-    s.os.set_crash_log(Box::new(|signal, report| eprintln!("signal {signal}\n{report}")));
+    // A crash after the end of the program counts too, for example when the threads end.
+    s.os.set_crash_log(Box::new(|signal, report| {
+        eprintln!("signal {signal}\n{report}");
+        std::process::abort();
+    }));
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     registry

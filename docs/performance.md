@@ -81,8 +81,10 @@ numbers are the best of 5 runs, in milliseconds.
 | `qsort` | 8.0 | 17.3 | 285.6 |
 | `malloc`, `strlen`, `snprintf` | 0.6 | 4.7 | 112.3 |
 
-A call from Java into a library of the app and back takes 75 ns, and so does a call from the library into Java. The C
-library and the linker of Android are ready after 11 ms.
+On an Apple M4 Max, where the code of the app is copied, the same parts take 0.8 to 1.8 times the native time.
+
+A call from Java into a library of the app and back takes 75 ns on the Ryzen, and so does a call from the library into
+Java. The C library and the linker of Android are ready after 11 ms.
 
 ## Measure it yourself
 

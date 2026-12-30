@@ -214,7 +214,7 @@ mod real {
         let mut wrong = std::collections::BTreeMap::<String, (usize, String)>::new();
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..rounds {
-            let all: Vec<_> = (0..2000).map(|_| good_instruction(&mut r, group)).collect();
+            let all: Vec<_> = (0..2000).map(|_| plain_instruction(&mut r, group)).collect();
             let batch = Batch::new(&all.iter().map(|a| a.0).collect::<Vec<_>>());
             seen.extend(all.iter().map(|(_, i)| kind_of(i)));
             for (k, (raw, inst)) in all.iter().enumerate() {

@@ -167,22 +167,25 @@ thread_local! {
     static OWNED: RefCell<Owned> = const { RefCell::new(Owned(vec![])) };
 }
 
-/// Guest contexts of this host thread, one for each session that it has worked for.
-struct Owned(Vec<*mut Thread>);
+/// Guest contexts of this host thread, one for each session that it has worked for, and whether they are the main thread.
+struct Owned(Vec<(*mut Thread, bool)>);
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        for t in self.0.drain(..) {
+        for (t, is_main) in self.0.drain(..) {
             // SAFETY: the pointer came from a box, and no call is active when the thread ends.
             let t = unsafe { Box::from_raw(t) };
-            t.detach();
+            // The main thread has nobody to return to. A process ends with it.
+            if !is_main {
+                t.detach();
+            }
         }
     }
 }
 
-fn own(process: &Arc<Process>, t: Thread) -> *mut Thread {
+fn own(process: &Arc<Process>, t: Thread, is_main: bool) -> *mut Thread {
     let p = Box::into_raw(Box::new(t));
-    OWNED.with_borrow_mut(|all| all.0.push(p));
+    OWNED.with_borrow_mut(|all| all.0.push((p, is_main)));
     CURRENT.set((Arc::as_ptr(process), p));
     p
 }
@@ -195,13 +198,13 @@ fn guest_thread(process: &Arc<Process>) -> Result<*mut Thread, NativeError> {
         return Ok(t);
     }
     // SAFETY: the pointers are valid until the thread ends.
-    let known = OWNED
-        .with_borrow(|all| all.0.iter().copied().find(|t| Arc::as_ptr(unsafe { (**t).process() }) == me));
+    let is_mine = |t: *mut Thread| Arc::as_ptr(unsafe { (*t).process() }) == me;
+    let known = OWNED.with_borrow(|all| all.0.iter().map(|(t, _)| *t).find(|t| is_mine(*t)));
     if let Some(t) = known {
         CURRENT.set((me, t));
         return Ok(t);
     }
-    process.attach().map(|t| own(process, t))
+    process.attach().map(|t| own(process, t, false))
 }
 
 /// The guest side of a runtime: finds native methods in the libraries of the app and runs them.
@@ -230,7 +233,7 @@ impl Jni {
                 vm.exit(code);
             }
         }));
-        own(&process, main);
+        own(&process, main, true);
         Ok(Jni { process, rt, libraries: library::Libraries::default() })
     }
 
