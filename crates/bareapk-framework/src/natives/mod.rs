@@ -1,6 +1,7 @@
 //! Native methods of `android.*`. One file for each area; each one adds itself in [`register`].
 
 mod animation;
+pub(crate) mod camera;
 pub(crate) mod content;
 mod database;
 pub(crate) mod graphics;
@@ -22,6 +23,7 @@ pub(crate) fn register(reg: &mut Registry) {
     util::register(reg);
     os::register(reg);
     text::register(reg);
+    camera::register(reg);
     content::register(reg);
     database::register(reg);
     graphics::register(reg);

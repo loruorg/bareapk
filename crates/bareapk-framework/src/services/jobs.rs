@@ -5,7 +5,6 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
-use bareapk_control::Network;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
 
@@ -133,7 +132,7 @@ impl Jobs {
             return Ok(());
         };
         let wants_network = int(env, job.info.get(env), "getNetworkType")? != NO_NETWORK;
-        if wants_network && self.session.options.network == Network::Off {
+        if wants_network && !super::network::is_online(env.vm().os()) {
             self.start_after(env, number, RETRY_NETWORK);
             return Ok(());
         }

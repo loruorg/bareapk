@@ -1,0 +1,233 @@
+package com.bareapk.player;
+
+import android.app.Activity;
+import android.media.AudioAttributes;
+import android.media.MediaDataSource;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.media.SoundPool;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.util.Arrays;
+
+/** Plays files that it makes itself, one step after the other. */
+public class Player extends Activity {
+    private static final int RATE = 22050;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private File sound;
+    private long started;
+
+    private static void log(String text) {
+        Log.i("Player", text);
+    }
+
+    private String near(long expected) {
+        long took = (System.nanoTime() - started) / 1_000_000;
+        return took >= expected * 7 / 10 && took <= expected * 3 + 300 ? "ok" : took + " for " + expected;
+    }
+
+    private void step(Step step) {
+        main.post(() -> {
+            try {
+                step.run();
+            } catch (Exception e) {
+                log("failed: " + e);
+            }
+        });
+    }
+
+    interface Step {
+        void run() throws Exception;
+    }
+
+    /** A tone in a WAV file. */
+    private byte[] tone(int ms) {
+        int frames = RATE * ms / 1000;
+        ByteBuffer b = ByteBuffer.allocate(44 + 2 * frames).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt(36 + 2 * frames).put("WAVEfmt ".getBytes()).putInt(16);
+        b.putShort((short) 1).putShort((short) 1).putInt(RATE).putInt(2 * RATE).putShort((short) 2).putShort((short) 16);
+        b.put("data".getBytes()).putInt(2 * frames);
+        for (int i = 0; i < frames; i++) b.putShort((short) (8000 * Math.sin(2 * Math.PI * 440 * i / RATE)));
+        return b.array();
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        step(() -> {
+            sound = new File(getFilesDir(), "tone.wav");
+            try (FileOutputStream out = new FileOutputStream(sound)) {
+                out.write(tone(400));
+            }
+            facts();
+            wrong();
+            whole();
+        });
+    }
+
+    private void facts() throws IOException {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        r.setDataSource(sound.getPath());
+        log("facts " + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) + " " + r.getEmbeddedPicture() + " "
+                + r.getFrameAtTime());
+        r.release();
+    }
+
+    private void wrong() throws IOException {
+        MediaPlayer p = new MediaPlayer();
+        try {
+            p.prepare();
+        } catch (IllegalStateException e) {
+            log("not ready");
+        }
+        File text = new File(getFilesDir(), "text.txt");
+        Files.write(text.toPath(), "this is no sound at all, but a text".getBytes());
+        p.reset();
+        p.setDataSource(text.getPath());
+        try {
+            p.prepare();
+        } catch (IOException e) {
+            log(e.getMessage());
+        }
+        p.release();
+        try {
+            p.isPlaying();
+        } catch (IllegalStateException e) {
+            log("released");
+        }
+    }
+
+    private void whole() throws IOException {
+        MediaPlayer p = new MediaPlayer();
+        p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
+        p.setDataSource(sound.getPath());
+        p.setOnErrorListener((m, what, extra) -> {
+            log("error " + what + " " + extra);
+            return true;
+        });
+        p.setOnPreparedListener(m -> {
+            log("prepared " + m.getDuration() + " at " + m.getCurrentPosition() + " size " + m.getVideoWidth() + " tracks "
+                    + m.getTrackInfo().length + " type " + m.getTrackInfo()[0].getTrackType() + " chosen "
+                    + m.getSelectedTrack(MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO));
+            started = System.nanoTime();
+            m.start();
+            log("playing " + m.isPlaying());
+        });
+        p.setOnCompletionListener(m -> {
+            log("completed in " + near(400) + " playing " + m.isPlaying() + " at " + Math.round(m.getCurrentPosition() / 50f) * 50);
+            step(() -> jump(m));
+        });
+        p.prepareAsync();
+    }
+
+    private void jump(MediaPlayer p) {
+        p.setOnSeekCompleteListener(m -> {
+            log("moved to " + m.getCurrentPosition() + " playing " + m.isPlaying());
+            started = System.nanoTime();
+            m.start();
+        });
+        p.setOnCompletionListener(m -> {
+            log("the rest in " + near(150));
+            step(() -> repeat(m));
+        });
+        p.seekTo(250);
+    }
+
+    private void repeat(MediaPlayer p) throws Exception {
+        p.setOnCompletionListener(m -> log("completed, but it repeats"));
+        p.setLooping(true);
+        p.setVolume(0.5f, 0.5f);
+        p.start();
+        Thread.sleep(1000);
+        int at = p.getCurrentPosition();
+        log("repeats " + p.isLooping() + " " + p.isPlaying() + " " + (at >= 0 && at <= 400 ? "ok" : "at " + at));
+        p.pause();
+        int still = p.getCurrentPosition();
+        Thread.sleep(50);
+        log("paused " + p.isPlaying() + " " + (p.getCurrentPosition() == still));
+        p.setOnPreparedListener(null);
+        p.stop();
+        p.prepare();
+        log("again at " + p.getCurrentPosition());
+        p.setOnErrorListener((m, what, extra) -> {
+            log("error " + what + " " + extra);
+            m.release();
+            step(this::follow);
+            return true;
+        });
+        p.stop();
+        p.start();
+    }
+
+    /** Two players without a gap, the second one from an object. */
+    private void follow() throws IOException {
+        byte[] data = tone(200);
+        MediaPlayer first = new MediaPlayer(), second = new MediaPlayer();
+        first.setDataSource(sound.getPath());
+        first.prepare();
+        second.setDataSource(new MediaDataSource() {
+            @Override
+            public int readAt(long position, byte[] buffer, int offset, int size) {
+                if (position >= data.length) return -1;
+                int count = (int) Math.min(size, data.length - position);
+                System.arraycopy(data, (int) position, buffer, offset, count);
+                return count;
+            }
+
+            @Override
+            public long getSize() {
+                return data.length;
+            }
+
+            @Override
+            public void close() {}
+        });
+        second.prepare();
+        log("object " + second.getDuration());
+        first.setNextMediaPlayer(second);
+        first.setOnCompletionListener(m -> log("first is over, second plays " + second.isPlaying()));
+        second.setOnCompletionListener(m -> {
+            log("second is over in " + near(600));
+            first.release();
+            m.release();
+            step(this::pool);
+        });
+        started = System.nanoTime();
+        first.start();
+    }
+
+    private void pool() {
+        SoundPool pool = new SoundPool.Builder().setMaxStreams(2).build();
+        int[] ids = new int[2];
+        pool.setOnLoadCompleteListener((p, id, status) -> {
+            log("loaded " + Arrays.binarySearch(ids, id) + " status " + (status == 0));
+            if (id == ids[0]) return;
+            int one = p.play(ids[0], 1, 1, 1, 0, 1);
+            int two = p.play(ids[0], 1, 1, 2, -1, 1.5f);
+            int three = p.play(ids[0], 1, 1, 1, 0, 1);
+            int four = p.play(ids[0], 1, 1, 0, 0, 1);
+            log("streams " + (one > 0) + (two > one) + (three > two) + " and none " + four);
+            p.autoPause();
+            p.autoResume();
+            p.setVolume(two, 0.2f, 0.2f);
+            p.stop(two);
+            log("unload " + p.unload(ids[0]) + " " + p.unload(ids[0]) + " play " + p.play(ids[0], 1, 1, 1, 0, 1));
+            p.release();
+            log("done");
+        });
+        ids[0] = pool.load(sound.getPath(), 1);
+        ids[1] = pool.load(new File(getFilesDir(), "text.txt").getPath(), 1);
+    }
+}

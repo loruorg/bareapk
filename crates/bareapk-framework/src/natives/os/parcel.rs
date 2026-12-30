@@ -181,6 +181,15 @@ impl Parcel {
         self.state.lock().take_bytes().map(<[u8]>::to_vec)
     }
 
+    pub fn write_text(&self, text: &str) {
+        self.state.lock().put_text16(Some(text.encode_utf16().collect()));
+    }
+
+    /// The whole content from the start on, without the position.
+    pub fn words(&self) -> Vec<i32> {
+        self.state.lock().data.as_chunks::<4>().0.iter().map(|w| i32::from_le_bytes(*w)).collect()
+    }
+
     pub fn write_binder(&self, env: &Env, binder: Ref) {
         // The handle is made first, because no lock may be held while the collector could run.
         let object = binder.non_null().map(|b| Object::Binder(Arc::new(env.global(b))));
