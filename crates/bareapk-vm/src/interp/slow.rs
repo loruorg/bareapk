@@ -24,7 +24,7 @@ impl Env {
     /// The method that runs now, and the position of its instruction.
     fn current(&self) -> (&'static Method, u32) {
         // SAFETY: the callers run inside of an activation.
-        unsafe { &*self.frame.get() }.place()
+        unsafe { &*self.frame.get() }.place(self.base)
     }
 
     pub(crate) fn current_class(&self) -> &'static Class {

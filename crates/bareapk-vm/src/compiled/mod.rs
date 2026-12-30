@@ -18,11 +18,13 @@
 pub mod helper;
 pub mod layout;
 mod lookup;
+mod memory;
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
+pub use memory::CodeMemory;
 
 use crate::class::{Class, Kind, Method};
 use crate::{Env, Vm};
@@ -40,36 +42,46 @@ pub trait Compiler: Send + Sync + 'static {
     fn threshold(&self) -> u32;
 }
 
-/// A number of a site with this bit is an index into [`CompiledCode::inlined`]. Without it, the number is the position in
-/// the code of the method.
+/// A number of a site with this bit is an index into [`MachineCode::inlined`]. Without it, the number is the position in the
+/// code of the method.
 pub const INLINED: u32 = 1 << 31;
 
 /// A place in a method whose code became part of another one.
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Inlined {
-    pub method: &'static Method,
+    /// [`Method::number`].
+    pub method: u32,
     pub pc: u32,
     /// The site of the call.
     pub caller: u32,
 }
 
-/// Machine code of a method or a loop.
-pub struct CompiledCode {
-    method: &'static Method,
+/// What the runtime knows about the machine code of a method or a loop. All places are offsets in the memory of the runtime,
+/// so the same words are right in each process that has the code at the same offset.
+#[repr(C)]
+pub struct Unit {
+    /// [`Method::number`].
+    method: u32,
+    /// Where the code starts. Zero until it is installed, like the next three.
+    entry: AtomicU32,
+    /// The way into the code of a method with the arguments in memory:
+    /// `extern "C" fn(&Env, &Method, words: *const u32, entry: usize) -> u64`. Loops have none.
+    enter: AtomicU32,
+    inlined: AtomicU32,
+    inlined_count: AtomicU32,
     /// How often the method had code before.
     version: u32,
-    made: OnceLock<Made>,
     /// How often the code had to look for something that was not known when it was made.
     misses: AtomicU32,
 }
 
 /// The result of a compilation.
-pub struct Made {
-    /// The address of the code.
-    pub entry: usize,
-    /// The way into the code of a method with the arguments in memory:
-    /// `extern "C" fn(&Env, &Method, words: *const u32, entry: usize) -> u64`. Loops have none.
-    pub enter: usize,
-    pub inlined: Vec<Inlined>,
+pub struct MachineCode<'a> {
+    pub bytes: &'a [u8],
+    /// The offset of the way in, see [`Unit`]. Zero for loops.
+    pub enter: u32,
+    pub inlined: &'a [Inlined],
 }
 
 /// A method and a position in it.
@@ -87,16 +99,24 @@ const ASKED: u32 = 1 << 30;
 type Enter = extern "C" fn(&Env, &Method, *const u32, usize) -> u64;
 type EnterLoop = extern "C" fn(&Env, *mut crate::interp::frame::Frame) -> u64;
 
-impl CompiledCode {
-    fn made(&self) -> &Made {
-        self.made.get().expect("code runs after it was installed")
+impl Unit {
+    /// The number for [`layout::FRAME_CODE`].
+    pub fn number(&self, vm: &Vm) -> u32 {
+        vm.space().offset_of(self)
     }
 
     /// The method and position of a site, and the site that called it if the method is a part of another one.
-    pub(crate) fn place(&self, site: u32) -> (Place, Option<u32>) {
-        match self.made().inlined.get((site & !INLINED) as usize).filter(|_| site & INLINED != 0) {
-            Some(i) => ((i.method, i.pc), Some(i.caller)),
-            None => ((self.method, site), None),
+    pub(crate) fn place(&self, base: *mut u8, site: u32) -> (Place, Option<u32>) {
+        // SAFETY: a unit has the numbers of methods, and its table lies behind its code as long as the code is there.
+        unsafe {
+            let method = |number: u32| &*base.add(number as usize).cast::<Method>();
+            let index = site & !INLINED;
+            if site & INLINED == 0 || index >= self.inlined_count.load(Relaxed) {
+                return ((method(self.method), site), None);
+            }
+            let table = base.add(self.inlined.load(Relaxed) as usize).cast::<Inlined>();
+            let i = table.add(index as usize).read();
+            ((method(i.method), i.pc), Some(i.caller))
         }
     }
 }
@@ -108,26 +128,67 @@ impl Vm {
         self.compiler.set(Box::new(compiler)).is_ok()
     }
 
-    /// A description of code that will exist soon. The code itself names its address, see [`layout::FRAME_CODE`].
-    pub fn new_code(&self, method: &'static Method) -> &'static CompiledCode {
-        // SAFETY: only code that lives as long as the runtime is stored.
-        let version = unsafe { method.code.load(Acquire).as_ref() }.map_or(0, |c| c.version + 1);
-        self.keep(CompiledCode { method, version, made: OnceLock::new(), misses: AtomicU32::new(0) })
+    /// The memory for machine code that this process makes.
+    pub fn code_memory(&self) -> &Arc<CodeMemory> {
+        &self.code_memory
+    }
+
+    fn unit_at(&self, number: u32) -> Option<&'static Unit> {
+        // SAFETY: the callers pass zero or the number of a unit, and units live as long as the runtime.
+        (number != 0).then(|| unsafe { &*self.space().at(number).cast::<Unit>() })
+    }
+
+    /// A description of code that will exist soon. The code itself has its number, see [`layout::FRAME_CODE`].
+    pub fn new_unit(&self, method: &'static Method) -> &'static Unit {
+        let version = self.unit_at(method.unit.load(Acquire)).map_or(0, |u| u.version + 1);
+        let zero = || AtomicU32::new(0);
+        let unit = Unit {
+            method: method.id,
+            entry: zero(),
+            enter: zero(),
+            inlined: zero(),
+            inlined_count: zero(),
+            version,
+            misses: zero(),
+        };
+        &self.keep_all(vec![unit])[0]
+    }
+
+    fn place_code(&self, unit: &Unit, code: &MachineCode) -> std::io::Result<u32> {
+        let mut bytes = code.bytes.to_vec();
+        bytes.resize(bytes.len().next_multiple_of(align_of::<Inlined>()), 0);
+        let table = bytes.len() as u32;
+        for i in code.inlined {
+            [i.method, i.pc, i.caller].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
+        }
+        let entry = self.code_memory.add(&bytes)?;
+        unit.enter.store(code.enter, Relaxed);
+        unit.inlined.store(entry + table, Relaxed);
+        unit.inlined_count.store(code.inlined.len() as u32, Relaxed);
+        unit.entry.store(entry, Relaxed);
+        Ok(entry)
     }
 
     /// Lets all threads use the machine code of a method from their next call on.
-    pub fn install(&self, code: &'static CompiledCode, made: Made) {
-        let method = code.method;
-        let entry = code.made.get_or_init(|| made).entry;
-        method.code.store(std::ptr::from_ref(code).cast_mut(), Release);
-        method.compiled.store(entry as u64, Release);
+    pub fn install(&self, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
+        let entry = self.place_code(unit, code)?;
+        let method = self.method_at(unit.method);
+        method.unit.store(unit.number(self), Release);
+        method.compiled.store(entry, Release);
         method.kind.store(Kind::Compiled as u8, Release);
+        Ok(())
     }
 
     /// Lets activations that are in the loop at `pc` go on in machine code.
-    pub fn install_loop(&self, pc: u32, code: &'static CompiledCode, made: Made) {
-        code.made.get_or_init(|| made);
-        self.loops.lock().unwrap_or_else(|e| e.into_inner()).insert((code.method.id, pc), Some(code));
+    pub fn install_loop(&self, pc: u32, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
+        self.place_code(unit, code)?;
+        self.loops.lock().unwrap_or_else(|e| e.into_inner()).insert((unit.method, pc), Some(unit));
+        Ok(())
+    }
+
+    fn method_at(&self, number: u32) -> &'static Method {
+        // SAFETY: the callers pass the number of a method, and methods live as long as the runtime.
+        unsafe { &*self.space().at(number).cast::<Method>() }
     }
 
     /// The method of `StringFactory` that does the work of a constructor of `String`, if it can be called.
@@ -152,22 +213,20 @@ impl Env {
     pub(crate) fn run_compiled(&self, m: &'static Method, words: *const u32) -> u64 {
         // SAFETY: the kind of the method says that both pointers are set. The words are the arguments that it takes.
         unsafe {
-            let code = (*m.code.load(Acquire)).made();
-            let enter: Enter = std::mem::transmute::<usize, Enter>(code.enter);
-            enter(self, m, words, code.entry)
+            let unit = &*self.at(m.unit.load(Acquire)).cast::<Unit>();
+            let enter = self.at(unit.enter.load(Relaxed));
+            let enter: Enter = std::mem::transmute::<*mut u8, Enter>(enter);
+            enter(self, m, words, self.at(unit.entry.load(Relaxed)) as usize)
         }
     }
 
     /// Goes on in machine code with an activation of the interpreter. When it comes back, the activation is over, but still
     /// linked.
-    pub(crate) fn run_loop(
-        &self,
-        frame: *mut crate::interp::frame::Frame,
-        code: &'static CompiledCode,
-    ) -> u64 {
+    pub(crate) fn run_loop(&self, frame: *mut crate::interp::frame::Frame, code: &'static Unit) -> u64 {
         // SAFETY: the compiler made the code for this method and position, and the registers follow the frame.
         unsafe {
-            let enter: EnterLoop = std::mem::transmute::<usize, EnterLoop>(code.made().entry);
+            let enter: EnterLoop =
+                std::mem::transmute::<*mut u8, EnterLoop>(self.at(code.entry.load(Relaxed)));
             enter(self, frame)
         }
     }
@@ -195,7 +254,7 @@ impl Env {
     /// Notes a method that goes back to `pc`. If there is machine code for the rest of it, the result says so.
     #[cold]
     #[inline(never)]
-    pub(crate) fn note_loop(&self, m: &'static Method, pc: u32) -> Option<&'static CompiledCode> {
+    pub(crate) fn note_loop(&self, m: &'static Method, pc: u32) -> Option<&'static Unit> {
         self.note_call(m);
         let compiler = self.vm().compiler.get()?;
         let find = || self.vm().loops.lock().unwrap_or_else(|e| e.into_inner()).get(&(m.id, pc)).copied();
@@ -218,12 +277,12 @@ impl Env {
     pub(crate) fn note_miss(&self) {
         // SAFETY: the callers run inside of an activation.
         let frame = unsafe { &*self.frame.get() };
-        if let Some((code, _)) = frame.compiled()
-            && code.misses.fetch_add(1, Relaxed) == MANY_MISSES
-            && code.version < MANY_VERSIONS
+        if let Some((unit, _)) = frame.compiled(self.base)
+            && unit.misses.fetch_add(1, Relaxed) == MANY_MISSES
+            && unit.version < MANY_VERSIONS
             && let Some(compiler) = self.vm().compiler.get()
         {
-            compiler.request(self, code.method, None);
+            compiler.request(self, self.vm().method_at(unit.method), None);
         }
     }
 

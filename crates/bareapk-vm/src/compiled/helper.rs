@@ -103,8 +103,8 @@ helpers! {
     HANDLER = |env, site: u32| -> u64 {
         let exception = env.exception();
         // SAFETY: the caller has linked its frame.
-        let Some((code, _)) = unsafe { &*env.frame.get() }.compiled() else { return u32::MAX.into() };
-        let (method, pc) = code.place(site).0;
+        let Some((unit, _)) = unsafe { &*env.frame.get() }.compiled(env.base) else { return u32::MAX.into() };
+        let (method, pc) = unit.place(env.base, site).0;
         match handler(env, method, pc, env.class_of_static(exception), exception) {
             Some((n, _)) => {
                 env.exception.set(Ref::NULL);

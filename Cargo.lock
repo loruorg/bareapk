@@ -398,8 +398,6 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -9,7 +9,7 @@
 //! 4. `translate` makes Cranelift's instructions. What the runtime does not know yet, such as a field that no code has
 //!    used so far, becomes a call of the runtime. There are no assumptions that can turn out wrong later, so machine code
 //!    never has to give an activation back to the interpreter.
-//! 5. The code goes to `memory`, and the runtime sends the next calls there. An activation that is in a loop enters the
+//! 5. The code goes to the memory of the runtime for it, and the runtime sends the next calls there. An activation that is in a loop enters the
 //!    code of the loop when it comes to its head.
 
 /// The parts for processors that Cranelift knows.
@@ -19,7 +19,7 @@ macro_rules! parts {
         mod $name;
     )* };
 }
-parts! { compile facts flow known memory operands plan queue shape translate }
+parts! { compile facts flow known operands plan queue shape translate }
 
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
 mod tests;
