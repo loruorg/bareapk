@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::{events, requests, values};
-use super::{Core, Document, Own, Place, State};
+use super::super::{events, requests};
+use super::{Core, Document, Own, State};
 use crate::page::*;
 
 impl Core {
@@ -28,7 +28,10 @@ impl Core {
             let mut state = self.state.lock();
             let entry = state.entries.get(state.current).map(|(id, _)| *id);
             if let Some(id) = entry {
-                state.own = Some(Own::Entry(id));
+                state.own = Some(match state.forms.get(&id).and_then(|form| form.body.clone()) {
+                    Some(body) => Own::Post { body, entry },
+                    None => Own::Entry(id),
+                });
             }
             state.place.clone()
         };
@@ -46,11 +49,10 @@ impl Page for Core {
     fn load(&self, load: Load) {
         self.need(move |me, place| match load {
             Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
-                let params = json!({ "expression": decode_percent(&url[11..]), "userGesture": true });
-                me.in_turn(place, |_, place| place.send("Runtime.evaluate", params));
+                me.run_script(place, decode_percent(&url[11..]), None);
             }
             Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }),
-            Load::Post { url, body } => me.navigate(place, &url, Own::Post(body)),
+            Load::Post { url, body } => me.navigate(place, &url, Own::Post { body: Arc::new(body), entry: None }),
             Load::Data { body, mime, base, history } => {
                 let shown = history.unwrap_or_else(|| "about:blank".into());
                 me.load_data(place, Document { body: Arc::new(body), mime, shown }, base);
@@ -62,7 +64,7 @@ impl Page for Core {
         self.need(|me, _| {
             let is_form = {
                 let state = me.state.lock();
-                state.entries.get(state.current).is_some_and(|(id, _)| state.posts.contains(id))
+                state.entries.get(state.current).is_some_and(|(id, _)| state.forms.contains_key(id))
             };
             if !is_form {
                 return me.load_again();
@@ -188,15 +190,7 @@ impl Page for Core {
     }
 
     fn evaluate(&self, script: String, reply: Option<Reply<String>>) {
-        let work = move |_: &Self, place: &Place| {
-            let params = json!({ "expression": script, "returnByValue": true, "userGesture": true });
-            place.ask("Runtime.evaluate", params, move |outcome| {
-                let Some(reply) = reply else { return };
-                let value = outcome.ok().filter(|o| o["exceptionDetails"].is_null());
-                reply(value.map_or("null".into(), |o| values::as_result(&o["result"]["value"])));
-            });
-        };
-        self.need(move |me, place| me.in_turn(place, work));
+        self.need(move |me, place| me.run_script(place, script, reply));
     }
 
     fn add_object(&self, name: String, id: u64, methods: Vec<String>) {

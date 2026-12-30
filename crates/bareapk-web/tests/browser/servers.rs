@@ -170,8 +170,11 @@ fn cookies_of_other_sites_need_a_permission() {
                 port => {
                     // The page is of one site, and its scripts are of the other.
                     let other = format!("http://localhost:{}", port.trim_start_matches('/'));
-                    let page =
-                        format!("<script src={other}/set.js></script><script src={other}/tell.js></script>");
+                    let page = format!(
+                        "<script>const load = (name, then) => {{ const script = document.createElement('script');\
+                         script.src = '{other}/' + name; script.onload = then; document.head.append(script) }};\
+                         load('set.js', () => load('tell.js'))</script>"
+                    );
                     http("200 OK", "Content-Type: text/html\r\n", &page)
                 }
             }

@@ -1,21 +1,26 @@
-//! A page in the browser: what a person does with it.
+//! A page in the browser: what a person does with it, and the scripts of the embedder.
 //!
-//! Each call to an object of the embedder makes a script stand still. In that time the browser throws away all input for the
-//! page, and it runs other scripts in the middle of the one that waits, which no page expects. So both wait here until the
-//! page can take them, in the order in which they came.
+//! While a script of the page waits for an object of the embedder, the browser throws input away, and it runs other scripts in
+//! the middle of the one that waits. So both wait here until the page can take them, in the order in which they came.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::page::{Core, Place};
-use crate::page::{Event, Finger, Input, Key, TouchAction};
+use super::calls::Calls;
+use super::page::{Core, Place, State};
+use super::values;
+use crate::page::{Event, Finger, Input, Key, Reply, TouchAction};
 
 /// How long a page may take over one thing before the next one goes to it all the same.
 const LIMIT: Duration = Duration::from_secs(1);
 
-type Work = Box<dyn FnOnce(&Core, &Place) + Send>;
+/// How long the scripts of a page wait for objects in the way that keeps the input, after something that a person did. A tap
+/// can become a click some time after the finger has left the page.
+const HURRY: Duration = Duration::from_secs(2);
 
 enum Order {
     /// Goes to the browser as if a person had done it.
@@ -31,8 +36,17 @@ enum Order {
     /// Goes to `agent.js`, because the browser has no order for it.
     Agent(String),
     FinishComposing,
-    /// Scripts of the embedder.
-    Work(Work),
+    /// Tells the scripts that a person uses the page.
+    Hurry,
+    Script(Script),
+}
+
+/// A script of the embedder.
+struct Script {
+    /// Its place among the others.
+    turn: u64,
+    text: String,
+    reply: Option<Reply<String>>,
 }
 
 impl Order {
@@ -41,8 +55,8 @@ impl Order {
         match self {
             Self::Give { method: "Input.dispatchTouchEvent", params } => params["type"] == "touchEnd",
             Self::Give { method, .. } => *method != "Input.dispatchMouseEvent",
-            Self::Work(_) => false,
-            Self::Key { .. } | Self::Agent(_) | Self::FinishComposing => true,
+            Self::Script(_) => false,
+            Self::Key { .. } | Self::Agent(_) | Self::FinishComposing | Self::Hurry => true,
         }
     }
 
@@ -61,7 +75,8 @@ impl Order {
 #[derive(Default)]
 pub(super) struct Inputs {
     waiting: VecDeque<Order>,
-    is_stopped: bool,
+    /// When the scripts of the page heard that a person uses it.
+    hurried: Option<Instant>,
     /// The number of the order with which the page is busy.
     under_way: Option<u64>,
     count: u64,
@@ -75,12 +90,31 @@ impl Inputs {
         }
     }
 
+    /// Puts a script back that came in the middle of another one. Those that were sent before it are in front of it.
+    fn put_back(&mut self, script: Script) {
+        let is_before = |order: &Order| matches!(order, Order::Script(other) if other.turn < script.turn);
+        let at = self.waiting.iter().position(|order| !is_before(order)).unwrap_or(self.waiting.len());
+        self.waiting.insert(at, Order::Script(script));
+    }
+
+    /// Another document has not heard that a person uses it.
+    pub fn forget_hurry(&mut self) {
+        self.hurried = None;
+    }
+
     /// The next order for the page, if it can take one, and its number if the others have to wait for it.
-    fn next(&mut self) -> Option<(Order, Option<u64>)> {
-        if self.is_stopped || self.under_way.is_some() {
+    fn next(&mut self, calls: &Calls, now: Instant) -> Option<(Order, Option<u64>)> {
+        if !calls.is_free() || self.under_way.is_some() {
             return None;
         }
-        let order = self.waiting.pop_front()?;
+        let is_input = !matches!(self.waiting.front()?, Order::Script(_));
+        let has_heard = self.hurried.is_some_and(|at| now < at + HURRY / 2);
+        let order = if is_input && !has_heard && !calls.callers.is_empty() {
+            self.hurried = Some(now);
+            Order::Hurry
+        } else {
+            self.waiting.pop_front()?
+        };
         if order.runs_scripts() {
             self.count += 1;
             self.under_way = Some(self.count);
@@ -99,12 +133,11 @@ impl Inputs {
 }
 
 impl Core {
-    /// A script of the page stands still, or goes on.
-    pub(super) fn set_stopped(&self, is_stopped: bool) {
+    /// Sends what waits, if the page can take it now.
+    pub(super) fn go_on(&self) {
         let can_go_on = {
-            let mut state = self.state.lock();
-            state.inputs.is_stopped = is_stopped;
-            !is_stopped && !state.inputs.waiting.is_empty()
+            let state = self.state.lock();
+            state.calls.is_free() && !state.inputs.waiting.is_empty()
         };
         if can_go_on {
             self.when_there(|me, place| me.give_waiting(place));
@@ -119,7 +152,11 @@ impl Core {
 
     fn give_waiting(&self, place: &Place) {
         loop {
-            let next = self.state.lock().inputs.next();
+            let next = {
+                let mut state = self.state.lock();
+                let State { inputs, calls, .. } = &mut *state;
+                inputs.next(calls, Instant::now())
+            };
             let Some((order, number)) = next else { return };
             if number.is_some() {
                 let me = self.me.clone();
@@ -161,7 +198,8 @@ impl Core {
                     me.done(number);
                 }
             }),
-            Order::Work(work) => work(self, place),
+            Order::Hurry => self.hurry(place, number),
+            Order::Script(script) => self.evaluate_now(place, script),
             // The same text is written in place of what is composed.
             Order::FinishComposing => self.ask_agent("bareapk.composed()".into(), move |text| {
                 let Some(me) = me.upgrade() else { return };
@@ -173,10 +211,61 @@ impl Core {
         }
     }
 
-    /// Runs work when no script of the page stands still, after all that waits already.
-    pub(super) fn in_turn(&self, place: &Place, work: impl FnOnce(&Self, &Place) + Send + 'static) {
-        self.state.lock().inputs.add(Order::Work(Box::new(work)));
+    fn hurry(&self, place: &Place, number: Option<u64>) {
+        let (key, callers) = {
+            let state = self.state.lock();
+            (state.key.clone(), state.calls.callers.clone())
+        };
+        let left = Arc::new(AtomicUsize::new(callers.len()));
+        for context in callers {
+            let (me, left) = (self.me.clone(), left.clone());
+            let script = format!("globalThis.{key}?.hurry({})", HURRY.as_millis());
+            let params = json!({ "expression": script, "contextId": context, "silent": true });
+            place.ask("Runtime.evaluate", params, move |_| {
+                let is_last = left.fetch_sub(1, Ordering::AcqRel) == 1;
+                if let Some(me) = me.upgrade().filter(|_| is_last) {
+                    me.done(number);
+                }
+            });
+        }
+    }
+
+    /// Runs a script of the embedder in its turn. `reply` gets its result as JSON.
+    pub(super) fn run_script(&self, place: &Place, text: String, reply: Option<Reply<String>>) {
+        {
+            let inputs = &mut self.state.lock().inputs;
+            inputs.count += 1;
+            let turn = inputs.count;
+            inputs.add(Order::Script(Script { turn, text, reply }));
+        }
         self.give_waiting(place);
+    }
+
+    fn evaluate_now(&self, place: &Place, script: Script) {
+        let (key, has_objects) = {
+            let state = self.state.lock();
+            (state.key.clone(), !state.objects.is_empty())
+        };
+        // A call can begin while the script is on its way. The rule for the whole script must stay its first statement.
+        let has_rule = ["'use strict'", "\"use strict\""].iter().any(|r| script.text.trim_start().starts_with(r));
+        let guard = if has_objects && !has_rule {
+            format!("if(globalThis.{key}?.isAsking)throw'{key}';")
+        } else {
+            String::new()
+        };
+        let text = format!("{guard}{}", script.text);
+        let params = json!({ "expression": text, "returnByValue": true, "userGesture": true });
+        let me = self.me.clone();
+        place.ask("Runtime.evaluate", params, move |outcome| {
+            let is_early = outcome.as_ref().is_ok_and(|o| o["exceptionDetails"]["exception"]["value"] == *key);
+            if is_early && let Some(me) = me.upgrade() {
+                me.state.lock().inputs.put_back(script);
+                return me.go_on();
+            }
+            let Some(reply) = script.reply else { return };
+            let value = outcome.ok().filter(|o| o["exceptionDetails"].is_null());
+            reply(value.map_or("null".into(), |o| values::as_result(&o["result"]["value"])));
+        });
     }
 
     pub(super) fn send_input(&self, place: &Place, input: Input) {
@@ -266,8 +355,8 @@ mod tests {
     }
 
     /// Everything that goes out now, in short.
-    fn sent(inputs: &mut Inputs) -> Vec<String> {
-        std::iter::from_fn(|| inputs.next())
+    fn sent(inputs: &mut Inputs, calls: &Calls) -> Vec<String> {
+        std::iter::from_fn(|| inputs.next(calls, Instant::now()))
             .map(|(order, _)| match order {
                 Order::Give { params, .. } => {
                     let word = params["type"].as_str().or(params["text"].as_str()).unwrap_or_default();
@@ -279,7 +368,8 @@ mod tests {
                 Order::Key { id, .. } => format!("key {id}"),
                 Order::Agent(script) => script,
                 Order::FinishComposing => "finish".into(),
-                Order::Work(_) => "work".into(),
+                Order::Hurry => "hurry".into(),
+                Order::Script(script) => script.text,
             })
             .collect()
     }
@@ -288,33 +378,60 @@ mod tests {
         orders(input, 2.0).into_iter().for_each(|order| inputs.add(order));
     }
 
+    fn script(turn: u64, text: &str) -> Script {
+        Script { turn, text: text.into(), reply: None }
+    }
+
     #[test]
     fn a_tap_waits_for_the_words_before_it() {
-        let mut inputs = Inputs::default();
+        let (mut inputs, calls) = (Inputs::default(), Calls::default());
         add(&mut inputs, Input::Text("a".into()));
         add(&mut inputs, Input::Select { start: 0, end: 1 });
         add(&mut inputs, touch(TouchAction::Down, 8.0));
         add(&mut inputs, touch(TouchAction::Up, 8.0));
         add(&mut inputs, Input::Text("b".into()));
-        assert_eq!(sent(&mut inputs), ["a"]);
+        assert_eq!(sent(&mut inputs, &calls), ["a"]);
         assert!(!inputs.done(7) && inputs.done(1));
-        assert_eq!(sent(&mut inputs), ["bareapk.select(0,1)"]);
+        assert_eq!(sent(&mut inputs, &calls), ["bareapk.select(0,1)"]);
         assert!(inputs.done(2));
-        assert_eq!(sent(&mut inputs), ["touchStart 4", "touchEnd"]);
+        assert_eq!(sent(&mut inputs, &calls), ["touchStart 4", "touchEnd"]);
         assert!(inputs.done(3));
-        assert_eq!(sent(&mut inputs), ["b"]);
+        assert_eq!(sent(&mut inputs, &calls), ["b"]);
         assert!(!inputs.done(4));
     }
 
     #[test]
     fn a_page_that_stands_still_gets_only_the_last_move() {
-        let mut inputs = Inputs { is_stopped: true, ..Inputs::default() };
+        let mut inputs = Inputs::default();
+        let mut calls = Calls { is_paused: true, ..Calls::default() };
         for (action, x) in [(TouchAction::Down, 2.0), (TouchAction::Move, 4.0), (TouchAction::Move, 6.0)] {
             add(&mut inputs, touch(action, x));
         }
         add(&mut inputs, touch(TouchAction::Up, 6.0));
-        assert!(sent(&mut inputs).is_empty());
-        inputs.is_stopped = false;
-        assert_eq!(sent(&mut inputs), ["touchStart 1", "touchMove 3", "touchEnd"]);
+        assert!(sent(&mut inputs, &calls).is_empty());
+        calls.is_paused = false;
+        assert_eq!(sent(&mut inputs, &calls), ["touchStart 1", "touchMove 3", "touchEnd"]);
+    }
+
+    #[test]
+    fn a_page_that_calls_hears_of_a_person_first() {
+        let (mut inputs, mut calls) = (Inputs::default(), Calls::default());
+        calls.callers.insert(5);
+        inputs.add(Order::Script(script(1, "one")));
+        assert_eq!(sent(&mut inputs, &calls), ["one"]);
+        add(&mut inputs, touch(TouchAction::Down, 2.0));
+        assert_eq!(sent(&mut inputs, &calls), ["hurry"]);
+        assert!(inputs.done(1));
+        assert_eq!(sent(&mut inputs, &calls), ["touchStart 1"]);
+    }
+
+    #[test]
+    fn scripts_keep_their_order() {
+        let mut inputs = Inputs::default();
+        inputs.add(Order::Script(script(4, "four")));
+        inputs.put_back(script(1, "one"));
+        inputs.put_back(script(3, "three"));
+        inputs.put_back(script(2, "two"));
+        assert_eq!(sent(&mut inputs, &Calls::default()), ["one", "two", "three", "four"]);
     }
 }

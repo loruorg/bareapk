@@ -11,6 +11,7 @@ use bareapk_gfx::bitmap::Bitmap;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use super::calls::Calls;
 use super::cdp::Outcome;
 use super::input::Inputs;
 use super::setup::css_size;
@@ -46,7 +47,11 @@ pub(super) enum Own {
     Url {
         headers: Headers,
     },
-    Post(Vec<u8>),
+    /// Sends a form, for the first time or again for an entry of the history.
+    Post {
+        body: Arc<Vec<u8>>,
+        entry: Option<i64>,
+    },
     Data(Document),
     /// The entry of the history that is loaded again.
     Entry(i64),
@@ -71,12 +76,11 @@ pub(super) struct Channels {
     pub answers: HashMap<u64, (i64, u64)>,
 }
 
-/// A call of a script that waits for its answer.
-#[derive(Default)]
-pub(super) struct Waiting {
-    /// Where the script has stopped.
-    pub frame: Option<String>,
-    pub answer: Option<String>,
+/// Something that was sent with a request for a document.
+#[derive(Clone)]
+pub(super) struct Form {
+    /// What the embedder has sent. The browser itself knows what a page has sent.
+    pub body: Option<Arc<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -100,12 +104,12 @@ pub(super) struct State {
     pub documents: HashMap<i64, Document>,
     /// The entry of the empty page with which each window begins.
     pub first_entry: Option<i64>,
-    /// Entries that are answers to a form, which would be sent again with them.
-    pub posts: HashSet<i64>,
-    /// Whether the document on its way is one.
-    pub sends_form: bool,
+    /// Forms that would be sent again with their entries in the history.
+    pub forms: HashMap<i64, Form>,
+    /// The one that is sent for the document on its way.
+    pub form: Option<Form>,
     /// The same for the document that has come, until its entry is known.
-    pub arrived_form: Option<bool>,
+    pub arrived_form: Option<Option<Form>>,
     pub entries: Vec<(i64, Entry)>,
     pub current: usize,
     /// Address of the document as the embedder sees it.
@@ -129,10 +133,7 @@ pub(super) struct State {
     pub agent: Option<i64>,
     pub main: Option<i64>,
     pub channels: Channels,
-    /// A call of a script that has not stopped yet, with its number. Without a call, the script asks for its answer again.
-    pub called: Option<(String, Option<ObjectCall>)>,
-    /// Calls whose scripts wait.
-    pub calls: HashMap<String, Waiting>,
+    pub calls: Calls,
     pub inputs: Inputs,
     /// Events wait until the scripts for a new document have run.
     pub is_greeting: bool,
@@ -436,7 +437,7 @@ impl Core {
 
     /// Calls a function of `objects.js` in a frame.
     fn call_objects(&self, context: Option<i64>, call: String) {
-        let work = move |me: &Self, place: &Place| {
+        self.when_there(move |me, place| {
             let (key, context) = {
                 let state = me.state.lock();
                 (state.key.clone(), context.or(state.main))
@@ -446,8 +447,7 @@ impl Core {
                 params["contextId"] = context.into();
             }
             place.send("Runtime.evaluate", params);
-        };
-        self.when_there(move |me, place| me.in_turn(place, work));
+        });
     }
 
     /// Answers a question that `objects.js` asked.

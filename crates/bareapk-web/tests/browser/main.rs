@@ -250,7 +250,26 @@ fn a_page_that_calls_all_the_time_gets_taps() {
         std::thread::sleep(Duration::from_millis(23));
     }
     std::thread::sleep(Duration::from_millis(400));
-    eprintln!("  logged taps {}", s.evaluate("seen"));
+    assert_eq!(s.evaluate("seen"), "[60,60,60]");
+}
+
+/// While somebody uses a page, its scripts wait for objects in another way, which the rules of a page can forbid.
+#[test]
+fn calls_after_a_tap_have_their_answers() {
+    for rule in ["", "<meta http-equiv=Content-Security-Policy content=\"connect-src 'none'\">"] {
+        let Some(mut s) = open(|_| {}) else { return };
+        s.page.add_object("App".into(), 7, vec!["add".into(), "slow".into(), "fail".into()]);
+        s.show(&format!(
+            "{rule}<body style='height:100vh'><script>all = [App.add()]; onclick = () => {{\
+             all.push(App.add(1), App.slow(), App.add(1, 2)); try {{ App.fail() }} catch (e) {{ all.push(e.message) }} }}</script>"
+        ));
+        for n in 1..4 {
+            s.tap(400.0, 300.0);
+            s.until("all.length", &(1 + 4 * n).to_string());
+        }
+        let one = ",1.5,null,2.5,\"no good\"";
+        assert_eq!(s.evaluate("all"), format!("[0.5{}]", one.repeat(3)));
+    }
 }
 
 #[test]

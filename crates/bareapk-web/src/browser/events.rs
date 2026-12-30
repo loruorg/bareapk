@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::calls::Calls;
 use super::cdp::read;
 use super::frames::Packed;
 use super::input::Inputs;
@@ -165,12 +166,11 @@ impl Core {
             if let (Some(document), Some(id)) = (state.arriving.take(), current_id) {
                 state.documents.insert(id, document);
             }
-            if let (Some(is_form), Some(id)) = (state.arrived_form.take(), current_id) {
-                if is_form {
-                    state.posts.insert(id);
-                } else {
-                    state.posts.remove(&id);
-                }
+            if let (Some(form), Some(id)) = (state.arrived_form.take(), current_id) {
+                match form {
+                    Some(form) => state.forms.insert(id, form),
+                    None => state.forms.remove(&id),
+                };
             }
             let first = state.first_entry;
             let list = history["entries"].as_array().into_iter().flatten();
@@ -190,7 +190,7 @@ impl Core {
             state.current = position.unwrap_or(state.entries.len().saturating_sub(1));
             let ids: Vec<i64> = state.entries.iter().map(|(id, _)| *id).collect();
             state.documents.retain(|id, _| ids.contains(id));
-            state.posts.retain(|id| ids.contains(id));
+            state.forms.retain(|id, _| ids.contains(id));
             Event::History {
                 entries: state.entries.iter().map(|(_, e)| e.clone()).collect(),
                 current: state.current,
@@ -205,7 +205,7 @@ impl Core {
         let had = {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
-            state.inputs = Inputs::default();
+            (state.inputs, state.calls) = (Inputs::default(), Calls::default());
             state.place.take().is_some()
         };
         if had {
@@ -221,11 +221,8 @@ impl Core {
             "Page.screencastFrame" => self.frame(params),
             "Fetch.requestPaused" => self.paused(params),
             "Runtime.bindingCalled" => self.told(params),
-            "Debugger.paused" => {
-                self.set_stopped(true);
-                self.stopped(params);
-            }
-            "Debugger.resumed" => self.set_stopped(false),
+            "Debugger.paused" => self.stopped(params),
+            "Debugger.resumed" => self.goes_on(),
             // It comes for each script, and nobody needs it.
             "Debugger.scriptParsed" => {}
             _ => {
@@ -273,9 +270,10 @@ impl Core {
                 let mut state = self.state.lock();
                 (state.agent, state.main) = (None, None);
                 state.channels.answers.clear();
+                // Scripts that waited are gone with their page.
+                state.calls = Calls::default();
                 drop(state);
-                // A script that stood still is gone with its page.
-                self.set_stopped(false);
+                self.go_on();
             }
             "Runtime.executionContextDestroyed" => {
                 let id = value["executionContextId"].as_i64();
@@ -286,6 +284,9 @@ impl Core {
                 if state.main == id {
                     state.main = None;
                 }
+                state.calls.forget(id.unwrap_or_default());
+                drop(state);
+                self.go_on();
             }
             "Page.frameNavigated" => self.navigated(&place, &value["frame"]),
             "Page.navigatedWithinDocument" if is_main => {
@@ -378,7 +379,7 @@ impl Core {
             let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
             state.own = None;
             state.pending = None;
-            state.arrived_form = Some(state.sends_form);
+            state.arrived_form = Some(state.form.take());
             state.asked_by_proxy.clear();
             state.refused.clear();
             // A document from memory without an address of its own.

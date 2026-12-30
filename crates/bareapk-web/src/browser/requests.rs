@@ -6,8 +6,9 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::calls;
 use super::cdp::read;
-use super::page::{Core, Document, Own, Place, can_navigate};
+use super::page::{Core, Document, Form, Own, Place, can_navigate};
 use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
 use crate::url::{decode_percent, scheme};
 
@@ -154,7 +155,7 @@ enum Source {
     /// A script of a document from a file.
     Script,
     /// The embedder, with the body of a form. The browser only knows that it should go to the address.
-    Post(Vec<u8>),
+    Post(Arc<Vec<u8>>),
 }
 
 /// The browser asks a server whether a script may send this request.
@@ -247,6 +248,9 @@ impl Core {
         if paused.response_status_code.is_some() || paused.response_error_reason.is_some() {
             return self.answered(&place, paused);
         }
+        if let Some(call) = paused.request.url.strip_prefix(calls::ADDRESS) {
+            return self.call_waits(call, paused.request_id);
+        }
         let is_document = paused.resource_type == "Document";
         let is_main_frame = is_document && paused.frame_id == place.target;
         let is_redirect = paused.redirected_request_id.is_some();
@@ -279,7 +283,11 @@ impl Core {
         {
             let mut state = self.state.lock();
             state.is_error = false;
-            state.sends_form = request.method == "POST" || matches!(own, Some(Own::Post(_)));
+            state.form = match &own {
+                Some(Own::Post { body, .. }) => Some(Form { body: Some(body.clone()) }),
+                Some(Own::Entry(entry)) => state.forms.get(entry).cloned(),
+                _ => (request.method == "POST").then_some(Form { body: None }),
+            };
             // The browser writes addresses in its own way, and redirects lead to others.
             if let Some(pending) = &mut state.pending {
                 pending.clone_from(&request.url);
@@ -299,7 +307,8 @@ impl Core {
                 }
             }
             Some(Own::Url { headers }) => self.load(place, id, request, headers, Source::Page),
-            Some(Own::Post(body)) => {
+            Some(Own::Post { body, entry }) => {
+                self.state.lock().own = entry.map(Own::Entry);
                 let form = ("Content-Type".into(), "application/x-www-form-urlencoded".into());
                 let request = Request { method: "POST".into(), ..request };
                 self.load(place, id, request, vec![form], Source::Post(body));
@@ -407,7 +416,7 @@ impl Core {
                 }
                 if let Source::Post(body) = source {
                     params["method"] = "POST".into();
-                    params["postData"] = BASE64_STANDARD.encode(body).into();
+                    params["postData"] = BASE64_STANDARD.encode(body.as_slice()).into();
                 }
                 // The answer of a document is looked at too, for downloads.
                 params["interceptResponse"] = (is_main_frame || access.is_some()).into();
@@ -500,6 +509,9 @@ impl Core {
 
     pub(super) fn sent(&self, place: &Place, value: &Value) {
         let Ok(sent) = Sent::deserialize(value) else { return };
+        if sent.request.url.starts_with(calls::ADDRESS) {
+            return;
+        }
         let is_document = sent.kind == "Document";
         let request = Request {
             url: sent.request.url,
@@ -584,7 +596,7 @@ fn fail(place: &Place, id: &str, error: LoadError) {
     place.send("Fetch.failRequest", params);
 }
 
-fn fulfill(place: &Place, id: &str, response: &Response) {
+pub(super) fn fulfill(place: &Place, id: &str, response: &Response) {
     let mut headers = response.headers.clone();
     if let Some(mime) = &response.mime {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));

@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use super::cdp::read;
 use super::certificate;
 use super::page::{Core, Place};
-use super::values;
 use crate::page::*;
 
 fn answer_login(place: &Place, id: &Value, login: Option<(String, String)>) {
@@ -140,20 +139,8 @@ impl Core {
             return self.agent_told(kind, &message[1]);
         }
         match kind {
-            // The script stops next, and then the call is made.
-            "call" => {
-                let arguments = message[4].as_array().into_iter().flatten().map(values::unpack).collect();
-                let call = ObjectCall {
-                    object: message[2].as_u64().unwrap_or_default(),
-                    method: message[3].as_str().unwrap_or_default().to_owned(),
-                    arguments,
-                    origin: message[5].as_str().unwrap_or_default().to_owned(),
-                };
-                self.state.lock().called =
-                    Some((message[1].as_str().unwrap_or_default().to_owned(), Some(call)));
-            }
-            "again" => {
-                self.state.lock().called = Some((message[1].as_str().unwrap_or_default().to_owned(), None))
+            "call" | "read" | "again" | "gave up" => {
+                self.call_told(kind, told.execution_context_id, &message);
             }
             "message" => {
                 let port = message[1].as_u64().unwrap_or_default();
@@ -198,75 +185,6 @@ impl Core {
             answer(json!(names.collect::<Vec<_>>()));
         });
         self.client.ask(Question::Permission { origin: origin.to_owned(), wants: wants.collect(), reply });
-    }
-
-    pub(super) fn stopped(&self, params: &RawValue) {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Stopped {
-            call_frames: Vec<Frame>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Frame {
-            call_frame_id: String,
-        }
-        let (place, called) = {
-            let mut state = self.state.lock();
-            let Some(place) = state.place.clone() else { return };
-            (place, state.called.take())
-        };
-        let frame =
-            read::<Stopped>(params).and_then(|s| Some(s.call_frames.into_iter().next()?.call_frame_id));
-        let (Some((id, call)), Some(frame)) = (called, frame) else {
-            // The page itself has such a statement.
-            return place.send("Debugger.resume", json!({}));
-        };
-        self.state.lock().calls.entry(id.clone()).or_default().frame = Some(frame);
-        let Some(call) = call else { return self.deliver(&id, true) };
-        let me = self.me.clone();
-        let reply = Box::new(move |result: Result<ScriptValue, String>| {
-            let packed = match result {
-                Ok(value) => values::pack(&value),
-                Err(text) => json!(["e", text]),
-            };
-            if let Some(me) = me.upgrade() {
-                me.state.lock().calls.entry(id.clone()).or_default().answer = Some(packed.to_string());
-                me.deliver(&id, false);
-            }
-        });
-        self.client.call(call, reply);
-    }
-
-    /// Gives a script that has stopped the answer to its call, if both are there. After an answer that did not arrive, the
-    /// script goes on only when the next one has, so that no order for it is left over.
-    fn deliver(&self, id: &str, is_again: bool) {
-        let (place, frame, answer) = {
-            let mut state = self.state.lock();
-            let Some(call) = state.calls.get_mut(id).filter(|c| c.answer.is_some() && c.frame.is_some())
-            else {
-                return;
-            };
-            let (frame, answer) = (call.frame.take(), call.answer.clone().unwrap_or_default());
-            let Some(place) = state.place.clone() else { return };
-            (place, frame, answer)
-        };
-        let expression =
-            format!("box.id==={}&&(box.answer={},true)", Value::String(id.to_owned()), Value::String(answer));
-        let params = json!({ "callFrameId": frame, "expression": expression, "silent": true });
-        let (me, id, next) = (self.me.clone(), id.to_owned(), place.clone());
-        place.ask("Debugger.evaluateOnCallFrame", params, move |outcome| {
-            let has_arrived = outcome.is_ok_and(|o| o["result"]["value"].as_bool() == Some(true));
-            if let Some(me) = me.upgrade().filter(|_| has_arrived) {
-                me.state.lock().calls.remove(&id);
-            }
-            if is_again {
-                next.send("Debugger.resume", json!({}));
-            }
-        });
-        if !is_again {
-            place.send("Debugger.resume", json!({}));
-        }
     }
 
     fn agent_told(&self, kind: &str, value: &Value) {

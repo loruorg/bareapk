@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::calls;
 use super::page::{Core, Place, WORLD};
 use crate::page::{Cache, Settings, Size};
 
@@ -109,7 +110,8 @@ impl Core {
             let listeners: Vec<_> = state.listeners.iter().map(|(n, (id, r))| json!([id, n, r])).collect();
             let has_objects = !objects.is_empty();
             let config =
-                json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true });
+                json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true,
+                    "calls": calls::ADDRESS });
             let mut new = vec![
                 json!({ "source": AGENT, "worldName": WORLD, "runImmediately": true }),
                 json!({ "source": format!("{}({config})", OBJECTS.trim_end()) }),

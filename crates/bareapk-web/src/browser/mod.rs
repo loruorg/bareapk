@@ -5,6 +5,7 @@
 //! never waits. A third one unpacks pictures.
 
 mod asks;
+mod calls;
 mod cdp;
 mod certificate;
 mod events;

@@ -31,18 +31,48 @@
     }
   };
   let calls = 0;
+  /** A script waits for an answer, so nothing else of the embedder may run. */
+  let isAsking = false;
+  /** Work for the time after that. */
+  const late = [];
+  // Until then a person uses the page. The browser would throw the input away during a `debugger` statement.
+  let hurryUntil = 0, canRequest = true;
+  const now = performance.now.bind(performance), soon = setTimeout.bind(globalThis), Request = XMLHttpRequest;
+  const { open, send: start } = Request.prototype;
+  const textOf = Object.getOwnPropertyDescriptor(Request.prototype, "responseText").get;
+  const read = (id) => {
+    const request = new Request();
+    open.call(request, "GET", config.calls + id, false);
+    start.call(request);
+    return textOf.call(request) || null;
+  };
   const ask = (message) => {
     const id = ++calls + "-" + Math.random().toString(36).slice(2);
     // The embedder names the call with its answer, because a late answer could reach the next call.
     const box = { answer: null, id };
-    send(JSONText(["call", id, ...message]));
-    debugger;
+    const requests = canRequest && now() < hurryUntil;
+    isAsking = true;
+    send(JSONText([requests ? "read" : "call", id, ...message]));
+    if (requests) {
+      try {
+        box.answer = read(id);
+      } catch {
+        // The rules of the page forbid it.
+        canRequest = false;
+      }
+    } else {
+      debugger;
+    }
     // Right after a change of the page, the browser can go on before the answer is there. The call is not made again.
     for (let i = 0; box.answer === null && i < 200; i++) {
       send(JSONText(["again", id]));
       debugger;
     }
-    return box.answer === null ? null : parse(box.answer);
+    isAsking = false;
+    if (late.length) soon(() => { while (late.length && !isAsking) late.shift()(); });
+    if (box.answer !== null) return parse(box.answer);
+    send(JSONText(["gave up", id]));
+    return null;
   };
   const make = (id, methods) => {
     const object = {};
@@ -165,25 +195,35 @@
     };
   }
 
+  const inTurn = (work) => (...given) => {
+    if (isAsking || late.length) late.push(() => work(...given));
+    else work(...given);
+  };
   // The embedder reaches this closure through a name that no page can guess.
   Object.defineProperty(globalThis, config.key, {
     enumerable: false,
     value: {
-      answer: (id, value) => config.answer && config.answer(id, value),
-      post: (id, message) => {
+      get isAsking() { return isAsking; },
+      hurry: (time) => {
+        hurryUntil = now() + time;
+        // A service worker would see the requests. Some frames may not even ask for it.
+        try { canRequest &&= !navigator.serviceWorker?.controller; } catch { canRequest = false; }
+      },
+      answer: inTurn((id, value) => config.answer && config.answer(id, value)),
+      post: inTurn((id, message) => {
         const given = take(message.ports);
         const port = ports.get(id);
         if (port) port.postMessage(dataOf(message), given);
         else receivers.get(id)?.dispatchEvent(new MessageEvent("message", { data: dataOf(message), ports: given }));
-      },
-      close: (id) => {
+      }),
+      close: inTurn((id) => {
         ports.get(id)?.close();
         ports.delete(id);
-      },
-      window: (message, origin) => {
+      }),
+      window: inTurn((message, origin) => {
         if (origin !== "*" && origin !== location.origin) return;
         dispatchEvent(new MessageEvent("message", { data: dataOf(message), origin: "", ports: take(message.ports), source: null }));
-      },
+      }),
     },
   });
 })
