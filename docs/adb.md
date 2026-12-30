@@ -38,9 +38,21 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb install`, `install-multiple` | another version of the running app, or other apps beside it |
 | `adb uninstall` | an app that came with `adb install` beside the first one |
 | `adb root`, `adb unroot` | |
+| `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
 The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
-file and text commands. Debuggers cannot attach to Java code yet.
+file and text commands.
+
+A debugger attaches to the only process of the device, also when the app is not debuggable:
+
+```bash
+adb forward tcp:8700 jdwp:$(adb jdwp)
+jdb -attach localhost:8700
+```
+
+It can set breakpoints, go step by step, read and change variables and fields, call methods, and stop at exceptions. Code
+of the app runs slower while it has a breakpoint or a step. The debugger cannot watch a field, exchange a class or leave a
+method early. Guest code needs another debugger.
 
 `adb install` ends the app and starts the new version with the same data. The new version needs the same package name and
 signature as the app that you started. An older version needs `-d`, unless the app is debuggable. The new version runs until the

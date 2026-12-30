@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
+use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
@@ -15,12 +16,13 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::session::{Log, Session};
-use crate::steps::STEPS;
 use crate::timeline::{Part, Timeline};
 
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
-const HEAP: usize = 512 << 20;
+/// The Java heap of an app that asks for a large one, and that of all others, as on a phone with 8 GB.
+const LARGE_HEAP: usize = 512 << 20;
+const HEAP: usize = 256 << 20;
 
 fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, error.to_string())
@@ -86,7 +88,7 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("persist.sys.timezone", &zone),
         ("persist.sys.dalvik.vm.lib.2", "libart.so"),
         ("dalvik.vm.heapsize", "512m"),
-        ("dalvik.vm.heapgrowthlimit", "512m"),
+        ("dalvik.vm.heapgrowthlimit", "256m"),
     ];
     for (name, value) in own {
         out.retain(|(k, _)| k != name);
@@ -158,6 +160,8 @@ pub(crate) fn registry() -> Registry {
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
+    /// None on processors that the compiler does not know.
+    pub keeper: Option<Keeper>,
 }
 
 /// The start of a process other than the first one.
@@ -223,7 +227,7 @@ pub(crate) fn start(
     let (give, given) = sync_channel(1);
     let start = Start {
         image: options.image.clone(),
-        unpacked_dex: options.profile.join("app").join("dex"),
+        app_folder: options.profile.join("app"),
         os: os.clone(),
         settings,
         timeline: timeline.clone(),
@@ -252,32 +256,37 @@ pub(crate) fn start(
     let _ = give.send(session.clone());
     // This thread has time until the runtime is ready.
     session.disabled_changes();
-    let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     // The first text needs this, and this thread has nothing else to do.
     crate::natives::text::prepare(&vm);
-    Ok(Started { session, vm })
+    Ok(Started { session, vm, keeper })
 }
+
+/// A runtime that can run code now, with its compiler.
+type Ready = (Arc<Vm>, Option<Keeper>);
 
 /// What the main thread needs, before the session is complete.
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
-    /// Where the DEX files of the app are when they are not in the APK as they are.
-    unpacked_dex: PathBuf,
+    /// Files that the runtime makes out of the app.
+    app_folder: PathBuf,
     settings: Settings,
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
     given: Receiver<Arc<Session>>,
-    tell: SyncSender<Result<Arc<Vm>, Failure>>,
+    tell: SyncSender<Result<Ready, Failure>>,
 }
 
 fn main_thread(start: Start) {
-    let Start { image, unpacked_dex, os, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, os, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
-    options.heap_max = HEAP;
-    options.unpacked_dex = Some(unpacked_dex);
+    options.heap_max = LARGE_HEAP;
+    options.heap_growth = HEAP;
+    options.unpacked_dex = Some(app_folder.join("dex"));
+    options.app_images = Some(app_folder.join("image"));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let registry = registry();
@@ -290,10 +299,10 @@ fn main_thread(start: Start) {
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), settings.compiler) {
-        // The interpreter runs everything on processors that the compiler does not know.
-        eprintln!("no compiler for Java code: {error}");
-    }
+    // The interpreter runs everything on processors that the compiler does not know.
+    let keeper = bareapk_jit::install(env.vm(), settings.compiler)
+        .inspect_err(|error| eprintln!("no compiler for Java code: {error}"))
+        .ok();
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
@@ -301,7 +310,7 @@ fn main_thread(start: Start) {
     session.attach(env.vm());
     crate::linker::connect(env.vm(), &session);
     crate::quiet::watch(env.vm());
-    let _ = tell.send(Ok(env.vm().clone()));
+    let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
     session.host.event(Event::Started { package: session.app.package().to_owned() });
@@ -318,13 +327,7 @@ fn main_thread(start: Start) {
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     crate::engine::samples::note_main_thread(env)?;
-    for step in &STEPS {
-        (step.run)(env).inspect_err(|_| {
-            let what = format!("The class library is not prepared, the step \"{}\" failed", step.name);
-            session.log.write(0, LogLevel::Error, "BareAPK".into(), what);
-        })?;
-    }
-    // This one keeps a property in `java.lang.System`, so each session does it.
+    env.run_steps(crate::start::STEPS)?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;

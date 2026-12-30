@@ -73,6 +73,13 @@ impl Stream {
         self.changed.notify_all();
     }
 
+    /// Waits until the stream ends or the time is over. True if it has ended.
+    pub fn ends_within(&self, time: Duration) -> bool {
+        let mut state = self.state.lock();
+        self.changed.wait_while_for(&mut state, |s| !s.is_closed, time);
+        state.is_closed
+    }
+
     /// Waits for the answer to a stream that this side has opened.
     pub fn is_accepted(&self, patience: Duration) -> bool {
         let mut state = self.state.lock();

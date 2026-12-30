@@ -1,5 +1,6 @@
 //! The device behind the shell: what its commands ask is answered by the session.
 
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,7 +66,7 @@ pub(super) fn run_command(shell: &Shell, command: &str) -> (i32, String) {
 /// The engine for code that runs inside of the app. None before the session is ready.
 pub(crate) fn engine(vm: &Arc<Vm>) -> Option<Runtime> {
     let session = crate::session::of(vm)?;
-    Some(Runtime { session, vm: vm.clone(), fingers: Arc::default(), frozen: Arc::default() })
+    Some(Runtime { session, vm: vm.clone(), keeper: None, fingers: Arc::default(), frozen: Arc::default() })
 }
 
 /// The shell for programs that the app starts itself. None before the session is ready.
@@ -323,6 +324,14 @@ impl Device for Runtime {
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {
         self.session.log.write(self.vm.os().getpid() as u32, level, tag.to_owned(), text.to_owned());
+    }
+
+    fn processes_with_java(&self) -> Vec<i32> {
+        vec![self.vm.os().getpid()]
+    }
+
+    fn debug(&self, _: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        self.vm.serve_debugger(from, to)
     }
 
     fn clear_logs(&self) {

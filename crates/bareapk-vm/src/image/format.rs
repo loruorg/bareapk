@@ -60,12 +60,14 @@ pub enum Kind {
     Starts = 6,
     /// Hash tables for the names of classes and for strings.
     Names = 7,
+    /// Methods and fields of an app, whose classes lie in a section of their own.
+    Members = 8,
 }
 
 impl Kind {
     fn of(n: u32) -> Option<Kind> {
         use Kind::*;
-        [Roots, Classes, Resolved, Heap, Large, Starts, Names].into_iter().find(|k| *k as u32 == n)
+        [Roots, Classes, Resolved, Heap, Large, Starts, Names, Members].into_iter().find(|k| *k as u32 == n)
     }
 }
 

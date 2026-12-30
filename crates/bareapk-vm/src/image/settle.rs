@@ -52,7 +52,7 @@ impl Env {
         }
     }
 
-    fn settle_method(&self, m: &'static Method) {
+    pub(super) fn settle_method(&self, m: &'static Method) {
         if m.kind() != Kind::Slow as u8 || m.access & mflag::CONFLICT != 0 {
             return;
         }

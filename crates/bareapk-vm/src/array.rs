@@ -12,7 +12,8 @@ use crate::{Env, Thrown};
 pub struct Elements<'a, T> {
     data: *mut u8,
     len: usize,
-    _env: PhantomData<&'a Env>,
+    env: &'a Env,
+    array: Ref,
     _type: PhantomData<T>,
 }
 
@@ -43,6 +44,7 @@ impl<T: JavaType> Elements<'_, T> {
         assert!(i < self.len, "index {i} of an array with {} elements", self.len);
         // SAFETY: the index is in the array.
         unsafe { T::store(self.data.add(i << T::SHIFT), value, Relaxed) }
+        self.note_refs();
     }
 
     pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
@@ -85,6 +87,14 @@ impl<T: JavaType> Elements<'_, T> {
         unsafe {
             std::ptr::copy_nonoverlapping(values.as_ptr(), self.data.cast::<T>().add(start), values.len())
         }
+        self.note_refs();
+    }
+
+    #[inline(always)]
+    fn note_refs(&self) {
+        if T::LETTER == b'L' {
+            self.env.note_refs(self.array);
+        }
     }
 
     pub fn to_vec(&self) -> Vec<T> {
@@ -104,10 +114,14 @@ impl<T: JavaType> Elements<'_, T> {
 
     /// The elements as a slice that can be changed.
     ///
+    /// # Panics
+    /// For references, because the collector must hear of each store.
+    ///
     /// # Safety
     /// No other code reads or writes the array while the slice exists.
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
+        assert!(T::LETTER != b'L', "references are stored one by one");
         // SAFETY: the elements are in the heap, and the caller has them alone.
         unsafe { std::slice::from_raw_parts_mut(self.data.cast(), self.len) }
     }
@@ -168,7 +182,7 @@ impl Env {
         }
         let len = self.load_at::<i32>(array, ARRAY_LENGTH, Relaxed) as usize;
         let data = self.at(array.offset() + array_data(T::SHIFT));
-        Ok(Elements { data, len, _env: PhantomData, _type: PhantomData })
+        Ok(Elements { data, len, env: self, array, _type: PhantomData })
     }
 
     /// Copies a whole array.

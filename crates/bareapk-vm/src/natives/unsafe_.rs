@@ -1,6 +1,6 @@
 //! `Unsafe` in both packages: memory of objects by offset, and memory of the host by address.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*, fence};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, Ordering::*, fence};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::class::flag;
@@ -32,21 +32,25 @@ fn get_long(env: &Env, this: Ref, o: Ref, at: i64) -> i64 {
     }
     get(env, this, o, at)
 }
-fn put<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64, v: T) {
+fn put_as<T: JavaType>(env: &Env, o: Ref, at: i64, v: T, order: Ordering) {
     // SAFETY: see above.
-    unsafe { T::store(place(env, o, at), v, Relaxed) }
+    unsafe { T::store(place(env, o, at), v, order) }
+    if T::LETTER == b'L' {
+        env.note_refs(o);
+    }
+}
+fn put<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64, v: T) {
+    put_as(env, o, at, v, Relaxed);
 }
 fn get_volatile<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64) -> T {
     // SAFETY: see above.
     unsafe { T::load(place(env, o, at), SeqCst) }
 }
 fn put_volatile<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64, v: T) {
-    // SAFETY: see above.
-    unsafe { T::store(place(env, o, at), v, SeqCst) }
+    put_as(env, o, at, v, SeqCst);
 }
 fn put_ordered<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64, v: T) {
-    // SAFETY: see above.
-    unsafe { T::store(place(env, o, at), v, Release) }
+    put_as(env, o, at, v, Release);
 }
 /// Addresses of the host need no alignment.
 fn peek<T: Copy>(_: &Env, _: Ref, at: i64) -> T {
@@ -73,7 +77,9 @@ fn cas_long(env: &Env, _: Ref, o: Ref, at: i64, old: i64, new: i64) -> bool {
     cas64(place(env, o, at), old as u64, new as u64)
 }
 fn cas_ref(env: &Env, _: Ref, o: Ref, at: i64, old: Ref, new: Ref) -> bool {
-    cas32(place(env, o, at), old.offset(), new.offset())
+    let done = cas32(place(env, o, at), old.offset(), new.offset());
+    env.note_refs(o);
+    done
 }
 fn add_int(env: &Env, _: Ref, o: Ref, at: i64, by: i32) -> i32 {
     // SAFETY: see above.
@@ -93,7 +99,9 @@ fn swap_long(env: &Env, _: Ref, o: Ref, at: i64, v: i64) -> i64 {
 }
 fn swap_ref(env: &Env, _: Ref, o: Ref, at: i64, v: Ref) -> Ref {
     // SAFETY: see above.
-    Ref::from_offset(unsafe { AtomicU32::from_ptr(place(env, o, at).cast()) }.swap(v.offset(), SeqCst))
+    let old = unsafe { AtomicU32::from_ptr(place(env, o, at).cast()) }.swap(v.offset(), SeqCst);
+    env.note_refs(o);
+    Ref::from_offset(old)
 }
 
 pub(super) fn register(reg: &mut Registry) {

@@ -9,6 +9,7 @@ use crate::class::{Class, Field, Method, flag};
 use crate::hash::Map;
 use crate::interp::frame::{Frame, Region};
 use crate::jni::Locals;
+use crate::mem::collect::Extent;
 use crate::mem::handles::{Global, Weak};
 use crate::mem::heap::Bump;
 use crate::mem::sys;
@@ -212,6 +213,15 @@ impl Env {
     pub(crate) fn store_at<T: JavaType>(&self, object: Ref, offset: u32, value: T, order: Ordering) {
         // SAFETY: as above.
         unsafe { T::store(self.at(object.offset() + offset), value, order) }
+        if T::LETTER == b'L' {
+            self.note_refs(object);
+        }
+    }
+
+    /// Notes that an object got a reference, after the store. See [`cards`](crate::mem::cards).
+    #[inline(always)]
+    pub(crate) fn note_refs(&self, object: Ref) {
+        self.vm.heap().cards.note(object.offset());
     }
 
     #[inline(always)]
@@ -258,8 +268,8 @@ impl Env {
     #[inline(never)]
     fn alloc_after_collection(&self, size: u32) -> Option<u32> {
         let heap = self.vm.heap();
-        for clear_soft in [false, true] {
-            self.vm.collect(self, clear_soft, Some(self.vm.gc_count()));
+        for extent in [Extent::Young, Extent::Full, Extent::WithSoft] {
+            self.vm.collect(self, extent, Some(self.vm.gc_count()));
             if let Some(p) = heap.alloc(&self.bump, size, true) {
                 return Some(p);
             }
@@ -318,7 +328,12 @@ impl Env {
 
     /// Collects garbage now.
     pub fn collect_garbage(&self) {
-        self.vm.collect(self, false, None);
+        self.vm.collect_beside(self, None);
+    }
+
+    /// The same only for objects that are new since the last collection.
+    pub fn collect_new_garbage(&self) {
+        self.vm.collect(self, Extent::Young, None);
     }
 
     // --- Handles ---

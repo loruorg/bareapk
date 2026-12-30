@@ -1,5 +1,6 @@
 //! What the commands need from a device.
 
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -175,6 +176,16 @@ pub trait Device: Send + Sync {
 
     /// Writes a line to the log.
     fn log(&self, level: LogLevel, tag: &str, text: &str);
+
+    /// The processes that a debugger can ask, by their numbers.
+    fn processes_with_java(&self) -> Vec<i32> {
+        Vec::new()
+    }
+
+    /// Answers a debugger about a process until the connection ends.
+    fn debug(&self, pid: i32, _: Box<dyn Read + Send>, _: Box<dyn Write + Send>) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::NotFound, format!("the process {pid} has no Java runtime")))
+    }
 
     /// Forgets the log.
     fn clear_logs(&self);

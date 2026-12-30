@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
-use bareapk_framework::{App, Settings};
+use bareapk_framework::{Addresses, App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -143,14 +143,16 @@ fn run_all(test: &str, start_image: bool) {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
-    if start_image {
-        bareapk_framework::make_start_image(&image, None).unwrap();
-    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
     // One app in place of all, while somebody works on it.
     let only = std::env::var("APP").ok();
     let only_kind = std::env::var("KIND").ok();
+    if start_image {
+        let is_small = only_kind.as_deref() == Some(SMALL);
+        let addresses = if is_small { Addresses::Bits32 } else { Addresses::Bits64 };
+        bareapk_framework::make_start_image(&image, None, addresses).unwrap();
+    }
     let mut failed = Vec::new();
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
@@ -177,8 +179,7 @@ fn run_all(test: &str, start_image: bool) {
                 }
                 continue;
             }
-            // The image is for sessions with 64-bit code.
-            let run = run(&image, &apk, &expected, start_image && *kind != SMALL);
+            let run = run(&image, &apk, &expected, start_image);
             if run.lines == expected {
                 continue;
             }

@@ -37,6 +37,8 @@ use crate::compile::{CONV, Shared, name_of};
 /// another one changes.
 pub mod region {
     pub const ENV: u32 = 1;
+    /// The notes about stores of references.
+    pub const CARDS: u32 = 2;
     pub const WORDS: u32 = 3;
     /// Classes, methods, and the words of objects that never change.
     pub const FIXED: u32 = 4;

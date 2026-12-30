@@ -6,9 +6,11 @@ use bareapk_dex::{Code, Dex, Insn, access};
 
 use super::helper::call;
 use crate::Env;
+use crate::class::at::tables;
 use crate::class::dexfile::DexFile;
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, flag, mflag};
+use crate::mem::space::Space;
 use crate::object::Ref;
 
 /// A method with bytecode.
@@ -57,7 +59,7 @@ pub fn facts(class: &Class) -> TypeFacts {
         id: class.id,
         object: class.object().offset(),
         ready: class.is_initialized(),
-        quick_size: class.quick_size.load(Acquire),
+        quick_size: if class.is_initialized() { class.quick_size.load(Acquire) } else { 0 },
         depth: Some(class.depth).filter(|d| !special && (*d as usize) < super::layout::DISPLAY),
         letter: class.letter,
         is_array: class.is_array(),
@@ -98,14 +100,24 @@ impl Source {
         self.file.known_type(index)
     }
 
+    fn space(&self) -> &'static Space {
+        tables(self.method).space()
+    }
+
     /// The string of an index. It stays at its place.
     pub fn string(&self, index: u32) -> Option<u32> {
         Some(self.file.tables().string(index)?.load(Acquire)).filter(|s| *s != 0)
     }
 
-    /// The place of the word with the string of an index, if all sessions have it at the same one.
-    pub fn string_place(&self, _index: u32) -> Option<u32> {
-        None
+    /// The same if all sessions that map the image of the app have the string at its place.
+    pub fn kept_string(&self, index: u32) -> Option<u32> {
+        self.string(index).filter(|s| self.space().is_object_in_image(*s))
+    }
+
+    /// The place of the word with the string of an index. Sessions with the same files have it at the same one.
+    pub fn string_place(&self, index: u32) -> Option<u32> {
+        let word = self.file.tables().string(index)?;
+        Some(self.space().offset_of(std::ptr::from_ref(word)))
     }
 
     /// The method of an index, if it fits the kind of the call.
@@ -164,6 +176,12 @@ impl crate::Vm {
     pub fn noted_methods(&self) -> Vec<(&'static Method, u32)> {
         let all = self.linked_methods().into_iter().map(|m| (m, m.times_noted()));
         all.filter(|(_, count)| *count > 0).collect()
+    }
+
+    /// True if the image of an app can have code for the method: it belongs to the app, or to a class of the start image.
+    pub fn can_have_code_ahead(&self, method: &Method) -> bool {
+        let class = method.class();
+        class.id < self.space().image_end() || !class.loader().is_boot()
     }
 
     /// The method that a class declares with bytecode of its own, if it has one.
@@ -239,14 +257,19 @@ impl Env {
 }
 
 impl crate::Vm {
-    /// True if all sessions have the class, with its object, at the same place.
-    pub fn is_in_start_image(&self, class: &Class) -> bool {
-        class.is_from_platform()
+    /// True if all sessions that run the code of an app have the class, with its object, at the same place.
+    pub fn is_in_image(&self, class: &Class) -> bool {
+        self.space().is_in_image(class)
+    }
+
+    /// True if sessions with the same files have the class at the same place as soon as they have linked it.
+    pub fn can_be_kept(&self, class: &Class) -> bool {
+        class.is_from_file() && self.space().has_fixed_place(class)
     }
 
     /// True if the static initializer of the class has run in the start image, so no session runs it.
     pub fn is_started_in_image(&self, class: &Class) -> bool {
-        self.is_in_start_image(class) && class.is_initialized()
+        self.space().is_started_in_image(class)
     }
 }
 

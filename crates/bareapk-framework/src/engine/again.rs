@@ -276,6 +276,7 @@ impl Relay {
         Some(Runtime {
             session: session.upgrade()?,
             vm: vm.upgrade()?,
+            keeper: None,
             fingers: Arc::default(),
             frozen: Arc::default(),
         })
