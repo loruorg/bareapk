@@ -44,6 +44,23 @@ pub(super) fn commit(env: &Env, text: &str) -> Result<bool, Thrown> {
     })
 }
 
+/// Writes text as a person does on a keyboard on the screen: where the Enter key has an action, a new line does that. Returns
+/// what no field took.
+pub(super) fn write(env: &Env, text: &str) -> Result<String, Thrown> {
+    let mut rest = text;
+    while let Some((line, next)) = rest.split_once('\n') {
+        if !with(env, |_, info| Ok(action(env, info)?.is_some()))? {
+            break;
+        }
+        if !line.is_empty() && !commit(env, line)? {
+            return Ok(rest.to_owned());
+        }
+        enter(env)?;
+        rest = next;
+    }
+    Ok(if rest.is_empty() || commit(env, rest)? { String::new() } else { rest.to_owned() })
+}
+
 /// Shows text that the input method of the host has not finished.
 pub(super) fn compose(env: &Env, text: &str) -> Result<bool, Thrown> {
     with(env, |connection, _| {
@@ -55,14 +72,18 @@ pub(super) fn compose(env: &Env, text: &str) -> Result<bool, Thrown> {
 /// Does what the Enter key of a keyboard on the screen does in a field with an action, such as a search. False when the
 /// field wants the key itself.
 pub(super) fn enter(env: &Env) -> Result<bool, Thrown> {
-    with(env, |connection, info| {
-        let options: i32 = env.field(info, "imeOptions")?;
-        let action = options & ACTION_MASK;
-        if options & NO_ENTER_ACTION != 0 || matches!(action, ACTION_UNSPECIFIED | ACTION_NONE) {
-            return Ok(false);
-        }
-        env.call(connection, "performEditorAction", "(I)Z", (action,))
+    with(env, |connection, info| match action(env, info)? {
+        Some(action) => env.call(connection, "performEditorAction", "(I)Z", (action,)),
+        None => Ok(false),
     })
+}
+
+/// What the Enter key of a keyboard on the screen does in a field, beside a new line.
+fn action(env: &Env, info: Ref) -> Result<Option<i32>, Thrown> {
+    let options: i32 = env.field(info, "imeOptions")?;
+    let action = options & ACTION_MASK;
+    let is_line = options & NO_ENTER_ACTION != 0 || matches!(action, ACTION_UNSPECIFIED | ACTION_NONE);
+    Ok((!is_line).then_some(action))
 }
 
 /// Where the text field with the focus is on the screen.

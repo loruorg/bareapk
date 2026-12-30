@@ -49,7 +49,7 @@ is a pixel of the screen.
 | `pinch` | `center`, `start_distance`, `end_distance`, `duration_ms` |
 | `scroll` | `x`, `y`, `dx`, `dy` |
 | `press_key` | `key`: `back`, `home`, `enter`, a letter, a digit or a number of `KeyEvent` |
-| `type_text` | `text`, `selector` |
+| `type_text` | `text`, `selector`. A new line does what the Enter key of the field does, such as a search |
 | `open_url` | `url` |
 | `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
 | `rotate`, `resize`, `set_theme`, `set_locale` | `orientation`, or `width`, `height`, `density`, or `dark`, or `locale` |

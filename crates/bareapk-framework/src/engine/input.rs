@@ -319,10 +319,11 @@ impl Runtime {
         let strokes = {
             let text = text.clone();
             self.on_main(move |env| {
-                if editor::commit(env, &text)? {
+                let rest = editor::write(env, &text)?;
+                if rest.is_empty() {
                     return Ok(Some(Vec::new()));
                 }
-                Ok(keys::virtual_map(env).strokes(&text.encode_utf16().collect::<Vec<_>>()))
+                Ok(keys::virtual_map(env).strokes(&rest.encode_utf16().collect::<Vec<_>>()))
             })?
         };
         let Some(strokes) = strokes else {
