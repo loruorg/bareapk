@@ -308,7 +308,7 @@ mod tests {
         };
         let frame = (0, 0, 400, 24);
         let bar = draw(frame, |p| draw_status(p, &content, None, frame)).unwrap();
-        let alpha = |x: usize, y: usize| bar.picture.pixels[(y * 400 + x) * 4 + 3];
+        let alpha = |x: usize, y: usize| bar.picture.look()[(y * 400 + x) * 4 + 3];
         // The lower half of the battery is full, the upper one is not, and there is nothing else.
         assert_eq!((alpha(380, 16), alpha(200, 12)), (255, 0));
         assert!((1..200).contains(&alpha(380, 9)), "{}", alpha(380, 9));
