@@ -2,14 +2,16 @@
 //! start.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::{Failure, FailureKind, Result};
 
-/// The work takes a processor for some seconds. An app that has just started needs it more.
-const LATER: Duration = Duration::from_secs(8);
+/// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
+const AT_MOST: Duration = Duration::from_secs(8);
+/// What an app does right after its first picture also belongs to its start.
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
@@ -21,7 +23,7 @@ pub fn run(platform: &Path) -> Result<Option<String>> {
     }))
 }
 
-/// Makes the image of an app for its next sessions. `plan` is the file that [`make_later`] writes, and the result gets its
+/// Makes the image of an app for its next sessions. `plan` is the file that [`make_after_start`] writes, and the result gets its
 /// place next to it.
 pub fn run_for_app(platform: &Path, plan: &Path) -> Result<String> {
     let text = std::fs::read_to_string(plan)
@@ -52,15 +54,23 @@ fn command(program: &Path, platform: &Path) -> Command {
     command
 }
 
-/// Lets another process make what the app has started without, a little later: the start image for the next app, or the image of
-/// this app for its next start.
-pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::App>) {
-    // The app can end before.
+/// Lets another process make what the app has started without: the start image for the next app, or the image of this app for
+/// its next start. That process goes on when the app ends, so also a short run leaves an image.
+pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::App>) {
+    let runtime = app.runtime();
     let app = Arc::downgrade(app);
     let work = move || {
-        std::thread::sleep(LATER);
+        runtime.wait_for_picture(AT_MOST);
+        let has_start_image = runtime.has_start_image();
+        drop(runtime);
+        let made = if has_start_image {
+            std::thread::sleep(SETTLED);
+            make_for_app(&platform, &app)
+        } else {
+            make(&platform, None)
+        };
         // Apps work without it, so this is only a note in the log of the program.
-        if let Err(why) = make(&platform, &app) {
+        if let Err(why) = made {
             eprintln!("the next start will not be faster: {why}");
         }
     };
@@ -69,23 +79,58 @@ pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::App>) {
     }
 }
 
-fn make(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::result::Result<(), String> {
+/// Makes the image of an app that still runs.
+fn make_for_app(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::result::Result<(), String> {
+    let Some(app) = app.upgrade() else { return Ok(()) };
+    let Some((plan, to)) = app.runtime().plan_app_image() else { return Ok(()) };
+    drop(app);
+    let file = to.with_extension("plan");
+    let write = || {
+        std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+        std::fs::write(&file, plan)
+    };
+    write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    make(platform, Some(&file))
+}
+
+fn make(platform: &Path, plan: Option<&Path>) -> std::result::Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = command(&program, platform);
-    let Some(app) = app.upgrade().map(|app| app.runtime()) else { return Ok(()) };
-    if app.has_start_image() {
-        let Some((plan, to)) = app.plan_app_image() else { return Ok(()) };
-        let file = to.with_extension("plan");
-        let write = || {
-            std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
-            std::fs::write(&file, plan)
-        };
-        write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        command.arg("--app").arg(file);
+    let mut by_hand = format!("bareapk prepare {}", platform.display());
+    if let Some(plan) = plan {
+        command.arg("--app").arg(plan);
+        by_hand += &format!(" --app {}", plan.display());
     }
-    drop(app);
-    let status = command.status().map_err(|e| e.to_string())?;
-    if status.success() { Ok(()) } else { Err(status.to_string()) }
+    let status = apart(&mut command).map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("{status}. `{by_hand}` tells more")) }
+}
+
+/// Runs a program that does not end with this one. It gets no stream of this program, because whoever reads one waits for the
+/// end of all that have it.
+fn apart(command: &mut Command) -> std::io::Result<ExitStatus> {
+    command.stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    keep_streams()?;
+    command.status()
+}
+
+/// A new process on Windows gets each handle that can be inherited, and those of the standard streams can.
+#[cfg(windows)]
+fn keep_streams() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let (input, output, errors) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    for handle in [input.as_raw_handle(), output.as_raw_handle(), errors.as_raw_handle()] {
+        // SAFETY: the streams stay open. A program without one of them has no handle here.
+        if !handle.is_null() && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Makes the image after a platform was installed.

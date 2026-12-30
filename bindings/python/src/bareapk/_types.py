@@ -74,6 +74,10 @@ class Info(_Record):
     abi: Optional[str] = None
     adb: Optional[str] = None
     """Address for ``adb connect``, if the app was started with ``adb_port``."""
+    start_image: bool = False
+    """The app began with the start image of the platform, which makes its start faster."""
+    app_image: bool = False
+    """The app got its classes from the image that an earlier start of it left."""
 
 
 @dataclass(frozen=True)

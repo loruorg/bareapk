@@ -177,6 +177,11 @@ impl Runtime {
         self.vm.has_start_image()
     }
 
+    /// Waits until the app has drawn. False if it has not when the time is over.
+    pub fn wait_for_picture(&self, limit: Duration) -> bool {
+        screen::of(&self.vm).wait_for_first(limit)
+    }
+
     /// The classes of the platform that the session has used so far, for [`make_start_image`](crate::make_start_image).
     pub fn used_classes(&self) -> String {
         self.vm.used_classes()
@@ -187,6 +192,8 @@ impl Runtime {
     pub fn plan_app_image(&self) -> Option<(String, std::path::PathBuf)> {
         /// To link fewer classes takes less than the maker needs to start.
         const LEAST: usize = 40;
+        // The runtime can sleep, and its classes with it.
+        let _awake = self.vm.attach("prepare", true).ok()?;
         let has_news = self.keeper.as_ref().is_some_and(|k| k.has_news(&self.vm));
         self.vm.plan_app_image(LEAST, has_news, || {
             self.keeper.as_ref().map(|k| k.notes_of_start(&self.vm)).unwrap_or_default()
@@ -243,6 +250,8 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            start_image: self.vm.has_start_image(),
+            app_image: self.vm.has_app_image(),
         }
     }
 
