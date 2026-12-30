@@ -11,6 +11,7 @@ use bareapk_apk::native::{self, AbiChoice};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Failure, FailureKind};
+use bareapk_native::Abi;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
@@ -129,11 +130,15 @@ impl InstalledApp {
             AbiChoice::Any => None,
             AbiChoice::Use(abi) => Some(abi),
             AbiChoice::Nothing(has) => {
-                let text = format!(
+                let mut text = format!(
                     "it has machine code for {}, and this device runs {}",
                     has.join(", "),
                     abis.join(", ")
                 );
+                let has_code = |abi: &Abi| has.iter().any(|name| Abi::from_name(name) == Some(*abi));
+                if let Some(abi) = bareapk_native::engine::offered().into_iter().find(has_code) {
+                    text += &format!(". Add the libraries for it with `bareapk setup --abi {}`", abi.name());
+                }
                 return Err(refused(text));
             }
         };
