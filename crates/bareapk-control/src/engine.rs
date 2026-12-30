@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::time::Duration;
 
 use crate::{Event, Failure, FrameView, Payload, Reply, Request};
@@ -46,6 +47,13 @@ pub trait EngineHost: Send + Sync {
     /// and then the engine has a clock of its own.
     fn beat(&self) -> Option<Beat> {
         None
+    }
+
+    /// Shows a new picture with parts that are on a graphics card. `scene` is a `Scene` of the crate that draws them. False when
+    /// the host cannot show it. Then the pixels go to [`present`](Self::present).
+    fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
+        let _ = scene;
+        false
     }
 
     /// Counts a new picture whose pixels nobody wants, so that the engine need not put them together. False when somebody

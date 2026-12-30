@@ -30,6 +30,8 @@ type StartOptions struct {
 	Proxy string `json:"proxy,omitempty"`
 	// Folder of this computer that the app sees as `/sdcard/Computer`.
 	SharedFolder string `json:"shared_folder,omitempty"`
+	// Draw OpenGL on the processor, also when the computer has a graphics card.
+	SoftwareGraphics *bool `json:"software_graphics,omitempty"`
 	// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
 	Sound *bool `json:"sound,omitempty"`
 	// Split APKs of the same app.

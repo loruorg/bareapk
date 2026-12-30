@@ -29,3 +29,24 @@ Turns: plain 4 411x842 portrait night de-DE Dreht sich 0
 Turns: wide 866x387 landscape night de-DE Dreht sich 1
 Turns: plain onDestroy true
 Turns: plain 5 411x842 portrait night de-DE Dreht sich 0
+> {"request":"send","component":".Below"}
+Turns: below onStart
+Turns: below onResume
+> {"request":"send","component":".Glass"}
+Turns: below onPause
+Turns: glass onStart
+Turns: glass onResume
+> {"request":"send","component":".Plain"}
+Turns: glass onPause
+Turns: plain 0 411x842 portrait night de-DE Dreht sich 0
+Turns: glass onStop
+Turns: below onStop
+> {"request":"key","action":"press","code":4}
+Turns: glass onStart
+Turns: glass onResume
+Turns: below onStart
+Turns: plain onDestroy false
+> {"request":"key","action":"press","code":4}
+Turns: glass onPause
+Turns: below onResume
+Turns: glass onStop

@@ -1,0 +1,197 @@
+//! The state machine of OpenGL ES: what a program has set, and whether it may do what it asks for.
+
+mod buffer;
+mod compute;
+pub(crate) mod convert;
+pub(crate) mod draw;
+mod feedback;
+mod framebuffer;
+pub(crate) mod get;
+mod images;
+mod introspect;
+mod invalidate;
+mod names;
+mod objects;
+mod pipeline;
+pub(crate) mod program;
+mod queries;
+mod read;
+pub(crate) mod sampler;
+mod shader;
+mod state;
+mod storage;
+mod strings;
+mod sync;
+mod texture;
+pub(crate) mod uniform;
+mod vertex;
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+pub use framebuffer::Framebuffer;
+pub use state::Store;
+pub use texture::Texture;
+
+use self::buffer::BufferObject;
+use self::names::Names;
+use self::program::ProgramObject;
+use self::shader::ShaderObject;
+use crate::api::{Gl, Stop};
+use crate::device::{self, Device, Target};
+use crate::gl;
+
+/// The version of OpenGL ES of a context: 11, 20, 30, 31 or 32.
+pub type Version = u32;
+
+/// Shaders and programs have numbers from one list.
+pub(crate) enum ShaderOrProgram {
+    Shader(ShaderObject),
+    Program(ProgramObject),
+}
+
+/// Objects that several contexts can use.
+#[derive(Default)]
+pub struct Shared {
+    pub(crate) buffers: Mutex<Names<BufferObject>>,
+    pub(crate) textures: Mutex<Names<Texture>>,
+    pub(crate) renderbuffers: Mutex<Names<framebuffer::Renderbuffer>>,
+    pub(crate) programs: Mutex<Names<ShaderOrProgram>>,
+    pub(crate) samplers: Mutex<Names<sampler::SamplerObject>>,
+    pub(crate) syncs: Mutex<Names<sync::Sync>>,
+}
+
+/// Pictures that `eglCreateImage` gave names to.
+#[derive(Default)]
+pub struct Images(pub Mutex<std::collections::HashMap<u64, Arc<dyn device::Texture>>>);
+
+/// What a context draws into when no framebuffer object is bound: the surface of a window, or memory.
+pub trait DefaultFramebuffer: Send + Sync {
+    /// The pictures of the surface. None when it is gone.
+    fn target(&self) -> Option<Arc<Target>>;
+    /// Bits of red, green, blue, alpha, depth and stencil.
+    fn bits(&self) -> [u8; 6];
+}
+
+pub struct Context {
+    pub(crate) device: Arc<dyn Device>,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) version: Version,
+    /// The first error since the program asked last.
+    error: u32,
+    pub(crate) state: state::State,
+    pub(crate) textures: texture::Units,
+    pub(crate) buffers: buffer::Bindings,
+    pub(crate) vertices: vertex::VertexState,
+    pub(crate) framebuffers: framebuffer::Framebuffers,
+    pub(crate) programs: program::Programs,
+    pub(crate) queries: queries::Queries,
+    pub(crate) feedback: feedback::Feedbacks,
+    pub(crate) strings: strings::Strings,
+    pub(crate) es1: Option<Box<crate::es1::Fixed>>,
+    /// Pictures from outside.
+    pub images: Arc<Images>,
+    /// Texts about calls that went wrong, for the log.
+    notes: Vec<String>,
+}
+
+impl Context {
+    pub fn new(device: Arc<dyn Device>, shared: Arc<Shared>, version: Version) -> Self {
+        Self {
+            device,
+            shared,
+            version,
+            error: gl::NO_ERROR,
+            state: state::State::default(),
+            textures: texture::Units::default(),
+            buffers: buffer::Bindings::default(),
+            vertices: vertex::VertexState::default(),
+            framebuffers: framebuffer::Framebuffers::default(),
+            programs: program::Programs::default(),
+            queries: queries::Queries::default(),
+            feedback: feedback::Feedbacks::default(),
+            strings: strings::Strings::default(),
+            es1: (version < 20).then(Box::default),
+            images: Arc::default(),
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn device(&self) -> &Arc<dyn Device> {
+        &self.device
+    }
+
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Notes an error for `glGetError`. The first one stays.
+    pub fn note(&mut self, error: u32) {
+        if self.error == gl::NO_ERROR {
+            self.error = error;
+        }
+    }
+
+    pub fn take_error(&mut self) -> u32 {
+        std::mem::replace(&mut self.error, gl::NO_ERROR)
+    }
+
+    /// Something for the log. The same text comes once.
+    pub(crate) fn tell(&mut self, text: String) {
+        if self.notes.len() < 100 && !self.notes.contains(&text) {
+            self.notes.push(text);
+        }
+    }
+
+    /// Texts for the log that nobody has read.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// Texts about faults of the device since the last question. It is a question for each frame, not for each call.
+    pub fn take_faults(&self) -> Vec<String> {
+        self.device.take_errors()
+    }
+
+    /// Says how pixels that come from the app lie in memory, and returns what was set before.
+    pub fn replace_unpack(&mut self, store: Store) -> Store {
+        std::mem::replace(&mut self.state.unpack, store)
+    }
+
+    /// The first call for a surface sets the viewport to its size.
+    pub fn attach(
+        &mut self,
+        draw: Option<Arc<dyn DefaultFramebuffer>>,
+        read: Option<Arc<dyn DefaultFramebuffer>>,
+    ) {
+        if self.framebuffers.surfaces.0.is_none()
+            && !self.state.has_viewport
+            && let Some(target) = draw.as_ref().and_then(|s| s.target())
+        {
+            let all = device::Rect::new(0, 0, target.width as i32, target.height as i32);
+            (self.state.viewport, self.state.scissor, self.state.has_viewport) = (all, all, true);
+        }
+        self.framebuffers.surfaces = (draw, read);
+        self.framebuffers.forget();
+    }
+
+    /// Fails for functions that this version of a context does not have.
+    pub(crate) fn since(&self, version: Version) -> Gl<()> {
+        if self.version >= version { Ok(()) } else { Err(Stop::Error(gl::INVALID_OPERATION)) }
+    }
+}
+
+/// `Err` with an error for `glGetError`.
+pub(crate) fn fail<T>(error: u32) -> Gl<T> {
+    Err(Stop::Error(error))
+}
+
+/// A number that must not be negative.
+pub(crate) fn positive(v: i32) -> Gl<u32> {
+    u32::try_from(v).map_err(|_| Stop::Error(gl::INVALID_VALUE))
+}

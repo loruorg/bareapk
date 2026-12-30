@@ -1,0 +1,168 @@
+//! Images and sync objects.
+
+use std::sync::Arc;
+
+use super::constants as egl;
+use super::{Done, Egl, Frame};
+use crate::context::Context;
+use crate::device::{
+    Attachment, Blit, Clear, Description, Fence, Kind, Rect, Region, Target, Texture, next_target_number,
+};
+use crate::pixels::format::{Base, Format};
+
+pub(super) enum Sync {
+    /// Work of the card.
+    Fence(Arc<dyn Fence>),
+}
+
+impl Egl {
+    /// Keeps a picture under a name, for `glEGLImageTargetTexture2DOES`.
+    pub fn add_image(&self, picture: Arc<dyn Texture>) -> u64 {
+        let name = self.next();
+        self.images.0.lock().insert(name, picture);
+        name
+    }
+
+    /// `eglCreateImage` from an object of a context.
+    pub fn create_image(&self, display: u64, context: u64, target: i32, buffer: u64) -> Done<u64> {
+        self.check(display)?;
+        if context != self.current_context() || context == 0 {
+            return Err(egl::BAD_CONTEXT);
+        }
+        let find = |c: &mut Context| match target {
+            egl::GL_TEXTURE_2D => c.picture_of_texture(buffer as u32),
+            egl::GL_RENDERBUFFER => c.picture_of_renderbuffer(buffer as u32),
+            _ => None,
+        };
+        let picture = self.with_context(find).flatten().ok_or(egl::BAD_PARAMETER)?;
+        Ok(self.add_image(picture))
+    }
+
+    /// A picture of the device with these pixels. The rows stay in their order.
+    pub fn picture_from_pixels(&self, width: u32, height: u32, pixels: &[u8]) -> Done<Arc<dyn Texture>> {
+        let description = Description {
+            kind: Kind::D2,
+            format: Format::Rgba8,
+            width,
+            height,
+            depth: 1,
+            levels: 1,
+            samples: 1,
+            target: true,
+            storage: false,
+        };
+        let picture = self.device()?.texture(description).map_err(|_| egl::BAD_ALLOC)?;
+        picture.write(Region { level: 0, at: [0; 3], size: [width, height, 1] }, pixels);
+        Ok(picture)
+    }
+
+    /// The same in the memory of an older picture, if it has the right size and nobody else shows it.
+    pub fn renewed_picture(
+        &self,
+        old: Option<Arc<dyn Texture>>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Done<Arc<dyn Texture>> {
+        let fits = |t: &Arc<dyn Texture>| {
+            let d = t.description();
+            (d.width, d.height) == (width, height)
+        };
+        match old.filter(fits) {
+            Some(old) => {
+                old.write(Region { level: 0, at: [0; 3], size: [width, height, 1] }, pixels);
+                Ok(old)
+            }
+            None => self.picture_from_pixels(width, height, pixels),
+        }
+    }
+
+    /// A copy of a frame whose first row is the highest one, as in all other pictures of the system.
+    pub fn upright(&self, frame: &Frame) -> Done<Arc<dyn Texture>> {
+        let device = self.device()?;
+        let (width, height) = (frame.width, frame.height);
+        let description = frame.picture.description().clone();
+        let to = device.texture(description).map_err(|_| egl::BAD_ALLOC)?;
+        let base = if frame.opaque { Base::Rgb } else { Base::Rgba };
+        let target = |texture: &Arc<dyn Texture>| Target {
+            colors: vec![Some(Attachment { texture: texture.clone(), level: 0, layer: 0, layers: 1, base })],
+            width,
+            height,
+            samples: 1,
+            number: next_target_number(),
+            ..Target::default()
+        };
+        let (from, place) = (target(&frame.picture), target(&to));
+        let whole = [0, 0, width as i32, height as i32];
+        let scissor = Rect::new(0, 0, whole[2], whole[3]);
+        if frame.opaque {
+            // The copy leaves alpha as it is.
+            let mut clear = Clear { area: scissor, ..Clear::default() };
+            clear.colors[0] = Some(([0, 0, 0, 1.0f32.to_bits()], 15));
+            device.clear(&place, &clear);
+        }
+        device.blit(&Blit {
+            from: &from,
+            color: 0,
+            to: &place,
+            source: whole,
+            place: [0, whole[3], whole[2], 0],
+            scissor,
+            colors: 1,
+            depth: false,
+            stencil: false,
+            smooth: false,
+        });
+        Ok(to)
+    }
+
+    pub fn destroy_image(&self, display: u64, image: u64) -> Done<()> {
+        self.check(display)?;
+        self.images.0.lock().remove(&image).map(drop).ok_or(egl::BAD_PARAMETER)
+    }
+
+    pub fn create_sync(&self, display: u64, kind: i32) -> Done<u64> {
+        self.check(display)?;
+        if !matches!(kind, egl::SYNC_FENCE | egl::SYNC_NATIVE_FENCE_ANDROID) {
+            return Err(egl::BAD_ATTRIBUTE);
+        }
+        let fence = self.with_context(|c| c.device().fence()).ok_or(egl::BAD_MATCH)?;
+        let name = self.next();
+        self.syncs.lock().insert(name, Sync::Fence(fence));
+        Ok(name)
+    }
+
+    pub fn destroy_sync(&self, display: u64, sync: u64) -> Done<()> {
+        self.check(display)?;
+        self.syncs.lock().remove(&sync).map(drop).ok_or(egl::BAD_PARAMETER)
+    }
+
+    fn fence(&self, sync: u64) -> Done<Arc<dyn Fence>> {
+        let syncs = self.syncs.lock();
+        let Sync::Fence(fence) = syncs.get(&sync).ok_or(egl::BAD_PARAMETER)?;
+        Ok(fence.clone())
+    }
+
+    pub fn wait_sync(&self, display: u64, sync: u64, nanos: u64) -> Done<i32> {
+        self.check(display)?;
+        let done = self.fence(sync)?.wait(nanos);
+        Ok(if done { egl::CONDITION_SATISFIED } else { egl::TIMEOUT_EXPIRED })
+    }
+
+    pub fn sync_attribute(&self, display: u64, sync: u64, what: i32) -> Done<i32> {
+        self.check(display)?;
+        let fence = self.fence(sync)?;
+        Ok(match what {
+            egl::SYNC_TYPE => egl::SYNC_FENCE,
+            egl::SYNC_CONDITION => egl::SYNC_PRIOR_COMMANDS_COMPLETE,
+            egl::SYNC_STATUS => {
+                if fence.wait(0) {
+                    egl::SIGNALED
+                } else {
+                    egl::UNSIGNALED
+                }
+            }
+            _ => return Err(egl::BAD_ATTRIBUTE),
+        })
+    }
+}

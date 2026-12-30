@@ -1,0 +1,328 @@
+//! Surfaces: windows, and memory that acts as one.
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use super::config::Config;
+use crate::context::DefaultFramebuffer;
+use crate::device::{
+    Attachment, Blit, Description, Device, Fence, Kind, Rect, Region, Target, Texture, next_target_number,
+};
+use crate::pixels::format::{Base, Format};
+
+/// A finished picture of a window. Its first row is the lowest one.
+#[derive(Clone)]
+pub struct Frame {
+    pub picture: Arc<dyn Texture>,
+    pub width: u32,
+    pub height: u32,
+    /// Alpha has no meaning, because the app has chosen a surface without it.
+    pub opaque: bool,
+}
+
+impl Frame {
+    /// The pixels as red, green, blue and alpha, with the highest row first.
+    pub fn pixels(&self) -> Vec<u8> {
+        let row = self.width as usize * 4;
+        let mut out = Vec::with_capacity(row * self.height as usize);
+        self.look(&mut |bytes, stride| {
+            if stride == row {
+                out.extend(bytes);
+            } else {
+                bytes.chunks(stride.max(1)).for_each(|r| out.extend(&r[..row.min(r.len())]));
+            }
+        });
+        out
+    }
+
+    /// Shows the same pixels where they are, with the bytes from one row to the next.
+    pub fn look(&self, see: &mut dyn FnMut(&[u8], usize)) {
+        self.picture.look(self.opaque, see);
+    }
+}
+
+/// A window of the system: it gives a size and takes pictures.
+pub trait Window: Send + Sync {
+    fn size(&self) -> (u32, u32);
+    /// The format that the app chose, as `ANativeWindow` counts them.
+    fn set_format(&self, visual: i32);
+    /// Shows a picture. With `paced`, the call returns when the screen is ready for the next one.
+    fn show(&self, frame: Frame, paced: bool);
+    /// Tells two windows apart.
+    fn number(&self) -> u64;
+}
+
+pub enum Place {
+    Window(Arc<dyn Window>),
+    Memory,
+}
+
+pub struct Surface {
+    pub config: Config,
+    pub place: Place,
+    device: Arc<dyn Device>,
+    state: Mutex<State>,
+}
+
+struct State {
+    size: (u32, u32),
+    target: Option<Arc<Target>>,
+    /// Pictures of this size that were shown. One that nobody holds is used again.
+    ring: Vec<Arc<dyn Texture>>,
+    /// The picture that was shown last.
+    front: Option<Arc<dyn Texture>>,
+    /// The new picture starts with the old one.
+    preserve: bool,
+    interval: i32,
+    /// Work of the frames before. The app does not run far ahead of the card.
+    fences: Vec<Arc<dyn Fence>>,
+    gone: bool,
+}
+
+/// Frames that the card may still work on when the app starts the next one.
+const AHEAD: usize = 2;
+
+impl Surface {
+    pub fn new(config: Config, place: Place, size: (u32, u32), device: Arc<dyn Device>) -> Self {
+        let state = State {
+            size,
+            target: None,
+            ring: Vec::new(),
+            front: None,
+            preserve: false,
+            interval: 1,
+            fences: Vec::new(),
+            gone: false,
+        };
+        Self { config, place, device, state: Mutex::new(state) }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        let own = self.state.lock();
+        match &self.place {
+            // Before the first frame, a window can still get another size.
+            Place::Window(w) if own.target.is_none() => w.size(),
+            _ => own.size,
+        }
+    }
+
+    pub fn set_preserve(&self, on: bool) {
+        self.state.lock().preserve = on;
+    }
+
+    pub fn preserves(&self) -> bool {
+        self.state.lock().preserve
+    }
+
+    pub fn set_interval(&self, interval: i32) {
+        self.state.lock().interval = interval.clamp(0, 1);
+    }
+
+    /// Gives up all pictures. The app has destroyed the surface.
+    pub fn close(&self) {
+        let mut own = self.state.lock();
+        (own.target, own.front, own.gone) = (None, None, true);
+        own.ring.clear();
+        own.fences.clear();
+    }
+
+    fn color(&self, (width, height): (u32, u32), samples: u32) -> Option<Arc<dyn Texture>> {
+        let description = Description {
+            kind: Kind::D2,
+            format: Format::Rgba8,
+            width,
+            height,
+            depth: 1,
+            levels: 1,
+            samples,
+            target: true,
+            storage: false,
+        };
+        self.device.texture(description).ok()
+    }
+
+    fn base(&self) -> Base {
+        if self.config.bits[3] == 0 { Base::Rgb } else { Base::Rgba }
+    }
+
+    /// Makes the pictures for the next frame. The depth stays the same as long as the size does.
+    fn build(&self, own: &mut State) -> Option<Arc<Target>> {
+        let samples = if self.config.samples > 1 { self.config.samples as u32 } else { 1 };
+        let (width, height) = own.size;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let whole = |texture, base| Attachment { texture, level: 0, layer: 0, layers: 1, base };
+        let old = own.target.take();
+        let color = match &old {
+            // Several samples stay with the surface. Only their sum is shown.
+            Some(t) if samples > 1 => t.colors[0].clone()?.texture,
+            _ if samples > 1 => self.color(own.size, samples)?,
+            _ => self.next_picture(own)?,
+        };
+        let [.., depth, stencil] = self.config.bits;
+        let format = match (depth, stencil) {
+            (0, 0) => None,
+            (16, 0) => Some(Format::Depth16),
+            (_, 0) => Some(Format::Depth32),
+            _ => Some(Format::Depth32Stencil8),
+        };
+        let depth = match (old.as_ref().and_then(|t| t.depth.clone()), format) {
+            (Some(known), _) => Some(known),
+            (None, None) => None,
+            (None, Some(format)) => {
+                let description = Description {
+                    kind: Kind::D2,
+                    format,
+                    width,
+                    height,
+                    depth: 1,
+                    levels: 1,
+                    samples,
+                    target: true,
+                    storage: false,
+                };
+                let base = if format.has_stencil() { Base::DepthStencil } else { Base::Depth };
+                Some(whole(self.device.texture(description).ok()?, base))
+            }
+        };
+        let stencil = depth.clone().filter(|_| format.is_some_and(Format::has_stencil));
+        let target = Arc::new(Target {
+            colors: vec![Some(whole(color, self.base()))],
+            depth,
+            stencil,
+            width,
+            height,
+            samples,
+            number: next_target_number(),
+        });
+        own.target = Some(target.clone());
+        Some(target)
+    }
+
+    /// A picture that is not on the screen any more, or a new one.
+    fn next_picture(&self, own: &mut State) -> Option<Arc<dyn Texture>> {
+        // The ring has one name for the picture, and nobody else has one.
+        if let Some(i) = own.ring.iter().position(|t| Arc::strong_count(t) == 1) {
+            return Some(own.ring.swap_remove(i));
+        }
+        self.color(own.size, 1)
+    }
+
+    /// Shows the picture, and starts the next one. False when the window is gone.
+    pub fn swap(&self) -> bool {
+        let Place::Window(window) = &self.place else { return true };
+        let (frame, paced, waits) = {
+            let mut own = self.state.lock();
+            if own.gone {
+                return false;
+            }
+            let target = match own.target.clone() {
+                Some(target) => target,
+                None => {
+                    own.size = window.size();
+                    match self.build(&mut own) {
+                        Some(target) => target,
+                        // A window without a size shows nothing.
+                        None => return true,
+                    }
+                }
+            };
+            let Some(color) = target.colors[0].clone() else { return true };
+            let picture = if target.samples > 1 {
+                match self.next_picture(&mut own) {
+                    Some(picture) => {
+                        self.join_samples(&target, &picture);
+                        picture
+                    }
+                    None => return true,
+                }
+            } else {
+                color.texture.clone()
+            };
+            self.device.flush();
+            own.fences.push(self.device.fence());
+            let waits = if own.fences.len() > AHEAD { Some(own.fences.remove(0)) } else { None };
+            let (width, height) = own.size;
+            let before = own.front.replace(picture.clone());
+            own.ring.extend(before);
+            // The window can have another size now.
+            let size = window.size();
+            if size != own.size {
+                own.size = size;
+                own.target = None;
+                own.ring.clear();
+            } else if target.samples <= 1 {
+                drop((target, color));
+                if self.build(&mut own).is_some() && own.preserve {
+                    self.repeat(&own, &picture);
+                }
+            }
+            let opaque = self.config.bits[3] == 0;
+            (Frame { picture, width, height, opaque }, own.interval > 0, waits)
+        };
+        if let Some(fence) = waits {
+            fence.wait(1_000_000_000);
+        }
+        window.show(frame, paced);
+        true
+    }
+
+    fn join_samples(&self, from: &Target, picture: &Arc<dyn Texture>) {
+        let to = Target {
+            colors: vec![Some(Attachment {
+                texture: picture.clone(),
+                level: 0,
+                layer: 0,
+                layers: 1,
+                base: self.base(),
+            })],
+            width: from.width,
+            height: from.height,
+            samples: 1,
+            number: next_target_number(),
+            ..Target::default()
+        };
+        let whole = [0, 0, from.width as i32, from.height as i32];
+        self.device.blit(&Blit {
+            from,
+            color: 0,
+            to: &to,
+            source: whole,
+            place: whole,
+            scissor: Rect::new(0, 0, whole[2], whole[3]),
+            colors: 1,
+            depth: false,
+            stencil: false,
+            smooth: false,
+        });
+    }
+
+    /// Copies the old picture into the new one.
+    fn repeat(&self, own: &State, old: &Arc<dyn Texture>) {
+        let Some(color) = own.target.as_ref().and_then(|t| t.colors[0].as_ref()) else { return };
+        let region = Region { level: 0, at: [0; 3], size: [own.size.0, own.size.1, 1] };
+        color.texture.copy(region, old, region);
+    }
+}
+
+impl DefaultFramebuffer for Surface {
+    fn target(&self) -> Option<Arc<Target>> {
+        let mut own = self.state.lock();
+        if own.gone {
+            return None;
+        }
+        if let Some(target) = &own.target {
+            return Some(target.clone());
+        }
+        if let Place::Window(w) = &self.place {
+            own.size = w.size();
+        }
+        self.build(&mut own)
+    }
+
+    fn bits(&self) -> [u8; 6] {
+        self.config.bits
+    }
+}

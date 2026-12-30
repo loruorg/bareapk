@@ -1,6 +1,7 @@
 //! The microphone. The app hears the room only when the user has asked for that with the options of the session. Else it gets
 //! silence, at the speed of a real microphone.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,21 @@ pub(crate) struct Microphone {
     pub frames: usize,
     /// The session, when its user lets the app hear the room.
     listens: Option<Weak<Session>>,
+    muted: Arc<Muted>,
     state: Mutex<State>,
+}
+
+/// Whether the app has turned the microphone off. It still takes its time then.
+#[derive(Default)]
+struct Muted(AtomicBool);
+
+/// Turns the microphone off or on for all recordings. True when that changes something.
+pub(crate) fn set_muted(vm: &Vm, on: bool) -> bool {
+    vm.extension::<Muted>().0.swap(on, Ordering::Relaxed) != on
+}
+
+pub(crate) fn is_muted(vm: &Vm) -> bool {
+    vm.extension::<Muted>().0.load(Ordering::Relaxed)
 }
 
 /// True when the app has the permission for the microphone.
@@ -42,11 +57,12 @@ impl Microphone {
     /// `None` when the app has no permission for it.
     pub fn new(vm: &Vm, format: Format, frames: usize) -> Option<Microphone> {
         let listens = session::of(vm).filter(|s| s.options.microphone).map(|s| Arc::downgrade(&s));
-        is_allowed(vm).then(|| Microphone::with(listens, format, frames))
+        is_allowed(vm).then(|| Microphone::with(listens, vm.extension(), format, frames))
     }
 
-    fn with(listens: Option<Weak<Session>>, format: Format, frames: usize) -> Microphone {
-        Microphone { format, frames, listens, state: Mutex::new(State { since: None, read: 0, ear: None }) }
+    fn with(listens: Option<Weak<Session>>, muted: Arc<Muted>, format: Format, frames: usize) -> Microphone {
+        let state = Mutex::new(State { since: None, read: 0, ear: None });
+        Microphone { format, frames, listens, muted, state }
     }
 
     pub fn start(&self) {
@@ -88,7 +104,8 @@ impl Microphone {
         let since = s.since?;
         if let Some(ear) = &s.ear {
             let frames = ear.take(count);
-            frames.iter().for_each(|f| self.write(*f, out));
+            let muted = self.muted.0.load(Ordering::Relaxed);
+            frames.iter().for_each(|f| self.write(if muted { [0.0; 2] } else { *f }, out));
             return Some(frames.len());
         }
         let made = self.silent(since);
@@ -138,7 +155,12 @@ mod tests {
 
     #[test]
     fn silence_takes_its_time() {
-        let m = Microphone::with(None, Format { rate: 8000, places: 1, sample: Sample::I16 }, 800);
+        let m = Microphone::with(
+            None,
+            Arc::default(),
+            Format { rate: 8000, places: 1, sample: Sample::I16 },
+            800,
+        );
         assert_eq!((m.read(10, None, |_| ()).len(), m.made()), (0, None));
         m.start();
         let start = Instant::now();
@@ -155,7 +177,12 @@ mod tests {
     #[test]
     fn a_frame_gets_the_channels_of_the_app() {
         let write = |places| {
-            let m = Microphone::with(None, Format { rate: 8000, places, sample: Sample::I16 }, 800);
+            let m = Microphone::with(
+                None,
+                Arc::default(),
+                Format { rate: 8000, places, sample: Sample::I16 },
+                800,
+            );
             let mut out = Vec::new();
             m.write([0.5, 0.25], &mut out);
             bytemuck::pod_collect_to_vec::<u8, i16>(&out)

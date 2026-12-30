@@ -6,6 +6,7 @@ Each script uses one app from [F-Droid](https://f-droid.org) as a person would. 
 export BAREAPK_IMAGE=/path/to/image
 cargo xtask apps /path/to/apks                    # all scripts
 cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their name, nothing measured
+cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script
 ```
 
 The first lines name the file at `https://f-droid.org/repo/` and its SHA-256:
@@ -23,6 +24,7 @@ file notes/one.txt
 | First line
 tone music/a.wav 440 2000
 image photo.png 640 480
+film video/b.mp4 320 180 5000
 serve /feed.xml application/xml
 | <link>{server}/one</link>
 serve POST https://api.example.org/items application/json 201
@@ -31,9 +33,10 @@ header ETag: "a"
 allow java.net.UnknownHostException
 ```
 
-`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height.
+`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height, and `film` a
+video with sound that has all three.
 
-The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A page without a host belongs to `{server}`. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
+The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 
@@ -50,12 +53,16 @@ Words that only the scripts have:
 | Word | Meaning |
 |---|---|
 | `start`, `stop` | `start` takes the options of the driver as JSON. The data stays when the app starts again |
+| `ended` | waits up to a minute until the app has ended by itself |
 | `gone SELECTOR` | waits until no view fits |
 | `scroll_to SELECTOR` | scrolls the largest list until the view is there |
 | `swipe_left SELECTOR` | a finger over the view, also `swipe_right`, `swipe_up`, `swipe_down` |
 | `clear SELECTOR` | taps a text field and deletes its text |
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |
+| `colors {"least":50}` | waits until the screen has at least so many colors, for apps without views. `ms` changes the patience of 5 seconds |
+| `pixel 540 1130 #00ff00` | waits until the pixel at this place has about this color |
+| `rate {"ms":2000,"least":50}` | counts the pictures of 2 seconds. The answer has pictures and processor time for one second, and the memory |
 | `read_file NAME` | content of a file in the shared folder |
 | `fetch SELECTOR` | loads the `http` address that a view shows, as another computer does. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |

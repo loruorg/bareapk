@@ -43,17 +43,30 @@ const ABSENT: [(&str, &[&str]); 1] =
     [("libbase.so", &["libicuuc.so", "libicui18n.so", "libicu.so", "libandroidicu.so", "liblog.so"])];
 const LIB64: &str = "/system/lib64";
 
+/// Code for all names of a library that have none of their own. It gets the place of the name among them, and the name.
+/// The result is false when it does not know the name either.
+type Rest = Box<dyn Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync>;
+
 /// Functions of the host for one library of the platform.
 pub struct HostLibrary {
     name: String,
     functions: BTreeMap<String, HostFunction>,
     pointers: BTreeMap<String, Vec<u8>>,
+    rest: Option<Rest>,
+    /// Functions that nobody has written.
+    names: Vec<String>,
 }
 
 impl HostLibrary {
     /// `name` is that of the file, such as `libEGL.so`.
     pub fn new(name: &str) -> HostLibrary {
-        HostLibrary { name: name.to_owned(), functions: BTreeMap::new(), pointers: BTreeMap::new() }
+        HostLibrary {
+            name: name.to_owned(),
+            functions: BTreeMap::new(),
+            pointers: BTreeMap::new(),
+            rest: None,
+            names: Vec::new(),
+        }
     }
 
     /// Adds a function. It takes its arguments from the thread, with [`Thread::argument`] and [`Thread::float_argument`], and
@@ -64,6 +77,24 @@ impl HostLibrary {
         f: impl Fn(&mut Thread) -> Result<(), Exit> + Send + Sync + 'static,
     ) -> HostLibrary {
         self.functions.insert(name.to_owned(), Box::new(f));
+        self
+    }
+
+    /// Adds code for all names of the original library that get no function of their own. It gets the place of the name among
+    /// them, which stays the same, and the name. When it returns false, the function is reported as missing.
+    ///
+    /// Use this for a large library: a function costs nothing before its first call.
+    pub fn rest(
+        mut self,
+        f: impl Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync + 'static,
+    ) -> HostLibrary {
+        self.rest = Some(Box::new(f));
+        self
+    }
+
+    /// Adds functions without code, for a library that the image may not have. A call is reported and returns zero.
+    pub fn names(mut self, names: impl IntoIterator<Item = String>) -> HostLibrary {
+        self.names.extend(names);
         self
     }
 
@@ -140,7 +171,7 @@ impl Process {
         for name in HOSTED {
             let library = given.remove(name).unwrap_or_else(|| HostLibrary::new(name));
             let original = self.original(name);
-            if original.is_there() || !library.functions.is_empty() {
+            if original.is_there() || !library.functions.is_empty() || !library.names.is_empty() {
                 self.add_library(library, move |p| p.names_of(&original))?;
             }
         }
@@ -254,18 +285,24 @@ impl Process {
     }
 
     fn make_library(&self, library: HostLibrary, original: Exports) -> Result<Vec<u8>, NativeError> {
-        let HostLibrary { name, functions, pointers } = library;
+        let HostLibrary { name, functions, pointers, rest, names } = library;
         let abi = self.abi();
         let mut b = Builder::new(abi.machine());
         b.soname = Some(name.clone());
         b.needed = vec!["libc.so".to_owned()];
-        let missing: Vec<String> =
-            original.functions.into_iter().filter(|f| !functions.contains_key(f)).collect();
+        let all: BTreeSet<String> = original.functions.into_iter().chain(names).collect();
+        let missing: Vec<String> = all.into_iter().filter(|f| !functions.contains_key(f)).collect();
         let names = Arc::new(missing);
         let library = name.clone();
         let known = names.clone();
         let report = self.add_function(Box::new(move |t| {
-            let f = known.get(index(t)).map_or("?", String::as_str);
+            let at = index(t);
+            let f = known.get(at).map_or("?", String::as_str);
+            if let Some(rest) = &rest
+                && rest(t, at, f)?
+            {
+                return Ok(());
+            }
             t.process().note_missing(format!("{library}: {f}"));
             t.give(0);
             Ok(())

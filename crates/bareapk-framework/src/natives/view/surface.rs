@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
+use bareapk_gl::egl::Frame as Drawn;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -16,7 +17,7 @@ use super::super::graphics::hardware_buffer::{of_object as buffer_of, picture_of
 use super::super::os::parcel;
 use super::scale::scale;
 use crate::raw::{Words, nothing};
-use crate::screen::{self, Picture, Screen};
+use crate::screen::{self, Content, Picture, Screen};
 use crate::session::{self, Session, session};
 use crate::sheet::{self, Sheet};
 
@@ -33,7 +34,20 @@ pub(crate) struct LayerState {
     pub alpha: f32,
     pub visible: bool,
     pub frames: u64,
+    /// How much larger the picture is on the screen, for surfaces with a size of their own.
+    pub scale: (f32, f32),
 }
+
+/// Where a layer is on the screen, and how it is seen there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub scale: (f32, f32),
+    pub alpha: f32,
+}
+
+type Listener = Arc<dyn Fn() + Send + Sync>;
 
 /// A rectangle on the screen.
 pub(crate) struct Layer {
@@ -42,13 +56,13 @@ pub(crate) struct Layer {
     parent: Mutex<Option<Arc<Layer>>>,
     /// The layer that `z` counts from, when that is not the parent.
     beside: Mutex<Option<Weak<Layer>>>,
-    picture: Mutex<Option<Arc<Sheet>>>,
+    content: Mutex<Option<Content>>,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
     /// When the last picture is on the screen, in nanoseconds of the monotonic clock.
     on_screen: Mutex<i64>,
     /// Runs after each new picture, for a `SurfaceTexture`.
-    pub listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    pub listener: Mutex<Option<Listener>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
     pub taker: Mutex<Option<Taker>>,
 }
@@ -115,13 +129,14 @@ impl Layer {
 
     /// A layer that no screen knows.
     fn alone(id: i32, width: i32, height: i32) -> Self {
-        let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
+        let (x, y, z, alpha, scale) = (0.0, 0.0, 0, 1.0, (1.0, 1.0));
+        let state = LayerState { width, height, x, y, z, alpha, visible: true, frames: 0, scale };
         Self {
             id,
             state: Mutex::new(state),
             parent: Mutex::default(),
             beside: Mutex::default(),
-            picture: Mutex::default(),
+            content: Mutex::default(),
             by_hand: Mutex::default(),
             on_screen: Mutex::default(),
             listener: Mutex::default(),
@@ -139,8 +154,8 @@ impl Layer {
         }
         *layer.parent.lock() = parent.cloned();
         *layer.beside.lock() = beside.map(Arc::downgrade);
-        *layer.picture.lock() =
-            Some(sheet::finished(Picture { width: 1, height: 1, pixels: vec![id as u8; 4] }));
+        let picture = sheet::finished(Picture { width: 1, height: 1, pixels: vec![id as u8; 4] });
+        *layer.content.lock() = Some(Content::Memory(picture));
         Arc::new(layer)
     }
 
@@ -152,27 +167,37 @@ impl Layer {
         }
     }
 
-    /// Place on the screen and alpha, or None when this layer or one that it belongs to is hidden.
-    pub fn place(&self) -> Option<(f32, f32, f32)> {
-        let LayerState { x, y, alpha, visible, .. } = *self.state.lock();
+    /// Place on the screen, or None when this layer or one that it belongs to is hidden.
+    pub fn place(&self) -> Option<Place> {
+        let LayerState { x, y, alpha, visible, scale, .. } = *self.state.lock();
         if !visible {
             return None;
         }
         let parent = self.parent.lock().clone();
         match parent {
-            Some(parent) => parent.place().map(|(px, py, by)| (px + x, py + y, by * alpha)),
-            None => Some((x, y, alpha)),
+            Some(parent) => parent.place().map(|p| Place {
+                x: p.x + x * p.scale.0,
+                y: p.y + y * p.scale.1,
+                scale: (p.scale.0 * scale.0, p.scale.1 * scale.1),
+                alpha: p.alpha * alpha,
+            }),
+            None => Some(Place { x, y, scale, alpha }),
         }
     }
 
     /// The last picture that was drawn into the layer.
     pub fn picture(&self) -> Option<Arc<Sheet>> {
-        self.picture.lock().clone()
+        self.content().map(|c| c.picture())
+    }
+
+    /// The same as [`picture`](Self::picture), without a copy from the graphics card.
+    pub fn content(&self) -> Option<Content> {
+        self.content.lock().clone()
     }
 
     /// Forgets the picture, as a window does when it is hidden.
     pub fn clear(&self) {
-        *self.picture.lock() = None;
+        *self.content.lock() = None;
     }
 }
 
@@ -221,7 +246,8 @@ impl Target {
 
     /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.
     pub fn present_filled(&self, width: u32, height: u32, fill: impl FnOnce(&mut [u8])) {
-        let last = self.layer.picture().filter(|p| (p.width, p.height) == (width, height));
+        let last = self.layer.content().and_then(|c| c.in_memory());
+        let last = last.filter(|p| (p.width, p.height) == (width, height));
         // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
         let own = last.filter(|p| Arc::strong_count(p) <= 2);
         let sheet = own.unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
@@ -243,13 +269,29 @@ impl Target {
             // It can keep several pictures, and the next frame is drawn into the same sheet.
             return taker(Frame::Pixels(Arc::new(picture.copy())));
         }
-        *self.layer.picture.lock() = Some(picture.clone());
-        let listener = self.layer.listener.lock().clone();
-        match listener {
-            // The picture is not on the screen by itself.
+        match self.keep(Content::Memory(picture.clone())) {
             Some(listener) => listener(),
             None => self.screen.show_part(&self.session, &picture, part),
         }
+    }
+
+    /// Shows a picture that OpenGL has drawn. The screen scales it when it has another size than the surface.
+    pub fn present_drawn(&self, frame: Drawn) {
+        self.count();
+        let content = Content::of_frame(frame);
+        if let Some(taker) = self.taker() {
+            return taker(Frame::Pixels(Arc::new(content.picture().copy())));
+        }
+        match self.keep(content) {
+            Some(listener) => listener(),
+            None => self.screen.show(&self.session),
+        }
+    }
+
+    /// Gives the layer a new picture. When somebody listens, the picture is not on the screen by itself.
+    fn keep(&self, content: Content) -> Option<Listener> {
+        *self.layer.content.lock() = Some(content);
+        self.layer.listener.lock().clone()
     }
 
     pub fn hold(&self) {
@@ -445,6 +487,13 @@ fn register_control(reg: &mut Registry) {
         .method("nativeSetPosition", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
             t.change(&c, move |s| (s.x, s.y) = (x, y));
         })
+        .method("nativeSetScale", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
+            t.change(&c, move |s| s.scale = (x, y));
+        })
+        // The screen turns nothing, so only the numbers for the size count.
+        .method("nativeSetMatrix", "(JJFFFF)V", |_: &Env, t: T, c: C, x: f32, _: f32, _: f32, y: f32| {
+            t.change(&c, move |s| s.scale = (x, y));
+        })
         .method("nativeSetAlpha", "(JJF)V", |_: &Env, t: T, c: C, alpha: f32| {
             t.change(&c, move |s| s.alpha = alpha);
         })
@@ -489,8 +538,6 @@ fn register_control(reg: &mut Registry) {
         reg,
         CLASS,
         &[
-            ("nativeSetScale", "(JJFF)V"),
-            ("nativeSetMatrix", "(JJFFFF)V"),
             ("nativeSetGeometry", "(JJLandroid/graphics/Rect;Landroid/graphics/Rect;J)V"),
             ("nativeSetCornerRadius", "(JJF)V"),
             ("nativeSetBackgroundBlurRadius", "(JJI)V"),

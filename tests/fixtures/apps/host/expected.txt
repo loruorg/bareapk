@@ -44,3 +44,5 @@ Host: focus true
 > {"request":"icon","size":48}
 < {"reply":"screenshot","width":48,"height":48}
 > {"request":"stop"}
+Host: pause
+Host: stop

@@ -58,6 +58,10 @@ public sealed record StartOptions
     [JsonPropertyName("shared_folder")]
     public string? SharedFolder { get; init; }
 
+    /// <summary>Draw OpenGL on the processor, also when the computer has a graphics card.</summary>
+    [JsonPropertyName("software_graphics")]
+    public bool? SoftwareGraphics { get; init; }
+
     /// <summary>Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.</summary>
     [JsonPropertyName("sound")]
     public bool? Sound { get; init; }
