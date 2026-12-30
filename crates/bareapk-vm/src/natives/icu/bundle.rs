@@ -8,6 +8,8 @@ pub(crate) struct Bundle<'a> {
     data: Data<'a>,
     root: u32,
     keys_top: usize,
+    /// Keys at lower places are in this file, the others are shared. Zero if it has none of its own.
+    own_keys: usize,
     pool_strings: u32,
     pool_strings16: u32,
     /// Keys and texts that the bundles of a folder share.
@@ -43,10 +45,12 @@ impl<'a> Bundle<'a> {
         } else {
             None
         };
+        let keys_top = data.u32(8) as usize * 4;
         Some(Bundle {
             data,
             root: data.u32(0),
-            keys_top: data.u32(8) as usize * 4,
+            keys_top,
+            own_keys: if keys_top > (1 + (indexes & 0xff) as usize) * 4 { keys_top } else { 0 },
             pool_strings: indexes >> 8 | (attributes & 0xf000) << 12,
             pool_strings16: attributes >> 16,
             pool,
@@ -60,7 +64,7 @@ impl<'a> Bundle<'a> {
     fn key16(&self, offset: u16) -> &'a [u8] {
         let offset = usize::from(offset);
         match self.pool {
-            Some(p) if offset >= self.keys_top => p.data.text(p.keys + offset - self.keys_top),
+            Some(p) if offset >= self.own_keys => p.data.text(p.keys + offset - self.own_keys),
             _ => self.data.text(offset),
         }
     }

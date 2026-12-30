@@ -1,25 +1,105 @@
 //! Runs the `main` method of a class: `run --image DIR [--heap MB] [-Dkey=value] app.dex[:more.dex] Main [arguments]`.
+//!
+//! `--jit off` leaves all code to the interpreter, and `--jit all` compiles every method before its first call. `--jit-log`
+//! prints what was compiled, and `--explain TEXT` also the machine code of methods whose name has the text.
+//!
+//! With `--unwritten` it names the native methods that nobody has written in the DEX files of the image that follow:
+//! `run --image DIR --unwritten core-oj core-libart`.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use bareapk_os::{HostFolder, Mount};
 use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
 
-const USAGE: &str =
-    "usage: run --image DIR [--heap MB] [--missing] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--missing] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+
+/// The compiler for `--jit`, or None for `off`.
+fn compiler(mode: &str, log: bool, explain: Option<String>) -> Option<bareapk_jit::Options> {
+    let mut options = match mode {
+        "off" => return None,
+        "all" => bareapk_jit::Options::eager(),
+        _ => bareapk_jit::Options::default(),
+    };
+    options.explain = explain.is_some();
+    if log || explain.is_some() {
+        options.report = Some(Arc::new(move |r| {
+            let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
+            let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
+            if log {
+                eprintln!("compiled {}{at}: {result} in {:?}", r.method, r.time);
+            }
+            if explain.as_ref().is_some_and(|e| r.method.contains(e)) {
+                eprintln!("{}{at}\n{}", r.method, r.text);
+            }
+        }));
+    }
+    Some(options)
+}
+
+fn natives() -> Registry {
+    let mut registry = Registry::new();
+    bareapk_vm::natives::register(&mut registry);
+    // The core libraries use these parts of the framework, whose natives are in another crate.
+    registry
+        .class("android/os/SystemClock")
+        .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
+    registry.class("android/util/StatsLog").method(
+        "writeImpl",
+        "([BII)V",
+        |_: &Env, _: Ref, _: i32, _: i32| {},
+    );
+    registry
+}
+
+/// Prints the native methods without code in files of the boot class path.
+fn list_unwritten(image: &str, names: Vec<String>) -> ExitCode {
+    let work = || -> Result<(), Box<dyn std::error::Error>> {
+        let env =
+            Vm::start(Options::new(image, bareapk_vm::plain_os(image.as_ref(), Vec::new())?), natives())?;
+        for name in names {
+            let data = std::fs::read(format!("{image}/framework/{name}.dex"))?;
+            for dex in bareapk_dex::Dex::parse_all(&data)? {
+                for def in dex.class_defs() {
+                    let name = dex.type_name(def.class)?.to_string();
+                    let name = name.trim_start_matches('L').trim_end_matches(';').to_owned();
+                    match env.find_class(&name) {
+                        Ok(class) => Registry::missing(class).iter().for_each(|m| println!("{m}")),
+                        Err(t) => println!("class {name}: {}", env.describe(env.catch(t))),
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    match work() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").ok();
-    let (mut heap, mut missing, mut check, mut stats, mut properties) =
-        (512, false, false, false, Vec::new());
+    let (mut heap, mut missing, mut check, mut stats, mut unwritten, mut properties) =
+        (512, false, false, false, false, Vec::new());
+    let mut watch: Option<u64> = None;
+    let (mut jit, mut jit_log, mut explain) = ("on".to_string(), false, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next_if(|a| a.starts_with('-')) {
         match a.as_str() {
             "--image" => image = args.next(),
             "--heap" => heap = args.next().and_then(|v| v.parse().ok()).unwrap_or(heap),
+            "--jit" => jit = args.next().unwrap_or_default(),
+            "--jit-log" => jit_log = true,
+            "--explain" => explain = args.next(),
             "--missing" => missing = true,
             "--check" => check = true,
             "--stats" => stats = true,
+            "--unwritten" => unwritten = true,
+            "--watch" => watch = args.next().and_then(|v| v.parse().ok()),
             _ => match a.strip_prefix("-D").and_then(|p| p.split_once('=')) {
                 Some((k, v)) => properties.push((k.to_string(), v.to_string())),
                 None => {
@@ -28,6 +108,9 @@ fn main() -> ExitCode {
                 }
             },
         }
+    }
+    if let (true, Some(image)) = (unwritten, &image) {
+        return list_unwritten(image, args.collect());
     }
     let (Some(image), Some(path), Some(class)) = (image, args.next(), args.next()) else {
         eprintln!("{USAGE}");
@@ -55,20 +138,19 @@ fn main() -> ExitCode {
     options.heap_max = heap << 20;
     options.properties = properties;
     options.class_path = path.clone();
-    let mut registry = Registry::new();
-    bareapk_vm::natives::register(&mut registry);
-    // The core libraries ask the framework for this clock, whose natives are in another crate.
-    registry
-        .class("android/os/SystemClock")
-        .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
     let start = std::time::Instant::now();
-    let env = match Vm::start(options, registry) {
+    let env = match Vm::start(options, natives()) {
         Ok(env) => env,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
+    if let Some(options) = compiler(&jit, jit_log, explain)
+        && let Err(e) = bareapk_jit::install(env.vm(), options)
+    {
+        eprintln!("warning: no compiler: {e}");
+    }
     if stats {
         eprintln!("started in {:?}", start.elapsed());
     }
@@ -77,6 +159,14 @@ fn main() -> ExitCode {
         let wrong = Registry::check(&env);
         wrong.iter().for_each(|w| println!("wrong: {w}"));
         return if wrong.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    if let Some(seconds) = watch {
+        // Shows what the threads do when the program takes longer than this.
+        let vm = env.vm().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            eprintln!("{}", vm.describe_threads());
+        });
     }
     let rest: Vec<String> = args.collect();
     let code = match run(&env, &path, &class.replace('.', "/"), &rest) {

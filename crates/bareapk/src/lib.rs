@@ -24,6 +24,8 @@
 pub mod actions;
 mod app;
 mod key;
+mod package;
+pub mod platform;
 mod runtime;
 mod selector;
 pub mod server;
@@ -36,6 +38,7 @@ pub use bareapk_control::{
     SessionInfo, SessionOptions, Stats, Theme, ViewNode,
 };
 pub use key::Key;
+pub use package::AppPackage;
 pub use runtime::{AppBuilder, Runtime};
 pub use selector::Selector;
 

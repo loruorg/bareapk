@@ -65,6 +65,7 @@ pub struct Thread {
     pub(crate) robust_list: u64,
     /// The next `clone` of this thread is for a thread that the host has already.
     pub(crate) adopt: Option<Adoption>,
+    pub(crate) jni: crate::jni::ThreadState,
 }
 
 /// A thread of the host that waits for its guest context.
@@ -100,6 +101,7 @@ impl Thread {
             clear_tid: 0,
             robust_list: 0,
             adopt: None,
+            jni: Default::default(),
         }
     }
 

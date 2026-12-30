@@ -2,13 +2,17 @@
 
 use std::{
     io::{Read, Write},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 
 use bareapk_control::{
     Channel, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameBuffer, FrameView,
-    FromController, FromSession, Reply, Request, Sender, SessionOptions,
+    FromController, FromSession, Receiver, Reply, Request, Sender, SessionOptions,
 };
 
 /// Starts an engine. `bareapk_framework::start` is the real one.
@@ -17,6 +21,9 @@ pub type StartEngine = fn(SessionOptions, Arc<dyn EngineHost>) -> Result<Arc<dyn
 struct ToController<W: Write> {
     sender: Mutex<Sender<W>>,
     frames: Option<FrameBuffer>,
+    /// Whether the last event was sent. Nothing comes after it.
+    ended: AtomicBool,
+    end: mpsc::Sender<Result<(), Failure>>,
 }
 
 impl<W: Write> ToController<W> {
@@ -28,7 +35,14 @@ impl<W: Write> ToController<W> {
 
 impl<W: Write + Send> EngineHost for ToController<W> {
     fn event(&self, event: Event) {
+        let last = matches!(event, Event::Ended(_));
+        if self.ended.fetch_or(last, Ordering::AcqRel) {
+            return;
+        }
         self.send(&FromSession::Happened { event }, &[]);
+        if last {
+            let _ = self.end.send(Ok(()));
+        }
     }
 
     fn present(&self, frame: FrameView<'_>) {
@@ -39,13 +53,13 @@ impl<W: Write + Send> EngineHost for ToController<W> {
     }
 }
 
-/// Runs a session over two byte streams until the controller stops it or goes away.
+/// Runs a session over two byte streams until the app ends, or the controller stops it or goes away.
 ///
 /// Every request has its own thread, so a request that waits does not hold back the others. Input is the exception: it
 /// keeps its order.
 pub fn serve<R, W>(input: R, output: W, start: StartEngine) -> Result<(), Failure>
 where
-    R: Read,
+    R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
     let Channel { mut receiver, sender } = Channel::new(input, output);
@@ -61,7 +75,13 @@ where
         Some(Ok(frames)) => (Some(frames), None),
         None => (None, None),
     };
-    let host = Arc::new(ToController { sender: Mutex::new(sender), frames });
+    let (end, ended) = mpsc::channel();
+    let host = Arc::new(ToController {
+        sender: Mutex::new(sender),
+        frames,
+        ended: AtomicBool::new(false),
+        end: end.clone(),
+    });
     let engine = match bad_frames {
         Some(error) => {
             Err(Failure::new(FailureKind::InvalidRequest, format!("cannot open the screen file: {error}")))
@@ -76,7 +96,26 @@ where
         }
     };
     host.send(&FromSession::Ready, &[]);
-    while let Some((message, _)) = receiver.receive().map_err(lost)? {
+    let (orders, answers) = (Arc::clone(&engine), Arc::clone(&host));
+    // The input can stay open after the app has ended, so another thread waits for it.
+    thread::spawn(move || {
+        let _ = end.send(obey(&mut receiver, &orders, &answers).map_err(lost));
+    });
+    let result = ended.recv().unwrap_or(Ok(()));
+    if !host.ended.load(Ordering::Acquire) {
+        let _ = engine.handle(Request::Stop);
+        host.event(Event::Ended(ExitReason::Stopped));
+    }
+    result
+}
+
+/// Does what the controller asks, until it says stop or closes the stream.
+fn obey<R: Read, W: Write + Send + 'static>(
+    receiver: &mut Receiver<R>,
+    engine: &Arc<dyn Engine>,
+    host: &Arc<ToController<W>>,
+) -> std::io::Result<()> {
+    while let Some((message, _)) = receiver.receive()? {
         let FromController::Ask { id, body } = message else { continue };
         if body == Request::Stop {
             break;
@@ -85,7 +124,7 @@ where
             body,
             Request::Pointer { .. } | Request::Key { .. } | Request::Text { .. } | Request::Scroll { .. }
         );
-        let (engine, host) = (Arc::clone(&engine), Arc::clone(&host));
+        let (engine, host) = (Arc::clone(engine), Arc::clone(host));
         let work = move || answer(&*engine, &*host, id, body);
         if ordered {
             work();
@@ -93,8 +132,6 @@ where
             thread::spawn(work);
         }
     }
-    let _ = engine.handle(Request::Stop);
-    host.event(Event::Ended(ExitReason::Stopped));
     Ok(())
 }
 

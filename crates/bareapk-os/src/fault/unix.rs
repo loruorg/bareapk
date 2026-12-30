@@ -264,9 +264,47 @@ impl Context<'_> {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+/// The registers have their numbers from instructions, and the place of the zero register has the program counter.
+#[cfg(all(target_arch = "riscv64", target_os = "linux"))]
 impl Context<'_> {
     pub fn pc(&self) -> u64 {
+        self.raw.uc_mcontext.__gregs[0]
+    }
+
+    pub fn set_pc(&mut self, v: u64) {
+        self.raw.uc_mcontext.__gregs[0] = v;
+    }
+
+    pub fn set_argument(&mut self, v: u64) {
+        self.raw.uc_mcontext.__gregs[10] = v;
+    }
+}
+
+#[cfg(all(target_arch = "loongarch64", target_os = "linux"))]
+impl Context<'_> {
+    pub fn pc(&self) -> u64 {
+        self.raw.uc_mcontext.__pc
+    }
+
+    pub fn set_pc(&mut self, v: u64) {
+        self.raw.uc_mcontext.__pc = v;
+    }
+
+    pub fn set_argument(&mut self, v: u64) {
+        self.raw.uc_mcontext.__gregs[4] = v;
+    }
+}
+
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64",
+    target_arch = "loongarch64"
+)))]
+impl Context<'_> {
+    pub fn pc(&self) -> u64 {
+        // Nothing on such a host reads the registers.
+        let _ = &self.raw;
         0
     }
 }

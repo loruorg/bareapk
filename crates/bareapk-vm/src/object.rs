@@ -112,6 +112,12 @@ macro_rules! java_type {
             }
             #[inline(always)]
             unsafe fn store(p: *mut u8, value: Self, order: Ordering) {
+                // Whoever finds a reference must see the object behind it complete.
+                let order = if $letter == b'L' && matches!(order, Ordering::Relaxed) {
+                    Ordering::Release
+                } else {
+                    order
+                };
                 // SAFETY: as above.
                 unsafe { <$atomic>::from_ptr(p.cast()) }.store($to(value), order)
             }
@@ -160,7 +166,7 @@ const fn u64_i64(v: u64) -> i64 {
 }
 
 /// The size of an element of an array as a power of two, for the letter of its type.
-pub(crate) fn shift_of(letter: u8) -> u32 {
+pub const fn shift_of(letter: u8) -> u32 {
     match letter {
         b'Z' | b'B' => 0,
         b'C' | b'S' => 1,

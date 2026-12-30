@@ -13,6 +13,7 @@ use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, mirror};
+use crate::compiled::{CompiledCode, Compiler};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
 use crate::interp::call::NativeLinker;
@@ -160,6 +161,10 @@ impl Tasks {
 struct Keep(Mutex<Vec<Box<dyn Any + Send + Sync>>>);
 
 pub struct Vm {
+    /// The first field, so that its threads end before anything else goes away.
+    pub(crate) compiler: OnceLock<Box<dyn Compiler>>,
+    /// Machine code of loops by method and position. None means that it is not there yet.
+    pub(crate) loops: Mutex<Map<(u32, u32), Option<&'static CompiledCode>>>,
     pub(crate) id: u64,
     pub(crate) globals: Arc<HandleTable>,
     pub(crate) weaks: Arc<HandleTable>,
@@ -169,8 +174,8 @@ pub struct Vm {
     pub(crate) peers: Arc<Peers>,
     pub(crate) gc_stats: Mutex<GcStats>,
     pub(crate) gc_workers: usize,
-    /// Registers that are alive, by method and position.
-    pub(crate) live: Mutex<Map<u64, Arc<Live>>>,
+    /// Registers that are alive, by method and position, and if the call there has started.
+    pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
     pub(crate) tasks: Tasks,
@@ -232,6 +237,8 @@ impl Vm {
         let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let vm = Arc::new(Vm {
+            compiler: OnceLock::new(),
+            loops: Mutex::default(),
             id: NEXT_ID.fetch_add(1, Relaxed),
             globals: Arc::default(),
             weaks: Arc::default(),
@@ -481,7 +488,8 @@ impl Vm {
         self.exit.set(Box::new(f)).is_ok()
     }
 
-    pub(crate) fn exit(&self, code: i32) {
+    /// Ends the process as `System.exit` does.
+    pub fn exit(&self, code: i32) {
         match self.exit.get() {
             Some(f) => f(code),
             None => std::process::exit(code),

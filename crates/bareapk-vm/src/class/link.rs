@@ -226,6 +226,7 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         code_off: 0,
         heat: AtomicU32::new(0),
         compiled: AtomicU64::new(0),
+        code: AtomicPtr::default(),
     }
 }
 

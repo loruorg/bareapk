@@ -220,10 +220,18 @@ pub fn unfit(raw: u32, i: &Inst) -> bool {
         Inst::FPair { rt, rt2, rn, load, .. } => (load && rt == rt2) || rn == 31,
         // A store needs the load before it, so the pair has its own test.
         Inst::LoadExclusive { .. } | Inst::StoreExclusive { .. } => true,
-        Inst::Casp { rs, rt, .. } => rs >= 30 || rt >= 30 || address_registers(i).is_some_and(|a| a.0 == 31),
         Inst::AddImm { rd: 31, flags: false, .. } | Inst::AddExt { rd: 31, flags: false, .. } => true,
         Inst::AddImm { rn: 31, .. } | Inst::AddExt { rn: 31, .. } => true,
         Inst::LogicImm { rd: 31, op, .. } => op != Logic::Ands,
+        // Unused fields must be 31, and some processors refuse everything else.
+        Inst::LoadAcquire { .. } | Inst::StoreRelease { .. }
+            if raw >> 24 & 63 == 8 && (raw >> 10 & 31 != 31 || raw >> 16 & 31 != 31) =>
+        {
+            true
+        }
+        Inst::Cas { .. } | Inst::Casp { .. } if raw >> 10 & 31 != 31 => true,
+        Inst::Casp { rs, rt, .. } => rs >= 30 || rt >= 30 || address_registers(i).is_some_and(|a| a.0 == 31),
+        Inst::Data3 { op: Data3::Smulh | Data3::Umulh, ra, .. } => ra != 31,
         _ => match address_registers(i) {
             Some((rn, index)) => rn == 31 || index.is_some_and(|(rm, _)| rm == rn),
             None => i.ends_block() || raw == 0,
@@ -234,10 +242,25 @@ pub fn unfit(raw: u32, i: &Inst) -> bool {
 /// A random instruction of the group that every engine must agree on.
 pub fn good_instruction(r: &mut Random, group: Group) -> (u32, Inst) {
     loop {
-        let raw = r.instruction(group);
+        let mut raw = r.instruction(group);
+        // Fields without a use are 31 in all instructions of this group, which chance rarely gives.
+        match raw & 0x3fa0_0000 {
+            0x0880_0000 => raw |= 31 << 16 | 31 << 10,
+            0x08a0_0000 | 0x0820_0000 => raw |= 31 << 10,
+            _ => {}
+        }
         let i = decode(raw);
-        // Register 18 belongs to the system on macOS and Windows.
-        if !unfit(raw, &i) && !uses_18(raw, &i) {
+        if !unfit(raw, &i) {
+            return (raw, i);
+        }
+    }
+}
+
+/// The same for the processor of this computer, where register 18 can belong to the system.
+pub fn plain_instruction(r: &mut Random, group: Group) -> (u32, Inst) {
+    loop {
+        let (raw, i) = good_instruction(r, group);
+        if !uses_18(raw, &i) {
             return (raw, i);
         }
     }

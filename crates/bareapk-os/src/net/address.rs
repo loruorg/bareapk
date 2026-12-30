@@ -20,6 +20,11 @@ pub enum SockAddr {
     Unspecified,
     Inet(SocketAddr),
     Unix(UnixAddr),
+    /// The number of the other side, where 0 is the kernel, and groups of messages.
+    Netlink {
+        port: u32,
+        groups: u32,
+    },
 }
 
 /// Longest path in `struct sockaddr_un`.
@@ -67,7 +72,11 @@ impl SockAddr {
                     Some(_) => UnixAddr::Path(name.split(|&c| c == 0).next().unwrap_or(name).to_vec()),
                 }))
             }
-            AF_INET | AF_INET6 => Err(Errno::EINVAL),
+            AF_NETLINK if b.len() >= 12 => {
+                let word = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+                Ok(SockAddr::Netlink { port: word(4), groups: word(8) })
+            }
+            AF_INET | AF_INET6 | AF_NETLINK => Err(Errno::EINVAL),
             _ => Err(Errno::EAFNOSUPPORT),
         }
     }
@@ -90,6 +99,13 @@ impl SockAddr {
                 b.extend(a.flowinfo().to_le_bytes());
                 b.extend(a.ip().octets());
                 b.extend(a.scope_id().to_le_bytes());
+                b
+            }
+            SockAddr::Netlink { port, groups } => {
+                let mut b = head(AF_NETLINK);
+                b.extend([0; 2]);
+                b.extend(port.to_le_bytes());
+                b.extend(groups.to_le_bytes());
                 b
             }
             SockAddr::Unix(u) => {

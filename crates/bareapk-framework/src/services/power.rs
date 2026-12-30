@@ -44,11 +44,21 @@ pub(super) fn thermal(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 /// `UiModeManager.MODE_NIGHT_NO` and `MODE_NIGHT_YES`.
 pub(super) fn ui_mode(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type S = Arc<Session>;
-    let night = |s: &S, _: &Env| if s.device.state().theme == Theme::Dark { 2 } else { 1 };
+    let night = |s: &S, _: &Env| if s.device.state().is_dark() { 2 } else { 1 };
+    // 1 and 2 are light and dark for this app. Any other number takes its wish back.
+    let own = |_: &S, env: &Env, mode: i32| {
+        let wish = match mode {
+            1 => Some(Theme::Light),
+            2 => Some(Theme::Dark),
+            _ => None,
+        };
+        super::activity::stack(env).change_device(env, |state| state.app_theme = wish)
+    };
     context
         .service(context.session.clone())
         .method("getCurrentModeType", |_: &S, _: &Env| 1)
         .method("getNightMode", night)
+        .method("setApplicationNightMode", own)
         .method("getContrast", |_: &S, _: &Env| 0.0f32)
         .method("addCallback", |_: &S, _: &Env| {})
         .build(env)

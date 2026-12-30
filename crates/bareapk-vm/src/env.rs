@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, Ordering::*};
 use crate::class::{Class, Field, Method, flag};
 use crate::hash::Map;
 use crate::interp::frame::{Frame, Region};
+use crate::jni::Locals;
 use crate::mem::handles::{Global, Weak};
 use crate::mem::heap::Bump;
 use crate::mem::sys;
@@ -19,9 +20,11 @@ use crate::{Thrown, Vm};
 const JAVA_STACK: usize = 1 << 20;
 const MAIN_JAVA_STACK: usize = 4 << 20;
 /// Kept back for the code that reports an overflow.
-pub(crate) const STACK_RESERVE: usize = 32 << 10;
-/// Host code called from bytecode needs this much of the host stack at least.
-const NATIVE_RESERVE: usize = 160 << 10;
+const STACK_RESERVE: usize = 32 << 10;
+/// Host code called from bytecode needs this much of the host stack at least. Code without optimization needs more.
+const NATIVE_RESERVE: usize = if cfg!(debug_assertions) { 512 << 10 } else { 160 << 10 };
+/// The part of it for the code that reports an overflow.
+const REPORT_RESERVE: usize = NATIVE_RESERVE / 2;
 
 /// A class, the hash of a name, and whether the field is static.
 type FieldKey = (u32, u64, bool);
@@ -40,6 +43,12 @@ pub struct Env {
     /// Not zero if the thread must call [`safepoint`](Self::safepoint).
     pub(crate) poll: AtomicU32,
     pub(crate) state: AtomicU32,
+    /// Calls and rounds of loops until the interpreter notes what runs.
+    pub(crate) fuel: Cell<i32>,
+    /// Java code that starts below this address of the host's stack throws `StackOverflowError`.
+    pub(crate) floor: Cell<usize>,
+    /// The reserves are in use, so there are none for a second overflow.
+    is_deep: Cell<bool>,
     pub(crate) exception: Cell<Ref>,
     pub(crate) bump: Bump,
     /// The youngest activation of a method.
@@ -55,12 +64,12 @@ pub struct Env {
     stack: *mut u32,
     stack_bytes: usize,
     pub(crate) saved_sp: AtomicUsize,
-    host_low: usize,
     host_high: usize,
     pub(crate) shared: Arc<Shared>,
     /// The `java.lang.Thread` object.
     pub(crate) peer: Cell<Ref>,
     rooted: RefCell<Vec<*const RefCell<Vec<Ref>>>>,
+    pub(crate) locals: Locals,
     fields: RefCell<Map<FieldKey, (&'static Field, Box<str>)>>,
     vm: Arc<Vm>,
 }
@@ -77,6 +86,9 @@ impl Env {
             base: vm.space().base(),
             poll: AtomicU32::new(0),
             state: AtomicU32::new(NATIVE),
+            fuel: Cell::new(1),
+            floor: Cell::new(host_low + NATIVE_RESERVE.min((host_high - host_low) / 4)),
+            is_deep: Cell::new(false),
             exception: Cell::new(Ref::NULL),
             bump: Bump::default(),
             frame: Cell::new(std::ptr::null_mut()),
@@ -89,11 +101,11 @@ impl Env {
             stack_bytes: bytes,
             // Until the thread is in managed code for the first time, its stack has no references.
             saved_sp: AtomicUsize::new(host_high),
-            host_low,
             host_high,
             shared,
             peer: Cell::new(Ref::NULL),
             rooted: RefCell::default(),
+            locals: Locals::default(),
             fields: RefCell::default(),
             vm,
         })
@@ -130,7 +142,33 @@ impl Env {
     #[inline(always)]
     pub(crate) fn has_host_stack(&self) -> bool {
         let here = 0u8;
-        (&raw const here) as usize > self.host_low + NATIVE_RESERVE.min((self.host_high - self.host_low) / 4)
+        (&raw const here) as usize > self.floor.get()
+    }
+
+    /// Lets Java code run a little deeper than normal if a stack is nearly full, until the guard is dropped. None if that is
+    /// so already, and the stacks are full again.
+    pub(crate) fn use_reserve(&self) -> Option<Reserve<'_>> {
+        let here = 0u8;
+        let left = ((&raw const here) as usize).saturating_sub(self.floor.get());
+        let java_left = (self.limit.get() as usize).saturating_sub(self.top.get() as usize);
+        if left >= REPORT_RESERVE / 2 && java_left >= STACK_RESERVE {
+            return Some(Reserve(None));
+        }
+        if self.is_deep.get() {
+            return (left >= REPORT_RESERVE / 8 && java_left >= STACK_RESERVE / 8).then_some(Reserve(None));
+        }
+        self.is_deep.set(true);
+        self.floor.set(self.floor.get() - REPORT_RESERVE);
+        self.limit.set(self.limit.get().wrapping_byte_add(STACK_RESERVE / 2));
+        Some(Reserve(Some(self)))
+    }
+
+    /// Counts one call or one round of a loop. True if it is time to note what runs.
+    #[inline(always)]
+    pub(crate) fn uses_fuel(&self) -> bool {
+        let left = self.fuel.get() - 1;
+        self.fuel.set(left);
+        left <= 0
     }
 
     #[inline(always)]
@@ -282,6 +320,7 @@ impl Env {
             for list in &*self.rooted.as_ptr() {
                 (*(**list).as_ptr()).iter().for_each(|r| f(*r));
             }
+            (*self.locals.0.as_ptr()).iter().for_each(|r| f(*r));
         }
     }
 
@@ -339,6 +378,19 @@ impl Drop for Env {
     fn drop(&mut self) {
         // SAFETY: the stack was reserved with this size, and its thread is done with it.
         unsafe { sys::release(self.stack.cast(), self.stack_bytes) }
+    }
+}
+
+/// Gives the reserves of the stacks back.
+pub(crate) struct Reserve<'a>(Option<&'a Env>);
+
+impl Drop for Reserve<'_> {
+    fn drop(&mut self) {
+        if let Some(env) = self.0 {
+            env.is_deep.set(false);
+            env.floor.set(env.floor.get() + REPORT_RESERVE);
+            env.limit.set(env.limit.get().wrapping_byte_sub(STACK_RESERVE / 2));
+        }
     }
 }
 

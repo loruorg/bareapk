@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use bareapk_control::{Display, Failure, FailureKind, Network, Orientation, SessionOptions, Theme};
 
-use crate::{App, Result};
+use crate::{App, AppPackage, Result};
 
 /// Where BareAPK keeps its platform folders and profiles, and which program runs the sessions.
 #[derive(Clone, Debug)]
@@ -60,17 +60,8 @@ impl Runtime {
         if let Some(image) = &self.image {
             return Ok(image.clone());
         }
-        let installed = std::fs::read_dir(self.platforms_folder()).into_iter().flatten().flatten();
-        let newest = installed
-            .filter(|entry| entry.path().join("image.json").is_file())
-            .filter_map(|entry| {
-                Some((
-                    entry.file_name().to_str()?.strip_prefix("android-")?.parse::<u32>().ok()?,
-                    entry.path(),
-                ))
-            })
-            .max();
-        newest.map(|(_, path)| path).ok_or_else(|| {
+        let newest = self.platforms().into_iter().next();
+        newest.map(|platform| platform.folder).ok_or_else(|| {
             Failure::new(
                 FailureKind::NotFound,
                 "the Android platform files are not installed. Run `bareapk setup` once to get them.",
@@ -217,7 +208,11 @@ impl AppBuilder {
                     );
                     return Err(Failure::new(FailureKind::InvalidRequest, text));
                 }
-                self.runtime.data.join("profiles").join(name)
+                // Two apps with a profile of the same name stay apart. A file that is no app gets no folder: the session
+                // refuses it and says why.
+                let package =
+                    AppPackage::read(&options.apks).map_or("unknown".to_owned(), |package| package.package);
+                self.runtime.data.join("profiles").join(package).join(name)
             }
         };
         Ok(options)

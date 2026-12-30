@@ -139,6 +139,9 @@ pub struct Process {
     /// Called with the code when the guest ends the process.
     on_exit: Mutex<Option<OnExit>>,
     pub(crate) system_calls: AtomicU64,
+    /// Why the program ends itself, for the crash report.
+    abort_message: Mutex<Option<String>>,
+    pub(crate) hosted: crate::hostlib::Hosted,
 }
 
 /// The parts of the session that the guest program starts with.
@@ -150,15 +153,17 @@ pub struct Start {
     pub needed: Vec<String>,
     /// Arguments of [`Process::execute`], without the name of the program.
     pub arguments: Vec<String>,
+    /// Never translates guest code. For comparisons, because it is slow.
+    pub interpret_only: bool,
 }
 
 impl Process {
     /// Starts the guest side. The calling thread becomes its main thread.
     pub fn start(os: Arc<Os>, start: &Start) -> Result<(Arc<Process>, Thread), NativeError> {
-        let process = Process::new(os)?;
+        let process = Process::new(os, start)?;
         let mut program = Builder::new(EM_AARCH64);
         program.interpreter = Some(LINKER.to_owned());
-        program.needed = ["libc.so", "libdl.so"].map(str::to_owned).to_vec();
+        program.needed = ["libc.so", "libdl.so", "libdl_android.so"].map(str::to_owned).to_vec();
         program.needed.extend(start.needed.iter().cloned());
         program.code = [hlt(gate::START), RET].concat();
         process.os.add_file(PROGRAM, program.build(), 0o755)?;
@@ -176,14 +181,14 @@ impl Process {
 
     /// Runs a guest program from its start to its end, as `execve` does. `path` is a guest path.
     pub fn execute(os: Arc<Os>, path: &str, start: &Start) -> Result<(Arc<Process>, Exit), NativeError> {
-        let process = Process::new(os)?;
+        let process = Process::new(os, start)?;
         let cpu = process.load_program(path, start)?;
         let mut main = Thread::new(process.clone(), process.os.task(), cpu);
         let exit = main.run();
         Ok((process, exit))
     }
 
-    fn new(os: Arc<Os>) -> Result<Arc<Process>, NativeError> {
+    fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         fault::install();
         os.become_main_thread();
         let size = FUNCTIONS * 8;
@@ -193,7 +198,7 @@ impl Process {
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
         let process = Arc::new(Process {
             signals: Signals::default(),
-            engine: Shared::default(),
+            engine: Shared::with_gates(stubs..stubs + size as u64),
             tagging: RwLock::default(),
             functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
             next_function: AtomicU16::new(gate::FIRST),
@@ -206,12 +211,18 @@ impl Process {
             missing: Mutex::default(),
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
+            abort_message: Mutex::new(None),
+            hosted: Default::default(),
             os,
         });
+        if start.interpret_only {
+            process.engine.interpret_only();
+        }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;
         }
         process.describe_processor()?;
+        process.add_name_service()?;
         process.os.add_file("/linkerconfig/ld.config.txt", LINKER_CONFIG.into(), 0o644)?;
         Ok(process)
     }
@@ -487,9 +498,13 @@ impl Process {
         *self.tagging.read()
     }
 
-    /// Runs all guest code in the interpreter from now on.
-    pub fn interpret_only(&self) {
-        self.engine.interpret_only();
+    /// Notes why the program is about to end itself. Only the first reason counts.
+    pub(crate) fn set_abort_message(&self, text: &str) {
+        self.abort_message.lock().get_or_insert_with(|| text.to_owned());
+    }
+
+    pub(crate) fn abort_message(&self) -> Option<String> {
+        self.abort_message.lock().clone()
     }
 
     /// Number of system calls that guest code has made.

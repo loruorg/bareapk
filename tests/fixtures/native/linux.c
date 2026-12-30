@@ -1,5 +1,7 @@
 // Calls of the kernel through the C library: files, folders, mappings, pipes, waiting, sockets.
 #define _GNU_SOURCE
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
@@ -135,6 +137,17 @@ int main(void) {
     int passed;
     memcpy(&passed, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(int));
     CHECK(passed != p[0] && read(passed, b, 3) == 3 && memcmp(b, "abc", 3) == 0);
+
+    struct ifaddrs *all;
+    CHECK(getifaddrs(&all) == 0);
+    int found = 0;
+    for (struct ifaddrs *i = all; i; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strcmp(i->ifa_name, "lo") && (i->ifa_flags & IFF_LOOPBACK)) {
+            struct sockaddr_in *a = (struct sockaddr_in *)i->ifa_addr, *m = (struct sockaddr_in *)i->ifa_netmask;
+            found += a->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && m->sin_addr.s_addr == htonl(0xff000000);
+        }
+    freeifaddrs(all);
+    CHECK(found == 1 && if_nametoindex("lo") == 1 && if_indextoname(1, b) && !strcmp(b, "lo"));
 
     struct utsname u;
     CHECK(uname(&u) == 0 && strcmp(u.sysname, "Linux") == 0 && strcmp(u.machine, "aarch64") == 0);

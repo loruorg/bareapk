@@ -322,6 +322,8 @@ fn deflate(
             // Nothing was written yet, so a new start is the same as a change.
             *z = Deflate::new(z.level, z.strategy, z.raw);
         }
+        // A call that changes the settings does nothing else, as with zlib.
+        return Ok(0);
     }
     if z.core.prev_return_status() == TDEFLStatus::Done {
         // The streams of Android ask once more after the end.

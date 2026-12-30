@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering::{self, *};
 use bareapk_dex::{Insn, Payload};
 
 use super::call::pretty;
-use super::frame::Frame;
 use crate::api::{order, store_order};
 use crate::class::dexfile::DexFile;
 use crate::class::resolve::{Call, field_class};
@@ -22,10 +21,14 @@ fn field_text(f: &Field) -> String {
 }
 
 impl Env {
-    /// An instruction of the youngest activation.
-    fn current(&self) -> &Frame {
+    /// The method that runs now, and the position of its instruction.
+    fn current(&self) -> (&'static Method, u32) {
         // SAFETY: the callers run inside of an activation.
-        unsafe { &*self.frame.get() }
+        unsafe { &*self.frame.get() }.place()
+    }
+
+    pub(crate) fn current_class(&self) -> &'static Class {
+        self.current().0.class_static()
     }
 
     pub(crate) fn load_raw(&self, o: Ref, at: u32, letter: u8, order: Ordering) -> u64 {
@@ -34,13 +37,13 @@ impl Env {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn get_field(&self, index: u32, object: u32) -> Result<u64, Thrown> {
-        let f = self.resolve_field(self.current().class(), index, false, false)?;
+    pub(crate) fn get_field(&self, index: u32, object: u32) -> Result<u64, Thrown> {
+        let f = self.resolve_field(self.current_class(), index, false, false)?;
         if object == 0 {
             let text = format!(
                 "Attempt to read from field '{}' on a null object reference in method '{}'",
                 field_text(f),
-                pretty(self.current().method())
+                pretty(self.current().0)
             );
             return Err(self.throw_null(&text));
         }
@@ -49,13 +52,13 @@ impl Env {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn put_field(&self, index: u32, object: u32, raw: u64) -> Result<(), Thrown> {
-        let f = self.resolve_field(self.current().class(), index, false, true)?;
+    pub(crate) fn put_field(&self, index: u32, object: u32, raw: u64) -> Result<(), Thrown> {
+        let f = self.resolve_field(self.current_class(), index, false, true)?;
         if object == 0 {
             let text = format!(
                 "Attempt to write to field '{}' on a null object reference in method '{}'",
                 field_text(f),
-                pretty(self.current().method())
+                pretty(self.current().0)
             );
             return Err(self.throw_null(&text));
         }
@@ -66,15 +69,15 @@ impl Env {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn get_static(&self, index: u32) -> Result<u64, Thrown> {
-        let f = self.resolve_field(self.current().class(), index, true, false)?;
+    pub(crate) fn get_static(&self, index: u32) -> Result<u64, Thrown> {
+        let f = self.resolve_field(self.current_class(), index, true, false)?;
         Ok(self.load_raw(field_class(f).object(), f.offset, f.letter, order(f)))
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn put_static(&self, index: u32, raw: u64) -> Result<(), Thrown> {
-        let f = self.resolve_field(self.current().class(), index, true, true)?;
+    pub(crate) fn put_static(&self, index: u32, raw: u64) -> Result<(), Thrown> {
+        let f = self.resolve_field(self.current_class(), index, true, true)?;
         let value = crate::Value::from_raw(f.letter, raw);
         self.store_value(field_class(f).object(), f.offset, value, store_order(f));
         Ok(())
@@ -82,33 +85,40 @@ impl Env {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn new_instance(&self, index: u32) -> Result<u32, Thrown> {
-        let class = self.resolve_type(self.current().class(), index)?;
+    pub(crate) fn new_instance(&self, index: u32) -> Result<u32, Thrown> {
+        let class = self.resolve_type(self.current_class(), index)?;
         self.initialize(class)?;
         self.alloc_initialized(class).map(Ref::offset)
     }
 
     #[inline(never)]
-    pub(super) fn new_array_of(&self, index: u32, len: i32) -> Result<u32, Thrown> {
-        let class = self.resolve_type(self.current().class(), index)?;
+    pub(crate) fn new_array_of(&self, index: u32, len: i32) -> Result<u32, Thrown> {
+        let class = self.resolve_type(self.current_class(), index)?;
         self.alloc_array(class, len).map(Ref::offset)
+    }
+
+    /// The words that the registers of an instruction have, in the order of its operands.
+    fn words(insn: &Insn, regs: *const u32) -> Vec<u32> {
+        // SAFETY: the code was checked, so each operand is a register of the frame.
+        insn.args().map(|r| unsafe { *regs.add(r.into()) }).collect()
     }
 
     /// `filled-new-array`.
     #[inline(never)]
     pub(super) fn filled_array(&self, regs: *const u32) -> Result<u32, Thrown> {
         let insn = self.current_insn()?;
-        let class = self.resolve_type(self.current().class(), insn.index)?;
-        let count = insn.args().len();
+        self.filled_array_of(insn.index, &Self::words(&insn, regs))
+    }
+
+    pub(crate) fn filled_array_of(&self, index: u32, words: &[u32]) -> Result<u32, Thrown> {
+        let class = self.resolve_type(self.current_class(), index)?;
         if !class.is_array() || matches!(class.letter, b'J' | b'D') {
             let text = format!("filled-new-array of {}", class.name());
             return Err(self.throw("java/lang/VerifyError", &text));
         }
-        let array = self.alloc_array(class, count as i32)?;
-        for (i, r) in insn.args().enumerate() {
-            // SAFETY: the code was checked, so each operand is a register of the frame.
-            let raw = unsafe { *regs.add(r.into()) };
-            let value = crate::Value::from_raw(class.letter, raw.into());
+        let array = self.alloc_array(class, words.len() as i32)?;
+        for (i, raw) in words.iter().enumerate() {
+            let value = crate::Value::from_raw(class.letter, (*raw).into());
             self.store_value(
                 array,
                 array_data(shift_of(class.letter)) + ((i as u32) << shift_of(class.letter)),
@@ -119,19 +129,18 @@ impl Env {
         Ok(array.offset())
     }
 
-    fn current_insn(&self) -> Result<Insn, Thrown> {
-        let f = self.current();
-        let code = f.method().code().map(|c| c.insns).unwrap_or(&[]);
-        Insn::decode(code, f.pc_offset() as usize)
-            .map_err(|e| self.throw("java/lang/VerifyError", &e.to_string()))
+    pub(crate) fn current_insn(&self) -> Result<Insn, Thrown> {
+        let (method, pc) = self.current();
+        let code = method.code().map(|c| c.insns).unwrap_or(&[]);
+        Insn::decode(code, pc as usize).map_err(|e| self.throw("java/lang/VerifyError", &e.to_string()))
     }
 
     #[inline(never)]
-    pub(super) fn fill_array(&self, array: u32) -> Result<(), Thrown> {
+    pub(crate) fn fill_array(&self, array: u32) -> Result<(), Thrown> {
         let insn = self.current_insn()?;
-        let f = self.current();
-        let code = f.method().code().map(|c| c.insns).unwrap_or(&[]);
-        let at = f.pc_offset().wrapping_add_signed(insn.offset) as usize;
+        let (method, pc) = self.current();
+        let code = method.code().map(|c| c.insns).unwrap_or(&[]);
+        let at = pc.wrapping_add_signed(insn.offset) as usize;
         let Ok(Payload::ArrayData { width, count, data }) = Payload::decode(code, at) else {
             return Err(self.throw("java/lang/VerifyError", "bad array data"));
         };
@@ -158,8 +167,8 @@ impl Env {
     }
 
     #[inline(never)]
-    pub(super) fn check_cast(&self, index: u32, object: u32) -> Result<(), Thrown> {
-        let class = self.resolve_type(self.current().class(), index)?;
+    pub(crate) fn check_cast(&self, index: u32, object: u32) -> Result<(), Thrown> {
+        let class = self.resolve_type(self.current_class(), index)?;
         let is = self.class_of_static(Ref::from_offset(object));
         if is.is_subclass_of(class) {
             return Ok(());
@@ -169,14 +178,14 @@ impl Env {
     }
 
     #[inline(never)]
-    pub(super) fn instance_of(&self, index: u32, object: u32) -> Result<bool, Thrown> {
-        let class = self.resolve_type(self.current().class(), index)?;
+    pub(crate) fn instance_of(&self, index: u32, object: u32) -> Result<bool, Thrown> {
+        let class = self.resolve_type(self.current_class(), index)?;
         Ok(self.class_of_static(Ref::from_offset(object)).is_subclass_of(class))
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn throw_store(&self, value: u32, array: u32) -> Thrown {
+    pub(crate) fn throw_store(&self, value: u32, array: u32) -> Thrown {
         let is = self.class_of_static(Ref::from_offset(value));
         let to = self.class_of_static(Ref::from_offset(array));
         let text = format!(
@@ -190,7 +199,7 @@ impl Env {
     /// An array access that failed: the array is null, or the index is outside.
     #[cold]
     #[inline(never)]
-    pub(super) fn throw_element(&self, array: u32, index: u32, write: bool) -> Thrown {
+    pub(crate) fn throw_element(&self, array: u32, index: u32, write: bool) -> Thrown {
         if array == 0 {
             let how = if write { "write to" } else { "read from" };
             return self.throw_null(&format!("Attempt to {how} null array"));
@@ -202,13 +211,13 @@ impl Env {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn throw_division(&self) -> Thrown {
+    pub(crate) fn throw_division(&self) -> Thrown {
         self.throw("java/lang/ArithmeticException", "divide by zero")
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn throw_value(&self, object: u32) -> Thrown {
+    pub(crate) fn throw_value(&self, object: u32) -> Thrown {
         if object == 0 {
             return self.throw_null("Attempt to throw a null exception");
         }
@@ -218,8 +227,8 @@ impl Env {
     /// The method of a call whose object is null.
     #[cold]
     #[inline(never)]
-    pub(super) fn throw_null_call(&self, index: u32, call: Call) -> Thrown {
-        match self.resolve_method(self.current().class(), index, call) {
+    pub(crate) fn throw_null_call(&self, index: u32, call: Call) -> Thrown {
+        match self.resolve_method(self.current_class(), index, call) {
             Ok(m) => {
                 let kind = format!("{call:?}").to_lowercase();
                 let text =
@@ -232,7 +241,7 @@ impl Env {
 
     /// The code for a call through an interface, with a memory of earlier answers.
     #[inline(always)]
-    pub(super) fn find_interface(
+    pub(crate) fn find_interface(
         &self,
         class: &'static Class,
         m: &'static Method,
@@ -282,21 +291,12 @@ impl Env {
     /// `new String(...)`: a factory makes the string, and each register that had the empty one gets it.
     #[inline(never)]
     pub(super) fn init_string(&self, init: &'static Method, regs: *mut u32) -> Result<(), Thrown> {
-        let insn = self.current_insn()?;
-        let factory = self.string_factory(init)?;
-        // SAFETY: the code was checked, so each operand is a register of the frame.
-        let words: Vec<u32> = insn.args().map(|r| unsafe { *regs.add(r.into()) }).collect();
-        let Some((old, args)) = words.split_first().filter(|w| w.1.len() == usize::from(factory.ins)) else {
-            return Err(self.throw("java/lang/VerifyError", "wrong number of arguments"));
-        };
-        if *old == 0 {
-            return Err(self.throw_null("constructor of a null string"));
-        }
-        let made = self.invoke_raw(factory, args)? as u32;
-        for i in 0..usize::from(self.current().method().registers.load(Relaxed)) {
+        let words = Self::words(&self.current_insn()?, regs);
+        let made = self.make_string(init, &words)?;
+        for i in 0..usize::from(self.current().0.registers.load(Relaxed)) {
             // SAFETY: the index is below the number of registers of the frame.
             unsafe {
-                if *regs.add(i) == *old {
+                if *regs.add(i) == words[0] {
                     *regs.add(i) = made;
                 }
             }
@@ -304,16 +304,30 @@ impl Env {
         Ok(())
     }
 
+    /// Makes the string that a constructor stands for. The first word is the object that the constructor was called with.
+    pub(crate) fn make_string(&self, init: &'static Method, words: &[u32]) -> Result<u32, Thrown> {
+        let factory = self.string_factory(init)?;
+        let Some((old, args)) = words.split_first().filter(|w| w.1.len() == usize::from(factory.ins)) else {
+            return Err(self.throw("java/lang/VerifyError", "wrong number of arguments"));
+        };
+        if *old == 0 {
+            return Err(self.throw_null("constructor of a null string"));
+        }
+        self.invoke_raw(factory, args).map(|raw| raw as u32)
+    }
+
     /// `const-method-handle`, `const-method-type` and calls whose target is made at run time.
     #[inline(never)]
     pub(super) fn dynamic(&self, regs: *const u32) -> Result<u64, Thrown> {
         let insn = self.current_insn()?;
-        let from = self.current().class();
-        // SAFETY: the code was checked, so each operand is a register of the frame.
-        let args: Vec<u32> = insn.args().map(|r| unsafe { *regs.add(r.into()) }).collect();
+        self.dynamic_of(&insn, &Self::words(&insn, regs))
+    }
+
+    pub(crate) fn dynamic_of(&self, insn: &Insn, args: &[u32]) -> Result<u64, Thrown> {
+        let from = self.current_class();
         match insn.code {
-            0xfa | 0xfb => self.invoke_polymorphic(from, insn.index, insn.proto, &args),
-            0xfc | 0xfd => self.invoke_custom(from, insn.index, &args),
+            0xfa | 0xfb => self.invoke_polymorphic(from, insn.index, insn.proto, args),
+            0xfc | 0xfd => self.invoke_custom(from, insn.index, args),
             0xfe => self.resolve_method_handle(from, insn.index).map(|r| r.to_raw()),
             _ => self.resolve_method_type(from, insn.index).map(|r| r.to_raw()),
         }
