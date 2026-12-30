@@ -20,9 +20,6 @@ const FEW: u32 = 3;
 const LONGEST: u32 = 5;
 /// The daemons of Java have freed the native objects that a collection has found after this time.
 const DAEMONS: Duration = Duration::from_millis(300);
-/// An app that never stops gives the pages of files back after this time. Those that it needs come back at once, and what
-/// only the start has read stays away. The times after that are four times as long, up to twice.
-const FILES: Duration = Duration::from_secs(3);
 /// The first sleep comes this long after the rest.
 const FIRST_NAP: Duration = Duration::from_secs(1);
 /// A runtime that wakes up sleeps again after this time, and after twice as long each further time, up to a minute.
@@ -36,7 +33,9 @@ pub(crate) struct Quiet {
     /// Looks whether the app stands still. If so, a collection and the rest.
     check: Rest,
     rest: Rest,
-    files: Rest,
+    /// How many times in a row the app has worked. An app that never stops gives the pages of files back now and then. Those
+    /// that it needs come back at once, and what only the start has read stays away.
+    busy: AtomicU32,
     /// The runtime sleeps again.
     nap: Rest,
     naps: Naps,
@@ -113,7 +112,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         frames: Frames::default(),
         check: Rest::after(DELAY, run(check)),
         rest: Rest::after(DAEMONS, run(give_up)),
-        files: Rest::after(FILES, run(release_files)),
+        busy: AtomicU32::new(0),
         nap: Rest::after(NAP, run(sleep)),
         naps: Naps::default(),
         rests: AtomicU32::new(0),
@@ -130,10 +129,6 @@ impl Quiet {
     pub fn frame(&self) {
         self.frames.count.fetch_add(1, Relaxed);
         self.check.used_a_little(self.frames.delay());
-        // Windows can only take all pages of a process at once, and that is too slow for one that works.
-        if !cfg!(windows) {
-            self.files.used_a_little(FILES * (1 << (2 * self.releases.load(Relaxed).min(2))));
-        }
     }
 
     /// Notes that somebody has looked at the screen, which needs memory but is no work of the app.
@@ -148,8 +143,15 @@ fn check(vm: &Arc<Vm>) {
     if !quiet.frames.check() {
         quiet.naps.0.store(0, Relaxed);
         quiet.check.used_a_little(DELAY);
+        vm.forget_sleep();
+        let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
+        // Windows can only take all pages of a process at once, and that is too slow for one that works.
+        if !cfg!(windows) && (busy == 3 || busy == 15 || busy % 64 == 63) {
+            release_files(vm);
+        }
         return;
     }
+    quiet.busy.store(0, Relaxed);
     if media::is_playing(vm) {
         quiet.check.used_a_little(quiet.frames.delay());
     } else if let Some(main) = looper::main(vm)
@@ -198,8 +200,9 @@ fn give_up(vm: &Arc<Vm>) {
     natives::text::release_memory(vm);
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
-    bareapk_mem::release_pages();
-    vm.release_image();
+    if !Vm::CAN_SLEEP {
+        bareapk_mem::release_pages();
+    }
     if let Some(quiet) = screen.quiet.get() {
         // The daemons of Java have work after a collection. They would wake the runtime at once.
         quiet.nap.used_a_little(FIRST_NAP);
@@ -224,9 +227,13 @@ fn sleep(vm: &Arc<Vm>) {
     };
     let tries = quiet.naps.0.load(Relaxed);
     if vm.sleep(again.clone()).is_some() {
-        // What ran since the rest has read some again.
         bareapk_mem::release_pages();
-    } else if tries < LAST_NAP {
+        return;
+    }
+    if tries == 0 && Vm::CAN_SLEEP {
+        release_files(vm);
+    }
+    if tries < LAST_NAP {
         // A thread was busy, or there is nothing to win. Some more tries tell.
         again();
     }

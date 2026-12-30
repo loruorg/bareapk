@@ -845,6 +845,37 @@ impl Heap {
         self.set_trigger(self.live.load(Relaxed));
     }
 
+    /// Start and length of the memory between the objects that nobody has taken, in order. Whoever gets it writes zeros first.
+    /// The world stands still, and no collection runs.
+    pub fn dead_parts(&self) -> Vec<(usize, usize)> {
+        let b = self.lock();
+        let mut blocks: Vec<(u32, bool)> = b.holes.iter().map(|block| (*block, false)).collect();
+        blocks.extend(b.free.iter().map(|block| (*block, true)));
+        blocks.sort_unstable();
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (block, is_empty) in blocks {
+            let at = self.space.at(block) as usize;
+            if is_empty {
+                out.push((at, BLOCK as usize));
+                continue;
+            }
+            for (i, used) in self.lines_of(block).iter().enumerate() {
+                let (mut free, first) = (!used.load(Relaxed), i * 64);
+                while free != 0 {
+                    let from = free.trailing_zeros() as usize;
+                    let count = (free >> from).trailing_ones() as usize;
+                    let start = at + (first + from) * LINE as usize;
+                    match out.last_mut() {
+                        Some((last, len)) if *last + *len == start => *len += count * LINE as usize,
+                        _ => out.push((start, count * LINE as usize)),
+                    }
+                    free = if from + count == 64 { 0 } else { free & !0 << (from + count) };
+                }
+            }
+        }
+        out
+    }
+
     /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects. No
     /// collection runs meanwhile.
     pub fn trim(&self) {

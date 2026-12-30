@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::sync::atomic::{AtomicPtr, Ordering::Release};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Acquire, Ordering::Release};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use bareapk_mem::Mapped;
@@ -95,6 +95,10 @@ pub struct Space {
     mapped: Mutex<Vec<(usize, usize)>>,
     /// The parts of start images.
     images: Mutex<Vec<Mapped>>,
+    /// Counts what changes the list of usable parts.
+    changes: AtomicU32,
+    /// That list, and the count when it was made. To ask the system for it takes longer than to pack a small app.
+    usable: Mutex<(u32, Vec<(usize, usize)>)>,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -171,6 +175,8 @@ impl Space {
             shared,
             mapped: Mutex::default(),
             images: Mutex::new(image.and_then(|i| mapped(base, i)).into_iter().collect()),
+            changes: AtomicU32::new(1),
+            usable: Mutex::default(),
         };
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
@@ -200,6 +206,7 @@ impl Space {
             return Err(io::Error::other("the place for class data is not free"));
         }
         self.range.open(start as usize, (heads + rest) as usize)?;
+        self.note_change();
         *self.heads.lock().unwrap_or_else(|e| e.into_inner()) = Some(Grown::between(start, start + heads));
         *self.meta.lock().unwrap_or_else(|e| e.into_inner()) =
             Grown::between(start + heads, start + heads + rest);
@@ -232,6 +239,7 @@ impl Space {
             self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
         }
         self.images().extend(mapped(self.base, image));
+        self.note_change();
         Ok(())
     }
 
@@ -297,9 +305,13 @@ impl Space {
     pub fn usable_parts(&self) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
         let part = |from, to| bareapk_mem::writable_parts(self.at(from) as usize, (to - from) as usize);
-        let mut parts = part(META_START, end);
-        parts.extend(part(CELLS_START, CELLS_END));
-        parts
+        let changes = self.changes.load(Acquire);
+        let mut usable = self.usable.lock().unwrap_or_else(|e| e.into_inner());
+        if usable.0 != changes {
+            let parts = [part(META_START, end), part(CELLS_START, CELLS_END)].concat();
+            *usable = (changes, parts);
+        }
+        usable.1.clone()
     }
 
     /// The start images, whose pages come back from their files.
@@ -348,13 +360,22 @@ impl Space {
     /// Like [`commit`](Self::commit), for a table of which most pages stay unused.
     pub fn commit_late(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: as in `commit`.
-        unsafe { sys::commit_late(self.at(offset), len as usize) }
+        let done = unsafe { sys::commit_late(self.at(offset), len as usize) };
+        self.note_change();
+        done
     }
 
     /// Makes a part of the object range usable.
     pub fn commit(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: the callers pass whole pages of the object range.
-        unsafe { sys::commit(self.at(offset), len as usize) }
+        let done = unsafe { sys::commit(self.at(offset), len as usize) };
+        self.note_change();
+        done
+    }
+
+    /// Says that other parts are usable now.
+    pub(crate) fn note_change(&self) {
+        self.changes.fetch_add(1, Release);
     }
 
     fn files_limit(&self) -> u32 {
@@ -383,6 +404,7 @@ impl Space {
         let skip = (offset % sys::PAGE as u64) as usize;
         let place = self.file_place(skip + len)?;
         self.range.map_file(place as usize, file, offset - skip as u64, skip + len, Access::Read)?;
+        self.note_change();
         self.note_mapped(self.at(place), skip + len);
         // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
         Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
@@ -417,6 +439,7 @@ impl Space {
         self.range.open(place as usize, whole)?;
         // SAFETY: the part was free, and nobody else has it now.
         unsafe { sys::commit(self.at(place), whole)? };
+        self.note_change();
         Ok(self.at(place))
     }
 
@@ -432,6 +455,7 @@ impl Space {
             }
             // SAFETY: the pages lie in the part for these words, and nobody uses them yet.
             unsafe { sys::commit(self.at(at), more as usize).ok()? };
+            self.note_change();
             part.ready += more;
         }
         self.set_native(at, code);
@@ -509,6 +533,7 @@ impl Space {
             if let Err(e) = done {
                 panic!("no memory for class data: {e}");
             }
+            self.note_change();
             part.ready = to;
         }
         part.next = end;

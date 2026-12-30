@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use bareapk_mem::{Cold, Touch};
+use bareapk_mem::{Cold, Contents, Touch};
 use bareapk_os::fault::{self, Action, Context, Fault, Kind};
 
 use crate::thread::Stopped;
@@ -89,6 +89,9 @@ impl Env {
 }
 
 impl Vm {
+    /// Whether [`sleep`](Self::sleep) can do anything on this system.
+    pub const CAN_SLEEP: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
     /// Packs the memory of the runtime until a thread wants to run managed code. `on_wake` runs on that thread, before it
     /// goes on. Returns the bytes before and after, or `None` when nothing was packed.
     pub fn sleep(&self, on_wake: impl FnOnce() + Send + 'static) -> Option<(usize, usize)> {
@@ -119,9 +122,10 @@ impl Vm {
         });
         let mut parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
         parts.extend(self.natives().pages());
+        let contents = Contents { parts, mapped: &self.space().images(), dead: &self.heap().dead_parts() };
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
-        unsafe { cold.as_ref()?.close(parts, &self.space().images()) }
+        unsafe { cold.as_ref()?.close(contents) }
     }
 
     /// Takes the pages of the start image that this session has not changed out of its memory. They come back from the file. The
@@ -148,6 +152,12 @@ impl Vm {
     pub(crate) fn unpack(&self) {
         if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {
             cold.open();
+        }
+    }
+
+    /// Frees what a sleep has left to make the next one short. For an app that works again.
+    pub fn forget_sleep(&self) {
+        if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {
             cold.forget();
         }
     }

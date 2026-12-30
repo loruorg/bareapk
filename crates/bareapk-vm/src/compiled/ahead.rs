@@ -330,7 +330,11 @@ impl Vm {
                 if sys::map_code(to, head.contents, &file, signature, self.listing.is_some())? {
                     self.space().note_mapped(to, head.contents);
                 }
-                if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
+                if cells > 0 {
+                    sys::commit(self.space().at(part.cells().start), cells)?;
+                    self.space().note_change();
+                }
+                Ok(())
             };
             if let Err(e) = work() {
                 failed = Some(e);
