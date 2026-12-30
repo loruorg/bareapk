@@ -168,6 +168,9 @@ impl Compiler for Jit {
     }
 
     fn is_worth(&self, method: &Method, heat: u32) -> bool {
+        if self.work.options.threads == 0 {
+            return false;
+        }
         if self.work.options.seed != 0 && scatter(method.number() ^ self.work.options.seed) & 1 != 0 {
             return false;
         }

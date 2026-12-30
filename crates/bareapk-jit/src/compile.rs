@@ -1,14 +1,18 @@
 //! One compilation, and what all of a runtime share: memory for code and the settings of Cranelift.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bareapk_vm::compiled::ahead::MOST_CELLS;
-use bareapk_vm::compiled::{CallSite, CodeMemory, Inlined, MachineCode, Source, layout};
+use bareapk_vm::compiled::{
+    CallSite, CodeMemory, Inlined, Link, LinkTarget, MachineCode, Source, layout,
+};
 use bareapk_vm::{Method, Vm};
+use cranelift_codegen::ir::{ExternalName, UserExternalName};
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_codegen::Context;
+use cranelift_codegen::{Context, MachExceptionHandler, MachReloc, RelocTarget};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
@@ -19,12 +23,13 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Where words come from that machine code uses to remember something.
+/// Where the code goes, which decides about the words that it uses to remember something and about direct calls.
 pub enum Cells {
     /// New ones in the memory of a runtime.
     Run(Arc<CodeMemory>),
-    /// Those that belong to a file with code. The number is how many are taken.
-    Ahead(AtomicU32),
+    /// Those that belong to a file with code. The first number is how many are taken, and the set has the methods with code in
+    /// the file.
+    Ahead(AtomicU32, HashSet<u32>),
 }
 
 /// What all compilations of a runtime have in common.
@@ -47,6 +52,7 @@ pub struct Translated {
     pub bytes: Vec<u8>,
     pub inlined: Vec<Inlined>,
     pub calls: Vec<CallSite>,
+    pub links: Vec<Link>,
 }
 
 fn failed(e: impl std::fmt::Display) -> Refused {
@@ -70,6 +76,25 @@ pub fn isa() -> Result<OwnedTargetIsa, Refused> {
     cranelift_native::builder().map_err(failed)?.finish(settings::Flags::new(flags)).map_err(failed)
 }
 
+/// The name of a call target for Cranelift.
+pub fn name_of(target: LinkTarget) -> UserExternalName {
+    let (namespace, index) = match target {
+        LinkTarget::Own => (0, 0),
+        LinkTarget::Code(at) => (1, at),
+        LinkTarget::Method(number) => (2, number),
+    };
+    UserExternalName { namespace, index }
+}
+
+fn target_of(name: &UserExternalName) -> Option<LinkTarget> {
+    match name.namespace {
+        0 => Some(LinkTarget::Own),
+        1 => Some(LinkTarget::Code(name.index)),
+        2 => Some(LinkTarget::Method(name.index)),
+        _ => None,
+    }
+}
+
 impl Shared {
     pub fn new(cells: Cells, object_class: u32) -> Result<Shared, Refused> {
         let isa = isa()?;
@@ -86,7 +111,7 @@ impl Shared {
     pub fn new_cells(&self, count: u32) -> Result<u32, Refused> {
         match &self.cells {
             Cells::Run(memory) => memory.new_cells(count).map_err(failed),
-            Cells::Ahead(taken) => {
+            Cells::Ahead(taken, _) => {
                 let n = taken.fetch_add(count, Relaxed);
                 if n + count > MOST_CELLS {
                     return Err(Refused::Failed("the file has no more cells".into()));
@@ -96,27 +121,51 @@ impl Shared {
         }
     }
 
+    /// How code can call a method directly, if it always reaches exactly this one.
+    pub fn link_to(&self, method: &Method) -> Option<LinkTarget> {
+        match &self.cells {
+            Cells::Run(_) => method.machine_code().map(LinkTarget::Code),
+            Cells::Ahead(_, methods) => {
+                methods.contains(&method.number()).then(|| LinkTarget::Method(method.number()))
+            }
+        }
+    }
+
     /// Cells of a file that are taken.
     pub fn cells_used(&self) -> u32 {
-        if let Cells::Ahead(taken) = &self.cells { taken.load(Relaxed).min(MOST_CELLS) } else { 0 }
+        if let Cells::Ahead(taken, _) = &self.cells { taken.load(Relaxed).min(MOST_CELLS) } else { 0 }
     }
 
     /// Lets Cranelift turn a function into machine code.
-    fn finish(&self, context: &mut Context) -> Result<(Vec<u8>, Vec<CallSite>), Refused> {
+    fn finish(&self, context: &mut Context, inlined: Vec<Inlined>) -> Result<Translated, Refused> {
         let made = context.compile(&*self.isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
-        if !made.buffer.relocs().is_empty() {
-            return Err(Refused::Failed("the code names something outside of it".into()));
-        }
+        let bytes = made.code_buffer().to_vec();
         // Each call was made with its site as the source position.
         let places = made.buffer.get_srclocs_sorted();
         let site = |back: u32| {
             let n = places.partition_point(|p| p.start < back).checked_sub(1)?;
             (places[n].end >= back).then(|| places[n].loc.as_abs().bits())
         };
+        let landing = |handlers: &[MachExceptionHandler]| match handlers {
+            [MachExceptionHandler::Default(at)] => at.as_offset(),
+            _ => 0,
+        };
         let calls = made.buffer.call_sites();
-        let calls = calls.map(|c| Some(CallSite { back: c.ret_addr, site: site(c.ret_addr)? }));
+        let calls = calls.map(|c| {
+            Some(CallSite { back: c.ret_addr, site: site(c.ret_addr)?, landing: landing(c.exception_handlers) })
+        });
         let calls = calls.collect::<Option<_>>().ok_or_else(|| failed("a call has no site"))?;
-        Ok((made.code_buffer().to_vec(), calls))
+        let relocs = made.buffer.relocs().to_vec();
+        let names = context.func.params.user_named_funcs();
+        let link = |r: &MachReloc| match &r.target {
+            RelocTarget::ExternalName(ExternalName::User(name)) => {
+                Some(Link { at: r.offset, target: target_of(names.get(*name)?)? })
+            }
+            _ => None,
+        };
+        let links = relocs.iter().map(link).collect::<Option<_>>();
+        let links = links.ok_or_else(|| failed("the code names something outside of it"))?;
+        Ok(Translated { bytes, inlined, calls, links })
     }
 
     /// Makes the code for a method or loop. The text explains it if somebody asks.
@@ -149,7 +198,7 @@ impl Shared {
     ) -> Result<usize, Refused> {
         let unit = vm.new_unit(method);
         let made = self.translate(vm, method, loop_at, unit.number(vm), context)?;
-        let code = MachineCode { bytes: &made.bytes, inlined: &made.inlined, calls: &made.calls };
+        let code = MachineCode { bytes: &made.bytes, inlined: &made.inlined, calls: &made.calls, links: &made.links };
         match loop_at {
             None => vm.install(unit, &code),
             Some(pc) => vm.install_loop(pc, unit, &code),
@@ -171,7 +220,6 @@ impl Shared {
         let body = Planner::new(vm).method(source, loop_at)?;
         let mut builder = FunctionBuilderContext::new();
         let inlined = translate::translate(self, body, loop_at, unit, &mut context.func, &mut builder)?;
-        let (bytes, calls) = self.finish(context)?;
-        Ok(Translated { bytes, inlined, calls })
+        self.finish(context, inlined)
     }
 }

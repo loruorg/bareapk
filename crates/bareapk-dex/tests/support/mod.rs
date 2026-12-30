@@ -81,6 +81,14 @@ fn shorty(ty: &str) -> char {
 
 /// Makes a file of version 039. `extra` are strings that only code or annotations use.
 pub fn write(classes: &[Class], extra: &[&str]) -> (Vec<u8>, Index) {
+    write_with(classes, extra, &[])
+}
+
+/// A method of a class that is not in the file: class, name, result and parameters.
+pub type Used = (&'static str, &'static str, &'static str, &'static [&'static str]);
+
+/// The same for code that calls methods of other files.
+pub fn write_with(classes: &[Class], extra: &[&str], used: &[Used]) -> (Vec<u8>, Index) {
     let mut strings: BTreeSet<String> = extra.iter().map(|s| s.to_string()).collect();
     let mut types: BTreeSet<String> =
         extra.iter().filter(|s| s.starts_with('L')).map(|s| s.to_string()).collect();
@@ -101,6 +109,13 @@ pub fn write(classes: &[Class], extra: &[&str]) -> (Vec<u8>, Index) {
             strings.insert(std::iter::once(&m.ret).chain(m.params).map(|t| shorty(t)).collect());
         }
     }
+    for (class, name, ret, params) in used {
+        strings.insert(name.to_string());
+        types.extend([class, ret].map(|t| t.to_string()));
+        types.extend(params.iter().map(|t| t.to_string()));
+        protos.insert((ret.to_string(), params.iter().map(|t| t.to_string()).collect()));
+        strings.insert(std::iter::once(ret).chain(*params).map(|t| shorty(t)).collect());
+    }
     strings.extend(types.iter().cloned());
     let mut ix = Index {
         strings: strings.into_iter().collect(),
@@ -118,6 +133,11 @@ pub fn write(classes: &[Class], extra: &[&str]) -> (Vec<u8>, Index) {
             let proto = ix.protos.iter().position(|p| *p == proto).expect("was put in above");
             ix.methods.push((c.name.into(), proto, m.name.into()));
         }
+    }
+    for (class, name, ret, params) in used {
+        let proto = (ret.to_string(), params.iter().map(|t| t.to_string()).collect());
+        let proto = ix.protos.iter().position(|p| *p == proto).expect("was put in above");
+        ix.methods.push((class.to_string(), proto, name.to_string()));
     }
     ix.fields.sort();
     ix.methods.sort_by(|a, b| (&a.0, &a.2, a.1).cmp(&(&b.0, &b.2, b.1)));
@@ -176,10 +196,13 @@ pub fn write(classes: &[Class], extra: &[&str]) -> (Vec<u8>, Index) {
         let interfaces: Vec<u16> = c.interfaces.iter().map(|t| ix.ty(t)).collect();
         let interfaces = list(&mut out, &interfaces);
         let mut data = Vec::new();
-        for n in [c.static_fields.len(), c.fields.len(), c.methods.len(), 0] {
+        // Private and static methods and constructors are "direct".
+        let is_direct = |m: &&Method| m.access & 0x1000a != 0;
+        let direct = c.methods.iter().filter(is_direct).count();
+        for n in [c.static_fields.len(), c.fields.len(), direct, c.methods.len() - direct] {
             uleb(&mut data, n as u32);
         }
-        for group in [&c.static_fields, &c.fields] {
+        for (group, access) in [(&c.static_fields, 9), (&c.fields, 1)] {
             let mut indexes: Vec<usize> = group
                 .iter()
                 .map(|(name, _)| {
@@ -190,23 +213,28 @@ pub fn write(classes: &[Class], extra: &[&str]) -> (Vec<u8>, Index) {
             let mut last = 0;
             for index in indexes {
                 uleb(&mut data, (index - last) as u32);
-                uleb(&mut data, 1);
+                uleb(&mut data, access);
                 last = index;
             }
         }
-        let mut methods: Vec<(usize, &Method)> = c
-            .methods
-            .iter()
-            .map(|m| (ix.methods.iter().position(|x| x.0 == c.name && x.2 == m.name).expect("a method"), m))
-            .collect();
-        methods.sort_by_key(|m| m.0);
-        let mut last = 0;
-        for (index, m) in methods {
-            let code = code(&mut out, m, &ix);
-            uleb(&mut data, (index - last) as u32);
-            uleb(&mut data, m.access);
-            uleb(&mut data, code);
-            last = index;
+        for want in [true, false] {
+            let mut methods: Vec<(usize, &Method)> = c
+                .methods
+                .iter()
+                .filter(|m| is_direct(m) == want)
+                .map(|m| {
+                    (ix.methods.iter().position(|x| x.0 == c.name && x.2 == m.name).expect("a method"), m)
+                })
+                .collect();
+            methods.sort_by_key(|m| m.0);
+            let mut last = 0;
+            for (index, m) in methods {
+                let code = code(&mut out, m, &ix);
+                uleb(&mut data, (index - last) as u32);
+                uleb(&mut data, m.access);
+                uleb(&mut data, code);
+                last = index;
+            }
         }
         let class_data = out.len() as u32;
         out.extend(data);

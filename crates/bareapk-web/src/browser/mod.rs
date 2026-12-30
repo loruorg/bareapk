@@ -1,0 +1,518 @@
+//! Pages in a browser of the computer. It has no window and no port, and it keeps its files in the profile of the app.
+//!
+//! The browser starts with the first page that shows something and ends when no page has needed it for a while. One thread
+//! runs everything that has to wait for an answer of the browser, in order. A second one reads what the browser says and
+//! never waits. A third one unpacks pictures.
+
+mod asks;
+mod cdp;
+mod events;
+mod find;
+mod frames;
+mod input;
+mod page;
+mod pipe;
+mod requests;
+mod setup;
+mod values;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::{Value, json};
+
+use crate::cookies::Jar;
+use crate::page::{Client, Page};
+use cdp::{Connection, Listener};
+pub(crate) use events::error_page;
+pub use find::{Program, find};
+use page::Core;
+pub(crate) use page::Opened;
+
+/// How long the browser stays after the last page is gone.
+const REST: Duration = Duration::from_secs(10);
+
+/// How a browser is started.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Folder for the files of the browser. It is made when it does not exist.
+    pub folder: PathBuf,
+    /// Pixels of the screen for each pixel of a page.
+    pub density: f32,
+    /// `http://host:port` or `socks5://host:port`.
+    pub proxy: Option<String>,
+    /// The device has no network.
+    pub is_offline: bool,
+    /// Folder with fonts, for systems where a program can choose its own.
+    pub fonts: Option<PathBuf>,
+    /// A browser in place of the one that is found.
+    pub program: Option<PathBuf>,
+}
+
+type Work = Box<dyn FnOnce(&Host) + Send>;
+
+/// Starts and ends the browser of a session.
+pub struct Host {
+    options: Mutex<Options>,
+    program: OnceLock<Option<Program>>,
+    work: Mutex<Queue>,
+    more: Condvar,
+    link: Mutex<Option<Arc<Link>>>,
+    cookies: Arc<Jar>,
+    /// The next browser starts without the files that pages have stored.
+    forgets: AtomicBool,
+    me: Weak<Host>,
+}
+
+#[derive(Default)]
+struct Queue {
+    work: VecDeque<Work>,
+    has_thread: bool,
+    /// Pages that are open in the browser.
+    pages: usize,
+}
+
+/// A browser that runs.
+pub(crate) struct Link {
+    pub connection: Arc<Connection>,
+    /// Pages by the name of their session.
+    pages: Mutex<HashMap<String, Weak<Core>>>,
+    /// Sessions by the page that they belong to, as the browser announces them.
+    sessions: Mutex<HashMap<String, String>>,
+    announced: Condvar,
+    has_ended: AtomicBool,
+    pub decoder: frames::Decoder,
+    child: Mutex<std::process::Child>,
+    pub version: OnceLock<String>,
+    host: Weak<Host>,
+}
+
+impl Host {
+    pub fn new(options: Options, cookies: Arc<Jar>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            options: Mutex::new(options),
+            program: OnceLock::new(),
+            work: Mutex::default(),
+            more: Condvar::new(),
+            link: Mutex::default(),
+            cookies,
+            forgets: AtomicBool::new(false),
+            me: me.clone(),
+        })
+    }
+
+    /// The browser that this host uses, if the computer has one.
+    pub fn program(&self) -> Option<&Program> {
+        let find = || match self.options.lock().program.clone() {
+            Some(path) => path.is_file().then_some(Program { path, version: None }),
+            None => find(),
+        };
+        self.program.get_or_init(find).as_ref()
+    }
+
+    /// Makes a page. The browser starts when the page gets something to show.
+    pub fn open(&self, client: Arc<dyn Client>) -> Arc<dyn Page> {
+        Core::new(self.me.clone(), client)
+    }
+
+    /// The cookies of all pages. Those that pages have made since are there after [`read_cookies`](Self::read_cookies).
+    pub fn cookies(&self) -> &Arc<Jar> {
+        &self.cookies
+    }
+
+    /// Reads the cookies of a running browser into the jar. It waits for the browser.
+    pub fn read_cookies(&self) {
+        if let Some(link) = self.link() {
+            self.save_cookies(&link);
+        }
+    }
+
+    /// Adds a cookie for an address, also in a running browser. False if a browser would refuse it.
+    pub fn set_cookie(&self, url: &str, header: &str) -> bool {
+        self.read_cookies();
+        let is_set = self.cookies.set(url, header);
+        if is_set {
+            self.write_cookies();
+        }
+        is_set
+    }
+
+    /// Removes all cookies, or those that end with the session. True if there were some.
+    pub fn clear_cookies(&self, only_of_session: bool) -> bool {
+        self.read_cookies();
+        let had = self.cookies.clear(only_of_session);
+        self.write_cookies();
+        // A profile that cannot be written loses this at the end.
+        let _ = self.cookies.save();
+        had
+    }
+
+    /// Writes the cookies of the jar into a running browser, after a change.
+    fn write_cookies(&self) {
+        let Some(link) = self.link() else { return };
+        // The answers do not matter, but the order does.
+        let _ = link.connection.call(None, "Storage.clearCookies", json!({}));
+        for cookie in self.cookies.for_browser() {
+            let _ = link.connection.call(None, "Storage.setCookies", json!({ "cookies": [cookie] }));
+        }
+    }
+
+    /// Forgets what pages have stored, except cookies: those of one origin, or all.
+    pub fn clear_storage(&self, origin: Option<&str>) {
+        const KINDS: &str = "cache_storage,file_systems,indexeddb,local_storage,service_workers,websql";
+        match self.link() {
+            Some(link) => {
+                let origin = origin.map_or("*", |o| o.trim_end_matches('/'));
+                let params = json!({ "origin": origin, "storageTypes": KINDS });
+                link.connection.send(None, "Storage.clearDataForOrigin", params, None::<fn(cdp::Outcome)>);
+            }
+            // The next browser starts without it. It cannot tell the origins apart before that.
+            None if origin.is_none() => self.forgets.store(true, Ordering::Release),
+            None => {}
+        }
+    }
+
+    /// Ends the browser at once and keeps the cookies.
+    pub fn shut_down(&self) {
+        self.stop();
+    }
+
+    /// Changes how the next browser starts. One that runs goes on as it is.
+    pub fn set_options(&self, change: impl FnOnce(&mut Options)) {
+        change(&mut self.options.lock());
+    }
+
+    /// The browser, if it runs.
+    pub(crate) fn link(&self) -> Option<Arc<Link>> {
+        self.link.lock().clone().filter(|l| !l.has_ended.load(Ordering::Acquire))
+    }
+
+    /// Runs work in order on the thread that may wait for the browser.
+    pub(crate) fn run(&self, work: impl FnOnce(&Host) + Send + 'static) {
+        let mut queue = self.work.lock();
+        queue.work.push_back(Box::new(work));
+        self.more.notify_one();
+        if !queue.has_thread
+            && let Some(me) = self.me.upgrade()
+        {
+            let thread = std::thread::Builder::new().name("web-work".into()).stack_size(512 << 10);
+            queue.has_thread = thread.spawn(move || me.work()).is_ok();
+        }
+    }
+
+    fn work(&self) {
+        let mut idle_since = Instant::now();
+        loop {
+            let mut queue = self.work.lock();
+            if let Some(work) = queue.work.pop_front() {
+                drop(queue);
+                work(self);
+                idle_since = Instant::now();
+                continue;
+            }
+            let left = REST.saturating_sub(idle_since.elapsed());
+            if queue.pages > 0 {
+                self.more.wait(&mut queue);
+                idle_since = Instant::now();
+            } else if left > Duration::ZERO && self.link.lock().is_some() {
+                self.more.wait_for(&mut queue, left);
+            } else {
+                queue.has_thread = false;
+                drop(queue);
+                self.stop();
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn count_page(&self, is_new: bool) {
+        let mut queue = self.work.lock();
+        queue.pages = if is_new { queue.pages + 1 } else { queue.pages.saturating_sub(1) };
+        self.more.notify_one();
+    }
+
+    /// Ends the browser. Its cookies stay in the jar.
+    fn stop(&self) {
+        let Some(link) = self.link.lock().take() else { return };
+        if !link.has_ended.load(Ordering::Acquire) {
+            self.save_cookies(&link);
+            // It writes its files and closes the pipe. The answer does not matter.
+            let _ = link.connection.call(None, "Browser.close", json!({}));
+        }
+        link.connection.close();
+        link.reap();
+    }
+
+    /// Copies the cookies of the browser into the jar, which outlives it.
+    pub(crate) fn save_cookies(&self, link: &Link) {
+        if let Ok(answer) = link.connection.call(None, "Storage.getCookies", json!({})) {
+            self.cookies.replace_from_browser(&answer["cookies"]);
+        }
+    }
+
+    /// The browser, started if necessary. Only for work.
+    pub(crate) fn start(&self) -> Result<Arc<Link>, String> {
+        if let Some(link) = self.link() {
+            return Ok(link);
+        }
+        if let Some(old) = self.link.lock().take() {
+            old.reap();
+        }
+        let program = self.program().ok_or("this computer has no browser")?.clone();
+        let options = self.options.lock().clone();
+        if self.forgets.swap(false, Ordering::AcqRel) {
+            for name in ["Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases"] {
+                // Most of them do not exist.
+                let _ = std::fs::remove_dir_all(options.folder.join("Default").join(name));
+            }
+        }
+        std::fs::create_dir_all(&options.folder)
+            .map_err(|e| format!("cannot make the folder {}: {e}", options.folder.display()))?;
+        let mut command = std::process::Command::new(&program.path);
+        command.args(arguments(&options)).arg(format!("--user-data-dir={}", options.folder.display()));
+        command.stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Some(list) = options.fonts.as_deref().filter(|_| cfg!(target_os = "linux")).and_then(font_list)
+        {
+            command.env("FONTCONFIG_FILE", list);
+        }
+        let started =
+            pipe::start(command).map_err(|e| format!("cannot start {}: {e}", program.path.display()))?;
+        let mut made = Err(std::io::Error::other("no thread"));
+        let link = Arc::new_cyclic(|me: &Weak<Link>| {
+            made = Connection::new(started.reader, started.writer, me.clone() as Weak<dyn Listener>);
+            Link {
+                connection: match &made {
+                    Ok(connection) => connection.clone(),
+                    Err(_) => Connection::dead(),
+                },
+                pages: Mutex::default(),
+                sessions: Mutex::default(),
+                announced: Condvar::new(),
+                has_ended: AtomicBool::new(made.is_err()),
+                decoder: frames::Decoder::default(),
+                child: Mutex::new(started.child),
+                version: OnceLock::new(),
+                host: self.me.clone(),
+            }
+        });
+        made.map_err(|e| format!("cannot read from the browser: {e}"))?;
+        let version = link.connection.call(None, "Browser.getVersion", json!({}))?;
+        let product = version["product"].as_str().unwrap_or_default();
+        let _ = link.version.set(product.rsplit('/').next().unwrap_or_default().to_owned());
+        let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+            "filter": [{ "type": "page" }] });
+        link.connection.call(None, "Target.setAutoAttach", attach)?;
+        let deny = json!({ "behavior": "deny", "eventsEnabled": true });
+        link.connection.call(None, "Browser.setDownloadBehavior", deny)?;
+        let cookies = self.cookies.for_browser();
+        if !cookies.is_empty() {
+            // One that the browser refuses must not take the others with it.
+            for cookie in cookies {
+                let one = json!({ "cookies": [cookie] });
+                link.connection.send(None, "Storage.setCookies", one, None::<fn(cdp::Outcome)>);
+            }
+        }
+        *self.link.lock() = Some(link.clone());
+        Ok(link)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(link) = self.link.lock().take() {
+            link.connection.close();
+        }
+    }
+}
+
+fn arguments(options: &Options) -> Vec<String> {
+    // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser.
+    const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
+        BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
+        InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
+        PaintHolding,LocalNetworkAccessChecks";
+    const FIXED: [&str; 27] = [
+        "--headless=new",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--no-startup-window",
+        "--no-pings",
+        "--disable-auto-reload",
+        "--disable-background-networking",
+        "--disable-breakpad",
+        "--disable-client-side-phishing-detection",
+        "--disable-component-extensions-with-background-pages",
+        "--disable-component-update",
+        "--disable-crash-reporter",
+        "--disable-default-apps",
+        "--disable-domain-reliability",
+        "--disable-extensions",
+        "--disable-popup-blocking",
+        "--disable-prompt-on-repost",
+        "--disable-search-engine-choice-screen",
+        "--disable-site-isolation-trials",
+        "--disable-sync",
+        "--metrics-recording-only",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--use-fake-ui-for-media-stream",
+        "--in-process-gpu",
+        "--renderer-process-limit=1",
+        OFF,
+    ];
+    let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
+    out.push(format!("--force-device-scale-factor={}", options.density.max(0.5)));
+    if options.is_offline {
+        out.push("--host-resolver-rules=MAP * ~NOTFOUND".into());
+        out.push("--proxy-server=http://127.0.0.1:9".into());
+        out.push("--proxy-bypass-list=<-loopback>".into());
+    } else if let Some(proxy) = &options.proxy {
+        out.push(format!("--proxy-server={proxy}"));
+        out.push("--proxy-bypass-list=<-loopback>".into());
+    }
+    // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the call has no conditions.
+        if unsafe { libc::geteuid() } == 0 {
+            out.push("--no-sandbox".into());
+        }
+    }
+    out
+}
+
+/// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.
+fn font_list(fonts: &std::path::Path) -> Option<PathBuf> {
+    let file = std::env::temp_dir().join(format!("bareapk-fonts-{}.conf", std::process::id()));
+    let alias = |generic: &str, family: &str| {
+        format!(
+            "<match target=\"pattern\"><test name=\"family\"><string>{generic}</string></test>\
+                 <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>{family}</string></edit></match>"
+        )
+    };
+    let text = format!(
+        "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig><dir>{}</dir>\
+         <include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>{}{}{}{}{}</fontconfig>",
+        fonts.display(),
+        alias("sans-serif", "Roboto"),
+        alias("serif", "Noto Serif"),
+        alias("monospace", "Droid Sans Mono"),
+        alias("cursive", "Dancing Script"),
+        alias("Arial", "Roboto"),
+    );
+    std::fs::write(&file, text).ok().map(|()| file)
+}
+
+impl Link {
+    /// Waits for the end of the process, in a thread of its own if that takes time.
+    fn reap(&self) {
+        let mut child = self.child.lock();
+        for _ in 0..50 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // It did not end with its pipe.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// The session of a page, which the browser announces after it made the page.
+    pub fn session_of(&self, target: &str) -> Option<String> {
+        let mut sessions = self.sessions.lock();
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(session) = sessions.remove(target) {
+                return Some(session);
+            }
+            if self.announced.wait_until(&mut sessions, end).timed_out() {
+                return None;
+            }
+        }
+    }
+
+    pub fn add_page(&self, session: &str, page: Weak<Core>) {
+        self.pages.lock().insert(session.to_owned(), page);
+    }
+
+    pub fn remove_page(&self, session: &str) {
+        self.pages.lock().remove(session);
+    }
+
+    fn page(&self, session: &str) -> Option<Arc<Core>> {
+        self.pages.lock().get(session).and_then(Weak::upgrade)
+    }
+
+    fn page_of_frame(&self, frame: &str) -> Option<Arc<Core>> {
+        let pages: Vec<_> = self.pages.lock().values().filter_map(Weak::upgrade).collect();
+        pages.into_iter().find(|p| p.has_target(frame))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attached {
+    session_id: String,
+    target_info: Target,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Target {
+    pub target_id: String,
+    #[serde(default)]
+    pub opener_id: Option<String>,
+    #[serde(default)]
+    pub url: String,
+}
+
+impl Listener for Link {
+    fn event(&self, session: Option<&str>, method: &str, params: &RawValue) {
+        if let Some(session) = session
+            && let Some(page) = self.page(session)
+        {
+            return page.event(method, params);
+        }
+        match method {
+            "Target.attachedToTarget" => {
+                let Some(new) = cdp::read::<Attached>(params) else { return };
+                // A window that a page opens belongs to that page until the embedder has decided.
+                match new.target_info.opener_id.as_deref().and_then(|id| self.page_of_frame(id)) {
+                    Some(opener) => opener.window_opened(new.session_id, new.target_info),
+                    None => {
+                        self.sessions.lock().insert(new.target_info.target_id, new.session_id);
+                        self.announced.notify_all();
+                    }
+                }
+            }
+            "Browser.downloadWillBegin" => {
+                let Some(value) = cdp::read::<Value>(params) else { return };
+                let frame = value["frameId"].as_str().unwrap_or_default();
+                if let Some(page) = self.page_of_frame(frame) {
+                    page.download(value["url"].as_str().unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn closed(&self) {
+        self.has_ended.store(true, Ordering::Release);
+        self.announced.notify_all();
+        let pages: Vec<_> = self.pages.lock().drain().filter_map(|(_, p)| p.upgrade()).collect();
+        for page in pages {
+            page.browser_ended();
+        }
+        if let Some(host) = self.host.upgrade() {
+            host.more.notify_all();
+        }
+    }
+}

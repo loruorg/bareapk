@@ -27,6 +27,7 @@ bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0" }
 bareapk-jit = { path = "crates/bareapk-jit", version = "0.1.0" }
 bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
 bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
+bareapk-web = { path = "crates/bareapk-web", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk-ffi = { path = "crates/bareapk-ffi", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
@@ -63,6 +64,7 @@ getrandom = "0.4"
 gif = "0.14"
 harfrust = "0.16"
 hayro-interpret = "0.10"
+html5ever = "0.40.1"
 icu_collator = "2.2"
 icu_locale = "2.2"
 icu_normalizer = "2.2"
@@ -117,6 +119,7 @@ sha2 = { version = "0.11.3", features = ["oid"] }
 socket2 = { version = "0.6", features = ["all"] }
 softbuffer = { version = "0.4.8", default-features = false }
 spki = "0.8"
+taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 tempfile = "3"
 vp8-decoder = "0.1.3"
 vp9dec = "0.2.0"
