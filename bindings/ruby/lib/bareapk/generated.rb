@@ -115,7 +115,7 @@ module BareAPK
     end
 
     # Types text into the view that has the focus, or into the view of a selector.
-    # @param text [String] 
+    # @param text [String] A new line does what the Enter key of the field does, such as a search.
     # @param selector [String] A view to tap first.
     def type_text(text, selector: nil)
       act("type_text", text: text, selector: selector)

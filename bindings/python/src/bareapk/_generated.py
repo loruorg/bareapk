@@ -115,6 +115,7 @@ class Actions:
     def type_text(self, text: str, *, selector: Optional[str] = None) -> None:
         """Types text into the view that has the focus, or into the view of a selector.
 
+        ``text``: A new line does what the Enter key of the field does, such as a search.
         ``selector``: A view to tap first.
         """
         self._act("type_text", {"text": text, "selector": selector})
