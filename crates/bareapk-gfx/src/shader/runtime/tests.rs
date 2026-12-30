@@ -272,6 +272,21 @@ fn compare(e: &RuntimeEffect, matrix: &Matrix) -> (f32, usize) {
                 worst = worst.max(far);
             }
         }
+        let mut row = vec![[0; 4]; 200];
+        if fast.bytes(-70, y, &mut row) {
+            for (i, pixels) in row.chunks(N).enumerate() {
+                let (mut at, mut b) = (Coords::default(), Quad::default());
+                at.pixels(-70 + (i * N) as i32, y);
+                slow.eval(&at, N, &mut b);
+                let far = |(k, p): (usize, &[u8; 4])| {
+                    let far = p.iter().zip(b.get(k)).map(|(p, b)| (f32::from(*p) / 255.0 - b).abs());
+                    far.fold(0.0, f32::max)
+                };
+                // Half a step of a pixel is rounding.
+                let far = pixels.iter().enumerate().map(far).fold(0.0, f32::max);
+                worst = worst.max(far - 0.5 / 255.0);
+            }
+        }
     }
     (worst, blocks)
 }

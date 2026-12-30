@@ -9,6 +9,14 @@ use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::simd::kernels;
 
+/// Neighbours in a row of the target that show neighbours of the bitmap, or all the same pixel.
+struct Run {
+    /// None is transparent.
+    from: Option<usize>,
+    moves: bool,
+    count: i64,
+}
+
 /// A bitmap whose pixels are locked for reading, with the way to them.
 pub(crate) struct PreparedImage {
     pixels: PixelsRead,
@@ -128,14 +136,44 @@ impl PreparedImage {
         if inside && !opaque {
             return Some(&row[x as usize..][..n as usize]);
         }
-        for (i, p) in out.iter_mut().enumerate() {
-            let x = (x + i as i32).max(limits.0).min(limits.1);
-            *p = index(x, self.width, self.tile.0).map_or([0; 4], |x| row[x]);
-            if opaque && (x >= 0 && x < self.width || self.tile.0 != TileMode::Decal) {
-                p[3] = 255;
+        let mut left = &mut out[..];
+        let mut x = x;
+        while !left.is_empty() {
+            let run = self.run(x, limits);
+            let count = run.count.clamp(1, left.len() as i64) as usize;
+            let (part, rest) = left.split_at_mut(count);
+            match run.from {
+                Some(from) if run.moves => part.copy_from_slice(&row[from..from + count]),
+                Some(from) => part.fill(row[from]),
+                None => part.fill([0; 4]),
             }
+            if opaque && run.from.is_some() {
+                part.iter_mut().for_each(|p| p[3] = 255);
+            }
+            (left, x) = (rest, x + count as i32);
         }
         Some(out)
+    }
+
+    /// What the columns from `x` on show.
+    fn run(&self, x: i32, limits: (i32, i32)) -> Run {
+        let (at, width) = (i64::from(x), i64::from(self.width));
+        let fixed = |x: i32, count: i64| Run { from: index(x, self.width, self.tile.0), moves: false, count };
+        if x < limits.0 {
+            return fixed(limits.0, i64::from(limits.0) - at);
+        }
+        if x > limits.1 {
+            return fixed(limits.1, i64::MAX);
+        }
+        let most = i64::from(limits.1) - at + 1;
+        let moving =
+            |from: i64| Run { from: Some(from as usize), moves: true, count: most.min(width - from) };
+        match self.tile.0 {
+            _ if (0..width).contains(&at) => moving(at),
+            TileMode::Repeat => moving(at.rem_euclid(width)),
+            TileMode::Mirror => fixed(x, 1),
+            TileMode::Clamp | TileMode::Decal => fixed(x, if at < 0 { most.min(-at) } else { most }),
+        }
     }
 
     /// Reads neighbours of one row, which needs one set of weights for all pixels. False for places that lie otherwise.

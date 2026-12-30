@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::pairs::{Pair, STEPS, add_floats, add_wholes};
+use super::pairs::{Pair, STEPS, add_floats, add_wholes, fill_row};
 use super::{SAME, TapRow, Taps};
 use crate::raster::blit::Px;
 use crate::raster::lanes::{N, Quad};
@@ -44,19 +44,24 @@ impl Taps {
         const FEWEST: usize = 12;
         let x = x + part.start as i32;
         BUFFER.with_borrow_mut(|buffer| {
-            if part.len() < FEWEST && self.rows.iter().any(|r| r.count > 1) {
-                self.single(image, (x, y), part, buffer, out);
+            if part.len() < FEWEST && self.is_wide() {
+                let mut sums = [[0.0f32; 4]; FEWEST];
+                let sums = &mut sums[..part.len()];
+                self.single(image, (x, y), buffer, sums);
+                for (i, s) in part.zip(sums) {
+                    out.set(i, std::array::from_fn(|c| s[c] * (1.0 / 255.0) + self.add[c]));
+                }
                 return;
             }
             let mut q = Quad::default();
             let to = if part.start == 0 { &mut *out } else { &mut q };
             if self.whole.is_empty() {
                 let mut sums = [0.0; N * 4];
-                add_floats(&mut sums, &self.pairs(&self.weights, image, (x, y), buffer));
+                add_floats(&mut sums, &self.pairs(&self.weights, image, (x, y, N), buffer));
                 spread(&sums, &self.add, to);
             } else {
                 let mut sums = [0; N * 4];
-                add_wholes(&mut sums, &self.pairs(&self.whole, image, (x, y), buffer));
+                add_wholes(&mut sums, &self.pairs(&self.whole, image, (x, y, N), buffer));
                 spread_wholes(&sums, &self.add, to);
             }
             if part.start > 0 {
@@ -67,33 +72,69 @@ impl Taps {
         });
     }
 
-    /// The rows of pixels for a block, with their weights. The two halves of a blur have the same weights, so both ends go
+    /// The pixels from `x`, `y` on as bytes. False when the list does not give bytes.
+    pub fn bytes(&self, image: &PreparedImage, x: i32, y: i32, out: &mut [Px]) -> bool {
+        /// Fewer pixels are faster one by one.
+        const FEWEST: usize = 16;
+        /// More rows of this length would not stay in the cache of a core.
+        const MOST: usize = 256;
+        if self.whole.is_empty() || self.add != [0.0; 4] {
+            return false;
+        }
+        BUFFER.with_borrow_mut(|buffer| {
+            if out.len() >= FEWEST || !self.is_wide() {
+                for (i, out) in out.chunks_mut(MOST).enumerate() {
+                    let x = x + (i * MOST) as i32;
+                    fill_row(out, &self.pairs(&self.whole, image, (x, y, out.len()), buffer));
+                }
+                return;
+            }
+            let mut sums = [[0.0f32; 4]; FEWEST];
+            let sums = &mut sums[..out.len()];
+            self.single(image, (x, y), buffer, sums);
+            for (p, s) in out.iter_mut().zip(sums) {
+                *p = s.map(|v| (v + 0.5) as u8);
+            }
+        });
+        true
+    }
+
+    /// Whether some row has more than one weight.
+    fn is_wide(&self) -> bool {
+        self.rows.iter().any(|r| r.count > 1)
+    }
+
+    /// The rows of `n` pixels, with their weights. The two halves of a blur have the same weights, so both ends go
     /// together.
     fn pairs<'a, W: Weight>(
         &self,
         weights: &[W],
         image: &'a PreparedImage,
-        (x, y): (i32, i32),
+        (x, y, n): (i32, i32, usize),
         buffer: &'a mut Vec<Px>,
     ) -> Vec<Pair<'a, W>> {
-        let widest = self.rows.iter().map(|r| r.count).max().unwrap_or(0) + N;
-        let size = self.rows.len() * widest;
+        let widest = self.rows.iter().map(|r| r.count).max().unwrap_or(0) + n;
+        // The first part stays transparent, for rows outside of the picture.
+        let size = (self.rows.len() + 1) * widest;
         buffer.resize(buffer.len().max(size), [0; 4]);
+        let (nothing, buffer) = buffer[..size].split_at_mut(widest);
+        nothing.fill([0; 4]);
+        let nothing = &*nothing;
         let mut found = Vec::with_capacity(self.weights.len());
-        let mut add = |tap: (&'a [Px], usize), other: Option<(&'a [Px], usize)>| {
-            let row = |t: &'a [Px]| t.first_chunk::<N>().unwrap_or(&NONE);
-            let (a, v) = (row(tap.0), weights[tap.1]);
-            match other.map(|t| (row(t.0), weights[t.1])) {
+        let mut add = |(a, i): Tap<'a>, other: Option<Tap<'a>>| {
+            let (a, v) = (&a[..n], weights[i]);
+            match other.map(|(b, k)| (&b[..n], weights[k])) {
                 Some((b, w)) if v.is_like(w) => found.push(Pair { a, b, weight: v.plus(w) }),
                 Some((b, w)) => found.extend([Pair { a, b: a, weight: v }, Pair { a: b, b, weight: w }]),
                 None => found.push(Pair { a, b: a, weight: v }),
             }
         };
-        let mut rows = self.rows.iter().zip(buffer[..size].chunks_mut(widest)).map(|(row, buffer)| {
-            // A row outside of the picture is transparent.
-            (row, self.pixels(image, row, (x, y, N), buffer).unwrap_or(&[]))
-        });
-        if widest == N + 1 {
+        let mut rows = self
+            .rows
+            .iter()
+            .zip(buffer.chunks_mut(widest))
+            .map(|(row, buffer)| (row, self.pixels(image, row, (x, y, n), buffer).unwrap_or(nothing)));
+        if widest == n + 1 {
             // One pixel of each row.
             while let Some((row, pixels)) = rows.next() {
                 add((pixels, row.first), rows.next_back().map(|(row, pixels)| (pixels, row.first)));
@@ -101,7 +142,7 @@ impl Taps {
             return found;
         }
         for (row, pixels) in rows {
-            let tap = |i: usize| (pixels.get(i..).unwrap_or(&[]), row.first + i);
+            let tap = |i: usize| (&pixels[i..], row.first + i);
             let mut columns = 0..row.count;
             while let Some(first) = columns.next() {
                 add(tap(first), columns.next_back().map(tap));
@@ -110,30 +151,20 @@ impl Taps {
         found
     }
 
-    /// Adds up pixel after pixel.
-    fn single(
-        &self,
-        image: &PreparedImage,
-        (x, y): (i32, i32),
-        part: Range<usize>,
-        buffer: &mut Vec<Px>,
-        out: &mut Quad,
-    ) {
-        let mut sums = [[0.0f32; 4]; N];
+    /// Adds up pixel after pixel, in levels of a byte.
+    fn single(&self, image: &PreparedImage, (x, y): (i32, i32), buffer: &mut Vec<Px>, sums: &mut [[f32; 4]]) {
         for row in &self.rows {
-            buffer.resize(buffer.len().max(part.len() + row.count), [0; 4]);
-            let Some(pixels) = self.pixels(image, row, (x, y, part.len()), buffer) else { continue };
-            for (i, s) in sums[..part.len()].iter_mut().enumerate() {
+            buffer.resize(buffer.len().max(sums.len() + row.count), [0; 4]);
+            let Some(pixels) = self.pixels(image, row, (x, y, sums.len()), buffer) else { continue };
+            for (i, s) in sums.iter_mut().enumerate() {
                 weighed(s, &pixels[i..], self.weights(row));
             }
-        }
-        for (i, s) in part.zip(&sums) {
-            out.set(i, std::array::from_fn(|c| s[c] * (1.0 / 255.0) + self.add[c]));
         }
     }
 }
 
-static NONE: [Px; N] = [[0; 4]; N];
+/// Pixels from one place on, and the number of their weight.
+type Tap<'a> = (&'a [Px], usize);
 
 thread_local! {
     static BUFFER: std::cell::RefCell<Vec<Px>> = const { std::cell::RefCell::new(Vec::new()) };

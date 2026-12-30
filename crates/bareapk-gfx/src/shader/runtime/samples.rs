@@ -9,9 +9,10 @@ use parking_lot::Mutex;
 
 use super::taps::{self, ChildValue, Taps};
 use super::{ChildKind, Coords, PreparedChild, PreparedEffect, Program};
+use crate::raster::blit::Px;
 use crate::raster::lanes::{Lanes, Quad};
 use crate::shader::Prepared;
-use crate::shader::image::is_row;
+use crate::shader::image::PreparedImage;
 
 /// Lists for one program. Each pixel near a border can need its own.
 const MOST_LISTS: usize = 256;
@@ -127,29 +128,54 @@ pub(super) fn known(
 }
 
 impl PreparedEffect {
-    /// False when the program must run for these pixels.
+    /// Whether the program can be a list of samples.
+    pub(crate) fn is_samples(&self) -> bool {
+        self.known.is_some()
+    }
+
+    /// The colours of a row of pixels as bytes. False when the program must run for them.
+    pub(crate) fn bytes(&self, x: i32, y: i32, out: &mut [Px]) -> bool {
+        const NEAR: f32 = 1e-3;
+        let (dx, dy) = (self.matrix.0[2], self.matrix.0[5]);
+        let whole = (dx - dx.round()).abs() < NEAR && (dy - dy.round()).abs() < NEAR;
+        let Some(known) = self.known.as_ref().filter(|_| whole) else { return false };
+        let (x, y) = (x + dx.round() as i32, y + dy.round() as i32);
+        let mut from = 0;
+        while from < out.len() {
+            let x = x + from as i32;
+            let Some((taps, image)) = self.samples(known, x, y) else { return false };
+            let end = from + taps.length(x as f32 + 0.5, out.len() - from);
+            if !taps.bytes(image, x, y, &mut out[from..end]) {
+                return false;
+            }
+            from = end;
+        }
+        true
+    }
+
+    /// The same for a block of colours.
     pub(super) fn add_samples(&self, p: &Coords, n: usize, out: &mut Quad) -> bool {
         const FEWEST: usize = 8;
-        let Some(known) = self.known.as_ref().filter(|_| n >= FEWEST && is_row(&p.x, &p.y)) else {
-            return false;
-        };
-        let (x, y) = (p.x.0[0], p.y.0[0]);
+        let Some(known) = self.known.as_ref().filter(|_| n >= FEWEST) else { return false };
         // The centres of the pixels must be those of the program's space.
-        let (column, row) = ((x - 0.5).round(), (y - 0.5).round());
-        if (x - 0.5 - column).abs() > 1e-3 || (y - 0.5 - row).abs() > 1e-3 {
-            return false;
-        }
+        let Some((column, row)) = p.pixel() else { return false };
         let mut from = 0;
         while from < n {
-            let x = x + from as f32;
-            let Some(taps) = known.get(x, y, &self.bank) else { return false };
-            let PreparedChild::Shader(Prepared::Image(image)) = &self.children[taps.child as usize] else {
-                return false;
-            };
-            let part: Range<usize> = from..from + taps.length(x, n - from);
-            taps.eval(image, column as i32, row as i32, part.clone(), out);
+            let x = column + from as i32;
+            let Some((taps, image)) = self.samples(known, x, row) else { return false };
+            let part: Range<usize> = from..from + taps.length(x as f32 + 0.5, n - from);
+            taps.eval(image, column, row, part.clone(), out);
             from = part.end;
         }
         true
+    }
+
+    /// The list for a pixel of the program's space, with its picture.
+    fn samples<'a>(&'a self, known: &'a Known, x: i32, y: i32) -> Option<(&'a Taps, &'a PreparedImage)> {
+        let taps = known.get(x as f32 + 0.5, y as f32 + 0.5, &self.bank)?;
+        let PreparedChild::Shader(Prepared::Image(image)) = &self.children[taps.child as usize] else {
+            return None;
+        };
+        Some((taps, image))
     }
 }
