@@ -2,34 +2,33 @@
 
 use std::sync::Arc;
 
-use bareapk_media::container::write::Mp4;
+use bareapk_media::container::write::Output;
 use bareapk_native::{Thread, user};
 use parking_lot::Mutex;
 
 use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, status};
-use crate::natives::media::muxer::{File, begin, stream_of, write_packet};
+use crate::natives::media::muxer::{Refusal, begin, stream_of, write_packet};
 
-/// `AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4` and `THREE_GPP`, which have the same form here.
-const MP4: i32 = 0;
-const GPP: i32 = 2;
-
-pub(in crate::guest) struct Writing(Mutex<Option<Mp4<File>>>);
+pub(in crate::guest) struct Writing(Mutex<Option<Box<dyn Output>>>);
 
 fn new(g: &Guest, t: &mut Thread) -> Answer {
     let kind = t.argument(1) as i32;
-    if !matches!(kind, MP4 | GPP) {
-        t.process().note_missing(format!("libmediandk.so: the file kind {kind} of AMediaMuxer"));
-        return Ok(0);
-    }
-    let file = begin(t.os(), t.argument(0) as i32);
-    Ok(file.map_or(0, |file| g.muxers.lend(Arc::new(Writing(Mutex::new(Some(file)))))))
+    // The numbers are those of the Java class.
+    Ok(match begin(t.os(), t.argument(0) as i32, kind) {
+        Ok(file) => g.muxers.lend(Arc::new(Writing(Mutex::new(Some(file))))),
+        Err(Refusal::File) => 0,
+        Err(Refusal::Kind) => {
+            t.process().note_missing(format!("libmediandk.so: the file kind {kind} of AMediaMuxer"));
+            0
+        }
+    })
 }
 
 /// Works with the file of the first argument, as long as it is not finished.
-fn with(g: &Guest, t: &Thread, f: impl FnOnce(&mut Mp4<File>) -> i64) -> Answer {
+fn with(g: &Guest, t: &Thread, f: impl FnOnce(&mut dyn Output) -> i64) -> Answer {
     let Some(m) = g.muxers.get(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
     let mut slot = m.0.lock();
-    Ok(slot.as_mut().map_or(UNKNOWN.into(), f) as u64)
+    Ok(slot.as_mut().map_or(UNKNOWN.into(), |file| f(&mut **file)) as u64)
 }
 
 fn write(g: &Guest, t: &mut Thread) -> Answer {
@@ -65,14 +64,16 @@ pub(super) fn register(library: Library) -> Library {
         ("AMediaMuxer_setOrientationHint", |g, t| {
             let degrees = t.argument(1) as i32;
             with(g, t, |file| {
-                file.rotation = degrees.rem_euclid(360) as u32;
+                file.set_rotation(degrees.rem_euclid(360) as u32);
                 OK.into()
             })
         }),
         ("AMediaMuxer_setLocation", |g, t| {
-            let place = (t.float_argument(0), t.float_argument(1));
+            let mut all = t.arguments();
+            let (_, north, east) = (all.integer(), all.float(), all.float());
+            let (Ok(north), Ok(east)) = (north, east) else { return Ok(INVALID_PARAMETER as u64) };
             with(g, t, |file| {
-                file.location = Some(place);
+                file.set_location(f32::from_bits(north as u32), f32::from_bits(east as u32));
                 OK.into()
             })
         }),

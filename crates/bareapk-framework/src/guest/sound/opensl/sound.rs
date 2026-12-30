@@ -12,10 +12,10 @@ use bareapk_media::player::{self, Player};
 use bareapk_native::{Thread, user};
 use parking_lot::Mutex;
 
-use super::super::{mixer, places, silence};
+use super::super::{mixer, places};
 use super::player::is_prepared;
 use super::transport::{AT_END, PAUSED, RUNNING, STOPPED, Transport};
-use super::{Call, Object, What, result};
+use super::{Call, Object, What, addresses, result};
 use crate::guest::text;
 use crate::natives::media::microphone::Microphone;
 use crate::natives::media::source::File;
@@ -102,8 +102,8 @@ pub(super) struct Sound {
 }
 
 /// The two addresses in an `SLDataSource` or an `SLDataSink`, with the kind of place that the first one describes.
-fn parts(at: u64) -> Result<(u64, u64, u32), u32> {
-    let [place, format] = user::read::<[u64; 2]>(at).map_err(|_| result::PARAMETER_INVALID)?;
+fn parts(t: &Thread, at: u64) -> Result<(u64, u64, u32), u32> {
+    let [place, format] = addresses(t, at).map_err(|_| result::PARAMETER_INVALID)?;
     let kind = user::read::<u32>(place).map_err(|_| result::PARAMETER_INVALID)?;
     Ok((place, format, kind))
 }
@@ -144,7 +144,9 @@ fn capacity(at: u64) -> Result<usize, u32> {
 
 /// Opens a file that the app names by its path.
 fn open(c: &Call, at: u64) -> Result<Arc<dyn Source>, u32> {
-    let name = user::read(at + 8).ok().and_then(text).ok_or(result::PARAMETER_INVALID)?;
+    // The address has its natural place behind the kind.
+    let name = c.t.read_address(at + c.t.abi().word()).ok();
+    let name = name.and_then(text).ok_or(result::PARAMETER_INVALID)?;
     if let Some((kind, _)) = name.split_once("://").filter(|(kind, _)| *kind != "file") {
         c.missing(&format!("a player for {kind}"));
         return Err(result::CONTENT_UNSUPPORTED);
@@ -169,11 +171,11 @@ impl Sound {
     }
 
     pub fn player(c: &Call, from: u64, to: u64) -> Result<Sound, u32> {
-        if parts(to)?.2 != locator::MIX {
+        if parts(c.t, to)?.2 != locator::MIX {
             c.missing("a player that writes into buffers");
             return Err(result::CONTENT_UNSUPPORTED);
         }
-        let (at, described, kind) = parts(from)?;
+        let (at, described, kind) = parts(c.t, from)?;
         Ok(match kind {
             locator::QUEUE | locator::SIMPLE_QUEUE => {
                 Sound::new(Kind::Queue(format(described)?), capacity(at)?)
@@ -196,8 +198,8 @@ impl Sound {
     }
 
     pub fn recorder(c: &Call, from: u64, to: u64) -> Result<Sound, u32> {
-        let (at, described, kind) = parts(to)?;
-        if parts(from)?.2 != locator::DEVICE || !matches!(kind, locator::QUEUE | locator::SIMPLE_QUEUE) {
+        let (at, described, kind) = parts(c.t, to)?;
+        if parts(c.t, from)?.2 != locator::DEVICE || !matches!(kind, locator::QUEUE | locator::SIMPLE_QUEUE) {
             c.missing(&format!("a recorder into {kind:x}"));
             return Err(result::CONTENT_UNSUPPORTED);
         }
@@ -231,9 +233,12 @@ impl Sound {
                     }
                 }
             }
-            // The buffers of the app come on top of this one.
             Kind::Microphone(format) => {
-                Made::Microphone(Microphone::new(format.rate, format.rate as usize / 5))
+                // The buffers of the app come on top of this one.
+                let frames = format.rate as usize / 5;
+                let microphone = c.guest.vm().and_then(|vm| Microphone::new(&vm, format.clone(), frames));
+                let Some(microphone) = microphone else { return result::CONTENT_UNSUPPORTED };
+                Made::Microphone(microphone)
             }
         };
         // An object is realized one time only.
@@ -416,6 +421,12 @@ impl Sound {
 
     /// Ends the sound and the thread, when the callback that may run now is over.
     pub fn end(&self) {
+        self.close();
+        self.transport.busy.end();
+    }
+
+    /// The same without waiting for the callback.
+    pub fn close(&self) {
         let mut s = self.transport.state();
         (s.ended, s.mode) = (true, STOPPED);
         s.buffers.clear();
@@ -426,15 +437,15 @@ impl Sound {
             Some(Made::Microphone(microphone)) => microphone.stop(),
             None => (),
         }
+        self.transport.busy.close();
         self.transport.changed.notify_all();
-        self.transport.busy.end();
     }
 
     /// The work of the thread. `None` when it must end.
     fn run(&self, t: &mut Thread) -> Option<()> {
         match (self.made.get()?, &self.kind) {
             (Made::Track(track), _) => self.play(t, track),
-            (Made::Microphone(microphone), Kind::Microphone(format)) => self.record(t, microphone, format),
+            (Made::Microphone(microphone), _) => self.record(t, microphone),
             _ => self.listen(t),
         }
     }
@@ -475,8 +486,8 @@ impl Sound {
     }
 
     /// Fills the buffers of the app.
-    fn record(&self, t: &mut Thread, microphone: &Microphone, format: &Format) -> Option<()> {
-        let frame = format.frame_size();
+    fn record(&self, t: &mut Thread, microphone: &Microphone) -> Option<()> {
+        let frame = microphone.format.frame_size();
         let mut s = self.transport.state();
         loop {
             s = self.transport.tell_all(s, t).filter(|s| !s.ended)?;
@@ -488,16 +499,16 @@ impl Sound {
             };
             let part = (size - s.done).min(PART) / frame;
             drop(s);
-            let read = microphone.read(part, Some(Duration::from_millis(20)), |_| ());
+            let heard = microphone.read(part, Some(Duration::from_millis(20)), |_| ());
             s = self.transport.state();
             // The app may have taken the buffer back in the meantime.
             if s.buffers.front().is_none_or(|b| b.at != at) {
                 continue;
             }
             // A buffer that is not there any more gets nothing.
-            let _ = user::write_bytes(at + s.done as u64, &silence(read * frame, format.sample));
-            s.done += read * frame;
-            self.recorded.fetch_add(read as u64, Ordering::Relaxed);
+            let _ = user::write_bytes(at + s.done as u64, &heard);
+            s.done += heard.len();
+            self.recorded.fetch_add((heard.len() / frame) as u64, Ordering::Relaxed);
             let (now, limit) = (self.passed(), self.limit.load(Ordering::Relaxed));
             s.look(now);
             if limit > 0 && now >= limit {

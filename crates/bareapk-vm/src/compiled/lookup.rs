@@ -21,8 +21,12 @@ pub struct Source {
 /// Where a field is, and how code gets to it.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldPlace {
+    /// The class that declares the field.
+    pub class: &'static Class,
     /// Bytes from the start of the object. For a static field, from the start of the memory of the runtime.
     pub offset: u32,
+    /// The same for a static field from the start of the `Class` object.
+    pub inside: u32,
     pub letter: u8,
     pub volatile: bool,
     /// The class of a static field, if its static initializer may still have to run.
@@ -99,6 +103,11 @@ impl Source {
         Some(self.file.string_slot(index)?.load(Acquire)).filter(|s| *s != 0)
     }
 
+    /// The place of the word with the string of an index, if all sessions have it at the same one.
+    pub fn string_place(&self, _index: u32) -> Option<u32> {
+        None
+    }
+
     /// The method of an index, if it fits the kind of the call.
     pub fn target(&self, index: u32, how: u32) -> Option<&'static Method> {
         let slot = self.file.tables().methods.get(index as usize)?;
@@ -132,8 +141,10 @@ impl Source {
         if f.is_static() != is_static || write && foreign {
             return None;
         }
-        let class = f.class();
+        let class = crate::class::resolve::field_class(f);
         Some(FieldPlace {
+            class,
+            inside: f.offset,
             offset: f.offset + if is_static { class.object().offset() } else { 0 },
             letter: f.letter,
             volatile: f.is_volatile(),
@@ -233,7 +244,24 @@ impl Env {
     }
 }
 
+impl crate::Vm {
+    /// True if all sessions have the class, with its object, at the same place.
+    pub fn is_in_start_image(&self, class: &Class) -> bool {
+        class.is_from_platform()
+    }
+
+    /// True if the static initializer of the class has run in the start image, so no session runs it.
+    pub fn is_started_in_image(&self, class: &Class) -> bool {
+        self.is_in_start_image(class) && class.is_initialized()
+    }
+}
+
 impl Class {
+    /// True if the class comes from a DEX file. Others are made by the runtime, like those of arrays.
+    pub fn is_from_file(&self) -> bool {
+        self.dex().is_some()
+    }
+
     /// The number of the class, which is its offset in the memory of the runtime.
     pub fn number(&self) -> u32 {
         self.id
@@ -295,11 +323,5 @@ impl Method {
     /// True if machine code can call the function of the native method on its own.
     pub fn is_plain_native(&self) -> bool {
         self.kind() == Kind::Native as u8 && self.access & access::SYNCHRONIZED == 0
-    }
-
-    /// The class whose static initializer must run before a call.
-    pub fn needs_start(&self) -> Option<u32> {
-        let class = self.class_static();
-        (self.is_static() && !class.is_initialized()).then_some(class.id)
     }
 }

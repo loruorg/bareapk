@@ -201,11 +201,26 @@ impl AppBuilder {
         self
     }
 
+    /// Lets the app hear the microphone of the host, when it has the permission for one. Without this it records silence.
+    #[must_use]
+    pub fn microphone(mut self, microphone: bool) -> Self {
+        self.options.microphone = microphone;
+        self
+    }
+
     /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
     /// window, so that each pixel of the app is one of the host.
     #[must_use]
     pub fn fixed_screen(mut self, fixed: bool) -> Self {
         self.options.fixed_screen = fixed;
+        self
+    }
+
+    /// Draws OpenGL on the processor, also when the computer has a graphics card. Many apps at once can be faster with it, and
+    /// each computer gives the same picture.
+    #[must_use]
+    pub fn software_graphics(mut self, software: bool) -> Self {
+        self.options.software_graphics = software;
         self
     }
 

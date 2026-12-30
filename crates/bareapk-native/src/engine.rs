@@ -2,6 +2,7 @@
 //! interpreted.
 
 use std::ops::Range;
+use std::path::Path;
 
 use bareapk_os::Os;
 use bareapk_os::fault::Fault;
@@ -73,6 +74,60 @@ impl Shared {
         }
     }
 
+    /// Notes that a library lies in a range, and takes what a file in `folder` has for it.
+    pub fn open_library(&self, range: Range<u64>, folder: &Path, key: [u8; 32]) {
+        #[cfg(target_arch = "x86_64")]
+        self.a64.keeper().open_library(range, folder, key);
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (range, folder, key);
+    }
+
+    /// True when translations of libraries can be kept in files.
+    pub fn keeps(&self) -> bool {
+        !self.is_direct && self.a64.keeps()
+    }
+
+    /// What of this host decides how code is translated.
+    pub fn features(&self) -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        return self.a64.keeper().features();
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
+    /// Pieces of code that this process has translated itself.
+    pub fn translations(&self) -> usize {
+        self.a64.translations()
+    }
+
+    /// Translations of libraries that are in no file yet.
+    pub fn fresh(&self) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        return self.a64.keeper().fresh();
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
+    /// Writes them.
+    pub fn save(&self) -> std::io::Result<()> {
+        #[cfg(target_arch = "x86_64")]
+        self.a64.keeper().save()?;
+        Ok(())
+    }
+
+    /// The thread that is woken when there are translations for files.
+    pub fn set_writer(&self, thread: std::thread::Thread) {
+        #[cfg(target_arch = "x86_64")]
+        self.a64.keeper().set_writer(thread);
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = thread;
+    }
+
+    pub fn wake_writer(&self) {
+        #[cfg(target_arch = "x86_64")]
+        self.a64.keeper().wake_writer();
+    }
+
     /// True when this thread must look for the functions that the host runs itself, and call [`host`](Self::host) for each.
     pub fn takes_search(&self) -> bool {
         self.a64.functions.takes_search()
@@ -82,7 +137,7 @@ impl Shared {
     pub fn host(&self, at: u64, f: Function) {
         self.a64.functions.put(at, f);
         let place = if self.abi.is_wide() { at } else { user::host(at & !1) };
-        self.a64.invalidate(place..place + 1);
+        self.a64.replace(place);
     }
 
     /// Never translates from now on. For tests, and for the comparison of engines.

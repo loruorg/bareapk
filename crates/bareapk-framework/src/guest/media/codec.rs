@@ -1,15 +1,16 @@
 //! `AMediaCodec`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_media::coder::Info;
-use bareapk_native::{Abi, Thread, user};
+use bareapk_native::{Abi, Argument, Loan, Thread, user};
 use parking_lot::Mutex;
 
-use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, text};
+use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, addresses, long, text};
 use crate::guest::worker::Busy;
 use crate::natives::media::codec_list::{self, Entry};
 use crate::natives::media::format::Format;
@@ -47,8 +48,9 @@ struct State {
 
 pub(in crate::guest) struct Coding {
     machine: Arc<Machine>,
-    /// The name of the codec, which ends in zero.
-    name: Box<[u8]>,
+    name: &'static str,
+    /// Buffers of a guest that cannot reach those of the codec, by whether they are inputs and by their number.
+    lent: Mutex<HashMap<(bool, usize), Loan>>,
     state: Mutex<State>,
     busy: Busy,
     /// Counts what ends all news on their way.
@@ -56,8 +58,50 @@ pub(in crate::guest) struct Coding {
 }
 
 impl Coding {
+    /// Ends the codec, and the thread that calls the app.
+    pub fn close(&self) {
+        self.machine.stop();
+        self.machine.set_listener(None);
+        self.busy.close();
+        // The thread ends when nobody can send any more.
+        self.state.lock().messages = None;
+    }
+
+    /// Forgets all buffers and the news about them.
     fn next_era(&self) {
         self.era.fetch_add(1, Ordering::AcqRel);
+        self.lent.lock().clear();
+    }
+
+    /// The address where the guest finds a buffer of the codec.
+    fn lend(&self, t: &Thread, input: bool, n: usize, (at, size): Place) -> Option<u64> {
+        if t.abi().is_wide() || size == 0 {
+            return Some(at);
+        }
+        let mut lent = self.lent.lock();
+        if let Some(known) = lent.get(&(input, n)).filter(|l| l.size() == size) {
+            return Some(known.address());
+        }
+        let bytes = if input { vec![0; size] } else { user::read_bytes(at, size).ok()? };
+        let made = t.lend(bytes).ok()?;
+        let at = made.address();
+        lent.insert((input, n), made);
+        Some(at)
+    }
+
+    /// Brings an input that was lent to the codec.
+    fn take(&self, n: usize, start: usize, size: usize) -> Option<()> {
+        let lent = self.lent.lock();
+        let Some(loan) = lent.get(&(true, n)) else { return Some(()) };
+        if start.checked_add(size)? > loan.size() {
+            return None;
+        }
+        let bytes = user::read_bytes(loan.address() + start as u64, size).ok()?;
+        let (at, room) = self.machine.input(n).ok()??;
+        if start + size > room {
+            return None;
+        }
+        user::write_bytes(at + start as u64, &bytes).ok()
     }
 }
 
@@ -66,10 +110,10 @@ fn new(g: &Guest, t: &Thread, entry: Option<&'static Entry>, asked: &str) -> Ans
         t.process().note_missing(format!("libmediandk.so: the codec {asked}"));
         return Ok(0);
     };
-    let name = [entry.name.as_bytes(), &[0]].concat().into();
     let codec = Coding {
         machine: Machine::new(entry),
-        name,
+        name: entry.name,
+        lent: Mutex::default(),
         state: Mutex::default(),
         busy: Busy::default(),
         era: AtomicU64::new(0),
@@ -122,7 +166,8 @@ fn call_app(g: &Guest, t: &mut Thread, codec: u64, message: Message) -> Option<(
         Message::News(_, _, era) if era != c.era.load(Ordering::Acquire) => return Some(()),
         Message::News(l, news, _) => (l, news),
         Message::Shown((function, word), time, now) => {
-            return c.busy.call(t, function, &[codec, word, time as u64, now as u64]).map(|_| ());
+            let times = [time, now].map(|v| Argument::Long(v as u64));
+            return c.busy.call(t, function, &[codec.into(), word.into(), times[0], times[1]]).map(|_| ());
         }
     };
     let call = |t: &mut Thread, n: usize, more: &[u64]| match l.functions[n] {
@@ -132,8 +177,8 @@ fn call_app(g: &Guest, t: &mut Thread, codec: u64, message: Message) -> Option<(
     match news {
         News::Input(n) => call(t, 0, &[n as u64]),
         News::Output(n, info) => {
-            let info = Box::new(info_words(info));
-            call(t, 1, &[n as u64, info.as_ptr() as u64])
+            let info = t.lend(info_words(info).map(u32::to_le_bytes).concat()).ok()?;
+            call(t, 1, &[n as u64, info.address()])
         }
         News::Form(format) => {
             let format = g.lend_format(format);
@@ -143,8 +188,8 @@ fn call_app(g: &Guest, t: &mut Thread, codec: u64, message: Message) -> Option<(
             done
         }
         News::Failed(e) => {
-            let detail = [e.to_string().as_bytes(), &[0]].concat();
-            call(t, 3, &[UNKNOWN as u64, 0, detail.as_ptr() as u64])
+            let detail = t.process().lend_text(&e.to_string()).ok()?;
+            call(t, 3, &[UNKNOWN as u64, 0, detail.address()])
         }
     }
 }
@@ -173,13 +218,29 @@ fn messages(g: &Guest, c: &Coding, t: &Thread) -> Option<Sender<Message>> {
     s.messages.clone()
 }
 
+/// The structure with four functions that is the second argument, and the word behind it.
+fn callbacks(t: &Thread) -> Option<([u64; 4], u64)> {
+    let mut all = t.arguments();
+    let mut next = || all.integer().ok();
+    let _codec = next()?;
+    match t.abi() {
+        // The structure is too large for registers, so this is the address of a copy.
+        Abi::Arm64 => Some((addresses(t, next()?).ok()?, next()?)),
+        // Its words are arguments of their own.
+        Abi::Arm32 => Some(([next()?, next()?, next()?, next()?], next()?)),
+        // It lies on the stack, behind the registers for arguments. The function uses two of the six.
+        Abi::X86_64 => {
+            let word = next()?;
+            for _ in 2..6 {
+                next()?;
+            }
+            Some(([next()?, next()?, next()?, next()?], word))
+        }
+    }
+}
+
 fn set_listener(g: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
-    // The structure is too large for registers: Arm passes its address, and x86 a copy on the stack.
-    let (place, word) = match t.abi() {
-        Abi::X86_64 => (t.cpu.sp + 8, t.argument(1)),
-        Abi::Arm64 | Abi::Arm32 => (t.argument(1), t.argument(2)),
-    };
-    let Ok(functions) = user::read::<[u64; 4]>(place) else { return INVALID_PARAMETER.into() };
+    let Some((functions, word)) = callbacks(t) else { return INVALID_PARAMETER.into() };
     if functions == [0; 4] {
         c.machine.set_listener(None);
         return OK.into();
@@ -196,7 +257,7 @@ fn set_listener(g: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
 }
 
 fn dequeue_input(_: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
-    match c.machine.dequeue_input(patience(t.argument(1))) {
+    match c.machine.dequeue_input(patience(long(t, 1))) {
         Ok(Some(n)) => n as i64,
         Ok(None) => TRY_AGAIN.into(),
         Err(_) => UNKNOWN.into(),
@@ -204,7 +265,7 @@ fn dequeue_input(_: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
 }
 
 fn dequeue_output(_: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
-    match c.machine.dequeue_output(patience(t.argument(2))) {
+    match c.machine.dequeue_output(patience(long(t, 2))) {
         Ok(Got::Output(n, info)) => {
             let [w0, w1, w2, w3, w4, _] = info_words(info);
             match user::write(t.argument(1), [w0, w1, w2, w3, w4]) {
@@ -228,16 +289,26 @@ fn buffer(g: &Guest, t: &mut Thread, input: bool) -> Answer {
     } else {
         c.machine.output(n).ok().flatten().map(|(place, _)| place)
     };
-    let (address, size) = found.unwrap_or_default();
+    let place = found.unwrap_or_default();
+    let address = c.lend(t, input, n, place);
     if t.argument(2) != 0 {
+        let size = if address.is_some() { place.1 } else { 0 };
         let _ = t.write_address(t.argument(2), size as u64);
     }
-    Ok(address)
+    Ok(address.unwrap_or(0))
 }
 
 fn queue(_: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
     let (n, start, size) = (t.argument(1) as usize, t.argument(2) as usize, t.argument(3) as usize);
-    status(c.machine.queue(n, start, size, t.argument(4) as i64, t.argument(5) as u32)).into()
+    let mut rest = t.arguments();
+    for _ in 0..4 {
+        let _ = rest.integer();
+    }
+    let (Ok(time), Ok(flags)) = (rest.long(), rest.integer()) else { return INVALID_PARAMETER.into() };
+    if c.take(n, start, size).is_none() {
+        return UNKNOWN.into();
+    }
+    status(c.machine.queue(n, start, size, time as i64, flags as u32)).into()
 }
 
 /// Gives an output back, with a picture that is shown now or at a time.
@@ -245,8 +316,10 @@ fn release(c: &Coding, t: &Thread, show: bool, at: Option<i64>) -> i64 {
     let now = t.os().monotonic_nanos();
     let wait = |nanos: i64| Duration::from_nanos(nanos.saturating_sub(now).clamp(0, 1_000_000_000) as u64);
     let show = show.then(|| at.map(|nanos| Instant::now() + wait(nanos)));
-    match c.machine.release(t.argument(1) as usize, show) {
+    let n = t.argument(1) as usize;
+    match c.machine.release(n, show) {
         Ok(info) => {
+            c.lent.lock().remove(&(false, n));
             let s = c.state.lock();
             if let (Some(f), Some(tell), true) = (s.on_shown, &s.messages, show.is_some() && info.size > 0) {
                 // The thread ends only with the app or the codec.
@@ -294,7 +367,7 @@ const ACTIONS: [(&str, Action); 17] = [
     ("queueInputBuffer", queue),
     ("dequeueOutputBuffer", dequeue_output),
     ("releaseOutputBuffer", |_, c, t| release(c, t, t.argument(2) as u8 != 0, None)),
-    ("releaseOutputBufferAtTime", |_, c, t| release(c, t, true, Some(t.argument(2) as i64))),
+    ("releaseOutputBufferAtTime", |_, c, t| release(c, t, true, Some(long(t, 2) as i64))),
     ("setOutputSurface", set_window),
     ("setAsyncNotifyCallback", set_listener),
     ("setOnFrameRenderedCallback", |g, c, t| {
@@ -305,7 +378,7 @@ const ACTIONS: [(&str, Action); 17] = [
         c.state.lock().on_shown = f;
         OK.into()
     }),
-    ("getName", |_, c, t| match t.write_address(t.argument(1), c.name.as_ptr() as u64) {
+    ("getName", |g, c, t| match t.write_address(t.argument(1), g.constant(t, c.name)) {
         Ok(()) => OK.into(),
         Err(_) => INVALID_PARAMETER.into(),
     }),
@@ -338,11 +411,8 @@ pub(super) fn register(library: Library) -> Library {
         }),
         ("AMediaCodec_delete", |g, t| {
             let Some(c) = g.codecs.remove(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
-            c.machine.stop();
-            c.machine.set_listener(None);
+            c.close();
             c.busy.end();
-            // The thread that calls the app ends when nobody can send any more.
-            c.state.lock().messages = None;
             Ok(OK as u64)
         }),
         // The name belongs to the codec.

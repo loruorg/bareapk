@@ -63,7 +63,7 @@ fn crash(abi: Abi) {
 
 #[test]
 fn names_and_the_log_reach_the_host() {
-    [Abi::Arm64, Abi::X86_64].into_iter().for_each(names);
+    Abi::ALL.into_iter().for_each(names);
 }
 
 fn names(abi: Abi) {
@@ -76,27 +76,40 @@ fn names(abi: Abi) {
             .unwrap()
             .push((l.priority, String::from_utf8_lossy(&[l.tag, b": ", l.text].concat()).into_owned()));
     }));
+    let text = |text: &str| s.process.lend_text(text).unwrap();
     let write = s.main.system_symbol("liblog.so", "__android_log_write").unwrap();
-    let (tag, text) = (c"Example", c"a line from guest code");
-    let r = s.main.call(write, &[5, tag.as_ptr() as u64, text.as_ptr() as u64]).unwrap();
-    assert!(r as i32 > 0, "{}", r as i32);
-    assert_eq!(*lines.lock().unwrap(), [(5, "Example: a line from guest code".to_owned())]);
+    let (tag, line) = (text("Example"), text("a line from guest code"));
+    let r = s.main.call(write, &[5, tag.address(), line.address()]).unwrap();
+    assert!(r as i32 > 0, "{abi:?}: {}", r as i32);
+    assert_eq!(*lines.lock().unwrap(), [(5, "Example: a line from guest code".to_owned())], "{abi:?}");
 
     s.os.set_network_policy(NetworkPolicy::Host);
     let look_up = s.main.system_symbol("libc.so", "getaddrinfo").unwrap();
-    let mut out = Box::new(0u64);
-    for (host, code) in [(c"127.0.0.1", 0), (c"localhost", 0), (c"no.such.name.invalid", 7)] {
-        let at = &raw mut *out as u64;
-        let r = s.main.call(look_up, &[host.as_ptr() as u64, c"80".as_ptr() as u64, 0, at]).unwrap();
-        assert_eq!(r as i32, code, "{host:?}");
+    let (out, port) = (s.process.lend(vec![0; 8]).unwrap(), text("80"));
+    for (host, code) in [("127.0.0.1", 0), ("localhost", 0), ("no.such.name.invalid", 7)] {
+        let name = text(host);
+        let r = s.main.call(look_up, &[name.address(), port.address(), 0, out.address()]).unwrap();
+        assert_eq!(r as i32, code, "{abi:?}: {host}");
         if code == 0 {
             // `addrinfo` begins with flags, family, type and protocol. The address is behind the length and the name.
-            let [_, family, _, _]: [i32; 4] = user::read(*out).unwrap();
+            let found = s.main.read_address(out.address()).unwrap();
+            let [_, family, _, _]: [i32; 4] = user::read(found).unwrap();
             assert!(family == 2 || family == 10, "{family}");
-            let address: u64 = user::read(*out + 32).unwrap();
+            let address = s.main.read_address(found + 16 + 2 * abi.word()).unwrap();
             let [_, _, high, low]: [u8; 4] = user::read(address).unwrap();
             assert_eq!([high, low], [0, 80]);
         }
     }
     assert_eq!(s.process.missing(), vec![]);
+}
+
+#[test]
+fn a_loan_does_not_keep_its_process() {
+    for abi in Abi::ALL {
+        let Some(s) = session::start(vec![], &Start { abi, ..Start::default() }) else { continue };
+        let holders = Arc::strong_count(&s.process);
+        let loan = s.process.lend(vec![1, 2, 3]).unwrap();
+        assert_eq!(loan.read().unwrap(), [1, 2, 3]);
+        assert_eq!(Arc::strong_count(&s.process), holders, "{abi:?}");
+    }
 }

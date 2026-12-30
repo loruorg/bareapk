@@ -4,17 +4,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 
-use super::{Device, Fill, NoDevice};
+use super::{Device, Fill, Hear, NoDevice};
 use crate::mixer::{Frame, Resampler};
 
-struct Speaker {
+struct Open {
     _stream: cpal::Stream,
     lost: Arc<AtomicBool>,
 }
 
-impl Device for Speaker {
+impl Device for Open {
     fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
     }
@@ -36,6 +36,21 @@ pub fn open(rate: u32, fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
         SampleFormat::I32 => start::<i32>(&device, config, rate, fill),
         SampleFormat::U8 => start::<u8>(&device, config, rate, fill),
         other => Err(bad(format!("it wants samples of the kind {other}"))),
+    }
+}
+
+pub fn listen(rate: u32, hear: Hear) -> Result<Box<dyn Device>, NoDevice> {
+    let host = cpal::default_host();
+    let device = host.default_input_device().ok_or_else(|| bad("the system names no microphone"))?;
+    let config = device.default_input_config().map_err(bad)?;
+    let format = config.sample_format();
+    let config: StreamConfig = config.into();
+    match format {
+        SampleFormat::F32 => record::<f32>(&device, config, rate, hear),
+        SampleFormat::I16 => record::<i16>(&device, config, rate, hear),
+        SampleFormat::I32 => record::<i32>(&device, config, rate, hear),
+        SampleFormat::U8 => record::<u8>(&device, config, rate, hear),
+        other => Err(bad(format!("it has samples of the kind {other}"))),
     }
 }
 
@@ -82,5 +97,39 @@ fn start<T: SizedSample + FromSample<f32>>(
     let error = move |_| failed.store(true, Ordering::Relaxed);
     let stream = device.build_output_stream(config, play, error, None).map_err(bad)?;
     stream.play().map_err(bad)?;
-    Ok(Box::new(Speaker { _stream: stream, lost }))
+    Ok(Box::new(Open { _stream: stream, lost }))
+}
+
+fn record<T: SizedSample>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    rate: u32,
+    mut hear: Hear,
+) -> Result<Box<dyn Device>, NoDevice>
+where
+    f32: FromSample<T>,
+{
+    let channels = usize::from(config.channels).max(1);
+    let step = f64::from(config.sample_rate) / f64::from(rate);
+    let lost = Arc::new(AtomicBool::new(false));
+    let failed = lost.clone();
+    let mut resampler = Resampler::default();
+    let take = move |heard: &[T], _: &cpal::InputCallbackInfo| {
+        let mut old = heard.chunks_exact(channels).map(|c| {
+            let last = c.len().min(2) - 1;
+            [f32::from_sample(c[0]), f32::from_sample(c[last])]
+        });
+        let mut new = [[0.0f32; 2]; BLOCK];
+        loop {
+            let made = resampler.run(step, &mut new, || old.next());
+            hear(&new[..made]);
+            if made < BLOCK {
+                break;
+            }
+        }
+    };
+    let error = move |_| failed.store(true, Ordering::Relaxed);
+    let stream = device.build_input_stream(config, take, error, None).map_err(bad)?;
+    stream.play().map_err(bad)?;
+    Ok(Box::new(Open { _stream: stream, lost }))
 }

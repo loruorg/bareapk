@@ -248,7 +248,8 @@ machine code pays nothing.
 - `process.host_function("libEGL.so", "eglSwapBuffers")` is the address for `eglGetProcAddress`. `process.add_function` makes
   an address for a function without a name.
 - `thread.call(address, &[a, b])` runs a guest function, for example a callback.
-- `HostLibrary::pointer(name, bytes)` adds a variable that points at some bytes, such as an identifier.
+- `HostLibrary::pointer(name, bytes)` adds a variable that points at some bytes, such as an identifier. `HostLibrary::names`
+  adds functions without code to a library that the image does not have.
 - `Objects<T>` gives guest code names for Rust values. A name looks like an address, but it is only looked up, so a wrong one
   finds nothing. `lend` counts the names that guest code has to give back with `release`.
 - A guest can have addresses of 32 bits. It cannot reach memory of the session then, so everything that it gets an address

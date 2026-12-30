@@ -16,7 +16,9 @@ use cranelift_codegen::{Context, MachExceptionHandler, MachReloc, RelocTarget};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
-use crate::plan::{Feedback, Planner};
+use crate::names::Names;
+use crate::plan::{Extent, Planner};
+use crate::profile::Feedback;
 use crate::translate;
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -34,7 +36,11 @@ pub enum Cells {
 
 /// What all compilations of a runtime have in common.
 pub struct Shared {
+    /// The processor with the settings for the best code, and for quick work.
     pub isa: OwnedTargetIsa,
+    quick: OwnedTargetIsa,
+    /// Methods get quick code first.
+    is_quick_first: bool,
     /// The convention of functions of the system, which native methods have.
     pub native_conv: CallConv,
     cells: Cells,
@@ -62,17 +68,27 @@ pub struct Translated {
     pub probes: Vec<Probe>,
     /// Where the code counts, or zero.
     pub counter: u32,
+    /// Classes that must be there before the code runs, for code of an app's file.
+    pub names: Vec<u32>,
 }
 
 fn failed(e: impl std::fmt::Display) -> Refused {
     Refused::Failed(e.to_string())
 }
 
-/// The processor of this computer, with the settings for good code.
-pub fn isa() -> Result<OwnedTargetIsa, Refused> {
+/// How much work goes into code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Quality {
+    /// For code that a session needs soon. If it runs for long, better code follows.
+    Quick,
+    Best,
+}
+
+/// The processor of this computer, with the settings for code of a quality.
+pub fn isa(quality: Quality) -> Result<OwnedTargetIsa, Refused> {
     let mut flags = settings::builder();
     for (name, value) in [
-        ("opt_level", "speed"),
+        ("opt_level", if quality == Quality::Best { "speed" } else { "none" }),
         ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
         // Windows gives a stack its pages one after the other, so no function may jump over one.
         ("enable_probestack", if cfg!(windows) { "true" } else { "false" }),
@@ -82,7 +98,12 @@ pub fn isa() -> Result<OwnedTargetIsa, Refused> {
     ] {
         flags.set(name, value).map_err(failed)?;
     }
-    cranelift_native::builder().map_err(failed)?.finish(settings::Flags::new(flags)).map_err(failed)
+    let mut isa = cranelift_native::builder().map_err(failed)?;
+    if cfg!(target_arch = "aarch64") {
+        // The runtime reads return addresses from the stack, and it changes them after an exception.
+        isa.set("sign_return_address", "false").map_err(failed)?;
+    }
+    isa.finish(settings::Flags::new(flags)).map_err(failed)
 }
 
 /// The name of a call target for Cranelift.
@@ -105,11 +126,13 @@ fn target_of(name: &UserExternalName) -> Option<LinkTarget> {
 }
 
 impl Shared {
-    pub fn new(vm: &Vm, cells: Cells, rounds: u32) -> Result<Shared, Refused> {
-        let isa = isa()?;
+    pub fn new(vm: &Vm, cells: Cells, rounds: u32, is_quick_first: bool) -> Result<Shared, Refused> {
+        let (isa, quick) = (isa(Quality::Best)?, isa(Quality::Quick)?);
         Ok(Shared {
             native_conv: CallConv::triple_default(isa.triple()),
             isa,
+            quick,
+            is_quick_first,
             cells,
             object_class: vm.object_class(),
             weak_stores: cfg!(not(target_arch = "x86_64")),
@@ -180,15 +203,21 @@ impl Shared {
     }
 
     /// Lets Cranelift turn a function into machine code.
-    fn finish(&self, context: &mut Context, made: translate::Tables) -> Result<Translated, Refused> {
+    fn finish(
+        &self,
+        context: &mut Context,
+        made: translate::Tables,
+        quality: Quality,
+    ) -> Result<Translated, Refused> {
         let translate::Tables { inlined, probes, counter } = made;
+        let isa = if quality == Quality::Best { &*self.isa } else { &*self.quick };
         context.compute_cfg();
         context.compute_domtree();
-        context.eliminate_unreachable_code(&*self.isa).map_err(|e| failed(format!("{e:?}")))?;
-        context.remove_constant_phis(&*self.isa).map_err(|e| failed(format!("{e:?}")))?;
+        context.eliminate_unreachable_code(isa).map_err(|e| failed(format!("{e:?}")))?;
+        context.remove_constant_phis(isa).map_err(|e| failed(format!("{e:?}")))?;
         context.func.dfg.resolve_all_aliases();
         crate::opt::run(&mut context.func);
-        let made = context.compile(&*self.isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
+        let made = context.compile(isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
         let bytes = made.code_buffer().to_vec();
         // Each call was made with its site as the source position.
         let places = made.buffer.get_srclocs_sorted();
@@ -215,7 +244,7 @@ impl Shared {
         };
         let links = relocs.iter().map(link).collect::<Option<_>>();
         let links = links.ok_or_else(|| failed("the code names something outside of it"))?;
-        Ok(Translated { bytes, inlined, calls, links, probes, counter })
+        Ok(Translated { bytes, inlined, calls, links, probes, counter, names: Vec::new() })
     }
 
     /// Makes the code for a method or loop. The text explains it if somebody asks.
@@ -276,18 +305,33 @@ impl Shared {
         context: &mut Context,
     ) -> Result<Translated, Refused> {
         let source = Source::new(method).ok_or(Refused::Damaged)?;
-        let feedback = lock(&self.feedback).get(&method.number()).cloned();
-        let mut planner = Planner::new(vm, self.is_hot(), feedback.as_deref());
+        let seen = |method: u32| lock(&self.feedback).get(&method).cloned();
+        let is_second = seen(method.number()).is_some();
+        let is_quick = self.is_quick_first && !is_second;
+        let extent = match (is_second, is_quick) {
+            (true, _) => Extent::Much,
+            (_, true) => Extent::Little,
+            _ => Extent::Usual,
+        };
+        let names = Names::new(vm, matches!(self.cells, Cells::Ahead(Part::App, ..)));
+        if names.method(method).is_none() {
+            return Err(failed("the class of the method exists only in this session"));
+        }
+        let mut planner = Planner::new(vm, &names, self.is_hot() && !is_quick, extent, &seen);
         let body = planner.method(source, loop_at)?;
+        // Little can be better in code that calls nothing and has no loop.
+        let is_simple = body.calls.is_empty() && !body.flow.blocks.iter().any(|b| b.is_loop);
+        let quality = if is_quick && !is_simple { Quality::Quick } else { Quality::Best };
         // Code that knows what there is to see does not look again.
-        let looks = feedback.is_none() && planner.open_calls > 0;
+        let looks = !is_second && (planner.open_calls > 0 || quality == Quality::Quick);
         let mut builder = FunctionBuilderContext::new();
         let mut sites = planner.sites;
         if looks {
             // Better code can take over in the middle of an activation, and it takes all from registers.
             sites.iter_mut().for_each(|s| s.escapes = true);
         }
-        let made = translate::translate(self, vm, body, sites, loop_at, unit, looks, &mut context.func, &mut builder)?;
-        self.finish(context, made)
+        let made = translate::translate(self, vm, &names, body, sites, loop_at, unit, looks, &mut context.func, &mut builder)?;
+        let made = self.finish(context, made, quality)?;
+        Ok(Translated { names: names.used(), ..made })
     }
 }

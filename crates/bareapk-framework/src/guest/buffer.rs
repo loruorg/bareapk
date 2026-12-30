@@ -2,14 +2,74 @@
 
 use std::sync::Arc;
 
+use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
+use bareapk_gl::device::{Region, Texture};
+use bareapk_gl::egl::Egl;
 use bareapk_native::{Thread, user};
 use bareapk_vm::Peer;
+use parking_lot::Mutex;
 
 use super::{Answer, Guest, Library};
 use crate::natives::graphics::hardware_buffer::{self, BufferPeer};
 
 /// The buffer keeps its own name for the memory, so it lives longer than the Java object.
-pub(crate) struct Buffer(pub BufferPeer);
+pub(crate) struct Buffer {
+    pub peer: BufferPeer,
+    /// The same pixels for OpenGL, after the app has made an image of the buffer.
+    picture: Mutex<Option<Arc<dyn Texture>>>,
+}
+
+/// Bits of the usage for programs that read or write the memory.
+const CPU_READ: u64 = 0xf;
+const CPU_WRITE: u64 = 0xf0;
+
+impl Buffer {
+    pub fn new(peer: BufferPeer) -> Self {
+        Self { peer, picture: Mutex::default() }
+    }
+
+    fn whole(&self) -> Region {
+        let info = self.peer.bitmap.info();
+        Region { level: 0, at: [0; 3], size: [info.width, info.height, 1] }
+    }
+
+    /// Red, green, blue and alpha of all pixels.
+    fn pixels(&self) -> Option<Vec<u8>> {
+        let bitmap = &self.peer.bitmap;
+        let plain = bitmap.converted(ImageInfo::rgba(bitmap.width(), bitmap.height()))?;
+        Some(plain.read().bytes()[..plain.byte_count()].to_vec())
+    }
+
+    /// The picture for OpenGL, which is the same each time.
+    pub fn picture(&self, egl: &Egl) -> Option<Arc<dyn Texture>> {
+        let mut own = self.picture.lock();
+        if own.is_none() {
+            let info = *self.peer.bitmap.info();
+            *own = egl.picture_from_pixels(info.width, info.height, &self.pixels()?).ok();
+        }
+        own.clone()
+    }
+
+    /// Brings what OpenGL has drawn to the memory.
+    fn bring(&self) {
+        let Some(picture) = self.picture.lock().clone() else { return };
+        let bitmap = &self.peer.bitmap;
+        let drawn =
+            Bitmap::from_bytes(ImageInfo::rgba(bitmap.width(), bitmap.height()), &picture.read(self.whole()));
+        let Some(own) = drawn.and_then(|d| d.converted(*bitmap.info())) else { return };
+        let (from, mut to) = (own.read(), bitmap.write());
+        let len = from.bytes().len().min(to.bytes().len());
+        to.bytes_mut()[..len].copy_from_slice(&from.bytes()[..len]);
+    }
+
+    /// Brings what the app has written to OpenGL.
+    fn give(&self) {
+        let picture = self.picture.lock().clone();
+        if let Some((picture, pixels)) = picture.and_then(|p| Some((p, self.pixels()?))) {
+            picture.write(self.whole(), &pixels);
+        }
+    }
+}
 
 const INVALID: u64 = -22i64 as u64;
 const NO_MEMORY: u64 = -12i64 as u64;
@@ -38,7 +98,7 @@ fn allocate(g: &Guest, t: &mut Thread) -> Answer {
     let [width, height, layers, format] = [words[0], words[1], words[2], words[3]].map(|w| w as i32);
     let made = hardware_buffer::create(width, height, format, layers.max(1), usage as i64);
     let Some(buffer) = made else { return Ok(NO_MEMORY) };
-    let name = g.buffers.lend(Arc::new(Buffer(buffer)));
+    let name = g.buffers.lend(Arc::new(Buffer::new(buffer)));
     Ok(if t.write_address(t.argument(1), name).is_ok() { 0 } else { INVALID })
 }
 
@@ -49,7 +109,7 @@ fn supported(_: &Guest, t: &mut Thread) -> Answer {
 
 fn describe(g: &Guest, t: &mut Thread) -> Answer {
     if let Some(b) = g.buffers.get(t.argument(0)) {
-        write_description(t.argument(1), &b.0);
+        write_description(t.argument(1), &b.peer);
     }
     Ok(0)
 }
@@ -58,14 +118,17 @@ fn describe(g: &Guest, t: &mut Thread) -> Answer {
 fn lock_pixels(g: &Guest, t: &Thread, with_info: bool) -> Option<()> {
     let mut from = t.arguments();
     let b = g.buffers.get(from.integer().ok()?)?;
-    let (_usage, _fence, _part) = (from.long().ok()?, from.integer().ok()?, from.integer().ok()?);
+    let (usage, _fence, _part) = (from.long().ok()?, from.integer().ok()?, from.integer().ok()?);
     let at = from.integer().ok()?;
-    if with_info {
-        let pixel = b.0.bitmap.info().format.bytes() as i32;
-        user::write(from.integer().ok()?, pixel).ok()?;
-        user::write(from.integer().ok()?, pixel * b.0.stride() as i32).ok()?;
+    if usage & CPU_READ != 0 {
+        b.bring();
     }
-    t.write_address(at, g.lend_pixels(t, &b.0.bitmap).ok()?).ok()
+    if with_info {
+        let pixel = b.peer.bitmap.info().format.bytes() as i32;
+        user::write(from.integer().ok()?, pixel).ok()?;
+        user::write(from.integer().ok()?, pixel * b.peer.stride() as i32).ok()?;
+    }
+    t.write_address(at, g.lend_pixels(t, &b.peer.bitmap).ok()?).ok()
 }
 
 fn lock(g: &Guest, t: &mut Thread) -> Answer {
@@ -79,7 +142,10 @@ fn lock_with_info(g: &Guest, t: &mut Thread) -> Answer {
 
 fn unlock(g: &Guest, t: &mut Thread) -> Answer {
     let Some(b) = g.buffers.get(t.argument(0)) else { return Ok(INVALID) };
-    g.take_pixels(&b.0.bitmap);
+    g.take_pixels(&b.peer.bitmap);
+    if b.peer.usage as u64 & CPU_WRITE != 0 {
+        b.give();
+    }
     if t.argument(1) != 0 {
         // No fence.
         let _ = user::write(t.argument(1), -1i32);
@@ -94,16 +160,23 @@ fn from_java(g: &Guest, t: &mut Thread) -> Answer {
         None => Ok(None),
     });
     // The caller does not own the result of this function, so it stays until the end of the session.
-    Ok(found.flatten().map_or(0, |b| g.buffers.lend(Arc::new(Buffer(b)))))
+    Ok(found.flatten().map_or(0, |b| g.buffers.lend(Arc::new(Buffer::new(b)))))
 }
 
 fn to_java(g: &Guest, t: &mut Thread) -> Answer {
     let Some(b) = g.buffers.get(t.argument(1)) else { return Ok(0) };
     let made = g.java(t, |java| {
-        let peer = Peer::new(java.env, b.0.share());
+        let peer = Peer::new(java.env, b.peer.share());
         Ok(java.local(java.env.new_object("android/hardware/HardwareBuffer", "(J)V", (peer.raw(),))?))
     });
     Ok(made.unwrap_or(0))
+}
+
+impl Guest {
+    /// The picture of a buffer for OpenGL.
+    pub fn buffer_picture(&self, name: u64, egl: &Egl) -> Option<Arc<dyn Texture>> {
+        self.buffers.get(name)?.picture(egl)
+    }
 }
 
 pub(super) fn register(library: Library) -> Library {

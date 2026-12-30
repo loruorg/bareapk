@@ -6,13 +6,14 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use bareapk_os::fault::{Action, Context, Fault, add_handler};
 use parking_lot::{Mutex, RwLock};
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) use super::arm::run as host;
+use super::cache::Places;
 use super::cpu::Cpu;
 use super::region::Region;
 #[cfg(target_arch = "x86_64")]
@@ -20,6 +21,9 @@ pub(crate) use super::x64::run as host;
 use crate::abi::Abi;
 use crate::front;
 use crate::functions::Function;
+
+#[cfg(target_arch = "x86_64")]
+mod kept;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.
 const ARENA: usize = 64 << 20;
@@ -58,27 +62,27 @@ pub struct Target {
     pub entry: u64,
 }
 
-pub const EMPTY: Target = Target { pc: u64::MAX, entry: 0 };
+const NOTHING: Target = Target { pc: 0, entry: 0 };
 
-/// Translated code finds the place of an address with two instructions, because the table begins at a multiple of its size.
-#[repr(C, align(65536))]
+/// Translated code finds the place of an address by some of its bits. For arm64, the table begins at a multiple of its size,
+/// and that takes one instruction less.
+#[repr(C)]
+#[cfg_attr(target_arch = "aarch64", repr(align(65536)))]
 pub struct Targets([Target; TARGETS]);
 
 impl Targets {
     pub fn new() -> Box<Targets> {
-        let mut b = Box::<Targets>::new_uninit();
-        let first = b.as_mut_ptr().cast::<Target>();
-        // SAFETY: the box has room for this many entries, and all of them are written.
-        unsafe {
-            for i in 0..TARGETS {
-                first.add(i).write(EMPTY);
-            }
-            b.assume_init()
-        }
+        // Parts of the table that a thread does not use take no memory.
+        // SAFETY: zeros are numbers.
+        let mut b = unsafe { Box::<Targets>::new_zeroed().assume_init() };
+        b.0[0].pc = u64::MAX;
+        b
     }
 
     pub fn clear(&mut self) {
-        self.0.fill(EMPTY);
+        self.0.iter_mut().filter(|t| t.pc != 0).for_each(|t| *t = NOTHING);
+        // The address zero must not find an empty entry.
+        self.0[0].pc = u64::MAX;
     }
 
     /// The place of a guest address.
@@ -90,6 +94,8 @@ impl Targets {
 /// What a host makes from a region.
 pub struct Translation {
     pub code: Vec<u8>,
+    /// What of the code depends on where things lie.
+    pub places: Places,
     /// Jumps to other regions: where they are, and the guest address they go to.
     pub links: Vec<(u64, u64)>,
     /// Guest addresses where other code may enter, and how far into the code that is.
@@ -105,6 +111,10 @@ struct Installed {
     recovery: host::Recovery,
     /// The guest has changed or removed its code.
     is_old: bool,
+    /// What a file needs beside the rest, for a region of a library that has one. The jumps with the guest addresses to which
+    /// they go come behind the places.
+    #[cfg(target_arch = "x86_64")]
+    kept: Option<kept::Kept>,
 }
 
 const PAGE_BITS: u32 = 12;
@@ -133,6 +143,9 @@ struct State {
     pages: Addresses<Vec<u64>>,
     /// Jumps that lead to a guest address, connected or not.
     links: Addresses<Vec<u64>>,
+    /// The addresses of libraries at the start of each code memory.
+    #[cfg(target_arch = "x86_64")]
+    slots: Vec<u64>,
 }
 
 /// Addresses need no protection against bad choices, only a good spread.
@@ -164,10 +177,20 @@ pub struct Code {
     entries: RwLock<Addresses<u64>>,
     /// Changes when translations have become invalid.
     generation: AtomicU32,
+    /// See [`host::enter`].
+    way_in: AtomicU64,
     off: AtomicBool,
     options: Options,
     /// Instructions whose access to memory has crossed a border that an access with an order must not cross.
     loose: RwLock<HashSet<u64>>,
+    /// Libraries whose translations are kept in files.
+    #[cfg(target_arch = "x86_64")]
+    libraries: RwLock<Vec<super::files::Library>>,
+    #[cfg(target_arch = "x86_64")]
+    writer: std::sync::OnceLock<std::thread::Thread>,
+    /// How many places near the code memory are taken.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    places: AtomicU64,
 }
 
 // SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
@@ -200,6 +223,20 @@ fn code_memory(size: usize) -> Option<*mut u8> {
     Some(p.cast())
 }
 
+/// Gives memory for code back that nobody has used.
+#[cfg(all(unix, target_arch = "x86_64"))]
+fn free_code(p: *mut u8, size: usize) {
+    // SAFETY: the caller has it from `code_memory`, and nobody knows its address.
+    unsafe { libc::munmap(p.cast(), size) };
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn free_code(p: *mut u8, _: usize) {
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+    // SAFETY: as above.
+    unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+}
+
 #[cfg(windows)]
 fn code_memory(size: usize) -> Option<*mut u8> {
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
@@ -219,9 +256,16 @@ impl Code {
             state: Mutex::default(),
             entries: RwLock::default(),
             generation: AtomicU32::new(0),
+            way_in: AtomicU64::new(0),
             off: AtomicBool::new(!able),
             options,
             loose: RwLock::default(),
+            #[cfg(target_arch = "x86_64")]
+            libraries: RwLock::default(),
+            #[cfg(target_arch = "x86_64")]
+            writer: Default::default(),
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            places: AtomicU64::new(0),
         }
     }
 
@@ -249,7 +293,15 @@ impl Code {
     }
 
     pub fn find(&self, pc: u64) -> Option<u64> {
-        self.entries.read().get(&pc).copied()
+        let found = self.entries.read().get(&pc).copied();
+        #[cfg(target_arch = "x86_64")]
+        let found = found.or_else(|| self.find_kept(pc));
+        found
+    }
+
+    /// Regions that this process has translated itself.
+    pub fn translations(&self) -> usize {
+        self.state.lock().regions.len()
     }
 
     fn arena<'a>(&self, state: &'a mut State) -> Option<&'a mut Arena> {
@@ -257,7 +309,12 @@ impl Code {
             let base = code_memory(ARENA)?;
             let (runtime, first) = host::Runtime::new(base as u64, self.options);
             host::write(base, &first);
-            state.arenas.push(Arena { base, used: first.len().next_multiple_of(64), runtime });
+            // The same in all of them, so the first one can stay.
+            let way_in = runtime.way_in();
+            let _ = self.way_in.compare_exchange(0, way_in, Ordering::AcqRel, Ordering::Relaxed);
+            #[cfg(target_arch = "x86_64")]
+            state.slots.iter().enumerate().for_each(|(k, at)| kept::write_slot(base, k, *at));
+            state.arenas.push(Arena { base, used: super::cache::HEAD, runtime });
         }
         state.arenas.last_mut()
     }
@@ -293,7 +350,11 @@ impl Code {
             return None;
         };
         let start = arena.base as u64 + arena.used as u64;
-        let t = host::translate(&mut region, start, &arena.runtime);
+        #[cfg(target_arch = "x86_64")]
+        let library = self.library_of(&region);
+        #[cfg(not(target_arch = "x86_64"))]
+        let library = None;
+        let t = host::translate(&mut region, start, &arena.runtime, library);
         if arena.used + t.code.len() > ARENA {
             return None;
         }
@@ -310,12 +371,19 @@ impl Code {
                 }
             }
         }
+        #[cfg(target_arch = "x86_64")]
+        let kept = library.and_then(|l| self.keep(&t, start, l.0));
         for (site, to) in t.links {
             state.links.entry(to).or_default().push(site);
-            if let Some(entry) = entries.get(&to) {
-                host::connect(site, *entry);
+            let there = entries.get(&to).copied();
+            #[cfg(target_arch = "x86_64")]
+            let there = there.or_else(|| self.find_kept(to));
+            if let Some(entry) = there {
+                host::connect(site, entry);
             }
         }
+        #[cfg(target_arch = "x86_64")]
+        self.connect_kept(pc, entries.get(&pc).copied());
         let entry = entries.get(&pc).copied();
         region.shrink();
         for page in pages_of(&region) {
@@ -323,13 +391,30 @@ impl Code {
         }
         state.regions.insert(
             start,
-            Installed { region, range, entries: t.entries, recovery: t.recovery, is_old: false },
+            Installed {
+                region,
+                range,
+                entries: t.entries,
+                recovery: t.recovery,
+                is_old: false,
+                #[cfg(target_arch = "x86_64")]
+                kept,
+            },
         );
         entry
     }
 
     /// The guest code in a range is no longer what it was. True when there was a translation of it.
     pub fn invalidate(&self, range: Range<u64>) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        let had_kept = self.drop_kept(&range);
+        #[cfg(not(target_arch = "x86_64"))]
+        let had_kept = false;
+        self.remove(range) || had_kept
+    }
+
+    /// Removes the translations of this session for a range.
+    fn remove(&self, range: Range<u64>) -> bool {
         let mut state = self.state.lock();
         let hit = |i: &Installed| {
             !i.is_old
@@ -367,6 +452,8 @@ impl Code {
                     for site in state.links.get(&pc).into_iter().flatten() {
                         host::disconnect(*site);
                     }
+                    #[cfg(target_arch = "x86_64")]
+                    self.connect_kept(pc, None);
                 }
             }
         }
@@ -383,7 +470,7 @@ impl Code {
     pub fn enter(&self, cpu: &mut Cpu, entry: u64, targets: &Targets) -> u32 {
         cpu.targets = (&raw const *targets) as u64;
         let before = RUNNING.replace((cpu, self));
-        let why = host::enter(cpu, entry);
+        let why = host::enter(cpu, entry, self.way_in.load(Ordering::Acquire));
         RUNNING.set(before);
         why
     }
@@ -409,6 +496,11 @@ fn on_fault(context: &mut Context<'_>, fault: &Fault) -> Action {
     let state = code.state.lock();
     let Some((start, i)) = state.regions.range(..=pc).next_back().filter(|(_, i)| i.range.contains(&pc))
     else {
+        #[cfg(target_arch = "x86_64")]
+        if code.recover_kept(context, pc, cpu) {
+            CAME_FROM_CODE.set(true);
+            return Action::Unwind;
+        }
         // In the interpreter, called from translated code: the state is in memory already.
         drop(state);
         if CAME_FROM_CODE.get() {

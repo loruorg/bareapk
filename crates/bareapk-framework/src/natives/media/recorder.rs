@@ -3,20 +3,23 @@
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use bareapk_media::codec::encode::{Coded, SoundEncoder, sound_encoder};
 use bareapk_media::codec::{BadMedia, Codec};
 use bareapk_media::container::aac::RATES;
-use bareapk_media::container::write::{Mp4, Sink};
+use bareapk_media::container::write::{Mp4, Ogg, Output, Sink, Web};
 use bareapk_media::container::{Sound, Track};
+use bareapk_media::mixer::Format;
+use bareapk_media::pcm::{Sample, places_for};
 use bareapk_os::Fd;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::{Condvar, Mutex};
 
 use super::events::Listener;
-use super::microphone::Microphone;
+use super::microphone::{self, Microphone};
 use super::muxer::File;
 use super::system;
 use crate::raw::nothing;
@@ -32,11 +35,16 @@ mod output {
     pub const MP4: i32 = 2;
     pub const AMR: i32 = 3;
     pub const ADTS: i32 = 6;
+    pub const WEB: i32 = 9;
+    pub const OGG: i32 = 11;
 }
 /// `MediaRecorder.AudioEncoder`.
 const ENCODER_DEFAULT: i32 = 0;
 const ENCODER_AMR: i32 = 1;
 const ENCODER_AAC: i32 = 3;
+const ENCODER_OPUS: i32 = 7;
+/// The rates that Opus has.
+const OPUS_RATES: [u32; 5] = [8000, 12_000, 16_000, 24_000, 48_000];
 /// Events: news about the recording, with the reason why it has ended.
 const INFO: i32 = 2;
 const TOO_LONG: i32 = 800;
@@ -73,6 +81,8 @@ struct Shared {
     phase: Mutex<Phase>,
     changed: Condvar,
     microphone: Microphone,
+    /// The loudest sample since the app asked for it, from 0 to 32767.
+    loudest: AtomicI32,
     listener: Listener,
 }
 
@@ -88,9 +98,26 @@ struct Recorder {
     weak: bareapk_vm::Global,
 }
 
+impl State {
+    /// Tells the thread to end the file.
+    fn end(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            *shared.phase.lock() = Phase::Over;
+            shared.changed.notify_all();
+        }
+    }
+}
+
+impl Drop for Recorder {
+    /// A runtime can end while the app records. The microphone must not stay on.
+    fn drop(&mut self) {
+        self.state.get_mut().end();
+    }
+}
+
 /// The file that gets the packets.
 enum Out {
-    Mp4(Box<Mp4<File>>),
+    Packed(Box<dyn Output>),
     /// Packets without a container, with the place of the next one.
     Plain(File, u64, Option<usize>),
 }
@@ -108,7 +135,7 @@ struct Work {
 impl Out {
     fn write(&mut self, data: &[u8], time: i64) -> Result<u64, BadMedia> {
         match self {
-            Out::Mp4(file) => {
+            Out::Packed(file) => {
                 file.write(0, data, time, true)?;
                 Ok(file.size())
             }
@@ -124,7 +151,7 @@ impl Out {
 
     fn finish(self) -> bool {
         match self {
-            Out::Mp4(file) => file.finish().is_ok(),
+            Out::Packed(file) => file.finish().is_ok(),
             Out::Plain(_, at, _) => at > 0,
         }
     }
@@ -148,7 +175,6 @@ fn adts_head(code: usize, size: usize) -> [u8; 7] {
 impl Work {
     /// Records until the app ends it or a limit is reached. True when there is a file.
     fn run(mut self, shared: &Shared) -> bool {
-        let quiet = vec![0.0; 1024 * self.channels];
         let (mut packets, mut frames, mut heard) = (VecDeque::new(), 0u64, 0u64);
         let end = loop {
             {
@@ -160,9 +186,12 @@ impl Work {
                     break None;
                 }
             }
-            let read = shared.microphone.read(1024, Some(Duration::from_millis(50)), |_| ());
-            heard += read as u64;
-            if self.encoder.encode(&quiet[..read * self.channels], &mut packets).is_err() {
+            let bytes = shared.microphone.read(1024, Some(Duration::from_millis(50)), |_| ());
+            let sound: Vec<f32> = bytemuck::pod_collect_to_vec(&bytes);
+            let peak = sound.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            shared.loudest.fetch_max((peak * 32768.0).min(32767.0) as i32, Ordering::Relaxed);
+            heard += (sound.len() / self.channels) as u64;
+            if self.encoder.encode(&sound, &mut packets).is_err() {
                 break None;
             }
             match self.put(&mut packets, &mut frames) {
@@ -220,7 +249,7 @@ fn set_format(env: &Env, w: &mut Wishes, format: i32) -> Result<(), Thrown> {
         return Err(wrong_state(env));
     }
     use output::*;
-    if !matches!(format, DEFAULT | GPP | MP4 | AMR | ADTS) {
+    if !matches!(format, DEFAULT | GPP | MP4 | AMR | ADTS | WEB | OGG) {
         env.vm().note_missing(&format!("the file kind {format} of MediaRecorder"));
         return Err(env.throw(RUNTIME, "setOutputFormat failed."));
     }
@@ -236,6 +265,7 @@ fn set_encoder(env: &Env, w: &mut Wishes, encoder: i32) -> Result<(), Thrown> {
     let known = match encoder {
         ENCODER_DEFAULT | ENCODER_AMR => ENCODER_AMR,
         ENCODER_AAC..=5 => ENCODER_AAC,
+        ENCODER_OPUS => ENCODER_OPUS,
         _ => {
             env.vm().note_missing(&format!("the sound encoder {encoder} of MediaRecorder"));
             return Err(env.throw(RUNTIME, "setAudioEncoder failed."));
@@ -282,11 +312,13 @@ fn set_file(env: &Env, this: Ref, descriptor: Ref) -> Result<(), Thrown> {
 /// Makes the encoder and starts the file.
 fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
     let format = w.format.unwrap_or(output::DEFAULT);
-    let amr = w.encoder.unwrap_or(ENCODER_AMR) == ENCODER_AMR;
-    let codec = if amr { Codec::AmrNb } else { Codec::Aac };
     // The rates that the platform takes when the app says nothing.
-    let rate = if amr { 8000 } else { nearest(if w.rate == 0 { 8000 } else { w.rate }) };
-    let channels = if amr { 1 } else { w.channels.clamp(1, 2) as usize };
+    let (codec, rate) = match w.encoder {
+        Some(ENCODER_AAC) => (Codec::Aac, nearest(&RATES, w.rate, 8000)),
+        Some(ENCODER_OPUS) => (Codec::Opus, nearest(&OPUS_RATES, w.rate, 48_000)),
+        _ => (Codec::AmrNb, 8000),
+    };
+    let channels = if codec == Codec::AmrNb { 1 } else { w.channels.clamp(1, 2) as usize };
     let bits = if w.bits == 0 { 12_200 } else { w.bits };
     let encoder = sound_encoder(codec, rate, channels, bits)?;
     let file = w.file.take().ok_or_else(|| BadMedia("no file was chosen".into()))?;
@@ -303,8 +335,14 @@ fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
             Out::Plain(file, 0, Some(code))
         }
         _ => {
-            let mut file = Mp4::new(file)?;
-            file.location = w.has_place.then_some(w.place);
+            let mut file: Box<dyn Output> = match format {
+                output::WEB => Box::new(Web::new(file)),
+                output::OGG => Box::new(Ogg::new(file)),
+                _ => Box::new(Mp4::new(file)?),
+            };
+            if w.has_place {
+                file.set_location(w.place.0, w.place.1);
+            }
             file.add(Track {
                 codec: Some(codec),
                 mime: codec.mime().to_owned(),
@@ -313,15 +351,16 @@ fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
                 bit_rate: Some(bits),
                 ..Track::default()
             })?;
-            Out::Mp4(Box::new(file))
+            Out::Packed(file)
         }
     };
     Ok(Work { encoder, out, rate, channels, longest: w.longest, largest: w.largest })
 }
 
-/// The next rate that AAC has.
-fn nearest(rate: u32) -> u32 {
-    RATES.into_iter().min_by_key(|r| r.abs_diff(rate)).unwrap_or(44_100)
+/// The next rate that an encoder has. 0 takes the usual one.
+fn nearest(rates: &[u32], rate: u32, usual: u32) -> u32 {
+    let rate = if rate == 0 { usual } else { rate };
+    rates.iter().copied().min_by_key(|r| r.abs_diff(rate)).unwrap_or(usual)
 }
 
 fn prepare(env: &Env, this: Ref) -> Result<(), Thrown> {
@@ -342,10 +381,13 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
     let r = recorder(env, this)?;
     let mut s = r.state.lock();
     let work = s.work.take().ok_or_else(|| wrong_state(env))?;
+    let format = Format { rate: work.rate, places: places_for(work.channels), sample: Sample::F32 };
+    let microphone = Microphone::new(env.vm(), format, work.rate as usize);
     let shared = Arc::new(Shared {
         phase: Mutex::new(Phase::Running),
         changed: Condvar::new(),
-        microphone: Microphone::new(work.rate, work.rate as usize),
+        microphone: microphone.ok_or_else(|| env.throw(RUNTIME, "start failed."))?,
+        loudest: AtomicI32::new(0),
         listener: Listener::new(env, CLASS, r.weak.get(env)),
     });
     shared.microphone.start();
@@ -357,10 +399,7 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
 
 /// Ends a recording. True when there is a file.
 fn finish(env: &Env, s: &mut State) -> bool {
-    if let Some(shared) = s.shared.take() {
-        *shared.phase.lock() = Phase::Over;
-        shared.changed.notify_all();
-    }
+    s.end();
     s.work = None;
     s.wishes = Wishes::default();
     let thread = s.thread.take();
@@ -426,6 +465,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_finalize", "()V", release)
         .method("release", "()V", release)
         .method("setAudioSource", "(I)V", |env: &Env, this: Ref, _source: i32| {
+            if !microphone::is_allowed(env.vm()) {
+                return Err(env.throw(RUNTIME, "setAudioSource failed."));
+            }
             wish(env, this, |env, w| {
                 if w.source || w.format.is_some() {
                     return Err(wrong_state(env));
@@ -475,8 +517,11 @@ pub(super) fn register(reg: &mut Registry) {
             finish(env, &mut r.state.lock());
             Ok::<_, Thrown>(())
         })
-        // The microphone gives silence.
-        .method("getMaxAmplitude", "()I", |env: &Env, this: Ref| recorder(env, this).map(|_| 0))
+        .method("getMaxAmplitude", "()I", |env: &Env, this: Ref| {
+            let r = recorder(env, this)?;
+            let s = r.state.lock();
+            Ok::<_, Thrown>(s.shared.as_ref().map_or(0, |s| s.loudest.swap(0, Ordering::Relaxed)))
+        })
         .method("setVideoSource", "(I)V", |env: &Env, _: Ref, _: i32| Err::<(), _>(no_pictures(env)))
         .method("setVideoEncoder", "(I)V", |env: &Env, _: Ref, _: i32| Err::<(), _>(no_pictures(env)))
         .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::MICROPHONE)
@@ -504,6 +549,7 @@ mod tests {
         // 44100 Hz has the number 4.
         let head = adts_head(4 << 4 | 2, 1000);
         assert_eq!(head, [0xff, 0xf1, 0x50, 0x80, 125, 0xff, 0xfc]);
-        assert_eq!((nearest(8000), nearest(43_000), nearest(1)), (8000, 44_100, 7350));
+        let aac = |rate| nearest(&RATES, rate, 8000);
+        assert_eq!((aac(0), aac(43_000), aac(1)), (8000, 44_100, 7350));
     }
 }

@@ -156,7 +156,7 @@ fn interface(c: &mut Call) -> u32 {
     // The configuration is for the time before.
     let ready = c.object.life.lock().realized || found.is_some_and(|i| i.id == "ANDROIDCONFIGURATION");
     let name = found.filter(|_| ready).and_then(|i| c.object.name(i.id));
-    let given = c.give(1, name.unwrap_or(0));
+    let given = c.give_address(1, name.unwrap_or(0));
     match (ready, name) {
         (false, _) => result::PRECONDITIONS_VIOLATED,
         (true, None) => result::FEATURE_UNSUPPORTED,
@@ -169,8 +169,8 @@ fn destroy(c: &mut Call) -> u32 {
         s.end();
     }
     let mut all = c.guest.opensl.objects.lock();
-    for word in &c.object.words {
-        all.remove(&(&raw const *word as u64));
+    for name in c.object.names() {
+        all.remove(&name);
     }
     result::SUCCESS
 }

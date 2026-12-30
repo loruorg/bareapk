@@ -38,6 +38,10 @@ public sealed record StartOptions
     [JsonPropertyName("locale")]
     public string? Locale { get; init; }
 
+    /// <summary>Let the app hear the microphone of this computer. Without it the app records silence.</summary>
+    [JsonPropertyName("microphone")]
+    public bool? Microphone { get; init; }
+
     /// <summary>Start without a network.</summary>
     [JsonPropertyName("offline")]
     public bool? Offline { get; init; }
@@ -53,6 +57,10 @@ public sealed record StartOptions
     /// <summary>Folder of this computer that the app sees as `/sdcard/Computer`.</summary>
     [JsonPropertyName("shared_folder")]
     public string? SharedFolder { get; init; }
+
+    /// <summary>Draw OpenGL on the processor, also when the computer has a graphics card.</summary>
+    [JsonPropertyName("software_graphics")]
+    public bool? SoftwareGraphics { get; init; }
 
     /// <summary>Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.</summary>
     [JsonPropertyName("sound")]

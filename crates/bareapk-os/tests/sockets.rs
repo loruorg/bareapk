@@ -267,6 +267,61 @@ fn tcp_through_the_host() {
 }
 
 #[test]
+fn other_computers_reach_servers() {
+    let s = session();
+    let l = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("[::]:0")).unwrap();
+    s.listen(l, 4).unwrap();
+    let own = port(&s, l);
+    let mut wait = [PollFd { fd: l, events: POLLIN as i16, revents: 0 }];
+    assert_eq!(s.poll(&mut wait, Some(Duration::ZERO)).unwrap(), 0);
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", own)).unwrap();
+    assert_eq!(s.poll(&mut wait, Some(Duration::from_secs(5))).unwrap(), 1);
+    let (c, from) = s.accept(l, 0).unwrap();
+    let here = client.local_addr().unwrap().port();
+    assert_eq!(from, inet(&format!("[::ffff:127.0.0.1]:{here}")));
+    client.write_all(b"hello").unwrap();
+    let mut buf = [0; 16];
+    assert_eq!(s.read(c, &mut buf).unwrap(), 5);
+    s.write(c, b"back").unwrap();
+    s.close(c).unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert_eq!(answer, "back");
+    // The app itself comes the short way.
+    let own_client = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.connect(own_client, &inet(&format!("127.0.0.1:{own}"))).unwrap();
+    s.accept(l, 0).unwrap();
+    s.close(l).unwrap();
+    assert!(std::net::TcpStream::connect(("127.0.0.1", own)).is_err());
+
+    // What listens on the loopback address stays inside, and so does everything without a network.
+    let refused = |at: &str| {
+        let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+        s.bind(l, &inet(at)).unwrap();
+        s.listen(l, 4).unwrap();
+        std::net::TcpStream::connect(("127.0.0.1", port(&s, l))).is_err()
+    };
+    assert!(refused("127.0.0.1:0"));
+    s.set_network_policy(NetworkPolicy::Off);
+    assert!(refused("0.0.0.0:0"));
+}
+
+#[test]
+fn a_port_that_the_computer_uses() {
+    let s = session();
+    let taken = TcpListener::bind("0.0.0.0:0").unwrap();
+    let at = format!("0.0.0.0:{}", taken.local_addr().unwrap().port());
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet(&at)).unwrap();
+    // The server works inside of the session.
+    s.listen(l, 4).unwrap();
+    let c = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.connect(c, &inet(&at.replace("0.0.0.0", "127.0.0.1"))).unwrap();
+    s.accept(l, 0).unwrap();
+}
+
+#[test]
 fn udp_through_the_host() {
     let s = session();
     let Some(ip) = s.interfaces().get(1).and_then(|i| i.addresses.first().map(|a| a.0)) else {
@@ -437,6 +492,9 @@ fn the_log_goes_to_the_host() {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         to.lock().unwrap().push((l.buffer, l.tid, l.priority, text(l.tag), text(l.text)));
     }));
+    // Older libraries of the platform look for the socket before they connect.
+    s.access("/dev/socket/logdw", W_OK).unwrap();
+    assert_eq!(s.open("/dev/socket/logdw", O_WRONLY, 0), Err(Errno::ENXIO));
     let fd = s.socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0).unwrap();
     s.connect(fd, &SockAddr::Unix(UnixAddr::Path(b"/dev/socket/logdw".to_vec()))).unwrap();
     let message = [&[0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4][..], b"tag\0hello\0"].concat();

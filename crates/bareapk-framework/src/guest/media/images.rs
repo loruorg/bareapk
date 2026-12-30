@@ -1,13 +1,14 @@
 //! `AImageReader` and `AImage`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
-use bareapk_native::{Thread, user};
+use bareapk_native::{Loan, Thread, user};
 use parking_lot::Mutex;
 
-use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN};
+use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, addresses};
 use crate::guest::buffer::Buffer;
 use crate::guest::window::Window;
 use crate::guest::worker::Busy;
@@ -37,6 +38,25 @@ pub(in crate::guest) struct Reader {
 pub(in crate::guest) struct Taken {
     image: Arc<Image>,
     reader: Arc<Images>,
+    /// Copies of the planes for a guest that cannot reach them.
+    lent: Mutex<HashMap<usize, Loan>>,
+}
+
+impl Taken {
+    /// The address where the guest finds a plane.
+    fn lend(&self, t: &Thread, n: usize, plane: Plane) -> Option<u64> {
+        if t.abi().is_wide() {
+            return Some(plane.address);
+        }
+        let mut lent = self.lent.lock();
+        if let Some(known) = lent.get(&n) {
+            return Some(known.address());
+        }
+        let made = t.lend(user::read_bytes(plane.address, plane.size).ok()?).ok()?;
+        let at = made.address();
+        lent.insert(n, made);
+        Some(at)
+    }
 }
 
 impl Drop for Taken {
@@ -45,7 +65,15 @@ impl Drop for Taken {
     }
 }
 
-fn new(g: &Guest, t: &mut Thread, format: i32, most: i32, out: u64) -> Answer {
+/// Makes a reader from `count` arguments. The number `usage` has 64 bits. `places` has the numbers of the format, of the most
+/// images and of the place for the result.
+fn new(g: &Guest, t: &mut Thread, count: usize, usage: Option<usize>, places: [usize; 3]) -> Answer {
+    let mut rest = t.arguments();
+    let all: Vec<u64> = (0..count)
+        .map(|i| if usage == Some(i) { rest.long() } else { rest.integer() }.unwrap_or(0))
+        .collect();
+    let [format, most, out] = places.map(|i| all[i]);
+    let (format, most) = (format as i32, most as i32);
     let (width, height) = (t.argument(0) as i32, t.argument(1) as i32);
     if width < 1 || height < 1 || most < 1 || out == 0 {
         return Ok(INVALID_PARAMETER as u64);
@@ -60,12 +88,20 @@ fn new(g: &Guest, t: &mut Thread, format: i32, most: i32, out: u64) -> Answer {
     Ok(if t.write_address(out, name).is_ok() { OK } else { INVALID_PARAMETER } as u64)
 }
 
+impl Reader {
+    /// Takes no pictures any more, and ends the thread that calls the app.
+    pub fn close(&self) {
+        self.images.close();
+        self.busy.close();
+        *self.news.lock() = None;
+    }
+}
+
 fn delete(g: &Guest, t: &mut Thread) -> Answer {
     let Some(r) = g.readers.remove(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
-    r.images.close();
-    *r.news.lock() = None;
+    r.close();
     r.busy.end();
-    g.windows.remove(Arc::as_ptr(&r.window) as u64);
+    g.windows.remove(g.windows.name(&r.window));
     Ok(OK as u64)
 }
 
@@ -73,7 +109,7 @@ fn listen(g: &Guest, t: &mut Thread) -> Answer {
     let Some(r) = g.readers.get(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
     // `AImageReader_ImageListener`: the word, and the function.
     let at = t.argument(1);
-    let listener = if at == 0 { None } else { user::read::<[u64; 2]>(at).ok() };
+    let listener = if at == 0 { None } else { addresses::<2>(t, at).ok() };
     let listener = listener.map(|[word, function]| (function, word)).filter(|l| l.0 != 0);
     *r.listener.lock() = listener;
     let mut news = r.news.lock();
@@ -110,7 +146,8 @@ fn take(g: &Guest, t: &mut Thread, last: bool) -> Answer {
     let taken = if last { r.images.take_last() } else { r.images.take() };
     Ok(match taken {
         Ok(image) => {
-            let name = g.images.lend(Arc::new(Taken { image, reader: r.images.clone() }));
+            let name =
+                g.images.lend(Arc::new(Taken { image, reader: r.images.clone(), lent: Mutex::default() }));
             if t.write_address(t.argument(1), name).is_ok() { OK } else { INVALID_PARAMETER }
         }
         Err(Without::Pictures) => NO_BUFFER,
@@ -137,7 +174,7 @@ fn give<T: user::Plain>(at: u64, v: T) -> Done {
     user::write(at, v).map_err(|_| INVALID_PARAMETER)
 }
 
-fn plane(g: &Guest, t: &mut Thread, f: fn(&Thread, Plane) -> Done) -> Answer {
+fn plane(g: &Guest, t: &mut Thread, f: impl FnOnce(&Thread, Plane) -> Done) -> Answer {
     let n = t.argument(1) as usize;
     with(g, t, |image| {
         let planes = image.planes();
@@ -158,20 +195,16 @@ fn hardware_buffer(g: &Guest, t: &mut Thread) -> Answer {
         let bitmap = bitmap.ok_or(UNKNOWN)?;
         let buffer = BufferPeer { bitmap, format: 1, width, height, layers: 1, usage: USAGE };
         // The app does not release it, so it stays until the end of the session.
-        let name = g.buffers.lend(Arc::new(Buffer(buffer)));
+        let name = g.buffers.lend(Arc::new(Buffer::new(buffer)));
         t.write_address(t.argument(1), name).map_err(|_| INVALID_PARAMETER)
     })
 }
 
 pub(super) fn register(library: Library) -> Library {
     library.functions(&[
-        ("AImageReader_new", |g, t| new(g, t, t.argument(2) as i32, t.argument(3) as i32, t.argument(4))),
-        ("AImageReader_newWithUsage", |g, t| {
-            new(g, t, t.argument(2) as i32, t.argument(4) as i32, t.argument(5))
-        }),
-        ("AImageReader_newWithDataSpace", |g, t| {
-            new(g, t, t.argument(4) as i32, t.argument(3) as i32, t.argument(6))
-        }),
+        ("AImageReader_new", |g, t| new(g, t, 5, None, [2, 3, 4])),
+        ("AImageReader_newWithUsage", |g, t| new(g, t, 6, Some(3), [2, 4, 5])),
+        ("AImageReader_newWithDataSpace", |g, t| new(g, t, 7, Some(2), [4, 3, 6])),
         ("AImageReader_delete", delete),
         ("AImageReader_getWindow", |g, t| {
             let Some(r) = g.readers.get(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
@@ -211,7 +244,8 @@ pub(super) fn register(library: Library) -> Library {
         ("AImage_getPlaneRowStride", |g, t| plane(g, t, |t, p| give(t.argument(2), p.row as i32))),
         ("AImage_getPlaneData", |g, t| {
             plane(g, t, |t, p| {
-                t.write_address(t.argument(2), p.address).map_err(|_| INVALID_PARAMETER)?;
+                let at = g.images.get(t.argument(0)).and_then(|i| i.lend(t, t.argument(1) as usize, p));
+                t.write_address(t.argument(2), at.ok_or(CANNOT_LOCK)?).map_err(|_| INVALID_PARAMETER)?;
                 give(t.argument(3), p.size as i32)
             })
         }),

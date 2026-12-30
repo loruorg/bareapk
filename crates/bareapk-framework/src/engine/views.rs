@@ -59,7 +59,7 @@ fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {
         let info: Ref = env.call(object, "createAccessibilityNodeInfo", &format!("(){INFO}"), ())?;
         node(env, info)?
     } else {
-        virtual_node(env, provider, HOST, depth)?.unwrap_or_default()
+        virtual_node(env, provider, HOST, None, depth)?.unwrap_or_default()
     };
     node.id = resource_name(env, object)?;
     let group = env.find_class("android/view/ViewGroup")?;
@@ -89,14 +89,30 @@ fn reacts_to_items(env: &Env, object: Ref) -> Result<bool, Thrown> {
     Ok(!env.call::<Ref>(object, "getOnItemClickListener", text, ())?.is_null())
 }
 
-/// A node that no view stands for, for example a part of a web page.
-fn virtual_node(env: &Env, provider: Ref, id: i32, depth: usize) -> Result<Option<ViewNode>, Thrown> {
+/// The part of an area that lies in another one.
+fn cut(area: Bounds, to: Bounds) -> Bounds {
+    let (left, top) = (area.left.max(to.left), area.top.max(to.top));
+    let (right, bottom) = (area.right.min(to.right), area.bottom.min(to.bottom));
+    if left < right && top < bottom { Bounds { left, top, right, bottom } } else { Bounds::default() }
+}
+
+/// A node that no view stands for, for example a part of a web page. A person sees at most what lies in `limits`.
+fn virtual_node(
+    env: &Env,
+    provider: Ref,
+    id: i32,
+    limits: Option<Bounds>,
+    depth: usize,
+) -> Result<Option<ViewNode>, Thrown> {
     let text = "(I)Landroid/view/accessibility/AccessibilityNodeInfo;";
     let info: Ref = env.call(provider, "createAccessibilityNodeInfo", text, (id,))?;
     if info.is_null() {
         return Ok(None);
     }
     let mut out = node(env, info)?;
+    out.bounds = limits.map_or(out.bounds, |limits| cut(out.bounds, limits));
+    // The parts of a button end where it ends. Those of other nodes can stand out.
+    let inner = if out.clickable { out.bounds } else { limits.unwrap_or(out.bounds) };
     let name: Ref = env.call(info, "getViewIdResourceName", "()Ljava/lang/String;", ())?;
     out.id = java::string(env, name)?;
     let count: i32 = env.call(info, "getChildCount", "()I", ())?;
@@ -104,7 +120,7 @@ fn virtual_node(env: &Env, provider: Ref, id: i32, depth: usize) -> Result<Optio
         // The high half is the number of the part, the low half that of the view.
         let child = (env.call::<i64>(info, "getChildId", "(I)J", (n,))? >> 32) as i32;
         if child != HOST {
-            out.children.extend(virtual_node(env, provider, child, depth + 1)?);
+            out.children.extend(virtual_node(env, provider, child, Some(inner), depth + 1)?);
         }
     }
     Ok(Some(out))

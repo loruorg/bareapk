@@ -50,6 +50,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Let the app hear the microphone of this computer. Without it the app records silence. */
+    public StartOptions microphone(boolean microphone) {
+        values.put("microphone", microphone);
+        return this;
+    }
+
     /** Start without a network. */
     public StartOptions offline(boolean offline) {
         values.put("offline", offline);
@@ -71,6 +77,12 @@ public final class StartOptions {
     /** Folder of this computer that the app sees as `/sdcard/Computer`. */
     public StartOptions sharedFolder(String sharedFolder) {
         values.put("shared_folder", sharedFolder);
+        return this;
+    }
+
+    /** Draw OpenGL on the processor, also when the computer has a graphics card. */
+    public StartOptions softwareGraphics(boolean softwareGraphics) {
+        values.put("software_graphics", softwareGraphics);
         return this;
     }
 

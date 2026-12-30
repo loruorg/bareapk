@@ -218,8 +218,10 @@ impl Window {
         for observer in observers {
             observer.tell(env, &work.times)?;
         }
+        // A frame without a change is complete at once. With `false` the window would look for a buffer that comes later.
+        let complete = drawn || work.result == 0;
         for call in &work.calls.commit {
-            env.call::<()>(call.get(env), "onFrameCommit", "(Z)V", (drawn,))?;
+            env.call::<()>(call.get(env), "onFrameCommit", "(Z)V", (complete,))?;
         }
         if let Some(call) = &work.calls.complete {
             env.call::<()>(call.get(env), "onFrameComplete", "()V", ())?;

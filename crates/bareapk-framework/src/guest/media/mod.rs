@@ -7,7 +7,7 @@ mod images;
 mod muxer;
 mod source;
 
-use super::{Answer, Guest, Library, text};
+use super::{Answer, Guest, Library, addresses, long, signed, text};
 
 pub(super) use codec::Coding;
 pub(super) use extractor::Reading;

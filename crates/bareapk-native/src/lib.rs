@@ -10,6 +10,7 @@ mod front;
 mod functions;
 mod hostlib;
 mod jni;
+mod keeper;
 mod loan;
 mod objects;
 mod process;

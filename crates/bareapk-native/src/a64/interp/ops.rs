@@ -502,6 +502,11 @@ impl Row {
         let first = &self.ops[0];
         (first.run)(c, first)
     }
+
+    /// How many operations it has.
+    pub fn count(&self) -> usize {
+        self.ops.len()
+    }
 }
 
 /// Makes rows.

@@ -25,6 +25,14 @@ From frameworks/base, android-14.0.0_r1 (Copyright 2005-2023 The Android Open So
 - crates/bareapk-framework/src/services: the rules of the activity, window, package, notification and job services in
   services/core/java, for example launch modes, when an activity is made again, and who receives a broadcast.
 
+From frameworks/av and frameworks/wilhelm, android-14.0.0_r1 (Copyright 2007-2023 The Android Open Source Project),
+rules and numbers, but no code:
+
+- crates/bareapk-framework/src/guest/sound and guest/media: what the functions of AAudio, OpenSL ES and the media library
+  of the NDK answer.
+- crates/bareapk-framework/src/natives/media/effect.rs: the bands and the presets of the equalizer, and the presets
+  of the reverb, from media/libeffects/lvm.
+
 From frameworks/minikin, android-14.0.0_r1 (Copyright 2013-2023 The Android Open Source Project):
 
 - crates/bareapk-gfx/src/text: the rules for choosing fonts, for splitting text into runs and pieces, for measuring, for

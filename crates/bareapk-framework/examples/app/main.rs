@@ -1,10 +1,11 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--tree] app.apk`.
+//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
 //!
-//! `--tree` prints the words of all views at the end, also those of web pages.
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
+//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
+//! the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -16,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions, ViewNode,
+    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
 };
 use bareapk_framework::App;
 
@@ -48,7 +49,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
-    let mut has_tree = false;
+    let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -58,9 +59,12 @@ fn main() -> ExitCode {
             "--picture" => picture = args.next(),
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
-            "--tree" => has_tree = true,
             "--shell" => commands.extend(args.next()),
             "--methods" => methods = args.next(),
+            "--shared" => shared = args.next().map(std::path::PathBuf::from),
+            "--request" => requests.extend(args.next()),
+            "--software" => software = true,
+            "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -69,11 +73,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let name = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let profile = std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let usual = || std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let profile = folder.unwrap_or_else(usual);
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
-    let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
+    let options = SessionOptions {
+        apks,
+        shared_folder: shared,
+        software_graphics: software,
+        ..SessionOptions::new(image, first, profile)
+    };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     let compiler =
@@ -85,6 +95,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    for request in requests {
+        let answer = serde_json::from_str::<Request>(&request).map(|r| {
+            // The app needs a moment until it can take one.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                match engine.handle(r.clone()) {
+                    Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                    answer => break answer,
+                }
+            }
+        });
+        match answer {
+            Ok(Ok((reply, _))) => println!("{reply:?}"),
+            Ok(Err(e)) => println!("the request failed: {e}"),
+            Err(e) => println!("{request} is no request: {e}"),
+        }
+    }
     if !commands.is_empty() {
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -106,12 +133,6 @@ fn main() -> ExitCode {
             engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
         println!("picture {file}: {saved:?}");
     }
-    if has_tree {
-        match engine.handle(Request::ViewTree) {
-            Ok((Reply::ViewTree { windows }, _)) => windows.iter().for_each(|root| print_words(root, 0)),
-            other => println!("no views: {other:?}"),
-        }
-    }
     if missing {
         for (name, count) in engine.runtime().missing() {
             println!("missing: {name} ({count})");
@@ -123,14 +144,6 @@ fn main() -> ExitCode {
     }
     // Threads of the app end with the process.
     std::process::exit(0)
-}
-
-fn print_words(node: &ViewNode, depth: usize) {
-    let words = [&node.text, &node.description, &node.hint].into_iter().flatten().find(|t| !t.is_empty());
-    if let Some(words) = words {
-        println!("view {:depth$}{}: {words}", "", node.class.rsplit('.').next().unwrap_or_default());
-    }
-    node.children.iter().for_each(|child| print_words(child, depth + 1));
 }
 
 /// Takes steps through the app. Gives true if it has ended.

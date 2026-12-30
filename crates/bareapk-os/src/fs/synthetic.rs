@@ -322,6 +322,10 @@ pub(crate) fn dev() -> Arc<SyntheticFs> {
         }),
     );
     fs.put("tty", Item::Device(S_IFCHR | 0o666, 0x500, |_| Err(Errno::ENXIO)));
+    // Programs connect to these. Some look first whether they are there.
+    for (socket, mode) in [("socket/logdw", 0o222), ("socket/dnsproxyd", 0o666)] {
+        fs.put(socket, Item::Device(S_IFSOCK | mode, 0, |_| Err(Errno::ENXIO)));
+    }
     for denied in ["kmsg", "mem", "binder", "hwbinder", "vndbinder", "ptmx"] {
         fs.put(denied, Item::Denied);
     }

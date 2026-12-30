@@ -56,6 +56,34 @@ fn number(text: &str) -> Result<i64, String> {
     value.map(|n| n * sign).map_err(|_| format!("bad number '{text}'"))
 }
 
+fn parsed<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|_| format!("bad number '{text}'"))
+}
+
+/// The value of an option for several values: an array (`--eia`) or a list (`--eial`). None if there is no such option.
+fn many(option: &str, text: &str) -> Option<Result<IntentValue, String>> {
+    fn numbers<T: std::str::FromStr>(text: &str) -> Result<Vec<T>, String> {
+        text.split(',').map(parsed).collect()
+    }
+    use IntentValue as V;
+    let as_list = |one: fn(&str) -> Result<IntentValue, String>| {
+        text.split(',').map(one).collect::<Result<Vec<_>, _>>().map(V::List)
+    };
+    Some(match option {
+        "--esa" => Ok(V::Strings(list(text))),
+        "--esal" => Ok(V::List(list(text).into_iter().map(V::String).collect())),
+        "--eia" => numbers(text).map(V::Ints),
+        "--eial" => as_list(|t| parsed(t).map(V::Int)),
+        "--ela" => numbers(text).map(V::Longs),
+        "--elal" => as_list(|t| parsed(t).map(V::Long)),
+        "--efa" => numbers(text).map(V::Floats),
+        "--efal" => as_list(|t| parsed(t).map(V::Float)),
+        "--eda" => numbers(text).map(V::Doubles),
+        "--edal" => as_list(|t| parsed(t).map(V::Double)),
+        _ => return None,
+    })
+}
+
 /// Parts of a list with commas. `\,` is a comma in a part.
 fn list(text: &str) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -123,13 +151,15 @@ pub(super) fn read(kind: IntentKind, arguments: &[String], own: &[&str]) -> Resu
             }
             "--ei" => drop(intent.extras.insert(next()?, IntentValue::Int(number(&next()?)? as i32))),
             "--el" => drop(intent.extras.insert(next()?, IntentValue::Long(number(&next()?)?))),
-            "--ef" => {
-                let (key, value) = (next()?, next()?);
-                let value = value.parse().map_err(|_| format!("bad number '{value}'"))?;
-                intent.extras.insert(key, IntentValue::Float(value));
+            "--ef" => drop(intent.extras.insert(next()?, IntentValue::Float(parsed(&next()?)?))),
+            "--ed" => drop(intent.extras.insert(next()?, IntentValue::Double(parsed(&next()?)?))),
+            "--eu" => drop(intent.extras.insert(next()?, IntentValue::Uri(next()?))),
+            "--ecn" => drop(intent.extras.insert(next()?, IntentValue::Component(next()?))),
+            option if option.starts_with("--e") && option.ends_with(['a', 'l']) => {
+                let (key, text) = (next()?, next()?);
+                let value = many(option, &text).ok_or_else(|| format!("Unknown option: {option}"))??;
+                intent.extras.insert(key, value);
             }
-            "--eu" | "--ecn" => drop(intent.extras.insert(next()?, IntentValue::String(next()?))),
-            "--esa" | "--esal" => drop(intent.extras.insert(next()?, IntentValue::Strings(list(&next()?)))),
             option if option.starts_with('-') => return Err(format!("Unknown option: {option}")),
             // One argument without an option: an address, a component or a package.
             other if other.contains(':') => {
@@ -202,6 +232,15 @@ mod tests {
         assert_eq!(c.intent.flags, 0x10);
         assert_eq!(c.intent.extras["n"], IntentValue::Int(-3));
         assert_eq!(c.intent.extras["s"], IntentValue::Strings(vec!["1".into(), "2,3".into()]));
+        let many = call("--eia i 67,-1 --eial j 1,2 --eu u x:y --efa f 1.5").unwrap();
+        assert_eq!(many.intent.extras["i"], IntentValue::Ints(vec![67, -1]));
+        assert_eq!(
+            many.intent.extras["j"],
+            IntentValue::List(vec![IntentValue::Int(1), IntentValue::Int(2)])
+        );
+        assert_eq!(many.intent.extras["u"], IntentValue::Uri("x:y".into()));
+        assert_eq!(many.intent.extras["f"], IntentValue::Floats(vec![1.5]));
+        assert!(call("--eia i 1,x").is_err() && call("--eza b true").is_err());
         let shown = "Intent { act=a.VIEW dat=x:y flg=0x10 cmp=com.a/.Main (has extras) }";
         assert_eq!(text(&c, "com.a"), shown);
         assert_eq!(call("https://a.b").unwrap().intent.action.as_deref(), Some("android.intent.action.VIEW"));

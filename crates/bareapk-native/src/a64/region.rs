@@ -386,6 +386,48 @@ impl Region {
         self.places.shrink_to_fit();
     }
 
+    /// What [`from_words`](Self::from_words) needs, with addresses that count from `base`. Only for regions without rare
+    /// operations.
+    pub fn to_words(&self, base: u64, out: &mut Vec<u32>) {
+        let offset = |pc: u64| pc.wrapping_sub(base) as u32;
+        let maybe = |pc: Option<u64>| pc.map_or(NOWHERE, offset);
+        out.extend([offset(self.entry), self.raw.len() as u32, self.blocks.len() as u32]);
+        out.extend(&self.raw);
+        out.extend(self.pcs.iter().map(|pc| offset(*pc)));
+        for b in &self.blocks {
+            out.extend([offset(b.pc), b.first as u32, b.len as u32, maybe(b.jump), maybe(b.next)]);
+        }
+    }
+
+    /// A region as it is behind [`shrink`](Self::shrink). `None` when the words are wrong.
+    pub fn from_words(words: &mut impl Iterator<Item = u32>, base: u64) -> Option<Region> {
+        let mut next = || words.next();
+        let (entry, insts, blocks) = (next()?, next()? as usize, next()? as usize);
+        if insts > MOST || blocks > insts {
+            return None;
+        }
+        let address = |offset: u32| base + offset as u64;
+        let maybe = |offset: u32| (offset != NOWHERE).then(|| address(offset));
+        let mut r = Region { entry: address(entry), ..Region::default() };
+        for _ in 0..insts {
+            r.raw.push(next()?);
+        }
+        for _ in 0..insts {
+            r.pcs.push(address(next()?));
+        }
+        for _ in 0..blocks {
+            let (pc, first, len) = (address(next()?), next()? as usize, next()? as usize);
+            if first.checked_add(len).is_none_or(|end| end > insts) {
+                return None;
+            }
+            let (jump, next) = (maybe(next()?), maybe(next()?));
+            r.blocks.push(Block { pc, first, len, jump, next, ..Block::default() });
+        }
+        r.places = r.blocks.iter().enumerate().map(|(k, b)| (b.pc, k)).collect();
+        r.places.sort_unstable();
+        Some(r)
+    }
+
     /// Follows the registers through the region.
     pub fn flow(&self) -> Flow {
         let again: Vec<Uses>;
@@ -452,6 +494,9 @@ impl Region {
         Flow { load, at_start: may, written }
     }
 }
+
+/// In the place of the offset of an address that is not known.
+const NOWHERE: u32 = u32::MAX;
 
 /// Numbers that no instruction has stand for the rare operations of a front end.
 pub fn raw_of_rare(number: u16) -> u32 {

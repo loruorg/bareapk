@@ -1,6 +1,8 @@
 //! `android.media.MediaPlayer`: the states that an app can see, over the player.
 
-use std::sync::{Arc, Weak};
+use std::io;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_media::container::{Seek, Source};
 use bareapk_media::player::{Event, Options, Player};
@@ -9,7 +11,7 @@ use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::source::{Callback, Download, File, headers};
-use super::{new_number, screen, system};
+use super::{effect, new_number, screen, system};
 use crate::natives::os::parcel;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
@@ -20,6 +22,7 @@ const CONTEXT: &str = "mNativeContext";
 /// Events of `MediaPlayer`, and the kinds of errors.
 const PREPARED: i32 = 1;
 const COMPLETED: i32 = 2;
+const BUFFERED: i32 = 3;
 const SEEK_COMPLETE: i32 = 4;
 const VIDEO_SIZE: i32 = 5;
 const STARTED: i32 = 6;
@@ -37,6 +40,8 @@ const INVALID: i32 = -38;
 
 /// Questions of `native_invoke`.
 const GET_TRACKS: i32 = 1;
+const SELECT: i32 = 4;
+const DESELECT: i32 = 5;
 const GET_SELECTED: i32 = 7;
 const USAGE_MEDIA: i32 = 1;
 /// `setParameter` with the attributes of the sound.
@@ -61,6 +66,8 @@ struct Wishes {
     looping: bool,
     group: usize,
     session: i32,
+    /// The effect that gets a part of the sound, and how much of it.
+    send: (i32, f32),
     screen: Option<Target>,
 }
 
@@ -89,6 +96,9 @@ fn media(env: &Env, this: Ref) -> Result<Arc<Media>, Thrown> {
 
 impl Media {
     fn tell(&self, what: i32, first: i32, second: i32) {
+        if let Some(vm) = self.vm.upgrade() {
+            super::mixer(&vm).note_news();
+        }
         self.listener.tell(what, first, second);
     }
 
@@ -190,6 +200,7 @@ impl Media {
         player.set_volume(inner.wishes.volume.0, inner.wishes.volume.1);
         player.set_looping(inner.wishes.looping);
         player.set_session(inner.wishes.session);
+        player.set_send(effect::send(&vm, inner.wishes.send.0), inner.wishes.send.1);
         player.set_screen(inner.wishes.screen.clone().map(|t| screen::show_on(t, turned(&player))));
         let size = player.size();
         (inner.player, inner.state) = (Some(player), State::Prepared);
@@ -281,10 +292,21 @@ fn turned(player: &Player) -> u32 {
     player.chosen().1.and_then(|n| streams[n].picture).map_or(0, |p| p.rotation)
 }
 
+/// Changes where a part of the sound goes.
+fn send(env: &Env, this: Ref, f: impl FnOnce(&mut (i32, f32))) -> Result<(), Thrown> {
+    let media = media(env, this)?;
+    let mut inner = media.inner.lock();
+    f(&mut inner.wishes.send);
+    if let Some(player) = &inner.player {
+        player.set_send(effect::send(env.vm(), inner.wishes.send.0), inner.wishes.send.1);
+    }
+    Ok(())
+}
+
 fn set_up(env: &Env, this: Ref, weak: Ref, _source: Ref, session: i32) -> Result<(), Thrown> {
     let session = if session > 0 { session } else { new_number(env.vm()) };
     let group = super::stream_for(USAGE_MEDIA) as usize;
-    let wishes = Wishes { volume: (1.0, 1.0), looping: false, group, session, screen: None };
+    let wishes = Wishes { volume: (1.0, 1.0), looping: false, group, session, send: (0, 0.0), screen: None };
     let inner = Inner { state: State::Idle, source: None, player: None, wishes, next: None, life: 0 };
     let media = Arc::new_cyclic(|me| Media {
         me: me.clone(),
@@ -337,27 +359,46 @@ fn set_callback(env: &Env, this: Ref, object: Ref) -> Result<(), Thrown> {
 /// A download is opened by the preparation, because it takes time.
 struct Later {
     download: Mutex<Option<Download>>,
-    open: std::sync::OnceLock<std::io::Result<Download>>,
+    open: OnceLock<io::Result<Download>>,
+    /// Who hears how much is there, and the last percentage that was told.
+    media: Weak<Media>,
+    told: AtomicI32,
 }
 
 impl Later {
-    fn get(&self) -> std::io::Result<&Download> {
+    fn get(&self) -> io::Result<&Download> {
         let open = || {
-            let mut download =
-                self.download.lock().take().ok_or_else(|| std::io::Error::other("no address"))?;
+            let mut download = self.download.lock().take().ok_or_else(|| io::Error::other("no address"))?;
             download.begin().map(|()| download)
         };
-        self.open.get_or_init(open).as_ref().map_err(|e| std::io::Error::other(e.to_string()))
+        self.open.get_or_init(open).as_ref().map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    /// Tells the app how far the file was read, in percent.
+    fn tell(&self, end: u64) {
+        let size = self.size().unwrap_or(0).max(1);
+        let percent = (end.min(size) * 100 / size) as i32;
+        if self.told.fetch_max(percent, Ordering::Relaxed) < percent
+            && let Some(media) = self.media.upgrade()
+        {
+            media.tell(BUFFERED, percent, 0);
+        }
     }
 }
 
 impl Source for Later {
-    fn read_at(&self, at: u64, out: &mut [u8]) -> std::io::Result<usize> {
-        self.get()?.read_at(at, out)
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<usize> {
+        let count = self.get()?.read_at(at, out)?;
+        self.tell(at + count as u64);
+        Ok(count)
     }
 
     fn size(&self) -> Option<u64> {
         self.get().ok()?.size()
+    }
+
+    fn other(&self, address: &str) -> io::Result<Arc<dyn Source>> {
+        self.get()?.other(address)
     }
 }
 
@@ -369,13 +410,19 @@ fn set_address(
     keys: Ref,
     values: Ref,
 ) -> Result<(), Thrown> {
-    media(env, this)?;
+    let media = media(env, this)?;
     if service.is_null() {
         env.vm().note_missing("addresses of MediaPlayer that are not http");
         return Err(env.throw("java/io/IOException", "setDataSource failed.: status=0x80000000"));
     }
     let download = Download::new(env, service, &address, &headers(env, keys, values)?)?;
-    set_source(env, this, Arc::new(Later { download: Mutex::new(Some(download)), open: Default::default() }))
+    let later = Later {
+        download: Mutex::new(Some(download)),
+        open: OnceLock::new(),
+        media: Arc::downgrade(&media),
+        told: AtomicI32::new(0),
+    };
+    set_source(env, this, Arc::new(later))
 }
 
 fn prepare(env: &Env, this: Ref, _id: Ref) -> Result<i32, Thrown> {
@@ -394,10 +441,13 @@ fn prepare_later(env: &Env, this: Ref, _id: Ref) -> Result<i32, Thrown> {
     let Some((source, life, group)) = media.begin() else {
         return Err(env.throw("java/lang/IllegalStateException", ""));
     };
+    // Apps forget to keep their players, so nothing may collect this one before the app has heard of it.
+    let waiting = super::mixer(env.vm()).wait();
     let run = move || {
         if let Err(e) = media.prepare(source, life, group) {
             media.tell(FAILED, UNKNOWN_ERROR, e);
         }
+        drop(waiting);
     };
     if std::thread::Builder::new().name("player opens".into()).spawn(run).is_err() {
         return Err(env.throw("java/io/IOException", "Prepare Async failed.: status=0x80000000"));
@@ -487,6 +537,19 @@ fn invoke(env: &Env, this: Ref, request: Ref, reply: Ref) -> Result<i32, Thrown>
             let number = if kind == Some(1) { chosen.1 } else { chosen.0 };
             reply.write_i32(number.map_or(-1, |n| n as i32));
         }
+        SELECT => {
+            let number = interface_end(&words).and_then(|at| words.get(at + 1)).copied();
+            let number = number.and_then(|n| usize::try_from(n).ok());
+            let done = number.zip(media.player()).is_some_and(|(n, p)| {
+                // There is one stream with pictures, and it always plays.
+                p.chosen().1 == Some(n) || p.choose_sound(n)
+            });
+            if !done {
+                return Ok(INVALID);
+            }
+        }
+        // Only text can be left out.
+        DESELECT => return Ok(INVALID),
         // The number of the player, and how pictures fill their surface, change nothing here.
         6 | 8 => {}
         other => {
@@ -548,6 +611,36 @@ fn speed(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let Some(player) = media.player() else { return Err(env.throw("java/lang/IllegalStateException", "")) };
     let (speed, pitch) = player.speed();
     super::playback_params(env, if player.is_playing() { speed } else { 0.0 }, pitch)
+}
+
+/// `SyncParams.SYNC_SOURCE_AUDIO`: the pictures follow the sound.
+const SYNC_TO_SOUND: i32 = 2;
+/// Pictures in a second for a file that does not say it.
+const USUAL_RATE: f32 = 30.0;
+
+fn sync(env: &Env, this: Ref) -> Result<Ref, Thrown> {
+    let media = media(env, this)?;
+    let Some(player) = media.player() else { return Err(env.throw("java/lang/IllegalStateException", "")) };
+    let rate = player.chosen().1.and_then(|n| player.streams().get(n)?.picture?.rate);
+    let params = env.new_object("android/media/SyncParams", "()V", ())?;
+    let same = "Landroid/media/SyncParams;";
+    env.call::<Ref>(params, "setSyncSource", &format!("(I){same}"), (SYNC_TO_SOUND,))?;
+    env.call::<Ref>(params, "setFrameRate", &format!("(F){same}"), (rate.unwrap_or(USUAL_RATE),))?;
+    env.call::<Ref>(params, "allowDefaults", &format!("(){same}"), ())?;
+    Ok(params)
+}
+
+/// The pictures always follow the sound here, or the clock when there is none.
+fn set_sync(env: &Env, this: Ref, params: Ref) -> Result<(), Thrown> {
+    let media = media(env, this)?;
+    if media.player().is_none() {
+        return Err(env.throw("java/lang/IllegalStateException", ""));
+    }
+    let source = env.field::<i32>(params, "mSyncSource")?;
+    if !matches!(source, 0 | SYNC_TO_SOUND) {
+        env.vm().note_missing(&format!("the clock {source} for MediaPlayer"));
+    }
+    Ok(())
 }
 
 /// Methods that tell the player something.
@@ -613,6 +706,8 @@ pub(super) fn register(reg: &mut Registry) {
             this.inner.lock().next = next;
             Ok::<_, Thrown>(())
         })
+        .method("setSyncParams", "(Landroid/media/SyncParams;)V", set_sync)
+        .method("getSyncParams", "()Landroid/media/SyncParams;", sync)
         .method("setPlaybackParams", "(Landroid/media/PlaybackParams;)V", set_speed)
         .method("getPlaybackParams", "()Landroid/media/PlaybackParams;", speed)
         .method("native_setAudioSessionId", "(I)V", |env: &Env, this: Ref, id: i32| {
@@ -623,6 +718,10 @@ pub(super) fn register(reg: &mut Registry) {
                 player.set_session(id);
             }
             Ok::<_, Thrown>(())
+        })
+        .method("attachAuxEffect", "(I)V", |env: &Env, this: Ref, id: i32| send(env, this, |s| s.0 = id))
+        .method("_setAuxEffectSendLevel", "(F)V", |env: &Env, this: Ref, level: f32| {
+            send(env, this, |s| s.1 = level)
         })
         .method("getAudioSessionId", "()I", |env: &Env, this: Ref| {
             Ok::<_, Thrown>(media(env, this)?.inner.lock().wishes.session)
@@ -643,13 +742,11 @@ pub(super) fn register(reg: &mut Registry) {
             "(Ljava/lang/String;I)I",
             |_: &Env, _: Ref, _: Ref, _: i32| INVALID,
         );
-    // No effects of another process take the sound, the loudspeaker never changes, and nobody measures the app.
+    // The loudspeaker never changes, and nobody measures the app.
     nothing(
         reg,
         CLASS,
         &[
-            ("attachAuxEffect", "(I)V"),
-            ("_setAuxEffectSendLevel", "(F)V"),
             ("native_enableDeviceCallback", "(Z)V"),
             ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
             ("native_getMetadata", "(ZZLandroid/os/Parcel;)Z"),
