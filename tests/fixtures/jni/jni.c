@@ -204,8 +204,9 @@ FN(jstring, exceptions)(JNIEnv *env, jclass k, jobject r) {
     jmethodID message = (*env)->GetMethodID(env, (*env)->FindClass(env, "java/lang/Throwable"), "getMessage", "()Ljava/lang/String;");
     put_string(env, &o, (*env)->CallObjectMethod(env, t, message));
     (*env)->Throw(env, t);
-    put(&o, " %d", (*env)->IsSameObject(env, t, (*env)->ExceptionOccurred(env)));
+    jthrowable again = (*env)->ExceptionOccurred(env);
     (*env)->ExceptionClear(env);
+    put(&o, " %d", (*env)->IsSameObject(env, t, again));
     (*env)->GetStaticMethodID(env, jni_class, "sameI", "()V");
     t = (*env)->ExceptionOccurred(env);
     (*env)->ExceptionClear(env);
@@ -321,7 +322,7 @@ static void *work(void *p) {
     JNIEnv *env = NULL;
     long before = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
     JavaVMAttachArgs args = {JNI_VERSION_1_6, "worker", NULL};
-    (*vm)->AttachCurrentThread(vm, (void **)&env, &args);
+    (*vm)->AttachCurrentThread(vm, (void *)&env, &args);
     jclass thread = (*env)->FindClass(env, "java/lang/Thread");
     jobject me = (*env)->CallStaticObjectMethod(env, thread, (*env)->GetStaticMethodID(env, thread, "currentThread", "()Ljava/lang/Thread;"));
     jstring name = (*env)->CallObjectMethod(env, me, (*env)->GetMethodID(env, thread, "getName", "()Ljava/lang/String;"));

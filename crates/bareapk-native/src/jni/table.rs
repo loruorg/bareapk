@@ -123,6 +123,11 @@ fn all() -> Vec<(usize, Function)> {
     out
 }
 
+/// Functions that clean up, or look at the exception.
+pub(super) fn is_allowed_with_exception(index: usize) -> bool {
+    matches!(index, 4 | 15..=20 | 22 | 23 | 166 | 170 | 191..=198 | 218 | 219 | 223 | 225 | 227 | 228)
+}
+
 /// Writes the tables into the memory of the guest.
 pub(super) fn install(rt: &Arc<Runtime>, t: &mut Thread) -> Result<(), NativeError> {
     let process = t.process().clone();
@@ -130,7 +135,7 @@ pub(super) fn install(rt: &Arc<Runtime>, t: &mut Thread) -> Result<(), NativeErr
     for (i, f) in all() {
         debug_assert_eq!(functions[i], 0, "two functions for entry {i}");
         let rt = rt.clone();
-        functions[i] = process.add_function(Box::new(move |t| enter(&rt, t, &f)))?;
+        functions[i] = process.add_function(Box::new(move |t| enter(&rt, t, i, &f)))?;
     }
     let mut invocations = [0u64; INVOCATIONS];
     for (i, f) in invocations.iter_mut().enumerate().skip(3) {

@@ -12,6 +12,7 @@ mod table;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
@@ -37,6 +38,8 @@ pub(crate) struct Runtime {
     /// The `JNIEnv *` of all threads, and the `JavaVM *`.
     env: OnceLock<u64>,
     java_vm: OnceLock<u64>,
+    /// Tests each reference and the state of exceptions at every call.
+    checked: AtomicBool,
 }
 
 /// What JNI knows about a guest thread.
@@ -107,7 +110,11 @@ impl<'a> Call<'a> {
     }
 
     fn get(&self, handle: u64) -> Result<Ref, Trouble> {
-        self.rt.refs.get(self.env, handle).ok_or(call::Bad::Reference(handle).into())
+        let r = self.rt.refs.get(self.env, handle).ok_or(call::Bad::Reference(handle))?;
+        if !r.is_null() && self.rt.checked.load(Relaxed) && self.rt.refs.kind(self.env, handle) == 0 {
+            return Err(Trouble::Fatal(format!("use of deleted reference {handle:#x}")));
+        }
+        Ok(r)
     }
 
     /// The object of an argument that must not be null.
@@ -214,6 +221,7 @@ impl Jni {
             copies: Mutex::default(),
             env: OnceLock::new(),
             java_vm: OnceLock::new(),
+            checked: AtomicBool::new(false),
         });
         table::install(&rt, &mut main)?;
         let vm = Arc::downgrade(vm);
@@ -228,6 +236,12 @@ impl Jni {
 
     pub fn process(&self) -> &Arc<Process> {
         &self.process
+    }
+
+    /// Turns on the tests that developers have on a phone: a reference that was deleted, or a call while an exception waits,
+    /// ends the process with a text. Without it, such a call does what it can.
+    pub fn check_calls(&self, on: bool) {
+        self.rt.checked.store(on, Relaxed);
     }
 
     /// Runs a guest function on the calling thread as native code of a Java method. `setup` writes the arguments. Returns the registers for the result, `x0` and `d0`.
@@ -325,7 +339,7 @@ fn run(
 }
 
 /// Runs a function of the table for guest code.
-fn enter(rt: &Arc<Runtime>, t: &mut Thread, f: &table::Function) -> Result<(), Exit> {
+fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -> Result<(), Exit> {
     let Some(env) = t.jni.env else {
         return fatal(t, "a function of JNIEnv on a thread that is not attached");
     };
@@ -334,7 +348,14 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, f: &table::Function) -> Result<(), E
     let before = CURRENT.replace((owner, p));
     // SAFETY: the environment belongs to this thread and lives as long as the state that has it.
     let env = unsafe { &*env };
-    let result = env.managed(|| f(&mut Call { rt, env, thread: p }));
+    let result = env.managed(|| {
+        if rt.checked.load(Relaxed) && !env.exception().is_null() && !table::is_allowed_with_exception(index)
+        {
+            let e = env.describe(env.exception());
+            return Err(Trouble::Fatal(format!("JNI function {index} called with a pending exception: {e}")));
+        }
+        f(&mut Call { rt, env, thread: p })
+    });
     CURRENT.set(before);
     match result {
         Ok(v) => t.cpu.x[0] = v,

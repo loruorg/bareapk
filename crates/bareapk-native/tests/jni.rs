@@ -49,7 +49,7 @@ fn call_main(env: &Env, arguments: &[&str]) -> Result<(), Thrown> {
 }
 
 /// Runs the Java program and returns what it prints.
-fn run(arguments: &[&str]) -> Option<String> {
+fn run(arguments: &[&str], checked: bool) -> Option<String> {
     let files = fixtures()?;
     let file = |name: &str| (name.to_owned(), files.join(name));
     let s = session::start(vec![file("programs.dex"), file("libjnifixture.so")], &Start::default())?;
@@ -58,6 +58,7 @@ fn run(arguments: &[&str]) -> Option<String> {
     for standard in [1, 2] {
         s.os.dup2(fd, standard, false).unwrap();
     }
+    s.os.set_crash_log(Box::new(|signal, report| eprintln!("signal {signal}\n{report}")));
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     registry
@@ -67,6 +68,7 @@ fn run(arguments: &[&str]) -> Option<String> {
     options.heap_max = 128 << 20;
     let env = Vm::start(options, registry).unwrap_or_else(|e| panic!("{e}"));
     let jni = Jni::new(env.vm(), s.process.clone(), s.main).unwrap();
+    jni.check_calls(checked);
     assert!(env.vm().set_native_linker(jni));
     let result = call_main(&env, arguments);
     let mut text = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
@@ -80,9 +82,8 @@ fn run(arguments: &[&str]) -> Option<String> {
     Some(text)
 }
 
-#[test]
-fn java_and_guest_code_call_each_other() {
-    let Some(text) = run(&[]) else { return };
+fn compare(checked: bool) {
+    let Some(text) = run(&[], checked) else { return };
     let expected = include_str!("../../../tests/fixtures/jni/Jni.expected").replace("\r\n", "\n");
     for (i, (got, want)) in text.lines().zip(expected.lines()).enumerate() {
         assert_eq!(got, want, "line {}\n{text}", i + 1);
@@ -90,11 +91,21 @@ fn java_and_guest_code_call_each_other() {
     assert_eq!(text.lines().count(), expected.lines().count(), "{text}");
 }
 
+#[test]
+fn java_and_guest_code_call_each_other() {
+    compare(false);
+}
+
+#[test]
+fn a_correct_library_passes_all_checks() {
+    compare(true);
+}
+
 /// The cost of calls: `cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn speed() {
-    if let Some(text) = run(&["1000000"]) {
+    if let Some(text) = run(&["1000000"], false) {
         text.lines().filter(|l| l.contains(" ns")).for_each(|l| println!("{l}"));
     }
 }

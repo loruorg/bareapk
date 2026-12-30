@@ -195,7 +195,7 @@ impl Process {
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
         let process = Arc::new(Process {
             signals: Signals::default(),
-            engine: Shared::default(),
+            engine: Shared::with_gates(stubs..stubs + size as u64),
             tagging: RwLock::default(),
             functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
             next_function: AtomicU16::new(gate::FIRST),
