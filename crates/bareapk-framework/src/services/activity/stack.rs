@@ -479,7 +479,7 @@ impl Stack {
             // Versions since Android 15 have the token here and not in the transaction.
             .set("mActivityToken", token.get(env));
         self.with(id, |r| r.state = State::Resumed);
-        self.tell_visible(id);
+        self.come_to_front(env, id);
         let resume = self.resume_item(env)?;
         self.send(env, id, &[item.object], Some(resume))
     }
@@ -491,7 +491,7 @@ impl Stack {
             items.push(Item::new(env, "ActivityResultItem")?.set("mResultInfoList", results).object);
         }
         self.with(id, |r| r.state = State::Resumed);
-        self.tell_visible(id);
+        self.come_to_front(env, id);
         let resume = self.resume_item(env)?;
         self.send(env, id, &items, Some(resume))?;
         self.uncover(env)?;
@@ -529,9 +529,12 @@ impl Stack {
         Ok(())
     }
 
-    fn tell_visible(&self, id: u64) {
-        if let Some(name) = self.with(id, |r| r.class.clone()) {
+    fn come_to_front(&self, env: &Env, id: u64) {
+        if let Some((name, token)) = self.with(id, |r| (r.class.clone(), r.token.clone())) {
             self.session.host.event(Event::Activity { name });
+            if let Some(windows) = window::windows_of(env.vm()) {
+                windows.set_front(env, token.get(env));
+            }
         }
     }
 
