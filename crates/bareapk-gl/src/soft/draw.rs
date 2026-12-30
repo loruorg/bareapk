@@ -108,7 +108,7 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> R
         }
         let mut all = shaders.vertices.all();
         all.extend(shaders.fragment);
-        let bound = Bound::new(&mut locks, &d.resources, &all, Some((d.target, d.viewport, d.depth_range)));
+        let bound = Bound::new(&mut locks, &d.resources, &all, Some(d));
         let fed = vertex::feed(&mut locks, d.attributes, shaders.vertices.first());
         let listed = vertex::list(d.topology, &d.vertices, d.restart);
         let flat: Vec<bool> = varyings.iter().map(|v| v.flat).collect();

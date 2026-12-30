@@ -190,12 +190,12 @@ impl Gpu {
         work: &mut Work,
         program: &CardProgram,
         r: &Resources<'_>,
-        target: Option<(&Target, crate::device::Rect, (f32, f32))>,
+        draw: Option<&Draw<'_>>,
         instance: u32,
         tint: [f32; 4],
     ) -> Result<Bound, String> {
         let linked = r.program.linked();
-        let (slots, options) = self.slots(work, r, target.map(|t| t.0));
+        let (slots, options) = self.slots(work, r, draw.map(|d| d.target));
         let kinds: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
         let layouts = program.layouts(&kinds);
         let device = &self.card.device;
@@ -204,7 +204,7 @@ impl Gpu {
         let mut uniforms = r.uniforms.to_vec();
         uniforms.resize(uniforms.len().next_multiple_of(16).max(16), 0);
         let own = work.stream.put(self, &uniforms, 256);
-        let mut numbers = numbers(r, target);
+        let mut numbers = numbers(r, draw);
         numbers[driver::INSTANCE as usize..][..4].copy_from_slice(&instance.to_le_bytes());
         numbers[driver::TINT as usize..][..16].copy_from_slice(bytemuck::cast_slice(&tint));
         numbers.resize(numbers.len().next_multiple_of(16), 0);
@@ -301,7 +301,8 @@ impl Gpu {
             stores.push((COUNTERS + first.binding, self.store(work, range, true).ok_or_else(none)?));
         }
         let mut views = Vec::new();
-        for (i, (slot, image)) in linked.images.iter().zip(r.images).enumerate() {
+        let images = linked.images.iter().zip(r.images).enumerate();
+        for (i, (slot, image)) in images.filter(|(_, (slot, _))| slot.block.is_none()) {
             let t = image.texture.as_ref().and_then(own).ok_or("an image unit has no texture")?;
             if !t.texture.usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
                 return Err("a texture cannot be an image on this card".into());
@@ -432,10 +433,9 @@ impl Gpu {
         };
         let mut work = self.work.lock();
         let work = &mut *work;
-        let target = Some((d.target, d.viewport, d.depth_range));
         let tint = d.raster.blend.iter().flatten().find_map(formats::one_constant);
         let tint = tint.map_or([1.0; 4], |(_, factor)| formats::tint(factor, d.blend_color));
-        let mut bound = self.bind(work, program, &d.resources, target, 0, tint)?;
+        let mut bound = self.bind(work, program, &d.resources, Some(d), 0, tint)?;
         // The state of the card that depends on the vertices.
         let strip = matches!(d.topology, Topology::LineStrip | Topology::TriangleStrip);
         let indexed = matches!(d.vertices, Vertices::Indexed { .. });
@@ -453,7 +453,7 @@ impl Gpu {
         for instance in 0..instances {
             if instance > 0 {
                 // The number of the instance is among the numbers of the driver.
-                bound = self.bind(work, program, &d.resources, target, instance, tint)?;
+                bound = self.bind(work, program, &d.resources, Some(d), instance, tint)?;
             }
             let span = self.span(d, points, instance);
             let Some(inputs) = self.inputs(work, &linked, d.attributes, &span) else {

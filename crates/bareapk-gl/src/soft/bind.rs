@@ -13,7 +13,7 @@ use super::shader::{Compile, Shader};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
 use crate::device::store::Store;
-use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target};
+use crate::device::{Attachment, Buffer, Contents, Draw, Pages, Range, Resources};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 
 /// A lock on a buffer or on a picture.
@@ -135,7 +135,7 @@ impl<'a> Bound<'a> {
         locks: &mut Locks<'a>,
         r: &Resources<'a>,
         shaders: &[&Shader],
-        target: Option<(&Target, Rect, (f32, f32))>,
+        draw: Option<&Draw<'_>>,
     ) -> Self {
         let linked = r.program.linked();
         let mut parts = Box::new([Part::EMPTY; BUFFERS]);
@@ -155,7 +155,7 @@ impl<'a> Bound<'a> {
             part
         };
         parts[DEFAULT_BLOCK as usize] = own_part(DEFAULT_BLOCK, r.uniforms);
-        parts[DRIVER_BLOCK as usize] = own_part(DRIVER_BLOCK, &numbers(r, target));
+        parts[DRIVER_BLOCK as usize] = own_part(DRIVER_BLOCK, &numbers(r, draw));
         // A buffer that somebody writes must be locked for that at once.
         for write in [true, false] {
             let storage = linked.storage.iter().zip(r.storage).enumerate();
@@ -193,7 +193,8 @@ impl<'a> Bound<'a> {
             });
             pictures.images.push(view);
         }
-        let targets: Vec<usize> = target.map_or_else(Vec::new, |(t, ..)| {
+        let targets: Vec<usize> = draw.map_or_else(Vec::new, |d| {
+            let t = d.target;
             let all = t.colors.iter().flatten().chain(&t.depth).chain(&t.stencil);
             all.filter_map(|a| own(&a.texture)).map(|t| std::ptr::from_ref(t) as usize).collect()
         });
