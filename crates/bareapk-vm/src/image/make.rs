@@ -184,6 +184,8 @@ pub struct Made {
     pub class_bytes: usize,
     pub table_bytes: usize,
     pub heap_bytes: usize,
+    /// Calls of natives that each session does again.
+    pub calls: usize,
     pub file: PathBuf,
 }
 
@@ -375,6 +377,7 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
     vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
     run_finalizers(env).map_err(failed)?;
     env.peer.set(Ref::NULL);
+    vm.maker.iter().for_each(|maker| maker.journal.forget_dead(&vm.peers));
     // References that this clears wait in the image for the thread of a session.
     collect_exactly(env);
     Ok(())
@@ -567,6 +570,7 @@ fn write(
         class_bytes: (space.meta_end() - META_START) as usize,
         table_bytes: (tables.1 - tables.0 + names_end - names_start) as usize,
         heap_bytes: (heap_end - HEAP_START + APP_OBJECTS - large_start) as usize,
+        calls: journal.count(),
         file,
     })
 }

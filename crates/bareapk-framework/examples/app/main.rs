@@ -228,6 +228,7 @@ fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> Exi
                 "classes {}, tables {}, heap {} bytes",
                 made.class_bytes, made.table_bytes, made.heap_bytes
             );
+            println!("{} calls that each session does again", made.calls);
             println!("made {} in {:?}", made.file.display(), start.elapsed());
             ExitCode::SUCCESS
         }

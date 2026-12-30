@@ -5,7 +5,7 @@ mod program;
 mod run;
 mod set;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::icu::{Icu, icu};
 use crate::object::Ref;
@@ -14,21 +14,47 @@ use program::Program;
 use run::{Bounds, Machine, TooDeep};
 use set::{NamedSets, Set};
 
-#[derive(Default)]
+/// What all patterns of a runtime use.
 struct Shared {
+    icu: &'static Icu,
     sets: NamedSets,
+    words: OnceLock<Arc<Set>>,
+}
+
+impl Shared {
+    fn of(env: &Env) -> Result<Arc<Shared>, Thrown> {
+        let icu = icu(env)?;
+        let new = || Shared { icu, sets: NamedSets::default(), words: OnceLock::new() };
+        Ok(env.vm().extension_or(new))
+    }
+
+    /// The characters of `\w`, for word edges. Few patterns have those.
+    fn words(&self) -> &Set {
+        self.words.get_or_init(|| self.sets.get(self.icu, "w").unwrap_or_default())
+    }
 }
 
 struct Pattern {
-    program: Arc<Program>,
-    /// The characters of `\w`, for word edges.
-    words: Arc<Set>,
+    shared: Arc<Shared>,
+    text: Vec<u16>,
+    flags: u32,
+    program: OnceLock<Program>,
+}
+
+impl Pattern {
+    fn compile(&self) -> Result<Program, parse::Error> {
+        let parsed = parse::parse(self.shared.icu, &self.shared.sets, &self.text, self.flags)?;
+        Ok(program::compile(parsed, &self.shared.icu.props))
+    }
+
+    /// A pattern without a program is one of the start image, whose maker has compiled the same text.
+    fn program(&self) -> &Program {
+        self.program.get_or_init(|| self.compile().unwrap_or_default())
+    }
 }
 
 struct Matcher {
-    program: Arc<Program>,
-    words: Arc<Set>,
-    icu: &'static Icu,
+    pattern: Arc<Pattern>,
     state: Mutex<State>,
 }
 
@@ -62,7 +88,8 @@ impl Matcher {
         let s = &mut *guard;
         let bounds =
             Bounds { start: s.start, end: s.end, anchoring: !s.no_anchors, transparent: s.transparent };
-        let mut m = Machine::new(&self.program, &self.icu.props, &self.words, &s.text, bounds);
+        let (program, shared) = (self.pattern.program(), &*self.pattern.shared);
+        let mut m = Machine::new(program, shared, &s.text, bounds);
         m.last_end = s.last.map_or(s.start, |l| l.1);
         let found = match mode {
             Mode::At => m.match_at(s.start, false)?,
@@ -83,7 +110,7 @@ impl Matcher {
                     && s.text.get(end + 1).is_some_and(|u| u & 0xfc00 == 0xdc00);
                 next += if pair { 2 } else { 1 };
             }
-            store(&m.registers[..(self.program.groups + 1) * 2]);
+            store(&m.registers[..(program.groups + 1) * 2]);
             (s.hit_end, s.require_end) = (m.hit_end, m.require_end);
             (s.last, s.next) = (Some((start, end)), next);
         } else {
@@ -118,22 +145,18 @@ fn search(env: &Env, m: &Matcher, mode: Mode, offsets: Ref) -> Result<bool, Thro
 pub(super) fn register(reg: &mut Registry) {
     reg.class("com/android/icu/util/regex/PatternNative")
         .method("compileImpl", "(Ljava/lang/String;I)J", compile)
-        .method("getNativeFinalizer", "()J", |env: &Env| Peer::<Pattern>::finalizer(env))
+        .method("getNativeFinalizer", "()J", |env: &Env| Peer::<Arc<Pattern>>::finalizer(env))
         .method(
             "getMatchedGroupIndexImpl",
             "(JLjava/lang/String;)I",
-            |_: &Env, p: Peer<Pattern>, name: String| p.program.names.get(&name).map_or(-1, |i| *i as i32),
+            |_: &Env, p: Peer<Arc<Pattern>>, name: String| p.program().names.get(&name).map_or(-1, |i| *i as i32),
         )
-        .method("openMatcherImpl", "(J)J", |env: &Env, p: Peer<Pattern>| {
-            let (program, words) = (p.program.clone(), p.words.clone());
-            Ok::<_, Thrown>(Peer::new(
-                env,
-                Matcher { program, words, icu: icu(env)?, state: Mutex::default() },
-            ))
+        .method("openMatcherImpl", "(J)J", |env: &Env, pattern: Peer<Arc<Pattern>>| {
+            Peer::new(env, Matcher { pattern: Arc::clone(&pattern), state: Mutex::default() })
         });
     reg.class("com/android/icu/util/regex/MatcherNative")
         .method("getNativeFinalizer", "()J", |env: &Env| Peer::<Matcher>::finalizer(env))
-        .method("groupCountImpl", "(J)I", |_: &Env, m: Peer<Matcher>| m.program.groups as i32)
+        .method("groupCountImpl", "(J)I", |_: &Env, m: Peer<Matcher>| m.pattern.program().groups as i32)
         .method(
             "setInputImpl",
             "(JLjava/lang/String;II)V",
@@ -184,18 +207,19 @@ pub(super) fn register(reg: &mut Registry) {
         });
 }
 
-fn compile(env: &Env, pattern: Ref, flags: i32) -> Result<Peer<Pattern>, Thrown> {
+fn compile(env: &Env, pattern: Ref, flags: i32) -> Result<Peer<Arc<Pattern>>, Thrown> {
     if pattern.is_null() {
         return Err(env.throw_null("pattern == null"));
     }
-    let icu = icu(env)?;
-    let shared = env.vm().extension::<Shared>();
-    let text: Vec<u16> = env.text(pattern).units().collect();
-    match parse::parse(icu, &shared.sets, &text, flags as u32) {
-        Ok(parsed) => {
-            let program = Arc::new(program::compile(parsed, &icu.props));
-            let words = shared.sets.get(icu, "w").unwrap_or_default();
-            Ok(Peer::new(env, Pattern { program, words }))
+    let text = env.text(pattern).units().collect();
+    let new = Pattern { shared: Shared::of(env)?, text, flags: flags as u32, program: OnceLock::new() };
+    if env.vm().repeats_calls() {
+        return Ok(Peer::new(env, Arc::new(new)));
+    }
+    match new.compile() {
+        Ok(program) => {
+            let ready = Pattern { text: Vec::new(), program: program.into(), ..new };
+            Ok(Peer::new(env, Arc::new(ready)))
         }
         Err(e) => {
             let args = (env.new_string(e.text)?, pattern, e.at as i32);

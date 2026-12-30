@@ -275,6 +275,8 @@ pub struct Vm {
     registry: Arc<Registry>,
     /// Only while a start image is made.
     pub(crate) maker: Option<Maker>,
+    /// True while the session does the calls of its start image again.
+    pub(crate) repeats_calls: AtomicBool,
     /// The key of the start image, if there is one.
     start_image: Option<Key>,
     pub(crate) app_image: OnceLock<AppImage>,
@@ -404,6 +406,7 @@ impl Vm {
             ahead_misses: Mutex::default(),
             registry,
             maker,
+            repeats_calls: AtomicBool::new(false),
             start_image: key,
             app_image: OnceLock::new(),
             space,
@@ -427,6 +430,11 @@ impl Vm {
     /// True while a start image is made. Then nothing of a session is there.
     pub fn makes_start_image(&self) -> bool {
         self.maker.is_some()
+    }
+
+    /// True while the session does the calls of its start image again.
+    pub(crate) fn repeats_calls(&self) -> bool {
+        self.repeats_calls.load(Relaxed)
     }
 
     /// True if this runtime uses a start image.
