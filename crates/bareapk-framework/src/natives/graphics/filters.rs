@@ -261,7 +261,7 @@ fn color_space(
     env.array_range::<f32>(xyz, 0, 9)?.read(0, &mut m);
     // Java has the columns first.
     let to_xyz = std::array::from_fn(|i| m[i % 3 * 3 + i / 3]);
-    Ok(Peer::new(env, SpacePeer(ColorSpace { transfer: Transfer { g, a, b, c, d, e, f }, to_xyz })))
+    Ok(Peer::new(env, SpacePeer(ColorSpace { transfer: Transfer { g, a, b, c, d, e, f }, to_xyz }.settled())))
 }
 
 pub(super) fn register(reg: &mut Registry) {

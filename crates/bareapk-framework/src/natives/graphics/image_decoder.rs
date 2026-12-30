@@ -36,6 +36,7 @@ const MALFORMED: i32 = 3;
 
 /// Numbers of `ImageDecoder.Allocator`.
 const DEFAULT: i32 = 0;
+const SHARED: i32 = 2;
 const HARDWARE: i32 = 3;
 
 /// Numbers of `PixelFormat`.
@@ -157,7 +158,9 @@ fn decode(
     }
     let hardware =
         !mutable && matches!(allocator, DEFAULT | HARDWARE) && bitmap.info().format != PixelFormat::Alpha8;
-    new_object(env, bitmap, NewBitmap { mutable, hardware, nine_patch, insets, ..NewBitmap::default() })
+    let shared = !mutable && allocator == SHARED;
+    let how = NewBitmap { mutable, hardware, shared, nine_patch, insets, ..NewBitmap::default() };
+    new_object(env, bitmap, how)
 }
 
 fn color_space(env: &Env, d: D) -> Result<Ref, Thrown> {
@@ -314,11 +317,36 @@ fn register_moving(reg: &mut Registry) {
         .method("nNativeByteSize", "(J)J", |_: &Env, a: A| a.0.size() as i64);
 }
 
-/// `Movie`: all frames of a GIF file, by their time.
-struct Film(Vec<(i32, Bitmap)>, parking_lot::Mutex<usize>);
+/// `Movie`: all frames of a GIF file with the times when they end.
+struct Film {
+    frames: Vec<(i32, Bitmap)>,
+    now: parking_lot::Mutex<Now>,
+}
 
-/// How long a file without times runs.
-const DEFAULT_LENGTH: i32 = 1000;
+/// What a movie shows.
+#[derive(Default)]
+struct Now {
+    time: Option<u32>,
+    frame: usize,
+    drawn: Option<usize>,
+}
+
+impl Film {
+    fn duration(&self) -> i32 {
+        self.frames.last().map_or(0, |f| f.0)
+    }
+
+    /// True when another frame must be drawn.
+    fn set_time(&self, ms: i32) -> bool {
+        let time = (ms as u32).min(self.duration() as u32);
+        let mut now = self.now.lock();
+        if now.time.replace(time) == Some(time) {
+            return false;
+        }
+        now.frame = self.frames.partition_point(|f| (f.0 as u32) < time).min(self.frames.len() - 1);
+        now.drawn != Some(now.frame)
+    }
+}
 
 fn new_film(env: &Env, bytes: &[u8]) -> Result<Ref, Thrown> {
     let frames = env.blocking(|| {
@@ -332,7 +360,7 @@ fn new_film(env: &Env, bytes: &[u8]) -> Result<Ref, Thrown> {
         (!frames.is_empty()).then_some(frames)
     });
     let Some(frames) = frames else { return Ok(Ref::NULL) };
-    let peer = Peer::new(env, Film(frames, parking_lot::Mutex::default()));
+    let peer = Peer::new(env, Film { frames, now: parking_lot::Mutex::default() });
     env.new_object("android/graphics/Movie", "(J)V", (peer.raw(),))
 }
 
@@ -365,25 +393,23 @@ fn register_films(reg: &mut Registry) {
             },
         )
         .method("nativeDestructor", "(J)V", |env: &Env, raw: i64| _ = env.free_peer(raw))
-        .method("width", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.0[0].1.width() as i32))
-        .method("height", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.0[0].1.height() as i32))
-        .method("isOpaque", "()Z", |env: &Env, this: Ref| {
-            film(env, this).map(|f| f.0[0].1.info().alpha == AlphaType::Opaque)
+        .method("width", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.frames[0].1.width() as i32))
+        .method("height", "()I", |env: &Env, this: Ref| {
+            film(env, this).map(|f| f.frames[0].1.height() as i32)
         })
-        .method("duration", "()I", |env: &Env, this: Ref| {
-            film(env, this).map(|f| f.0.last().map(|l| l.0).filter(|d| *d > 0).unwrap_or(DEFAULT_LENGTH))
-        })
-        .method("setTime", "(I)Z", |env: &Env, this: Ref, ms: i32| {
-            let film = film(env, this)?;
-            let next = film.0.partition_point(|f| f.0 <= ms).min(film.0.len() - 1);
-            Ok::<bool, Thrown>(std::mem::replace(&mut *film.1.lock(), next) != next)
-        })
+        .method("isOpaque", "()Z", |_: &Env, _: Ref| false)
+        .method("duration", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.duration()))
+        .method("setTime", "(I)Z", |env: &Env, this: Ref, ms: i32| film(env, this).map(|f| f.set_time(ms)))
         .method(
             "nDraw",
             "(JFFJ)V",
             |env: &Env, this: Ref, canvas: Peer<CanvasPeer>, x: f32, y: f32, p: super::paint::PaintRef| {
                 let film = film(env, this)?;
-                let bitmap = film.0[*film.1.lock()].1.clone();
+                let bitmap = {
+                    let mut now = film.now.lock();
+                    now.drawn = Some(now.frame);
+                    film.frames[now.frame].1.clone()
+                };
                 canvas.draw_picture(bitmap, x, y, p);
                 Ok::<(), Thrown>(())
             },

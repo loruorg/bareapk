@@ -38,7 +38,9 @@ fn add_round_rect(
 
 fn as_rect(env: &Env, p: P, to: Ref) -> Result<bool, Thrown> {
     let Some(rect) = p.get().as_rect() else { return Ok(false) };
-    write_rect_f(env, to, rect)?;
+    if let Some(to) = to.non_null() {
+        write_rect_f(env, to, rect)?;
+    }
     Ok(true)
 }
 

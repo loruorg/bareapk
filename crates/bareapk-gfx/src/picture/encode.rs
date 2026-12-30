@@ -19,7 +19,8 @@ pub enum EncodeFormat {
 /// Writes a bitmap as a file. False when it is empty or cannot be written in this format.
 pub fn encode(b: &Bitmap, format: EncodeFormat, out: &mut dyn Write) -> bool {
     let i = b.info();
-    if i.width == 0 || i.height == 0 {
+    // None of the formats has a picture of alpha alone.
+    if i.width == 0 || i.height == 0 || i.format == PixelFormat::Alpha8 {
         return false;
     }
     let opaque = i.alpha == AlphaType::Opaque;
@@ -70,6 +71,13 @@ fn chunk<'a>(file: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     }
 }
 
+/// The share of the quantizer's range that a quality takes. Low qualities use little of it, so that files grow evenly.
+fn fineness(quality: u8) -> u8 {
+    let q = f32::from(quality.min(100)) / 100.0;
+    let even = if q < 0.75 { q * 2.0 / 3.0 } else { 2.0 * q - 1.0 };
+    (even.cbrt() * 100.0).round() as u8
+}
+
 fn webp_lossy(
     b: &Bitmap,
     i: &ImageInfo,
@@ -104,7 +112,7 @@ fn webp_lossy(
         e.encode(data, w as u32, h as u32, image_webp::ColorType::Rgb8).ok()?;
         Some(file)
     };
-    let mut frame = chunk(&encode(&rgb, bw, bh, Some(quality.min(100)))?, b"VP8 ")?.to_vec();
+    let mut frame = chunk(&encode(&rgb, bw, bh, Some(fineness(quality)))?, b"VP8 ")?.to_vec();
     // The true size, behind the tag of the frame and its start code.
     frame.get_mut(6..8)?.copy_from_slice(&(w as u16).to_le_bytes());
     frame.get_mut(8..10)?.copy_from_slice(&(h as u16).to_le_bytes());

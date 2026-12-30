@@ -79,6 +79,7 @@ impl CanvasPeer {
     fn letters(&self, laid: Laid, x: f32, y: f32) {
         let Laid { run, paint, shift, under, through } = laid;
         let x = x - shift;
+        let (under, through) = (self.flag(under, super::UNDERLINE), self.flag(through, super::STRIKE_THRU));
         let paint = Arc::new(self.paint(paint));
         let (width, size) = (run.advance, run.fonts.first().map_or(0.0, |f| f.size));
         let line = |top: f32, height: f32| Rect::new(x, y + top, x + width, y + top + height.max(1.0));

@@ -53,7 +53,8 @@ impl HostFonts {
     /// The number of a family with the character. `color` prefers emoji fonts.
     pub(super) fn find(&self, c: u32, color: bool) -> Option<u16> {
         // Nothing has a letter for these.
-        if c < 0x20 || (0xe000..=0xf8ff).contains(&c) || c >= 0xf0000 {
+        let never = c & 0xfffe == 0xfffe || (0xfdd0..=0xfdef).contains(&c);
+        if never || c < 0x20 || (0xe000..=0xf8ff).contains(&c) || c >= 0xf0000 {
             return None;
         }
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -89,6 +90,8 @@ fn collect(folder: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             if depth < 6 {
                 collect(&path, depth + 1, out);
             }
+        } else if path.file_stem().is_some_and(|n| n.eq_ignore_ascii_case("LastResort")) {
+            // It has a picture of a box for every character.
         } else if path
             .extension()
             .is_some_and(|x| ["ttf", "otf", "ttc", "otc"].iter().any(|k| x.eq_ignore_ascii_case(k)))
