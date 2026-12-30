@@ -332,6 +332,11 @@ impl Vm {
         self.known().string_factory.is_initialized().then(|| self.factory_of(init)).flatten()
     }
 
+    /// Where a `java.lang.ref.Reference` has its object, in bytes from its start.
+    pub fn referent_offset(&self) -> u32 {
+        self.known().referent
+    }
+
     /// The number of `java.lang.Object`.
     pub fn object_class(&self) -> u32 {
         self.known().object.id

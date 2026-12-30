@@ -42,6 +42,8 @@ pub struct Shared {
     pub object_class: u32,
     /// The processor can make a store visible before those in front of it.
     pub weak_stores: bool,
+    /// Where a `java.lang.ref.Reference` has its object.
+    pub referent: u32,
     /// Calls and rounds of loops until code tells what it has seen.
     pub rounds: u32,
     /// What the code of methods has seen, by the numbers of the methods.
@@ -103,14 +105,15 @@ fn target_of(name: &UserExternalName) -> Option<LinkTarget> {
 }
 
 impl Shared {
-    pub fn new(cells: Cells, object_class: u32, rounds: u32) -> Result<Shared, Refused> {
+    pub fn new(vm: &Vm, cells: Cells, rounds: u32) -> Result<Shared, Refused> {
         let isa = isa()?;
         Ok(Shared {
             native_conv: CallConv::triple_default(isa.triple()),
             isa,
             cells,
-            object_class,
+            object_class: vm.object_class(),
             weak_stores: cfg!(not(target_arch = "x86_64")),
+            referent: vm.referent_offset(),
             rounds,
             feedback: Mutex::default(),
         })

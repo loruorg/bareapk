@@ -12,6 +12,7 @@ use cranelift_codegen::ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotK
 
 use super::{Callee, Returns, Scope, Translator, region};
 use crate::Refused;
+use crate::known::Op;
 use crate::operands::{Bank, signature};
 use crate::plan::{Body, Call, Target};
 use crate::compile::CONV;
@@ -70,6 +71,7 @@ impl Translator<'_> {
             }
             Target::Op(method, op) => match self.operation(n, *op, args, call) {
                 Some(v) => Some(v),
+                None if matches!(op, Op::WriteVolatile(_)) => None,
                 None => {
                     let callee = self.method(method);
                     self.call_method(n, callee, Some(method), &call.shape, args)

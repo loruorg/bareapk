@@ -22,6 +22,8 @@ pub const ENV_HELPERS: i32 = offset_of!(Env, helpers) as i32;
 pub const ENV_STARTS: i32 = offset_of!(Env, starts) as i32;
 /// 32 bits. Not zero if the thread must call [`STOP`](super::helper::STOP).
 pub const ENV_POLL: i32 = offset_of!(Env, poll) as i32;
+/// 32 bits: the `java.lang.Thread` object. It never changes while Java code runs.
+pub const ENV_PEER: i32 = offset_of!(Env, peer) as i32;
 /// The pending exception, or zero.
 pub const ENV_EXCEPTION: i32 = offset_of!(Env, exception) as i32;
 /// The address of the youngest record of an activation.

@@ -35,7 +35,7 @@ impl Options {
 }
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Shared::new(Cells::Run(vm.code_memory().clone()), vm.object_class(), options.rounds)?;
+    let shared = Shared::new(vm, Cells::Run(vm.code_memory().clone()), options.rounds)?;
     let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }

@@ -74,9 +74,12 @@ impl Vm {
                 (0..SEEN).map(|n| self.cell(cells + n * 8).load(Relaxed) as u32).collect();
             found.sort_unstable();
             found.dedup();
-            // SAFETY: machine code only writes numbers of classes there, and classes live as long as the runtime.
             found.retain(|id| *id != 0);
-            found.into_iter().map(|id| unsafe { &*self.space().at(id).cast::<Class>() }).collect()
+            let class = |id| {
+                // SAFETY: machine code only writes numbers of classes there, and classes live as long as the runtime.
+                unsafe { &*self.space().at(id).cast::<Class>() }
+            };
+            found.into_iter().map(class).collect()
         };
         self.probes(unit).iter().map(|p| (path(p.site), classes(p.cells))).collect()
     }

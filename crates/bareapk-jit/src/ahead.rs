@@ -55,8 +55,8 @@ pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32])
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let shared = Shared::new(
+        env.vm(),
         Cells::Ahead(AtomicU32::new(0), methods.iter().map(|m| m.number()).collect()),
-        env.vm().object_class(),
         crate::Options::default().rounds,
     )?;
     let next = AtomicUsize::new(0);
