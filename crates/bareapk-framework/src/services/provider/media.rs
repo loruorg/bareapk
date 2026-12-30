@@ -16,9 +16,9 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, create, mime_of, open_flags};
+use super::sql::{self, cursor, failed, text_value, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
-use crate::java;
 use crate::session::Session;
 
 /// A second question within this time gets the same rows.
@@ -94,37 +94,6 @@ fn default_folder(table: &str) -> &'static str {
         "downloads" => "Download",
         _ => "Documents",
     }
-}
-
-fn failed(env: &Env, error: bareapk_sql::Error) -> Thrown {
-    env.throw("java/lang/IllegalArgumentException", &format!("the media table refuses: {}", error.message))
-}
-
-/// `ContentValues` as names and values.
-fn values_of(env: &Env, values: Ref) -> Result<Vec<(String, Value)>, Thrown> {
-    let mut out = Vec::new();
-    if values.is_null() {
-        return Ok(out);
-    }
-    let keys: Ref = env.call(values, "keySet", "()Ljava/util/Set;", ())?;
-    let keys = env.new_object("java/util/ArrayList", "(Ljava/util/Collection;)V", (keys,))?;
-    java::for_each(env, keys, |key| {
-        let value: Ref = env.call(values, "get", "(Ljava/lang/String;)Ljava/lang/Object;", (key,))?;
-        let text = java::string(env, value)?;
-        let value = match text {
-            None => Value::Null,
-            Some(t) if t == "true" || t == "false" => Value::Int(i64::from(t == "true")),
-            Some(t) => t.parse().map_or_else(|_| Value::from(t.as_str()), Value::Int),
-        };
-        out.push((env.string(key)?.to_lowercase(), value));
-        Ok(())
-    })?;
-    Ok(out)
-}
-
-fn text_value<'a>(values: &'a [(String, Value)], name: &str) -> Option<std::borrow::Cow<'a, str>> {
-    let value = &values.iter().find(|(n, _)| n == name)?.1;
-    (!matches!(value, Value::Null)).then(|| value.to_text().text().into_owned().into())
 }
 
 impl Media {
@@ -331,23 +300,6 @@ fn java_hash(text: &str) -> i64 {
     i64::from(text.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))))
 }
 
-/// A cursor with the rows of a statement.
-fn cursor(env: &Env, names: &[String], rows: Vec<Vec<Value>>) -> Result<Ref, Thrown> {
-    let array = env.new_string_array(names)?;
-    let types = "([Ljava/lang/String;I)V";
-    let cursor = env.new_object("android/database/MatrixCursor", types, (array, rows.len() as i32))?;
-    for row in rows {
-        let cells = java::array(env, "java/lang/Object", row, |value| match value {
-            Value::Null => Ok(Ref::NULL),
-            Value::Int(n) => env.call_static("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (n,)),
-            Value::Real(n) => env.call_static("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", (n,)),
-            other => env.new_string(&other.to_text().text()),
-        })?;
-        env.call::<()>(cursor, "addRow", "([Ljava/lang/Object;)V", (cells,))?;
-    }
-    Ok(cursor)
-}
-
 impl Provider for Media {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         if uri.path.last().is_some_and(|p| p == "version") {
@@ -355,28 +307,10 @@ impl Provider for Media {
         }
         let (table, id) = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
         self.compare(env, false)?;
-        let columns = match &query.columns {
-            Some(columns) if !columns.is_empty() => columns.join(", "),
-            _ => "*".into(),
-        };
         let (condition, values) = self.condition(table, id, query);
-        let mut sql = format!("SELECT {columns} FROM {table}{condition}");
-        if let Some(order) = query.order.as_deref().filter(|o| !o.trim().is_empty()) {
-            sql += &format!(" ORDER BY {order}");
-        }
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
-        if let Some(limit) = query.limit.or(limit) {
-            sql += &format!(" LIMIT {limit} OFFSET {}", query.offset.unwrap_or(0));
-        }
-        let result = {
-            let mut base = self.base.lock();
-            base.prepare(&sql).and_then(|mut statement| {
-                let rows = base.rows(&mut statement, &values)?;
-                Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
-            })
-        };
-        let (names, rows) = result.map_err(|e| failed(env, e))?;
-        cursor(env, &names, rows)
+        let query = Query { limit: query.limit.or(limit), ..query.clone() };
+        sql::answer(env, &self.base, table, &condition, &values, &query)
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
