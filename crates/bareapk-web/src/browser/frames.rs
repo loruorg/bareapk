@@ -18,14 +18,14 @@ pub struct Packed {
     /// Base64 of a PNG or JPEG file.
     pub file: String,
     pub at: (i32, i32),
-    /// Number for the answer that lets the browser send the next one.
-    pub number: i64,
+    /// Number for the answer that lets the browser send the next one. None for one that was asked for.
+    pub number: Option<i64>,
 }
 
 #[derive(Default)]
 struct Waiting {
     pictures: Vec<Packed>,
-    /// Pages that move, and when to look whether they still do.
+    /// Pages whose pictures need a look, and when.
     moving: Vec<(Weak<Core>, Instant)>,
     has_thread: bool,
 }
@@ -35,8 +35,20 @@ pub struct Decoder(Arc<(Mutex<Waiting>, Condvar)>);
 
 impl Decoder {
     pub fn add(&self, new: Packed) {
+        self.change(|waiting| waiting.pictures.push(new));
+    }
+
+    /// Looks after the pictures of a page at a time.
+    pub fn look_at(&self, page: Weak<Core>, when: Instant) {
+        self.change(|waiting| {
+            waiting.moving.retain(|(p, _)| !p.ptr_eq(&page));
+            waiting.moving.push((page, when));
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Waiting)) {
         let mut waiting = self.0.0.lock();
-        waiting.pictures.push(new);
+        change(&mut waiting);
         self.0.1.notify_one();
         if !waiting.has_thread {
             let own = self.0.clone();

@@ -195,7 +195,12 @@ impl Core {
             let Some(place) = &state.place else { return };
             (place.link.clone(), state.scroll)
         };
-        link.decoder.add(Packed { page: self.me.clone(), file: cast.data, at, number: cast.session_id });
+        link.decoder.add(Packed {
+            page: self.me.clone(),
+            file: cast.data,
+            at,
+            number: Some(cast.session_id),
+        });
     }
 
     fn report(&self, method: &str, value: &Value) {
@@ -354,6 +359,7 @@ impl Core {
             state.url.clone()
         };
         self.became_visible();
+        self.want_picture();
         self.emit(Event::Progress(100));
         self.emit(Event::Finished { url });
         // The title came after the entry in the history was made.
@@ -368,6 +374,7 @@ impl Core {
             }
             state.url.clone()
         };
+        self.want_picture();
         self.emit(Event::Visible { url });
     }
 

@@ -25,23 +25,6 @@ pub(crate) fn read(os: &Os, path: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Writes a whole file by its guest path.
-pub(crate) fn write(os: &Os, path: &str, contents: &[u8]) -> Result<()> {
-    let fd = os.open(path, O_CLOEXEC | O_CREAT | O_TRUNC | O_WRONLY, 0o600)?;
-    let mut rest = contents;
-    let done = loop {
-        if rest.is_empty() {
-            break Ok(());
-        }
-        match os.write(fd, rest) {
-            Ok(count) => rest = &rest[count..],
-            Err(error) => break Err(error),
-        }
-    };
-    os.close(fd)?;
-    done
-}
-
 /// The first bytes of a file, at most `most`.
 pub(crate) fn read_some(os: &Os, path: &str, most: usize) -> Result<Vec<u8>> {
     let fd = os.open(path, O_CLOEXEC, 0)?;

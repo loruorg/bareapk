@@ -82,7 +82,10 @@ fn dialog(
             },
         )
     })?;
-    let Some(object) = view.java(env) else { return Ok(reply(None)) };
+    let Some(object) = view.java(env) else {
+        reply(None);
+        return Ok(());
+    };
     let receiver = env.new_of_kind(RESULT, "()V", (), Once::new(reply))?;
     let result = env.new_object(
         "android/webkit/JsPromptResult",
@@ -131,10 +134,12 @@ fn files(
     type C = This<Once<Option<Vec<PathBuf>>>>;
     type P = This<Wanted>;
     let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     };
     if client.is_null() {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     }
     Kind::ensure(env, FILES, || {
         Kind::new(FILES, "java/lang/Object", &["android/webkit/ValueCallback"]).method(
@@ -232,10 +237,12 @@ fn login(
     }
     type H = This<Handler>;
     let (client, Some(object)) = (view.get(env, Slot::Client)?, view.java(env)) else {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     };
     if client.is_null() {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     }
     Kind::ensure(env, LOGIN, || {
         Kind::new(LOGIN, "android/webkit/HttpAuthHandler", &[])
@@ -269,13 +276,16 @@ fn certificate(
     type H = This<Handler>;
     let key = format!("{} {problem:?}", bareapk_web::url::origin(url));
     if view.web.stores.trusts(&key) {
-        return Ok(reply(true));
+        reply(true);
+        return Ok(());
     }
     let (client, Some(object)) = (view.get(env, Slot::Client)?, view.java(env)) else {
-        return Ok(reply(false));
+        reply(false);
+        return Ok(());
     };
     if client.is_null() {
-        return Ok(reply(false));
+        reply(false);
+        return Ok(());
     }
     Kind::ensure(env, TRUST, || {
         Kind::new(TRUST, "android/webkit/SslErrorHandler", &[])
@@ -351,7 +361,8 @@ fn permission(
     type A = This<Asked>;
     let client = view.get(env, Slot::ChromeClient)?;
     if client.is_null() {
-        return Ok(reply(Vec::new()));
+        reply(Vec::new());
+        return Ok(());
     }
     Kind::ensure(env, PERMISSION, || {
         Kind::new(PERMISSION, "android/webkit/PermissionRequest", &[])
@@ -385,7 +396,8 @@ fn position(
 ) -> Result<(), Thrown> {
     type C = This<Once<(String, bool, bool)>>;
     if !view.texts().has_geolocation() {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     }
     let web = view.web.clone();
     // The device has no position of its own, so a page that may ask gets none.
@@ -395,11 +407,13 @@ fn position(
     };
     let name = format!("{}/", origin.trim_end_matches('/'));
     if let Some(is_allowed) = web.stores.position_allowed(&name) {
-        return Ok(answer(is_allowed));
+        answer(is_allowed);
+        return Ok(());
     }
     let client = view.get(env, Slot::ChromeClient)?;
     if client.is_null() {
-        return Ok(answer(false));
+        answer(false);
+        return Ok(());
     }
     Kind::ensure(env, POSITION, || {
         let interface = "android/webkit/GeolocationPermissions$Callback";
@@ -432,10 +446,12 @@ fn window(
     const TARGET: &str = "com/bareapk/web/WindowReceiver";
     type T = This<(Once<Option<std::sync::Arc<dyn Page>>>, Global)>;
     let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     };
     if client.is_null() {
-        return Ok(reply(None));
+        reply(None);
+        return Ok(());
     }
     Kind::ensure(env, TARGET, || {
         Kind::new(TARGET, "java/lang/Object", &["android/os/Handler$Callback"]).method(
