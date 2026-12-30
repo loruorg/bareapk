@@ -6,11 +6,13 @@ song music/two.flac 330 9000 Second song / The Tester / Tones
 
 > start
 # What the files say about themselves.
+> wait_for id=folder_tracks & text=2 Tracks
+> tap text=Artists
 > wait_for id=artist_title & text=The Tester
 > find id=artist_albums_tracks
 < 1 Album, 2 Tracks
-> find id=album_title
-< Tones
+> tap text=Albums
+> wait_for id=album_title & text=Tones
 > tap text=Tracks
 > find id=track_info
 < The Tester • Tones
