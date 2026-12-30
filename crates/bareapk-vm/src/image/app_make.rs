@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::*;
 
 use super::app::{AppRoots, HEADS, Plan, PlannedFile, code_of, file_in, key_of, newer};
 use super::format::{self, Code, Key, Kind};

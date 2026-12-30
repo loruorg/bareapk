@@ -255,6 +255,11 @@ impl Space {
         self.add_zeros(len).map(|_| ())
     }
 
+    /// Class data of the start image ends here.
+    pub fn image_end(&self) -> u32 {
+        self.image_end
+    }
+
     /// How far class data goes.
     pub fn meta_end(&self) -> u32 {
         self.meta.lock().unwrap_or_else(|e| e.into_inner()).next
