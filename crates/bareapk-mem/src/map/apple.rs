@@ -79,6 +79,8 @@ pub fn mappings() -> Vec<Mapping> {
             code: info.protection & VM_PROT_EXECUTE != 0,
             resident: u64::from(info.pages_resident) * page,
             dirty: u64::from(info.pages_dirtied) * page,
+            // The system has no such limit.
+            promised: 0,
         });
         at += size;
     }

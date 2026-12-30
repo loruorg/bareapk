@@ -93,7 +93,7 @@ impl DexFile {
                 |_| bareapk_dex::Error::Invalid { what: "no memory for the tables of a file", offset: 0 };
             let tables = sys::reserve(size).map_err(no_memory)?;
             // SAFETY: the range was reserved in the line above. Zeros are valid for each table.
-            unsafe { sys::commit(tables, size).map_err(no_memory)? };
+            unsafe { sys::commit_late(tables, size).map_err(no_memory)? };
             bareapk_mem::name_range(tables, size, "tables of DEX files");
             let (tables, strings) = (tables.cast::<Tables>(), zeros(dex.string_count() as usize));
             // SAFETY: the tables were made above. The boxed strings stay where they are when the box moves.

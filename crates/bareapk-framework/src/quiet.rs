@@ -98,10 +98,7 @@ impl Quiet {
     pub fn frame(&self) {
         self.frames.count.fetch_add(1, Relaxed);
         self.check.used_a_little(self.frames.delay());
-        // Windows can only take all pages of a process at once, and that is too slow for one that works.
-        if !cfg!(windows) {
-            self.files.used_a_little(FILES);
-        }
+        self.files.used_a_little(FILES);
     }
 
     /// Notes that somebody has looked at the screen, which needs memory but is no work of the app.
@@ -152,7 +149,7 @@ fn give_up(vm: &Arc<Vm>) {
     natives::database::release_memory(vm);
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
-    bareapk_mem::release_files();
+    bareapk_mem::release_pages();
     // Last, because the work above can need the runtime.
     let own = Arc::downgrade(vm);
     vm.sleep(move || {

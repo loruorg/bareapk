@@ -87,6 +87,17 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> io::Result<()> {
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// Like [`commit`], for a table of which most pages stay unused. Windows counts them only after their first use.
+///
+/// # Safety
+/// As for [`commit`]. Calls of the system do not use the pages before the program did, and [`release`] ends the use.
+pub unsafe fn commit_late(p: *mut u8, len: usize) -> io::Result<()> {
+    #[cfg(windows)]
+    crate::sleep::watch_faults();
+    // SAFETY: the caller owns the range.
+    if unsafe { bareapk_mem::commit_late(p, len) } { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 /// Makes reserved pages usable for code that this process writes.
 ///
 /// # Safety
@@ -202,7 +213,8 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
     // SAFETY: the caller owns the range. Pages that are committed again contain zeros.
     let ok = unsafe {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
-        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0 && commit(p, len).is_ok()
+        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0
+            && (bareapk_mem::is_late(p as usize) || commit(p, len).is_ok())
     };
     if !ok {
         // SAFETY: the pages are still committed, because the call above changed nothing.
@@ -223,7 +235,7 @@ pub unsafe fn release(p: *mut u8, len: usize) {
     #[cfg(windows)]
     // SAFETY: the caller gives up the range.
     unsafe {
-        let _ = len;
+        bareapk_mem::forget_late(p, len);
         use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
         VirtualFree(p.cast(), 0, MEM_RELEASE);
     }

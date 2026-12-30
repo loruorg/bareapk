@@ -218,6 +218,7 @@ fn memory() -> MemoryReport {
         size: p.size,
         resident: p.resident,
         dirty: p.dirty,
+        promised: p.promised,
     };
     let site = |s: bareapk_mem::Site| MemorySite { functions: s.functions, bytes: s.bytes, samples: s.notes };
     MemoryReport {

@@ -23,7 +23,10 @@ pub fn mappings() -> Vec<Mapping> {
         let file = words.skip(3).collect::<Vec<_>>().join(" ");
         let file = file.trim_end_matches(" (deleted)").to_owned();
         let code = second.contains('x');
-        out.push(Mapping { start, size: end - start, file, code, resident: 0, dirty: 0 });
+        let size = end - start;
+        let is_own = second.contains('w') && second.ends_with('p');
+        let promised = if is_own { size as u64 } else { 0 };
+        out.push(Mapping { start, size, file, code, resident: 0, dirty: 0, promised });
     }
     out
 }

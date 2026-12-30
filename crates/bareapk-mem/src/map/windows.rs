@@ -1,6 +1,6 @@
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_FREE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, VirtualQuery,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_WRITECOPY, VirtualQuery,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetMappedFileNameW, K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
@@ -30,7 +30,11 @@ pub fn mappings() -> Vec<Mapping> {
                 if info.State == MEM_COMMIT { count(start, info.RegionSize) } else { (0, 0) };
             let file = if info.Type == MEM_PRIVATE { String::new() } else { file_at(start) };
             let code = info.Protect & code != 0;
-            out.push(Mapping { start, size: info.RegionSize, file, code, resident, dirty });
+            // A view that copies on write needs room for a copy of each page.
+            let copies = info.Protect & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) != 0;
+            let is_own = info.State == MEM_COMMIT && (info.Type == MEM_PRIVATE || copies);
+            let promised = if is_own { info.RegionSize as u64 } else { 0 };
+            out.push(Mapping { start, size: info.RegionSize, file, code, resident, dirty, promised });
         }
         let Some(next) = start.checked_add(info.RegionSize) else { return out };
         at = next;

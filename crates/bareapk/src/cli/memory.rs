@@ -63,10 +63,13 @@ pub fn run(runtime: &Runtime, arguments: Arguments) -> Result<ExitCode> {
 fn print(report: &MemoryReport, lines: usize) {
     let kilobytes = |bytes: u64| bytes.div_ceil(1024);
     let sum = |f: fn(&bareapk::MemoryPart) -> u64| report.parts.iter().map(f).sum::<u64>();
-    println!("{:>10} {:>10}  KB", "dirty", "resident");
-    println!("{:>10} {:>10}  all", kilobytes(sum(|p| p.dirty)), kilobytes(sum(|p| p.resident)));
+    println!("{:>10} {:>10} {:>10}  KB", "dirty", "resident", "promised");
+    let line = |dirty, resident, promised, name: &str| {
+        println!("{:>10} {:>10} {:>10}  {name}", kilobytes(dirty), kilobytes(resident), kilobytes(promised));
+    };
+    line(sum(|p| p.dirty), sum(|p| p.resident), sum(|p| p.promised), "all");
     for part in report.parts.iter().take(lines) {
-        println!("{:>10} {:>10}  {}", kilobytes(part.dirty), kilobytes(part.resident), part.name);
+        line(part.dirty, part.resident, part.promised, &part.name);
     }
     println!(
         "\nAllocator: {} KB in objects, {} KB between them, {} KB in free pages",

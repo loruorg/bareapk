@@ -41,13 +41,24 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 static FAULTS: AtomicUsize = AtomicUsize::new(0);
 
-/// Brings pages back for code that uses them without a word to the runtime.
+/// Gives tables their pages, and brings pages back for code that uses them without a word to the runtime.
 fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
-    if !matches!(fault.kind, Kind::Denied | Kind::Unmapped) || !bareapk_mem::on_fault(fault.address) {
+    if !matches!(fault.kind, Kind::Denied | Kind::Unmapped) {
+        return Action::Pass;
+    }
+    if bareapk_mem::commit_at(fault.address) {
+        return Action::Resume;
+    }
+    if !bareapk_mem::on_fault(fault.address) {
         return Action::Pass;
     }
     FAULTS.fetch_add(1, Relaxed);
     Action::Resume
+}
+
+/// Has to come before the first use of a table from [`bareapk_mem::commit_late`].
+pub(crate) fn watch_faults() {
+    fault::add_handler(on_fault);
 }
 
 impl Sleep {
@@ -86,7 +97,7 @@ impl Vm {
         // Somebody else who stops the world has work to do.
         let world = self.threads.world.try_lock().ok()?;
         let cold = self.sleep.cold.get_or_init(|| {
-            fault::add_handler(on_fault);
+            watch_faults();
             Cold::new()
         });
         let cold = cold.as_ref()?;

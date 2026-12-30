@@ -9,6 +9,8 @@ mod file;
 #[cfg(not(target_family = "wasm"))]
 mod heap;
 #[cfg(not(target_family = "wasm"))]
+mod late;
+#[cfg(not(target_family = "wasm"))]
 mod map;
 #[cfg(not(target_family = "wasm"))]
 mod names;
@@ -25,9 +27,11 @@ mod store;
 pub use cold::{Cold, on_fault};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
-pub use file::{is_in_file, release_files};
+pub use file::{is_in_file, release_files, release_pages};
 #[cfg(not(target_family = "wasm"))]
 pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
+#[cfg(not(target_family = "wasm"))]
+pub use late::{commit_at, commit_late, forget_late, is_late};
 #[cfg(not(target_family = "wasm"))]
 pub use map::{Part, forget_range, name_range, parts, writable_parts};
 #[cfg(not(target_family = "wasm"))]

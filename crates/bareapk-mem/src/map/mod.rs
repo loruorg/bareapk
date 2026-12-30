@@ -21,6 +21,7 @@ pub(crate) struct Mapping {
     pub code: bool,
     pub resident: u64,
     pub dirty: u64,
+    pub promised: u64,
 }
 
 /// The memory of one purpose, in bytes.
@@ -33,6 +34,9 @@ pub struct Part {
     pub resident: u64,
     /// Changed pages that only this process has.
     pub dirty: u64,
+    /// What the system has to have for the process, also when nobody has touched it. Windows has a limit for the sum of all
+    /// processes.
+    pub promised: u64,
 }
 
 /// Start and length of the pages next to each other that are marked, from marks for the pages from `start` on.
@@ -90,10 +94,11 @@ pub fn parts() -> Vec<Part> {
         part.size += m.size as u64;
         part.resident += m.resident;
         part.dirty += m.dirty;
+        part.promised += m.promised;
     }
     drop(names);
     let mut out: Vec<Part> = all.into_iter().map(|(name, part)| Part { name, ..part }).collect();
-    out.retain(|p| p.resident > 0);
+    out.retain(|p| p.resident > 0 || cfg!(windows) && p.promised > 0);
     out.sort_by(|a, b| (b.dirty, b.resident, &a.name).cmp(&(a.dirty, a.resident, &b.name)));
     out
 }

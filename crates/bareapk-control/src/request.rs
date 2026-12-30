@@ -440,6 +440,9 @@ pub struct MemoryPart {
     pub resident: u64,
     /// Changed pages that only this session has.
     pub dirty: u64,
+    /// What the system has to have for the session, also when nobody has touched it. Windows has a limit for the sum of all
+    /// processes. macOS does not say it.
+    pub promised: u64,
 }
 
 /// Code that has memory of the allocator.
