@@ -5,8 +5,8 @@ use std::sync::Arc;
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::geom::{IRect, Matrix};
 use bareapk_gfx::picture::{
-    DecodeOptions, FileFormat, Insets, NinePatchFile, PictureError, PictureInfo, decode_with, inspect,
-    redraw, sampled_size,
+    DecodeOptions, FileFormat, Insets, NinePatchFile, PictureError, PictureInfo, cut, decode_with, inspect,
+    redraw, resize, sampled_size,
 };
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use super::bitmap::{self, BitmapPeer, Config, NewBitmap, color_space_object, new_object};
 use super::peers::{SpacePeer, write_rect};
-use super::streams::{read_all, read_asset, read_descriptor};
+use super::streams::{read_all, read_asset, read_descriptor, read_into};
 
 type B = Option<Peer<BitmapPeer>>;
 type Space = Option<Peer<SpacePeer>>;
@@ -128,6 +128,7 @@ fn refill(env: &Env, object: Ref, peer: &BitmapPeer, made: &Bitmap) -> Result<bo
         if fits {
             let count = made.byte_count();
             own.write().bytes_mut()[..count].copy_from_slice(&made.read().bytes()[..count]);
+            own.gain = made.gain.clone();
         }
         fits
     };
@@ -176,6 +177,7 @@ fn decode(
         format: Some(wanted),
         space: space.map(|s| s.0),
         unpremultiplied: o.unpremultiplied,
+        ..DecodeOptions::default()
     };
     // Files whose blocks shrink while they are decoded can come out one pixel too large.
     let exact = ((file.width / o.sample).max(1), (file.height / o.sample).max(1));
@@ -197,8 +199,7 @@ fn decode(
         if raw == size {
             return Ok(made);
         }
-        let scaled = redraw(&made, &Matrix::scale(factor.0, factor.1), size.0, size.1);
-        scaled.ok_or(PictureError::TooLarge(size.0, size.1))
+        resize(&made, size.0, size.1).ok_or(PictureError::TooLarge(size.0, size.1))
     });
     let made = match made {
         Ok(made) => made,
@@ -249,7 +250,10 @@ fn register_factory(reg: &mut Registry) {
                 if stream.is_null() {
                     return Ok(Ref::NULL);
                 }
-                decode(env, &read_all(env, stream, storage)?, padding, options, reuse, space)
+                // Apps get what came before an exception, or null.
+                let mut bytes = Vec::new();
+                env.ignore(read_into(env, stream, storage, &mut bytes));
+                decode(env, &bytes, padding, options, reuse, space)
             },
         )
         .method(
@@ -304,7 +308,7 @@ impl Regions {
         if whole.is_none() {
             *whole = Some(decode_with(&self.bytes, options)?);
         }
-        let part = whole.as_ref().and_then(|w| w.cropped(part));
+        let part = whole.as_ref().and_then(|w| cut(w, part));
         part.ok_or(PictureError::BadOptions("the part is outside of the picture"))
     }
 }
@@ -322,9 +326,17 @@ fn new_regions(env: &Env, bytes: Vec<u8>) -> Result<Ref, Thrown> {
     env.new_object("android/graphics/BitmapRegionDecoder", "(J)V", (peer.raw(),))
 }
 
-/// A bitmap for a part that lies partly outside of the picture. The rest is transparent.
-fn framed(part: &Bitmap, (x, y): (i32, i32), width: u32, height: u32) -> Option<Bitmap> {
-    redraw(part, &Matrix::translate(x as f32, y as f32), width, height)
+/// A bitmap of another size with a picture in it. The rest is transparent.
+fn framed(b: &Bitmap, (x, y): (i32, i32), width: u32, height: u32) -> Option<Bitmap> {
+    let gain = b.gain.as_ref().and_then(|g| {
+        g.with(|map| {
+            let k = (map.width() as f32 / b.width() as f32, map.height() as f32 / b.height() as f32);
+            let size = |v: u32, k: f32| ((v as f32 * k).round() as u32).max(1);
+            let m = Matrix::translate((x as f32 * k.0).round(), (y as f32 * k.1).round());
+            redraw(map, &m, size(width, k.0), size(height, k.1))
+        })
+    });
+    Some(redraw(b, &Matrix::translate(x as f32, y as f32), width, height)?.with_gain(gain))
 }
 
 fn decode_region(
@@ -353,11 +365,13 @@ fn decode_region(
         format: Some(o.config.format()),
         space: space.map(|s| s.0),
         unpremultiplied: o.unpremultiplied,
+        ..DecodeOptions::default()
     };
     let sample = o.sample as i32;
     let made = env.blocking(|| {
         let made = r.decode(&decode, part)?;
-        if part == wanted {
+        // A bitmap of the app keeps its size. A new one has only what is inside of the picture.
+        if part == wanted || reuse.is_none() {
             return Ok(made);
         }
         let at = ((part.left - wanted.left) / sample, (part.top - wanted.top) / sample);
@@ -386,6 +400,8 @@ fn cover(env: &Env, object: Ref, peer: &BitmapPeer, made: &Bitmap) -> Result<boo
     let size = {
         let mut state = peer.0.lock();
         let Some(own) = &mut state.bitmap else { return Ok(false) };
+        let framed = made.gain.as_ref().and_then(|_| framed(made, (0, 0), own.width(), own.height()));
+        own.gain = framed.and_then(|b| b.gain);
         own.set_color_space(info.space);
         own.set_alpha_type(info.alpha);
         let row = info.stride().min(own.info().stride());

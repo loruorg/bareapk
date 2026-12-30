@@ -71,7 +71,7 @@ impl Runtime {
     /// Native methods, services and service methods that the app used and that nobody has written, with the number of
     /// calls.
     pub fn missing(&self) -> Vec<(String, u64)> {
-        self.vm.missing()
+        [self.vm.missing(), self.session.missing_native()].concat()
     }
 
     fn info(&self) -> SessionInfo {

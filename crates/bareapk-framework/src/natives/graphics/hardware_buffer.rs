@@ -1,13 +1,18 @@
 //! `HardwareBuffer`: pixels that several programs and chips share on a phone. Here they are plain memory.
 
-use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
+use std::sync::Arc;
+
+use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::color::ColorSpace;
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 
-use super::bitmap::{BitmapPeer, NewBitmap, new_object};
-use super::peers::SpacePeer;
+use super::bitmap::{BitmapPeer, NewBitmap, new_object, no_memory};
+use super::canvas::CanvasPeer;
+use super::peers::{SpacePeer, read_rect, write_rect};
 use crate::natives::os::parcel;
+use crate::natives::view::surface::Target;
+use crate::screen::Picture;
 
 /// The Rust side of a `HardwareBuffer`.
 pub(crate) struct BufferPeer {
@@ -106,8 +111,86 @@ impl BufferPeer {
     }
 }
 
+/// `GraphicBuffer`: the older name of the same thing, for the system itself.
+const OLD_CLASS: &str = "android/graphics/GraphicBuffer";
+
+fn lock_canvas(env: &Env, b: Peer<BufferPeer>, canvas: Ref, dirty: Ref) -> Result<bool, Thrown> {
+    let raw = env.field::<i64>(canvas, "mNativeCanvasWrapper")?;
+    let Some(canvas) = Peer::<CanvasPeer>::from_raw(env, raw) else { return Ok(false) };
+    canvas.set_bitmap(&b.bitmap);
+    let all = b.bitmap.info().bounds();
+    if let Some(dirty) = dirty.non_null() {
+        let part = read_rect(env, dirty)?.intersect(&all);
+        canvas.clip(&part.to_rect());
+        write_rect(env, dirty, part)?;
+    }
+    Ok(true)
+}
+
+fn unlock_canvas(env: &Env, _: Peer<BufferPeer>, canvas: Ref) -> Result<bool, Thrown> {
+    let raw = env.field::<i64>(canvas, "mNativeCanvasWrapper")?;
+    let canvas = Peer::<CanvasPeer>::from_raw(env, raw);
+    Ok(canvas.map(|c| c.leave_bitmap()).is_some())
+}
+
+fn register_old(reg: &mut Registry) {
+    type H = Peer<BufferPeer>;
+    reg.class(OLD_CLASS)
+        .method(
+            "nCreateGraphicBuffer",
+            "(IIII)J",
+            |env: &Env, width: i32, height: i32, format: i32, usage: i32| {
+                create(width, height, format, 1, i64::from(usage)).map_or(0, |b| Peer::new(env, b).raw())
+            },
+        )
+        .method(
+            "nCreateFromHardwareBuffer",
+            "(Landroid/hardware/HardwareBuffer;)Landroid/graphics/GraphicBuffer;",
+            |env: &Env, from: Ref| {
+                let b = of_object(env, from)?;
+                let raw = Peer::new(env, b.share()).raw();
+                env.new_object(OLD_CLASS, "(IIIIJ)V", (b.width, b.height, b.format, b.usage as i32, raw))
+            },
+        )
+        .method("nDestroyGraphicBuffer", "(J)V", |_: &Env, b: H| b.free())
+        .method("nLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)Z", lock_canvas)
+        .method("nUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)Z", unlock_canvas)
+        .method("nWriteGraphicBufferToParcel", "(JLandroid/os/Parcel;)V", write_parcel)
+        .method("nReadGraphicBufferFromParcel", "(Landroid/os/Parcel;)J", read_parcel);
+    reg.class(CLASS).method(
+        "nCreateFromGraphicBuffer",
+        "(Landroid/graphics/GraphicBuffer;)J",
+        |env: &Env, from: Ref| {
+            let raw = env.field::<i64>(from, "mNativeObject")?;
+            Ok::<i64, Thrown>(
+                Peer::<BufferPeer>::from_raw(env, raw).map_or(0, |b| Peer::new(env, b.share()).raw()),
+            )
+        },
+    );
+}
+
+/// `Surface.attachAndQueueBufferWithColorSpace`: shows a buffer as the next picture of a surface.
+fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32, Thrown> {
+    let bitmap = of_object(env, buffer)?.bitmap.clone();
+    let info =
+        ImageInfo { alpha: AlphaType::Premultiplied, ..ImageInfo::rgba(bitmap.width(), bitmap.height()) };
+    let picture = env.blocking(|| {
+        let shown = bitmap.converted(info)?;
+        let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
+        Some(Arc::new(Picture { width: info.width, height: info.height, pixels }))
+    });
+    target.present(picture.ok_or_else(|| no_memory(env, info.width, info.height))?);
+    Ok(0)
+}
+
 pub(super) fn register(reg: &mut Registry) {
     type H = Peer<BufferPeer>;
+    register_old(reg);
+    reg.class("android/view/Surface").method(
+        "nativeAttachAndQueueBufferWithColorSpace",
+        "(JLandroid/hardware/HardwareBuffer;I)I",
+        show,
+    );
     reg.class(CLASS)
         .method(
             "nCreateHardwareBuffer",

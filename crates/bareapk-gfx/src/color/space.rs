@@ -184,6 +184,19 @@ impl ColorSpace {
         *self == ColorSpace::SRGB || self.nearly(&ColorSpace::SRGB)
     }
 
+    /// How many times brighter than white the brightest light of the space is.
+    pub(crate) fn headroom(&self) -> f32 {
+        /// Light of white in cd/m2.
+        const WHITE: f32 = 203.0;
+        if self.transfer.g == Transfer::PQ {
+            10_000.0 / WHITE
+        } else if self.transfer.g == Transfer::HLG {
+            1000.0 / WHITE
+        } else {
+            1.0
+        }
+    }
+
     /// Equal but for rounding in the tables of the platform.
     pub fn nearly(&self, o: &ColorSpace) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() < 0.002;

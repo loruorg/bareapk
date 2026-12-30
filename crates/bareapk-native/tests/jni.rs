@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bareapk_native::{Jni, Start};
+use bareapk_native::{Jni, Setup};
 use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
 use session::APP;
 
@@ -52,14 +52,14 @@ fn call_main(env: &Env, arguments: &[&str]) -> Result<(), Thrown> {
 fn run(arguments: &[&str], checked: bool) -> Option<String> {
     let files = fixtures()?;
     let file = |name: &str| (name.to_owned(), files.join(name));
-    let s = session::start(vec![file("programs.dex"), file("libjnifixture.so")], &Start::default())?;
+    let (os, _folder) = session::kernel(vec![file("programs.dex"), file("libjnifixture.so")])?;
     let out = Printed::default();
-    let fd = s.os.open_stream(None, Some(Box::new(out.clone())), "output").unwrap();
+    let fd = os.open_stream(None, Some(Box::new(out.clone())), "output").unwrap();
     for standard in [1, 2] {
-        s.os.dup2(fd, standard, false).unwrap();
+        os.dup2(fd, standard, false).unwrap();
     }
     // A crash after the end of the program counts too, for example when the threads end.
-    s.os.set_crash_log(Box::new(|signal, report| {
+    os.set_crash_log(Box::new(|signal, report| {
         eprintln!("signal {signal}\n{report}");
         std::process::abort();
     }));
@@ -68,18 +68,18 @@ fn run(arguments: &[&str], checked: bool) -> Option<String> {
     registry
         .class("android/os/SystemClock")
         .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
-    let mut options = Options::new(session::image()?, s.os.clone());
+    let mut options = Options::new(session::image()?, os.clone());
     options.heap_max = 128 << 20;
     let env = Vm::start(options, registry).unwrap_or_else(|e| panic!("{e}"));
-    let jni = Jni::new(env.vm(), s.process.clone(), s.main).unwrap();
+    let jni = Arc::new(Jni::new(env.vm(), Setup::default()));
     jni.check_calls(checked);
-    assert!(env.vm().set_native_linker(jni));
+    assert!(env.vm().set_native_linker(jni.clone()));
     let result = call_main(&env, arguments);
     let mut text = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
     if let Err(t) = result {
         text += &format!("uncaught {}", env.describe(env.catch(t)));
     }
-    let mut missing = [env.vm().missing(), s.process.missing()].concat();
+    let mut missing = [env.vm().missing(), jni.process().unwrap().missing()].concat();
     // The program calls it once before the library has registered it.
     missing.retain(|(name, _)| name != "Jni.registered(I)I");
     assert!(missing.is_empty(), "{text}\nmissing: {missing:?}");

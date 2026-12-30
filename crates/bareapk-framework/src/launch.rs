@@ -11,7 +11,6 @@ use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::image::Image;
-use crate::linker::Linker;
 use crate::session::Session;
 
 /// As the main thread of a device, with room for deep views.
@@ -120,6 +119,9 @@ fn kernel(
             config.mounts.push(Mount::host(library.jar.clone(), HostFolder::read_only(image.path(file))));
         }
     }
+    if let Some(folder) = &app.unpacked {
+        config.mounts.push(Mount::host(app.library_dir(), HostFolder::read_only(folder)));
+    }
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
         config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
@@ -157,6 +159,8 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
 }
 
 fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc<Vm>, Failure>>) {
+    // Apps ask whether they are on the main thread by comparing its number with that of the process.
+    os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
     let mut registry = Registry::new();
@@ -170,8 +174,8 @@ fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc
             return;
         }
     };
-    env.vm().set_native_linker(Linker::default());
     session.attach(env.vm());
+    crate::linker::connect(env.vm(), session);
     let _ = tell.send(Ok(env.vm().clone()));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));

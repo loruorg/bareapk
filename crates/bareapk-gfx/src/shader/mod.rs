@@ -96,7 +96,7 @@ impl Shader {
                     return None;
                 }
                 Shader::Image {
-                    bitmap: bitmap.converted(*bitmap.info())?,
+                    bitmap: bitmap.converted(*bitmap.info())?.with_gain(bitmap.gain.clone()),
                     tile: *tile,
                     filter: *filter,
                     local: *local,
@@ -129,6 +129,10 @@ impl Shader {
             }
             Shader::Image { bitmap, tile, filter, local } => {
                 let to_image = m.concat(local).invert()?;
+                let headroom = space.headroom();
+                let lit =
+                    bitmap.gain.as_ref().filter(|_| headroom > 1.0).and_then(|g| g.applied(bitmap, headroom));
+                let bitmap = lit.as_ref().unwrap_or(bitmap);
                 Prepared::Image(Box::new(PreparedImage::new(
                     bitmap, *tile, *filter, &to_image, space, color,
                 )?))

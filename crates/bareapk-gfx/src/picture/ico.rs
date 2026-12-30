@@ -1,6 +1,6 @@
 //! Icon files and the pictures of old mobile web pages (WBMP).
 
-use super::{FileFormat, PictureError, PictureInfo, Pixels, Raw, bmp, formats};
+use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, bmp, formats};
 use crate::color::ColorSpace;
 
 fn broken(e: &str) -> PictureError {
@@ -43,7 +43,14 @@ pub(super) fn decode(b: &[u8]) -> Result<Raw, PictureError> {
         return formats::png(data);
     }
     let (width, height, pixels) = bmp::decode_icon(data).ok_or_else(|| broken("the picture is broken"))?;
-    Ok(Raw { width, height, pixels: Pixels::Bytes(pixels), has_alpha: true, space: ColorSpace::SRGB })
+    Ok(Raw {
+        width,
+        height,
+        pixels: Pixels::Bytes(pixels),
+        has_alpha: true,
+        space: ColorSpace::SRGB,
+        flaw: None,
+    })
 }
 
 /// Numbers with seven bits in each byte.
@@ -95,12 +102,15 @@ pub(super) fn wbmp_info(b: &[u8]) -> Result<PictureInfo, PictureError> {
 pub(super) fn wbmp(b: &[u8]) -> Result<Raw, PictureError> {
     let (width, height, at) = wbmp_header(b).ok_or(PictureError::UnknownFormat)?;
     let stride = (width as usize).div_ceil(8);
-    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    let count = width as usize * height as usize * 4;
+    let mut out = Vec::with_capacity(count);
     for row in b[at..].chunks(stride).take(height as usize) {
         for x in 0..width as usize {
-            let v = if row[x / 8] >> (7 - x % 8) & 1 == 1 { 255 } else { 0 };
+            let v = if row.get(x / 8).is_some_and(|v| v >> (7 - x % 8) & 1 == 1) { 255 } else { 0 };
             out.extend([v, v, v, 255]);
         }
     }
-    Ok(Raw { width, height, pixels: Pixels::Bytes(out), has_alpha: false, space: ColorSpace::SRGB })
+    out.resize(count, 0);
+    let flaw = (b.len() < at + stride * height as usize).then_some(Flaw::Incomplete);
+    Ok(Raw { width, height, pixels: Pixels::Bytes(out), has_alpha: false, space: ColorSpace::SRGB, flaw })
 }

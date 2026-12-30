@@ -1,6 +1,6 @@
 //! BMP files, also without their file header, as they are in icon files.
 
-use super::{FileFormat, PictureError, PictureInfo, Pixels, Raw};
+use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw};
 use crate::color::ColorSpace;
 
 fn broken(e: &str) -> PictureError {
@@ -27,6 +27,13 @@ struct Header {
     masks: [u32; 4],
     palette: Vec<[u8; 3]>,
     pixels: usize,
+}
+
+impl Header {
+    /// The bytes of a row without compression.
+    fn stride(&self) -> usize {
+        (self.width as usize * self.bits as usize).div_ceil(32) * 4
+    }
 }
 
 const NONE: u32 = 0;
@@ -112,12 +119,16 @@ pub(super) fn decode(b: &[u8]) -> Result<Raw, PictureError> {
     let h = Header::of_file(b).ok_or_else(|| broken("the header is too short"))?;
     let has_alpha = h.masks[3] != 0;
     let pixels = pixels(b, &h)?;
+    // Runs end with a mark, so only rows of a known size show that something is missing.
+    let is_plain = matches!(h.compression, NONE | FIELDS | ALPHA_FIELDS);
+    let is_cut = is_plain && b.len() < h.pixels + h.stride() * h.height as usize;
     Ok(Raw {
         width: h.width,
         height: h.height,
         pixels: Pixels::Bytes(pixels),
         has_alpha,
         space: ColorSpace::SRGB,
+        flaw: is_cut.then_some(Flaw::Incomplete),
     })
 }
 
@@ -134,8 +145,7 @@ pub(super) fn decode_icon(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut out = pixels(b, &h).ok()?;
     let has_alpha = h.bits == 32 && out.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     if !has_alpha {
-        let row = (h.width as usize * h.bits as usize).div_ceil(32) * 4;
-        let mask = h.pixels + row * h.height as usize;
+        let mask = h.pixels + h.stride() * h.height as usize;
         let mask_row = (h.width as usize).div_ceil(32) * 4;
         for y in 0..h.height as usize {
             for x in 0..h.width as usize {
@@ -176,8 +186,7 @@ fn pixels(b: &[u8], h: &Header) -> Result<Vec<u8>, PictureError> {
     if !matches!(h.bits, 1 | 2 | 4 | 8 | 16 | 24 | 32) {
         return Err(PictureError::Unsupported(FileFormat::Bmp, "this count of bits"));
     }
-    let stride = (w * h.bits as usize).div_ceil(32) * 4;
-    for (y, row) in src.chunks(stride).take(height).enumerate() {
+    for (y, row) in src.chunks(h.stride().max(1)).take(height).enumerate() {
         let to = &mut out[row_at(y) * w * 4..][..w * 4];
         for (x, p) in to.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let get = |i: usize| row.get(i).copied().unwrap_or(0);

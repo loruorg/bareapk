@@ -177,17 +177,10 @@ pub(crate) fn application(env: &Env, session: &Session, flags: i64) -> Result<Re
         env.set_field(out, "splitSourceDirs", env.new_string_array(&paths)?)?;
         env.set_field(out, "splitPublicSourceDirs", env.new_string_array(&paths)?)?;
     }
-    let abi = app.abi.as_deref();
-    let folder = match abi {
-        Some("arm64-v8a") => "arm64",
-        Some("armeabi-v7a" | "armeabi") => "arm",
-        Some(other) => other,
-        None => "arm64",
-    };
     text("nativeLibraryRootDir", Some(&format!("{}/lib", app.dir)))?;
-    text("nativeLibraryDir", Some(&format!("{}/lib/{folder}", app.dir)))?;
+    text("nativeLibraryDir", Some(&app.library_dir()))?;
     env.set_field(out, "nativeLibraryRootRequiresIsa", true)?;
-    text("primaryCpuAbi", abi)?;
+    text("primaryCpuAbi", app.abi.as_deref())?;
     for field in ["dataDir", "credentialProtectedDataDir"] {
         text(field, Some(&app.data_dir()))?;
     }

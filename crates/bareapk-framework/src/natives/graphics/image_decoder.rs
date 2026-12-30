@@ -6,17 +6,17 @@ use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Op, Recorder};
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::picture::{
-    After, DecodeOptions, Moving, NinePatchFile, Orientation, PictureInfo, Shape, Target, decode_to, inspect,
-    sampled_size,
+    After, DecodeOptions, Flaw, Moving, NinePatchFile, Orientation, PictureError, PictureInfo, Shape, Target,
+    decode_to, inspect, needs_scaling, sampled_size,
 };
 use bareapk_gfx::raster::PixelFormat;
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
 
 use super::bitmap::{NewBitmap, color_space_object, new_object};
 use super::canvas::CanvasPeer;
 use super::decode::{bytes_object, insets_object, note};
 use super::peers::{ColorFilterPeer, SpacePeer, read_rect, write_rect};
-use super::streams::{read_all, read_asset, read_buffer, read_descriptor};
+use super::streams::{read_all, read_asset, read_buffer, read_descriptor, read_into};
 use crate::natives::os::looper::Looper;
 
 /// The Rust side of an `ImageDecoder`.
@@ -25,6 +25,8 @@ struct Decoder {
     file: PictureInfo,
     turn: Orientation,
     nine: NinePatchFile,
+    /// The exception that ended the stream before its end.
+    failure: Option<Global>,
 }
 
 type D = Peer<Decoder>;
@@ -32,6 +34,8 @@ type Space = Option<Peer<SpacePeer>>;
 const CLASS: &str = "android/graphics/ImageDecoder";
 
 /// Numbers of `ImageDecoder.DecodeException`.
+const FAILED: i32 = 1;
+const INCOMPLETE: i32 = 2;
 const MALFORMED: i32 = 3;
 
 /// Numbers of `ImageDecoder.Allocator`.
@@ -44,13 +48,13 @@ const UNKNOWN: i32 = 0;
 const TRANSLUCENT: i32 = -3;
 const OPAQUE: i32 = -1;
 
-fn malformed(env: &Env, text: &str, source: Ref) -> Thrown {
+fn no_picture(env: &Env, error: i32, text: &str, cause: Ref, source: Ref) -> Thrown {
     const EXCEPTION: &str = "android/graphics/ImageDecoder$DecodeException";
     let made = env.new_string(text).and_then(|text| {
         env.new_object(
             EXCEPTION,
             "(ILjava/lang/String;Ljava/lang/Throwable;Landroid/graphics/ImageDecoder$Source;)V",
-            (MALFORMED, text, Ref::NULL, source),
+            (error, text, cause, source),
         )
     });
     match made {
@@ -67,13 +71,25 @@ impl Decoder {
 }
 
 fn create(env: &Env, bytes: Vec<u8>, source: Ref) -> Result<Ref, Thrown> {
-    let file = inspect(&bytes).map_err(|error| {
-        note(env, &error);
-        malformed(env, &format!("Failed to create image decoder with message '{error}'"), source)
-    })?;
+    create_from(env, bytes, None, source)
+}
+
+fn create_from(env: &Env, bytes: Vec<u8>, failure: Option<Global>, source: Ref) -> Result<Ref, Thrown> {
+    let file = match (inspect(&bytes), &failure) {
+        (Ok(file), None) => file,
+        // The frames of an animation are counted at once, so all of them must be there.
+        (Ok(file), Some(_)) if !file.animated => file,
+        (_, Some(failure)) => return Err(no_picture(env, FAILED, "", failure.get(env), source)),
+        (Err(error), None) => {
+            note(env, &error);
+            let text = format!("Failed to create image decoder with message '{error}'");
+            let number = if matches!(error, PictureError::Incomplete(_)) { INCOMPLETE } else { MALFORMED };
+            return Err(no_picture(env, number, &text, Ref::NULL, source));
+        }
+    };
     let (turn, nine) = (Orientation::read(&bytes), NinePatchFile::read(&bytes));
     let (animated, is_nine) = (file.animated, nine.patch.is_some());
-    let decoder = Decoder { bytes: bytes.into(), turn, nine, file };
+    let decoder = Decoder { bytes: bytes.into(), turn, nine, file, failure };
     let (width, height) = decoder.upright((decoder.file.width, decoder.file.height));
     let peer = Peer::new(env, decoder);
     env.new_object(CLASS, "(JIIZZ)V", (peer.raw(), width as i32, height as i32, animated, is_nine))
@@ -132,18 +148,34 @@ fn decode(
         return Err(env.throw_state("Invalid crop rect!"));
     }
     let format = choose(&d, processed, allocator, mutable, small, mask, wide);
+    if unpremultiplied && d.file.has_alpha {
+        let (width, height) = d.upright((width as u32, height as u32));
+        if needs_scaling(&d.file, width, height) {
+            return Err(env.throw_state("Cannot scale unpremultiplied pixels!"));
+        }
+    }
     let options = DecodeOptions {
         format: Some(format),
+        exact: true,
         space: space.map(|s| s.0),
         unpremultiplied,
         ..DecodeOptions::default()
     };
     let target = Target { width: width as u32, height: height as u32, crop };
     let made = env.blocking(|| decode_to(&d.bytes, &target, &options));
-    let mut bitmap = made.map_err(|error| {
+    let picture = made.map_err(|error| {
         note(env, &error);
         env.throw_io(&format!("getPixels failed with error {error}"))
     })?;
+    if let Some(flaw) = picture.flaw {
+        let (error, cause) = match (&d.failure, flaw) {
+            (Some(failure), _) => (FAILED, failure.get(env)),
+            (None, Flaw::Incomplete) => (INCOMPLETE, Ref::NULL),
+            (None, Flaw::Malformed) => (MALFORMED, Ref::NULL),
+        };
+        env.call::<()>(object, "onPartialImage", "(ILjava/lang/Throwable;)V", (error, cause))?;
+    }
+    let mut bitmap = picture.bitmap;
     let (mut nine_patch, mut insets) = (None, None);
     if processed {
         match post_process(env, object, CanvasPeer::on_bitmap(&bitmap))? {
@@ -198,8 +230,10 @@ fn register_decoder(reg: &mut Registry) {
             "nCreate",
             descriptor!("(Ljava/io/InputStream;[B"),
             |env: &Env, stream: Ref, storage: Ref, _animated: bool, source: Ref| {
-                let bytes = read_all(env, stream, storage)?;
-                create(env, bytes, source)
+                let mut bytes = Vec::new();
+                let read = read_into(env, stream, storage, &mut bytes);
+                let failure = read.err().map(|thrown| env.global(env.catch(thrown)));
+                create_from(env, bytes, failure, source)
             },
         )
         .method(

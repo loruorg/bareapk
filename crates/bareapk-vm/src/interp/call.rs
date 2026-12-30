@@ -21,6 +21,17 @@ pub trait NativeLinker: Send + Sync + 'static {
     fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String>;
 }
 
+/// The code that made the linker often needs it too.
+impl<T: NativeLinker + ?Sized> NativeLinker for std::sync::Arc<T> {
+    fn find(&self, env: &Env, method: &Method) -> Option<NativeCode> {
+        (**self).find(env, method)
+    }
+
+    fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String> {
+        (**self).load(env, path, loader, caller)
+    }
+}
+
 impl Env {
     /// Makes a method ready to be called, or throws the reason why it cannot be.
     #[cold]

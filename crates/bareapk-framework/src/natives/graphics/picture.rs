@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use bareapk_gfx::canvas::{DisplayList, Op, Recorder};
-use bareapk_gfx::picture::{YuvLayout, encode_yuv};
+use bareapk_gfx::color::{ColorSpace, Transfer};
+use bareapk_gfx::picture::{YuvLayout, YuvPair, encode_yuv};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -101,11 +102,55 @@ fn compress(
     Ok(true)
 }
 
+/// The color space of a `DataSpace` that pictures with a high range can have.
+fn space_of(number: i32) -> Option<ColorSpace> {
+    let gamut = match number >> 16 & 0x3f {
+        1 => ColorSpace::SRGB,
+        6 => ColorSpace::BT2020,
+        10 => ColorSpace::DISPLAY_P3,
+        _ => return None,
+    };
+    let transfer = match number >> 22 & 0x1f {
+        2 => Transfer::SRGB,
+        7 => Transfer::PQ_CURVE,
+        8 => Transfer::HLG_CURVE,
+        _ => return None,
+    };
+    Some(ColorSpace { transfer, ..gamut })
+}
+
+fn compress_pair(
+    env: &Env,
+    hdr: Ref,
+    hdr_space: i32,
+    sdr: Ref,
+    sdr_space: i32,
+    width: i32,
+    height: i32,
+    quality: i32,
+    stream: Ref,
+    storage: Ref,
+) -> Result<bool, Thrown> {
+    let (Some(hdr_space), Some(sdr_space)) = (space_of(hdr_space), space_of(sdr_space)) else {
+        return Ok(false);
+    };
+    let (hdr, sdr) = (env.read_array::<i8>(hdr)?, env.read_array::<i8>(sdr)?);
+    let pair = YuvPair {
+        hdr: bytemuck::cast_slice(&hdr),
+        hdr_space,
+        sdr: bytemuck::cast_slice(&sdr),
+        sdr_space,
+        width: width.max(0) as u32,
+        height: height.max(0) as u32,
+    };
+    let Some(made) = env.blocking(|| pair.encode(quality.clamp(0, 100) as u8)) else { return Ok(false) };
+    JavaOutput::new(env, stream, storage).write(&made)?;
+    Ok(true)
+}
+
 pub(super) fn register(reg: &mut Registry) {
     register_picture(reg);
-    reg.class("android/graphics/YuvImage").method(
-        "nativeCompressToJpeg",
-        "([BIII[I[IILjava/io/OutputStream;[B)Z",
-        compress,
-    );
+    reg.class("android/graphics/YuvImage")
+        .method("nativeCompressToJpeg", "([BIII[I[IILjava/io/OutputStream;[B)Z", compress)
+        .method("nativeCompressToJpegR", "([BI[BIIIILjava/io/OutputStream;[B)Z", compress_pair);
 }
