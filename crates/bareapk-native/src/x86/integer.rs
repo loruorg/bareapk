@@ -274,6 +274,24 @@ impl Expand {
                     d
                 });
             }
+            0xa5 | 0xad => {
+                // With a count of zero, the flags stay.
+                if self.live != 0 || i.size() < 2 {
+                    return self.rare();
+                }
+                let w = width(i.size());
+                let (there, back) = if code == 0xa5 { (LSLV, LSRV) } else { (LSRV, LSLV) };
+                let one = if code == 0xa5 { Shift::Lsr } else { Shift::Lsl };
+                self.change(i.size(), i.rm, |e, v, d| {
+                    // The bits that come in go the rest of the way in two steps, because all of it is too much for one.
+                    e.put(shifted(ORR | w, T[2], ZR, i.reg, one, 1));
+                    e.put(three(ORN | w, T[3], ZR, RCX));
+                    e.put(three(back | w, T[2], T[2], T[3]));
+                    e.put(three(there | w, d, v, RCX));
+                    e.put(three(ORR | w, d, d, T[2]));
+                    d
+                });
+            }
             0xaf => {
                 let b = self.value(i.size(), i.rm, T[1]);
                 self.multiply(i.reg, b);
@@ -871,7 +889,8 @@ impl Expand {
             self.put(csel(T[1], T[1], i.reg, cond::NE));
             self.set(1, i.reg, T[1]);
         } else {
-            self.put(csel(i.reg, T[1], i.reg, cond::NE) | w);
+            // Without a bit, all of the register stays, also with 32 bits.
+            self.put(csel(i.reg, T[1], i.reg, cond::NE) | WIDE);
         }
         self.set_form(Form::Plain);
         self.note_parity(T[1]);

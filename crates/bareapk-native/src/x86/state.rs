@@ -90,8 +90,22 @@ pub fn old_control(c: &Cpu) -> u16 {
 }
 
 pub fn set_old_control(c: &mut Cpu, v: u16) {
-    c.x[CONTROL as usize] = (v ^ OLD_CONTROL) as u64;
+    let r = &mut c.x[CONTROL as usize];
+    *r = *r & !0xffff | (v ^ OLD_CONTROL) as u64;
 }
+
+/// Errors of calculations in the older unit. They are in the same register, above the control word.
+pub fn old_status(c: &Cpu) -> u16 {
+    (c.x[CONTROL as usize] >> 16) as u16
+}
+
+pub fn set_old_status(c: &mut Cpu, v: u16) {
+    let r = &mut c.x[CONTROL as usize];
+    *r = *r & 0xffff | (v as u64 & ERRORS) << 16;
+}
+
+/// The bits for errors in the status of the older unit.
+const ERRORS: u64 = 0x7f;
 
 /// Bytes of the state in memory without and with the head that `XSAVE` adds.
 const LEGACY: usize = 512;
@@ -106,6 +120,7 @@ const PARTS: u64 = 3;
 pub fn read_extended(c: &Cpu) -> Vec<u8> {
     let mut all = vec![0; WHOLE];
     all[..2].copy_from_slice(&old_control(c).to_le_bytes());
+    all[2..4].copy_from_slice(&old_status(c).to_le_bytes());
     all[WORD..WORD + 4].copy_from_slice(&control(c).to_le_bytes());
     all[WORD + 4..WORD + 8].copy_from_slice(&0xffffu32.to_le_bytes());
     for (to, v) in all[REGISTERS..].as_chunks_mut::<16>().0.iter_mut().zip(&c.v[..16]) {
@@ -119,7 +134,9 @@ pub fn read_extended(c: &Cpu) -> Vec<u8> {
 pub fn write_extended(c: &mut Cpu, all: &[u8]) {
     let Some(parts) = all.get(LEGACY..LEGACY + 8) else { return };
     let has_vectors = parts[0] & 2 != 0;
-    set_old_control(c, if parts[0] & 1 != 0 { u16::from_le_bytes([all[0], all[1]]) } else { OLD_CONTROL });
+    let old = if parts[0] & 1 != 0 { [all[0], all[1], all[2], all[3]] } else { [0x7f, 3, 0, 0] };
+    set_old_control(c, u16::from_le_bytes([old[0], old[1]]));
+    set_old_status(c, u16::from_le_bytes([old[2], old[3]]));
     set_control(c, u32::from_le_bytes([all[WORD], all[WORD + 1], all[WORD + 2], all[WORD + 3]]));
     for (v, from) in c.v[..16].iter_mut().zip(all[REGISTERS..].as_chunks::<16>().0) {
         *v = if has_vectors { u128::from_le_bytes(*from) } else { 0 };
