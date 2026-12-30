@@ -11,6 +11,7 @@ mod isobmff;
 mod moving;
 mod sample;
 mod target;
+mod yuv;
 
 use std::fmt;
 
@@ -25,6 +26,7 @@ pub use extras::{Insets, NinePatchFile, Orientation};
 pub use isobmff::{StillDecoder, set_still_decoder};
 pub use moving::{After, Look, Moving, Shape};
 pub use target::{Target, decode_to, redraw};
+pub use yuv::{YuvLayout, encode_yuv};
 
 /// The kind of a picture file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

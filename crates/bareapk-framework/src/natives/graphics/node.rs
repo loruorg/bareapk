@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bareapk_gfx::canvas::{LayerPaint, LayerType, Node, Outline, Properties, Stretch};
 use bareapk_gfx::color::Color;
 use bareapk_gfx::geom::{Matrix, Rect};
+use bareapk_gfx::vector::VectorAnimator;
 use bareapk_vm::{Env, Peer, Ref, Registry};
+use parking_lot::Mutex;
 
 use super::animator::AnimatorPeer;
 use super::paint::PaintRef;
@@ -16,16 +18,21 @@ use super::places;
 /// `RenderNode`.
 pub(crate) struct NodePeer {
     pub node: Arc<Node>,
+    /// Vector pictures that move in the window of a root node.
+    pub vectors: VectorAnimators,
     /// `forceDarkAllowed`. The device has no dark theme that changes apps, so this is only kept.
     dark: AtomicBool,
 }
+
+/// Those that frames have taken over come first.
+pub(super) type VectorAnimators = Arc<Mutex<Vec<Arc<VectorAnimator>>>>;
 
 type N = Peer<NodePeer>;
 const CLASS: &str = "android/graphics/RenderNode";
 
 impl NodePeer {
     pub fn new(name: &str) -> Self {
-        Self { node: Node::new(name), dark: AtomicBool::new(true) }
+        Self { node: Node::new(name), vectors: VectorAnimators::default(), dark: AtomicBool::new(true) }
     }
 
     /// Changes a property. True when it had another value.
