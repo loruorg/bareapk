@@ -258,6 +258,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
             .method("reportActivityFullyDrawn", |_: &C, _: &Env, _: Ref| {})
             .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
+            .method("setRecentsScreenshotEnabled", |_: &C, _: &Env, _: Ref| {})
             .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
             .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
             .method("setTurnScreenOn", |_: &C, _: &Env, _: Ref| {})

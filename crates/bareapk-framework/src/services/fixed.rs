@@ -122,7 +122,17 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("isWallpaperSupported", never)
             .method("isSetWallpaperAllowed", never)
             .method("getWallpaperInfo", nothing)
-            .method("getWallpaperInfoWithFlags", nothing),
+            .method("getWallpaperInfoWithFlags", nothing)
+            .method("getWallpaperColors", nothing)
+            .method("registerWallpaperColorsCallback", no)
+            .method("unregisterWallpaperColorsCallback", no),
+        // The data of an app is a folder that its user can copy.
+        "backup" => service
+            .method("dataChanged", no)
+            .method("dataChangedForUser", no)
+            .method("isBackupEnabled", never)
+            .method("isBackupEnabledForUser", never)
+            .method("isBackupServiceActive", never),
         "trust" => service.method("isDeviceLocked", never).method("isDeviceSecure", never),
         "midi" => service.method("getDevices", |_: &(), env: &Env| {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)

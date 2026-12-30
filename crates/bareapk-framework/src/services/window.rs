@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::Event;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
 use crate::bars::Look;
+use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel, InputEvent};
@@ -67,6 +68,8 @@ struct Window {
     focused: bool,
     requested_types: i32,
     has_surface: bool,
+    /// `IWindowId`, once the app has asked for it.
+    id: Option<Arc<Global>>,
 }
 
 /// What the parameters of a window say about its look.
@@ -250,6 +253,7 @@ impl Windows {
             focused: false,
             requested_types,
             has_surface: false,
+            id: None,
         };
         let mut list = self.list.lock();
         let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
@@ -535,6 +539,30 @@ impl Windows {
         (None, outside)
     }
 
+    /// `IWindowId`, by which the app tells windows apart.
+    fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
+        if let Some(known) = self.with(env, window, |w| w.id.clone())? {
+            return Ok(known.get(env));
+        }
+        let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
+        let (own, about) = (self.clone(), env.global(window));
+        let id = callback(env, "android/view/IWindowId", move |env, call| {
+            let is_focused =
+                || own.list.lock().iter().any(|w| w.focused && w.object.get(env) == about.get(env));
+            Ok(match &*call.method().name() {
+                "isFocused" => Value::Boolean(is_focused()),
+                "asBinder" => Value::Ref(token.get(env)),
+                other => {
+                    env.vm().note_missing(&format!("IWindowId.{other}"));
+                    Value::Void
+                }
+            })
+        })?;
+        let kept = Arc::new(env.global(id));
+        self.with(env, window, |w| w.id = Some(kept))?;
+        Ok(id)
+    }
+
     /// The channel of the window that has the focus.
     /// How high a window lies, if a person can see it: a window without transparent parts that fills the screen hides all
     /// below it. `window` is its `IWindow`.
@@ -638,6 +666,7 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
             })
+            .method("getWindowId", |w: &W, env: &Env, window: Ref| w.id_of(env, window))
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
             .method("performHapticFeedback", |_: &W, _: &Env| false)
@@ -715,6 +744,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
         .method("isInTouchMode", |_: &M, _: &Env| true)
+        // Only the system and tests of a device can change it.
+        .method("setInTouchMode", |_: &M, _: &Env| {})
+        .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
