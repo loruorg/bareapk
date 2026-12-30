@@ -20,5 +20,11 @@ BAREAPK_GL_SOFT_ONLY=1 cargo test -p bareapk-gl     # without the graphics card
 BAREAPK_GL=dx12 cargo test -p bareapk-gl            # or vulkan, metal
 ```
 
+`examples/speed.rs` measures how fast each back end makes programs and draws a flat and a solid scene:
+
+```bash
+cargo run --profile quick -p bareapk-gl --example speed -- card     # or `soft 1`, with one thread
+```
+
 Part of [BareAPK](https://bareapk.com), which runs Android apps as normal programs on macOS, Windows and Linux.
 Source: [github.com/loruorg/bareapk](https://github.com/loruorg/bareapk).
