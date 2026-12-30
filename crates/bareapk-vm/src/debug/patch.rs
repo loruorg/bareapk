@@ -87,10 +87,13 @@ impl Env {
 
     /// Changes what the debugger wants to know about a method.
     fn patch(&self, method: &'static Method, change: impl FnOnce(&mut Patch) -> Result<()>) -> Result<()> {
-        self.prepare(method).map_err(|t| {
-            self.catch(t);
-            Fault::InvalidMethodId
-        })?;
+        // A second time would take the copy away from the method.
+        if method.insns().is_null() {
+            self.prepare(method).map_err(|t| {
+                self.catch(t);
+                Fault::InvalidMethodId
+            })?;
+        }
         let code = method.code().filter(|_| !method.insns().is_null()).ok_or(Fault::InvalidLocation)?;
         let mut all = self.patches();
         let patch = match all.entry(method.id) {
