@@ -12,7 +12,7 @@ use super::Context;
 use super::bound::{self, Bound};
 use super::package::info;
 use crate::java;
-use crate::natives::view::input::{Channel, FROM_SYSTEM, InputEvent, Key};
+use crate::natives::view::input::{FROM_SYSTEM, Key};
 use crate::session::{Session, session};
 
 const ACTION: &str = "android.accessibilityservice.AccessibilityService";
@@ -38,7 +38,12 @@ struct Running {
 struct Held {
     sequence: i32,
     key: Key,
-    to: Option<Arc<Channel>>,
+}
+
+fn send(env: &Env, key: Key) {
+    if let Some(windows) = crate::services::window::windows_of(env.vm()) {
+        windows.send_key(key);
+    }
 }
 
 #[derive(Default)]
@@ -226,8 +231,8 @@ impl Accessibility {
         !self.state.lock().running.is_empty()
     }
 
-    /// Shows a key to the service. `to` gets it when the service does not keep it.
-    pub fn filter(&self, env: &Env, key: Key, to: Option<Arc<Channel>>) -> Result<(), Thrown> {
+    /// Shows a key to the service. The app gets it when the service does not keep it.
+    pub fn filter(&self, env: &Env, key: Key) -> Result<(), Thrown> {
         for (client, info) in self.clients() {
             if env.field::<i32>(info.get(env), "flags")? & FILTER_KEYS != 0 {
                 let event = crate::natives::view::input::key_object(env, &key, FROM_SYSTEM)?;
@@ -235,27 +240,25 @@ impl Accessibility {
                     let mut state = self.state.lock();
                     state.last += 1;
                     let sequence = state.last;
-                    state.held.push(Held { sequence, key, to });
+                    state.held.push(Held { sequence, key });
                     sequence
                 };
                 let types = "(Landroid/view/KeyEvent;I)V";
                 return env.call(client.get(env), "onKeyEvent", types, (event, sequence));
             }
         }
-        if let Some(to) = to {
-            to.send(InputEvent::Key(key));
-        }
+        send(env, key);
         Ok(())
     }
 
-    fn key_done(&self, handled: bool, sequence: i32) {
+    fn key_done(&self, env: &Env, handled: bool, sequence: i32) {
         let held = {
             let mut state = self.state.lock();
             let at = state.held.iter().position(|h| h.sequence == sequence);
             at.map(|at| state.held.remove(at))
         };
-        if let Some(Held { key, to: Some(to), .. }) = held.filter(|_| !handled) {
-            to.send(InputEvent::Key(key));
+        if let Some(held) = held.filter(|_| !handled) {
+            send(env, held.key);
         }
     }
 }
@@ -303,8 +306,8 @@ fn make_connection(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
         .method("setServiceInfo", C::set_info)
         .method("performGlobalAction", C::global_action)
         .method("disableSelf", |c: &C, env: &Env| c.all.switch(env, &c.class, false))
-        .method("setOnKeyEventResult", |c: &C, _: &Env, handled: bool, sequence: i32| {
-            c.all.key_done(handled, sequence);
+        .method("setOnKeyEventResult", |c: &C, env: &Env, handled: bool, sequence: i32| {
+            c.all.key_done(env, handled, sequence);
         })
         .method("setAttributionTag", |_: &C, _: &Env| {})
         .method("setCacheEnabled", |_: &C, _: &Env| {})

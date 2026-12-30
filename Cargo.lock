@@ -687,8 +687,11 @@ dependencies = [
  "html5ever",
  "libc",
  "parking_lot",
+ "rustls",
+ "rustls-rustcrypto",
  "serde",
  "serde_json",
+ "sha2",
  "taffy",
  "tempfile",
  "windows-sys 0.61.2",
@@ -5635,6 +5638,7 @@ dependencies = [
  "rustls",
  "rustls-rustcrypto",
  "serde_json",
+ "sha1 0.11.0",
  "sha2",
 ]
 

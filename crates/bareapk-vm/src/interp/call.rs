@@ -105,7 +105,10 @@ impl Env {
         }
         // The linker can have thrown, for example from `JNI_OnLoad`.
         self.checked(())?;
-        self.vm().note_missing(&m.full_name());
+        // An app may ask for a method of its own to learn that it has no library for this system.
+        if m.class().loader().is_boot() {
+            self.vm().note_missing(&m.full_name());
+        }
         let text = format!("No implementation found for {}", pretty(m));
         Err(self.throw("java/lang/UnsatisfiedLinkError", &text))
     }
