@@ -85,6 +85,46 @@ pub fn populate(start: usize, len: usize) -> bool {
     }
 }
 
+/// New private memory that can be used, for [`move_to`]. None when the system has none, or cannot move it.
+pub fn new_usable(len: usize) -> Option<usize> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let (access, flags) =
+            (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE);
+        // SAFETY: the system chooses a free place.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, flags, -1, 0) };
+        (p != libc::MAP_FAILED).then_some(p as usize)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = len;
+        None
+    }
+}
+
+/// Moves memory from [`new_usable`] to another place in one step. Other threads see all of it there or a closed page.
+///
+/// # Safety
+/// `len` is that of the new memory. The other place has as many whole private pages, and nobody needs their contents.
+pub unsafe fn move_to(new: usize, len: usize, place: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: passed on to the caller.
+    unsafe {
+        let flags = libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED;
+        if libc::mremap(new as *mut _, len, len, flags, place as *mut libc::c_void) != libc::MAP_FAILED {
+            return;
+        }
+        // Too many mappings. A copy has a moment in which others can see zeros, but without it the memory is lost.
+        if libc::mprotect(place as *mut _, len, libc::PROT_READ | libc::PROT_WRITE) != 0 {
+            std::process::abort();
+        }
+        std::ptr::copy_nonoverlapping(new as *const u8, place as *mut u8, len);
+        libc::munmap(new as *mut _, len);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (new, len, place);
+}
+
 /// Whether [`discard`] ends the use of pages, and [`commit`] has to come before the next one. Windows has a limit for the
 /// memory that all processes together may have, and counts pages that nobody has touched.
 pub const COMMIT_ON_USE: bool = false;

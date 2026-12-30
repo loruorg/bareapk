@@ -1,6 +1,6 @@
 //! A runtime that sleeps. When nothing happens for some time, all threads stand still outside of managed code. Then the
 //! runtime packs its changed pages, and the world stays stopped as for a collection. The first thread that wants to go on
-//! brings all pages back.
+//! wakes the others. The pages come back when somebody touches them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
@@ -53,7 +53,7 @@ fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
     match bareapk_mem::on_fault(fault.address) {
         None => return Action::Pass,
         Some(Touch::Closed) => _ = FAULTS.fetch_add(1, Relaxed),
-        Some(Touch::Late | Touch::Done) => {}
+        Some(Touch::Packed | Touch::Late | Touch::Done) => {}
     }
     Action::Resume
 }
@@ -84,6 +84,8 @@ impl Env {
             arrays.retain(|offset, _| vm.heap().find_object(*offset).is_some());
         }
         arrays.insert(offset, bytes as u32);
+        // Its pages stay as they are from now on.
+        vm.bring_back(data, bytes);
         place.store(entry, Relaxed);
     }
 }
@@ -120,12 +122,13 @@ impl Vm {
             watch_faults();
             Cold::new()
         });
-        let mut parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+        let cold = cold.as_ref()?;
+        let mut parts = without(self.space().usable_parts(&cold.packed()), &self.sleep.lent.pages(self));
         parts.extend(self.natives().pages());
         let contents = Contents { parts, mapped: &self.space().images(), dead: &self.heap().dead_parts() };
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
-        unsafe { cold.as_ref()?.close(contents) }
+        unsafe { cold.close(contents) }
     }
 
     /// Takes the pages of the start image that this session has not changed out of its memory. They come back from the file. The
@@ -141,30 +144,49 @@ impl Vm {
             && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
             && !self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
         {
-            let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+            let packed = self.cold().map(Cold::packed).unwrap_or_default();
+            let parts = without(self.space().usable_parts(&packed), &self.sleep.lent.pages(self));
             // SAFETY: no thread runs managed code, the compiler has nothing to do, and pages that the kernel can write to are
             // left out.
             unsafe { bareapk_mem::release_unchanged(&parts) };
         }
     }
 
-    /// Brings the pages back that [`pack`](Self::pack) has packed.
+    fn cold(&self) -> Option<&Cold> {
+        self.sleep.cold.get()?.as_ref()
+    }
+
+    /// Lets threads use the memory that [`pack`](Self::pack) has packed. It comes back piece by piece when they do.
     pub(crate) fn unpack(&self) {
-        if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {
+        if let Some(cold) = self.cold() {
             cold.open();
         }
     }
 
-    /// Frees what a sleep has left to make the next one short. For an app that works again.
+    /// Brings memory back whose address goes to the system. The system gets no fault that the runtime could answer, only an
+    /// error.
+    #[inline]
+    pub(crate) fn bring_back(&self, start: *const u8, len: usize) {
+        if let Some(cold) = self.cold() {
+            cold.bring_back(start as usize, len);
+        }
+    }
+
+    /// Brings everything back, for a runtime that ends.
+    pub(crate) fn bring_all_back(&self) {
+        self.bring_back(std::ptr::null(), usize::MAX);
+    }
+
+    /// Frees packed bytes that nobody needs any more. For an app that works again.
     pub fn forget_sleep(&self) {
-        if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {
+        if let Some(cold) = self.cold() {
             cold.forget();
         }
     }
 
-    /// Whether the memory of the runtime is packed.
+    /// Whether the runtime sleeps and its memory is packed.
     pub fn is_packed(&self) -> bool {
-        self.sleep.cold.get().and_then(Option::as_ref).is_some_and(Cold::is_closed)
+        self.cold().is_some_and(Cold::is_closed)
     }
 
     /// How often code in this process has touched the memory of a runtime that sleeps. It works, but it is a mistake: code
