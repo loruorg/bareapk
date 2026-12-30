@@ -244,7 +244,7 @@ impl Windows {
             token: env.global(token),
             params: Arc::new(env.global(params)),
             config: Arc::new(env.global(self.session.device.configuration(env)?)),
-            layer: Layer::new(env, width, height),
+            layer: Layer::new(env.vm(), width, height),
             channel: way,
             kind: env.field(params, "type")?,
             style: Style::read(env, params)?,
@@ -563,26 +563,24 @@ impl Windows {
         Ok(id)
     }
 
-    /// The channel of the window that has the focus.
-    /// How high a window lies, if a person can see it: a window without transparent parts that fills the screen hides all
-    /// below it. `window` is its `IWindow`.
-    pub fn height(&self, env: &Env, window: Ref) -> Result<Option<usize>, Thrown> {
+    /// If a person can see a window, which is an `IWindow`: a window without transparent parts that fills the screen hides
+    /// all below it.
+    pub fn is_seen(&self, env: &Env, window: Ref) -> Result<bool, Thrown> {
         let (width, height) = self.session.device.state().size();
         let list = self.list.lock();
-        let mut found = None;
-        for (at, w) in list.iter().enumerate().filter(|(_, w)| w.visible) {
+        let mut found = false;
+        for w in list.iter().filter(|w| w.visible) {
             let (left, top, right, bottom) = w.frame;
             let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
             if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
-                found = None;
+                found = false;
             }
-            if w.object.get(env) == window {
-                found = Some(at);
-            }
+            found |= w.object.get(env) == window;
         }
         Ok(found)
     }
 
+    /// The channel of the window that has the focus.
     pub fn focused(&self) -> Option<Arc<Channel>> {
         self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
     }

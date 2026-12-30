@@ -15,6 +15,8 @@
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
 pub mod ahead;
 
+pub mod profile;
+
 /// The parts for processors that Cranelift knows.
 macro_rules! parts {
     ($($name:ident)*) => { $(
@@ -70,7 +72,7 @@ pub struct Report {
 
 #[derive(Clone)]
 pub struct Options {
-    /// Threads that compile at most. All but one come only when a computation waits for its code.
+    /// Threads that compile at most. With none, nothing is compiled. All but one come only when a computation waits for its code.
     pub threads: usize,
     /// The interpreter looks at what runs after this many calls and rounds of loops.
     pub period: i32,
@@ -121,6 +123,11 @@ impl Options {
     /// The same for about half of all methods. So machine code and the interpreter call each other in many ways.
     pub fn random(seed: u32) -> Options {
         Options { seed: seed.max(1), ..Options::eager() }
+    }
+
+    /// Only counts what runs, more often than usual, for [`profile::noted`].
+    pub fn count() -> Options {
+        Options { threads: 0, period: 31, ..Options::default() }
     }
 }
 

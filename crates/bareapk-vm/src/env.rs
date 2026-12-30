@@ -51,6 +51,8 @@ pub struct Env {
     pub(crate) fuel: Cell<i32>,
     /// Java code that starts below this address of the host's stack throws `StackOverflowError`.
     pub(crate) floor: Cell<usize>,
+    /// The same for machine code, or the highest address if the thread must call [`safepoint`](Self::safepoint).
+    pub(crate) guard: AtomicUsize,
     /// The reserves are in use, so there are none for a second overflow.
     is_deep: Cell<bool>,
     pub(crate) exception: Cell<Ref>,
@@ -86,6 +88,7 @@ impl Env {
         unsafe { sys::commit(stack, bytes)? };
         let stack: *mut u32 = stack.cast();
         let (host_low, host_high) = sys::stack_bounds();
+        let floor = host_low + NATIVE_RESERVE.min((host_high - host_low) / 4);
         Ok(Env {
             base: vm.space().base(),
             helpers: crate::compiled::helper::TABLE.as_ptr(),
@@ -93,7 +96,8 @@ impl Env {
             poll: AtomicU32::new(0),
             state: AtomicU32::new(NATIVE),
             fuel: Cell::new(1),
-            floor: Cell::new(host_low + NATIVE_RESERVE.min((host_high - host_low) / 4)),
+            floor: Cell::new(floor),
+            guard: AtomicUsize::new(floor),
             is_deep: Cell::new(false),
             exception: Cell::new(Ref::NULL),
             bump: Bump::default(),
@@ -151,6 +155,21 @@ impl Env {
         (&raw const here) as usize > self.floor.get()
     }
 
+    /// Sets what machine code compares its stack pointer with. Another thread can want this one to stop at any time: it sets
+    /// `poll` first and then the guard, so one of the two sees the other.
+    pub(crate) fn renew_guard(&self) {
+        self.guard.store(self.floor.get(), SeqCst);
+        if self.poll.load(SeqCst) != 0 {
+            self.guard.store(usize::MAX, SeqCst);
+        }
+    }
+
+    /// Makes the thread call [`safepoint`](Self::safepoint) soon. Any thread can ask for it.
+    pub(crate) fn ask(&self, why: u32) {
+        self.poll.fetch_or(why, SeqCst);
+        self.guard.store(usize::MAX, SeqCst);
+    }
+
     /// Lets Java code run a little deeper than normal if a stack is nearly full, until the guard is dropped. None if that is
     /// so already, and the stacks are full again.
     pub(crate) fn use_reserve(&self) -> Option<Reserve<'_>> {
@@ -165,6 +184,7 @@ impl Env {
         }
         self.is_deep.set(true);
         self.floor.set(self.floor.get() - REPORT_RESERVE);
+        self.renew_guard();
         self.limit.set(self.limit.get().wrapping_byte_add(STACK_RESERVE / 2));
         Some(Reserve(Some(self)))
     }
@@ -395,6 +415,7 @@ impl Drop for Reserve<'_> {
         if let Some(env) = self.0 {
             env.is_deep.set(false);
             env.floor.set(env.floor.get() + REPORT_RESERVE);
+            env.renew_guard();
             env.limit.set(env.limit.get().wrapping_byte_sub(STACK_RESERVE / 2));
         }
     }

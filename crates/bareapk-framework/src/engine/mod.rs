@@ -49,19 +49,20 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Starts an app, as [`start`](crate::start) does.
-    pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
-        Self::begin(options, host, None)
-    }
-
     /// Starts an app, or the next process of one that runs already.
     fn begin(
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
+        compiler: bareapk_jit::Options,
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host, begin)?;
+        let Started { session, vm } = launch::start(options, host, compiler, begin)?;
         Ok(Self { session, vm, fingers: Default::default(), frozen: Arc::default() })
+    }
+
+    /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
+    pub fn noted_methods(&self) -> [String; 2] {
+        bareapk_jit::profile::noted(&self.vm)
     }
 
     /// Runs code on the main thread of the app and waits for its result.
@@ -364,6 +365,7 @@ impl Engine for Runtime {
             Request::Stop => {
                 self.resume();
                 self.say_goodbye();
+                crate::web::end(&self.vm);
                 traffic::save(&self.vm, &self.session);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done

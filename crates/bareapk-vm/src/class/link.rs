@@ -13,6 +13,7 @@ use super::{
     Class, DISPLAY, Draft, Field, Implements, Kind, Method, Status, VTABLE, dotted, flag, mflag, mirror,
 };
 use crate::hash;
+use crate::mem::space::LEAVE;
 use crate::object::shift_of;
 use crate::vm::Vm;
 use crate::{Env, Thrown};
@@ -269,7 +270,7 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         code_off: 0,
         heat: AtomicU32::new(0),
         is_overridden: AtomicBool::new(false),
-        compiled: AtomicU32::new(0),
+        compiled: AtomicU32::new(LEAVE),
         unit: AtomicU32::new(0),
     }
 }

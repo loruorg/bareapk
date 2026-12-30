@@ -63,6 +63,7 @@ fn blocks_loops_and_handlers() {
         assert_eq!(starts, [0, 1, 3, 8, 9]);
         let loops: Vec<bool> = flow.blocks.iter().map(|b| b.is_loop).collect();
         assert_eq!(loops, [false, true, false, false, false]);
+        assert!(flow.blocks.iter().all(|b| !b.is_cold));
         assert_eq!(flow.blocks[1].next, [3, 2], "the jump comes first, then the next instruction");
         let division = flow.insns.iter().find(|s| s.pc == 3).unwrap();
         assert_eq!(flow.catches[division.catches.unwrap()], [4]);
@@ -74,6 +75,17 @@ fn blocks_loops_and_handlers() {
         assert_eq!(part.order()[0], 0);
         assert_eq!(Flow::new(code, 0, 3).err(), Some(Refused::Large));
         assert_eq!(Flow::new(code, 99, 100).err(), Some(Refused::Damaged));
+    });
+}
+
+#[test]
+fn ways_to_an_exception_are_cold() {
+    // 0: if-eqz v7,+3  2: return v7  3: if-eqz v6,+3  5: nop  6: throw v6
+    let code = vec![0x0738, 3, 0x070f, 0x0638, 3, 0x0000, 0x0627];
+    with(&file(&["I"], 1, code, Vec::new()), |_, code| {
+        let flow = Flow::new(code, 0, 100).unwrap();
+        let cold: Vec<_> = flow.blocks.iter().map(|b| (flow.insns[b.insns.start].pc, b.is_cold)).collect();
+        assert_eq!(cold, [(0, false), (2, false), (3, true), (5, true), (6, true)]);
     });
 }
 

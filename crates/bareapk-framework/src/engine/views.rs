@@ -43,15 +43,12 @@ pub(super) fn tree(env: &Env) -> Result<Vec<ViewNode>, Thrown> {
         }
         let owner: Ref = env.call(root, "getViewRootImpl", "()Landroid/view/ViewRootImpl;", ())?;
         // Between its removal and its end, a view has no window.
-        if !owner.is_null()
-            && let Some(height) = windows.height(env, env.field(owner, "mWindow")?)?
-        {
-            out.push((height, view(env, root, 0)?));
+        if !owner.is_null() && windows.is_seen(env, env.field(owner, "mWindow")?)? {
+            out.push(view(env, root, 0)?);
         }
         Ok(())
     })?;
-    out.sort_by_key(|(height, _)| *height);
-    Ok(out.into_iter().map(|(_, node)| node).collect())
+    Ok(out)
 }
 
 fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {

@@ -1,7 +1,10 @@
 //! Runs an app without a window and prints its log:
-//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND] app.apk`.
+//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
+//! [--methods FILE.txt] app.apk`.
 //!
-//! `--shell` runs a command line of the device after a second, and can be there more than once. `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+//! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+//! `--shell` runs a command line of the device after a second, and can be there more than once.
+//! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
 
@@ -14,7 +17,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
 };
-use bareapk_framework::Runtime;
+use bareapk_framework::App;
 
 struct Terminal {
     start: Instant,
@@ -43,7 +46,7 @@ impl EngineHost for Terminal {
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
-    let (mut steps, mut keep, mut commands) = (0, false, Vec::new());
+    let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -54,6 +57,7 @@ fn main() -> ExitCode {
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
             "--shell" => commands.extend(args.next()),
+            "--methods" => methods = args.next(),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -69,7 +73,9 @@ fn main() -> ExitCode {
     let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
-    let engine = match Runtime::start(options, host) {
+    let compiler =
+        if methods.is_some() { bareapk_jit::Options::count() } else { bareapk_jit::Options::default() };
+    let engine = match App::start(options, host, compiler) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("error: {error}");
@@ -98,16 +104,20 @@ fn main() -> ExitCode {
         println!("picture {file}: {saved:?}");
     }
     if missing {
-        for (name, count) in engine.missing() {
+        for (name, count) in engine.runtime().map(|r| r.missing()).unwrap_or_default() {
             println!("missing: {name} ({count})");
         }
+    }
+    if let Some((file, engine)) = methods.zip(engine.runtime()) {
+        let [platform, _] = engine.noted_methods();
+        println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
     // Threads of the app end with the process.
     std::process::exit(0)
 }
 
 /// Takes steps through the app. Gives true if it has ended.
-fn use_app(engine: &Runtime, ended: &Receiver<ExitReason>, steps: usize, picture: Option<&str>) -> bool {
+fn use_app(engine: &App, ended: &Receiver<ExitReason>, steps: usize, picture: Option<&str>) -> bool {
     let mut explorer = explore::Explorer::new(engine, picture.map(std::path::Path::new));
     let is_over = |millis: u64| ended.recv_timeout(Duration::from_millis(millis)).is_ok();
     explorer.wait(700, 15_000);

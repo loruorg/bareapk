@@ -24,6 +24,7 @@ pub struct App(Arc<Keeper>);
 
 struct Keeper {
     host: Arc<dyn EngineHost>,
+    compiler: bareapk_jit::Options,
     now: Mutex<Now>,
     changed: Condvar,
 }
@@ -45,9 +46,13 @@ struct Relay {
 }
 
 impl App {
-    /// Starts an app.
-    pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<App, Failure> {
-        let keeper = Arc::new(Keeper { host, now: Mutex::default(), changed: Condvar::new() });
+    /// Starts an app. [`start`](crate::start) does it with the usual settings of the compiler for Java code.
+    pub fn start(
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        compiler: bareapk_jit::Options,
+    ) -> Result<App, Failure> {
+        let keeper = Arc::new(Keeper { host, compiler, now: Mutex::default(), changed: Condvar::new() });
         let runtime = keeper.launch(options, None)?;
         keeper.now.lock().runtime = Some(runtime);
         Ok(App(keeper))
@@ -74,7 +79,7 @@ impl Engine for App {
 impl Keeper {
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
         let relay = Arc::new(Relay { keeper: self.clone(), own: OnceLock::new() });
-        let runtime = Runtime::begin(options, relay.clone(), begin)?;
+        let runtime = Runtime::begin(options, relay.clone(), self.compiler.clone(), begin)?;
         // Only this function sets it, and only once.
         let _ = relay.own.set(runtime.clone());
         Ok(runtime)

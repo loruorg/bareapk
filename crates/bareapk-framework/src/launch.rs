@@ -161,6 +161,7 @@ pub(crate) struct Begin {
 pub(crate) fn start(
     options: SessionOptions,
     host: Arc<dyn EngineHost>,
+    compiler: bareapk_jit::Options,
     begin: Option<Begin>,
 ) -> Result<Started, Failure> {
     if options.apks.is_empty() {
@@ -185,13 +186,18 @@ pub(crate) fn start(
     let own = session.clone();
     let thread = std::thread::Builder::new().name("main".into()).stack_size(MAIN_STACK);
     thread
-        .spawn(move || main_thread(&own, os, &tell))
+        .spawn(move || main_thread(&own, os, compiler, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })
 }
 
-fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc<Vm>, Failure>>) {
+fn main_thread(
+    session: &Arc<Session>,
+    os: Arc<Os>,
+    compiler: bareapk_jit::Options,
+    tell: &SyncSender<Result<Arc<Vm>, Failure>>,
+) {
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
@@ -207,7 +213,7 @@ fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), bareapk_jit::Options::default()) {
+    if let Err(error) = bareapk_jit::install(env.vm(), compiler) {
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }
