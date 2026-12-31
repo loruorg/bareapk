@@ -136,7 +136,9 @@ impl State {
     fn has_fds(&self, from: usize, to: usize) -> bool {
         // An object counts when any part of it is in the range.
         let start = from.saturating_sub(OBJECT - 1);
-        self.objects.range(start..to.max(start)).any(|(_, o)| matches!(o, Object::Fd(_)))
+        self.objects
+            .range(start..to.max(start))
+            .any(|(at, o)| matches!(o, Object::Fd(_)) && at + OBJECT <= to)
     }
 }
 
@@ -523,7 +525,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeSetDataCapacity", "(JI)V", |_: &Env, p: Peer<Parcel>, size: i32| {
             let mut state = p.state.lock();
             let more = (size.max(0) as usize).saturating_sub(state.data.len());
-            state.data.reserve(more);
+            state.data.reserve_exact(more);
         })
         .method("nativePushAllowFds", "(JZ)Z", |_: &Env, p: Peer<Parcel>, allow: bool| {
             let mut state = p.state.lock();
