@@ -44,7 +44,9 @@ pub fn run_for_app(platform: &Path, plan: &Path, addresses: Addresses) -> Result
     };
     let lock = plan.with_extension("lock");
     let turn = File::options().write(true).create(true).truncate(false).open(&lock);
-    if turn.map_err(|e| failed(e, &lock))?.try_lock().is_err() {
+    // The lock ends with this value.
+    let turn = turn.map_err(|e| failed(e, &lock))?;
+    if turn.try_lock().is_err() {
         return Ok(None);
     }
     let text = std::fs::read_to_string(plan).map_err(|e| failed(e, plan))?;
@@ -77,7 +79,8 @@ pub(crate) fn run_before_first_start(program: &Path, usual: SessionOptions) -> R
             SessionOptions { profile: folder.path().join("profile"), ..options.clone() },
         )?;
         let next = wait_for_next(&app)?;
-        app.stop()?;
+        // It can have ended by itself.
+        let _ = app.stop();
         app.wait();
         if next == NextStart::Same {
             break;
