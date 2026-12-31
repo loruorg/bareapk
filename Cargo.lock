@@ -614,6 +614,7 @@ dependencies = [
  "amr-nb",
  "amr-wb",
  "av1oxide",
+ "bareapk-mem",
  "cpal",
  "opus-pure",
  "parking_lot 0.13.0",
@@ -671,6 +672,7 @@ name = "bareapk-pdf"
 version = "0.1.0"
 dependencies = [
  "bareapk-gfx",
+ "bareapk-mem",
  "hayro-interpret",
  "krilla",
 ]
@@ -746,8 +748,11 @@ dependencies = [
 name = "bareapk-wasm"
 version = "0.1.0"
 dependencies = [
+ "bareapk-control",
  "bareapk-os",
  "bareapk-vm",
+ "libc",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]

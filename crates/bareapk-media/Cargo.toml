@@ -17,6 +17,7 @@ aes.workspace = true
 amr-nb.workspace = true
 amr-wb.workspace = true
 av1oxide.workspace = true
+bareapk-mem.workspace = true
 opus-pure.workspace = true
 parking_lot.workspace = true
 rusty_aac.workspace = true
