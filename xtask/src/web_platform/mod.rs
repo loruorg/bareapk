@@ -1,8 +1,8 @@
 //! Makes the platform folder of the web demo out of open sources: small, for one phone in English.
 //!
 //! The work folder keeps the downloads and the DEX file of each class, so a second run is short. `platform` in the result is
-//! the folder that the engine reads, and `--cut` takes unused code out of it. `rest` has the DEX files of all other classes,
-//! for apps that need more. `licenses` is for the web site.
+//! the folder that the engine reads, and `--cut` takes unused code out of it. It has the folder `rest` with the DEX files of all
+//! other classes, for apps that need more. `licenses` is for the web site.
 
 mod code;
 mod cut;
@@ -11,6 +11,7 @@ mod font;
 mod icu;
 mod page;
 mod reach;
+mod rest;
 mod sources;
 mod table;
 
@@ -25,6 +26,20 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 /// The place on a device that stack traces name for the classes.
 const JAR: &str = "/system/framework/framework.jar";
+
+/// The beginnings of the names of classes that an app can need at any moment, although it did not while somebody watched it: the
+/// steps of its life, the report of its crash, and the colors of the system bars.
+const ALWAYS: [&str; 3] = [
+    "android/app/ApplicationErrorReport",
+    "android/app/servertransaction/",
+    "android/view/ViewPropertyAnimator",
+];
+
+/// Whether a class is always in the first files. The errors of Java are too, because code that handles one names it.
+fn is_always(class: &str) -> bool {
+    let is_error = ["Error", "Exception"].iter().any(|end| class.ends_with(end));
+    ALWAYS.iter().any(|start| class.starts_with(start)) || class.starts_with("java/") && is_error
+}
 
 const USAGE: &str = "usage: cargo xtask web-platform --all FOLDER, with all classes, to see which ones apps use,
        cargo xtask web-platform FOLDER [LIST...], where each LIST has names of classes,
@@ -73,14 +88,17 @@ fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
         return Err(format!("{} exists already", to.display()).into());
     }
     let classes = code::Classes::make(&tools, &jar_file, &from, &work)?;
+    wanted.extend(classes.names().filter(|class| is_always(class)).map(str::to_owned));
     let mut chosen = classes.close(wanted.into_iter())?;
     if lists.is_none() {
         chosen.extend(classes.names().map(str::to_owned));
     }
     println!("{} of {} classes", chosen.len(), classes.len());
-    let first = classes.merge(&tools, &work, &platform.join("framework"), |class| chosen.contains(class))?;
+    let first = chosen.iter().map(String::as_str);
+    let first = classes.merge(&tools, &work, &platform.join("framework"), first)?;
     if chosen.len() < classes.len() {
-        classes.merge(&tools, &work, &to.join("rest"), |class| !chosen.contains(class))?;
+        let count = rest::make(&tools, &classes, &chosen, &work, &platform.join("rest"))?;
+        println!("{count} files with all other classes");
     }
     let code = first.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?;
     folder::make(&tools, &Archive::open(&jar_file)?, &code, &from, &work, &platform)?;
@@ -101,6 +119,8 @@ fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
         "release": "14",
         "security_patch": "2023-11-05",
         "abis": ["arm64-v8a"],
+        // A folder from a system image has `packages` in place of them.
+        "sources": sources::names(),
         "parts": parts,
     });
     write("image.json", &info)?;
