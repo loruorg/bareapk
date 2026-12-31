@@ -6,6 +6,9 @@ use crate::a64::engine::{Engine, How, Shared};
 use crate::abi::Abi;
 use crate::cpu::{Cpu, Stop};
 
+const RAX: usize = 0;
+const RDX: usize = 2;
+const RBX: usize = 3;
 const RSP: usize = 4;
 const RSI: usize = 6;
 const COUNTER: usize = 8;
@@ -451,6 +454,71 @@ fn vectors_are_those_of_the_processor() {
     singles(&vectors(), 0x8765_4321_0fed_cba9, 400);
 }
 
+/// A function can return its answer in the flags, and read those of its caller.
+#[test]
+fn flags_go_through_calls() {
+    let Some(mut engines) = engines() else { return };
+    let (mut memory, mut r) = (Memory::new(), Random(0x0246_8ace_1357_9bdf));
+    // `call` over the end, `ret` with and without a number, and calls through `r10`.
+    let compare: &[u8] = &[0x48, 0x39, 0xd8];
+    let call: &[u8] = &[0xe8, 0x0a, 0, 0, 0];
+    let through: &[u8] = &[0x4c, 0x8d, 0x15, 0x0d, 0, 0, 0, 0x41, 0xff, 0xd2];
+    for cc in 0..16u8 {
+        // The flag as a byte in `dl`, and the same with a jump over a `mov dl, 7`.
+        let set: &[u8] = &[0x0f, 0x90 | cc, 0xc2, 0x70 | cc, 0x02, 0xb2, 0x07, 0x90];
+        let end: &[u8] = &END;
+        let programs = [
+            [call, set, end, compare, &[0xc3]].concat(),
+            [call, set, end, compare, &[0xc2, 0, 0]].concat(),
+            [through, set, end, compare, &[0xc3]].concat(),
+            [compare, call, &[0x90; 8], end, set, &[0xc3]].concat(),
+        ];
+        for (n, code) in programs.iter().enumerate() {
+            let pc = memory.put(code, &[&engines[0].0, &engines[1].0]);
+            // The end is the first `ud2`.
+            let end = pc + code.windows(2).position(|w| w == END).unwrap() as u64;
+            for _ in 0..20 {
+                let mut c = state(&mut r, &memory);
+                if r.below(3) == 0 {
+                    c.x[RBX] = c.x[RAX];
+                }
+                c.pc = pc;
+                let (a, b) = (c.x[RAX], c.x[RBX]);
+                let is_set = condition(cc, a, b);
+                for (engine, how) in engines.iter_mut().zip(["interpreted", "translated"]) {
+                    let mut c = c.clone();
+                    assert!(
+                        finish(&mut engine.1, &engine.0, &mut c, end).is_some(),
+                        "{how} {n}: at {:x}",
+                        c.pc - pc
+                    );
+                    let expected = if is_set { 1 } else { 7 };
+                    assert_eq!(
+                        c.x[RDX] as u8, expected,
+                        "{how}, program {n}, condition {cc}: {a:x} and {b:x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What a condition says after a comparison.
+fn condition(cc: u8, a: u64, b: u64) -> bool {
+    let less = (a as i64) < b as i64;
+    let v = match cc >> 1 {
+        0 => ((a as i64) as i128 - (b as i64) as i128) != a.wrapping_sub(b) as i64 as i128,
+        1 => a < b,
+        2 => a == b,
+        3 => a <= b,
+        4 => (a.wrapping_sub(b) as i64) < 0,
+        5 => (a.wrapping_sub(b) as u8).count_ones() % 2 == 0,
+        6 => less,
+        _ => less || a == b,
+    };
+    v != (cc & 1 != 0)
+}
+
 /// A loop with jumps over some of its parts.
 fn program(r: &mut Random, forms: &[Form]) -> Vec<u8> {
     let count = 4 + r.below(24) as usize;
@@ -489,6 +557,8 @@ fn programs_do_the_same_in_both_engines() {
     // Where the engines may differ in a flag, no later instruction can show it.
     forms.retain(|f| f.undefined == 0);
     forms.extend(vectors().into_iter().filter(|f| f.prefix == [0x66] && f.code[1] >= 0x60));
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    let mut direct = super::is_direct().then(super::direct::Engine::new);
     let mut done = 0;
     for n in 0..count {
         let code = program(&mut r, &forms);
@@ -511,6 +581,23 @@ fn programs_do_the_same_in_both_engines() {
         }
         if a_memory != b_memory {
             text += "  memory differs\n";
+        }
+        // Both engines have the same expanded code, so only the processor shows a mistake in it.
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if let Some(direct) = &mut direct
+            && a_end.is_some()
+        {
+            memory.buffer().copy_from_slice(&content);
+            let mut c = first.clone();
+            if run_directly(direct, &mut c, pc + code.len() as u64 - 2).is_some() {
+                let mut other = difference(&c, a, 0);
+                if memory.buffer() != *a_memory {
+                    other += "  memory differs\n";
+                }
+                if !other.is_empty() {
+                    text += &format!("the processor but interpreted:\n{other}");
+                }
+            }
         }
         done += a_end.is_some() as usize;
         if !text.is_empty() {
