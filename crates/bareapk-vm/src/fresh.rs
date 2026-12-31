@@ -75,8 +75,8 @@ impl Fresh {
     pub fn clear(&self) {
         // The scopes around this one remember how many there were.
         // SAFETY: as in `push`.
-        unsafe { &mut *self.list.get() }
-        [..self.state.get() & !OFF].fill(Ref::NULL);
+        let list = unsafe { &mut *self.list.get() };
+        list[..self.state.get() & !OFF].fill(Ref::NULL);
     }
 
     /// Calls `f` with each object, and with null for one that was let go.
@@ -85,8 +85,8 @@ impl Fresh {
     /// The thread that the list belongs to is stopped, or it is the calling one.
     pub unsafe fn each(&self, f: impl FnMut(Ref)) {
         // SAFETY: nobody changes the list meanwhile.
-        unsafe { &*self.list.get() }
-        [..self.state.get() & !OFF].iter().copied().for_each(f);
+        let list = unsafe { &*self.list.get() };
+        list[..self.state.get() & !OFF].iter().copied().for_each(f);
     }
 }
 
