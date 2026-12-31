@@ -39,7 +39,7 @@ pub(crate) fn hidden_file(os: &Os) -> Result<File> {
             return Ok(unsafe { File::from_raw_fd(fd) });
         }
     }
-    let path = os.temp_dir.join(format!("bareapk-{}-{}", std::process::id(), next_inode()));
+    let path = os.temp_dir.join(format!("bareapk-{}-{}", bareapk_mem::process_id(), next_inode()));
     let mut options = File::options();
     options.read(true).write(true).create_new(true);
     #[cfg(windows)]

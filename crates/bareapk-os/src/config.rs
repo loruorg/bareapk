@@ -23,7 +23,7 @@ impl Default for Identity {
     /// The first app of the first user, with the groups that every app has: internet, everybody and its cache.
     fn default() -> Identity {
         let uid = 10_100;
-        let pid = 2000 + (std::process::id() % 28_000) as i32;
+        let pid = 2000 + (bareapk_mem::process_id() % 28_000) as i32;
         Identity { uid, gid: uid, groups: vec![uid, 3003, 9997, uid + 10_000, uid + 40_000], pid, ppid: 512 }
     }
 }
