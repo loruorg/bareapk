@@ -9,7 +9,7 @@ bareapk-apk.workspace = true
 bareapk-dex.workspace = true
 bareapk-desk.workspace = true
 bareapk-image.workspace = true
-bareapk-media.workspace = true
+bareapk-media = { workspace = true, features = ["video"] }
 base64.workspace = true
 bytemuck.workspace = true
 getrandom.workspace = true
