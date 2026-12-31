@@ -7,7 +7,5 @@ restless
 > tap text=START GAME
 > gone text=START GAME
 > tap_at {"x":300,"y":2000}
-> wait {"ms":1500}
-> picture ball
-> tap_at {"x":300,"y":2000}
 > rate {"ms":2000,"least":20}
+> picture ball
