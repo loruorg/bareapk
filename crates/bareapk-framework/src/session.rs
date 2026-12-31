@@ -234,6 +234,18 @@ impl Session {
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
         // A runtime has one session for its whole life, so a second call changes nothing.
         let _ = vm.extension::<Slot>().0.set(self.clone());
+        let own = Arc::downgrade(self);
+        vm.log_to(move |level, text| {
+            let level = match level {
+                'E' => LogLevel::Error,
+                'F' => LogLevel::Fatal,
+                'I' => LogLevel::Info,
+                _ => LogLevel::Warn,
+            };
+            if let Some(session) = own.upgrade() {
+                session.log.write(0, level, "System".into(), text.into());
+            }
+        });
     }
 
     pub fn set_jni(&self, jni: Arc<Jni>) {
