@@ -500,7 +500,7 @@ A session that nobody hears asks for nothing of this.
 No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
 code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
 
-`cargo xtask sound` counts the gaps in three tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
+`cargo xtask sound` counts the gaps in four tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
 which collects garbage all the time.
 
 ## Web pages
@@ -623,9 +623,12 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   program of the app starts them.
 - `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
   what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
-  that goes on for more than 10 seconds without a program is ended. The log names it.
-- A program has the libraries of the image. Functions of libraries that the host makes for the app, such as `libandroid.so`,
-  only report the call there.
+  of the app that goes on for more than 10 seconds without a program is ended. The log names it.
+- A program with one thread, such as a shell, keeps what is in its memory at `fork`, and gets it back afterwards
+  (`fork/memory.rs`). So its children can work for up to 10 minutes without a program of their own. The parent waits
+  meanwhile, so a pipe takes up to 64 MB from such a child without a reader.
+- A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
+  `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
 ### Other processors than arm64
 
@@ -634,6 +637,8 @@ There is one set of engines, and it runs instructions of arm64. For 32-bit Arm a
 What arm64 cannot say, such as a condition for some instructions or a call of the kernel, is a step of its own. Interpreter,
 translator and copier work on the expanded code, so a new guest ABI needs a front end and nothing else.
 
+- Programs for x86-64 know only 47 bits of an address. So all memory of such a guest lies below that, also on Linux on arm64,
+  which gives higher addresses.
 - The registers of the guest have fixed registers of arm64. The rest of those holds what the code needs beside them.
 - The front end follows the flags through a whole run of code, and computes only those that somebody reads.
 - x86-64 keeps the order of loads and of stores for other threads, and arm64 does not. So on arm64 hosts, loads and stores

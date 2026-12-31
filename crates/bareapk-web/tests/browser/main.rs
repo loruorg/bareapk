@@ -100,6 +100,30 @@ fn links_go_through_the_embedder() {
 }
 
 #[test]
+fn a_script_ends_before_the_next_page_comes() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.show("<p>First");
+    let mut lost = Vec::new();
+    for n in 0..12 {
+        // It draws a large page, as an app does that shows a note in another theme.
+        let script = format!(
+            "document.body.innerHTML = '<p>text</p>'.repeat(4000); document.body.offsetHeight; \
+             Promise.resolve().then(() => App.add({n})); 'done {n}'"
+        );
+        let (tell, told) = sync_channel(1);
+        s.page.evaluate(script, Some(Box::new(move |result| tell.send(result).unwrap())));
+        s.show(&format!("<p>Next {n}"));
+        let result = told.recv_timeout(PATIENCE).unwrap();
+        let calls = s.book.lines.lock().unwrap().iter().filter(|l| l.starts_with("call 7 add")).count();
+        if result != format!("\"done {n}\"") || calls != n + 1 {
+            lost.push((n, result, calls));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+#[test]
 fn what_cannot_be_loaded_is_told() {
     let Some(mut s) = open(|_| {}) else { return };
     s.page

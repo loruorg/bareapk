@@ -470,7 +470,7 @@ impl Emit<'_> {
             (rn, T0)
         };
         self.put(load(T1, SP, frame::TARGETS));
-        self.put(insert_index(T1, r));
+        self.put(insert_index(self.region.is_expanded, T1, r));
         self.put(load(free, T1, 0));
         self.put(subtract(free, free, r));
         let miss = self.label();

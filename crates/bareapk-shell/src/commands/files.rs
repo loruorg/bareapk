@@ -211,8 +211,10 @@ pub(super) fn cp(env: &mut Env, arguments: &[String]) -> Done {
     };
     let mut code = 0;
     for from in &options.rest {
-        let to = place(env, from, &to);
-        if options.has('n') && env.lstat(&to).is_ok() {
+        // `a/.` stands for what is in `a`, so that goes to `to` itself.
+        let is_inside = from == "." || from.trim_end_matches('/').ends_with("/.");
+        let to = if is_inside { to.clone() } else { place(env, from, &to) };
+        if options.has('n') && !is_inside && env.lstat(&to).is_ok() {
             continue;
         }
         if env.path(from) == env.path(&to) {

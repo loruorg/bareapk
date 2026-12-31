@@ -3,13 +3,19 @@
 //! A second copy of the memory of a process is not possible inside of one program. Almost every `fork` is followed by an
 //! `execve`, so the thread that forks becomes the child until the child starts its program or ends, as with `vfork`. Then the
 //! thread goes back to where it was and gets the number of the child. The child has its own kernel from the start, so what it
-//! does with its files is its own. What it has written on the stack is taken back.
+//! does with its files is its own. What it has written on the stack is taken back, and in a program with one thread all that it
+//! has changed in the memory, see [`memory`].
+
+mod memory;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use bareapk_os::abi::{MAP_ANONYMOUS, MAP_PRIVATE};
 use bareapk_os::{ChildEnd, Errno, Os, Result, Task, fault};
+
+use memory::Kept;
 
 use crate::cpu::Cpu;
 use crate::program::{Call, Kind, Life, Masks, Next, status_of};
@@ -28,8 +34,9 @@ const MOST_STACK: usize = 1 << 20;
 const MOST_TEXT: usize = 128 << 10;
 /// Most arguments, and most variables.
 const MOST_TEXTS: u64 = 1 << 16;
-/// The thread waits for its child, so a child that never starts a program cannot go on for ever.
+/// The thread waits for its child, so a child that never starts a program cannot go on for ever. Parts of a script take longer.
 const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE_OF_PROGRAM: Duration = Duration::from_secs(600);
 
 /// The time of a thread as its own child.
 pub(crate) struct Fork {
@@ -41,6 +48,8 @@ pub(crate) struct Fork {
     cpu: Box<Cpu>,
     /// Bytes to put back, with their places.
     memory: Vec<(u64, Vec<u8>)>,
+    /// All memory to put back.
+    kept: Option<Kept>,
     handlers: [Handler; 65],
     sigmask: u64,
     alt_stack: AltStack,
@@ -52,10 +61,10 @@ pub(crate) struct Fork {
 }
 
 /// Interrupts a child that takes too long.
-fn watch(task: Arc<Task>, is_late: Arc<AtomicBool>) -> Result<mpsc::Sender<()>> {
+fn watch(task: Arc<Task>, is_late: Arc<AtomicBool>, patience: Duration) -> Result<mpsc::Sender<()>> {
     let (tell, told) = mpsc::channel::<()>();
     let work = move || {
-        if told.recv_timeout(PATIENCE) == Err(mpsc::RecvTimeoutError::Timeout) {
+        if told.recv_timeout(patience) == Err(mpsc::RecvTimeoutError::Timeout) {
             is_late.store(true, Ordering::SeqCst);
             // Again and again, because a call can wait more than once.
             while told.recv_timeout(Duration::from_millis(20)) == Err(mpsc::RecvTimeoutError::Timeout) {
@@ -72,8 +81,12 @@ impl Thread {
     /// Goes on as a new process. The caller answers 0 to the guest.
     pub(crate) fn fork(&mut self, flags: u64, stack: u64, places: [u64; 2], tls: u64) -> Result<()> {
         let mut memory = vec![];
+        let process = self.process().clone();
+        let is_alone = process.is_program.load(Ordering::Relaxed) && process.threads.lock().len() == 1;
+        let kept = if is_alone && flags & CLONE_VM == 0 { Kept::new(&process) } else { None };
         let sp = self.abi().sp(&self.cpu) - self.abi().red_zone();
         if flags & CLONE_VM == 0
+            && kept.is_none()
             && let Some(area) = self.process().os().memory().area(self.host(sp) as usize)
         {
             let len = (area.end - self.host(sp) as usize).min(MOST_STACK);
@@ -87,7 +100,8 @@ impl Thread {
         let pid = os.getpid();
         let task = os.main_task();
         let is_late = Arc::new(AtomicBool::new(false));
-        let watch = match watch(task.clone(), is_late.clone()) {
+        let patience = if kept.is_some() { PATIENCE_OF_PROGRAM } else { PATIENCE };
+        let watch = match watch(task.clone(), is_late.clone(), patience) {
             Ok(watch) => watch,
             Err(e) => {
                 end.withdraw();
@@ -97,6 +111,9 @@ impl Thread {
         // A wrong place for a number changes nothing else, as in Linux.
         if flags & CLONE_PARENT_SETTID != 0 {
             let _ = user::write(parent_tid, pid);
+            if kept.is_some() {
+                memory.push((parent_tid, pid.to_le_bytes().to_vec()));
+            }
         }
         if flags & CLONE_CHILD_SETTID != 0 {
             let _ = user::write(child_tid, pid);
@@ -109,6 +126,7 @@ impl Thread {
             outer: self.fork.take(),
             cpu: self.cpu.clone(),
             memory,
+            kept,
             handlers: self.process().signals.all(),
             sigmask: self.sigmask,
             alt_stack: self.alt_stack,
@@ -135,6 +153,9 @@ impl Thread {
         fork.os.leave_thread();
         self.fork = fork.outer.take();
         *self.link.forked.lock() = self.fork.as_ref().map(|f| f.task.clone());
+        if let Some(kept) = fork.kept.take() {
+            kept.restore(self.process());
+        }
         // The order of the copies, so that the place for a number that lies on the stack is right.
         for (at, bytes) in &fork.memory {
             // The child can have unmapped its stack. Then the parent faults, as after `vfork`.
@@ -148,6 +169,22 @@ impl Thread {
         self.cpu.attention = attention;
         self.cpu.x[0] = fork.os.getpid() as u64;
         Some(fork)
+    }
+
+    /// True for memory of the parent that the child must leave where it is.
+    pub(crate) fn keeps(&self, at: usize, len: usize) -> bool {
+        let kept = self.fork.as_ref().and_then(|f| f.kept.as_ref());
+        kept.is_some_and(|k| k.has(at, at.saturating_add(len)))
+    }
+
+    /// True when the child can put new memory there: it is its own, or that of the parent can come back.
+    pub(crate) fn can_replace(&self, at: usize, len: usize, flags: i32) -> bool {
+        let kept = self.fork.as_ref().and_then(|f| f.kept.as_ref());
+        let is_plain = flags & (MAP_ANONYMOUS | MAP_PRIVATE) == MAP_ANONYMOUS | MAP_PRIVATE;
+        kept.is_none_or(|k| {
+            let end = at.saturating_add(len);
+            !k.has(at, end) || is_plain && k.gives_way(at, end)
+        })
     }
 
     /// True when the child has had its time.

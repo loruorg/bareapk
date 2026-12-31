@@ -193,7 +193,7 @@ fn run_long(
         let busy = done?;
         let _ = std::fs::remove_dir_all(&folder);
         if options.strict && busy.is_idle() {
-            return Err(format!("it stood still for more than half of the time: {busy}"));
+            return Err(format!("it did nothing for more than half of the time: {busy}"));
         }
         Ok(busy.to_string())
     };
