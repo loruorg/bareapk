@@ -84,6 +84,29 @@ fn holes_have_the_limit_of_the_heap() {
     assert!(room >= RESERVE - 2 * BLOCK as usize, "{room}");
 }
 
+/// Threads go on while the sweep looks at what is alive.
+#[test]
+fn the_limit_counts_what_no_sweep_has_seen() {
+    let heap = heap();
+    let bump = Bump::default();
+    let mut all = Vec::new();
+    while all.len() < 40 << 10 {
+        all.push(heap.alloc(&bump, 1024, Until::Full).unwrap());
+    }
+    bump.reset();
+    for at in &all {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    let rubbish = heap.close(true);
+    let fill = |until| std::iter::from_fn(|| heap.alloc(&bump, 1024, until)).count() * 1024;
+    let more = fill(Until::Full);
+    assert!((23 << 20..=24 << 20).contains(&more), "{more}");
+    assert_eq!(heap.sweep(rubbish), 40 << 20);
+    assert_eq!(heap.used(), (40 << 20) + more);
+    assert!(fill(Until::Reserve) >= RESERVE - 2 * BLOCK as usize);
+}
+
 #[test]
 fn the_step_follows_the_time_that_collections_take() {
     let heap = heap();

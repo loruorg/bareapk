@@ -41,7 +41,10 @@ impl Heap {
             self.starts.clear(*at);
             b.large.objects.remove(at);
         }
-        self.before.fetch_add(self.since.swap(0, Relaxed) as u64, Relaxed);
+        let since = self.since.swap(0, Relaxed);
+        self.before.fetch_add(since as u64, Relaxed);
+        // Until the sweep has counted, all of it can be alive. Threads that go on meanwhile must not take more than there is.
+        self.live.fetch_add(since, Relaxed);
         self.native.store(0, Relaxed);
         let live = b.large.objects.values().map(|len| *len as usize).sum();
         Rubbish { end: b.low, large, live, full }

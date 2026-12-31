@@ -167,7 +167,7 @@ impl Vm {
     /// True if much more native memory is there than the app needs. Its objects are small, so the heap alone does not show
     /// it, and a collection of new objects never frees one that was alive at the last collection.
     fn wants_full_for_natives(&self) -> bool {
-        const LEAST: usize = 32 << 20;
+        const LEAST: usize = 16 << 20;
         let now = self.native_bytes();
         let least = self.heap().least_native.fetch_min(now, Relaxed).min(now);
         now > least + least / 2 + LEAST
