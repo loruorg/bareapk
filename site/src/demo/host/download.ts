@@ -110,8 +110,8 @@ export function atOnce({ program, files }: Parts): Part[] {
   return [program, ...files.filter((part) => !part.later)];
 }
 
-/** Files that come at the same time, after the program. */
-const LANES = 4;
+/** Files that come at the same time, after the program. Most are small, and far from the server each one costs a way there and back. */
+const LANES = 24;
 
 /** A promise that nobody has to hear when it fails. */
 function promise(): { done: Promise<void>; resolve: () => void; reject: (error: unknown) => void } {
@@ -135,10 +135,11 @@ export async function download(
 ): Promise<Coming> {
   const failed = new AbortController();
   const signal = AbortSignal.any([outer, failed.signal]);
+  const known = apk instanceof File ? undefined : parts.apps.find((app) => new URL(app.url, folder).href === apk.href);
   // The size of an APK that is not in the list is known when its answer begins, so nothing is told before that.
-  let answer = apk instanceof File ? undefined : await patiently(() => ask(apk, signal), signal);
+  let answer = known || apk instanceof File ? undefined : await patiently(() => ask(apk, signal), signal);
   const isPacked = answer?.headers.has("Content-Encoding") ?? false;
-  const apkWire = isPacked ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
+  const apkWire = known?.wire ?? (isPacked ? 0 : Number(answer?.headers.get("Content-Length") ?? 0));
   const total = atOnce(parts).reduce((sum, part) => sum + part.wire, apkWire);
   let loaded = 0;
   tell(0, total);
