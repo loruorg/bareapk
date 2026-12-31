@@ -9,7 +9,7 @@ restless
 > pixel {"at":"860 2316 #ffc107","ms":10000}
 > wait {"ms":1500}
 > tap text=Skip
-> pixel 545 2317 #ffc107
+> pixel {"at":"545 2317 #ffc107","ms":10000}
 > wait {"ms":1500}
 > picture sky
 > swipe {"from":[800, 1200],"to":[300, 1000],"duration_ms":400}
