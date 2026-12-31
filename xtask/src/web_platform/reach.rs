@@ -20,10 +20,15 @@ pub struct Wanted {
     pub soon: BTreeSet<u32>,
 }
 
-/// The numbers at every second or fourth byte. Code has them at every second one.
-fn numbers(data: &[u8], step: usize) -> impl Iterator<Item = u32> + '_ {
-    let last = data.len().saturating_sub(3);
-    (0..last).step_by(step).map(|at| word(data, at))
+/// The numbers in a value or a file, each at a multiple of four bytes.
+fn numbers(data: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    data.as_chunks::<4>().0.iter().map(|part| u32::from_le_bytes(*part))
+}
+
+/// The numbers that code loads with the instruction for constants of 32 bits.
+fn constants(dex: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    const CONST: u8 = 0x14;
+    (0..dex.len().saturating_sub(5)).step_by(2).filter(|at| dex[*at] == CONST).map(|at| word(dex, at + 2))
 }
 
 fn word(data: &[u8], at: usize) -> u32 {
@@ -65,9 +70,9 @@ impl<R: Fn(&str) -> Result<Vec<u8>>> Reach<'_, R> {
         }
         let mut out = Vec::new();
         for value in &self.values[&id] {
-            out.extend(self.known(numbers(value, 4)));
+            out.extend(self.known(numbers(value)));
             if let Some(file) = self.table.file(value).filter(|file| file.ends_with(".xml")) {
-                out.extend(self.known(numbers(&(self.read)(&file)?, 4)));
+                out.extend(self.known(numbers(&(self.read)(&file)?)));
             }
         }
         Ok(out)
@@ -85,15 +90,15 @@ impl<R: Fn(&str) -> Result<Vec<u8>>> Reach<'_, R> {
     }
 }
 
-/// `read` gives the content of a file, and `code` has the DEX files. A number that looks like that of a resource counts as one,
-/// so the result can have a few too many.
+/// `read` gives the content of a file, and `code` has the DEX files. Every number that is that of a resource counts as one, so
+/// the result can have a few too many.
 pub fn wanted(table: &Table, read: impl Fn(&str) -> Result<Vec<u8>>, code: &[Vec<u8>]) -> Result<Wanted> {
     let mut values: HashMap<u32, Vec<&[u8]>> = HashMap::new();
     for (id, value) in table.values() {
         values.entry(id).or_default().push(value);
     }
     let reach = Reach { table, values, read };
-    let in_code = reach.known(code.iter().flat_map(|dex| numbers(dex, 2)));
+    let in_code = reach.known(code.iter().flat_map(|dex| constants(dex)));
     let mut all = in_code.clone();
     all.extend(
         reach.values.iter().filter(|(_, all)| all.iter().any(|v| v[2] & PUBLIC != 0)).map(|(id, _)| *id),

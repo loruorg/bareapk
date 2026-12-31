@@ -6,7 +6,7 @@ use std::process::Command;
 
 use bareapk_apk::zip::Archive;
 
-use super::sources::{FRAMEWORK, ICU, LIBCORE, ROBOTO, TIME_ZONES};
+use super::sources::{FRAMEWORK, ICU, LIBCORE, NOTO, ROBOTO, TIME_ZONES};
 use super::table::Table;
 use super::{Result, font, icu, reach};
 use crate::java_fixtures::{Tools, execute};
@@ -30,10 +30,16 @@ ro.build.version.min_supported_target_sdk=28
 ";
 
 /// Files that are copied as they are, with their repository.
-const COPIES: [(&str, &str, &str); 7] = [
+const COPIES: [(&str, &str, &str); 9] = [
     (FRAMEWORK.name, "data/fonts/DroidSansMono.ttf", "fonts/DroidSansMono.ttf"),
     (FRAMEWORK.name, "data/keyboards/Generic.kl", "input/keylayout/Generic.kl"),
     (FRAMEWORK.name, "data/keyboards/Virtual.kcm", "input/keychars/Virtual.kcm"),
+    (NOTO.name, "emoji-compat/font/NotoColorEmojiCompat.ttf", "fonts/NotoColorEmoji.ttf"),
+    (
+        NOTO.name,
+        "notosanssymbols/NotoSansSymbols-Regular-Subsetted.ttf",
+        "fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+    ),
     (TIME_ZONES.name, "output_data/iana/tzdata", "tz/tz/tzdata"),
     (TIME_ZONES.name, "output_data/android/tzlookup.xml", "tz/tz/tzlookup.xml"),
     (TIME_ZONES.name, "output_data/version/tz_version", "tz/tz/tz_version"),

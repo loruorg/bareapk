@@ -18,8 +18,10 @@ fn read(lists: &[String]) -> Result<BTreeMap<String, BTreeSet<u32>>> {
         for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
             let parts = line.split_once(' ').and_then(|(file, at)| Some((file, at.trim().parse().ok()?)));
             let (file, at) = parts.ok_or_else(|| format!("{list}: `{line}` is no name with an offset"))?;
-            let name = file.rsplit('/').next().unwrap_or(file);
-            used.entry(name.to_owned()).or_default().insert(at);
+            // The files in `rest` are whole, because an app gets one only when it needs it.
+            if let Some(name) = file.strip_prefix("framework/") {
+                used.entry(name.to_owned()).or_default().insert(at);
+            }
         }
     }
     Ok(used)
