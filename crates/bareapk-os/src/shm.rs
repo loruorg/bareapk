@@ -49,7 +49,7 @@ pub(crate) fn hidden_file(os: &Os) -> Result<File> {
         options.attributes(FILE_ATTRIBUTE_TEMPORARY).custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
     }
     let file = options.open(&path)?;
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     std::fs::remove_file(&path)?;
     Ok(file)
 }

@@ -43,6 +43,8 @@ pub(crate) struct Region {
     pub low: usize,
     pub high: usize,
     pub outer: *const Region,
+    /// How many of these there are on the stack, with this one.
+    pub depth: u32,
 }
 
 impl Frame {
@@ -143,7 +145,8 @@ pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
 
 #[inline(never)]
 fn run_loop(env: &Env, entry: *mut Frame, high: usize) -> u64 {
-    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get() };
+    let depth = env.depth() + 1;
+    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get(), depth };
     env.region.set(&region);
     let out = super::interpret(env, entry);
     env.region.set(region.outer);

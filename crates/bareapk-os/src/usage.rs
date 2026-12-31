@@ -39,6 +39,18 @@ mod host {
     }
 }
 
+/// A browser counts neither.
+#[cfg(target_os = "wasi")]
+mod host {
+    use std::time::Duration;
+
+    use super::Usage;
+
+    pub fn usage() -> Usage {
+        Usage { cpu: Duration::from_nanos(crate::clock::process_time().max(0) as u64), faults: 0 }
+    }
+}
+
 #[cfg(windows)]
 mod host {
     use std::time::Duration;

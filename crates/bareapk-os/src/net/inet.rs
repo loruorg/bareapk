@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
-use socket2::{Domain, Protocol, SockRef, Type};
 
 use super::address::{plain, shown, unspecified};
 use super::door::{self, Door};
@@ -14,6 +13,7 @@ use super::host::{HostSocket, in_progress};
 use super::local::{Endpoint, Flavor, run};
 use super::options::{Options, apply};
 use super::policy::{Route, connect_through};
+use super::sockets::{self, Domain, Protocol, SockRef, Type};
 use super::{Incoming, Outgoing, SockAddr, Socket, Wait};
 use crate::Os;
 use crate::abi::*;
@@ -209,7 +209,7 @@ impl InetSocket {
     }
 
     /// A connection that came from another computer.
-    fn arrived(&self, os: &Os, socket: socket2::Socket, from: SocketAddr) -> Result<InetSocket> {
+    fn arrived(&self, os: &Os, socket: sockets::Socket, from: SocketAddr) -> Result<InetSocket> {
         let new = self.accepted(Endpoint::new(Flavor::Stream));
         for (level, name, value) in new.options.all() {
             // An option that the host does not have changes the speed at most.
@@ -281,7 +281,7 @@ impl InetSocket {
             if self.tcp { Type::STREAM } else { Type::DGRAM },
             if self.tcp { Protocol::TCP } else { Protocol::UDP },
         );
-        let socket = socket2::Socket::new(family, kind, Some(protocol))?;
+        let socket = sockets::Socket::new(family, kind, Some(protocol))?;
         if domain == AF_INET6 {
             socket.set_only_v6(self.tcp)?;
         }

@@ -7,6 +7,7 @@ pub(crate) mod meta;
 pub mod names;
 #[cfg_attr(unix, path = "native_unix.rs")]
 #[cfg_attr(windows, path = "native_windows.rs")]
+#[cfg_attr(target_os = "wasi", path = "native_web.rs")]
 pub(crate) mod native;
 pub(crate) mod synthetic;
 
