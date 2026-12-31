@@ -1,5 +1,6 @@
 //! Host pages on Unix. They may be larger than those of the guest.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 
@@ -9,15 +10,22 @@ use crate::abi::{GUEST_PAGE, PROT_EXEC, PROT_READ, PROT_WRITE};
 pub struct Host {
     page: usize,
     pub native_code: bool,
+    /// The guest knows only addresses below this one.
+    end: usize,
+    /// The lowest place that [`below_end`](Self::below_end) has found.
+    lowest: Cell<usize>,
 }
+
+/// So often a place below the end can be in use, each time twice as far from the one before.
+const TRIES: usize = 100;
 
 const RW: i32 = PROT_READ | PROT_WRITE;
 
 impl Host {
-    pub fn new() -> Host {
+    pub fn new(end: usize) -> Host {
         // SAFETY: the call only reads a constant of the system.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        Host { page: page.max(GUEST_PAGE), native_code: false }
+        Host { page: page.max(GUEST_PAGE), native_code: false, end, lowest: Cell::new(end) }
     }
 
     pub fn page_size(&self) -> usize {
@@ -35,6 +43,41 @@ impl Host {
     }
 
     fn raw(&self, at: usize, len: usize, prot: i32, flags: i32, file: Option<(&File, u64)>) -> Result<usize> {
+        let p = self.ask(at, len, prot, flags, file)?;
+        if flags & libc::MAP_FIXED != 0 || p + len <= self.end {
+            return Ok(p);
+        }
+        // SAFETY: the mapping was made two lines before, and nobody knows it.
+        unsafe { libc::munmap(p as *mut _, len) };
+        self.below_end(len, prot, flags, file)
+    }
+
+    /// Makes a mapping at a free place that the guest knows, from the last one downwards.
+    fn below_end(&self, len: usize, prot: i32, flags: i32, file: Option<(&File, u64)>) -> Result<usize> {
+        let (mut at, mut step) = (self.lowest.get(), len);
+        for _ in 0..TRIES {
+            at = match at.checked_sub(step) {
+                Some(next) if next >= self.end / 4 => self.down(next),
+                // Most of what was above is free again.
+                _ => {
+                    step = len;
+                    self.down(self.end.checked_sub(len).ok_or(Errno::ENOMEM)?)
+                }
+            };
+            // The system takes the wish when the place is free.
+            let p = self.ask(at, len, prot, flags, file)?;
+            if p == at {
+                self.lowest.set(at);
+                return Ok(p);
+            }
+            // SAFETY: as in `raw`.
+            unsafe { libc::munmap(p as *mut _, len) };
+            step = step.saturating_mul(2);
+        }
+        Err(Errno::ENOMEM)
+    }
+
+    fn ask(&self, at: usize, len: usize, prot: i32, flags: i32, file: Option<(&File, u64)>) -> Result<usize> {
         let (fd, offset) = file.map_or((-1, 0), |(f, o)| (f.as_raw_fd(), o));
         // SAFETY: with MAP_FIXED the callers pass only host pages whose guest areas they replace. Without it nothing changes.
         let p = unsafe { libc::mmap(at as *mut _, len, self.bits(prot), flags, fd, offset as libc::off_t) };
@@ -337,8 +380,8 @@ mod tests {
     /// On a host whose pages are larger than those of the guest.
     #[test]
     fn a_shared_part_of_a_page_is_shared() {
-        let page = 4 * Host::new().page;
-        let mut host = Host { page, native_code: false };
+        let page = 4 * Host::new(usize::MAX).page;
+        let mut host = Host { page, ..Host::new(usize::MAX) };
         let file = tempfile::tempfile().unwrap();
         file.set_len(2 * page as u64).unwrap();
         let table = Table::default();
@@ -357,5 +400,37 @@ mod tests {
         }
         // SAFETY: the mappings were made here, and nobody uses them any more.
         unsafe { libc::munmap(whole as *mut _, 3 * page) };
+    }
+
+    #[test]
+    fn a_guest_gets_only_addresses_that_it_knows() {
+        // Linux gives higher ones on x86-64 too, so this limit is below the real one.
+        let mut host = Host::new(1 << 46);
+        let page = host.page;
+        let mut places = Vec::new();
+        for i in 0..300 {
+            // Somebody else has the next place now and then.
+            if i % 50 == 49 && host.lowest.get() < host.end {
+                let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+                let len = 3 * page;
+                places.push((host.ask(host.lowest.get() - len, len, 0, flags, None).unwrap(), len, 0));
+            }
+            // A wish above the limit is only a wish.
+            let (hint, len) = (if i % 2 == 0 { 0 } else { (1 << 46) + i * page }, (i % 7 + 1) * page);
+            let at = host.map_zero(hint, len, RW).unwrap();
+            assert!(at + len <= host.end, "{at:#x}");
+            // SAFETY: the range was mapped for writing above.
+            unsafe { ((at + len - 8) as *mut u64).write_volatile(i as u64) };
+            places.push((at, len, i));
+        }
+        places.sort_unstable();
+        assert!(places.windows(2).all(|two| two[0].0 + two[0].1 <= two[1].0));
+        for (at, len, i) in places {
+            // SAFETY: as above. Nobody uses a range after its end.
+            unsafe {
+                assert!(i == 0 || ((at + len - 8) as *const u64).read_volatile() == i as u64);
+                libc::munmap(at as *mut _, len);
+            }
+        }
     }
 }

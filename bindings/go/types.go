@@ -180,12 +180,14 @@ type License struct {
 	Text string `json:"text"`
 }
 
-// SetupEvent is what a setup does now. Kind is waiting, download, verify, unpack, prepare, finished or failed.
+// SetupEvent is what a setup does now. Kind is waiting, download, interrupted, verify, unpack, prepare, finished or failed.
 type SetupEvent struct {
 	Kind string `json:"event"`
 	// Done and Total are bytes, or for unpack the parts of a package.
 	Done  int64 `json:"done"`
 	Total int64 `json:"total"`
+	// Seconds is the time until the next try, for interrupted.
+	Seconds int64 `json:"seconds"`
 	// Name is the part that is unpacked.
 	Name string `json:"name"`
 	// Warning says why apps start slower than they could.

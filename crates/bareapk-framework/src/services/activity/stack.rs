@@ -6,10 +6,12 @@
 mod changes;
 mod home;
 mod infos;
+mod way;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
+use std::time::Instant;
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
@@ -77,6 +79,8 @@ struct Outcome {
 
 struct Record {
     id: u64,
+    /// When the app asked for it.
+    wished: Instant,
     /// `android:process`. All run in one, so it matters only when that ends.
     process: String,
     /// The intent for a new process, if this is not the one of the activity.
@@ -391,6 +395,7 @@ impl Stack {
         let info_flags: i32 = env.field(info, "flags")?;
         let parcel = if self.session.runs(&process) { None } else { Some(to_bytes(env, copy)?) };
         let record = Record {
+            wished: Instant::now(),
             id: 0,
             process,
             parcel,
@@ -472,6 +477,12 @@ impl Stack {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
             (Some((top, state)), None) => {
+                if state == State::Waiting
+                    && let Some(left) = self.way_left(env, top)
+                {
+                    alarm::after(env, left, |env| super::stack(env).settle(env));
+                    return Ok(());
+                }
                 self.follow_orientation(env)?;
                 if state == State::Waiting { self.launch(env, top) } else { self.resume(env, top) }
             }

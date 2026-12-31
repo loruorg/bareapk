@@ -29,6 +29,7 @@ import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.os.LocaleList;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -118,6 +119,10 @@ public class Screens extends Activity {
             case "always":
                 log("option " + getPackageManager().getBackgroundPermissionOptionLabel());
                 requestPermissions(new String[] {"android.permission.ACCESS_BACKGROUND_LOCATION"}, 8);
+                break;
+            case "second":
+                Second.wished = SystemClock.uptimeMillis();
+                startActivity(new Intent(this, Second.class));
                 break;
             case "open":
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("text/*")

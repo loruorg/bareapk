@@ -127,6 +127,17 @@ pub struct Memory {
     cold: OnceLock<Option<Cold>>,
 }
 
+/// True for a guest with addresses of 32 bits.
+pub(crate) fn is_small(machine: &str) -> bool {
+    machine.starts_with("armv")
+}
+
+/// Where the addresses of a guest end. Programs for x86-64 know only 47 bits: some keep other data in the rest, and the kernel
+/// refuses a thread register above them. Linux on arm64 gives higher ones.
+fn end_of(machine: &str) -> usize {
+    if machine == "x86_64" { usize::try_from(1u64 << 47).unwrap_or(usize::MAX) } else { usize::MAX }
+}
+
 fn round(len: usize) -> Result<usize> {
     len.checked_add(GUEST_PAGE - 1).map(|l| l & !(GUEST_PAGE - 1)).filter(|&l| l > 0).ok_or(Errno::ENOMEM)
 }
@@ -140,8 +151,10 @@ fn range(addr: usize, len: usize) -> Result<(usize, usize)> {
 }
 
 impl Memory {
-    pub(crate) fn new(small: bool) -> Memory {
-        let state = State { table: Table::default(), host: host::Host::new(), small };
+    /// `machine` is the processor of the guest, as `uname` names it.
+    pub(crate) fn new(machine: &str) -> Memory {
+        let (small, host) = (is_small(machine), host::Host::new(end_of(machine)));
+        let state = State { table: Table::default(), host, small };
         Memory { state: Mutex::new(state), cold: OnceLock::new() }
     }
 
