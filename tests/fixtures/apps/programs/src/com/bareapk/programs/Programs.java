@@ -18,7 +18,13 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 
 /** Programs that an app starts, and what the shell of the device does to it. */
@@ -80,7 +86,7 @@ public class Programs extends Activity {
     }
 
     /** What apps ask about the device and their process. */
-    private void device() {
+    private void device() throws IllegalAccessException {
         StatFs data = new StatFs("/data");
         StatFs own = new StatFs(getFilesDir().getPath());
         log("room " + (data.getAvailableBytes() > 0) + " " + (data.getTotalBytes() == own.getTotalBytes()));
@@ -89,9 +95,7 @@ public class Programs extends Activity {
         log("hints " + hints.getPreferredUpdateRateNanos() + " " + hints.createHintSession(threads, 16_666_666));
         log("statistics " + Debug.getRuntimeStats().size() + " "
                 + (Long.parseLong(Debug.getRuntimeStat("art.gc.bytes-allocated")) > 0));
-        String[] names = Build.FINGERPRINT.split("[/:]");
-        log("build " + names[0].equals(Build.BRAND) + " " + names[1].equals(Build.PRODUCT) + " "
-                + names[2].equals(Build.DEVICE) + " " + names[4].equals(Build.ID) + " " + names[6]);
+        build();
         long before = Binder.clearCallingIdentity();
         int caller = Binder.getCallingUidOrThrow();
         Binder.restoreCallingIdentity(before);
@@ -101,6 +105,42 @@ public class Programs extends Activity {
         } catch (IllegalStateException e) {
             log("caller " + (caller == getApplicationInfo().uid) + " then nobody");
         }
+    }
+
+    /** All names of the device are its own, and nothing says that it is one for developers. */
+    private void build() throws IllegalAccessException {
+        String wanted = "BareAPK/bareapk/bareapk:" + Build.VERSION.RELEASE + "/" + Build.ID + "/"
+                + Build.VERSION.INCREMENTAL + ":user/release-keys";
+        log("build " + Build.FINGERPRINT.equals(wanted) + " " + Build.DISPLAY.equals(Build.ID) + " " + Build.TYPE + " "
+                + Build.TAGS);
+        log("names " + Build.BRAND + " " + Build.MANUFACTURER + " " + Build.MODEL + " " + Build.PRODUCT + " "
+                + Build.DEVICE + " " + Build.BOARD + " " + Build.HARDWARE + " " + Build.USER + " " + Build.HOST);
+        Set<String> parts = new TreeSet<>();
+        for (Build.Partition part : Build.getFingerprintedPartitions()) {
+            parts.add(part.getFingerprint());
+        }
+        log("partitions " + parts.size() + " " + parts.contains(wanted));
+        List<String> odd = new ArrayList<>();
+        for (Class<?> type : new Class<?>[] {Build.class, Build.VERSION.class}) {
+            for (Field field : type.getFields()) {
+                String text = field.getType() == String.class ? String.valueOf(field.get(null)).toLowerCase(Locale.ROOT) : "";
+                for (String word : new String[] {"-keys", "debug", "sdk", "emu", "generic", "goldfish", "ranchu", "google"}) {
+                    if (text.replace("release-keys", "").contains(word)) {
+                        odd.add(field.getName() + "=" + text);
+                    }
+                }
+            }
+        }
+        log("odd " + odd);
+        List<String> root = new ArrayList<>();
+        for (String folder : System.getenv("PATH").split(":")) {
+            for (String name : new String[] {"su", "magisk", "busybox"}) {
+                if (new File(folder, name).exists()) {
+                    root.add(folder + "/" + name);
+                }
+            }
+        }
+        log("root " + root);
     }
 
     private void watch() {

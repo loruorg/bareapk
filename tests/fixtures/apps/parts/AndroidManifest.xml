@@ -23,6 +23,7 @@
         <service android:name=".Counter" />
         <service android:name=".Front" android:foregroundServiceType="specialUse" />
         <service android:name=".Work" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <provider android:name=".Far" android:authorities="com.bareapk.parts.far" android:process=":far" />
         <receiver android:name=".Declared" android:exported="false">
             <intent-filter android:priority="5">
                 <action android:name="com.bareapk.parts.PING" />

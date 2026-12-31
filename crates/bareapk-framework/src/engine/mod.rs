@@ -2,7 +2,7 @@
 
 pub(crate) mod again;
 mod captured;
-mod device;
+pub(crate) mod device;
 mod editor;
 mod host;
 mod idle;
@@ -17,9 +17,10 @@ mod views;
 pub(crate) use editor::area as editor_area;
 pub(crate) use shell::{ask_provider, cursor_rows};
 
-use std::sync::Arc;
+use std::any::Any;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
@@ -319,6 +320,13 @@ impl Runtime {
         awake.blocking(|| self.vm.keep_pages())
     }
 
+    /// The machine and the kernel of this process. A test sees with them if both are gone after its end.
+    pub fn life(&self) -> [Weak<dyn Any + Send + Sync>; 2] {
+        let machine: Arc<dyn Any + Send + Sync> = self.vm.clone();
+        let kernel: Arc<dyn Any + Send + Sync> = self.vm.os().clone();
+        [Arc::downgrade(&machine), Arc::downgrade(&kernel)]
+    }
+
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
     pub fn threads(&self) -> String {
         self.vm.describe_threads()
@@ -506,7 +514,7 @@ impl Engine for Runtime {
             Request::Screenshot { raw } => return self.screenshot(raw),
             Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
-                self.session.app.set_permission(permission, granted);
+                self.give_permission(self.session.app.clone(), permission, granted);
                 Reply::Done
             }
             Request::SetBattery { percent, charging } => {

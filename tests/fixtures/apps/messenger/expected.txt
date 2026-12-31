@@ -1,0 +1,10 @@
+Messenger: roles true false, home false
+Messenger: before: holds it false, default null, may read true
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'SET AS DEFAULT'"}
+< "code":0
+Messenger: result true: holds it true, default com.bareapk.messenger, may read true
+Messenger: written true
+Messenger: result true: holds it true, default com.bareapk.messenger, may read true
+Messenger: written true
+> {"request": "shell", "command": "cmd role get-role-holders android.app.role.SMS; cmd role get-role-holders --user 0 android.app.role.HOME"}
+< "output":"com.bareapk.messenger\nandroid\n"

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::class::{Class, Method, flag, source_name};
 use crate::mem::mark::object_size;
 use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data, shift_of};
-use crate::{Env, Registry, Thrown};
+use crate::{Env, Registry, Thrown, Vm};
 
 pub(super) fn register(reg: &mut Registry) {
     reg.class("com/android/i18n/util/Log").method(
@@ -273,9 +273,24 @@ fn log_i18n(env: &Env, level: i32, text: Option<String>, error: Ref) {
     log(env, letter.into(), text, error);
 }
 
-/// The last line of the log, and how often it came again since then.
+/// Where the platform writes its own lines.
 #[derive(Default)]
-struct LastLine(std::sync::Mutex<(String, u64)>);
+struct Output {
+    /// The last line, and how often it came again since then.
+    last: std::sync::Mutex<(String, u64)>,
+    /// None for the error stream of the program.
+    to: std::sync::OnceLock<LineSink>,
+}
+
+type LineSink = Box<dyn Fn(char, &str) + Send + Sync>;
+
+impl Vm {
+    /// Gives the lines of `System.logW` and the like to `to`, with the letter of their level. A stream of the program can be
+    /// slow, and a thread of the app would wait for it. Only the first call counts.
+    pub fn log_to(&self, to: impl Fn(char, &str) + Send + Sync + 'static) {
+        let _ = self.extension::<Output>().to.set(Box::new(to));
+    }
+}
 
 /// Equal lines after each other become one with their number, as the log of a phone has them. Some code of the platform writes
 /// the same line for each character of a text.
@@ -285,22 +300,27 @@ fn log(env: &Env, level: u16, text: Option<String>, error: Ref) {
         return;
     }
     let level = char::from_u32(level.into()).unwrap_or('?');
-    let line = format!("{level} System: {}", text.unwrap_or_default());
-    let last = env.vm().extension::<LastLine>();
-    let mut last = last.0.lock().unwrap_or_else(|e| e.into_inner());
-    if last.0 == line && error.is_null() {
-        last.1 += 1;
-        return;
+    let mut text = text.unwrap_or_default();
+    let output = env.vm().extension::<Output>();
+    let write = |text: &str| match output.to.get() {
+        Some(to) => to(level, text),
+        None => eprintln!("{level} System: {text}"),
+    };
+    let again = {
+        let mut last = output.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.0 == text && error.is_null() {
+            last.1 += 1;
+            return;
+        }
+        std::mem::replace(&mut *last, (text.clone(), 0)).1
+    };
+    if again > 0 {
+        write(&format!("the last line came {again} more times"));
     }
-    if last.1 > 0 {
-        eprintln!("{level} System: the last line came {} more times", last.1);
-    }
-    eprintln!("{line}");
-    *last = (line, 0);
-    drop(last);
     if !error.is_null() {
-        eprintln!("{}", env.describe(error));
+        text = format!("{text}\n{}", env.describe(error));
     }
+    write(&text);
 }
 
 fn special_properties(env: &Env) -> Result<Ref, Thrown> {

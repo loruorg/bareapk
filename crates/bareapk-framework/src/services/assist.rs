@@ -17,6 +17,12 @@ pub(super) fn autofill(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("removeClient", |_: &(), _: &Env| {})
         .method("isServiceSupported", |_: &(), env: &Env, _user: i32, to: Ref| no(env, to))
         .method("isServiceEnabled", |_: &(), env: &Env, _user: i32, _package: Ref, to: Ref| no(env, to))
+        .method("getAutofillServiceComponentName", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("getUserData", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("getUserDataId", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("isFieldClassificationEnabled", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("getAvailableFieldClassificationAlgorithms", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("getDefaultFieldClassificationAlgorithm", |_: &(), env: &Env, to: Ref| no(env, to))
         .build(env)
 }
 

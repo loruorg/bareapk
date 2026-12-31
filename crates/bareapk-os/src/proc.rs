@@ -176,7 +176,9 @@ fn mounts(os: &Os) -> String {
         let at = if m.at.is_empty() { "/" } else { &m.at };
         let kind = m.fs.type_name();
         let access = if m.fs.read_only() { "ro" } else { "rw" };
-        let _ = writeln!(s, "{kind} {at} {kind} {access},seclabel,nosuid,nodev 0 0");
+        // An app sees no processes of others there.
+        let hidden = if kind == "proc" { ",hidepid=invisible" } else { "" };
+        let _ = writeln!(s, "{kind} {at} {kind} {access},seclabel,nosuid,nodev,noatime{hidden} 0 0");
     }
     s
 }
@@ -278,7 +280,7 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
         own(&format!("net/{name}"), Item::Denied);
     }
     fs.put("meminfo", Item::text(meminfo));
-    fs.put("stat", Item::text(proc_stat));
+    fs.put("stat", Item::ForShell(Arc::new(|os| proc_stat(os).into_bytes())));
     fs.put("cpuinfo", Item::text(|os| os.cpuinfo()));
     fs.put(
         "uptime",
@@ -313,9 +315,18 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     fs.put("sys/kernel/osrelease", Item::text(|os| format!("{}\n", os.uname().release)));
     fs.put("sys/kernel/ostype", Item::fixed("Linux\n"));
     fs.put("sys/net/core/somaxconn", Item::fixed("4096\n"));
-    for denied in
-        ["kallsyms", "kmsg", "vmstat", "zoneinfo", "partitions", "diskstats", "modules", "interrupts"]
-    {
+    for denied in [
+        "kallsyms",
+        "kmsg",
+        "vmstat",
+        "zoneinfo",
+        "partitions",
+        "diskstats",
+        "modules",
+        "interrupts",
+        "sys/vm/mmap_rnd_bits",
+        "sys/vm/mmap_rnd_compat_bits",
+    ] {
         fs.put(denied, Item::Denied);
     }
     fs
@@ -367,5 +378,6 @@ pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
     fs.put("devices/system/cpu/kernel_max", Item::fixed("63\n"));
     fs.put("kernel/mm/transparent_hugepage/enabled", Item::fixed("always [madvise] never\n"));
     fs.put("fs/selinux/enforce", Item::Denied);
+    fs.put("class/xt_idletimer", Item::Dir(vec![]));
     fs
 }

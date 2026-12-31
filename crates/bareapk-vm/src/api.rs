@@ -294,6 +294,12 @@ impl Env {
         Ok(())
     }
 
+    /// If the class of an object has a field with this name that belongs to each object. Versions of the platform differ in that.
+    pub fn has_field(&self, object: Ref, name: &str) -> bool {
+        let of_object = |f: &Field| !f.is_static();
+        !object.is_null() && self.class_of_static(object).find_field_named(name, &of_object).is_some()
+    }
+
     fn instance_field(&self, object: Ref, name: &str, letter: u8) -> Result<&'static Field, Thrown> {
         if object.is_null() {
             let text = format!("Attempt to use field '{name}' on a null object reference");

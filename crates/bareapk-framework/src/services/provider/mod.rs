@@ -10,6 +10,7 @@ mod media;
 mod messages;
 mod rows;
 pub(crate) mod settings;
+mod single;
 mod uri;
 
 use std::collections::HashMap;
@@ -26,8 +27,9 @@ pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
     path_of as document_path,
 };
+pub(crate) use media::consent;
 pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
-pub(crate) use uri::{Uri, decode, fits_mime};
+pub(crate) use uri::{Uri, decode, encode, fits_mime};
 
 thread_local! {
     /// If the shell of the device asks now, which may more than an app.
@@ -59,8 +61,10 @@ fn covers(granted: &str, asked: &str) -> bool {
     asked.strip_prefix(granted).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn is_granted(env: &Env, uri: &Uri) -> bool {
-    env.vm().extension::<Granted>().0.lock().iter().any(|granted| covers(granted, &uri.text))
+/// If a person gave the app this address or one above it, now or in an earlier run.
+pub(crate) fn is_granted(env: &Env, address: &str) -> bool {
+    env.vm().extension::<Granted>().0.lock().iter().any(|granted| covers(granted, address))
+        || crate::services::grants::kept(env, |granted| covers(granted, address))
 }
 
 const INTERFACE: &str = "android/content/IContentProvider";
@@ -84,6 +88,16 @@ pub(crate) trait Provider: Send + Sync + 'static {
         unsupported(env, "insert", uri)
     }
 
+    /// The same with the wishes that a caller adds to the values.
+    fn insert_with(&self, env: &Env, uri: &Uri, values: Ref, _wishes: Ref) -> Result<Ref, Thrown> {
+        self.insert(env, uri, values)
+    }
+
+    /// Runs several changes that belong together.
+    fn together(&self, _env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
+        changes()
+    }
+
     /// Gives the number of changed rows.
     fn update(&self, env: &Env, uri: &Uri, _values: Ref, _query: &Query) -> Result<i32, Thrown> {
         unsupported(env, "update", uri)
@@ -100,6 +114,16 @@ pub(crate) trait Provider: Send + Sync + 'static {
     /// Opens another form of an item, such as a picture for a film. `None` when the item is there only as it is.
     fn open_as(&self, _env: &Env, _uri: &Uri, _mime: &str) -> Result<Option<Fd>, Thrown> {
         Ok(None)
+    }
+
+    /// An address that finds the item also after its number has changed, when the provider has such ones.
+    fn lasting(&self, _env: &Env, _uri: &Uri) -> Result<Option<String>, Thrown> {
+        Ok(None)
+    }
+
+    /// The item that an address of [`lasting`](Self::lasting) finds now.
+    fn present(&self, _env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        Ok(Some(uri.text.clone()))
     }
 
     /// Runs a method of its own. The answer is a `Bundle` or null.
@@ -121,19 +145,19 @@ pub(crate) struct Query {
     pub columns: Option<Vec<String>>,
     pub selection: Option<String>,
     pub arguments: Vec<String>,
+    /// `GROUP BY` with its columns, and perhaps `HAVING` with a condition.
+    pub group: String,
     pub order: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// The wishes that a provider need not know. The answer names those that it followed.
+    pub honored: Vec<&'static str>,
     /// `MediaStore.MATCH_*` for files that are pending, in the trash, and favourites.
     pub matches: [i64; 3],
 }
 
 fn texts(env: &Env, array: Ref) -> Result<Option<Vec<String>>, Thrown> {
-    if array.is_null() {
-        return Ok(None);
-    }
-    let all = env.elements::<Ref>(array)?;
-    all.iter().map(|t| Ok(java::string(env, t)?.unwrap_or_default())).collect::<Result<_, _>>().map(Some)
+    if array.is_null() { Ok(None) } else { java::strings(env, array).map(Some) }
 }
 
 impl Query {
@@ -162,15 +186,28 @@ impl Query {
         };
         out.selection = text("sql-selection")?;
         out.arguments = list("sql-selection-args")?.unwrap_or_default();
+        let mut group = text("sql-group-by")?;
+        if let Some(columns) = list("group-columns")? {
+            out.honored.push("group-columns");
+            group = Some(columns.join(", "));
+        }
+        if let Some(group) = group.filter(|g| !g.trim().is_empty()) {
+            let having = text("sql-having")?.filter(|h| !h.trim().is_empty());
+            out.group =
+                format!(" GROUP BY {group}{}", having.map_or(String::new(), |h| format!(" HAVING {h}")));
+        }
         out.order = text("sql-sort-order")?;
         if out.order.is_none()
             && let Some(columns) = list("sort-columns")?
         {
+            out.honored.push("sort-columns");
             // `ContentResolver.QUERY_SORT_DIRECTION_DESCENDING`.
             let end = if number("sort-direction")? == Some(1) { " DESC" } else { "" };
             out.order = Some(columns.iter().map(|c| format!("{c}{end}")).collect::<Vec<_>>().join(", "));
         }
         (out.limit, out.offset) = (number("limit")?, number("offset")?);
+        out.honored.extend(out.limit.map(|_| "limit"));
+        out.honored.extend(out.offset.map(|_| "offset"));
         for (to, name) in out.matches.iter_mut().zip(["match-pending", "match-trashed", "match-favorite"]) {
             *to = number(name)?.unwrap_or(0);
         }
@@ -233,8 +270,8 @@ impl Transport {
     fn check(&self, env: &Env, writes: bool, uri: &Uri) -> Result<(), Thrown> {
         let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
         let may = is_from_shell()
-            || crate::session::session(env).app.has_permission(needed)
-            || !writes && is_granted(env, uri);
+            || crate::session::session(env).may(needed)
+            || !writes && is_granted(env, &uri.text);
         if may {
             return Ok(());
         }
@@ -251,10 +288,17 @@ impl Transport {
         self.check(env, true, &uri).map(|()| uri)
     }
 
-    fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
-        let uri = Uri::read(env, uri)?;
+    fn query(&self, env: &Env, _: Ref, address: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
+        let uri = Uri::read(env, address)?;
         self.check(env, false, &uri)?;
-        self.0.query(env, &uri, &Query::read(env, columns, bundle)?)
+        let cursor = self.0.query(env, &uri, &Query::read(env, columns, bundle)?)?;
+        let resolver = batch::resolver(env)?;
+        if !cursor.is_null() && !resolver.is_null() {
+            // Who watches the cursor hears of changes behind this address.
+            let types = "(Landroid/content/ContentResolver;Landroid/net/Uri;)V";
+            env.call::<()>(cursor, "setNotificationUri", types, (resolver, address))?;
+        }
+        Ok(cursor)
     }
 
     fn mime(&self, env: &Env, _: Ref, uri: Ref) -> Result<Option<String>, Thrown> {
@@ -274,15 +318,31 @@ impl Transport {
         self.mime_later(env, Ref::NULL, uri, callback)
     }
 
-    fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
-        self.0.insert(env, &self.to_write(env, uri)?, values)
+    /// Finds the other address of an item with `find`, and sends it to a `RemoteCallback`.
+    fn other_address(
+        &self,
+        env: &Env,
+        uri: Ref,
+        callback: Ref,
+        find: impl FnOnce(&dyn Provider, &Uri) -> Result<Option<String>, Thrown>,
+    ) -> Result<(), Thrown> {
+        let found = find(&*self.0, &Uri::read(env, uri)?)?;
+        let found = found.map_or(Ok(Ref::NULL), |text| Uri::object(env, &text))?;
+        let out = env.new_object("android/os/Bundle", "()V", ())?;
+        let key = env.new_string("result")?;
+        env.call::<()>(out, "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V", (key, found))?;
+        env.call(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
+    }
+
+    fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref, wishes: Ref) -> Result<Ref, Thrown> {
+        self.0.insert_with(env, &self.to_write(env, uri)?, values, wishes)
     }
 
     fn insert_all(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<i32, Thrown> {
         let uri = self.to_write(env, uri)?;
         let mut count = 0;
         for one in env.elements::<Ref>(values)?.iter() {
-            count += i32::from(!self.0.insert(env, &uri, one)?.is_null());
+            count += i32::from(!self.0.insert_with(env, &uri, one, Ref::NULL)?.is_null());
         }
         Ok(count)
     }
@@ -296,7 +356,9 @@ impl Transport {
     }
 
     fn open(&self, env: &Env, _: Ref, uri: Ref, mode: Option<String>) -> Result<Ref, Thrown> {
-        let fd = self.0.open(env, &Uri::read(env, uri)?, mode.as_deref().unwrap_or("r"))?;
+        let (uri, mode) = (Uri::read(env, uri)?, mode.as_deref().unwrap_or("r"));
+        self.check(env, mode.contains('w'), &uri)?;
+        let fd = self.0.open(env, &uri, mode)?;
         file_object(env, fd)
     }
 
@@ -321,6 +383,10 @@ impl Transport {
 
     /// Runs operations one after the other. They ask a `ContentProvider`, and one stands in for this provider.
     fn run_all(&self, env: &Env, _: Ref, _authority: Ref, operations: Ref) -> Result<Ref, Thrown> {
+        self.0.together(env, &mut || Self::run_each(env, operations))
+    }
+
+    fn run_each(env: &Env, operations: Ref) -> Result<Ref, Thrown> {
         let provider = batch::provider(env)?;
         let types = "(Landroid/content/ContentProvider;[Landroid/content/ContentProviderResult;I)\
                      Landroid/content/ContentProviderResult;";
@@ -352,7 +418,6 @@ impl Transport {
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
     let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
-    let same = |_: &T, _: &Env, _: Ref, uri: Ref| uri;
     let service = Service::new(&class, "android/os/Binder", &[INTERFACE], Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)
@@ -368,8 +433,12 @@ fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Th
         .method("getStreamTypes", T::stream_types)
         .method("applyBatch", T::run_all)
         .method("call", T::call)
-        .method("canonicalize", same)
-        .method("uncanonicalize", same)
+        .method("canonicalizeAsync", |t: &T, env: &Env, _: Ref, uri: Ref, callback: Ref| {
+            t.other_address(env, uri, callback, |provider, uri| provider.lasting(env, uri))
+        })
+        .method("uncanonicalizeAsync", |t: &T, env: &Env, _: Ref, uri: Ref, callback: Ref| {
+            t.other_address(env, uri, callback, |provider, uri| provider.present(env, uri))
+        })
         .method("refresh", |_: &T, _: &Env| false)
         // `PackageManager.PERMISSION_GRANTED`: the app has asked for the permission when it got here.
         .method("checkUriPermission", |_: &T, _: &Env| 0)
@@ -390,6 +459,23 @@ pub(crate) fn wait_for_reminders(env: &Env, session: &Arc<Session>) -> Result<()
     }
 }
 
+/// An account is gone, and with it the people and dates that belong to it.
+pub(crate) fn forget_account(
+    env: &Env,
+    session: &Arc<Session>,
+    name: &str,
+    kind: &str,
+) -> Result<(), Thrown> {
+    let has = |file: &str| session.options.profile.join(file).exists();
+    if has(contacts::FILE) {
+        contacts::forget_account(env, session, name, kind)?;
+    }
+    if has(calendar::FILE) {
+        calendar::calendar(env, session)?.forget_account(env, name, kind)?;
+    }
+    Ok(())
+}
+
 /// The providers that run, by their authority.
 #[derive(Default)]
 struct Running(Mutex<HashMap<String, Arc<Global>>>);
@@ -407,10 +493,14 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         "downloads" => publish(env, authority, Box::new(downloads::Downloads::new(env, session)?))?,
         "media" => publish(env, authority, Box::new(media::Media::new(env, session)?))?,
         contacts::AUTHORITY | "contacts" => {
-            publish(env, authority, Box::new(contacts::Contacts::new(env, session)?))?
+            publish(env, authority, Box::new(contacts::contacts(env, session)?))?
         }
         calendar::AUTHORITY => {
             publish(env, authority, Box::new(calendar::Shown(calendar::calendar(env, session)?)))?
+        }
+        _ if single::kind(authority).is_some() => {
+            let Some(single) = single::Single::new(env, session, authority)? else { return Ok(None) };
+            publish(env, authority, Box::new(single))?
         }
         _ if messages::AUTHORITIES.contains(&authority) => {
             publish(env, authority, Box::new(messages::Telephony(messages::messages(env)?)))?
@@ -429,7 +519,8 @@ pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thr
     let known =
         ["settings", DOCUMENTS, "downloads", "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
             .contains(&authority)
-            || messages::AUTHORITIES.contains(&authority);
+            || messages::AUTHORITIES.contains(&authority)
+            || single::kind(authority).is_some();
     if !known && !empty::has(authority) {
         return Ok(None);
     }
@@ -455,8 +546,8 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
         && let Some(component) = app.manifest.providers.iter().find(has)
     {
         super::activity::loading::prepare(env, app.package())?;
-        // The app makes its own provider when it gets no object here.
-        (super::package::info::component(env, &app, component, 0)?, Ref::NULL)
+        let info = super::package::info::component(env, &app, component, 0)?;
+        (info, running(env, authority)?)
     } else if let (Some(info), Some(object)) =
         (system_info(env, authority)?, system(env, session, authority)?)
     {
@@ -469,7 +560,17 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
     let holder = env.new_object("android/app/ContentProviderHolder", text, (info,))?;
     env.set_field(holder, "provider", provider)?;
     env.set_field(holder, "noReleaseNeeded", true)?;
+    // The caller makes the provider itself when it gets none. Without this it waits for another process to do so.
+    java::set_known(env, holder, "mLocal", true)?;
     Ok(holder)
+}
+
+/// The provider of an authority that runs already, or null.
+fn running(env: &Env, authority: &str) -> Result<Ref, Thrown> {
+    let types = "()Landroid/app/ActivityThread;";
+    let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
+    let types = "(Landroid/content/Context;Ljava/lang/String;IZ)Landroid/content/IContentProvider;";
+    env.call(thread, "acquireExistingProvider", types, (Ref::NULL, env.new_string(authority)?, 0, true))
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 //! `DownloadManager`: files that the system fetches for an app. The app writes a row, a thread fills the file, and the row
 //! and a broadcast tell how it went.
 
+mod place;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +52,9 @@ CREATE VIEW IF NOT EXISTS downloads AS SELECT *, _data AS local_filename, mimety
     lastmod AS last_modified_timestamp, current_bytes AS bytes_so_far, 'placeholder' AS local_uri, 'placeholder' AS reason
     FROM rows;
 ";
+
+/// `Downloads.Impl.DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD`: the app has fetched the file itself.
+const OF_APP: i64 = 6;
 
 /// Columns that a request may set.
 const WANTED: [&str; 17] = [
@@ -209,6 +214,23 @@ impl State {
         }
     }
 
+    /// Puts a complete file of a shared folder in the media list, where galleries and players look, and keeps its address.
+    fn list_file(&self, env: &Env, id: i64) -> Result<(), Thrown> {
+        let rows = self.sql(env, "SELECT _data FROM rows WHERE _id = ?", &[Value::Int(id)])?;
+        let path = rows.first().map(|row| row[0].to_text().text().into_owned()).unwrap_or_default();
+        let resolver = super::batch::resolver(env)?;
+        if resolver.is_null() || !place::is_listed(&path) {
+            return Ok(());
+        }
+        let file = env.new_object("java/io/File", "(Ljava/lang/String;)V", (env.new_string(&path)?,))?;
+        let types = "(Landroid/content/ContentResolver;Ljava/io/File;)Landroid/net/Uri;";
+        let address: Ref =
+            env.call_static("android/provider/MediaStore", "scanFile", types, (resolver, file))?;
+        let Some(address) = java::string(env, address)? else { return Ok(()) };
+        let sql = "UPDATE rows SET mediaprovider_uri = ?1, mediastore_uri = ?1, scanned = 1 WHERE _id = ?2";
+        self.sql(env, sql, &[Value::from(address.as_str()), Value::Int(id)]).map(drop)
+    }
+
     /// Runs a download to its end and tells the app.
     fn run(&self, env: &Env, id: i64, stop: &AtomicBool) -> Result<(), Thrown> {
         let status = self.fetch(env, id, stop).unwrap_or_else(|thrown| {
@@ -219,6 +241,13 @@ impl State {
         self.running.lock().remove(&id);
         if stop.load(Ordering::Relaxed) {
             return Ok(());
+        }
+        // The file is there, so the app hears of a success also when the list does not take it.
+        if status == SUCCESS
+            && let Err(thrown) = self.list_file(env, id)
+        {
+            let text = env.describe(env.catch(thrown));
+            self.session.log_error("DownloadManager", &text);
         }
         let values = [Value::Int(status), Value::Int(now()), Value::Int(id)];
         self.sql(env, "UPDATE rows SET status = ?, lastmod = ? WHERE _id = ?", &values)?;
@@ -282,6 +311,32 @@ impl Downloads {
     }
 }
 
+impl Downloads {
+    /// Refuses an app without the network, and a file that the app may not name.
+    fn check_place(&self, env: &Env, values: &[(String, Value)]) -> Result<(), Thrown> {
+        if !self.0.session.may("android.permission.INTERNET") {
+            let text = "INTERNET permission is required to use the download manager";
+            return Err(env.throw("java/lang/SecurityException", text));
+        }
+        let kind = values.iter().find(|(name, _)| name == "destination").map(|(_, value)| value.to_int());
+        let path = match kind {
+            Some(TO_FILE) => {
+                let hint = text_of(values, "hint").unwrap_or_default();
+                let Some(path) = hint.strip_prefix("file://") else {
+                    return Err(env.throw_argument(&format!("Not a file URI: {hint}")));
+                };
+                super::decode(path)
+            }
+            Some(OF_APP) => text_of(values, "_data").unwrap_or_default(),
+            _ => return Ok(()),
+        };
+        if place::may_use(&self.0.session.app, &path) {
+            return Ok(());
+        }
+        Err(env.throw("java/lang/SecurityException", &format!("Unsupported path {path}")))
+    }
+}
+
 impl Provider for Downloads {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         let (condition, values) = Self::condition(uri, query);
@@ -296,6 +351,7 @@ impl Provider for Downloads {
 
     fn insert(&self, env: &Env, _uri: &Uri, values: Ref) -> Result<Ref, Thrown> {
         let values = values_of(env, values)?;
+        self.check_place(env, &values)?;
         let known: Vec<&(String, Value)> =
             values.iter().filter(|(n, _)| WANTED.contains(&n.as_str())).collect();
         let mut names: Vec<&str> = known.iter().map(|(n, _)| n.as_str()).collect();
@@ -323,7 +379,9 @@ impl Provider for Downloads {
                 )?;
             }
         }
-        if !is_done {
+        if is_done {
+            self.0.list_file(env, id)?;
+        } else {
             self.0.start(env, id);
         }
         Uri::object(env, &format!("content://downloads/my_downloads/{id}"))
@@ -389,9 +447,12 @@ impl Provider for Downloads {
                     let key = env.new_string("dir_type")?;
                     java::string(env, env.call(extras, "getString", types, (key,))?)?.or(argument)
                 };
-                let path = format!("{STORAGE}/{}", folder.unwrap_or_else(|| "Download".into()));
+                let folder = folder.unwrap_or_default();
+                if !place::PUBLIC.contains(&folder.as_str()) {
+                    return Err(env.throw_state(&format!("Not one of standard directories: {folder}")));
+                }
                 // A folder that exists is fine.
-                let _ = env.disk(|os| os.mkdirat(AT_FDCWD, &path, 0o770));
+                let _ = env.disk(|os| os.mkdirat(AT_FDCWD, format!("{STORAGE}/{folder}"), 0o770));
             }
             "mediastore_downloads_deleted" | "revoke_mediastore_uri_perms" => {}
             _ => env.vm().note_missing(&format!("downloads provider, method {method}")),

@@ -276,7 +276,7 @@ impl Compiler<'_> {
         }
         let scope = self.scope()?;
         scope.use_aliases = true;
-        scope.aliases = aliases(&core.columns, &outputs);
+        scope.aliases = aliases(&core.columns, &outputs, &scope.starred);
         let mut wheres = Vec::new();
         if let Some(filter) = &core.filter {
             self.expr(filter)?.ex.split_and(&mut wheres);
@@ -393,9 +393,11 @@ impl Compiler<'_> {
     /// The columns of a result, with `*` replaced.
     pub(super) fn result_columns(&mut self, columns: &[ResultColumn]) -> Result<Outputs> {
         let mut out = Outputs::new();
+        let mut starred = Vec::new();
         for column in columns {
             match column {
                 ResultColumn::All(table) => {
+                    let first = out.len();
                     let sources = &self.scope()?.sources;
                     if sources.is_empty() {
                         return Err(Error::sql("no tables specified"));
@@ -413,6 +415,7 @@ impl Compiler<'_> {
                             }),
                         );
                     }
+                    starred.extend(first..out.len());
                     let scope = self.scopes.len() - 1;
                     for (_, value) in &out {
                         let ex = value.ex.clone();
@@ -439,6 +442,7 @@ impl Compiler<'_> {
                 }
             }
         }
+        self.scope()?.starred = starred;
         Ok(out)
     }
 
@@ -498,17 +502,30 @@ fn order_key(ex: Ex, outputs: &[Ex]) -> OrderKey {
     }
 }
 
-fn aliases(columns: &[ResultColumn], outputs: &Outputs) -> Vec<(String, Typed)> {
-    // `*` makes the places of the others unknown, but the names tell which ones have an alias.
-    let names: Vec<&String> = columns
-        .iter()
-        .filter_map(|c| if let ResultColumn::Expr { alias, .. } = c { alias.as_ref() } else { None })
-        .collect();
-    outputs
-        .iter()
-        .filter(|(c, _)| names.contains(&&c.name))
-        .map(|(c, v)| (c.name.clone(), v.clone()))
-        .collect()
+/// The results that have a name of their own: those with an alias, and those behind `*`, which are at `starred`.
+fn aliases(columns: &[ResultColumn], outputs: &Outputs, starred: &[usize]) -> Vec<(String, Typed)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for column in columns {
+        let end = match column {
+            ResultColumn::All(_) => at + run(starred, at),
+            ResultColumn::Expr { alias, .. } => {
+                if let (Some(alias), Some((_, value))) = (alias, outputs.get(at)) {
+                    out.push((alias.clone(), value.clone()));
+                }
+                at += 1;
+                continue;
+            }
+        };
+        out.extend(outputs[at..end].iter().map(|(c, v)| (c.name.clone(), v.clone())));
+        at = end;
+    }
+    out
+}
+
+/// How many places follow each other in `places` from `first` on.
+fn run(places: &[usize], first: usize) -> usize {
+    (first..).take_while(|at| places.contains(at)).count()
 }
 
 fn out_column(name: &str, value: &Typed, type_name: Option<String>) -> OutColumn {
