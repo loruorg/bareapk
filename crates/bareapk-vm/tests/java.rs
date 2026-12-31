@@ -108,12 +108,15 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let broken: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut keeper = None;
     if let Some(jit) = &mode.jit {
-        let list = broken.clone();
+        let (list, next) = (broken.clone(), jit.report.clone());
         let report = move |r: Report| {
             if let Err(Refused::Failed(why)) = &r.result
                 && why.contains("panicked")
             {
-                list.lock().unwrap().push(r.method);
+                list.lock().unwrap().push(r.method.clone());
+            }
+            if let Some(next) = &next {
+                next(r);
             }
         };
         let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
