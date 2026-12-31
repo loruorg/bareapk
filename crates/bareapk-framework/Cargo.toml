@@ -13,7 +13,7 @@ keywords = ["android", "framework", "binder", "services", "runtime"]
 categories = ["emulators"]
 
 [features]
-default = ["browser", "code", "discovery", "gl", "jit"]
+default = ["browser", "code", "discovery", "gl", "jit", "pdf", "shell", "tls"]
 # Web pages in a browser of the computer.
 browser = ["pages", "bareapk-web/browser"]
 # Machine code of apps: libraries and programs.
@@ -24,6 +24,12 @@ discovery = ["dep:mdns-sd"]
 gl = ["dep:bareapk-gl", "code"]
 # The compiler for Java code. The interpreter runs everything without it.
 jit = ["dep:bareapk-jit"]
+# Documents in PDF.
+pdf = ["dep:bareapk-pdf"]
+# The commands of the shell.
+shell = ["bareapk-shell/commands"]
+# Connections with TLS.
+tls = ["bareapk-vm/tls"]
 # Web pages. Without a browser, the small engine shows them.
 pages = ["dep:bareapk-web"]
 
@@ -37,7 +43,7 @@ bareapk-media.workspace = true
 bareapk-mem.workspace = true
 bareapk-native = { workspace = true, optional = true }
 bareapk-os.workspace = true
-bareapk-pdf.workspace = true
+bareapk-pdf = { workspace = true, optional = true }
 bareapk-shell.workspace = true
 bareapk-sql.workspace = true
 bareapk-vm.workspace = true

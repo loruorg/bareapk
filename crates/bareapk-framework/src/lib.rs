@@ -5,7 +5,14 @@
 
 // What only a missing part uses stays in the core, so that the parts need no names of each other in it.
 #![cfg_attr(
-    not(all(feature = "code", feature = "discovery", feature = "gl", feature = "jit", feature = "pages")),
+    not(all(
+        feature = "code",
+        feature = "discovery",
+        feature = "gl",
+        feature = "jit",
+        feature = "pages",
+        feature = "pdf"
+    )),
     allow(dead_code)
 )]
 
