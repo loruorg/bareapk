@@ -16,7 +16,8 @@ pub(super) fn prepare(folder: &Path) -> std::io::Result<()> {
     let file = folder.join("Preferences");
     let old = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
     let mut all: Map<String, Value> = old.unwrap_or_default();
-    let is_changed = [allow_cookies(&mut all), answer_links(&mut all)].contains(&true);
+    let is_changed =
+        [allow_cookies(&mut all), answer_links(&mut all), connect_late(&mut all)].contains(&true);
     if !is_changed {
         return Ok(());
     }
@@ -53,6 +54,19 @@ fn answer_links(all: &mut Map<String, Value>) -> bool {
     true
 }
 
+/// The browser connects to the server of a page while the app still thinks about its request. An app that answers by itself, or
+/// that takes the address over, wants no connection.
+fn connect_late(all: &mut Map<String, Value>) -> bool {
+    /// Never, on no kind of network.
+    const NEVER: u32 = 2;
+    let mut net = all.get("net").and_then(Value::as_object).cloned().unwrap_or_default();
+    if net.insert("network_prediction_options".into(), NEVER.into()) == Some(NEVER.into()) {
+        return false;
+    }
+    all.insert("net".into(), net.into());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +85,12 @@ mod tests {
         let handlers = read()["custom_handlers"]["registered_protocol_handlers"].clone();
         assert_eq!(handlers[0]["url"], format!("{LINKS}%s"));
         assert_eq!(handlers.as_array().unwrap().len(), PROGRAMS.len());
+        assert_eq!(read()["net"]["network_prediction_options"], 2);
+        // The second time, there is nothing to write.
+        std::fs::remove_file(&file).unwrap();
+        prepare(folder.path()).unwrap();
+        let first = std::fs::metadata(&file).unwrap().modified().unwrap();
+        prepare(folder.path()).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), first);
     }
 }
