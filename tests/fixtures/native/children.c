@@ -168,6 +168,8 @@ static void files(void) {
     snprintf(a, sizeof a, "%d", kept);
     snprintf(b, sizeof b, "%d", closed);
     say("files: %s\n", wait_for(START("p", "files", a, b)));
+    close(kept);
+    close(closed);
     int in[2], out[2];
     if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC)) return;
     pid_t pid = fork();
