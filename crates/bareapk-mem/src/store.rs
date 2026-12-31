@@ -105,7 +105,8 @@ fn finish(file: File, partial: PathBuf, path: PathBuf) {
     work();
 }
 
-#[cfg(test)]
+// The files of a program in a browser are made by `bareapk-os`.
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use std::time::{Duration, Instant};
 

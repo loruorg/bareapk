@@ -1,18 +1,22 @@
 //! The processor types that the device of a session names.
 
-use bareapk_native::Abi;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use crate::session::Session;
 
 const BUILD: &str = "android/os/Build";
 
+/// True for a type with addresses of 64 bits. All of them have the number in their name, and no other type has it.
+pub(crate) fn is_wide(abi: &str) -> bool {
+    abi.contains("64")
+}
+
 /// The types of the device in their order, but the one of the app first. A phone that has the app is of this type, and some
 /// apps look for their libraries under the first one. An app of 32 bits sees the 64-bit types of its phone before its own.
 pub(crate) fn own_first(abis: &[String], own: Option<&str>) -> Vec<String> {
     let mut abis = abis.to_vec();
     if let Some(at) = abis.iter().position(|abi| Some(abi.as_str()) == own)
-        && Abi::from_name(&abis[at]).is_some_and(Abi::is_wide)
+        && is_wide(&abis[at])
     {
         abis[..=at].rotate_right(1);
     }

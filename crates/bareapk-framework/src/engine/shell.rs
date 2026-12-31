@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
@@ -373,7 +372,7 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::FEATURES.iter().map(|name| (*name).to_owned()).collect()
+        package::features().map(str::to_owned).collect()
     }
 
     fn keyboards(&self) -> Vec<String> {
@@ -406,10 +405,7 @@ impl Device for Runtime {
     }
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
-        let Executable { path, arguments, environment, folder, files, user } = program;
-        let call = Call { path, arguments, environment };
-        let program = Program { call, folder, files: files.to_vec(), user };
-        let pid = programs::start(&self.vm, program)?;
+        let pid = crate::code::programs::start(&self.vm, program)?;
         let os = self.vm.os().clone();
         let _hooked = stopper.then(move || {
             // It can have ended a moment ago.

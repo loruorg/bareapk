@@ -1,6 +1,6 @@
-//! Guest memory as system calls see it: every address may be wrong, and a wrong one is `EFAULT`.
+//! Memory of the app as system calls see it: every address may be wrong, and a wrong one is `EFAULT`.
 
-use bareapk_os::{Errno, Result, fault, window};
+use crate::{Errno, Result, fault, window};
 
 /// Plain data without padding that matters: any bytes are a valid value.
 ///

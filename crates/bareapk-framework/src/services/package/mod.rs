@@ -36,7 +36,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-pub(crate) const FEATURES: [&str; 22] = [
+const FEATURES: [&str; 22] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -61,8 +61,12 @@ pub(crate) const FEATURES: [&str; 22] = [
     "android.software.webview",
 ];
 
+pub(crate) fn features() -> impl Iterator<Item = &'static str> {
+    FEATURES.into_iter().filter(|name| cfg!(feature = "pages") || *name != "android.software.webview")
+}
+
 pub(crate) fn has_feature(name: &str) -> bool {
-    FEATURES.contains(&name)
+    features().any(|own| own == name)
 }
 
 /// OpenGL ES 3.2.
@@ -410,8 +414,8 @@ impl Packages {
     }
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
-        let gl = [None];
-        let names = FEATURES.iter().copied().map(Some).chain(gl);
+        let gl = cfg!(feature = "gl").then_some(None);
+        let names = features().map(Some).chain(gl);
         let list = java::list(env, names, |name| {
             info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
         })?;
