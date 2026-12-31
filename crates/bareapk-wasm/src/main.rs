@@ -33,9 +33,10 @@ fn main() -> std::process::ExitCode {
         ["files"] => check::files(),
         ["java", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, false),
         ["harried", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, true),
-        ["image", platform] => image::run(platform.as_ref()),
+        ["image", platform] => image::run(platform.as_ref(), None),
+        ["image", platform, list] => image::run(platform.as_ref(), Some(list.as_ref())),
         ["session"] => session::run(),
-        _ => Err("usage: session, files, image PLATFORM, or java|harried PLATFORM FOLDER CLASS with programs.dex in FOLDER".into()),
+        _ => Err("usage: session, files, image PLATFORM [LIST], or java|harried PLATFORM FOLDER CLASS with programs.dex in FOLDER".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
