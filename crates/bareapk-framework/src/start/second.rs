@@ -14,16 +14,29 @@ use crate::{compiler, launch};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Bytes that a second runtime may keep for itself while it has nothing to do.
-const MOST_AT_REST: usize = 5 << 20;
+const MOST_AT_REST: isize = 5 << 20;
 
 /// Bytes that no other process has, also those that the system has put into its swap file.
-fn own_memory() -> usize {
+fn own_memory() -> isize {
     let text = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
     let field = |name| {
         let line = text.lines().find_map(|line| line.strip_prefix(name))?;
-        line.split_whitespace().next()?.parse::<usize>().ok()
+        line.split_whitespace().next()?.parse::<isize>().ok()
     };
     (field("Private_Dirty:").unwrap() + field("Swap:").unwrap_or(0)) << 10
+}
+
+/// The same when no thread gives memory back any more: free pages go to the system some time after their last use.
+fn settled_memory() -> isize {
+    let mut last = own_memory();
+    wait_until("the memory does not settle", || {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = own_memory();
+        let is_steady = (now - last).abs() < 64 << 10;
+        last = now;
+        is_steady
+    });
+    last
 }
 
 fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
@@ -69,7 +82,7 @@ fn a_second_runtime_is_small() {
     eprintln!("the first one: {time}, {} KB in this process", own_memory() >> 10);
 
     // The later ones find the files in the memory of the computer and their code in its caches, as in an app that runs.
-    for round in 0..3 {
+    for round in 0..5 {
         let child = Child {
             command_line: vec!["com.bareapk.test:other".into()],
             environment: os.environment().to_vec(),
@@ -79,18 +92,19 @@ fn a_second_runtime_is_small() {
         };
         let (kernel, tell_end) = os.child(child).unwrap();
         let options = Options { os: kernel.clone(), ..options.clone() };
-        let before = own_memory();
-        let grown = || own_memory().saturating_sub(before);
+        let before = first.blocking(settled_memory);
         let work = || {
             kernel.become_main_thread();
             let (env, keeper, time) = start(options);
-            let at_main = grown();
+            let at_main = own_memory() - before;
             env.collect_garbage();
             let vm = env.vm().clone();
             env.blocking(|| {
+                let awake = settled_memory() - before;
                 wait_until("the runtime does not fall asleep", || vm.sleep(|| ()).is_some());
-                let at_rest = grown();
-                eprintln!("round {round}: {time}, {} KB, at rest {} KB", at_main >> 10, at_rest >> 10);
+                let at_rest = settled_memory() - before;
+                let [at_main, awake, asleep] = [at_main, awake, at_rest].map(|bytes| bytes >> 10);
+                eprintln!("round {round}: {time}, {at_main} KB, later {awake} KB, asleep {asleep} KB");
                 assert!(at_rest < MOST_AT_REST, "{at_rest} bytes");
             });
             drop((env, keeper));
@@ -106,6 +120,7 @@ fn a_second_runtime_is_small() {
             let thread = std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, work).unwrap();
             first.blocking(|| thread.join().unwrap());
         });
-        eprintln!("round {round}: {} KB stay after its end", grown() >> 10);
+        let left = first.blocking(settled_memory) - before;
+        eprintln!("round {round}: {} KB stay after its end", left >> 10);
     }
 }
