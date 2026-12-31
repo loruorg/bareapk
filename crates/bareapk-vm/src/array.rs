@@ -108,6 +108,8 @@ impl<T: JavaType> Elements<'_, T> {
     /// # Safety
     /// No thread writes to the array while the slice exists.
     pub unsafe fn as_slice(&self) -> &[T] {
+        // A slice can go to the system.
+        self.env.vm().bring_back(self.data.cast(), self.len * size_of::<T>());
         // SAFETY: the elements are in the heap, and the caller keeps writers away.
         unsafe { std::slice::from_raw_parts(self.data.cast(), self.len) }
     }
@@ -122,6 +124,7 @@ impl<T: JavaType> Elements<'_, T> {
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
         assert!(T::LETTER != b'L', "references are stored one by one");
+        self.env.vm().bring_back(self.data.cast(), self.len * size_of::<T>());
         // SAFETY: the elements are in the heap, and the caller has them alone.
         unsafe { std::slice::from_raw_parts_mut(self.data.cast(), self.len) }
     }

@@ -251,6 +251,8 @@ impl Env {
         let count = self.load_at::<i32>(s, STRING_COUNT, Relaxed) as u32;
         let len = (count >> 1) as usize;
         let p = self.at(s.offset() + STRING_DATA);
+        // The text can go to the system.
+        self.vm().bring_back(p, len << (count & 1));
         // SAFETY: a string has `count >> 1` units behind its header, and they do not change.
         unsafe {
             if count & 1 == 0 {

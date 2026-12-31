@@ -311,7 +311,7 @@ impl Drop for Vm {
     fn drop(&mut self) {
         self.heap.activity.stop();
         // What lies in packed pages is dropped, too.
-        self.unpack();
+        self.bring_all_back();
     }
 }
 
