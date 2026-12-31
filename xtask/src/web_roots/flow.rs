@@ -241,7 +241,9 @@ fn rest(
     let low = checker.get_control_frame(0)?.height;
     let height = checker.operand_stack_height() as usize;
     let ty = |at: usize| checker.get_operand_type(height - 1 - at).flatten();
-    let wait = |at: usize| Some(Waiting { at: at as u32, ty: ty(at)?, origin: values.operand(at), can_refer: false });
+    let wait = |at: usize| {
+        Some(Waiting { at: at as u32, ty: ty(at)?, origin: values.operand(at), can_refer: false })
+    };
     let rest: Vec<Waiting> = (low..height.checked_sub(taken)?).map(wait).collect::<Option<_>>()?;
     let taken = (height - taken..height).map(ty).collect::<Option<_>>()?;
     (!rest.is_empty()).then_some(Save { op, taken, rest })

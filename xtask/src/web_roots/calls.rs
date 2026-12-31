@@ -65,7 +65,9 @@ impl Calls {
         // function to two that do the same, and then the name can be that of the other. So one that calls a function of these
         // crates counts too.
         let is_own = |f: usize| match module.names.get(&(f as u32)) {
-            Some(name) => owners.is_empty() || owners.iter().any(|o| name.contains(&format!("{}{o}", o.len()))),
+            Some(name) => {
+                owners.is_empty() || owners.iter().any(|o| name.contains(&format!("{}{o}", o.len())))
+            }
             None => true,
         };
         let mut keeps: Vec<bool> = (0..count).map(is_own).collect();

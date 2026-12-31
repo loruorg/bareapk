@@ -101,7 +101,13 @@ pub(crate) fn convert(wasm: &[u8], lowest: &str, owners: &[&str]) -> Result<(Vec
         report.keeping += usize::from(changes);
         let mut checker = function.into_validator(allocations);
         let new = if changes {
-            let flow = flow::read(&module, &calls, &body, &mut checker, (module.type_of(index).params().len(), stack_pointer))?;
+            let flow = flow::read(
+                &module,
+                &calls,
+                &body,
+                &mut checker,
+                (module.type_of(index).params().len(), stack_pointer),
+            )?;
             body::write(raw, &flow, module.type_of(index), &module.types, stack_pointer)?
         } else {
             None

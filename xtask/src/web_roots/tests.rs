@@ -80,11 +80,12 @@ fn two_references_in_one_number() {
 #[test]
 fn four_references_in_a_vector() {
     let seen = run(
-        r#"(func (export "test") (param i32) (result i32) (local $four v128)
-            (local.set $four (v128.const i32x4 0xa1 0xa2 0xa3 0xa4))
+        r#"(data (i32.const 64) "\a1\00\00\00\a2\00\00\00\a3\00\00\00\a4\00\00\00")
+        (func (export "test") (param i32) (result i32) (local $four v128)
+            (local.set $four (v128.load (local.get 0)))
             (call $with_registers)
             (i32x4.extract_lane 3 (local.get $four)))"#,
-        0,
+        64,
         0xa4,
     );
     assert!(has(&seen[0], &[0xa1, 0xa2, 0xa3, 0xa4]), "{seen:x?}");
@@ -114,9 +115,10 @@ fn operands_that_wait() {
 /// The value changes in each round, and each way out of the function brings the stack pointer back.
 #[test]
 fn rounds_and_ways_out() {
-    let functions = r#"(func (export "test") (param $n i32) (result i32) (local $i i32) (local $sum i32)
+    let functions = r#"(data (i32.const 64) "\00\01\00\00")
+        (func (export "test") (param $n i32) (result i32) (local $i i32) (local $sum i32)
             (loop $again
-                (local.set $sum (i32.add (local.get $sum) (i32.const 0x100)))
+                (local.set $sum (i32.add (local.get $sum) (i32.load (i32.const 64))))
                 (call $with_registers)
                 (if (i32.eq (local.get $n) (i32.const 77)) (then (return (i32.const 1))))
                 (br_if 1 (i32.const 2) (i32.eq (local.get $n) (i32.const 78)))
