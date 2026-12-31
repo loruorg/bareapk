@@ -328,7 +328,7 @@ fn real(t: &Thread, kind: u64, new: Option<u64>, old: u64) -> Result<Answer> {
     };
     let timers = &t.process().timers;
     let left = timers.with(REAL as u64, |timer| timer.left(t.os()));
-    let left = left.map_or(Ok([0; 2]), |left| left)?;
+    let left = left.unwrap_or(Ok([0; 2]))?;
     if let Some([interval, value]) = new {
         let next = (value != 0).then_some(t.os().clock_gettime(CLOCK)?.saturating_add(value));
         let timer =
