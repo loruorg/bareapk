@@ -1,8 +1,8 @@
 //! Memory pages of the host.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::sync::atomic::AtomicBool;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The page size of the host, at least that of the processor.

@@ -131,8 +131,9 @@ pub fn write(env: &Env, methods: &[&'static Method], seen: &HashMap<u32, Arc<Fee
         calls.sort_unstable_by_key(|c| c.0);
         for (path, classes) in calls.into_iter().filter(|c| !c.1.is_empty()) {
             let mut line = format!("  {}", path[0].1);
-            let inner =
-                path[1..].iter().map(|(number, pc)| Some((env.method_numbered(*number).filter(|m| is_plain(m))?, pc)));
+            let inner = path[1..]
+                .iter()
+                .map(|(number, pc)| Some((env.method_numbered(*number).filter(|m| is_plain(m))?, pc)));
             for step in inner.collect::<Option<Vec<_>>>().into_iter().flatten() {
                 let (m, pc) = step;
                 let _ = write!(line, " {}->{}{}@{pc}", descriptor(m.class()), m.name(), m.descriptor());
