@@ -15,7 +15,7 @@ use super::Runtime;
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
-use crate::services::input_method;
+use crate::services::{input_method, package};
 use crate::services::provider::{Uri, as_shell, settings};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
@@ -308,6 +308,10 @@ impl Device for Runtime {
             settings::changed(env, &table, &name)?;
             if is_keyboard { input_method::keyboards(env).changed(env) } else { Ok(()) }
         });
+    }
+
+    fn features(&self) -> Vec<String> {
+        package::FEATURES.iter().map(|name| (*name).to_owned()).collect()
     }
 
     fn keyboards(&self) -> Vec<String> {

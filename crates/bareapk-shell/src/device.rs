@@ -162,6 +162,11 @@ pub trait Device: Send + Sync {
     /// Sets a value, or removes it.
     fn set_setting(&self, table: &str, name: &str, value: Option<&str>);
 
+    /// What the device can do, by the names that apps ask for.
+    fn features(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The keyboards that the app has, as `package/.Class`.
     fn keyboards(&self) -> Vec<String> {
         Vec::new()

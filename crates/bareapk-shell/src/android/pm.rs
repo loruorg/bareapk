@@ -123,7 +123,7 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
         }
         "get-max-users" => env.print("Maximum supported users: 1\n").map(|()| 0),
         "has-feature" => {
-            let has = plain.first().is_some_and(|f| FEATURES.contains(f));
+            let has = plain.first().is_some_and(|wanted| env.device.features().iter().any(|f| f == *wanted));
             env.print(format!("{has}\n"))?;
             Ok(i32::from(!has))
         }
@@ -169,14 +169,6 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
     }
 }
 
-const FEATURES: [&str; 5] = [
-    "android.hardware.touchscreen",
-    "android.hardware.touchscreen.multitouch",
-    "android.hardware.wifi",
-    "android.hardware.screen.portrait",
-    "android.hardware.screen.landscape",
-];
-
 /// Path of the first APK of a package.
 fn base(app: &App) -> &str {
     app.apks.first().map_or("", String::as_str)
@@ -217,7 +209,7 @@ fn list(env: &Env, what: &str, words: &[&str]) -> Done {
                 out += &(line + "\n");
             }
         }
-        "features" => out = FEATURES.iter().map(|f| format!("feature:{f}\n")).collect(),
+        "features" => out = env.device.features().iter().map(|f| format!("feature:{f}\n")).collect(),
         "users" => out = "Users:\n\tUserInfo{0:Owner:c13} running\n".into(),
         "permissions" => {
             out = app.permissions.iter().map(|(name, _)| format!("permission:{name}\n")).collect();

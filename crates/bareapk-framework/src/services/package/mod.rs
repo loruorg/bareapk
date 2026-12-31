@@ -31,7 +31,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 22] = [
+pub(crate) const FEATURES: [&str; 22] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",

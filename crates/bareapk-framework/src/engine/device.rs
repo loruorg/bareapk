@@ -173,6 +173,10 @@ impl Device for App {
         self.runtime().set_setting(table, name, value);
     }
 
+    fn features(&self) -> Vec<String> {
+        Device::features(&self.runtime())
+    }
+
     fn keyboards(&self) -> Vec<String> {
         Device::keyboards(&self.runtime())
     }
