@@ -20,6 +20,13 @@ module BareAPK
       act("screenshot")
     end
 
+    # The icon of the app or of one of its shortcuts, as a picture.
+    # @param shortcut [String] ID of a shortcut, for its icon. One without an icon has that of the app.
+    # @param size [Integer] Width and height in pixels, at most 1024.
+    def icon(shortcut: nil, size: nil)
+      act("icon", shortcut: shortcut, size: size)
+    end
+
     # All views on the screen with class, id, text, state and bounds. The top window comes last.
     def view_tree
       act("view_tree")

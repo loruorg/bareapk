@@ -19,5 +19,9 @@ class WheelHook(BuildHookInterface):  # type: ignore[type-arg]
         target = folder / Path(program).name
         shutil.copy2(program, target)
         target.chmod(0o755)
+        # The licenses of what is in the program go with it.
+        licenses = Path(program).with_name("THIRD-PARTY.txt")
+        if licenses.is_file():
+            shutil.copy2(licenses, folder)
         build_data["pure_python"] = False
         build_data["tag"] = f"py3-none-{os.environ['BAREAPK_WHEEL_PLATFORM']}"

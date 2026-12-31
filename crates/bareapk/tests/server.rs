@@ -76,7 +76,7 @@ impl Drop for Server {
 fn an_app_from_start_to_stop() {
     let server = Server::start();
     let (status, app) =
-        server.json("POST", "/v1/apps", json!({ "apk": server.apk(), "width": 720, "height": 1280 }));
+        server.json("POST", "/v1/apps", json!({ "apk": server.apk(), "width": 720, "height": 1280, "fixed_screen": true, "follow_theme": true, "host_notifications": true }));
     assert_eq!((status, &app["package"]), (201, &json!("com.bareapk.test")), "{app}");
     let path = format!("/v1/apps/{}", app["id"].as_str().unwrap());
     assert_eq!(server.json("GET", "/v1/apps", Value::Null).1.as_array().unwrap().len(), 1);
@@ -89,6 +89,14 @@ fn an_app_from_start_to_stop() {
     assert_eq!(found[0]["text"], "Taps: 2");
     let (status, png) = server.call("POST", &format!("{path}/screenshot"), Value::Null);
     assert!(status == 200 && png.starts_with(b"\x89PNG"));
+    let icon = |arguments: Value| {
+        let (status, png) = server.call("POST", &format!("{path}/icon"), arguments);
+        assert!(status == 200 && png.starts_with(b"\x89PNG"));
+        // The width in the header of the file.
+        u32::from_be_bytes(png[16..20].try_into().unwrap())
+    };
+    assert_eq!(icon(Value::Null), 192);
+    assert_eq!(icon(json!({ "size": 64, "shortcut": "new" })), 32);
     assert_eq!(server.json("POST", &format!("{path}/tap"), json!({ "selector": "id=count", "x": 1 })).0, 400);
     assert_eq!(server.json("POST", &format!("{path}/no_such_action"), Value::Null).0, 404);
     assert_eq!(server.call("DELETE", &path, Value::Null).0, 204);
