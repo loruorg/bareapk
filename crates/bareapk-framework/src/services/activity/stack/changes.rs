@@ -20,7 +20,6 @@ const ASSETS_CHANGED: i32 = i32::MIN;
 const SCREEN_LAYOUT: i32 = 0x100;
 const SCREEN_SIZE: i32 = 0x400;
 const SMALLEST_SCREEN_SIZE: i32 = 0x800;
-const DENSITY: i32 = 0x1000;
 
 /// What an activity has to hear about changes of the device.
 #[derive(Default)]
@@ -112,36 +111,6 @@ impl Stack {
         Ok(())
     }
 
-    /// Gives the app a screen for a window of this size and density. An app keeps its density when an activity would be made
-    /// again for another one. Then its screen has fewer or more pixels than the window, and everything in it the right size.
-    pub fn fit_window(&self, env: &Env, width: u32, height: u32, density: u32) -> Result<(), Thrown> {
-        let present = self.session.device.state().display.density;
-        let density_stays = density != present && !self.all_take(env, DENSITY)?;
-        let screen = if density_stays {
-            (rescaled(width, density, present), rescaled(height, density, present), present)
-        } else {
-            (width, height, density)
-        };
-        self.change_device(env, move |state| {
-            (state.display.width, state.display.height, state.display.density) = screen;
-        })
-    }
-
-    /// Whether every activity that lives takes a change by itself, also those that nobody sees now.
-    fn all_take(&self, env: &Env, change: i32) -> Result<bool, Thrown> {
-        let infos: Vec<_> = {
-            let records = self.records.lock();
-            let made = records.list.iter().filter(|r| r.state != State::Waiting && !r.finishing);
-            made.map(|r| r.info.clone()).collect()
-        };
-        for info in infos {
-            if taken_by(env, info.get(env))? & change == 0 {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     /// Starts the stopped activities again that can be seen through those above them.
     pub(super) fn uncover(&self, env: &Env) -> Result<(), Thrown> {
         let seen: Vec<u64> = {
@@ -203,25 +172,7 @@ impl Stack {
 ///
 /// The screen of a phone gets another size only when somebody turns it, and then its layout and its shorter side stay. A
 /// window changes all three together. So an activity that takes another size takes these too: many games name only the size.
-fn taken_by(env: &Env, info: Ref) -> Result<i32, Thrown> {
+pub(super) fn taken_by(env: &Env, info: Ref) -> Result<i32, Thrown> {
     let takes: i32 = env.call(info, "getRealConfigChanged", "()I", ())?;
     Ok(if takes & SCREEN_SIZE == 0 { takes } else { takes | SCREEN_LAYOUT | SMALLEST_SCREEN_SIZE })
-}
-
-/// Pixels of one density in another one.
-fn rescaled(pixels: u32, from: u32, to: u32) -> u32 {
-    let (pixels, from, to) = (u64::from(pixels), u64::from(from.max(1)), u64::from(to));
-    ((pixels * to + from / 2) / from).clamp(1, i32::MAX as u64) as u32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::rescaled;
-
-    #[test]
-    fn a_length_keeps_its_size() {
-        assert_eq!((rescaled(822, 320, 160), rescaled(411, 160, 320)), (411, 822));
-        assert_eq!((rescaled(1001, 320, 480), rescaled(3, 960, 72)), (1502, 1));
-        assert_eq!(rescaled(u32::MAX, 1, u32::MAX), i32::MAX as u32);
-    }
 }

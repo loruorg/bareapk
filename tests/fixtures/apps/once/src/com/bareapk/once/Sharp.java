@@ -5,11 +5,16 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.View;
 
 /** Takes another density by itself. */
 public class Sharp extends Activity {
     String name() {
         return "sharp";
+    }
+
+    View content() {
+        return new View(this);
     }
 
     final void say(String text) {
@@ -28,6 +33,7 @@ public class Sharp extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        setContentView(content());
         sayScreen("onCreate");
     }
 

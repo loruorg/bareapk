@@ -226,9 +226,9 @@ pub enum Request {
         /// Density in dots per inch.
         density: u32,
     },
-    /// The window of the host has this size and density now. The app gets them, but its density changes only when each of its
-    /// activities says that it takes such a change by itself. Otherwise a running app keeps its density, and the window scales
-    /// the picture: the density of a phone never changes, and some games end when it does.
+    /// The window of the host has this size and density now. The app gets both, and its activities are made again when they do not
+    /// take another density by themselves. But a game that would be made again keeps its density, and the window scales the
+    /// picture: many games end then.
     FitWindow {
         /// Width in pixels.
         width: u32,
