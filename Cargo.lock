@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-vulkan"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ash",
  "parking_lot 0.13.0",
