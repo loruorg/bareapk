@@ -5,6 +5,3 @@
 export type Mode = "recording" | "engine" | "stand-in";
 
 export const mode: Mode = "engine";
-
-/** The visitor can open an APK of their own. It is off until an app that cannot run here always says why. */
-export const takesFiles: boolean = false;

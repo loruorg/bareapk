@@ -1,7 +1,6 @@
 ---
 import { cube } from "../data/cube";
 import { atOnce } from "../demo/host/download.ts";
-import { takesFiles } from "../demo/mode";
 import { FOLDER, offer } from "../demo/pack";
 import { readyText } from "../demo/texts";
 
@@ -9,7 +8,6 @@ interface Props {
   standIn: boolean;
 }
 const { standIn } = Astro.props;
-const files = takesFiles || standIn;
 const pack = standIn ? undefined : offer(cube.id);
 const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum + part.wire, 0) : 0;
 ---
@@ -18,6 +16,7 @@ const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum
 <div class="demo" id="demo" data-stand-in={standIn} hidden>
   <div class="act">
     <button class="button" type="button" data-demo="main">Run {cube.name} here</button>
+    <button class="plain" type="button" data-demo="choose">Open your own APK</button>
     <button class="button" type="button" data-demo="stop" hidden>Stop</button>
     <button class="plain" type="button" data-demo="back" hidden>Back key</button>
   </div>
@@ -25,16 +24,14 @@ const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum
   <p role="status" data-demo="say">{pack && readyText(size)}</p>
   <a class="plain" href="/docs/install" data-demo="install" hidden>Install BareAPK</a>
   <p data-demo="own">
-    <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle under the{" "}
-    {cube.license} license.
-    {files && (
-      <>
-        Or <button class="plain" type="button" data-demo="choose">open an APK of yours</button><span class="drop">, or drop it on this page</span>.
-      </>
-    )}
+    <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle ({cube.license}).{" "}
+    {pack && <a href="/licenses">Licenses and sources</a>}
   </p>
-  {pack && <p data-demo="papers"><a href="/licenses">Licenses and sources</a> of the files that it loads</p>}
-  {files && <input type="file" accept=".apk,application/vnd.android.package-archive" data-demo="file" hidden />}
+  <p data-demo="note">
+    Your own APK stays in this browser<span class="drop">, also when you drop it on the phone</span>. Small apps run best.
+    There is no network, no native code and no web pages here.
+  </p>
+  <input type="file" accept=".apk,application/vnd.android.package-archive" data-demo="file" hidden />
 </div>
 
 {pack && (
@@ -71,6 +68,13 @@ const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum
     min-height: 3.75rem;
     padding: 0 1.9rem;
     font-size: 1.25rem;
+  }
+  @media (max-width: 22rem) {
+    .demo .button {
+      padding: 0 1.2rem;
+      font-size: 1.125rem;
+      white-space: nowrap;
+    }
   }
   .demo p {
     font-size: 1.0625rem;
