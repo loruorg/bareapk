@@ -189,7 +189,8 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
 pub(crate) fn libraries_of_program(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let guest = tables(vm);
     let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
-    let android = misc::register(looper::register(fonts::register(buffer::register(library("libandroid.so")))));
+    let android =
+        misc::register(looper::register(fonts::register(buffer::register(library("libandroid.so")))));
     [android, buffer::register(library("libnativewindow.so"))].map(|l| l.library).into()
 }
 

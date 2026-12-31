@@ -24,7 +24,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 222 => {
                     let (prot, flags) = (a[2] as i32, a[3] as i32);
                     let fixed = flags & MAP_FIXED != 0;
-                    if fixed && is_kept {
+                    if fixed && !t.can_replace(at, len, flags) {
                         return Err(Errno::ENOMEM);
                     }
                     let had_code = fixed && process.code_in(a[0], a[1]);

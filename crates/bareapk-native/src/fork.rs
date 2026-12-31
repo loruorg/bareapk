@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use bareapk_os::abi::{MAP_ANONYMOUS, MAP_PRIVATE};
 use bareapk_os::{ChildEnd, Errno, Os, Result, Task, fault};
 
 use memory::Kept;
@@ -174,6 +175,16 @@ impl Thread {
     pub(crate) fn keeps(&self, at: usize, len: usize) -> bool {
         let kept = self.fork.as_ref().and_then(|f| f.kept.as_ref());
         kept.is_some_and(|k| k.has(at, at.saturating_add(len)))
+    }
+
+    /// True when the child can put new memory there: it is its own, or that of the parent can come back.
+    pub(crate) fn can_replace(&self, at: usize, len: usize, flags: i32) -> bool {
+        let kept = self.fork.as_ref().and_then(|f| f.kept.as_ref());
+        let is_plain = flags & (MAP_ANONYMOUS | MAP_PRIVATE) == MAP_ANONYMOUS | MAP_PRIVATE;
+        kept.is_none_or(|k| {
+            let end = at.saturating_add(len);
+            !k.has(at, end) || is_plain && k.gives_way(at, end)
+        })
     }
 
     /// True when the child has had its time.

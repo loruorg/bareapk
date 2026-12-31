@@ -4,7 +4,7 @@
 //! the heap and the variables of the shell as its own. So a program that has only one thread keeps the contents of its memory at
 //! `fork`, and gets them back when the child has ended or starts a program.
 
-use bareapk_os::abi::{GUEST_PAGE, PROT_READ, PROT_WRITE};
+use bareapk_os::abi::{GUEST_PAGE, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, PROT_NONE, PROT_READ, PROT_WRITE};
 use bareapk_os::{Area, fault};
 
 use crate::process::Process;
@@ -23,6 +23,11 @@ pub(super) struct Kept {
 /// Memory that the child can change, and that others do not see.
 fn is_own(a: &Area) -> bool {
     a.prot & (PROT_READ | PROT_WRITE) == PROT_READ | PROT_WRITE && !a.shared && !a.foreign
+}
+
+/// Addresses that nobody can use yet. Allocators have much of that, and take it in parts.
+fn is_reserved(a: &Area) -> bool {
+    a.prot == PROT_NONE && !a.shared && !a.foreign && !a.file
 }
 
 fn is_empty(page: &[u8]) -> bool {
@@ -54,6 +59,13 @@ impl Kept {
         self.areas.iter().any(|a| a.start < end && start < a.end)
     }
 
+    /// True when new memory can take the place of what is in the range, because that can come back. An allocator does this with
+    /// blocks that are free.
+    pub fn gives_way(&self, start: usize, end: usize) -> bool {
+        let mut there = self.areas.iter().filter(|a| a.start < end && start < a.end);
+        there.all(|a| is_own(a) || is_reserved(a))
+    }
+
     /// Puts everything back. Nobody runs in the child any more.
     pub fn restore(self, process: &Process) {
         let memory = process.os().memory();
@@ -68,12 +80,23 @@ impl Kept {
         }
         let now = memory.areas();
         for old in self.areas.iter().filter(|a| !a.foreign) {
-            let is_changed = |a: &Area| a.start < old.end && old.start < a.end && a.prot != old.prot;
+            let is_changed = |a: &Area| {
+                a.start < old.end && old.start < a.end && (a.prot, &a.name) != (old.prot, &old.name)
+            };
             if now.iter().any(is_changed) {
                 let (at, len) = (old.start, old.end - old.start);
                 let had_code = process.code_in(at as u64, len as u64);
-                // SAFETY: the mapping belongs to the guest, and it gets the rights that it had.
-                let _ = unsafe { process.os().mprotect(at, len, old.prot) };
+                // SAFETY: the mapping belongs to the guest, and it gets the rights that it had. What is only reserved is empty
+                // again, and the child runs no more.
+                unsafe {
+                    if is_reserved(old) {
+                        let how = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+                        let _ = process.os().mmap(at, len, PROT_NONE, how, -1, 0);
+                    } else {
+                        let _ = process.os().mprotect(at, len, old.prot);
+                    }
+                }
+                memory.set_name(at, len, &old.name);
                 process.mapped(at as u64, len as u64, had_code);
             }
         }
