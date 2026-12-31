@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::calls::Calls;
 use super::cdp::read;
-use super::content;
+use super::{content, error_page};
 use super::frames::Packed;
 use super::input::Inputs;
 use super::page::{Core, Left, Place, can_navigate};
@@ -685,15 +685,4 @@ impl Core {
             }
         });
     }
-}
-
-/// What a person sees in place of a page that could not be loaded.
-pub(crate) fn error_page(url: &str, why: &str) -> String {
-    let plain = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
-    let (url, why) = (plain(url), plain(why));
-    format!(
-        "<html><head><title>Webpage not available</title><meta name=viewport content='width=device-width'></head>\
-         <body><h2>Webpage not available</h2><p>The webpage at <strong>{url}</strong> could not be loaded because:</p>\
-         <p>{why}</p></body></html>"
-    )
 }

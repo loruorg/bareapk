@@ -1,0 +1,335 @@
+/** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
+
+import {
+  type App,
+  type End,
+  type Engine,
+  EngineError,
+  type ErrorKind,
+  type Missing,
+  type Options,
+  type Session,
+} from "../engine.ts";
+import { download, type Parts } from "./download.ts";
+import { listen, type Size } from "./input.ts";
+import { Machine, type MachineEnd } from "./machine.ts";
+import type { FromScreen, ToScreen } from "./screen-worker.ts";
+import type { FromThread, Kit } from "./shared.ts";
+
+/** `hello` has 13 threads at rest. More workers come when an app wants them. */
+const WORKERS = 14;
+/** Pixels of the app for each pixel of the page. More of them cost memory and nobody sees them. */
+const MOST_SCALE = 2;
+/** Dots per inch of a screen with one pixel for each unit of Android. */
+const BASE_DENSITY = 160;
+/** The app lays itself out again after a new size, so it gets the last one only. */
+const SIZE_REST = 150;
+/** Steps that the progress of a start has. */
+const STEPS = 3;
+
+interface Failure {
+  kind: string;
+  message: string;
+  abi?: string;
+}
+
+type FromSession =
+  | { type: "ready" }
+  | { type: "refused"; failure: Failure }
+  | { type: "answer"; id: number; body: { Ok: Record<string, unknown> } | { Err: Failure } }
+  | { type: "happened"; event: { event: string } & Record<string, unknown> };
+
+/** Shows the pictures of one canvas element. A canvas gives itself to a worker only once, so this stays with it. */
+class Screen {
+  static readonly #all = new WeakMap<HTMLCanvasElement, Screen>();
+  readonly #worker: Worker;
+  #hear: ((message: FromScreen) => void) | undefined;
+
+  static of(canvas: HTMLCanvasElement): Screen {
+    let screen = Screen.#all.get(canvas);
+    if (!screen) {
+      screen = new Screen(canvas);
+      Screen.#all.set(canvas, screen);
+    }
+    return screen;
+  }
+
+  private constructor(canvas: HTMLCanvasElement) {
+    this.#worker = new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" });
+    this.#worker.onmessage = ({ data }: MessageEvent<FromScreen>) => this.#hear?.(data);
+    this.#worker.onerror = (event) => this.#hear?.({ type: "failed", text: event.message });
+    const own = canvas.transferControlToOffscreen();
+    this.#send({ type: "canvas", canvas: own }, [own]);
+  }
+
+  #send(message: ToScreen, transfer: Transferable[] = []): void {
+    this.#worker.postMessage(message, transfer);
+  }
+
+  watch(kit: Kit, hear: (message: FromScreen) => void): void {
+    this.#hear = hear;
+    this.#send({ type: "watch", kit });
+  }
+
+  look(looks: boolean): void {
+    this.#send({ type: "looks", looks });
+  }
+
+  leave(): void {
+    this.#hear = undefined;
+    this.#send({ type: "leave" });
+  }
+}
+
+function scaleNow(): number {
+  return Math.min(Math.max(devicePixelRatio, 1), MOST_SCALE);
+}
+
+function displayOf(canvas: HTMLCanvasElement) {
+  const scale = scaleNow();
+  return {
+    width: Math.max(Math.round(canvas.clientWidth * scale), 1),
+    height: Math.max(Math.round(canvas.clientHeight * scale), 1),
+    density: Math.round(BASE_DENSITY * scale),
+  };
+}
+
+function errorOf(failure: Failure): EngineError {
+  const kinds: Record<string, ErrorKind> = { missing_abi: "needs", unsupported: "needs", invalid_request: "apk" };
+  const kind = kinds[failure.kind] ?? "crash";
+  return new EngineError(kind, failure.abi ? `machine code for ${failure.abi}` : failure.message);
+}
+
+class Running implements Session {
+  app: App = { label: "", package: "", version: "" };
+  readonly ended: Promise<End>;
+  readonly first: Promise<void>;
+  readonly #machine: Machine;
+  readonly #screen: Screen;
+  readonly #canvas: HTMLCanvasElement;
+  readonly #over = new AbortController();
+  readonly #answers = new Map<number, (body: Extract<FromSession, { type: "answer" }>["body"]) => void>();
+  #ask = 0;
+  #end: (end: End) => void = () => {};
+  #picture: Size | undefined;
+  #isShown = false;
+  #tellFirst: () => void = () => {};
+  /** The last lines of the error output. A panic writes its text there. */
+  #errors = "";
+
+  constructor(options: Options, parts: Parts, loaded: Awaited<ReturnType<typeof download>>, step: () => void) {
+    const { canvas, dark } = options;
+    this.#canvas = canvas;
+    this.ended = new Promise((resolve) => {
+      this.#end = resolve;
+    });
+    this.first = new Promise((resolve) => {
+      this.#tellFirst = resolve;
+    });
+    this.#machine = new Machine(
+      {
+        program: { module: loaded.module, limits: parts.program.memory },
+        files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
+        workers: WORKERS,
+      },
+      {
+        hand(hear, fail) {
+          const worker = new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" });
+          worker.onmessage = ({ data }: MessageEvent<FromThread>) => hear(data);
+          worker.onerror = (event) => fail(event.message || "the script of the worker did not load");
+          return {
+            start: (kit) => worker.postMessage(kit),
+            end: () => worker.terminate(),
+          };
+        },
+        tell: (text) => this.#hear(JSON.parse(text) as FromSession, step),
+        output: (stream, bytes) => {
+          if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);
+        },
+      },
+    );
+    this.#screen = Screen.of(canvas);
+    this.#screen.look(true);
+    this.#screen.watch(this.#machine.kit, (message) => {
+      if (message.type === "failed") {
+        this.#finish(new EngineError("crash", message.text));
+        return;
+      }
+      this.#picture = message;
+      this.#checkFirst();
+    });
+    void this.#machine.ended.then((end) => this.#machineEnded(end));
+    this.#machine.send({
+      type: "start",
+      options: {
+        image: "/image",
+        apks: ["/app.apk"],
+        profile: "/data",
+        display: { ...displayOf(canvas), refresh_rate: 60 },
+        theme: dark ? "dark" : "light",
+        locale: navigator.language,
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        network: { mode: "off" },
+        asked_at: Math.round((performance.timeOrigin + performance.now()) * 1000),
+      },
+      frames: null,
+    });
+    const size = () => this.#picture ?? displayOf(canvas);
+    listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
+    this.#followSize();
+  }
+
+  ask(body: Record<string, unknown>): Promise<Extract<FromSession, { type: "answer" }>["body"]> {
+    const id = ++this.#ask;
+    return new Promise((resolve) => {
+      this.#answers.set(id, resolve);
+      this.#machine.send({ type: "ask", id, body });
+    });
+  }
+
+  back(): void {
+    void this.ask({ request: "key", action: "press", code: 4, meta: 0 });
+  }
+
+  pause(paused: boolean): void {
+    this.#screen.look(!paused);
+    void this.ask({ request: paused ? "pause" : "resume" });
+  }
+
+  async stop(): Promise<void> {
+    this.#finish("page");
+  }
+
+  /** Ends everything once. The memory goes with the last worker. */
+  #finish(why: EngineError | "page" | "app"): void {
+    if (this.#over.signal.aborted) return;
+    this.#over.abort();
+    this.#screen.leave();
+    this.#machine.stop();
+    this.#answers.clear();
+    this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });
+  }
+
+  #checkFirst(): void {
+    if (this.#picture && this.#isShown) this.#tellFirst();
+  }
+
+  #hear(message: FromSession, step: () => void): void {
+    switch (message.type) {
+      case "ready":
+        step();
+        void this.ask({ request: "info" }).then((body) => {
+          if (!("Ok" in body)) return;
+          const { label, package: name, version_name } = body.Ok;
+          this.app = { label: String(label), package: String(name), version: String(version_name) };
+        });
+        return;
+      case "refused":
+        this.#finish(errorOf(message.failure));
+        return;
+      case "answer":
+        this.#answers.get(message.id)?.(message.body);
+        this.#answers.delete(message.id);
+        return;
+      case "happened":
+        this.#happened(message.event, step);
+        return;
+    }
+  }
+
+  #happened(event: { event: string } & Record<string, unknown>, step: () => void): void {
+    switch (event.event) {
+      case "started":
+        step();
+        return;
+      case "first_frame":
+        this.#isShown = true;
+        this.#checkFirst();
+        return;
+      case "ended": {
+        const [first = "the app stopped"] = String(event.trace ?? "").split("\n");
+        this.#finish(event.reason === "crashed" ? new EngineError("crash", first) : "app");
+        return;
+      }
+    }
+  }
+
+  #machineEnded(end: MachineEnd): void {
+    if (end.type === "stopped") return;
+    if (end.type === "exit" && end.code === 0) {
+      this.#finish("app");
+      return;
+    }
+    const [, panic] = /panicked at [^\n]*\n([^\n]+)/.exec(this.#errors) ?? [];
+    const [line = ""] = (end.type === "crash" ? end.text : "").split("\n");
+    this.#finish(new EngineError(/memory/i.test(line) ? "memory" : "crash", panic ?? (line || "the engine stopped")));
+  }
+
+  #followSize(): void {
+    let last = displayOf(this.#canvas);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const now = displayOf(this.#canvas);
+        if (now.width === last.width && now.height === last.height) return;
+        last = now;
+        void this.ask({ request: "resize", ...now });
+      }, SIZE_REST);
+    });
+    observer.observe(this.#canvas);
+    this.#over.signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    });
+  }
+}
+
+/** A small program with one instruction for 128 bits. */
+const SIMD = new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11,
+]);
+
+function missing(): Missing[] {
+  if (typeof WebAssembly !== "object") return ["webassembly"];
+  const out: Missing[] = [];
+  if (!crossOriginIsolated) out.push("isolation");
+  if (typeof SharedArrayBuffer !== "function" || typeof Atomics !== "object") out.push("threads");
+  if (!WebAssembly.validate(SIMD)) out.push("simd");
+  if (!("transferControlToOffscreen" in HTMLCanvasElement.prototype)) out.push("canvas");
+  return out;
+}
+
+/** `parts` is the list that the build of the demo writes, and `folder` is where its files are. */
+export function engineFor(parts: Parts, folder: URL): Engine {
+  return {
+    missing,
+    size: [parts.program, ...parts.files].reduce((sum, part) => sum + part.wire, 0),
+    async start(options) {
+      const { apk, onProgress, signal } = options;
+      signal.throwIfAborted();
+      const loaded = await download(parts, folder, apk, signal, (done, total) =>
+        onProgress({ step: "download", loaded: done, total }),
+      );
+      signal.throwIfAborted();
+      let steps = 0;
+      const step = () => onProgress({ step: "start", loaded: Math.min(++steps, STEPS), total: STEPS });
+      let running: Running;
+      try {
+        running = new Running(options, parts, loaded, step);
+      } catch (error) {
+        if (error instanceof RangeError) throw new EngineError("memory", error.message);
+        throw error;
+      }
+      const stop = () => void running.stop();
+      signal.addEventListener("abort", stop, { once: true });
+      const end = await Promise.race([running.first, running.ended]);
+      signal.removeEventListener("abort", stop);
+      signal.throwIfAborted();
+      if (end)
+        throw end.by === "error" ? end.error : new EngineError("crash", "the app ended before its first picture");
+      step();
+      return running;
+    },
+  };
+}
