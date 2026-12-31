@@ -253,8 +253,14 @@ pub trait Device: Send + Sync {
         String::new()
     }
 
-    /// Ends the app and deletes its data.
-    fn clear_data(&self) -> Result<(), String>;
+    /// Deletes the data of a package, with what a person decided about its permissions. The app itself ends.
+    fn clear_data(&self, package: &str) -> Result<(), String>;
+
+    /// Gives a package a permission that it has asked for, or takes it away.
+    fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
+        let _ = (name, granted);
+        Err(format!("Unknown package: {package}"))
+    }
 
     /// Puts another version in the place of the app, which starts again with its data. `files` are paths on the device.
     /// `grant` gives another package all permissions that a person would be asked for.

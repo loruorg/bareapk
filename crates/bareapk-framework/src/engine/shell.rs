@@ -233,6 +233,15 @@ fn databases(env: &Env) -> Result<String, Thrown> {
 }
 
 impl Runtime {
+    /// Switches a permission of a package, and tells those who watch.
+    pub(super) fn give_permission(&self, app: Arc<InstalledApp>, name: String, granted: bool) {
+        app.set_permission(name.clone(), granted);
+        // An app that has not started yet asks later.
+        if let Ok(main) = self.main_thread() {
+            main.post(move |env| crate::services::permission_changed(env, app.package(), &name));
+        }
+    }
+
     fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
         let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
@@ -415,8 +424,27 @@ impl Device for Runtime {
         self.on_main(databases).unwrap_or_default()
     }
 
-    fn clear_data(&self) -> Result<(), String> {
-        let erased = self.session.erase(&self.vm);
-        erased.map_err(|e| format!("{}: {}", self.session.app.data_dir(), e.message()))
+    fn clear_data(&self, package: &str) -> Result<(), String> {
+        if package == self.session.app.package() {
+            self.session.app.forget_permissions();
+            let erased = self.session.erase(&self.vm);
+            return erased.map_err(|e| format!("{}: {}", self.session.app.data_dir(), e.message()));
+        }
+        let app = self.session.package(package).ok_or_else(|| format!("Unknown package: {package}"))?;
+        app.forget_permissions();
+        let os = self.vm.os();
+        for folder in [format!("/data/data/{package}"), format!("/data/user_de/0/{package}")] {
+            for name in crate::files::list(os, &folder) {
+                let path = format!("{folder}/{name}");
+                crate::files::remove_all(os, &path).map_err(|e| format!("{path}: {}", e.message()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
+        let app = self.session.package(package).ok_or_else(|| format!("Unknown package: {package}"))?;
+        self.give_permission(app, name.to_owned(), granted);
+        Ok(())
     }
 }

@@ -70,11 +70,9 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
                 );
             }
             if !is_own {
-                // Packages beside the app have every permission, and tools need no other state.
-                return if granted {
-                    Ok(0)
-                } else {
-                    env.fail(255, "pm: a package beside the app keeps its permissions")
+                return match env.device.set_permission(&app.package, &name, granted) {
+                    Ok(()) => Ok(0),
+                    Err(error) => env.fail(255, format!("java.lang.IllegalArgumentException: {error}")),
                 };
             }
             order(env, "pm", Request::SetPermission { permission: name, granted })
@@ -86,10 +84,10 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
             Ok(0)
         }
         "clear" => {
-            if !is_own {
+            if named.is_none() {
                 return env.fail(1, "Failed");
             }
-            match env.device.clear_data() {
+            match env.device.clear_data(&app.package) {
                 Ok(()) => env.print("Success\n").map(|()| 0),
                 Err(error) => env.fail(1, format!("Failed: {error}")),
             }

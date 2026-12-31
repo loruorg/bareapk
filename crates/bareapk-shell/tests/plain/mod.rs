@@ -239,7 +239,7 @@ impl Device for Plain {
         }
     }
 
-    fn clear_data(&self) -> Result<(), String> {
+    fn clear_data(&self, _package: &str) -> Result<(), String> {
         Ok(())
     }
 

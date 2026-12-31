@@ -254,7 +254,9 @@ impl InstalledApp {
         let mut granted: BTreeSet<String> =
             granted.filter(|name| permission::is_given(name, grant_all)).collect();
         let decisions = Decisions::read(profile);
-        for (name, decision) in &decisions.answers {
+        // A new version of the app may no longer ask for something.
+        let asks = |name: &str| manifest.permissions.iter().any(|asked| asked.name == name);
+        for (name, decision) in decisions.answers.iter().filter(|(name, _)| asks(name)) {
             if decision.granted {
                 granted.insert(name.clone());
                 // A new version of the app can ask for less in one name, and then it gets what came with that before.
@@ -368,6 +370,14 @@ impl InstalledApp {
         let flags = decisions.answers.get(&name).and_then(|old| old.flags);
         decisions.answers.insert(name, Decision { granted, refusals: 0, flags });
         decisions.save();
+    }
+
+    /// Forgets what a person decided, as with the data of the app. It has to ask again.
+    pub fn forget_permissions(&self) {
+        let mut decisions = self.decisions.write();
+        decisions.answers.clear();
+        decisions.save();
+        self.granted.write().retain(|name| !permission::is_dangerous(name) || self.manifest.target_sdk < 23);
     }
 
     /// `PackageManager.FLAG_PERMISSION_*` of a permission.

@@ -196,8 +196,8 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
         .method("getPermissionGroupInfo", P::group)
         .method("getAllPermissionGroups", P::groups)
         .method("queryPermissionsByGroup", P::of_group)
-        .method("shouldShowRequestPermissionRationale", |p: &P, _: &Env, _package: Ref, name: String| {
-            p.0.app.may_explain(&name)
+        .method("shouldShowRequestPermissionRationale", |p: &P, _: &Env, package: String, name: String| {
+            p.0.package(&package).is_some_and(|app| app.may_explain(&name))
         })
         .method("isAutoRevokeExempted", |_: &P, _: &Env| true)
         .method("isRegisteredAttributionSource", |_: &P, _: &Env| true)

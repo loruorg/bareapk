@@ -125,8 +125,12 @@ impl AppOps {
         if is_legacy_storage(env, op)? {
             return if app.has_old_storage() { Ok(ALLOWED) } else { usual() };
         }
-        let name = permission_of(env, op)?;
-        name.and_then(|name| Self::by_permission(&app, &name)).map_or_else(usual, Ok)
+        let Some(name) = permission_of(env, op)? else { return usual() };
+        // One operation decides about both kinds of location, so the more exact permission counts for it too.
+        let names = if LOCATION.contains(&name.as_str()) { LOCATION.to_vec() } else { vec![name.as_str()] };
+        let modes: Vec<i32> = names.iter().filter_map(|name| Self::by_permission(&app, name)).collect();
+        let best = [ALLOWED, FOREGROUND, IGNORED].into_iter().find(|mode| modes.contains(mode));
+        best.map_or_else(usual, Ok)
     }
 
     /// The mode for an app that a person sees now.

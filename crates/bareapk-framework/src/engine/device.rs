@@ -349,8 +349,12 @@ impl Device for App {
         self.runtime().databases()
     }
 
-    fn clear_data(&self) -> Result<(), String> {
-        self.runtime().clear_data()
+    fn clear_data(&self, package: &str) -> Result<(), String> {
+        Device::clear_data(&self.runtime(), package)
+    }
+
+    fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
+        Device::set_permission(&self.runtime(), package, name, granted)
     }
 
     fn packages(&self) -> Vec<AppInfo> {
