@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
-use bareapk_gl::egl::Frame as Drawn;
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -19,7 +18,7 @@ use super::transaction::{
     Changes, Done, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
 };
 use crate::raw::{Words, nothing};
-use crate::screen::{self, Content, Picture, Screen};
+use crate::screen::{self, Content, Frame as Drawn, Picture, Screen};
 use crate::session::{self, Session, session};
 use crate::sheet::{self, Sheet};
 

@@ -7,6 +7,8 @@ import { enqueue, MAIN } from "./threads.ts";
 
 /** Messages wait here until the program takes them. It must be a power of two. */
 const RING = 1 << 20;
+/** Bytes for the stack of a thread that names no size. Stacks lie in the one memory and count in full. */
+const STACK = 256 * 1024;
 /** A program with more threads than this has lost control of them. */
 const MOST_WORKERS = 192;
 
@@ -82,7 +84,7 @@ export class Machine {
         ({ name, size, data }): HostFile => ({ name, size, data: data ?? new SharedArrayBuffer(size) }),
       ),
       args: options.args ?? ["bareapk"],
-      environment: options.environment ?? [],
+      environment: [`RUST_MIN_STACK=${STACK}`, ...(options.environment ?? [])],
       start: performance.timeOrigin + performance.now(),
       takesFiles: options.takesFiles ?? false,
     };

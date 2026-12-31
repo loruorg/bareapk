@@ -1,0 +1,57 @@
+# A cube of colors that a finger turns: OpenGL ES 3 below views, and a solver on its own thread.
+apk io.github.zk_haunt.twistcubee_5.apk
+sha256 ba61a6d8112084b57553124bf5dd1adf1442a84c7db7685009aff7cae7bb08a5
+restless
+
+> start
+> wait_for {"selector":"text=Free play","timeout_ms":20000}
+> colors {"least":200}
+> picture home
+> tap text=How to play
+> wait_for text~=drag across the cube
+> tap desc=Close
+> gone text~=drag across the cube
+> tap text=Settings
+> wait_for text=COLOR SCHEME
+> tap text=Instant
+> press_key back
+> gone text=COLOR SCHEME
+
+# A finger turns a layer.
+> tap text=Free play
+> wait_for text=0 moves
+> swipe {"from":[300,1250],"to":[800,1250]}
+> wait_for text=1 move
+> swipe {"from":[540,900],"to":[540,1500]}
+> wait_for text=2 moves
+> picture turned
+> tap text=Undo
+> wait_for text=1 move
+> tap text=Redo
+> wait_for text=2 moves
+
+# The solver finds the way back from any place.
+> tap text=Scramble
+> wait_for {"selector":"text=0 moves","timeout_ms":20000}
+> picture mixed
+> tap text=Solve
+> wait_for {"selector":"text=SOLVED!","timeout_ms":60000}
+> wait_for text=Solved with help · not ranked
+> picture solved
+> tap text=Close
+> gone text=SOLVED!
+> tap desc=Back to menu
+> wait_for text=Free play
+
+# Another size, with a hint.
+> tap desc=Cube size 2
+> wait_for text=2×2×2
+> tap text=Free play
+> wait_for text=0 moves
+> tap text=Scramble
+> wait {"ms":1000}
+> tap text=Hint
+> wait_for {"selector":"text~=tap hint","timeout_ms":60000}
+> picture hint
+> tap text=Hint
+> wait_for text=1 move

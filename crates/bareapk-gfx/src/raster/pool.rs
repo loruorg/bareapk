@@ -122,7 +122,7 @@ impl Pool {
         }
         for _ in 0..new {
             let shared = self.shared.clone();
-            // Without threads (WebAssembly) or when the system refuses one, the caller does the work.
+            // Without threads (WebAssembly without a system) or when the system refuses one, the caller does the work.
             if start(move || worker(&shared)).is_err() {
                 self.shared.lock().alive -= 1;
             }
@@ -144,9 +144,9 @@ impl Pool {
 }
 
 fn start(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(target_os = "unknown"))]
     let started = bareapk_mem::spawn("raster", bareapk_mem::STACK, work);
-    #[cfg(target_family = "wasm")]
+    #[cfg(target_os = "unknown")]
     let started = std::thread::Builder::new().spawn(work);
     started.map(drop)
 }

@@ -6,12 +6,12 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
-use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
 use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
+use crate::compiler::{self, Keeper};
 use crate::device::Device;
 use crate::engine::Settings;
 use crate::image::Image;
@@ -55,9 +55,9 @@ pub(crate) fn properties(
     let state = device.state();
     let abis = processor::own_first(&image.abis, own);
     let list = |wide: Option<bool>| {
-        let abis = abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
+        let abis = abis.iter().map(String::as_str);
         let mut names: Vec<_> =
-            abis.filter(|abi| wide.is_none_or(|w| w == abi.is_wide())).map(|abi| abi.name()).collect();
+            abis.filter(|abi| wide.is_none_or(|w| w == processor::is_wide(abi))).collect();
         // Every device with the newer 32-bit type also runs libraries for the older one.
         if names.contains(&"armeabi-v7a") {
             names.push("armeabi");
@@ -204,7 +204,7 @@ pub(crate) fn registry() -> Registry {
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
-    /// None on processors that the compiler does not know.
+    /// None without a compiler.
     pub keeper: Option<Keeper>,
 }
 
@@ -373,10 +373,7 @@ fn main_thread(start: Start) {
             return;
         }
     };
-    // The interpreter runs everything on processors that the compiler does not know.
-    let keeper = bareapk_jit::install(env.vm(), settings.compiler)
-        .inspect_err(|error| eprintln!("no compiler for Java code: {error}"))
-        .ok();
+    let keeper = compiler::install(env.vm(), settings.compiler);
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };

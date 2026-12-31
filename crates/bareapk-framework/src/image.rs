@@ -83,8 +83,7 @@ impl Image {
             Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(damaged("libraries.json", error.to_string())),
         };
-        let offered = bareapk_native::engine::offered().into_iter().map(|abi| abi.name().to_owned());
-        let abis = offered.filter(|name| info.abis.contains(name)).collect();
+        let abis = crate::code::offered().into_iter().filter(|name| info.abis.contains(name)).collect();
         Ok(Self { folder: folder.to_owned(), api: info.api, abis, libraries })
     }
 
