@@ -107,7 +107,6 @@ impl Vm {
     }
 
     fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {
-        let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
         let done = self.pause(env, sp, seen, |others| self.collect_stopped(env, others, extent));
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
