@@ -33,10 +33,14 @@ const LIBRARIES: [&str; 4] =
     ["android.test.base", "android.test.mock", "android.test.runner", "org.apache.http.legacy"];
 
 /// The beginnings of the names of classes that an app can need at any moment, although it did not while somebody watched it: the
-/// steps of its life, the report of its crash, and the colors of the system bars.
-const ALWAYS: [&str; 3] = [
+/// steps of its life, the report of its crash, the colors of the system bars, and what a mouse and two fingers need.
+const ALWAYS: [&str; 7] = [
     "android/app/ApplicationErrorReport",
     "android/app/servertransaction/",
+    "android/view/GestureDetector",
+    "android/view/PointerIcon",
+    "android/view/ScaleGestureDetector",
+    "android/view/ViewGroup$HoverTarget",
     "android/view/ViewPropertyAnimator",
 ];
 
