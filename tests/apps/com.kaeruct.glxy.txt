@@ -1,6 +1,8 @@
 # Stars that pull each other.
 apk com.kaeruct.glxy_23.apk
 sha256 05838298c9d70edff22dcc3590c287a36bf9cd62fc73b64beb2bbc24ba281bca
+# Android says this about every game whose engine starts for more than a second.
+allow SurfaceSyncGroup
 
 > start
 > pixel {"at":"1100 725 #14191e","ms":20000}
