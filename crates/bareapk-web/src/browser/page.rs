@@ -137,6 +137,9 @@ pub(super) struct State {
     captures: u32,
     captured: Option<Instant>,
     drawn: Vec<Reply<()>>,
+    /// When the last answer to such a question has come, and when that one was asked.
+    answered: Option<Instant>,
+    sure: Option<Instant>,
     /// When the page has told its parts the last time. Its picture can be older.
     pub told: Option<Instant>,
     /// Who waits for a picture that is newer than this.
@@ -255,6 +258,7 @@ impl Core {
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
             (state.flow, state.late) = (Flow::default(), Late::default());
+            (state.answered, state.sure) = (None, None);
         }
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -371,23 +375,22 @@ impl Core {
     /// Takes a picture from the thread that unpacks them.
     pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), taken: Instant, number: Option<i64>) {
         let is_same = bitmap.as_ref().is_some_and(|new| self.shows(new, at));
-        let (place, turns, is_newest) = {
+        // The browser cannot always give a picture.
+        let (now, is_answer) = (Instant::now(), number.is_none() && bitmap.is_some());
+        let (place, turns, is_newest, is_awaited) = {
             let mut state = self.state.lock();
             let Some(place) = state.place.clone() else { return };
             let is_newest = state.flow.is_newest(taken);
-            match number {
-                Some(_) => {
-                    let now = Instant::now();
-                    // The browser also sends one after each question, and that is no change.
-                    if !is_same {
-                        state.late.came(taken, now);
-                    }
-                    (place, state.flow.came(taken, now), is_newest)
-                }
-                None => {
-                    state.flow.answered(taken);
-                    (place, false, is_newest)
-                }
+            if is_answer {
+                let is_awaited = state.behind.iter().any(|(since, _)| *since <= taken);
+                state.flow.answered(taken);
+                state.answered = Some(now);
+                (place, false, is_newest, is_awaited)
+            } else {
+                // One from before the answer can be older than it, whatever its time says.
+                let is_newest = is_newest && state.answered.is_none_or(|at| taken > at);
+                let turns = number.is_some() && state.flow.came(taken, now);
+                (place, turns, is_newest, false)
             }
         };
         if let Some(number) = number {
@@ -397,27 +400,51 @@ impl Core {
             self.cast(&place);
         }
         match bitmap {
-            Some(bitmap) if is_same && number.is_some() && self.has_old_size(&bitmap) => {
+            Some(bitmap) if is_same && !is_answer && self.has_old_size(&bitmap) => {
                 self.want(Flow::want_again);
             }
             // The app has nothing to draw then.
-            Some(_) if is_same => self.state.lock().flow.is_right(),
-            Some(bitmap) if is_newest => {
-                let is_old_size = number.is_some() && self.has_old_size(&bitmap);
+            Some(_) if is_same => {
+                let mut state = self.state.lock();
+                state.flow.is_right();
+                if is_answer {
+                    state.late.confirm();
+                    state.sure = Some(taken);
+                }
+            }
+            // Somebody waits for what an answer certainly shows, also when another picture may be newer.
+            Some(bitmap) if is_newest || is_awaited => {
+                let is_old_size = !is_answer && self.has_old_size(&bitmap);
                 *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
                 self.client.redraw();
-                if is_old_size {
+                {
+                    let mut state = self.state.lock();
+                    if is_answer {
+                        state.sure = Some(taken);
+                    }
+                    if is_answer && is_newest {
+                        state.late.confirm();
+                    } else {
+                        state.late.doubt(now, true);
+                    }
+                }
+                if is_old_size || is_answer && !is_newest {
                     self.want(Flow::want_again);
                 }
             }
             // Only another look says which of the two is the present one.
-            Some(_) => return self.want(Flow::want_again),
+            Some(_) => {
+                self.state.lock().late.doubt(now, is_answer);
+                if is_answer {
+                    self.want(Flow::want_again);
+                }
+                return;
+            }
             None => self.state.lock().flow.is_right(),
         }
         let (waiting, behind) = {
-            let state = &mut *self.state.lock();
-            let (flow, behind) = (&state.flow, &mut state.behind);
-            let behind: Vec<_> = behind.extract_if(.., |(since, _)| !flow.is_newest(*since)).collect();
+            let mut state = self.state.lock();
+            let behind: Vec<_> = state.behind.extract_if(.., |(since, _)| is_answer && *since <= taken).collect();
             (std::mem::take(&mut state.drawn), behind)
         };
         waiting.into_iter().for_each(|reply| reply(()));
@@ -429,15 +456,19 @@ impl Core {
 
     /// Tells when the picture is as new as what the page has told about its parts. False if it is already.
     pub(super) fn catch_up(&self, tell: Sender<()>) -> bool {
-        {
+        let place = {
             let mut state = self.state.lock();
-            let is_shown = state.told.is_none_or(|told| !state.flow.is_newest(told));
-            if is_shown || !state.is_visible || state.size.width == 0 || state.place.is_none() {
+            let is_shown = state.told.is_none_or(|told| state.sure.is_some_and(|sure| sure > told));
+            if is_shown || !state.is_visible || state.size.width == 0 {
                 return false;
             }
-            state.behind.push((Instant::now(), tell));
-        }
-        self.want_picture();
+            let Some(place) = state.place.clone() else { return false };
+            let now = Instant::now();
+            state.behind.push((now, tell));
+            state.flow.asks(now);
+            place
+        };
+        self.capture(&place);
         true
     }
 
@@ -510,11 +541,13 @@ impl Core {
             state.late.next(Instant::now())
         };
         match step {
-            Step::Wait(until) => return Some(until),
-            Step::Ask => self.capture(place),
-            Step::Start | Step::Nothing => {}
+            Step::Wait(until) => Some(until),
+            Step::Ask => {
+                self.capture(place);
+                self.look_late(place)
+            }
+            Step::Start | Step::Nothing => None,
         }
-        None
     }
 
     // --- Scripts ---
