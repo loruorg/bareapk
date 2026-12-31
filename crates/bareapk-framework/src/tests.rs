@@ -116,7 +116,8 @@ impl Remote for SlowFile {
 #[test]
 fn a_slow_disk_stops_only_its_caller() {
     let Some(env) = runtime() else { return };
-    let calls: [fn(&Env, Ref) -> Result<(), Thrown>; 3] = [
+    type Call = fn(&Env, Ref) -> Result<(), Thrown>;
+    let calls: [Call; 3] = [
         |env, fd| env.call::<()>(fd, "sync", "()V", ()),
         |env, fd| {
             let out = env.new_object("java/io/FileOutputStream", "(Ljava/io/FileDescriptor;)V", (fd,))?;
