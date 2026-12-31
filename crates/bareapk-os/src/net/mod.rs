@@ -67,6 +67,8 @@ pub(crate) struct Net {
     pub names: LocalNames,
     pub ports: inet::Ports,
     pub policy: policy::PolicyState,
+    // A browser has no sockets, and nobody listens to them.
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
     pub reactor: Mutex<std::sync::Weak<host::Reactor>>,
     pub known: interfaces::Known,
     pub system: system::Sockets,
