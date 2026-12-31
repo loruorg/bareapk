@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bareapk_mem::{Cold, Contents, Touch};
@@ -22,6 +22,17 @@ pub(crate) struct Sleep {
     turn: Mutex<Option<OnWake>>,
     cold: OnceLock<Option<Cold>>,
     pub lent: Lent,
+    /// How many threads outside of the runtime work with its memory. See [`Vm::stay_awake`].
+    helpers: Arc<AtomicUsize>,
+}
+
+/// The runtime does not fall asleep while this exists.
+pub(crate) struct Awake(Arc<AtomicUsize>);
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Release);
+    }
 }
 
 /// Arrays whose address somebody outside of the runtime got: a direct buffer, or code of the app. The kernel can write there
@@ -119,8 +130,7 @@ impl Vm {
     pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
         // A collection marks objects while the threads of the app stand still for somebody else.
         let _turn = self.gc_turn.try_lock().ok()?;
-        // Only threads that stand still now could give it new work.
-        if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
+        if self.has_helpers() {
             return None;
         }
         let cold = self.sleep.cold.get_or_init(|| {
@@ -147,14 +157,27 @@ impl Vm {
         if let Ok(_turn) = self.gc_turn.try_lock()
             && let Ok(world) = self.threads.world.try_lock()
             && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
-            && !self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
+            && !self.has_helpers()
         {
             let packed = self.cold().map(Cold::packed).unwrap_or_default();
             let parts = without(self.space().usable_parts(&packed), &self.sleep.lent.pages(self));
-            // SAFETY: no thread runs managed code, the compiler has nothing to do, and pages that the kernel can write to are
+            // SAFETY: no thread runs managed code, no helper works, and pages that the kernel can write to are
             // left out.
             unsafe { bareapk_mem::release_unchanged(&parts) };
         }
+    }
+
+    /// Whether threads that no stop reaches use memory of the runtime. Only attached threads give them work, so the answer stays
+    /// the same while those stand still.
+    fn has_helpers(&self) -> bool {
+        self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
+            || self.sleep.helpers.load(Acquire) > 0
+    }
+
+    /// For a thread that uses memory of the runtime without being attached. An attached thread calls this for it.
+    pub(crate) fn stay_awake(&self) -> Awake {
+        self.sleep.helpers.fetch_add(1, Relaxed);
+        Awake(self.sleep.helpers.clone())
     }
 
     fn cold(&self) -> Option<&Cold> {

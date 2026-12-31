@@ -566,8 +566,9 @@ impl Vm {
         if self.boot_loader().path.get().is_some_and(|p| p.index.get().is_some()) {
             return;
         }
-        let vm = Arc::downgrade(self);
+        let (vm, awake) = (Arc::downgrade(self), self.stay_awake());
         let build = move || {
+            let _awake = awake;
             if let Some(vm) = vm.upgrade()
                 && let Some(path) = vm.boot_loader().path.get()
                 && let Err(e) = path.build_index(&vm.space)
