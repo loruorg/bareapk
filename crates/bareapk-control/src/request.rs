@@ -446,9 +446,25 @@ pub struct SessionInfo {
     /// The app got its classes from the image that an earlier session of it left.
     #[serde(default)]
     pub app_image: bool,
+    /// What this session has done for the next start of the app.
+    #[serde(default)]
+    pub next_start: NextStart,
     /// The servers of the app that others reach now.
     #[serde(default)]
     pub open_ports: Vec<OpenPort>,
+}
+
+/// How the next start of an app compares with this one. A session leaves files for it, such as images.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NextStart {
+    /// The session is not done with its start, or it makes these files now.
+    #[default]
+    Open,
+    /// The next start has files that this one did not have.
+    Faster,
+    /// This start had everything already.
+    Same,
 }
 
 /// A server of the app and its port on the computer. That is another one than in the app when a program has it already.

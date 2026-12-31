@@ -1,0 +1,2 @@
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android" android:propertyName="translateX"
+    android:duration="200" android:valueFrom="8" android:valueTo="0" android:valueType="floatType"/>

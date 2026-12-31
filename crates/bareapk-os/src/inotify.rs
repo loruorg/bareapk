@@ -54,7 +54,14 @@ impl Watcher {
         let State { watches, events, .. } = &mut *s;
         let mut told = false;
         let mut done = vec![];
-        for w in watches.iter().filter(|w| w.path == path && w.mask & mask & IN_ALL_EVENTS != 0) {
+        for w in watches.iter().filter(|w| w.path == path) {
+            // The watch ends with its file, and hears that also when it did not ask for the event.
+            if mask & IN_DELETE_SELF != 0 {
+                done.push(w.id);
+            }
+            if w.mask & mask & IN_ALL_EVENTS == 0 {
+                continue;
+            }
             let event = encode(w.id, mask, cookie, name);
             if events.back() == Some(&event) {
                 continue;
@@ -67,10 +74,11 @@ impl Watcher {
             }
             events.push_back(event);
             told = true;
-            if w.mask & IN_ONESHOT != 0 || mask & IN_DELETE_SELF != 0 {
+            if w.mask & IN_ONESHOT != 0 && !done.contains(&w.id) {
                 done.push(w.id);
             }
         }
+        told |= !done.is_empty();
         for id in done {
             watches.retain(|w| w.id != id);
             events.push_back(encode(id, IN_IGNORED, 0, ""));

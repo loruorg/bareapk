@@ -222,7 +222,7 @@ fn memory_that_rests_is_packed() {
     let s = session();
     const LEN: usize = 1024 * PAGE;
     let value = |i: usize| if i / PAGE % 3 == 0 { 0 } else { (i / 5) as u8 };
-    let fd = s.open(&format!("{APP}/packed"), O_CREAT | O_RDWR, 0o600).unwrap();
+    let fd = s.open(format!("{APP}/packed"), O_CREAT | O_RDWR, 0o600).unwrap();
     // SAFETY: every access is to pages that the test maps itself.
     unsafe {
         let at = s.mmap(0, LEN, RW, ANON, -1, 0).unwrap();

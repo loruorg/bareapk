@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Each run on main has its own group, so a newer push never cancels it.
-  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  # may cancel on main: many pushes each hour would hold the machines of all projects for hours. The run that works goes on, and
+  # only the newest one waits.
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
