@@ -44,6 +44,11 @@ pub enum SetupEvent {
         /// Bytes of all packages.
         total: u64,
     },
+    /// The network does not work now. The download goes on where it was.
+    Interrupted {
+        /// Time until the next try.
+        seconds: u64,
+    },
     /// Bytes of a package whose checksum was compared.
     Verify {
         /// Compared bytes.
@@ -80,6 +85,7 @@ impl SetupEvent {
     fn follows_soon(&self, before: Option<&Self>) -> bool {
         match (before, self) {
             (Some(Self::Waiting), Self::Waiting) => true,
+            (Some(Self::Interrupted { seconds: before }), Self::Interrupted { seconds }) => before == seconds,
             (Some(Self::Download { .. }), Self::Download { done, total })
             | (Some(Self::Verify { .. }), Self::Verify { done, total }) => done < total,
             _ => false,
@@ -482,6 +488,7 @@ fn forward(event: Event, before: u64, all: u64, report: OnSetup) -> bool {
         Event::Download { done, total } => {
             SetupEvent::Download { done: before + done, total: all.max(before + total) }
         }
+        Event::Interrupted { seconds } => SetupEvent::Interrupted { seconds },
         Event::Verify { done, total } => SetupEvent::Verify { done, total },
         Event::Read { name, done, total } => SetupEvent::Unpack { name: name.to_owned(), done, total },
         // The setup says it when all of it is done.
@@ -615,6 +622,8 @@ mod tests {
             download(2).follows_soon(Some(&download(1))) && !download(9).follows_soon(Some(&download(8)))
         );
         assert!(!SetupEvent::Prepare.follows_soon(Some(&SetupEvent::Prepare)));
+        let wait = |seconds| SetupEvent::Interrupted { seconds };
+        assert!(wait(2).follows_soon(Some(&wait(2))) && !wait(1).follows_soon(Some(&wait(2))));
     }
 
     #[test]

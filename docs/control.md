@@ -130,12 +130,14 @@ Apps need the platform files of Android, which Google licenses. A program can as
 |---|---|
 | `waiting` | another setup runs on this computer, and this one goes on after it |
 | `download` | `done` and `total` in bytes, for all packages together |
+| `interrupted` | `seconds`: the network does not work now, and the download goes on where it was after this time |
 | `verify` | `done` and `total` in bytes |
 | `unpack` | `name`, `done`, `total`: the part of the package that is read |
 | `prepare` | |
 | `finished` | `warning`, when apps will start slower than they could |
 
-`cancel_setup` stops it. The next `setup` goes on with the download.
+`cancel_setup` stops it, also while it waits for the network. When the network stays away for more than a minute, `setup` fails. In both
+cases the next `setup` goes on with the download.
 
 An app with machine code for only `x86_64` or `armeabi-v7a` fails with `missing_abi`. Give the `abi` of that error to `platform` and
 `setup`, which then adds the libraries for it.
