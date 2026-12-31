@@ -376,8 +376,17 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
-- The syntax tree of a shader goes when a back end has made its program. The text brings it back when a card needs another
-  variant. While an app rests, `soft` packs its pictures and drops those that the app has given up.
+- Most draws of user interfaces put one color or one texture into upright shapes. `soft` draws them in whole rows without the
+  shader (`soft/rows.rs`), also with four samples and a depth test, where only the edges need the long way.
+- The syntax tree of a shader goes when a back end has made its program, and when eight newer programs were linked. The text
+  brings it back when a card needs another variant or the app draws with it.
+- `glsl/shelf.rs` keeps the variables and layouts of all shaders of an app in a file of its profile (`app/shaders`), without
+  their code. An engine that gives all its shaders to the system at each start waits only the first time.
+- While an app rests, `soft` packs its pictures and drops those that the app has given up. It also packs a picture that nobody
+  has used for two seconds while the app draws others.
+- No card shows a texture in all other formats of the same size, and none gives the old value of a texel back. So an image with
+  another format is a copy (`context/stand_in.rs`), and an image in which a shader counts is a buffer
+  (`context/compute.rs`). Borders that the card does not have are made in the shader (`glsl/lower/sample.rs`).
 - The driver of a card is never called after the program has begun to end, because it gives up its state first
   (`gpu/exit.rs`).
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these

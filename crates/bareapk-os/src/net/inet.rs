@@ -144,6 +144,8 @@ struct Outside {
     unreported: bool,
     error: Option<Errno>,
     remote: Option<SocketAddr>,
+    /// The connection goes through a proxy, and the address of the way there is not one of the guest.
+    is_proxied: bool,
 }
 
 pub(crate) struct InetSocket {
@@ -301,10 +303,17 @@ impl InetSocket {
                 o.remote = Some(to);
             }
             Route::Proxy(proxy, target) => {
+                // On Linux, a socket has its own address and port as soon as `connect` has begun, and programs ask for them
+                // while the connection is on its way.
+                let interfaces = os.interfaces();
+                let mut own = interfaces.iter().flat_map(|i| &i.addresses).map(|(ip, _)| *ip);
+                let own = own.find(|ip| !ip.is_loopback()).unwrap_or(Ipv4Addr::LOCALHOST.into());
+                self.ensure_bound(os, own)?;
                 {
                     let mut o = self.outside.lock();
                     o.link = Link::Working;
                     o.remote = Some(to);
+                    o.is_proxied = true;
                 }
                 let (outside, queue, os) = (self.outside.clone(), self.end.queue.clone(), os.me.clone());
                 std::thread::Builder::new().name("proxy".to_owned()).spawn(move || {
@@ -518,7 +527,9 @@ impl Socket for InetSocket {
     }
 
     fn local_address(&self) -> Result<SockAddr> {
+        let is_proxied = self.outside.lock().is_proxied;
         if self.tcp
+            && !is_proxied
             && let Some(h) = self.host()
             && let Some(a) = h.socket.local_addr().ok().and_then(|a| a.as_socket())
         {

@@ -1,5 +1,7 @@
 //! What the guest learns about its computer and its process.
 
+use std::sync::OnceLock;
+
 use crate::Os;
 use crate::abi::*;
 use crate::errno::{Errno, Result};
@@ -74,7 +76,9 @@ impl Os {
     }
 
     pub fn cpu_count(&self) -> usize {
-        std::thread::available_parallelism().map_or(1, |n| n.get())
+        // Linux answers from several files, and some engines ask for every file of every processor.
+        static COUNT: OnceLock<usize> = OnceLock::new();
+        *COUNT.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
     }
 
     /// The processor that runs the caller, for `getcpu`.

@@ -5,7 +5,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use parking_lot::{Mutex, RwLock, RwLockReadGuard};
+use parking_lot::{Condvar, Mutex, RwLock, RwLockReadGuard};
 
 use crate::device::{
     Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory, Program,
@@ -26,6 +26,33 @@ pub const PATIENCE: Duration = Duration::from_millis(400);
 
 /// Calls of `flush` that wait for a moment when nobody needs a picture with several samples.
 const LATE: u32 = 120;
+
+/// How many threads open a card now.
+static OPENING: Mutex<u32> = Mutex::new(0);
+static OPENED: Condvar = Condvar::new();
+
+/// A thread that opens a card, from the wish to the end.
+struct Opening;
+
+impl Opening {
+    fn new() -> Self {
+        *OPENING.lock() += 1;
+        Self
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        *OPENING.lock() -= 1;
+        OPENED.notify_all();
+    }
+}
+
+/// Waits until no card is being opened. A program that ends in the middle of this takes the libraries of the driver away from
+/// the thread that starts them.
+pub fn finish_opening(limit: Duration) {
+    OPENED.wait_while_for(&mut OPENING.lock(), |count| *count > 0, limit);
+}
 
 pub struct Auto {
     soft: Soft,
@@ -81,7 +108,11 @@ impl Auto {
         if load.beyond >= self.patience && !std::mem::replace(&mut load.asked, true) {
             // The app goes on while the driver starts.
             let (open, opened) = (self.open.clone(), self.opened.clone());
-            let start = move || _ = opened.set(open());
+            let opening = Opening::new();
+            let start = move || {
+                let _until_the_end = opening;
+                let _ = opened.set(open());
+            };
             let _ = std::thread::Builder::new().name("open card".into()).spawn(start);
         }
         let card = self.opened.get()?.clone()?;

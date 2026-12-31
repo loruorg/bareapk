@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::code::{Atomic, Call, LOOK_ARGUMENTS, Lanes, One, TRUE, Two};
 use super::maths;
+use crate::soft::sample::has_wide;
 
 /// Memory that a shader reads or writes. It starts at a multiple of 4.
 #[repr(C)]
@@ -92,7 +93,7 @@ impl Frame {
             calls,
             pictures: std::ptr::null(),
             answer: no_answer,
-            one: call_one,
+            one: if has_wide() { call_wide_one } else { call_one },
             two: call_two,
             load: call_load,
             store: call_store,
@@ -112,7 +113,7 @@ extern "C" fn no_answer(
     unsafe { to.write([[0; 4]; 4]) };
 }
 
-/// The steps by their numbers. Compiled code has the number in an argument.
+/// The steps that compiled code calls. It has the place of a step in this list in an argument.
 const ONES: [One; 27] = [
     One::Sin,
     One::Cos,
@@ -167,17 +168,42 @@ const ATOMICS: [Atomic; 10] = [
     Atomic::CompareExchange,
 ];
 
+/// The number of a step for the function `one` of a frame.
+pub fn number_of_one(step: One) -> u32 {
+    ONES.iter().position(|s| *s == step).unwrap_or(ONES.len()) as u32
+}
+
+/// The number of a step for the function `two` of a frame.
+pub fn number_of_two(step: Two) -> u32 {
+    TWOS.iter().position(|s| *s == step).unwrap_or(TWOS.len()) as u32
+}
+
 fn one_of(number: u32) -> One {
-    ONES.into_iter().find(|s| *s as u32 == number).unwrap_or(One::UnpackHalfHigh)
+    ONES.get(number as usize).copied().unwrap_or(One::UnpackHalfHigh)
 }
 
 fn two_of(number: u32) -> Two {
-    TWOS.into_iter().find(|s| *s as u32 == number).unwrap_or(Two::Atan2)
+    TWOS.get(number as usize).copied().unwrap_or(Two::Atan2)
 }
 
 extern "C" fn call_one(step: u32, a: *const Lanes, to: *mut Lanes) {
     // SAFETY: compiled code gives addresses of its own stack.
     unsafe { to.write(maths::one(one_of(step), &*a)) };
+}
+
+/// The same with wider vectors.
+extern "C" fn call_wide_one(step: u32, a: *const Lanes, to: *mut Lanes) {
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn wide(step: One, a: &Lanes) -> Lanes {
+        maths::any_one(step, a)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe fn wide(step: One, a: &Lanes) -> Lanes {
+        maths::one(step, a)
+    }
+    // SAFETY: as above, and a frame has this function only when the processor has the instructions.
+    unsafe { to.write(wide(one_of(step), &*a)) };
 }
 
 extern "C" fn call_two(step: u32, a: *const Lanes, b: *const Lanes, to: *mut Lanes) {
@@ -243,11 +269,12 @@ mod tests {
     #[test]
     fn steps_have_their_numbers() {
         for s in ONES {
-            assert!(!s.is_plain() && one_of(s as u32) == s);
+            assert!(!s.is_plain() && one_of(number_of_one(s)) == s);
         }
         for s in TWOS {
-            assert!(!s.is_plain() && two_of(s as u32) == s);
+            assert!(!s.is_plain() && two_of(number_of_two(s)) == s);
         }
+        assert_eq!(one_of(number_of_one(One::UnpackHalfHigh)), One::UnpackHalfHigh);
         assert_eq!(ONES.len() + 1, One::UnpackHalfHigh as usize - One::Sin as usize + 1);
         assert_eq!(TWOS.len(), Two::Atan2 as usize - Two::ShiftLeft as usize + 1);
     }

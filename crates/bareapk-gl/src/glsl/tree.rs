@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::builtin::{Function as Builtin, Variable as Known};
 use super::types::{Precision, Shape, Type};
 use super::{Failure, Kept, Stage};
@@ -9,11 +11,12 @@ use super::{Failure, Kept, Stage};
 pub type VariableId = u32;
 pub type FunctionId = u32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Shader {
     pub stage: Stage,
     pub version: u32,
     pub variables: Vec<Variable>,
+    #[serde(skip)]
     pub code: Kept,
     pub main: FunctionId,
     /// Sizes of a group of a compute shader.
@@ -27,7 +30,7 @@ pub struct Shader {
     pub warnings: Vec<Failure>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Primitive {
     Points,
     Lines,
@@ -41,7 +44,7 @@ pub enum Primitive {
 }
 
 /// Layouts of a geometry shader.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Geometry {
     pub input: Option<Primitive>,
     pub output: Option<Primitive>,
@@ -50,7 +53,7 @@ pub struct Geometry {
 }
 
 /// Layouts of tessellation shaders.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Tessellation {
     /// Size of the patches that a control shader makes.
     pub vertices: Option<u32>,
@@ -62,7 +65,7 @@ pub struct Tessellation {
 }
 
 /// Where a variable lives.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Storage {
     /// In a function.
     Local,
@@ -80,7 +83,7 @@ pub enum Storage {
     Parameter(Direction),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Direction {
     /// The function cannot change it.
     ConstIn,
@@ -89,7 +92,7 @@ pub enum Direction {
     InOut,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash, Serialize, Deserialize)]
 pub enum Interpolation {
     #[default]
     Smooth,
@@ -97,7 +100,7 @@ pub enum Interpolation {
 }
 
 /// `centroid` and `sample`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash, Serialize, Deserialize)]
 pub enum Sampling {
     #[default]
     Center,
@@ -105,7 +108,7 @@ pub enum Sampling {
     Sample,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Packing {
     #[default]
     Shared,
@@ -115,7 +118,7 @@ pub enum Packing {
 }
 
 /// What `layout(...)` and the words before a type say.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Layout {
     pub location: Option<u32>,
     pub binding: Option<u32>,
@@ -138,7 +141,7 @@ pub struct Layout {
     pub index: Option<u32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variable {
     pub name: Arc<str>,
     pub ty: Type,

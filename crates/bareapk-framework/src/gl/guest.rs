@@ -134,10 +134,12 @@ fn done(gl: &Gl, r: Done<()>) -> Answer {
 }
 
 /// Writes a number of 32 bits where argument `at` says.
-fn give(gl: &Gl, t: &Thread, at: usize, r: Done<i32>) -> Answer {
+fn give(gl: &Gl, t: &Thread, at: usize, r: Done<impl Into<Option<i32>>>) -> Answer {
     let ok = r.is_ok();
-    let value = gl.egl.answer(r);
-    if ok && user::write(t.argument(at), value).is_err() {
+    // Without a number, that of the app stays.
+    if let Some(value) = gl.egl.answer(r.map(Into::into))
+        && user::write(t.argument(at), value).is_err()
+    {
         return done(gl, Err(egl::BAD_PARAMETER));
     }
     Ok(ok.into())
@@ -195,8 +197,10 @@ fn create_window(gl: &Gl, t: &mut Thread, wide: bool) -> Answer {
     Ok(gl.egl.answer(made))
 }
 
-fn no_surface(gl: &Gl, _: &mut Thread) -> Answer {
-    Ok(gl.egl.answer(Err(egl::BAD_PARAMETER)))
+/// Makes no surface, because no phone has this kind. `config` is the number of the argument with the configuration.
+fn no_surface(gl: &Gl, t: &Thread, config: usize) -> Answer {
+    let known = gl.egl.check_all(t.argument(0), Some(t.argument(config) as i32), None);
+    Ok(gl.egl.answer(known.and(Err(egl::BAD_PARAMETER))))
 }
 
 fn create_image(gl: &Gl, t: &mut Thread) -> Answer {
@@ -262,6 +266,12 @@ fn address(gl: &Gl, t: &mut Thread) -> Answer {
     Ok(made)
 }
 
+/// `wide` says that the attributes have the size of an address, and `unknown` is the error for another kind.
+fn create_sync(gl: &Gl, t: &Thread, wide: bool, unknown: i32) -> Answer {
+    let made = gl.egl.create_sync(t.argument(0), t.argument(1) as i32, &attributes(t, 2, wide), unknown);
+    Ok(gl.egl.answer(made))
+}
+
 fn wait_sync(gl: &Gl, t: &mut Thread) -> Answer {
     let mut from = t.arguments();
     let mut next = || from.integer().unwrap_or(0);
@@ -323,9 +333,8 @@ fn find(name: &str) -> Option<EglFunction> {
             let wishes = attributes(t, 2, false);
             Ok(gl.egl.answer(gl.egl.create_pbuffer(t.argument(0), t.argument(1) as i32, &wishes)))
         },
-        "eglCreatePixmapSurface" | "eglCreatePbufferFromClientBuffer" | "eglCreatePlatformPixmapSurface" => {
-            no_surface
-        }
+        "eglCreatePixmapSurface" | "eglCreatePlatformPixmapSurface" => |gl, t| no_surface(gl, t, 1),
+        "eglCreatePbufferFromClientBuffer" => |gl, t| no_surface(gl, t, 3),
         "eglDestroySurface" => |gl, t| done(gl, gl.egl.destroy_surface(t.argument(0), t.argument(1))),
         "eglQuerySurface" => {
             |gl, t| give(gl, t, 3, gl.egl.query_surface(t.argument(0), t.argument(1), t.argument(2) as i32))
@@ -351,16 +360,19 @@ fn find(name: &str) -> Option<EglFunction> {
         "eglWaitClient" | "eglWaitGL" => wait,
         "eglWaitNative" => |gl, _| done(gl, Ok(())),
         // Textures over surfaces and copies into pixmaps exist on no phone.
-        "eglBindTexImage" | "eglReleaseTexImage" | "eglCopyBuffers" => |gl, _| done(gl, Err(egl::BAD_MATCH)),
-        "eglCreateSync" | "eglCreateSyncKHR" => {
-            |gl, t| Ok(gl.egl.answer(gl.egl.create_sync(t.argument(0), t.argument(1) as i32)))
-        }
+        "eglBindTexImage" | "eglReleaseTexImage" | "eglCopyBuffers" => |gl, t| {
+            let known = gl.egl.check_all(t.argument(0), None, Some(t.argument(1)));
+            done(gl, known.and(Err(egl::BAD_MATCH)))
+        },
+        "eglCreateSync" => |gl, t| create_sync(gl, t, true, egl::BAD_PARAMETER),
+        "eglCreateSyncKHR" => |gl, t| create_sync(gl, t, false, egl::BAD_ATTRIBUTE),
         "eglDestroySync" | "eglDestroySyncKHR" => {
             |gl, t| done(gl, gl.egl.destroy_sync(t.argument(0), t.argument(1)))
         }
         "eglClientWaitSync" | "eglClientWaitSyncKHR" => wait_sync,
-        // The card does all work in the order of the calls, so it never has to wait for an earlier one.
-        "eglWaitSync" | "eglWaitSyncKHR" => |gl, _| done(gl, Ok(())),
+        "eglWaitSync" | "eglWaitSyncKHR" => {
+            |gl, t| done(gl, gl.egl.wait_on_card(t.argument(0), t.argument(1), t.argument(2) as i32))
+        }
         "eglGetSyncAttribKHR" => {
             |gl, t| give(gl, t, 3, gl.egl.sync_attribute(t.argument(0), t.argument(1), t.argument(2) as i32))
         }

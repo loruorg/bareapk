@@ -42,6 +42,13 @@ impl Parser {
         }
         let ty = self.type_specifier(q.precision != Precision::None)?;
         if self.take(";") {
+            // The first place of later counters.
+            if ty == Type::AtomicCounter && q.has_layout {
+                self.check_variable(&ty, q.storage.unwrap_or(Storage::Global), &q, false)?;
+                if let (Some(binding), Some(offset)) = (q.layout.binding, q.layout.offset) {
+                    self.counters.insert(binding, offset);
+                }
+            }
             return Ok(());
         }
         if self.is_at(1, "(") {
@@ -458,7 +465,15 @@ impl Parser {
         self.check_variable(&ty, storage, q, value.is_some())?;
         self.refuse_own_names(&name)?;
         let precision = self.precision_of(&ty, q.precision).unwrap_or_default();
-        let id = self.add_variable(name.clone(), ty, storage, Layout { precision, ..q.layout.clone() });
+        let mut layout = Layout { precision, ..q.layout.clone() };
+        if let ((Type::AtomicCounter, count), Some(binding)) = (ty.innermost(), layout.binding) {
+            // A counter without an offset follows the one before.
+            let next = self.counters.entry(binding).or_default();
+            let offset = layout.offset.unwrap_or(*next);
+            *next = offset.saturating_add(4 * count);
+            layout.offset = Some(offset);
+        }
+        let id = self.add_variable(name.clone(), ty, storage, layout);
         self.name(&name, Symbol::Variable(id))?;
         let Some(value) = value else {
             return Ok(local.then_some(Statement::Declare(id, None)));
@@ -531,8 +546,13 @@ impl Parser {
         if layout.location.is_some() && !matches!(storage, Storage::Uniform | Storage::In | Storage::Out) {
             return self.fail("this variable cannot have a location");
         }
-        if layout.location.is_some() && *ty.innermost().0 == Type::AtomicCounter {
-            return self.fail("a counter cannot have a location");
+        if *ty.innermost().0 == Type::AtomicCounter {
+            if layout.location.is_some() {
+                return self.fail("a counter cannot have a location");
+            }
+            if layout.binding.is_none() {
+                return self.fail("a counter needs a binding");
+            }
         }
         if layout.location.is_some() && storage == Storage::Uniform && self.version < 310 {
             return self.fail("the location of a uniform needs version 3.10");
@@ -678,6 +698,7 @@ impl Parser {
         }
         self.expect("{")?;
         self.result = result;
+        self.may_wait = &*name == "main";
         let body = self.statements()?;
         self.functions[id as usize].body = Some(body);
         Ok(())
