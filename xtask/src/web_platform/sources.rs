@@ -86,7 +86,16 @@ pub const NOTO: Repository = Repository {
     texts: &["emoji-compat/LICENSE_OFL", "emoji-compat/LICENSE_UNICODE", "notosanssymbols/NOTICE"],
 };
 
-pub const REPOSITORIES: [&Repository; 6] = [&LIBCORE, &ICU, &FRAMEWORK, &TIME_ZONES, &ROBOTO, &NOTO];
+pub const HTTP: Repository = Repository {
+    name: "apache-http",
+    path: "external/apache-http",
+    commit: "0bbd5408982f09c7e290a4aa528e1bb992ddca73",
+    folders: &["src", "android/src"],
+    license: "Apache-2.0",
+    texts: &["NOTICE"],
+};
+
+pub const REPOSITORIES: [&Repository; 7] = [&LIBCORE, &ICU, &FRAMEWORK, &TIME_ZONES, &ROBOTO, &NOTO, &HTTP];
 
 /// The classes and resources of the framework, compiled by the Robolectric project from the sources of AOSP.
 pub const JAR: &str = "https://repo1.maven.org/maven2/org/robolectric/android-all/14-robolectric-10818077/\

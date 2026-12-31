@@ -9,6 +9,7 @@ mod cut;
 mod folder;
 mod font;
 mod icu;
+mod library;
 mod page;
 mod reach;
 mod rest;
@@ -29,8 +30,7 @@ const JAR: &str = "/system/framework/framework.jar";
 
 /// Libraries that old apps name in their manifest. Such an app can be installed, and a class that is not here is missing by its
 /// name.
-const LIBRARIES: [&str; 4] =
-    ["android.test.base", "android.test.mock", "android.test.runner", "org.apache.http.legacy"];
+const LIBRARIES: [&str; 4] = ["android.test.base", "android.test.mock", "android.test.runner", library::NAME];
 
 /// The beginnings of the names of classes that an app can need at any moment, although it did not while somebody watched it: the
 /// steps of its life, the report of its crash, the colors of the system bars, and what a mouse and two fingers need.
@@ -120,9 +120,12 @@ fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
         folder::write(&platform.join(name), format!("{value:#}\n").as_bytes())
     };
     write("framework/boot.json", &dex_names(&first).into())?;
+    library::make(&tools, &jar_file, &from, &work, &platform)?;
     let library = |name: &&str| {
         let jar = format!("/system/framework/{name}.jar");
-        json!({ "name": name, "jar": jar, "files": [] })
+        let files: Vec<String> =
+            Some(library::file(name)).filter(|f| platform.join(f).exists()).into_iter().collect();
+        json!({ "name": name, "jar": jar, "files": files })
     };
     write("framework/libraries.json", &LIBRARIES.iter().map(library).collect::<Vec<_>>().into())?;
     let mut parts = Vec::new();
