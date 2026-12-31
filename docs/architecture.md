@@ -113,6 +113,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   gets a part of an old block until the collector has looked at it (`mem/heap/sweep.rs`), and takes new blocks meanwhile.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
+  and machine code keeps the second of two equal notes (`set_card`), which a compiler would like to remove.
   Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
@@ -201,8 +203,9 @@ volatile ones), because Java programs race.
 6. Code of the platform is made ahead of time, into a file that all sessions map and none of them writes to. It belongs to
    one computer: its key has the processor, the program and the platform. `crates/bareapk-jit/src/platform.txt` lists the
    methods, and `cargo xtask profile` makes this list from the runs of many apps. The image of an app has such a file too,
-   with all methods that its first session ran and those that later ones had to compile. Methods that run often get the
-   second code there, and all others the first code, because an app runs most of its methods only while it starts.
+   with the methods that its first session ran at least three times, and those that later ones had to compile. Methods
+   that run often get the second code there, and all others the first code, because an app runs most of its methods only
+   while it starts.
 7. Before a method is compiled, the compiler looks up what its code names, as far as the class loader knows the classes
    already. Nothing is loaded for that. What stays unknown is looked up when the code gets there.
 
