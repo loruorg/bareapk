@@ -44,9 +44,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      # For the test that opens a window.
+      # For the test that opens a window, with X11 and with Wayland.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libxkbcommon-x11-0 xvfb
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends grim libxkbcommon-x11-0 sway xvfb
       - run: cargo test --workspace --all-features --no-fail-fast
 
   riscv64:

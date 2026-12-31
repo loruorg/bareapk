@@ -1,12 +1,15 @@
 //! Changes of the device while activities live: rotation, size, language and theme.
 //!
-//! An activity that says in its manifest that it takes a change by itself is told about it. All others are made again.
+//! An activity that says in its manifest that it takes a change by itself is told about it. All others are made again, but
+//! not for another size at which the app has the same resources.
 //! Activities that nobody sees get their turn when they come back.
 
-use bareapk_control::Event;
-use bareapk_vm::{Env, Ref, Thrown};
+use std::sync::Arc;
 
-use super::{Item, Stack, State};
+use bareapk_control::Event;
+use bareapk_vm::{Env, Global, Ref, Thrown};
+
+use super::{Item, Record, Stack, State};
 use crate::device::State as DeviceState;
 use crate::services::{display, window};
 
@@ -22,6 +25,35 @@ pub(super) struct Missed {
 }
 
 impl Stack {
+    /// The activity says at which sizes the app has other resources. `sizes` is a `SizeConfigurationBuckets`.
+    pub fn set_sizes(&self, env: &Env, token: Ref, sizes: Ref) {
+        let sizes = (!sizes.is_null()).then(|| Arc::new(env.global(sizes)));
+        if let Some(id) = self.find(env, token) {
+            self.with(id, |r| r.sizes = sizes);
+        }
+    }
+
+    /// Notes a change from one `Configuration` to another for all activities that were made.
+    fn note(&self, env: &Env, changes: i32, before: Ref, after: Ref) -> Result<(), Thrown> {
+        const CLASS: &str = "android/window/SizeConfigurationBuckets";
+        const CONFIG: &str = "Landroid/content/res/Configuration;";
+        let made: Vec<(u64, Option<Arc<Global>>)> = {
+            let records = self.records.lock();
+            let made = records.list.iter().filter(|r| r.state != State::Waiting);
+            made.map(|r| (r.id, r.sizes.clone())).collect()
+        };
+        for (id, sizes) in made {
+            let sizes = sizes.as_ref().map_or(Ref::NULL, |s| s.get(env));
+            let text = format!("(I{CONFIG}{CONFIG}L{CLASS};)I");
+            let large: i32 = env.call_static(CLASS, "filterDiff", &text, (changes, before, after, sizes))?;
+            self.with(id, |r| {
+                r.changes |= changes;
+                r.large_changes |= large;
+            });
+        }
+        Ok(())
+    }
+
     /// Changes the device and tells everybody.
     pub fn change_device(&self, env: &Env, change: impl FnOnce(&mut DeviceState)) -> Result<(), Thrown> {
         let device = &self.session.device;
@@ -36,10 +68,9 @@ impl Stack {
         let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", after);
         self.send_to(env, Ref::NULL, &[item.object], None)?;
         display::changed(env)?;
+        self.note(env, changes, before, after)?;
         let (shown, hidden) = {
-            let mut records = self.records.lock();
-            let made = |r: &&mut super::Record| r.state != State::Waiting;
-            records.list.iter_mut().filter(made).for_each(|r| r.changes |= changes);
+            let records = self.records.lock();
             // Down to the first activity that covers all below it.
             let alive = records.list.iter().rev().filter(|r| !r.finishing);
             let mut covered = false;
@@ -95,8 +126,10 @@ impl Stack {
 
     /// What an activity has to hear about changes since it was last told.
     pub(super) fn missed_changes(&self, env: &Env, id: u64) -> Result<Missed, Thrown> {
-        let missed = self.with(id, |r| (std::mem::take(&mut r.changes), r.info.clone()));
-        let Some((changes, info)) = missed.filter(|(changes, _)| *changes != 0) else {
+        let taken = |r: &mut Record| {
+            (std::mem::take(&mut r.changes), std::mem::take(&mut r.large_changes), r.info.clone())
+        };
+        let Some((_, changes, info)) = self.with(id, taken).filter(|(all, ..)| *all != 0) else {
             return Ok(Missed::default());
         };
         let takes: i32 = env.call(info.get(env), "getRealConfigChanged", "()I", ())?;

@@ -178,6 +178,10 @@ fn busy(c: &mut Painter) {
     c.draw_rrect(&r, &Paint::fill(Color::WHITE));
     c.draw_rrect(&r.offset(50.3, 10.7), &Paint::fill(RED));
     c.restore();
+    // The edge of a list that fades out.
+    let count = c.save_behind(&Rect::new(60.0, 150.0, 140.0, 195.0));
+    c.draw_rect(&Rect::new(50.0, 160.0, 130.0, 190.0), &Paint::fill(BLUE));
+    c.restore_behind(count, &Paint::fill(Color::BLACK.with_alpha(0.4)).with_blend(BlendMode::DstOut));
 }
 
 fn picture(format: PixelFormat, pool: &'static Pool, band: i32) -> Vec<u8> {
