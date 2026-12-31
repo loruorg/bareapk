@@ -422,8 +422,8 @@ impl Inner {
     }
 
     fn set_parts(&mut self, contents: &Contents<'_>) {
-        self.parts.clone_from(&contents.parts);
-        self.parts.sort_unstable();
+        // Memory in two parts would be packed twice, and the second copy would come back over newer contents.
+        self.parts = map::joined(contents.parts.clone());
         CHANGES.fetch_add(1, Relaxed);
     }
 
