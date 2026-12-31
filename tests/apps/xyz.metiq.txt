@@ -20,12 +20,15 @@ restless
 > press_key back
 > gone desc~=Deep sleep
 > tap text=Ambient
+# The page slides in, and a tap before its end only stops it.
+> wait {"ms":1000}
 > tap text=Cozy cabin
 > wait_for desc=Rain & checked=true
 > picture cozy
 
 > tap text=Settings
 > wait_for text=Appearance
+> wait {"ms":1000}
 > tap text=System
 > tap text=Dark
 > gone text=Light
