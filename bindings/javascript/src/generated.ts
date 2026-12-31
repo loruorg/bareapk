@@ -379,4 +379,9 @@ export abstract class Methods {
   cancelSetup(): Promise<{ cancelled: boolean }> {
     return this.ask("cancel_setup", {});
   }
+
+  /** Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays. */
+  forget(apk: string): Promise<{ forgotten: boolean }> {
+    return this.ask("forget", { apk });
+  }
 }

@@ -326,6 +326,13 @@ class Methods:
         """Cancels a setup. The next one goes on with the download."""
         return bool(self._ask("cancel_setup", {})["cancelled"])
 
+    def forget(self, apk: str) -> bool:
+        """Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays.
+
+        ``apk``: Path of the APK or archive that apps were started with. The file can be gone already.
+        """
+        return bool(self._ask("forget", {"apk": apk})["forgotten"])
+
 
 def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.

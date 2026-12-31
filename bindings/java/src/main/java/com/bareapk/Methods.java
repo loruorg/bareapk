@@ -100,6 +100,13 @@ public abstract class Methods {
     /** Cancels a setup. The next one goes on with the download. */
     public boolean cancelSetup() {
         Map<String, Object> arguments = new LinkedHashMap<>();
-        return Json.bool(ask("cancel_setup", arguments), "cancelled");
+        return Json.flag(ask("cancel_setup", arguments));
+    }
+
+    /** Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays. */
+    public boolean forget(String apk) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("apk", apk);
+        return Json.flag(ask("forget", arguments));
     }
 }

@@ -347,5 +347,10 @@ public sealed partial class Runtime
 
     /// <summary>Cancels a setup. The next one goes on with the download.</summary>
     public Task<bool> CancelSetupAsync(CancellationToken cancellation = default) =>
-        CancelledAsync("cancel_setup", new Dictionary<string, object?> { }, cancellation);
+        FlagAsync("cancel_setup", new Dictionary<string, object?> { }, cancellation);
+
+    /// <summary>Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays.</summary>
+    /// <param name="apk">Path of the APK or archive that apps were started with. The file can be gone already.</param>
+    public Task<bool> ForgetAsync(string apk, CancellationToken cancellation = default) =>
+        FlagAsync("forget", new Dictionary<string, object?> { ["apk"] = apk }, cancellation);
 }

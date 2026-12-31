@@ -333,5 +333,11 @@ module BareAPK
     def cancel_setup
       ask("cancel_setup")[:cancelled]
     end
+
+    # Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays.
+    # @param apk [String] Path of the APK or archive that apps were started with. The file can be gone already.
+    def forget(apk)
+      ask("forget", apk: apk)[:forgotten]
+    end
   end
 end
