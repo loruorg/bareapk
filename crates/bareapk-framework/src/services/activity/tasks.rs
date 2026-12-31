@@ -7,7 +7,7 @@ use bareapk_control::Event;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use super::pending::{Sending, senders};
-use super::stack::{Stack, StartOptions};
+use super::stack::{Stack, StartOptions, TASK};
 use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
@@ -19,7 +19,6 @@ use crate::system::permissions;
 /// Results of `startActivity`.
 const NOT_RESOLVED: i32 = -91;
 const SUCCESS: i32 = 0;
-const TASK: i32 = 1;
 
 struct Tasks {
     controller: bareapk_vm::Global,
@@ -97,10 +96,6 @@ impl Tasks {
         _options: Ref,
     ) -> Result<(), Thrown> {
         stack(env).leave_home(env)
-    }
-
-    fn no_tasks(&self, env: &Env) -> Result<Ref, Thrown> {
-        env.new_object("java/util/ArrayList", "()V", ())
     }
 }
 
@@ -187,8 +182,9 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getLockTaskModeState", |_: &Tasks, _: &Env| 0)
         .method("isInLockTaskMode", |_: &Tasks, _: &Env| false)
         .method("moveTaskToFront", Tasks::to_front)
-        .method("getTasks", Tasks::no_tasks)
-        .method("getAppTasks", Tasks::no_tasks)
+        .method("getTasks", |_: &Tasks, env: &Env, most: i32| stack(env).running_tasks(env, most))
+        .method("getRecentTasks", |_: &Tasks, env: &Env, most: i32| stack(env).recent_tasks(env, most))
+        .method("getAppTasks", |_: &Tasks, env: &Env| stack(env).app_tasks(env))
         .build(env)
 }
 

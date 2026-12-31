@@ -174,7 +174,11 @@ fn obey<R: Read, W: Write + Send + 'static>(
         }
         let ordered = matches!(
             body,
-            Request::Pointer { .. } | Request::Key { .. } | Request::Text { .. } | Request::Scroll { .. }
+            Request::Pointer { .. }
+                | Request::Key { .. }
+                | Request::Text { .. }
+                | Request::Scroll { .. }
+                | Request::CapturedMouse { .. }
         );
         let (engine, host) = (Arc::clone(engine), Arc::clone(host));
         let work = move || answer(&*engine, &*host, id, body);

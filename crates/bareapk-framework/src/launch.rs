@@ -55,7 +55,12 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
     let zone = options.time_zone.clone().or_else(host_time_zone).unwrap_or_else(|| "UTC".into());
     let product =
         |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
-    let fingerprint = product("ro.system.build.fingerprint");
+    // The parts of the fingerprint are those that the other names say.
+    let [id, count, release, tags] = ["id", "version.incremental", "version.release", "tags"]
+        .map(|name| product(&format!("ro.build.{name}")));
+    let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{tags}");
+    let description = format!("bareapk-user {release} {id} {count} {tags}");
+    let first_api = device.api.to_string();
     let own = [
         ("ro.product.brand", "BareAPK"),
         ("ro.product.manufacturer", "BareAPK"),
@@ -67,7 +72,12 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("ro.hardware", "bareapk"),
         ("ro.bootloader", "unknown"),
         ("ro.serialno", "unknown"),
+        ("ro.product.first_api_level", &first_api),
         ("ro.build.fingerprint", &fingerprint),
+        ("ro.build.description", &description),
+        ("ro.build.display.id", &id),
+        ("ro.build.flavor", "bareapk-user"),
+        ("ro.build.product", "bareapk"),
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.

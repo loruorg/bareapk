@@ -101,6 +101,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("setPointerIconType", move |_: &(), _: &Env, kind: i32| {
             host.event(Event::Pointer { shape: shape(kind) });
         })
+        .method("requestPointerCapture", |_: &(), env: &Env, window: Ref, on: bool| {
+            super::window::windows(env).capture(env, window, on);
+        })
         .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))
         .method("isInputDeviceEnabled", |_: &(), _: &Env, _id: i32| true)

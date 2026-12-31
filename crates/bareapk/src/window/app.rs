@@ -13,7 +13,10 @@ use bareapk_control::{
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalSize},
-    event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent},
+    event::{
+        DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase,
+        WindowEvent,
+    },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     monitor::MonitorHandle,
     window::{CursorIcon, Fullscreen, Window, WindowId},
@@ -23,6 +26,7 @@ use super::{
     Host, Note, Opened, RunSession, Shared,
     awake::Awake,
     beat::Beats,
+    captured::Captured,
     clipboard::Clipboard,
     drops, icon,
     keys::{self, Modifiers, Shortcut},
@@ -63,6 +67,7 @@ pub struct App {
     file: File,
     saved: Saved,
     pointers: Pointers,
+    captured: Captured,
     modifiers: Modifiers,
     clipboard: Clipboard,
     awake: Awake,
@@ -114,6 +119,7 @@ impl App {
             file,
             saved,
             pointers: Pointers::default(),
+            captured: Captured::default(),
             modifiers: Modifiers::default(),
             clipboard: Clipboard::default(),
             awake: Awake::default(),
@@ -328,6 +334,9 @@ impl App {
     }
 
     fn wheel(&mut self, delta: MouseScrollDelta) {
+        if self.captured.is_on() {
+            return self.order(self.captured.wheel(delta));
+        }
         let density = self.density;
         if self.modifiers.ctrl && !cfg!(target_os = "macos") {
             let steps = match delta {
@@ -346,6 +355,10 @@ impl App {
 
     fn mouse(&mut self, state: ElementState, button: MouseButton) {
         let down = state == ElementState::Pressed;
+        if self.captured.is_on() {
+            let order = self.captured.button(button, down);
+            return self.order(order);
+        }
         match button {
             MouseButton::Left => self.give_input(|p, view, mut give| p.button(view, down, &mut give)),
             MouseButton::Right | MouseButton::Back if down => {
@@ -376,8 +389,14 @@ impl App {
             }
             Event::Pointer { shape } => {
                 let Some(window) = &self.window else { return };
-                window.set_cursor_visible(shape != PointerShape::Hidden);
+                self.captured.show(window, shape != PointerShape::Hidden);
                 window.set_cursor(cursor(shape));
+            }
+            Event::PointerCapture { on } => {
+                self.give_input(|p, _, mut give| p.cancel(&mut give));
+                if let Some(window) = &self.window {
+                    self.captured.want(window, on);
+                }
             }
             Event::KeepAwake { on } => self.awake.want(on, !self.hidden),
             Event::Editor { area } => {
@@ -615,6 +634,9 @@ impl ApplicationHandler<Note> for App {
             WindowEvent::DroppedFile(file) => self.dropped(file),
             WindowEvent::RedrawRequested => self.order(Request::Redraw),
             WindowEvent::Focused(focused) => {
+                if let Some(window) = &self.window {
+                    self.captured.follow(window, focused);
+                }
                 if focused {
                     self.clipboard.give_to(&self.shared.orders);
                 } else {
@@ -626,7 +648,7 @@ impl ApplicationHandler<Note> for App {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.key(events, &event),
             WindowEvent::Ime(Ime::Preedit(text, _)) => self.order(Request::Compose { text }),
             WindowEvent::Ime(Ime::Commit(text)) => self.order(Request::Text { text }),
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved { position, .. } if !self.captured.is_on() => {
                 self.give_input(|p, view, mut give| p.moved(view, position.x, position.y, &mut give));
             }
             WindowEvent::CursorLeft { .. } => self.give_input(|p, _, mut give| p.left(&mut give)),
@@ -651,6 +673,14 @@ impl ApplicationHandler<Note> for App {
                 self.give_input(|p, view, mut give| p.touch(view, action, touch.id, at, force, &mut give));
             }
             _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && let Some(order) = self.captured.moved(delta)
+        {
+            self.order(order);
         }
     }
 
