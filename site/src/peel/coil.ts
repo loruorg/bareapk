@@ -16,8 +16,6 @@ export interface Place {
   y: number;
   width: number;
   height: number;
-  /** The bare app, which hides what goes behind it. */
-  app: { x: number; y: number; width: number; height: number; radius: number };
   room: Room;
 }
 

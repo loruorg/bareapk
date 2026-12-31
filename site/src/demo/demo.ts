@@ -4,6 +4,8 @@ import { errorText, megabytes, missingText } from "./texts";
 
 /** Part of the peel that the download takes off. The start takes the rest, and the first picture lets it fall. */
 const DOWNLOADED = 0.9;
+/** Width of a turned window, as in `Home.astro`. */
+const WIDE = 680;
 
 type State =
   | { kind: "ready"; again: boolean }
@@ -135,6 +137,13 @@ export function mountDemo(
     }
   };
 
+  /** A game that turns the device gets a wide window. It never gets wider than its place. */
+  const turn = ({ width, height }: { width: number; height: number }) => {
+    const wide = width > height;
+    element.classList.toggle("wide", wide);
+    if (wide) element.style.setProperty("--turned", String(Math.min(1, element.clientWidth / WIDE)));
+  };
+
   const pause = () => session?.pause(document.hidden || element.dataset.away === "true");
 
   const start = async (apk: URL | File) => {
@@ -145,7 +154,7 @@ export function mountDemo(
     running = control;
     stage.open = stage.alone = false;
     element.classList.toggle("other", apk instanceof File);
-    element.classList.remove("live");
+    element.classList.remove("live", "wide");
     parts.title.textContent = app;
     show({ kind: "download", loaded: 0, total: engine.size + (apk instanceof File ? 0 : own.size) });
     if (peel.done) stage.bare(false);
@@ -157,6 +166,7 @@ export function mountDemo(
         apk,
         dark: matchMedia("(prefers-color-scheme: dark)").matches,
         onProgress: progress,
+        onSize: turn,
         signal: control.signal,
       });
       bringIntoView();
@@ -188,7 +198,7 @@ export function mountDemo(
 
   /** Back to the whole phone. */
   const rest = () => {
-    element.classList.remove("live", "other");
+    element.classList.remove("live", "wide", "other");
     parts.title.textContent = own.name;
     last = own.url;
     stage.bare(false);

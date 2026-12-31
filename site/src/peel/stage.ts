@@ -52,13 +52,6 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
       y: phone.top - base.top,
       width: phone.width,
       height: phone.height,
-      app: {
-        x: bare.left - base.left,
-        y: bare.top - base.top,
-        width: bare.width,
-        height: bare.height,
-        radius: 14 * (bare.width / 360),
-      },
       room: {
         floor: base.height - radius * 1.05,
         left: Math.max(radius, phone.left - base.left - radius * 1.6),

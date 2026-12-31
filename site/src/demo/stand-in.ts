@@ -2,7 +2,7 @@ import { type End, type Engine, EngineError, type ErrorKind, type Missing } from
 
 /**
  * Pretends to be the engine, for work on the page. The address chooses what happens:
- * `?demo=network`, `memory`, `apk`, `needs`, `crash`, `later-crash`, `closes`, `missing`, `slow`, `cached`.
+ * `?demo=network`, `memory`, `apk`, `needs`, `crash`, `later-crash`, `closes`, `missing`, `slow`, `cached`, `wide`.
  */
 const wish = new URLSearchParams(location.search).get("demo") ?? "";
 
@@ -19,7 +19,7 @@ const wait = (ms: number, signal: AbortSignal) =>
 export const standIn: Engine = {
   size: 12_400_000,
   missing: (): Missing[] => (wish === "missing" ? ["threads", "isolation"] : []),
-  async start({ canvas, apk, onProgress, signal }) {
+  async start({ canvas, apk, onProgress, onSize, signal }) {
     const total = 12_700_000;
     const fail = (kind: ErrorKind, detail: string) => {
       if (wish === kind) throw new EngineError(kind, detail);
@@ -42,20 +42,22 @@ export const standIn: Engine = {
     fail("crash", "a panic in the stand-in");
 
     const context = canvas.getContext("2d");
-    canvas.width = 720;
-    canvas.height = 1360;
+    const [width, height] = wish === "wide" ? [1360, 720] : [720, 1360];
+    canvas.width = width;
+    canvas.height = height;
+    onSize?.({ width, height });
     canvas.tabIndex = 0;
     let turn = 0;
     let paused = false;
     const draw = () => {
       if (!context) return;
       context.fillStyle = "#263b5a";
-      context.fillRect(0, 0, 720, 1360);
+      context.fillRect(0, 0, width, height);
       context.fillStyle = "#fff";
       context.font = "600 52px sans-serif";
-      context.fillText("Stand-in, no app", 150, 200);
+      context.fillText("Stand-in, no app", 60, 120);
       context.save();
-      context.translate(360, 680);
+      context.translate(width / 2, height / 2);
       context.rotate(turn);
       context.fillRect(-160, -160, 320, 320);
       context.restore();

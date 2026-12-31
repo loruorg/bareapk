@@ -191,6 +191,16 @@ const schema = [
   :global(.stage.live) .live {
     visibility: visible;
   }
+  :global(.stage.wide .window) {
+    grid-template-rows: 40px 360px;
+    width: 680px;
+    height: 400px;
+    transform: translateY(calc((720px * var(--k) - 400px * min(var(--k), var(--turned))) / 2))
+      scale(min(var(--k), var(--turned)));
+  }
+  :global(.stage.wide .side) {
+    visibility: hidden;
+  }
   /* A file of the visitor has no picture before it runs. */
   :global(.stage.other) video {
     visibility: hidden;
