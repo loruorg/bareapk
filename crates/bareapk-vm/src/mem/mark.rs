@@ -4,12 +4,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 use super::changed::changed;
+use super::check::Place;
 use super::heap::{Bits, Found, Heap};
 use super::space::{CARD_SHIFT, CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use crate::class::flag;
 use crate::interp::frame::{CALLED, ENTRY, Frame, MACHINE};
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
-use crate::thread::NATIVE;
 use crate::{Env, Vm};
 
 const CHUNK: usize = 512;
@@ -47,8 +47,10 @@ pub(super) struct Marker<'a> {
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
     clear_soft: bool,
-    /// Leaves out the stacks of threads that run code of the host now.
+    /// Leaves out the stacks of the host.
     skips_hosts: bool,
+    /// Where the other threads stood when their stacks were read, for a check.
+    pub places: Vec<Place>,
     /// Small objects of the start image lie in front of this place. They live as long as the runtime.
     first: u32,
 }
@@ -88,6 +90,7 @@ impl<'a> Marker<'a> {
             code: None,
             clear_soft,
             skips_hosts: false,
+            places: Vec::new(),
             first,
         }
     }
@@ -313,6 +316,14 @@ impl<'a> Marker<'a> {
 
     /// Looks for references on the stacks of a stopped thread.
     pub fn scan_thread(&mut self, env: &Env) {
+        self.scan_records(env);
+        if !self.skips_hosts {
+            self.scan_host_stack(env);
+        }
+    }
+
+    /// The part of [`scan_thread`](Self::scan_thread) that knows what is a reference.
+    pub fn scan_records(&mut self, env: &Env) {
         self.mark(env.exception.get().offset());
         self.mark(env.peer.get().offset());
         env.each_rooted(|r| self.mark(r.offset()));
@@ -328,9 +339,10 @@ impl<'a> Marker<'a> {
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);
-        if self.skips_hosts && env.state.load(Relaxed) == NATIVE {
-            return;
-        }
+    }
+
+    /// The other part, which takes each word that looks like one.
+    pub fn scan_host_stack(&mut self, env: &Env) {
         let base = self.vm.space().base() as usize;
         for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
             // SAFETY: as above, for the stack of the host.
