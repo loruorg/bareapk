@@ -72,7 +72,7 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> io::Result<()> {
 /// As for [`commit`]. Calls of the system do not use the pages before the program did, and [`release`] ends the use.
 pub unsafe fn commit_late(p: *mut u8, len: usize) -> io::Result<()> {
     #[cfg(windows)]
-    crate::sleep::watch_faults();
+    bareapk_os::fault::watch_packed_memory();
     // SAFETY: the caller owns the range.
     if unsafe { bareapk_mem::commit_late(p, len) } { Ok(()) } else { Err(io::Error::last_os_error()) }
 }

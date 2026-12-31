@@ -46,9 +46,7 @@ unsafe impl Send for Rows {}
 
 impl Rows {
     pub fn clear(&mut self) {
-        self.recent = Vec::new();
-        self.all.clear();
-        self.count = 0;
+        *self = Rows::default();
     }
 
     /// The row at an address, which `make` decodes when it is not there.

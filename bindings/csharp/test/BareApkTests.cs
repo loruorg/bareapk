@@ -53,6 +53,9 @@ public sealed class BareApkTests : IAsyncLifetime
     public async Task TheRest()
     {
         Assert.Equal(0x89, (await app.ScreenshotAsync())[0]);
+        // The last byte of the width in the header of the file.
+        Assert.Equal(64, (await app.IconAsync(size: 64))[19]);
+        Assert.Equal(32, (await app.IconAsync(size: 64, shortcut: "new"))[19]);
         Assert.Equal("com.bareapk.test", (await app.InfoAsync()).Package);
         await app.SetClipboardAsync("copied");
         Assert.Equal("copied", await app.GetClipboardAsync());

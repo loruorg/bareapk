@@ -1,0 +1,125 @@
+name: try
+
+# Uses the packages of a release as a person does: unpacks or installs them, gets the platform files and starts apps from F-Droid.
+# Pictures, logs and times are in the artifact `try-…`. Each machine downloads each file once.
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      target: { type: string, required: true }
+      npm: { type: string, required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ inputs.target }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    env:
+      TARGET: ${{ inputs.target }}
+      BAREAPK_IMAGE: ${{ github.workspace }}/try/data/platforms/android-34
+      DATA: ${{ github.workspace }}/try/data
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with: { name: "release-${{ inputs.target }}", path: try/release }
+      - uses: actions/download-artifact@v8
+        with: { name: "wheel-${{ inputs.target }}", path: try/wheel }
+      - uses: actions/download-artifact@v8
+        with: { name: "npm-${{ inputs.npm }}", path: try/npm }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - uses: actions/setup-node@v7
+        with: { node-version: 26 }
+      - run: cargo build -p xtask
+      - name: Unpack
+        run: |
+          mkdir -p try/apks try/out && cd try/release
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -bso0 ./*.zip; exe=.exe; else tar -xzf ./*.tar.gz; exe=; fi
+          program=$(cd bareapk-*-"$TARGET" && pwd)/bareapk$exe
+          [ "$RUNNER_OS" = Windows ] && program=$(cygpath -m "$program")
+          "$program" --version
+          echo "PROGRAM=$program" >> "$GITHUB_ENV"
+      - name: Platform files
+        timeout-minutes: 25
+        run: |
+          "$PROGRAM" --data "$DATA" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 4
+          "$PROGRAM" --data "$DATA" setup --accept-license --abi armeabi-v7a 2>&1 | tr '\r' '\n' | tail -n 4
+      - name: Apps
+        run: |
+          cd try/apks
+          sed -n 's/^apk //p' ../../tests/package/*.txt | while read -r apk; do
+            curl -fsS --retry 2 --retry-delay 20 -O "https://f-droid.org/repo/$apk"
+          done
+      - name: Each app starts twice, without a network
+        timeout-minutes: 15
+        run: |
+          code=0
+          cargo xtask apps try/apks --scripts tests/package --only-scripts --jobs 1 --program "$PROGRAM" || code=$?
+          grep -o '"first_picture_ms":[0-9]*' target/apps/*.steps.txt || true
+          cp target/apps/*.{png,txt,log} try/out/
+          exit $code
+      - name: A window
+        if: always() && env.PROGRAM != ''
+        timeout-minutes: 5
+        run: |
+          screen=
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq && sudo apt-get install --yes -qq grim libxkbcommon-x11-0 openbox sway xvfb > /dev/null; screen="xvfb-run -a"
+          fi
+          $screen "$PROGRAM" --data "$DATA" run --offline --timing --log info try/apks/eu.quelltext.gita_6.apk 2>&1 | tee try/out/window.txt
+          grep -q '^all ' try/out/window.txt
+      # The other systems have no desk on some machines of GitHub.
+      - name: A person uses the window
+        if: always() && env.PROGRAM != ''
+        continue-on-error: ${{ runner.os != 'Linux' }}
+        timeout-minutes: 10
+        run: |
+          cargo xtask window try/apks/eu.quelltext.gita_6.apk --title "Bhagavad Gita" --program "$PROGRAM" --data "$DATA" --out try/out |
+            tee try/out/window-steps.txt
+          # A desk without its server is skipped with a line of text, and here both have one.
+          if [ "$RUNNER_OS" = Linux ]; then grep -q 'X11: ok' try/out/window-steps.txt && grep -q 'Wayland: ok' try/out/window-steps.txt; fi
+      - name: The Python package
+        if: always() && env.PROGRAM != ''
+        timeout-minutes: 5
+        run: |
+          mkdir -p try/python && cd try/python
+          python -m pip install --quiet ../wheel/*.whl
+          python - <<'END'
+          import os
+          from bareapk import Runtime
+
+          with Runtime(data=os.environ["DATA"]) as runtime, runtime.start("../apks/eu.quelltext.gita_6.apk", offline=True) as app:
+              app.tap("text=Path of Selfless Service", timeout_ms=30000)
+              app.wait_for("text~=Arjuna said: O Janardana", timeout_ms=30000)
+              open("../out/python.png", "wb").write(app.screenshot())
+          END
+          bareapk --version
+      - name: The npm package
+        if: always() && env.PROGRAM != ''
+        timeout-minutes: 5
+        run: |
+          chmod +x try/npm/bareapk* && mkdir -p try/node
+          (cd bindings/javascript && npm ci --silent && node scripts/platform.mjs --main && npm pack --silent --pack-destination ../../try/node)
+          (cd try/npm && npm pack --silent --pack-destination ../node)
+          cd try/node && npm init --yes > /dev/null && npm install --silent ./*.tgz
+          cat > try.mjs <<'END'
+          import { writeFile } from "node:fs/promises";
+          import { Runtime } from "bareapk";
+
+          const runtime = new Runtime({ data: process.env.DATA });
+          const app = await runtime.start("../apks/eu.quelltext.gita_6.apk", { offline: true });
+          await app.tap("text=Path of Selfless Service", { timeoutMs: 30000 });
+          await app.waitFor("text~=Arjuna said: O Janardana", { timeoutMs: 30000 });
+          await writeFile("../out/npm.png", await app.screenshot());
+          await runtime.close();
+          END
+          node try.mjs && npx bareapk --version
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "try-${{ inputs.target }}", path: try/out/* }

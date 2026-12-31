@@ -1,0 +1,18 @@
+# Flutter with 32-bit Arm code. The button at the top opens a menu over the darker screen.
+apk com.nikhiljha.lobstersapp_3.apk
+sha256 70c5beb36e4a14f5d2aa7086103b085fdb6236f6de7d05e0735308817ceac787
+
+> start {"width":720,"height":1280,"density":320}
+> info
+< "package":"com.nikhiljha.lobstersapp"
+> pixel {"at":"600 20 #b71c1c","ms":60000}
+> picture one
+> tap_at {"x":56,"y":56}
+> pixel {"at":"690 1200 #737373","ms":30000}
+> picture two
+> stop
+> start {"width":720,"height":1280,"density":320}
+> pixel {"at":"600 20 #b71c1c","ms":60000}
+> tap_at {"x":56,"y":56}
+> pixel {"at":"690 1200 #737373","ms":30000}
+> picture again

@@ -137,6 +137,7 @@ impl Os {
 
     /// Fills `buf` with random bytes of the host.
     pub fn getrandom(&self, buf: &mut [u8]) {
+        let _use = crate::mem::Use::of(buf);
         host::random(buf);
     }
 
