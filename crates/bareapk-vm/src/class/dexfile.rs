@@ -288,9 +288,10 @@ impl DexFile {
         match &self.parts {
             Some(parts) => parts.code(off).map_err(NoCode::Missing),
             // The compiler never makes a method without instructions, so somebody has cut this one.
-            None if !self.name.is_empty() => {
-                Err(NoCode::Missing(format!("{} has no code at {off}, and there are no parts for it", self.name)))
-            }
+            None if !self.name.is_empty() => Err(NoCode::Missing(format!(
+                "{} has no code at {off}, and there are no parts for it",
+                self.name
+            ))),
             None => Ok(code),
         }
     }

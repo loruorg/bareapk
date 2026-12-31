@@ -32,7 +32,9 @@ fn platform(image: &Path, name: &str, lib: &str) -> Folder {
     for file in std::fs::read_dir(image.join("icu")).unwrap() {
         let file = file.unwrap();
         let to = folder.0.join("icu").join(file.file_name());
-        std::fs::hard_link(file.path(), &to).or_else(|_| std::fs::copy(file.path(), &to).map(|_| ())).unwrap();
+        std::fs::hard_link(file.path(), &to)
+            .or_else(|_| std::fs::copy(file.path(), &to).map(|_| ()))
+            .unwrap();
     }
     folder
 }
@@ -62,7 +64,8 @@ fn text(env: &Env) -> Result<String, Thrown> {
     // The class has a copy of this default method of `java.util.Map`.
     let map = env.new_object("java/util/TreeMap", "()V", ())?;
     let types = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
-    assert_eq!(env.call::<Ref>(map, "getOrDefault", types, (list, list))?, list);
+    let key = env.new_string("plum")?;
+    assert_eq!(env.call::<Ref>(map, "getOrDefault", types, (key, list))?, list);
     env.string(env.call::<Ref>(list, "toString", "()Ljava/lang/String;", ())?)
 }
 
@@ -150,7 +153,8 @@ fn a_class_comes_when_somebody_asks_for_it() {
     let mut names: Vec<String> =
         dex.class_defs().map(|c| dex.type_name(c.class).unwrap().to_str().into_owned()).collect();
     names.iter_mut().for_each(|name| *name = name[1..name.len() - 1].to_owned());
-    let packages: BTreeSet<&str> = names.iter().map(|name| name.rsplit_once('/').map_or(".", |n| n.0)).collect();
+    let packages: BTreeSet<&str> =
+        names.iter().map(|name| name.rsplit_once('/').map_or(".", |n| n.0)).collect();
     let index: String = packages.iter().map(|package| format!("{package} 7\n")).collect();
     std::fs::write(folder.0.join("rest/index"), index).unwrap();
 

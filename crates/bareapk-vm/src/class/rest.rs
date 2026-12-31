@@ -74,7 +74,11 @@ fn rows_of(text: &str) -> Option<Vec<Row>> {
         let mut words = line.split(' ');
         let (package, file) = (words.next()?, words.next()?.parse().ok()?);
         let first = words.next().unwrap_or_default();
-        words.next().is_none().then(|| Row { package: package.as_bytes().into(), first: first.as_bytes().into(), file })
+        words.next().is_none().then(|| Row {
+            package: package.as_bytes().into(),
+            first: first.as_bytes().into(),
+            file,
+        })
     };
     let mut rows: Vec<Row> = text.lines().map(row).collect::<Option<_>>()?;
     rows.sort_unstable();
@@ -103,9 +107,15 @@ mod tests {
         let file = |name: &str| file_of(&rows, name.as_bytes());
         assert_eq!([file("Landroid/widget/AbsListView;"), file("Landroid/widget/Gallery;")], [Some(12); 2]);
         assert_eq!([file("Landroid/widget/Gallery$Params;"), file("Landroid/widget/Zoom;")], [Some(13); 2]);
-        assert_eq!([file("Landroid/widget/inline/X;"), file("Ljava/a/A;"), file("LTop;")], [Some(4), Some(1), Some(9)]);
+        assert_eq!(
+            [file("Landroid/widget/inline/X;"), file("Ljava/a/A;"), file("LTop;")],
+            [Some(4), Some(1), Some(9)]
+        );
         // In front of the first class of a package, and packages that only begin like one.
-        assert_eq!([file("Landroid/widget/A;"), file("Landroid/X;"), file("Ljava/a/b/C;"), file("Lcom/App;")], [None; 4]);
+        assert_eq!(
+            [file("Landroid/widget/A;"), file("Landroid/X;"), file("Ljava/a/b/C;"), file("Lcom/App;")],
+            [None; 4]
+        );
         assert_eq!([file("I"), file("[Ljava/a/A;"), file("L;")], [None, None, Some(9)]);
     }
 
