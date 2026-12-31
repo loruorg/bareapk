@@ -350,7 +350,6 @@ impl Engine {
 
     /// Runs one instruction after the other, each for itself, until something stops the processor. This is the slowest way, and
     /// the one that is compared with a real processor. For tests.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn run_steps(&mut self, cpu: &mut Cpu, shared: &Shared, most: u64) -> Result<Stop, Fault> {
         if shared.guest == Abi::Arm32 {
             prepare_small(cpu);
@@ -402,7 +401,6 @@ impl Engine {
     }
 
     /// Runs the instruction that a translation has left to the interpreter.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn step(&mut self, cpu: &mut Cpu, shared: &Shared) -> Result<Option<Stop>, Fault> {
         let expanded = &mut self.expanded;
         let loose = |at| shared.is_loose(at);
