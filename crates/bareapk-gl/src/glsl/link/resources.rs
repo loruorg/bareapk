@@ -95,9 +95,17 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             };
             linked.places.insert((shader.stage, id as u32), Place::Block(first));
         }
-        if counts[0] > limits::UNIFORM_BLOCKS || counts[1] > limits::STORAGE_BLOCKS {
-            return Err("a shader uses too many blocks".into());
+        let limits = [("uniform", limits::UNIFORM_BLOCKS), ("storage", limits::STORAGE_BLOCKS)];
+        for ((kind, most), count) in limits.into_iter().zip(counts) {
+            if count > most {
+                let stage = format!("{:?}", shader.stage).to_lowercase();
+                return Err(format!("the {stage} shader has {count} {kind} blocks, and {most} are possible"));
+            }
         }
+    }
+    let (count, most) = (linked.blocks.len(), limits::COMBINED_UNIFORM_BLOCKS);
+    if count > most {
+        return Err(format!("the program has {count} uniform blocks, and {most} are possible"));
     }
     for i in 0..linked.images.len() {
         let slot = &mut linked.images[i];
