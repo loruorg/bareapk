@@ -10,6 +10,11 @@ serve /rest/getArtistInfo.view text/xml
 | <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
 | <artistInfo></artistInfo>
 | </subsonic-response>
+serve /rest/getPlayQueue.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <playQueue current="21" position="0" username="anna" changed="2020-01-01T10:00:00.000Z" changedBy="DSub"></playQueue>
+| </subsonic-response>
 serve /rest/savePlayQueue.view text/xml
 | <?xml version="1.0" encoding="UTF-8"?>
 | <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
