@@ -139,8 +139,33 @@ pub(super) unsafe fn copy_args(regs: *const u32, args: *mut u32, ins: usize, ins
 pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
     let mut out = 0;
     // The registers of the callers can hold references. The loop's own part of the stack starts below their copies.
-    sys::with_registers(&mut |high| out = run_loop(env, entry, high));
+    sys::with_registers(&mut |high| {
+        out = run_loop(env, entry, high);
+        while let Some(frame) = env.next_call() {
+            out = run_loop(env, frame, high);
+        }
+    });
     out
+}
+
+impl Env {
+    /// True if the interpreter's loop should end here and begin again with `frame`, whose position is in it. It asks this
+    /// now and then: a thread can stay in one call of the loop as long as the app runs.
+    #[inline(always)]
+    pub(super) fn begins_again(&self, frame: *mut Frame) -> bool {
+        // With a debugger it is always time to look, and nobody would get any further.
+        let begins = sys::CODE_GETS_BETTER && self.fuel.get() > 1;
+        if begins {
+            self.again.set(frame);
+        }
+        begins
+    }
+
+    #[inline(always)]
+    fn next_call(&self) -> Option<*mut Frame> {
+        let next = if sys::CODE_GETS_BETTER { self.again.replace(std::ptr::null_mut()) } else { std::ptr::null_mut() };
+        (!next.is_null()).then_some(next)
+    }
 }
 
 #[inline(never)]

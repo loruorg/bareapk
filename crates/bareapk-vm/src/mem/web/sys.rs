@@ -11,6 +11,10 @@ pub const PAGE: usize = 0x1_0000;
 pub const JAVA_STACK: usize = 256 << 10;
 pub const MAIN_JAVA_STACK: usize = 1 << 20;
 
+/// A browser begins with simple code, and makes better code of a function that is used much. A call that runs already stays in
+/// the simple code, which is up to three times slower.
+pub const CODE_GETS_BETTER: bool = true;
+
 fn layout(len: usize) -> io::Result<Layout> {
     Layout::from_size_align(len, PAGE).map_err(io::Error::other)
 }

@@ -48,6 +48,8 @@ pub struct Env {
     pub(crate) state: AtomicU32,
     /// Calls and rounds of loops until the interpreter notes what runs.
     pub(crate) fuel: Cell<i32>,
+    /// Where the interpreter goes on, see [`begins_again`](Self::begins_again).
+    pub(crate) again: Cell<*mut Frame>,
     /// See [`Vm::marks_runs`].
     pub(crate) marks_runs: Cell<bool>,
     /// Java code that starts below this address of the host's stack throws `StackOverflowError`.
@@ -102,6 +104,7 @@ impl Env {
             poll: AtomicU32::new(0),
             state: AtomicU32::new(NATIVE),
             fuel: Cell::new(1),
+            again: Cell::new(std::ptr::null_mut()),
             marks_runs: Cell::new(vm.marks_runs.load(Relaxed)),
             floor: Cell::new(floor),
             guard: AtomicUsize::new(floor),
