@@ -14,7 +14,8 @@ pub enum Access {
     Read,
     /// Writes go to a copy of the page that belongs to this process.
     Copy,
-    /// The file has machine code. On Windows it is open for that, see [`sys::open_code`].
+    /// The file has machine code, and is open for that, see [`sys::open_code`]. Other systems map such files without a range.
+    #[cfg(windows)]
     Run,
 }
 
@@ -114,16 +115,12 @@ impl Range {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            let more = match access {
-                Access::Read => 0,
-                Access::Copy => libc::PROT_WRITE,
-                Access::Run => libc::PROT_EXEC,
-            };
+            let write = if access == Access::Copy { libc::PROT_WRITE } else { 0 };
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
             // SAFETY: the part lies in the reservation, which belongs to this value, and the caller says that it is free.
             let p = unsafe {
                 let to = self.base.add(at).cast();
-                libc::mmap(to, len, libc::PROT_READ | more, flags, file.as_raw_fd(), offset as libc::off_t)
+                libc::mmap(to, len, libc::PROT_READ | write, flags, file.as_raw_fd(), offset as libc::off_t)
             };
             if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(()) }
         }
