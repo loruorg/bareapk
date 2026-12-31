@@ -3,17 +3,18 @@
 /// `MediaStore.getVersion`. Apps read everything again when it changes.
 pub(super) const VERSION: &str = "1400:2";
 /// The number of the present layout of the tables, which stands in the file.
-pub(super) const LAYOUT: i64 = 2;
+pub(super) const LAYOUT: i64 = 3;
 
 pub(super) const IMAGE: i64 = 1;
 pub(super) const AUDIO: i64 = 2;
 pub(super) const VIDEO: i64 = 3;
+pub(super) const LIST: i64 = 4;
 
 /// `MediaStore.Files.FileColumns.MEDIA_TYPE_*`.
 pub(super) fn media_type(mime: &str) -> i64 {
     match mime.split_once('/').unwrap_or((mime, "")) {
         ("image", _) => IMAGE,
-        ("audio", "mpegurl" | "x-mpegurl" | "x-scpls") => 4,
+        ("audio", "mpegurl" | "x-mpegurl" | "x-scpls") => LIST,
         ("audio", _) => AUDIO,
         ("video", _) => VIDEO,
         ("application", "x-subrip") | ("text", "vtt") => 5,
@@ -27,7 +28,7 @@ pub(super) fn media_type(mime: &str) -> i64 {
 }
 
 /// Columns that an app may set. The others come from the file.
-pub(super) const WRITABLE: [&str; 24] = [
+pub(super) const WRITABLE: [&str; 36] = [
     "title",
     "description",
     "is_pending",
@@ -52,18 +53,34 @@ pub(super) const WRITABLE: [&str; 24] = [
     "is_notification",
     "is_music",
     "tags",
+    "album_artist",
+    "bookmark",
+    "category",
+    "composer",
+    "download_uri",
+    "genre",
+    "is_audiobook",
+    "is_podcast",
+    "is_recording",
+    "isprivate",
+    "language",
+    "referer_uri",
 ];
 
 /// The next number of a change. Apps ask for all that is newer than the last one that they know.
 pub(super) const NEXT: &str = "(SELECT coalesce(max(generation_modified), 0) + 1 FROM files)";
 
-/// Changes the tables of the first layout, and forgets the sizes of pictures, sounds and films, so that all of them are read again.
-pub(super) const UPGRADE: &str = "
-ALTER TABLE files ADD COLUMN genre_id INTEGER;
-DROP VIEW IF EXISTS audio;
-DROP VIEW IF EXISTS albums;
-UPDATE files SET _size = -1 WHERE media_type IN (1, 2, 3);
-";
+/// The changes that lead to each layout from the one before. Files whose size is forgotten are read again.
+pub(super) const UPGRADES: [(i64, &str); 2] = [
+    (
+        2,
+        "ALTER TABLE files ADD COLUMN genre_id INTEGER;
+         DROP VIEW IF EXISTS audio;
+         DROP VIEW IF EXISTS albums;
+         UPDATE files SET _size = -1 WHERE media_type IN (1, 2, 3);",
+    ),
+    (3, "DROP TABLE IF EXISTS lists; UPDATE files SET _size = -1 WHERE media_type = 4;"),
+];
 
 pub(super) const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS files (
@@ -91,11 +108,18 @@ CREATE INDEX IF NOT EXISTS files_generation ON files(generation_modified);
 CREATE TABLE IF NOT EXISTS thumbnails (_id INTEGER PRIMARY KEY, _data TEXT, image_id INTEGER, video_id INTEGER, kind INTEGER,
     width INTEGER, height INTEGER);
 CREATE TABLE IF NOT EXISTS album_art (album_id INTEGER PRIMARY KEY, _data TEXT);
-CREATE TABLE IF NOT EXISTS lists (_id INTEGER PRIMARY KEY, name TEXT, _data TEXT, date_added INTEGER, date_modified INTEGER,
-    audio_id INTEGER, playlist_id INTEGER, genre_id INTEGER, play_order INTEGER);
+CREATE TABLE IF NOT EXISTS members (_id INTEGER PRIMARY KEY AUTOINCREMENT, playlist_id INTEGER, audio_id INTEGER,
+    play_order INTEGER);
 CREATE VIEW IF NOT EXISTS images AS SELECT * FROM files WHERE media_type = 1;
 CREATE VIEW IF NOT EXISTS audio AS SELECT *, _id AS audio_id FROM files WHERE media_type = 2;
 CREATE VIEW IF NOT EXISTS video AS SELECT * FROM files WHERE media_type = 3;
+CREATE VIEW IF NOT EXISTS playlists AS SELECT *, title AS name FROM files WHERE media_type = 4;
+CREATE VIEW IF NOT EXISTS playlist_members AS SELECT members._id AS _id, members.playlist_id AS playlist_id,
+    members.audio_id AS audio_id, members.play_order AS play_order, title, title_key, artist, artist_key, artist_id, album,
+    album_key, album_id, album_artist, composer, genre, genre_id, track, year, duration, bookmark, _data, _display_name, _size,
+    mime_type, date_added, date_modified, is_music, is_ringtone, is_alarm, is_notification, is_podcast, is_audiobook,
+    relative_path, bucket_id, bucket_display_name, owner_package_name, volume_name, is_pending, is_trashed, is_favorite
+    FROM members JOIN files ON files._id = members.audio_id;
 CREATE VIEW IF NOT EXISTS downloads AS SELECT * FROM files WHERE is_download = 1;
 CREATE VIEW IF NOT EXISTS albums AS SELECT album_id AS _id, album_id, album, album_key,
     coalesce(album_artist, artist) AS artist, artist_id, artist_key,
@@ -123,7 +147,7 @@ mod tests {
         base.execute(&TABLES.replace(", genre_id INTEGER", "").replace(", _id AS audio_id", "")).unwrap();
         let add = "INSERT INTO files (_data, _size, media_type) VALUES ('/a.mp3', 9, 2), ('/a.png', 9, 1)";
         base.execute(add).unwrap();
-        base.execute(UPGRADE).unwrap();
+        UPGRADES.iter().for_each(|(_, change)| base.execute(change).unwrap());
         base.execute(TABLES).unwrap();
         base.execute("UPDATE files SET genre_id = 5, genre = 'Rock' WHERE media_type = 2").unwrap();
         let mut one = |sql: &str| base.query(sql, &[]).unwrap()[0][0].to_text().text().into_owned();

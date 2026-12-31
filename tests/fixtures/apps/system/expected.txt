@@ -82,6 +82,9 @@ Screens: type image/png deleted 1
 Screens: images 1
 Screens: sound quiet 1000 Silence <unknown> 1
 Screens: albums 1 deleted 1
+Screens: list true Mix Mix.m3u, Song 1 at 1, Song 0 at 2
+Screens: list file #EXTM3U|song1.mp3|song0.mp3|
+Screens: list removed 1 1 1 0
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a accounts >/dev/null"}
 < "code":0
 Screens: added true false

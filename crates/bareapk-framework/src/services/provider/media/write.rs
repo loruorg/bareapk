@@ -7,8 +7,9 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::super::documents::{STORAGE, create, free_name, full_name, mime_of};
 use super::super::rows::{Row, text_of};
 use super::super::{Query, Uri};
+use super::lists::{MEMBERS, list_of, with_file_name};
 use super::place::{self, Rules};
-use super::{Media, has_files, is_empty, schema, target};
+use super::{ABSENT, Found, Media, has_files, is_empty, schema, target};
 
 /// From this version on, an app cannot put a file where its type does not belong.
 const STRICT_FROM: i32 = 29;
@@ -30,6 +31,7 @@ fn typed(media_type: i64) -> Option<&'static str> {
         schema::IMAGE => Some("images/media"),
         schema::AUDIO => Some("audio/media"),
         schema::VIDEO => Some("video/media"),
+        schema::LIST => Some("audio/playlists"),
         _ => None,
     }
 }
@@ -163,22 +165,62 @@ impl Media {
         self.sql(env, &sql, &values).map(drop)
     }
 
+    /// The row for a file that an app names by its path. The file can come later. Its type is one that the table takes.
+    fn row_at(
+        &self,
+        env: &Env,
+        table: &str,
+        path: &str,
+        mime: Option<String>,
+        owner: Option<&str>,
+    ) -> Result<i64, Thrown> {
+        let (rules, named) = (Rules::of(table), mime_of(env, path)?);
+        let mime = mime.filter(|m| !m.is_empty() && rules.takes(m));
+        let mime = mime.or_else(|| rules.takes(&named).then(|| named.clone()));
+        let mime = mime.unwrap_or_else(|| rules.mime.to_owned());
+        let id = match self.row_for(env, path, owner)? {
+            Some(id) => id,
+            None => {
+                let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() as i64);
+                let file = Found { path: path.to_owned(), size: ABSENT, changed: now };
+                let id = self.add(env, &file, &mime, Vec::new(), owner)?;
+                self.sql(env, "UPDATE files SET _size = NULL WHERE _id = ?", &[Value::Int(id)])?;
+                id
+            }
+        };
+        if !rules.kind.is_empty() && mime != named {
+            let values =
+                [Value::from(mime.as_str()), Value::Int(schema::media_type(&mime)), Value::Int(id)];
+            self.sql(env, "UPDATE files SET mime_type = ?, media_type = ? WHERE _id = ?", &values)?;
+        }
+        Ok(id)
+    }
+
     pub(super) fn write_new(&self, env: &Env, uri: &Uri, values: &Row) -> Result<Ref, Thrown> {
+        if let Some(list) = list_of(uri) {
+            return self.add_member(env, uri, list, values);
+        }
         let (table, None) = target(uri).ok_or_else(|| Self::unknown(env, uri))? else {
             return Err(Self::unknown(env, uri));
         };
         if is_empty(table) {
-            return super::super::unsupported(env, "insert into playlists or thumbnails", uri);
+            return super::super::unsupported(env, "insert into thumbnails", uri);
         }
         if !has_files(table) {
             return Err(Self::fixed(env, uri));
         }
-        let path = match text_of(values, "_data") {
-            Some(path) => path.replacen("/sdcard/", &format!("{STORAGE}/"), 1),
-            None => self.new_file(env, uri, table, values)?,
-        };
+        let values = &with_file_name(table, values);
         let owner = Some(self.session.app.package());
-        let Some(id) = self.row_for(env, &path, owner)? else { return Ok(Ref::NULL) };
+        let id = match text_of(values, "_data") {
+            Some(path) => {
+                let path = path.replacen("/sdcard/", &format!("{STORAGE}/"), 1);
+                self.row_at(env, table, &path, text_of(values, "mime_type"), owner)?
+            }
+            None => {
+                let path = self.new_file(env, uri, table, values)?;
+                self.row_at(env, table, &path, None, owner)?
+            }
+        };
         self.set(env, id, values)?;
         let own = Uri::parse(&format!("content://media/external/file/{id}"));
         self.tell(env, &self.chosen(env, &own, &Query::default())?)?;
@@ -188,12 +230,17 @@ impl Media {
             "video" => "video/media",
             "audio" => "audio/media",
             "downloads" => "downloads",
+            "playlists" => "audio/playlists",
             _ => "file",
         };
         Uri::object(env, &format!("content://media/{volume}/{kind}/{id}"))
     }
 
     pub(super) fn change(&self, env: &Env, uri: &Uri, values: &Row, query: &Query) -> Result<i32, Thrown> {
+        if let (Some(list), Some((MEMBERS, member))) = (list_of(uri), target(uri)) {
+            return self.move_member(env, uri, list, member, values, query);
+        }
+        let values = &with_file_name(target(uri).map_or("", |(table, _)| table), values);
         let rows = self.chosen(env, uri, query)?;
         for row in &rows {
             self.place(env, uri, row, values)?;
@@ -204,11 +251,16 @@ impl Media {
     }
 
     pub(super) fn erase(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
+        if let (Some(list), Some((MEMBERS, member))) = (list_of(uri), target(uri)) {
+            return self.remove_members(env, uri, list, member, query);
+        }
         let rows = self.chosen(env, uri, query)?;
         for row in &rows {
             // The row of a file that is gone already goes too.
             let _ = env.vm().os().unlinkat(AT_FDCWD, row.path.as_bytes(), 0);
-            self.sql(env, "DELETE FROM files WHERE _id = ?", &[Value::Int(row.id)])?;
+            for sql in ["DELETE FROM files WHERE _id = ?", "DELETE FROM members WHERE playlist_id = ?"] {
+                self.sql(env, sql, &[Value::Int(row.id)])?;
+            }
         }
         self.tell(env, &rows)?;
         Ok(rows.len() as i32)
