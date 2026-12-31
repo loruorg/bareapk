@@ -18,7 +18,7 @@ This file fixes the decisions that more than one crate depends on. Change it in 
 | guest | code of the app or of the platform image |
 | image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
 | session | one running app: APK, data folder, device settings. One session is one host process |
-| profile | the data folder of a session. Two sessions of one app with two profiles do not see each other |
+| profile | the data folder of a session, which locks it while it runs. Two sessions of one app with two profiles do not see each other |
 
 ## Requirements that shape the design
 
