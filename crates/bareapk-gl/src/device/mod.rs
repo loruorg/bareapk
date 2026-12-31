@@ -138,6 +138,21 @@ impl Target {
         all.map(|a| a.layers).max().unwrap_or(1)
     }
 
+    /// The pictures that are not needed any more when an app gives up these colors, the depth or the stencil. One with
+    /// several layers or levels stays, because this is only a part of it.
+    pub fn without(&self, colors: u8, depth: bool, stencil: bool) -> impl Iterator<Item = &Attachment> {
+        // Depth and stencil can share a picture, and it goes only when neither is needed.
+        let format = |a: &Attachment| a.texture.description().format;
+        let depth = self.depth.as_ref().filter(|a| depth && (stencil || !format(a).has_stencil()));
+        let stencil = self.stencil.as_ref().filter(|a| stencil && !format(a).has_depth());
+        let colors = self.colors.iter().enumerate().filter(move |(i, _)| colors >> i & 1 != 0);
+        let is_whole = |a: &&Attachment| {
+            let d = a.texture.description();
+            d.levels <= 1 && d.depth <= 1
+        };
+        colors.filter_map(|(_, a)| a.as_ref()).chain(depth).chain(stencil).filter(is_whole)
+    }
+
     /// One of the layers alone.
     pub fn layer(&self, layer: u32) -> Self {
         let one = |a: &Attachment| Attachment { layer: a.layer + layer, layers: 1, ..a.clone() };
@@ -489,6 +504,10 @@ pub trait Device: Send + Sync {
     fn discard(&self, _target: &Target, _colors: u8, _depth: bool, _stencil: bool) {}
     /// Gives up memory that comes back by itself, because nobody has drawn for some time.
     fn rest(&self) {}
+    /// Gives up all that comes back, also what takes long. What only this back end has goes to the memory of the processor.
+    fn leave(&self) {
+        self.rest();
+    }
     /// Texts about commands that the system below has refused. Each of them is a fault of this crate.
     fn take_errors(&self) -> Vec<String> {
         Vec::new()
