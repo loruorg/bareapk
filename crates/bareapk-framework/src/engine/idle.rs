@@ -25,7 +25,8 @@ impl Runtime {
             }
             let asleep = looper::main(&self.vm).and_then(|main| main.asleep_since());
             // On a computer with much other work a frame can take longer than the time of quiet.
-            if clock::is_awaited(&self.vm) || renderer::is_busy(&self.vm) {
+            let (is_awaited, draws) = (clock::is_awaited(&self.vm), renderer::is_busy(&self.vm));
+            if is_awaited || draws {
                 last_frame = Some(Instant::now());
             } else if let Some(asleep) = asleep {
                 let others = [screen.last_change(), last_frame];
@@ -35,7 +36,13 @@ impl Runtime {
                 }
             }
             if start.elapsed() >= Duration::from_millis(timeout_ms) {
-                let text = format!("the app was not quiet for {quiet_ms} ms within {timeout_ms} ms");
+                let why = match asleep {
+                    _ if draws => "a frame is being drawn",
+                    _ if is_awaited => "the app waits for the next frame",
+                    None => "the main thread works",
+                    Some(_) => "the screen changes",
+                };
+                let text = format!("the app was not quiet for {quiet_ms} ms within {timeout_ms} ms: {why}");
                 return Err(Failure::new(FailureKind::Timeout, text));
             }
             std::thread::sleep(STEP);

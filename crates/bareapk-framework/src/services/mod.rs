@@ -42,6 +42,7 @@ pub(crate) mod shortcut;
 mod sms;
 mod storage;
 mod storage_stats;
+mod switched;
 mod sync;
 mod tag;
 pub(crate) mod tiles;

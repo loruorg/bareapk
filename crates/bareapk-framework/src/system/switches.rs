@@ -49,8 +49,8 @@ impl Kind {
 
     fn is_on(self, env: &Env, class: &str) -> bool {
         match self {
-            Kind::Accessibility => accessibility::accessibility(env).is_on(class),
-            Kind::Notifications => listeners::listeners(env).is_on(class),
+            Kind::Accessibility => accessibility::accessibility(env).is_on(env, class),
+            Kind::Notifications => listeners::listeners(env).is_on(env, class),
             Kind::Admin => admin::is_on(env, class),
         }
     }
