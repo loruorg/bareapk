@@ -15,7 +15,7 @@ use crate::tasks::Task;
 /// command that goes on counts as one too.
 pub(super) struct Process {
     pub pid: i32,
-    uid: u32,
+    pub uid: u32,
     pub name: String,
     /// The name with the arguments.
     line: String,
