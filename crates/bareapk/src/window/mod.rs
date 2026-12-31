@@ -12,6 +12,8 @@ mod clipboard;
 mod drops;
 mod icon;
 mod keys;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod libraries;
 mod links;
 mod notices;
 mod orders;
@@ -128,13 +130,15 @@ pub fn run(
     controller: Arc<dyn EngineHost>,
     session: RunSession,
 ) -> Result<(), Failure> {
-    let failed = |error| {
+    let failed = |error: String| {
         let text = format!("cannot open a window here: {error}. Use --headless to run the app without one");
         Failure::new(FailureKind::Unsupported, text)
     };
-    let events = EventLoop::with_user_event().build().map_err(failed)?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    libraries::check().map_err(failed)?;
+    let events = EventLoop::with_user_event().build().map_err(|e| failed(e.to_string()))?;
     let mut app = app::App::new(options, controller, session, events.create_proxy());
-    events.run_app(&mut app).map_err(failed)?;
+    events.run_app(&mut app).map_err(|e| failed(e.to_string()))?;
     app.result()
 }
 

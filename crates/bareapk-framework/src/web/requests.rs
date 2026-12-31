@@ -202,7 +202,8 @@ fn read_response(env: &Env, own: Ref) -> Result<Response, Thrown> {
             0 => 404,
             named => u16::try_from(named).unwrap_or(200).max(100),
         },
-        reason: text("getReasonPhrase")?.unwrap_or_else(|| "OK".into()),
+        reason: text("getReasonPhrase")?
+            .unwrap_or_else(|| if status == 0 && !has_data { "Not Found" } else { "OK" }.into()),
         mime: text("getMimeType")?.filter(|m| !m.is_empty()),
         encoding: text("getEncoding")?,
         headers: read_map(env, env.call(own, "getResponseHeaders", "()Ljava/util/Map;", ())?)?,
@@ -358,7 +359,7 @@ pub(super) fn read_uri(env: &Env, address: Ref) -> Result<Option<(String, Vec<u8
 /// `WebViewClient.ERROR_*`.
 fn code_of(error: LoadError) -> i32 {
     match error {
-        LoadError::NameNotResolved => -2,
+        LoadError::NameNotResolved | LoadError::Offline => -2,
         LoadError::Connect => -6,
         LoadError::Io => -7,
         LoadError::Timeout => -8,
