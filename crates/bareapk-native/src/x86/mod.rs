@@ -11,6 +11,7 @@ pub mod expand;
 mod flags;
 mod integer;
 mod memory;
+mod mmx;
 mod older;
 pub(crate) mod rare;
 mod state;
@@ -55,7 +56,7 @@ impl front::Line for Inst {
             general |= 1 << reg::T[i];
             i += 1;
         }
-        (general, u32::MAX << reg::V)
+        (general, (1 << reg::MM) - (1 << reg::V))
     };
     const FLAGS: u8 = flags::ALL;
     const LONGEST: u64 = decode::LONGEST as u64;
