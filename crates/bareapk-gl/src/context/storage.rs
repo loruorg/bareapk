@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::images::write_level;
 use super::texture::{Content, Texture};
 use super::{Context, Image, sampler::Sampling};
 use crate::device::{self, Channel, Description, Device, Kind, Region, Sampled, SamplerState};
@@ -10,12 +11,18 @@ use crate::glsl::types::{Dim, Sampler};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format, Internal};
 
-/// The form in which texels of a format are kept.
-pub fn stored_format(i: &Internal, device: &dyn Device, kind: Kind) -> Format {
-    match i.format {
-        Format::Compressed(c) if !device.keeps(c, kind) => c.unpacked(i.srgb),
-        format => format,
+/// The form in which a new picture of this size keeps texels of a format. Cards take blocks only for a picture that is full of
+/// them.
+pub fn stored_format(i: &Internal, device: &dyn Device, kind: Kind, size: [u32; 2]) -> Format {
+    match i.format.compressed() {
+        Some(c) if !(device.keeps(c, kind) && c.fills(size)) => c.unpacked(i.srgb),
+        _ => i.format,
     }
+}
+
+/// Whether a picture with the format `kept` can have texels of another one: they are the same, or blocks that were unpacked.
+fn holds(kept: Format, i: &Internal) -> bool {
+    kept == i.format || i.format.compressed().is_some_and(|c| c.unpacked(i.srgb) == kept)
 }
 
 /// Texels in another format.
@@ -68,7 +75,6 @@ impl Content {
         store: &dyn device::Texture,
         number: u32,
         level: &super::texture::Level,
-        device: &dyn Device,
         kind: Kind,
     ) -> bool {
         let d = store.description();
@@ -77,7 +83,7 @@ impl Content {
             size[2] = 1;
         }
         number < d.levels
-            && d.format == stored_format(&level.internal, device, kind)
+            && holds(d.format, &level.internal)
             && size == level.size
             && d.samples == level.samples
     }
@@ -128,12 +134,18 @@ impl Context {
             Kind::Cube => 6,
             _ => level.size[2],
         };
-        let format = self.stored(&level.internal, kind);
+        let (width, height) = (larger(level.size[0]), larger(level.size[1]));
+        // A picture that began with texels stays so when the device changes to one that takes blocks. The blocks are gone.
+        let began = own.store.as_ref().map(|s| s.description());
+        let began =
+            began.filter(|d| (d.width, d.height) == (width, height) && holds(d.format, &level.internal));
+        let new = || stored_format(&level.internal, &*self.device, kind, [width, height]);
+        let format = began.map_or_else(new, |d| d.format);
         let mut wanted = Description {
             kind,
             format,
-            width: larger(level.size[0]),
-            height: larger(level.size[1]),
+            width,
+            height,
             depth,
             levels: first + 1,
             samples: level.samples,
@@ -147,7 +159,7 @@ impl Context {
                 if kind == Kind::Cube {
                     size[2] = 1;
                 }
-                l.size == size && self.stored(&l.internal, kind) == format
+                l.size == size && holds(format, &l.internal)
             })
         };
         // The next level of a cube also starts with any side.
@@ -186,12 +198,12 @@ impl Context {
                 let at = [0, 0, face as u32];
                 let region = Region { level: i, at, size: level.size };
                 if let Some(data) = level.data.take() {
-                    store.write(region, &data);
+                    write_level(&*store, region, &level.internal, &data);
                     continue;
                 }
                 let level = level.clone();
                 if let Some(old) = old.as_ref().filter(|_| !keeps)
-                    && own.fits_store(&**old, i, &level, &*self.device, kind)
+                    && own.fits_store(&**old, i, &level, kind)
                 {
                     store.copy(region, old, region);
                 }

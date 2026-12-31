@@ -48,6 +48,8 @@ pub enum Format {
     Stencil8,
     /// Blocks of 4 x 4 or more texels, as the app gives them.
     Compressed(Compressed),
+    /// The same with the curve of sRGB.
+    CompressedSrgb(Compressed),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -87,7 +89,7 @@ impl Format {
             F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => 8,
             F::Rg32Uint | F::Rg32Sint | F::Rg32Float | F::Depth32Stencil8 => 8,
             F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => 16,
-            F::Compressed(_) => 0,
+            F::Compressed(_) | F::CompressedSrgb(_) => 0,
             _ => 4,
         }
     }
@@ -139,12 +141,24 @@ impl Format {
     }
 
     pub fn is_srgb(self) -> bool {
-        self == Self::Srgba8
+        matches!(self, Self::Srgba8 | Self::CompressedSrgb(_))
     }
 
     /// The same bytes without the curve of sRGB.
     pub fn linear(self) -> Self {
-        if self == Self::Srgba8 { Self::Rgba8 } else { self }
+        match self {
+            Self::Srgba8 => Self::Rgba8,
+            Self::CompressedSrgb(c) => Self::Compressed(c),
+            other => other,
+        }
+    }
+
+    /// The kind of the blocks, if the format has some.
+    pub fn compressed(self) -> Option<Compressed> {
+        match self {
+            Self::Compressed(c) | Self::CompressedSrgb(c) => Some(c),
+            _ => None,
+        }
     }
 
     pub fn has_stencil(self) -> bool {
@@ -185,6 +199,12 @@ impl Compressed {
     pub fn size(self, width: usize, height: usize) -> usize {
         let (w, h, bytes) = self.block();
         width.div_ceil(w) * height.div_ceil(h) * bytes
+    }
+
+    /// Whether a picture has only whole blocks. The levels below it can have others.
+    pub fn fills(self, [width, height]: [u32; 2]) -> bool {
+        let (w, h, _) = self.block();
+        width.is_multiple_of(w as u32) && height.is_multiple_of(h as u32)
     }
 
     /// The form of the texels after unpacking.
@@ -375,7 +395,14 @@ fn compressed(name: u32) -> Option<Internal> {
         B::Rgb => [8, 8, 8, 0, 0, 0],
         _ => [8, 8, 8, 8, 0, 0],
     };
-    Some(Internal { name, base, format: Format::Compressed(kind), srgb, bits, renderable: false })
+    Some(Internal {
+        name,
+        base,
+        format: if srgb { Format::CompressedSrgb(kind) } else { Format::Compressed(kind) },
+        srgb,
+        bits,
+        renderable: false,
+    })
 }
 
 /// Finds a format by its number.
@@ -460,10 +487,10 @@ mod tests {
             assert_eq!(find(a.name), Some(*a));
         }
         for name in compressed_formats() {
-            assert!(matches!(find(name).map(|i| i.format), Some(Format::Compressed(_))), "{name:#x}");
+            assert!(find(name).is_some_and(|i| i.format.compressed().is_some()), "{name:#x}");
         }
         assert_eq!(find(0x93b0).unwrap().format, Format::Compressed(Compressed::Astc(4, 4)));
-        assert_eq!(find(0x93dd).unwrap().format, Format::Compressed(Compressed::Astc(12, 12)));
+        assert_eq!(find(0x93dd).unwrap().format, Format::CompressedSrgb(Compressed::Astc(12, 12)));
         assert_eq!(find(1), None);
         assert_eq!(Compressed::Etc2Rgba.size(5, 4), 32);
     }
