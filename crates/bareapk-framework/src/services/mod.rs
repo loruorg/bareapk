@@ -37,6 +37,7 @@ mod policy;
 pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
+mod satellites;
 mod search;
 pub(crate) mod shortcut;
 mod sms;

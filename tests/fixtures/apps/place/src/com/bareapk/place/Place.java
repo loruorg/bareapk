@@ -5,6 +5,7 @@ import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.location.OnNmeaMessageListener;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -61,6 +62,15 @@ public class Place extends Activity {
                     log("satellites " + (status.getSatelliteCount() > 3) + " " + status.usedInFix(0));
                 }
                 seen = true;
+            }
+        });
+        manager.addNmeaListener(getMainExecutor(), new OnNmeaMessageListener() {
+            @Override
+            public void onNmeaMessage(String text, long time) {
+                if (text.startsWith("$GPGGA")) {
+                    log("receiver says " + text.trim().replaceFirst("\\d{6}\\.\\d\\d", "now").replaceFirst("\\*.*", ""));
+                    manager.removeNmeaListener(this);
+                }
             }
         });
         LocationListener listener = new LocationListener() {
