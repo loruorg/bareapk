@@ -25,12 +25,13 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 use crate::server::{Running, start};
-use crate::{Desk, Picture, Window, wait_for};
+use crate::{Away, Desk, Picture, Window, wait_for};
 
 const SETTINGS: &str = "\
 default_border none
 default_floating_border none
 xwayland disable
+focus_on_window_activation focus
 output * mode --custom 800x900
 ";
 const SOCKET: &str = "wayland-1";
@@ -194,6 +195,15 @@ impl Desk for Compositor {
         Some(Box::new(Shown { compositor: self, id: window["id"].as_u64()? }))
     }
 
+    /// The compositor gives one to each program that it starts, as if the window with the focus had started it.
+    fn activation_token(&self) -> Option<String> {
+        let file = self.folder.path().join("token");
+        self.order(&format!("exec printenv XDG_ACTIVATION_TOKEN > {}", file.display()));
+        // Old versions start programs without a token.
+        let read = || fs::read_to_string(&file).ok().filter(|token| token.ends_with('\n'));
+        wait_for("an activation token", read).ok().map(|token| token.trim().to_owned())
+    }
+
     fn screen(&self) -> Option<Picture> {
         let answer = tool("grim", &self.folder).args(["-t", "ppm", "-"]).output().ok()?;
         Picture::from_ppm(&answer.stdout)
@@ -252,6 +262,16 @@ impl Window for Shown<'_> {
 
     fn resize(&self, width: u32, height: u32) {
         self.compositor.order(&format!("output * mode --custom {width}x{height}"));
+    }
+
+    fn put_away(&self) -> Away {
+        self.compositor.order("workspace other");
+        Away::OtherWorkspace
+    }
+
+    fn is_in_front(&self) -> bool {
+        let tree = self.compositor.tree().unwrap_or_default();
+        find(&tree, &|part: &Value| part["id"] == self.id).is_some_and(|window| window["focused"] == true)
     }
 
     fn close(&self) {

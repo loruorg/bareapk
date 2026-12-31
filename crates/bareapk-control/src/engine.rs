@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::time::Duration;
 
-use crate::{Event, Failure, FrameView, Payload, Reply, Request};
+use crate::{Event, Failure, FailureKind, FrameView, Payload, Reply, Request};
 
 /// The runtime behind a session. `bareapk-framework` implements it.
 pub trait Engine: Send + Sync {
@@ -41,6 +41,13 @@ pub trait EngineHost: Send + Sync {
     /// a change after that can start its activity again.
     fn window(&self) -> Option<WindowSize> {
         None
+    }
+
+    /// Restores the window and brings it to the front, on Wayland with an activation token. This can wait for the system.
+    fn show_window(&self, activation_token: Option<String>) -> Result<(), Failure> {
+        let _ = activation_token;
+        let text = "this app runs without a window. Start it with the option `window` to get one";
+        Err(Failure::new(FailureKind::Unsupported, text))
     }
 
     /// The next refresh of the screen that shows the pictures. None when there is no such screen or it does not say this,

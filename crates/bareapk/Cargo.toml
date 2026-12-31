@@ -81,6 +81,7 @@ bytemuck.workspace = true
 libc.workspace = true
 memmap2.workspace = true
 wayland-client = { workspace = true, features = ["system", "dlopen"] }
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
 winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 x11rb.workspace = true
 

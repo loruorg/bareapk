@@ -74,16 +74,16 @@ jobs:
           fi
           $screen "$PROGRAM" --data "$DATA" run --offline --timing --log info try/apks/eu.quelltext.gita_6.apk 2>&1 | tee try/out/window.txt
           grep -q '^all ' try/out/window.txt
-      # The other systems have no desk on some machines of GitHub.
+      # On Windows for arm64 a page of the setup can cover the desk of GitHub's machine, and the test for macOS is new.
       - name: A person uses the window
         if: always() && env.PROGRAM != ''
-        continue-on-error: ${{ runner.os != 'Linux' }}
+        continue-on-error: ${{ runner.os == 'macOS' || inputs.target == 'aarch64-pc-windows-msvc' }}
         timeout-minutes: 10
         run: |
           cargo xtask window try/apks/eu.quelltext.gita_6.apk --title "Bhagavad Gita" --program "$PROGRAM" --data "$DATA" --out try/out |
             tee try/out/window-steps.txt
-          # A desk without its server is skipped with a line of text, and here both have one.
-          if [ "$RUNNER_OS" = Linux ]; then grep -q 'X11: ok' try/out/window-steps.txt && grep -q 'Wayland: ok' try/out/window-steps.txt; fi
+          # A desk without its server is skipped with a line of text, and here each has one.
+          if [ "$RUNNER_OS" = Linux ]; then [ "$(grep -cE '(X11|openbox|Wayland): ok' try/out/window-steps.txt)" = 3 ]; fi
       - name: The Python package
         if: always() && env.PROGRAM != ''
         timeout-minutes: 5
