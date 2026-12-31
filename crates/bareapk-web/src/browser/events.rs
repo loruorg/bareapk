@@ -262,6 +262,7 @@ impl Core {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
             (state.inputs, state.calls) = (Inputs::default(), Calls::default());
+            (state.unfinished, state.when_finished) = (0, None);
             state.told = None;
             state.forget_waiting();
             state.place.take().is_some()
