@@ -5,6 +5,7 @@
  *
  *   node scripts/check-pack.ts FOLDER [chromium|firefox|webkit] [--browser PROGRAM] [--from URL] [--tap TEXT]... [--photos FOLDER]
  *
+ * `--asked FILE` writes the names of the files that came after the first picture, for `--soon` of `demo-files.ts`.
  * With `--from` the files come from there, for example from the server of the live page, and only the list from FOLDER. Firefox on
  * Linux has WebGL only when it finds a display, so it needs `xvfb-run -a` on a computer without one.
  */
@@ -41,6 +42,7 @@ const { positionals, values } = parseArgs({
     from: { type: "string" },
     tap: { type: "string", multiple: true, default: [] },
     photos: { type: "string" },
+    asked: { type: "string" },
   },
 });
 const [folder, kind = "chromium"] = positionals;
@@ -55,9 +57,14 @@ if (!app) throw new Error("the pack has no app");
 const all = new Set([parts.program.url, ...parts.files.map((file) => file.url), ...parts.apps.map((each) => each.url)]);
 let loaded = 0;
 let requests = 0;
+const later = new Map(parts.files.filter((file) => file.later).map((file) => [file.url, file.name]));
+const asked = new Set<string>();
 tab.on("response", (reply) => {
   const { pathname } = new URL(reply.url());
-  if (!all.has(decodeURIComponent(pathname.split("/").at(-1) ?? ""))) return;
+  const name = decodeURIComponent(pathname.split("/").at(-1) ?? "");
+  if (!all.has(name)) return;
+  const file = later.get(name);
+  if (file) asked.add(file);
   requests += 1;
   loaded += Number(reply.headers()["content-length"] ?? 0);
 });
@@ -226,4 +233,5 @@ try {
 } finally {
   await lab.close();
 }
+if (values.asked) writeFileSync(values.asked, `${JSON.stringify([...asked], null, 2)}\n`);
 process.exitCode = wrong === 0 ? 0 : 1;

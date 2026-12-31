@@ -6,7 +6,8 @@
  * `--start /image` lets the program make the start image of that platform folder first. The image fits only this program.
  * `--later '/image/some/*'` marks files that a browser loads only when the program asks for them, in place of the usual ones.
  * `--first LIST` has the names of the files that a visitor loads before the first picture, in their order, from `first-files.ts`.
- * All other files of the platform come when they are asked for.
+ * All other files of the platform come when they are asked for, and those in the list of `--soon`, from `check-pack.ts --asked`,
+ * after the first picture without a question.
  * `--app some.apk,LICENSE` puts the license of an app beside it.
  * `--quick` is for tests: it packs in seconds, and the files are larger.
  * The folder `licenses` beside the platform goes into the list as `papers`, for links on the page.
@@ -55,6 +56,7 @@ const { values } = parseArgs({
     app: { type: "string", multiple: true, default: [] },
     out: { type: "string" },
     first: { type: "string" },
+    soon: { type: "string" },
     quick: { type: "boolean", default: false },
     list: { type: "string", default: new URL("../src/demo/parts.json", import.meta.url).pathname },
   },
@@ -180,10 +182,13 @@ function secret(): string | undefined {
 
 /** What a visitor loads first, in the order in which the app needs it. */
 const first = values.first ? (JSON.parse(readFileSync(values.first, "utf8")) as string[]) : undefined;
+const soon = values.soon ? (JSON.parse(readFileSync(values.soon, "utf8")) as string[]) : [];
+const isSoon = (name: string) => isLater(name) && soon.includes(name);
 const isLater = (name: string) =>
   first ? !first.includes(name) : values.later.some((pattern) => matchesGlob(name, pattern));
 /** Files that nobody has asked for go to the end. */
-const turnOf = (name: string) => (first?.includes(name) ? first.indexOf(name) : Number.MAX_SAFE_INTEGER);
+const turns = [...(first ?? []), ...soon];
+const turnOf = (name: string) => (turns.includes(name) ? turns.indexOf(name) : Number.MAX_SAFE_INTEGER);
 const bytes = readFileSync(program);
 const made = mkdtempSync(join(tmpdir(), "bareapk-start-"));
 const image = values.start ? startImage(values.start.replace(/\/$/, ""), made) : [];
@@ -203,6 +208,7 @@ const list: Parts = {
         name,
         ...(await put(name, readFileSync(path), true)),
         ...(isLater(name) ? { later: true } : {}),
+        ...(isSoon(name) ? { soon: true } : {}),
       })),
   ),
   apps: await Promise.all(
@@ -219,12 +225,14 @@ writeFileSync(values.list, `${JSON.stringify(list, null, 2)}\n`);
 
 const megabytes = (parts: readonly Part[], what: "size" | "wire") =>
   (parts.reduce((sum, part) => sum + part[what], 0) / 1e6).toFixed(2);
-const later = list.files.filter((part) => part.later);
+const next = list.files.filter((part) => part.soon);
+const later = list.files.filter((part) => part.later && !part.soon);
 const visit = [list.program, ...list.files.filter((part) => !part.later)];
 console.log(`program       ${megabytes([list.program], "size")} MB, ${megabytes([list.program], "wire")} MB packed`);
 console.log(
   `first visit   ${megabytes(visit, "size")} MB, ${megabytes(visit, "wire")} MB packed, ${visit.length} files`,
 );
+console.log(`soon after    ${megabytes(next, "size")} MB, ${megabytes(next, "wire")} MB packed, ${next.length} files`);
 console.log(
   `when asked    ${megabytes(later, "size")} MB, ${megabytes(later, "wire")} MB packed, ${later.length} files`,
 );

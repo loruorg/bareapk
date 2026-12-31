@@ -16,9 +16,13 @@ export function calls(kit: Kit, views: Views, post: Post): Record<string, Call> 
   /** Waits until the page has the file. */
   const load = (index: number): boolean => {
     const state = word.files + index;
-    if (Atomics.compareExchange(words, state, absent, asked) === absent) post({ type: "load", file: index });
-    while (Atomics.load(words, state) === asked) Atomics.wait(words, state, asked);
-    return Atomics.load(words, state) !== lost;
+    for (;;) {
+      if (Atomics.compareExchange(words, state, absent, asked) === absent) post({ type: "load", file: index });
+      Atomics.wait(words, state, asked);
+      const now = Atomics.load(words, state);
+      // The page gives a file back when it wanted it before the program and did not get it.
+      if (now === here || now === lost) return now === here;
+    }
   };
 
   return {

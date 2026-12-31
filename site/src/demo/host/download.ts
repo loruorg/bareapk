@@ -13,6 +13,8 @@ export interface Part {
   readonly wire: number;
   /** Comes only when the program asks for it, and does not count for the first visit. */
   readonly later?: boolean;
+  /** One of the later files that the app will need soon, so it comes by itself when the first picture is there. */
+  readonly soon?: boolean;
 }
 
 /** An app as its makers have released it. */
