@@ -18,6 +18,8 @@ mod key;
 pub(crate) mod load;
 pub mod make;
 pub(crate) mod pages;
+#[cfg_attr(target_os = "wasi", path = "program_web.rs")]
+mod program;
 pub(crate) mod ready;
 pub(crate) mod roots;
 mod settle;

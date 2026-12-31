@@ -139,7 +139,7 @@ fn read_buffer(env: &Env, this: Ref, buffer: Ref, count: i32, wait: bool) -> Res
     let count = count.min(room);
     let Some(at) = super::direct_place(env, buffer, 0, count)? else { return Ok(BAD_VALUE) };
     let bytes = read(env, this, count as usize, wait)?;
-    if bareapk_native::user::write_bytes(at, &bytes).is_err() {
+    if bareapk_os::user::write_bytes(at, &bytes).is_err() {
         return Ok(BAD_VALUE);
     }
     Ok(bytes.len() as i32)

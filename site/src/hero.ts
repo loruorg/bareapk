@@ -1,3 +1,4 @@
+import { cube } from "./data/cube";
 import { mountDemo } from "./demo/demo";
 import type { Engine } from "./demo/engine";
 import { mount, peek, type Stage } from "./peel/stage";
@@ -11,16 +12,27 @@ export async function mountHero() {
   if (!stage) return;
   if (import.meta.env.DEV) Object.assign(window, { peel: stage.peel });
   const demo = document.querySelector<HTMLElement>("#demo");
-  if (demo && (await runs(demo, stage))) return;
+  if (demo && (await runs(demo, stage, video))) return;
   film(stage, video);
 }
 
 /** False when this browser cannot run the demo. */
-async function runs(demo: HTMLElement, stage: Stage): Promise<boolean> {
+async function runs(demo: HTMLElement, stage: Stage, video: HTMLVideoElement): Promise<boolean> {
   const engine = await pick(demo);
   if (!engine) return false;
-  const ready = mountDemo(demo, stage, engine.engine, engine.own);
-  if (ready) for (const id of ["film", "controls"]) document.getElementById(id)?.setAttribute("hidden", "");
+  const offer = (ready: boolean) => {
+    document.documentElement.classList.toggle("offers-demo", ready);
+    for (const id of ["film", "controls"]) document.getElementById(id)?.toggleAttribute("hidden", ready);
+  };
+  let isFilm = false;
+  const ready = mountDemo(demo, stage, engine.engine, engine.own, () => {
+    if (isFilm) return;
+    isFilm = true;
+    offer(false);
+    stage.open = stage.alone = true;
+    film(stage, video);
+  });
+  offer(ready);
   return ready;
 }
 
@@ -32,9 +44,29 @@ interface Pick {
 async function pick(demo: HTMLElement): Promise<Pick | undefined> {
   if (import.meta.env.DEV && demo.dataset.standIn === "true") {
     const { standIn } = await import("./demo/stand-in");
-    return { engine: standIn, own: { url: new URL("/cube.apk", location.href), name: "Twist Cubee", size: 303_000 } };
+    return { engine: standIn, own: { url: new URL("/cube.apk", location.href), name: cube.name, size: 303_000 } };
   }
-  return undefined;
+  // A page that shows the film does not need the engine and its long list of files.
+  if (demo.hidden) return undefined;
+  const [{ engineFor }, { FOLDER, offer }] = await Promise.all([import("./demo/host/index.ts"), import("./demo/pack")]);
+  const pack = offer(cube.id);
+  if (!pack) return undefined;
+  const folder = new URL(FOLDER, location.href);
+  const { app, parts } = pack;
+  const engine = engineFor(parts, folder);
+  // The app draws with OpenGL. Better a word now than after the download.
+  const lacks = () => [...engine.missing(), ...(hasWebGl() ? [] : (["webgl"] as const))];
+  return {
+    engine: { ...engine, missing: lacks },
+    own: { url: new URL(app.url, folder), name: cube.name, size: app.wire },
+  };
+}
+
+function hasWebGl(): boolean {
+  if (typeof OffscreenCanvas !== "function") return false;
+  const context = new OffscreenCanvas(1, 1).getContext("webgl2");
+  context?.getExtension("WEBGL_lose_context")?.loseContext();
+  return context !== null;
 }
 
 /** The recording, with the buttons for it and for the phone. */
@@ -77,6 +109,9 @@ function film(stage: Stage, video: HTMLVideoElement) {
   toggle.addEventListener("click", () => {
     stage.alone = stage.alone && !off;
     stage.bare(!off);
+  });
+  stage.element.querySelector(".close")?.addEventListener("click", () => {
+    if (off) toggle.click();
   });
   name();
   say();

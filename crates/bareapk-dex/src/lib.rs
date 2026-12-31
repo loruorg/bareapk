@@ -25,6 +25,7 @@ mod insn;
 mod liveness;
 pub mod mutf8;
 mod opcode;
+pub mod parts;
 mod reader;
 mod value;
 mod verify;

@@ -73,7 +73,7 @@ pub struct DirEntry {
 
 /// What `mmap` maps for a descriptor.
 pub(crate) enum MapSource<'a> {
-    Host(&'a std::fs::File),
+    Host(&'a Arc<std::fs::File>),
     /// A hidden file of the host that holds the contents of a file in memory.
     Hidden(Arc<std::fs::File>),
     /// Contents that exist only in memory. A mapping gets a copy.

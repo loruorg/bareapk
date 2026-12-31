@@ -179,10 +179,11 @@ impl Switch {
         });
     }
 
-    /// Opens the page in the browser. With `then`, it is on the screen already and its first events are not reported.
-    fn hand_over(&self, load: Option<Load>, then: Option<Later>) {
+    /// Opens the page in the browser. With `then`, it is on the screen already and its first events are not reported. False if
+    /// this system can have no browser.
+    fn hand_over(&self, load: Option<Load>, then: Option<Later>) -> bool {
         let relay = Arc::new(Relay { page: self.me.clone(), quiet: Mutex::new(then.map(|t| vec![t])) });
-        let browser = self.engines.browser.open(relay);
+        let Some(browser) = self.engines.browser.page_for(relay) else { return false };
         {
             let state = self.state.lock();
             browser.set_settings(state.settings.clone());
@@ -207,6 +208,7 @@ impl Switch {
         let mut state = self.state.lock();
         state.fling = None;
         state.browser = Some(browser);
+        true
     }
 
     /// The picture of the small engine stays until the browser has one.

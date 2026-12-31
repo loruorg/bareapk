@@ -15,7 +15,7 @@ pub fn changed(p: *const u8, len: usize) -> Option<Vec<Range<usize>>> {
 }
 
 /// Joins pages that follow each other.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "wasi"), allow(dead_code))]
 fn join(page: usize, len: usize, is_changed: impl Fn(usize) -> bool) -> Vec<Range<usize>> {
     let mut parts: Vec<Range<usize>> = Vec::new();
     for i in (0..len.div_ceil(page)).filter(|i| is_changed(*i)) {
@@ -125,7 +125,7 @@ mod system {
     }
 }
 
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows)))]
 mod system {
     pub fn changed(_: *const u8, _: usize) -> Option<Vec<std::ops::Range<usize>>> {
         None

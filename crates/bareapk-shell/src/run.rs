@@ -335,7 +335,7 @@ impl Env {
             if item.background {
                 let (mut env, node) = (self.clone(), item.node.clone());
                 env.io.input = Input::nothing();
-                let run = move || act_as(env.user.actor(), || crate::code(env.run(&node)));
+                let run = move || act_as(env.user.actor(), || crate::start::code(env.run(&node)));
                 match thread().spawn(run) {
                     Ok(job) => self.jobs.0.push(job),
                     Err(e) => self.complain(format!("{}: cannot start a thread: {e}", self.name)),
@@ -358,7 +358,7 @@ impl Env {
         inner.io.output = capture.output();
         let status = match inner.run_list(list) {
             Err(Stop::Closed) => return Err(Stop::Closed),
-            done => crate::code(done),
+            done => crate::start::code(done),
         };
         inner.wait();
         self.status = status;
@@ -400,7 +400,7 @@ impl Env {
                 inner.wait();
                 match done {
                     Err(Stop::Closed) => Err(Stop::Closed),
-                    done => Ok(crate::code(done)),
+                    done => Ok(crate::start::code(done)),
                 }
             }),
             Node::If { arms, otherwise, redirects } => self.redirected(redirects, |env| {
@@ -522,7 +522,7 @@ impl Env {
             act_as(env.user.actor(), || {
                 let done = env.run(node);
                 env.wait();
-                crate::code(done)
+                crate::start::code(done)
             })
         };
         std::thread::scope(|scope| {
@@ -790,7 +790,7 @@ impl Env {
             (inner.name, inner.arguments) = (name.to_owned(), arguments.to_vec());
             match inner.run_text(text) {
                 Err(Stop::Closed) => Err(Stop::Closed),
-                done => Ok(crate::code(done)),
+                done => Ok(crate::start::code(done)),
             }
         })
     }

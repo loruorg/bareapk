@@ -334,6 +334,45 @@ mod host {
     }
 }
 
+/// The memory of a program in a browser only grows, and nobody else has a part of it.
+#[cfg(target_os = "wasi")]
+mod host {
+    use super::{MemoryUse, SysInfo};
+
+    /// The most that the program can have, see `.cargo/config.toml`.
+    const MOST: u64 = 1 << 30;
+
+    fn used() -> u64 {
+        const PAGE: u64 = 1 << 16;
+        std::arch::wasm32::memory_size::<0>() as u64 * PAGE
+    }
+
+    pub fn current_cpu() -> usize {
+        0
+    }
+
+    pub fn sysinfo() -> SysInfo {
+        let free = MOST.saturating_sub(used());
+        SysInfo { total_ram: MOST, free_ram: free, available_ram: free, ..SysInfo::default() }
+    }
+
+    pub fn memory_use() -> MemoryUse {
+        MemoryUse { virtual_size: used(), resident: used(), peak: used() }
+    }
+
+    pub fn private_memory() -> u64 {
+        used()
+    }
+
+    pub fn random(buf: &mut [u8]) {
+        for part in buf.chunks_mut(256) {
+            // SAFETY: the pointer and the length are those of `part`, which has the 256 bytes that are allowed at most.
+            let r = unsafe { libc::getentropy(part.as_mut_ptr().cast(), part.len()) };
+            assert!(r == 0, "the host gives no random bytes: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 #[cfg(windows)]
 mod host {
     use super::{MemoryUse, SysInfo};

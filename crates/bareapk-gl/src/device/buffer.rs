@@ -100,6 +100,11 @@ impl Contents {
         self.pages.bytes_mut()
     }
 
+    /// How many bytes [`Self::take_dirty`] gives.
+    pub fn count_dirty(&self) -> usize {
+        self.dirty.len()
+    }
+
     /// The bytes that changed since the last call.
     pub fn take_dirty(&mut self) -> Range<usize> {
         std::mem::take(&mut self.dirty)

@@ -14,9 +14,9 @@ use base64::prelude::BASE64_STANDARD;
 use parking_lot::{Condvar, Mutex};
 use polling::Poller;
 
-use super::loopback::{Loopback, Stream};
 use super::makers::Wanted;
 use super::way::{Guard, REFUSED, Way, Words};
+use super::{Loopback, Stream};
 use crate::url::{host_and_port, is_loopback};
 
 /// The name that the browser says to the relay.

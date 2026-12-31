@@ -56,33 +56,34 @@ impl Texture for Picture {
         &self.description
     }
 
-    // Each call holds the lock, so that a move waits for it. A picture can be copied into itself, so one thread can have the
-    // lock twice.
+    // Each call holds the lock, so that a move waits for it. No thread may take the lock of a picture twice: a move that waits
+    // between the two would stop both.
 
     fn write(&self, region: Region, data: &[u8]) {
         self.give_up(false);
-        self.now.read_recursive().write(region, data);
+        self.now.read().write(region, data);
     }
 
     fn read(&self, region: Region) -> Vec<u8> {
-        self.now.read_recursive().read(region)
+        self.now.read().read(region)
     }
 
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region) {
         self.give_up(false);
-        let now = self.now.read_recursive();
+        let now = self.now.read();
         match picture(from) {
-            Some(from) => now.copy(to, &from.now.read_recursive(), at),
+            Some(from) if std::ptr::eq(from, self) => now.copy(to, &now, at),
+            Some(from) => now.copy(to, &from.now.read(), at),
             None => now.copy(to, from, at),
         }
     }
 
     fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
-        self.now.read_recursive().look(opaque, see);
+        self.now.read().look(opaque, see);
     }
 
     fn make_levels(&self, first: u32, last: u32) {
-        self.now.read_recursive().make_levels(first, last);
+        self.now.read().make_levels(first, last);
     }
 }
 
@@ -93,7 +94,7 @@ pub fn picture(texture: &Arc<dyn Texture>) -> Option<&Picture> {
 
 /// The picture of the device that works now, behind one that can move.
 pub fn of_device(texture: &Arc<dyn Texture>) -> Arc<dyn Texture> {
-    picture(texture).map_or_else(|| texture.clone(), |p| p.now.read_recursive().clone())
+    picture(texture).map_or_else(|| texture.clone(), |p| p.now.read().clone())
 }
 
 /// A program. A device makes its own when a draw needs it.

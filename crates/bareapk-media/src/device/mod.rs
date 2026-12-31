@@ -6,6 +6,11 @@ mod host;
 mod pulse;
 #[cfg(any(target_os = "macos", windows, test))]
 mod queue;
+#[cfg(target_os = "wasi")]
+mod web;
+
+#[cfg(target_os = "wasi")]
+pub use web::{Open, provide};
 
 use std::fmt;
 use std::sync::Arc;
@@ -61,7 +66,9 @@ pub fn open_with(rate: u32, fill: Fill, care: Care) -> Result<Box<dyn Device>, N
     return host::open(rate, fill, care);
     #[cfg(target_os = "linux")]
     return pulse::open(rate, fill, care);
-    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    #[cfg(target_os = "wasi")]
+    return web::open(rate, fill, care);
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux", target_os = "wasi")))]
     {
         let _ = (rate, fill, care);
         Err(NoDevice("this system is not supported".into()))
