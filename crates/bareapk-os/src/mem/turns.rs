@@ -19,6 +19,8 @@ use crate::errno::Result;
 const SLICE: Duration = Duration::from_millis(10);
 /// The changes take at most one part in this many of the time.
 const SHARE: u32 = 10;
+/// But a computer with much to do can stop a thread in the middle of a change, and that must not make a turn long.
+const LONGEST: Duration = Duration::from_millis(100);
 /// The time between two questions to a process that has had its time.
 const PAUSE: Duration = Duration::from_millis(1);
 /// A thread can wait for a lock of the host whose owner has given way. After this long the owner goes on.
@@ -83,7 +85,7 @@ impl Order {
             }
         }
         self.begin(turns);
-        self.slice = SLICE.max((self.since - begin) * SHARE);
+        self.slice = ((self.since - begin) * SHARE).clamp(SLICE, LONGEST);
     }
 
     /// The holder has a whole slice from now on.

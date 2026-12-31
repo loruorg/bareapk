@@ -115,11 +115,15 @@ fn a_copy_changes_only_its_own_memory() {
     assert_eq!(there, [101, 102, 103, 0, 0, 7, 8]);
     // The end of a copy takes nothing from the parent.
     let own = map(&child, 1, RW, ANON);
+    write(own, 177);
     child.task().end_turn();
     // SAFETY: the copy has no threads.
     unsafe { child.release() };
     end.tell(0);
-    assert!(child.memory().areas().is_empty() && read(own).is_err());
+    assert!(child.memory().areas().is_empty());
+    // Another test can have the place already.
+    let mut byte = [0];
+    assert_ne!(fault::copy_from(own, &mut byte).map(|()| byte[0]), Ok(177));
     parent.task().begin_turn();
     assert_eq!((read(at), read(at + 4 * PAGE), read(at + 7 * PAGE)), (Ok(1), Ok(5), Ok(108)));
 }
