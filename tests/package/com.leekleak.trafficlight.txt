@@ -1,10 +1,13 @@
-# Compose.
+# Compose. The app first asks to run in the background, and a screen of the system answers.
 apk com.leekleak.trafficlight_60.apk
 sha256 dc51b508ec6d2d0e484e9039b4981bbbfb4ae0b9b2a6770594240de8f01c0e2f
 
 > start
 > info
 < "package":"com.leekleak.trafficlight"
+> tap {"selector":"text=Grant","timeout_ms":30000}
+> tap {"selector":"checked=false","timeout_ms":30000}
+> press_key back
 > wait_for {"selector":"text=Overview","timeout_ms":30000}
 > picture one
 > tap desc=Settings
