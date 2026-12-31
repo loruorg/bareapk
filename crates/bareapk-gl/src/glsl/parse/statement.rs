@@ -44,12 +44,20 @@ impl Parser {
         }
         let word = self.word().to_owned();
         match &*word {
-            "if" => return self.branch(out),
-            "for" | "while" | "do" => return self.any_loop(out, &word),
-            "switch" if self.version >= 300 => return self.switch(out),
+            "if" | "for" | "while" | "do" | "switch" if word != "switch" || self.version >= 300 => {
+                self.branches += 1;
+                let done = match &*word {
+                    "if" => self.branch(out),
+                    "switch" => self.switch(out),
+                    _ => self.any_loop(out, &word),
+                };
+                self.branches -= 1;
+                return done;
+            }
             "precision" => return self.precision(),
             "return" => {
                 self.at += 1;
+                self.may_wait = false;
                 let value = if self.is(";") { None } else { Some(self.expression()?) };
                 let given = value.as_ref().map_or(Type::Void, |v| v.ty.clone());
                 if given != self.result || (value.is_some() && given == Type::Void) {

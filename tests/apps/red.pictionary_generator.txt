@@ -1,0 +1,48 @@
+# A Pictionary-ish Word Generator.
+apk red.pictionary_generator_123.apk
+sha256 cc2e189bddc5b28ef786bf366adafd49843d2b4a280c9af8a0f5c15512ccc7ab
+
+> start
+> wait_for desc=Generate
+> picture start
+> tap desc=Generate
+> gone desc=...
+> picture word
+> tap text=Easy
+> tap desc=Hard
+> wait_for text=Hard
+> wait {"ms":600}
+> tap desc=Generate
+> wait {"ms":600}
+> picture hard
+> tap desc=Go
+> wait {"ms":1500}
+> picture go
+> tap desc=Peek
+> wait {"ms":800}
+> picture peek
+> tap desc=Stop
+> wait_for desc=Generate
+
+> rotate landscape
+> wait_for desc=Generate
+> wait {"ms":600}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for desc=Generate
+> wait {"ms":600}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Generate
+> wait {"ms":600}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Generate
+> wait {"ms":600}
+> picture large
+
+> stop
+> start
+> wait_for desc=Generate

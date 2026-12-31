@@ -1,0 +1,52 @@
+# A simple but robust task manager available on Android, Windows and Linux.
+apk vadimerenkov.autasker_6.apk
+sha256 e2fd80d5f46f66212596bafe528f021f0a37e5fbf17747cba3777fc045230417
+# Its new tasks are for tomorrow when the day is nearly over. The wide screen shows both days.
+
+> start
+> wait_for text=There are no tasks for today.
+> picture start
+> tap desc=New task
+> wait_for text=Add title...
+> tap class=EditText
+> type_text Read a book
+> picture task
+> tap text=Save
+> rotate landscape
+> wait_for text=Read a book
+> picture today
+> tap text=Read a book
+> wait_for text=Edit task...
+> picture open
+> press_key back
+> tap desc=New tab
+> wait_for text=New tab
+> picture tab
+> tap text=Calendar
+> wait_for_idle
+> picture calendar
+> tap text=Habits
+> wait_for_idle
+> picture habits
+> tap text=Settings
+> wait_for_idle
+> picture settings
+> tap text=Tasks
+> wait_for text=Read a book
+
+> rotate portrait
+> set_theme dark
+> wait_for desc=New task
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=New task
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Read a book
+> picture large
+
+> stop
+> start
+> rotate landscape
+> wait_for text=Read a book

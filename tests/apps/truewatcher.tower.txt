@@ -1,0 +1,77 @@
+# find location (cell or GPS), view online maps, store waypoints and tracks.
+apk truewatcher.tower_82.apk
+sha256 ccb791327fcc77caec376007bd4d2679e5f42908d00755c782ec8c0c7cbb32b3
+
+> start
+> wait_for text=GPS
+> set_location {"latitude":52.5,"longitude":13.25}
+> tap text=GPS
+> wait_for text~=lat=52.5, lon=13.25
+> picture gps
+> tap desc=More options
+> tap text=Add
+> wait_for_idle
+> picture add
+> tap id=rbGps
+> tap id=bGetGps
+> wait {"ms":1500}
+> picture place
+> clear id=etComment
+> type_text {"selector":"id=etComment","text":"Old mill"}
+> picture named
+> tap desc=OK
+> wait_for_idle
+> picture saved
+> tap desc=More options
+> tap text=List
+> wait_for_idle
+> picture list
+> tap desc=Map
+> wait {"ms":1500}
+> picture map
+> tap desc=More options
+> tap text=Track
+> wait_for_idle
+> picture track
+> tap text=START
+> wait_for text=RECORDING
+> wait {"ms":1000}
+> set_location {"latitude":52.501,"longitude":13.251}
+> wait {"ms":3000}
+> picture walking
+> tap text=STOP
+> wait_for text~=2 trackpoints
+> picture stopped
+> press_key back
+> tap desc=More options
+> tap text=Settings
+> tap text=Color theme
+> wait_for_idle
+> picture theme
+> tap text~=dark
+> wait_for_idle
+> picture settings
+> press_key back
+> wait_for text=GPS
+
+> rotate landscape
+> wait_for text=GPS
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=GPS
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=GPS
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=GPS
+> picture large
+
+> stop
+> start
+> wait_for text=GPS
+> tap desc=More options
+> tap text=List
+> wait_for text~=Old mill

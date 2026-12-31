@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -32,6 +32,27 @@ const PAUSE: Duration = Duration::from_millis(4);
 struct Cast {
     data: String,
     session_id: i64,
+    #[serde(default)]
+    metadata: CastFacts,
+}
+
+#[derive(Default, Deserialize)]
+struct CastFacts {
+    /// Seconds since 1970.
+    timestamp: Option<f64>,
+}
+
+impl Cast {
+    /// When the browser took the picture. Packing and sending it can take long on a busy computer.
+    fn taken(&self) -> Instant {
+        let now = Instant::now();
+        let age = || {
+            let taken = UNIX_EPOCH + Duration::try_from_secs_f64(self.metadata.timestamp?).ok()?;
+            SystemTime::now().duration_since(taken).ok()
+        };
+        // The clock of the computer may have been set meanwhile.
+        age().filter(|age| *age < SWAP).and_then(|age| now.checked_sub(age)).unwrap_or(now)
+    }
 }
 
 pub(super) fn node(value: &Value, density: f32) -> Node {
@@ -260,6 +281,7 @@ impl Core {
         };
         link.decoder.add(Packed {
             page: self.me.clone(),
+            taken: cast.taken(),
             file: cast.data,
             at,
             number: Some(cast.session_id),
@@ -435,6 +457,8 @@ impl Core {
         self.hold(then);
         self.greet_document(place);
         self.tell_certificate(place, &url);
+        // The browser would go on with pictures of the page before, if it was told to send some while it changed the pages.
+        self.cast(place);
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });

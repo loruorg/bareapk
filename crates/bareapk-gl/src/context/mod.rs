@@ -19,6 +19,7 @@ mod queries;
 mod read;
 pub(crate) mod sampler;
 mod shader;
+mod stand_in;
 mod state;
 mod storage;
 mod strings;
@@ -27,7 +28,8 @@ mod texture;
 pub(crate) mod uniform;
 mod vertex;
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
@@ -42,6 +44,7 @@ use self::shader::ShaderObject;
 use crate::api::{Gl, Stop};
 use crate::device::{self, Device, Target};
 use crate::gl;
+use crate::glsl::link::Linked;
 
 /// The version of OpenGL ES of a context: 11, 20, 30, 31 or 32.
 pub type Version = u32;
@@ -63,9 +66,23 @@ pub struct Shared {
     pub(crate) syncs: Mutex<Names<sync::Sync>>,
     pub(crate) advanced: device::advanced::Advanced,
     pub(crate) labels: Mutex<debug::Labels>,
+    /// The programs that were linked last, see [`Shared::note_linked`].
+    linked: Mutex<VecDeque<Weak<Linked>>>,
 }
 
 impl Shared {
+    /// Some engines link all their programs at the start and use a few of them. So only the last ones keep their code.
+    pub(crate) fn note_linked(&self, new: &Arc<Linked>) {
+        const MOST: usize = 8;
+        let mut all = self.linked.lock();
+        all.push_back(Arc::downgrade(new));
+        if all.len() > MOST
+            && let Some(old) = all.pop_front().and_then(|old| old.upgrade())
+        {
+            old.drop_code();
+        }
+    }
+
     /// Gives up the code of shaders and packs buffers. All of it comes back when an app needs it.
     pub fn rest(&self) {
         self.advanced.rest();
@@ -93,9 +110,17 @@ impl Shared {
     }
 }
 
+/// A picture that several contexts and textures have.
+#[derive(Clone)]
+pub struct Image {
+    pub picture: Arc<dyn device::Texture>,
+    /// The format that the app knows. None for a picture from outside, which has all four components.
+    pub internal: Option<crate::pixels::format::Internal>,
+}
+
 /// Pictures that `eglCreateImage` gave names to.
 #[derive(Default)]
-pub struct Images(pub Mutex<std::collections::HashMap<u64, Arc<dyn device::Texture>>>);
+pub struct Images(pub Mutex<std::collections::HashMap<u64, Image>>);
 
 /// What a context draws into when no framebuffer object is bound: the surface of a window, or memory.
 pub trait DefaultFramebuffer: Send + Sync {
@@ -123,6 +148,12 @@ pub struct Context {
     pub(crate) es1: Option<Box<crate::es1::Fixed>>,
     /// Pictures from outside.
     pub images: Arc<Images>,
+    /// What earlier sessions know about shaders.
+    pub shelf: Option<Arc<crate::glsl::shelf::Shelf>>,
+    /// Reads and writes outside of a buffer have no effect outside. They never have, but the app can ask for its wish.
+    pub robust: bool,
+    /// The app wants to know when the card has started again.
+    pub tells_reset: bool,
     pub(crate) messages: debug::Messages,
     /// Texts about calls that went wrong, for the log.
     notes: Vec<String>,
@@ -146,6 +177,9 @@ impl Context {
             strings: strings::Strings::default(),
             es1: (version < 20).then(Box::default),
             images: Arc::default(),
+            shelf: None,
+            robust: false,
+            tells_reset: false,
             messages: debug::Messages::default(),
             notes: Vec::new(),
         }

@@ -397,6 +397,11 @@ impl Vm {
         [known.builder_value, known.builder_coder, known.builder_count]
     }
 
+    /// Where a `java.lang.Class` has the field `methods`, whose memory has nothing. `Unsafe.getLong` knows its value.
+    pub fn class_methods_offset(&self) -> u32 {
+        self.known().class_methods
+    }
+
     /// The number of `java.lang.Object`.
     pub fn object_class(&self) -> u32 {
         self.known().object.id
