@@ -1,6 +1,6 @@
 //! Rows of premultiplied RGBA bytes, for those who put finished pictures on top of each other.
 
-pub use super::blit::{Px, over_color, over_row, over_row_alpha};
+pub use super::blit::{Px, fill_row, over_color, over_row, over_row_alpha};
 use super::simd::kernels;
 
 /// The part of a row that shows something.

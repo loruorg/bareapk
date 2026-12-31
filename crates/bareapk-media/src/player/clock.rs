@@ -39,6 +39,11 @@ impl Clock {
         self.since = None;
     }
 
+    /// Stops at the time that was heard last. The sound does not tell it after the next start until there is more of it.
+    pub fn stop_at(&mut self, time: i64) {
+        (self.base, self.since) = (time, None);
+    }
+
     pub fn set_speed(&mut self, speed: f32) {
         self.base = self.now();
         self.since = self.since.map(|_| Instant::now());

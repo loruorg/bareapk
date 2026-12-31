@@ -15,6 +15,9 @@ struct Stream {
     to: Option<Mutex<Box<dyn Write + Send>>>,
 }
 
+/// The largest piece that goes to the host at once.
+const MOST: usize = 64 << 10;
+
 impl FileObject for Stream {
     fn as_any(&self) -> &dyn Any {
         self
@@ -22,12 +25,19 @@ impl FileObject for Stream {
 
     fn read(&self, _io: &Io<'_>, buf: &mut [u8]) -> Result<usize> {
         let from = self.from.as_ref().ok_or(Errno::EBADF)?;
-        Ok(from.lock().read(buf)?)
+        // The wait can be long, and the memory of the caller must not go to the host for so long. See `mem::Use`.
+        let mut own = vec![0; buf.len().min(MOST)];
+        let n = from.lock().read(&mut own)?;
+        buf[..n].copy_from_slice(&own[..n]);
+        Ok(n)
     }
 
     fn write(&self, _io: &Io<'_>, buf: &[u8]) -> Result<usize> {
         let mut to = self.to.as_ref().ok_or(Errno::EBADF)?.lock();
-        to.write_all(buf)?;
+        for part in buf.chunks(MOST) {
+            let own = part.to_vec();
+            to.write_all(&own)?;
+        }
         to.flush()?;
         Ok(buf.len())
     }

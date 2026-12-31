@@ -39,6 +39,7 @@ letter
 |
 | Two hundred.
 allow java.net.UnknownHostException
+restless
 ```
 
 `tone` makes a sound with a frequency and a length in milliseconds, `song` the same with texts and a cover, `image` a picture with a width and a height, and `film` a
@@ -47,6 +48,9 @@ video with sound that has all three. A page can have them too, with `|~ tone 440
 
 `mail` makes a mailbox at the host `mail.` and the part after the `@`: POP3 on port 995, or 110 without encryption, and SMTP on
 port 465 or 587. `requests` shows what the app has sent.
+
+Before each step, the runner waits up to 2.5 seconds until the app rests. `restless` is for an app that draws always, such as a game: after three steps without a
+rest, the wait is 0.2 seconds.
 
 The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 

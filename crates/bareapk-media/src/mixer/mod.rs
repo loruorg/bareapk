@@ -280,6 +280,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_ends_the_time_of_the_last_sound() {
+        let mixer = Mixer::new(false);
+        let t = mixer.stream(options(RATE, 1000));
+        t.write(&frames(1000, 1), None);
+        t.state.lock().status = Status::for_test();
+        mixer.0.render(&mut [[0.0; 2]; 1000], true);
+        t.pause();
+        assert_eq!(t.stamp().map(|s| s.0), Some(1000));
+        // Nothing has played since, so nobody can tell from it what plays now.
+        t.start();
+        assert_eq!((t.position(), t.stamp()), (1000, None));
+    }
+
+    #[test]
     fn a_clip_repeats_its_part() {
         let mixer = Mixer::new(false);
         let mut data = frames(100, 0);

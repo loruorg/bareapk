@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use bareapk_gfx::geom::IRect;
-use bareapk_gfx::raster::rows::{Cover, Px, over_color, over_row, over_row_alpha};
+use bareapk_gfx::raster::rows::{Cover, Px, fill_row, over_color, over_row, over_row_alpha};
 
 use crate::sheet::{Look, Sheet};
 
@@ -107,7 +107,7 @@ impl<'a> Stack<'a> {
             above = &above[lowest + 1..];
         } else {
             // Black, as a screen without a picture.
-            to.fill(BLACK);
+            fill_row(to, BLACK);
         }
         for layer in above {
             let part = |of: f32| (of.clamp(0.0, 1.0) * 255.0).round() as u8;

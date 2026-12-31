@@ -141,7 +141,14 @@ collection. Then the changed pages of class data, of the Java heap and of the li
 the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
 places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
 others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
-again stays packed. The next sleep packs only the pieces that came back.
+again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds gets a second,
+tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
+(`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of the
+kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and
+nothing is packed meanwhile.
+
+An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
+(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
@@ -470,6 +477,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
+- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
+  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
+  to the end.
 
 ## Guest machine code
 
@@ -577,6 +587,11 @@ host. `EngineHost::beat` tells the frame clock of the app when the screen of the
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
+`tests/desk` looks at the windows of other programs and uses the mouse and the keyboard. The test `window` does so with a
+built-in app, and `cargo xtask window` with an APK. On Linux they start an X server and a Wayland compositor that nobody sees
+(`Xvfb`, `sway` and `grim`). On Windows and macOS they use the desktop, so they only run where `CI` is set. What a computer
+does not have is skipped with a message.
+
 ## Sessions and control
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
@@ -601,6 +616,8 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 `am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
+
+When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 
 `timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
 does in its zygote, and what a start image can bring along.
