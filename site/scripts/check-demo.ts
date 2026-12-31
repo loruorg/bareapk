@@ -46,6 +46,8 @@ const [amber, red, green, white] = ["255,192,64", "255,64,64", "64,255,64", "255
 /** Answers that wait until the test has seen its point. */
 let isSlow = false;
 const late: ServerResponse[] = [];
+/** Files whose connection breaks the next time in the middle, with their size. */
+const breaks = new Map<string, number>();
 /** What the browser has asked the server for. */
 const requests: string[] = [];
 const lab = await openLab({
@@ -61,6 +63,14 @@ const lab = await openLab({
     if (path === "/demo/broken.apk") {
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1000 });
       reply.write("half of it");
+      setTimeout(() => reply.destroy(), 50);
+      return true;
+    }
+    const size = breaks.get(path);
+    if (size !== undefined) {
+      breaks.delete(path);
+      reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": size });
+      reply.write(new Uint8Array(size >> 1));
       setTimeout(() => reply.destroy(), 50);
       return true;
     }
@@ -326,6 +336,15 @@ try {
   check("a file that is not there", "error" in started && started.error === "network", started);
   started = await go("broken.apk");
   check("a connection that breaks", "error" in started && started.error === "network", started);
+  for (const part of [parts.program, ...parts.files.filter((file) => !file.later), ...parts.apps]) {
+    breaks.set(`/demo/${part.url}`, part.size);
+  }
+  started = await go();
+  check("each connection breaks once, and the app starts", "ms" in started && breaks.size === 0, started);
+  const again = (await tab.evaluate(() => window.progress)).filter((step) => step.step === "download");
+  const falls = again.some((step, i) => step.loaded < (again[i - 1]?.loaded ?? 0));
+  check("the count of bytes never falls", !falls && again.at(-1)?.loaded === again[0]?.total, again);
+  await tab.evaluate(() => window.session.stop());
   isSlow = true;
   const stopped = go();
   await tab.waitForTimeout(500);
