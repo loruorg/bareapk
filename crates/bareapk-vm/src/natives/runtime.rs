@@ -106,10 +106,12 @@ fn vm_runtime(reg: &mut Registry) {
     .method("newUnpaddedArray", "(Ljava/lang/Class;I)Ljava/lang/Object;", new_array)
     .method("notifyNativeAllocationsInternal", "()V", |env: &Env, _: Ref| env.collect_if_due())
     .method("registerNativeAllocation", "(J)V", |env: &Env, _: Ref, bytes: i64| {
-        env.vm().heap().note_native(usize::try_from(bytes).unwrap_or(0));
+        env.vm().heap().register_native(usize::try_from(bytes).unwrap_or(0));
         env.collect_if_due();
     })
-    .method("registerNativeFree", "(J)V", |_: &Env, _: Ref, _: i64| ())
+    .method("registerNativeFree", "(J)V", |env: &Env, _: Ref, bytes: i64| {
+        env.vm().heap().free_native(usize::try_from(bytes).unwrap_or(0));
+    })
     .method("properties", "()[Ljava/lang/String;", |env: &Env, _: Ref| {
         let all: Vec<String> = env.vm().options.properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
         env.new_string_array(&all)

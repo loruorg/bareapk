@@ -95,7 +95,7 @@ impl Vm {
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && self.heap().wants_full() {
+        if extent == Extent::Young && (self.heap().wants_full() || self.wants_full_for_natives()) {
             self.heap().activity.ask_for_full();
         }
     }
@@ -149,6 +149,25 @@ impl Vm {
         self.tell_queues(env);
     }
 
+    /// Memory outside of the heap that ends with an object, or with the finalizer that waits for it.
+    fn native_bytes(&self) -> usize {
+        self.heap().registered.load(Relaxed) + self.native_objects() * crate::peers::BYTES
+    }
+
+    /// How many Rust values belong to Java objects now.
+    pub fn native_objects(&self) -> usize {
+        self.peers.count()
+    }
+
+    /// True if much more native memory is there than the app needs. Its objects are small, so the heap alone does not show
+    /// it, and a collection of new objects never frees one that was alive at the last collection.
+    fn wants_full_for_natives(&self) -> bool {
+        const LEAST: usize = 32 << 20;
+        let now = self.native_bytes();
+        let least = self.heap().least_native.fetch_min(now, Relaxed).min(now);
+        now > least + least / 2 + LEAST
+    }
+
     /// Waits until no other collection works.
     fn take_turn(&self, env: &Env) -> MutexGuard<'_, ()> {
         env.blocking(|| self.gc_turn.lock().unwrap_or_else(|e| e.into_inner()))
@@ -199,6 +218,10 @@ impl Vm {
     fn sweep(&self, rubbish: Rubbish) {
         let is_full = rubbish.full;
         let live = self.heap().sweep(rubbish);
+        if is_full {
+            // Finalizers run after this, and then it gets less.
+            self.heap().least_native.store(self.native_bytes(), Relaxed);
+        }
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.count += 1;
         stats.full += u64::from(is_full);

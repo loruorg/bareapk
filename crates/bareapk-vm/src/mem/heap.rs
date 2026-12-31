@@ -267,6 +267,10 @@ pub struct Heap {
     before: AtomicU64,
     /// Memory outside of the heap that dies with objects, since then.
     native: AtomicUsize,
+    /// All such memory that Java code has told about and that is not free yet.
+    pub(super) registered: AtomicUsize,
+    /// The least memory of this kind since the last collection that looked at all objects: what the app really needs.
+    pub(super) least_native: AtomicUsize,
     /// Bytes that were alive after the last collection.
     live: AtomicUsize,
     /// The same for the last one that looked at all objects.
@@ -335,6 +339,8 @@ impl Heap {
             since: AtomicUsize::new(0),
             before: AtomicU64::new(0),
             native: AtomicUsize::new(0),
+            registered: AtomicUsize::new(0),
+            least_native: AtomicUsize::new(0),
             step: AtomicUsize::new(START_STEP),
             activity: Arc::default(),
             live: AtomicUsize::new(0),
@@ -436,6 +442,17 @@ impl Heap {
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
     pub fn note_native(&self, bytes: usize) {
         self.native.fetch_add(bytes, Relaxed);
+    }
+
+    /// The same for memory whose end is told with [`free_native`](Self::free_native).
+    pub fn register_native(&self, bytes: usize) {
+        self.note_native(bytes);
+        self.registered.fetch_add(bytes, Relaxed);
+    }
+
+    pub fn free_native(&self, bytes: usize) {
+        let rest = |all: usize| Some(all.saturating_sub(bytes));
+        let _ = self.registered.fetch_update(Relaxed, Relaxed, rest);
     }
 
     /// Allocates `size` bytes of zeros, a multiple of 8, and marks the start of an object. None at the limit.

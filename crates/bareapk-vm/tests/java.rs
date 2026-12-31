@@ -134,6 +134,10 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     if let Some(error) = failed {
         return Err(format!("{}\nuncaught {error}", out.text()));
     }
+    // Far fewer than each program with many of them makes.
+    if env.vm().native_objects() > 200_000 {
+        return Err(format!("\nmissing: the end of {} native objects", env.vm().native_objects()));
+    }
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
     }

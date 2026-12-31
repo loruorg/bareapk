@@ -5,14 +5,16 @@ use std::cell::UnsafeCell;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex};
 
 use crate::registry::{Arg, Ret};
 use crate::{Env, Thrown};
 
 const CHUNK: usize = 128;
-const CHUNKS: usize = 16384;
+const CHUNKS: usize = 131_072;
+/// What a value takes with everything that belongs to it, as far as nobody says more.
+pub(crate) const BYTES: usize = 256;
 /// The state of an entry: the generation in the upper half, a bit for "freed", a bit for "has no value", and the number
 /// of users.
 const DEAD: u64 = 1 << 31;
@@ -56,6 +58,8 @@ pub(crate) struct Peers {
     /// New values get numbers in the upper half. The maker of a start image uses that for values that no session has, so that
     /// all others have the numbers that they get in a session.
     apart: AtomicBool,
+    /// How many values there are.
+    count: AtomicUsize,
 }
 
 /// Where new values go.
@@ -90,6 +94,7 @@ impl Default for Peers {
             chunks,
             free: Mutex::new(Free { halves: [half(0), half(UPPER)], wanted: None }),
             apart: AtomicBool::new(false),
+            count: AtomicUsize::new(0),
         }
     }
 }
@@ -131,6 +136,7 @@ impl Peers {
         let e = self.entry(index).expect("the chunk was made above");
         // SAFETY: the entry is empty and not in the free list, so only this thread uses its value.
         unsafe { *e.value.get() = Some(stored) };
+        self.count.fetch_add(1, Relaxed);
         let generation = e.state.fetch_and(!(DEAD | EMPTY), AcqRel) >> 32;
         // Aligned like an address, because some Java code takes low bits for its own use.
         (generation << 32 | u64::from(index + 1) << 4) as i64
@@ -139,7 +145,7 @@ impl Peers {
     /// Makes a place that was never used.
     fn add(&self, half: &mut Half, upper: usize) -> u32 {
         let i = half.next;
-        assert!(i < UPPER * (upper as u32 + 1), "more than a million native objects are alive");
+        assert!(i < UPPER * (upper as u32 + 1), "more than eight million native objects are alive");
         if (i as usize).is_multiple_of(CHUNK) {
             let new =
                 || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
@@ -189,6 +195,7 @@ impl Peers {
         if let Some(s) = old {
             // SAFETY: the value is dropped once, with the function for its type.
             unsafe { (s.kind.drop)(s.data) };
+            self.count.fetch_sub(1, Relaxed);
             let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
             free.halves[usize::from(index >= UPPER)].again.push(index);
         }
@@ -208,6 +215,11 @@ impl Peers {
             let last = if state & EMPTY != 0 { (state >> 32) - 1 } else { state >> 32 };
             (1..=last).contains(&generation)
         })
+    }
+
+    /// How many values are alive.
+    pub fn count(&self) -> usize {
+        self.count.load(Relaxed)
     }
 
     /// The numbers of all values that are alive.
@@ -281,6 +293,7 @@ impl<T: Send + Sync + 'static> Peer<T> {
     pub fn new(env: &Env, value: T) -> Peer<T> {
         let peers = env.vm().peers.clone();
         let raw = peers.insert(value);
+        env.vm().heap().note_native(BYTES);
         Self::pin(peers, raw).expect("the value was stored above")
     }
 
