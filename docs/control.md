@@ -43,6 +43,7 @@ is a pixel of the screen.
 |---|---|
 | `info`, `stats` | |
 | `screenshot` | |
+| `icon` | `size` in pixels, `shortcut`: the ID of a shortcut, or nothing for the app. The result is a PNG |
 | `view_tree`, `find` | `selector` for `find` |
 | `wait_for` | `selector`, `timeout_ms` |
 | `wait_for_idle` | `quiet_ms`, `timeout_ms` |
@@ -113,6 +114,17 @@ them in the profile, so a menu of your own program can start the app with one: `
 `files`: the base APK first, then its split APKs. A session runs one app, so start another session with these files, or do with them what
 you want. Then answer with `answer_install` and the number. With an `error`, the first app hears that the installation failed.
 `bareapk run` opens the other app by itself.
+
+## An app in a window
+
+Start with `window` and the app has a window on this computer. You can still control it. The size of the screen follows the
+window. Three more options of the start change how the window behaves:
+
+| Option | Meaning |
+|---|---|
+| `fixed_screen` | the screen keeps `width`, `height` and `density`, and the window scales the picture |
+| `follow_theme` | the app changes between light and dark together with this computer |
+| `host_notifications` | the notifications of the app come as notifications of this computer |
 
 ## Servers of an app
 

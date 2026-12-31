@@ -131,7 +131,16 @@ impl Worker {
         self.clips.reset(area);
         let mut layers: Vec<Layer<'_>> = Vec::new();
         let mut aside: Vec<(IRect, Vec<u8>)> = Vec::new();
-        let mut i = first_visible(scene, area);
+        let hides = first_visible(scene, area);
+        if let (Some(_), Memory::Borrowed(bytes)) = (hides, &mut base.bytes)
+            && area.width() == base.bounds.width()
+        {
+            // All pixels change, so all pages are needed.
+            let row = |y: i32| ((y - base.bounds.top) as usize * base.stride).min(bytes.len());
+            let rows = row(area.top)..row(area.bottom);
+            bareapk_mem::populate_new(&mut bytes[rows]);
+        }
+        let mut i = hides.unwrap_or(0);
         while let Some(item) = scene.items.get(i) {
             i += 1;
             match item {
@@ -331,10 +340,10 @@ fn put_below(to: &mut Layer<'_>, r: IRect, pixels: &mut [u8]) {
     }
 }
 
-/// Steps before one that hides the whole area need not run.
-fn first_visible(scene: &Scene, area: IRect) -> usize {
+/// The last step that hides the whole area, if there is one. Those before it need not run.
+fn first_visible(scene: &Scene, area: IRect) -> Option<usize> {
     let mut depth = 0;
-    let mut first = 0;
+    let mut first = None;
     for (i, item) in scene.items.iter().enumerate() {
         match item {
             Item::Push { .. } | Item::Aside(_) => depth += 1,
@@ -346,7 +355,7 @@ fn first_visible(scene: &Scene, area: IRect) -> usize {
                     _ => false,
                 };
                 if covers && brush.hides() {
-                    first = i;
+                    first = Some(i);
                 }
             }
             Item::Draw { .. } => {}

@@ -1,0 +1,81 @@
+name: build
+
+# Builds the program for one platform and puts it into the archive, the wheel and the npm package of a release.
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      target: { type: string, required: true }
+      npm: { type: string, required: true }
+      wheel: { type: string, required: true }
+      version: { type: string, required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ inputs.target }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run: { shell: bash }
+    env:
+      CARGO_INCREMENTAL: 0
+      VERSION: ${{ inputs.version }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --profile dist --target "$TARGET" -p bareapk -p bareapk-ffi
+      # Apple silicon runs only signed programs, and one with the hardened runtime needs the entitlement for code made at run time.
+      - name: Sign
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - "target/$TARGET/dist/libbareapk_ffi.dylib"
+          codesign --force --sign - --identifier com.bareapk --entitlements .github/entitlements.plist "target/$TARGET/dist/bareapk"
+          codesign --verify --strict --verbose=2 "target/$TARGET/dist/bareapk"
+          codesign --display --entitlements - "target/$TARGET/dist/bareapk" | grep -q allow-jit
+      - run: cargo xtask licenses "target/$TARGET/dist/THIRD-PARTY.txt" "$TARGET"
+      - name: Pack
+        run: |
+          out="target/$TARGET/dist"; name="bareapk-$VERSION-$TARGET"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          mkdir -p "pack/$name/include" "pack/$name/lib" release
+          cp "$out/bareapk$exe" "$out/THIRD-PARTY.txt" LICENSE NOTICE README.md "pack/$name/"
+          cp crates/bareapk-ffi/include/bareapk.h "pack/$name/include/"
+          for file in libbareapk_ffi.so libbareapk_ffi.dylib libbareapk_ffi.a bareapk_ffi.dll bareapk_ffi.dll.lib bareapk_ffi.lib; do
+            [ -f "$out/$file" ] && cp "$out/$file" "pack/$name/lib/"
+          done
+          if [ "$RUNNER_OS" = Windows ]; then (cd pack && 7z a -bso0 "../release/$name.zip" "$name")
+          else tar -C pack -czf "release/$name.tar.gz" "$name"; fi
+          "pack/$name/bareapk$exe" --version || [ "$TARGET" = x86_64-apple-darwin ]
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - name: Python wheel
+        env:
+          BAREAPK_WHEEL_PLATFORM: ${{ inputs.wheel }}
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          export BAREAPK_WHEEL_PROGRAM="$PWD/target/$TARGET/dist/bareapk$exe"
+          pip install --quiet build && python -m build --wheel --outdir wheels bindings/python
+      - name: npm package with the program
+        env:
+          NPM: ${{ inputs.npm }}
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          mkdir -p npm && cp "target/$TARGET/dist/"{"bareapk$exe",THIRD-PARTY.txt} LICENSE NOTICE npm/
+          node bindings/javascript/scripts/platform.mjs "$NPM" "bareapk$exe" npm
+      - uses: actions/attest-build-provenance@v3
+        if: github.ref_type == 'tag'
+        with: { subject-path: release/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "release-${{ inputs.target }}", path: release/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "wheel-${{ inputs.target }}", path: wheels/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "npm-${{ inputs.npm }}", path: npm/* }

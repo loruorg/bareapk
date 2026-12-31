@@ -88,6 +88,13 @@ impl Rest {
         }
     }
 
+    /// Lets the time start again, if somebody has asked for the work.
+    pub fn put_off(&self) {
+        if self.0.waits.load(SeqCst) {
+            self.0.used.store(now(), SeqCst);
+        }
+    }
+
     fn announce(&self) {
         if !self.0.waits.swap(true, SeqCst) {
             WAITING.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&self.0));

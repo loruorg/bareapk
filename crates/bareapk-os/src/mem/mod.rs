@@ -9,12 +9,14 @@
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod host;
+mod rest;
 pub mod window;
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use bareapk_mem::Cold;
 use parking_lot::Mutex;
 
 use crate::Os;
@@ -22,6 +24,7 @@ use crate::abi::*;
 use crate::errno::{Errno, Result};
 use crate::fd::Fd;
 use crate::file::MapSource;
+pub(crate) use rest::Use;
 
 /// What is mapped at a range of guest pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +37,8 @@ pub struct Area {
     /// A path, or a name such as `[anon:scudo:primary]`. Empty for plain anonymous memory.
     pub name: Arc<str>,
     pub file: bool,
+    /// Memory of somebody else, from [`Memory::note`].
+    pub foreign: bool,
     pub offset: u64,
     pub ino: u64,
 }
@@ -77,7 +82,12 @@ impl Table {
     /// Adds an area, joined with equal neighbours.
     fn add(&mut self, mut new: Area) {
         let same = |a: &Area, b: &Area| {
-            a.prot == b.prot && a.shared == b.shared && a.name == b.name && a.ino == b.ino && a.file == b.file
+            a.prot == b.prot
+                && a.shared == b.shared
+                && a.name == b.name
+                && a.ino == b.ino
+                && a.file == b.file
+                && a.foreign == b.foreign
         };
         if let Some((_, before)) = self.areas.range(..new.start).next_back()
             && before.end == new.start
@@ -113,6 +123,8 @@ struct State {
 /// All mappings of a session.
 pub struct Memory {
     state: Mutex<State>,
+    /// What is packed. It is there from the first long rest on.
+    cold: OnceLock<Option<Cold>>,
 }
 
 fn round(len: usize) -> Result<usize> {
@@ -129,7 +141,8 @@ fn range(addr: usize, len: usize) -> Result<(usize, usize)> {
 
 impl Memory {
     pub(crate) fn new(small: bool) -> Memory {
-        Memory { state: Mutex::new(State { table: Table::default(), host: host::Host::new(), small }) }
+        let state = State { table: Table::default(), host: host::Host::new(), small };
+        Memory { state: Mutex::new(state), cold: OnceLock::new() }
     }
 
     /// Lets guest pages with `PROT_EXEC` run on the host processor.
@@ -166,6 +179,18 @@ impl Memory {
         self.state.lock().table.overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
     }
 
+    /// Calls `f` with the start and the length of each private mapping of a file that the guest cannot write to. No guest thread
+    /// can change a mapping meanwhile.
+    pub fn with_read_only_files<R>(&self, f: impl FnOnce(&[(usize, usize)]) -> R) -> R {
+        let state = self.state.lock();
+        // With large pages of the host a neighbour can lie on the same page, and it can be written.
+        let is_alone = state.host.page_size() == GUEST_PAGE;
+        let is_meant = |a: &&Area| is_alone && a.file && !a.shared && a.prot & PROT_WRITE == 0;
+        let parts: Vec<_> =
+            state.table.areas.values().filter(is_meant).map(|a| (a.start, a.end - a.start)).collect();
+        f(&parts)
+    }
+
     /// Notes memory that somebody else owns, for `/proc/self/maps`. Unmapping it only removes the note.
     pub fn note(&self, start: usize, len: usize, prot: i32, name: &str) {
         let Ok(len) = round(len) else { return };
@@ -178,6 +203,7 @@ impl Memory {
             shared: false,
             name: name.into(),
             file: false,
+            foreign: true,
             offset: 0,
             ino: 0,
         });
@@ -257,8 +283,17 @@ impl Os {
         let hint = addr & !(GUEST_PAGE - 1);
         let end = hint.checked_add(len).ok_or(Errno::ENOMEM)?;
         let file = if flags & MAP_ANONYMOUS == 0 { Some(self.file(fd)?) } else { None };
-        let mut area =
-            Area { start: 0, end: 0, prot, shared, name: "".into(), file: false, offset: 0, ino: 0 };
+        let mut area = Area {
+            start: 0,
+            end: 0,
+            prot,
+            shared,
+            name: "".into(),
+            file: false,
+            foreign: false,
+            offset: 0,
+            ino: 0,
+        };
         let mut source = MapSource::Zero;
         if let Some(f) = &file {
             if offset < 0 || !(offset as usize).is_multiple_of(GUEST_PAGE) {
@@ -305,6 +340,7 @@ impl Os {
             if flags & MAP_FIXED_NOREPLACE != 0 {
                 host.claim(hint, len)?;
             }
+            self.memory.let_go(hint, end);
             // The pages at the edges belong to the neighbours too, so the host needs the table without the new area.
             table.cut(hint, end);
             match &source {
@@ -347,6 +383,7 @@ impl Os {
         let (start, end) = range(addr, len).map_err(|_| Errno::EINVAL)?;
         let mut state = self.memory.state.lock();
         let State { table, host, .. } = &mut *state;
+        self.memory.let_go(start, end);
         let gone = table.cut(start, end);
         // Areas that share a page of the host go in one step. In two, the page could belong to another thread already when
         // it is given back for the second time.
@@ -374,6 +411,7 @@ impl Os {
         let (start, end) = range(addr, len)?;
         let mut state = self.memory.state.lock();
         let State { table, host, .. } = &mut *state;
+        self.memory.let_go(start, end);
         let old = table.cut(start, end);
         let mut at = start;
         let mut whole = true;
@@ -402,6 +440,9 @@ impl Os {
         let (start, end) = range(addr, len)?;
         let mut state = self.memory.state.lock();
         let State { table, host, .. } = &mut *state;
+        if matches!(advice, MADV_DONTNEED | MADV_FREE) {
+            self.memory.bring_back(start, end);
+        }
         let areas: Vec<Area> = table.overlapping(start, end).cloned().collect();
         for a in &areas {
             let (s, e) = (a.start.max(start), a.end.min(end));

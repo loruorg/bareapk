@@ -4,11 +4,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use bareapk_mem::{Cold, Contents, Touch};
-use bareapk_os::fault::{self, Action, Context, Fault, Kind};
+use bareapk_mem::{Cold, Contents};
+use bareapk_os::fault;
 
 use crate::thread::Stopped;
 use crate::{Env, Vm};
@@ -22,18 +22,16 @@ pub(crate) struct Sleep {
     turn: Mutex<Option<OnWake>>,
     cold: OnceLock<Option<Cold>>,
     pub lent: Lent,
-    /// Threads that use the memory of the runtime without being attached.
-    busy: AtomicUsize,
+    /// How many threads outside of the runtime work with its memory. See [`Vm::stay_awake`].
+    helpers: Arc<AtomicUsize>,
 }
 
-/// Keeps the runtime awake for a thread that is not attached, until it is dropped.
-pub(crate) struct Busy(Weak<Vm>);
+/// The runtime does not fall asleep while this exists.
+pub(crate) struct Awake(Arc<AtomicUsize>);
 
-impl Drop for Busy {
+impl Drop for Awake {
     fn drop(&mut self) {
-        if let Some(vm) = self.0.upgrade() {
-            vm.sleep.busy.fetch_sub(1, SeqCst);
-        }
+        self.0.fetch_sub(1, Release);
     }
 }
 
@@ -49,36 +47,13 @@ pub(crate) struct Lent {
 
 /// The threads have this time to stop. A runtime that works does not sleep.
 const LIMIT: Duration = Duration::from_millis(5);
+/// The time between two steps of [`Vm::pack_in_steps`], which is longer than one picture takes.
+const PAUSE: Duration = Duration::from_millis(20);
 /// With more arrays than this, those that are gone leave the list.
 const MANY: usize = 1024;
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-static FAULTS: AtomicUsize = AtomicUsize::new(0);
-/// The instruction of the last one.
-static LAST_FAULT: AtomicUsize = AtomicUsize::new(0);
-
-/// Gives tables their pages, and brings pages back for code that uses them without a word to the runtime.
-fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
-    if !matches!(fault.kind, Kind::Denied | Kind::Unmapped) {
-        return Action::Pass;
-    }
-    match bareapk_mem::on_fault(fault.address) {
-        None => return Action::Pass,
-        Some(Touch::Closed) => {
-            LAST_FAULT.store(fault.pc, Relaxed);
-            FAULTS.fetch_add(1, Relaxed);
-        }
-        Some(Touch::Packed | Touch::Late | Touch::Done) => {}
-    }
-    Action::Resume
-}
-
-/// Has to come before the first use of a table from [`bareapk_mem::commit_late`].
-pub(crate) fn watch_faults() {
-    fault::set_first_handler(on_fault);
 }
 
 impl Sleep {
@@ -109,18 +84,6 @@ impl Env {
 }
 
 impl Vm {
-    /// Keeps the runtime awake for a new thread that is not attached.
-    pub(crate) fn stay_awake(self: &Arc<Self>) -> Busy {
-        self.sleep.busy.fetch_add(1, SeqCst);
-        Busy(Arc::downgrade(self))
-    }
-
-    /// True if the compiler or another thread that does not stop with the world uses the memory. While the world stands still,
-    /// nobody gives them new work.
-    fn has_work_beside(&self) -> bool {
-        self.sleep.busy.load(SeqCst) > 0 || self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
-    }
-
     /// Whether [`sleep`](Self::sleep) can do anything on this system.
     pub const CAN_SLEEP: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
@@ -144,14 +107,10 @@ impl Vm {
     pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
         // A collection marks objects while the threads of the app stand still for somebody else.
         let _turn = self.gc_turn.try_lock().ok()?;
-        if self.has_work_beside() {
+        if self.has_helpers() {
             return None;
         }
-        let cold = self.sleep.cold.get_or_init(|| {
-            watch_faults();
-            Cold::new()
-        });
-        let cold = cold.as_ref()?;
+        let cold = self.cold_or_new()?;
         let mut parts = without(self.space().usable_parts(&cold.packed()), &self.sleep.lent.pages(self));
         parts.extend(self.natives().pages());
         let contents = Contents { parts, mapped: &self.space().images(), dead: &self.heap().dead_parts() };
@@ -171,14 +130,70 @@ impl Vm {
         if let Ok(_turn) = self.gc_turn.try_lock()
             && let Ok(world) = self.threads.world.try_lock()
             && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
-            && !self.has_work_beside()
+            && !self.has_helpers()
         {
             let packed = self.cold().map(Cold::packed).unwrap_or_default();
             let parts = without(self.space().usable_parts(&packed), &self.sleep.lent.pages(self));
-            // SAFETY: no thread runs managed code, the compiler has nothing to do, and pages that the kernel can write to are
+            // SAFETY: no thread runs managed code, no helper works, and pages that the kernel can write to are
             // left out.
             unsafe { bareapk_mem::release_unchanged(&parts) };
         }
+    }
+
+    /// Whether threads that no stop reaches use memory of the runtime. Only attached threads give them work, so the answer stays
+    /// the same while those stand still.
+    fn has_helpers(&self) -> bool {
+        self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
+            || self.sleep.helpers.load(Acquire) > 0
+    }
+
+    /// For a thread that uses memory of the runtime without being attached. An attached thread calls this for it.
+    pub(crate) fn stay_awake(&self) -> Awake {
+        self.sleep.helpers.fetch_add(1, Relaxed);
+        Awake(self.sleep.helpers.clone())
+    }
+
+    /// Packs memory of a runtime that never sleeps, because its app works all the time. The threads stand still for a millisecond
+    /// again and again, and what they use comes back at once. Returns the bytes before and after.
+    pub fn pack_in_steps(&self) -> (usize, usize) {
+        let mut sizes = (0, 0);
+        let Some(cold) = self.cold_or_new() else { return sizes };
+        // Pages of the start image would come back when the threads go on.
+        let mut images: Vec<_> = self.space().images().iter().flat_map(|image| image.parts.clone()).collect();
+        images.sort_unstable();
+        let page = bareapk_mem::page_size();
+        let images: Vec<_> =
+            images.into_iter().map(|(at, len, _)| (at, (at + len).next_multiple_of(page))).collect();
+        let own = || without(self.space().usable_parts(&cold.packed()), &images);
+        for place in bareapk_mem::changed_places(&own()) {
+            std::thread::sleep(PAUSE);
+            let _turn = locked(&self.sleep.turn);
+            if self.sleep.is_asleep() {
+                break;
+            }
+            if let Ok(_turn) = self.gc_turn.try_lock()
+                && let Ok(world) = self.threads.world.try_lock()
+                && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
+                && !self.has_helpers()
+            {
+                // Only now the heap says which arrays are still there.
+                let parts = without(own(), &self.sleep.lent.pages(self));
+                let contents = Contents { parts, mapped: &[], dead: &[] };
+                // SAFETY: as in `pack`. The threads go on after this, and get their pages back from the handler.
+                if let Some((before, after)) = unsafe { cold.pack(&contents, place, || true) } {
+                    sizes = (sizes.0 + before, sizes.1 + after);
+                }
+            }
+        }
+        sizes
+    }
+
+    fn cold_or_new(&self) -> Option<&Cold> {
+        let new = || {
+            fault::watch_packed_memory();
+            Cold::new()
+        };
+        self.sleep.cold.get_or_init(new).as_ref()
     }
 
     fn cold(&self) -> Option<&Cold> {
@@ -213,6 +228,13 @@ impl Vm {
         }
     }
 
+    /// Packs what is still packed a second time, which takes time and saves another quarter. For an app that rests for long.
+    pub fn squeeze(&self) {
+        if let Some(cold) = self.cold() {
+            cold.squeeze();
+        }
+    }
+
     /// Whether the runtime sleeps and its memory is packed.
     pub fn is_packed(&self) -> bool {
         self.cold().is_some_and(Cold::is_closed)
@@ -221,13 +243,13 @@ impl Vm {
     /// How often code in this process has touched the memory of a runtime that sleeps. It works, but it is a mistake: code
     /// outside of managed state has no business there.
     pub fn sleep_faults() -> usize {
-        FAULTS.load(Relaxed)
+        fault::uses_of_closed_memory().0
     }
 
     /// How far the instruction of the last such mistake lies behind this function, for `nm` or a debugger.
     #[inline(never)]
     pub fn last_sleep_fault() -> usize {
-        LAST_FAULT.load(Relaxed).wrapping_sub(Vm::last_sleep_fault as *const () as usize)
+        fault::uses_of_closed_memory().1.wrapping_sub(Vm::last_sleep_fault as *const () as usize)
     }
 
     /// Ends the sleep, if there is one. Whoever wants to stop the world calls this first.

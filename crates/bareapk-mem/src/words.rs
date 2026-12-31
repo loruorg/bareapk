@@ -1,6 +1,9 @@
 //! Packs memory that consists of words of 4 bytes: objects, tables, pictures. Most words of objects are zero, so a bit for each
 //! word says whether it is. The bits, and then the other words, go through a search for what came before, as in an LZ4 block
 //! but with whole words. That takes a fifth of the time of a search for bytes.
+//!
+//! What the search does not find are mostly references. [`squeeze`] makes them smaller for memory that stays packed for a long
+//! time: a word that came not long ago, or one with an address next to it, takes one or two bytes.
 
 use std::ops::Range;
 
@@ -20,6 +23,9 @@ pub const MOST: usize = 128 << 10;
 pub struct Room {
     masks: Vec<Word>,
     kept: Vec<Word>,
+    /// Words that the search did not find.
+    plain: Vec<Word>,
+    recent: Recent,
 }
 
 impl Room {
@@ -27,8 +33,114 @@ impl Room {
     pub fn new(bytes: usize) -> Room {
         let words = bytes.div_ceil(4);
         // Behind the last word there is a line that the code below can write to.
-        Room { masks: vec![[0; 4]; bytes.div_ceil(2 * LINE)], kept: vec![[0; 4]; words + WORDS] }
+        Room {
+            masks: vec![[0; 4]; bytes.div_ceil(2 * LINE)],
+            kept: vec![[0; 4]; words + WORDS],
+            plain: vec![[0; 4]; words + WORDS],
+            recent: Recent::new(),
+        }
     }
+
+    /// Gives the memory back until the next use.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn empty(&mut self) {
+        for words in [&mut self.masks, &mut self.kept, &mut self.plain] {
+            crate::pages::empty(words.as_flattened_mut());
+        }
+    }
+}
+
+/// Words that came not long ago. Both directions keep the same ones.
+struct Recent {
+    whole: [u32; 256],
+    near: [u32; 16],
+}
+
+/// The two bits of a word: its place in [`Recent::whole`], or that in [`Recent::near`] and its lower 12 bits, or 16 bits, or all.
+const SEEN: u8 = 0;
+const NEAR: u8 = 1;
+const SHORT: u8 = 2;
+const NEW: u8 = 3;
+/// How many bytes follow for each.
+const BYTES: [usize; 4] = [1, 2, 2, 4];
+
+impl Recent {
+    const fn new() -> Recent {
+        Recent { whole: [0; 256], near: [0; 16] }
+    }
+
+    /// Keeps a word. Returns its places, and what was there.
+    #[inline(always)]
+    fn keep(&mut self, word: u32) -> ([u32; 2], [u32; 2]) {
+        let whole = word.wrapping_mul(0x9e37_79b1) >> 24;
+        let near = (word >> 12).wrapping_mul(0x9e37_79b1) >> 28;
+        let seen = std::mem::replace(&mut self.whole[whole as usize], word);
+        let beside = std::mem::replace(&mut self.near[near as usize], word);
+        ([whole, near], [seen, beside])
+    }
+
+    #[inline(always)]
+    fn pack(&mut self, word: u32) -> (u8, u32) {
+        let ([whole, near], [seen, beside]) = self.keep(word);
+        if seen == word {
+            (SEEN, whole)
+        } else if beside >> 12 == word >> 12 {
+            (NEAR, near << 12 | word & 0xfff)
+        } else if word < 1 << 16 {
+            (SHORT, word)
+        } else {
+            (NEW, word)
+        }
+    }
+
+    #[inline(always)]
+    fn unpack(&mut self, kind: u8, bytes: u32) -> u32 {
+        let word = match kind {
+            SEEN => self.whole[bytes as usize & 0xff],
+            NEAR => self.near[bytes as usize >> 12 & 0xf] & !0xfff | bytes & 0xfff,
+            SHORT => bytes & 0xffff,
+            _ => bytes,
+        };
+        self.keep(word);
+        word
+    }
+}
+
+/// Two bits for each word, and then the bytes of each.
+fn put_plain(plain: &[Word], recent: &mut Recent, out: &mut Vec<u8>) {
+    *recent = Recent::new();
+    let start = out.len();
+    out.resize(start + plain.len().div_ceil(4) + plain.len() * 4, 0);
+    let (kinds, bytes) = out[start..].split_at_mut(plain.len().div_ceil(4));
+    let mut n = 0;
+    for (four, kinds) in plain.chunks(4).zip(kinds) {
+        for (i, word) in four.iter().enumerate() {
+            let (kind, value) = recent.pack(u32::from_le_bytes(*word));
+            *kinds |= kind << (i * 2);
+            // The next word overwrites what this one does not need.
+            bytes[n..n + 4].copy_from_slice(&value.to_le_bytes());
+            n += BYTES[usize::from(kind)];
+        }
+    }
+    out.truncate(start + plain.len().div_ceil(4) + n);
+}
+
+/// The opposite of [`put_plain`]. None for damaged bytes.
+fn take_plain(packed: &[u8], recent: &mut Recent, plain: &mut [Word]) -> Option<()> {
+    *recent = Recent::new();
+    let (kinds, mut rest) = packed.split_at_checked(plain.len().div_ceil(4))?;
+    for (four, kinds) in plain.chunks_mut(4).zip(kinds) {
+        for (i, word) in four.iter_mut().enumerate() {
+            let kind = kinds >> (i * 2) & 3;
+            let bytes = match rest.first_chunk::<4>() {
+                Some(bytes) => *bytes,
+                None => std::array::from_fn(|i| rest.get(i).copied().unwrap_or(0)),
+            };
+            *word = recent.unpack(kind, u32::from_le_bytes(bytes)).to_le_bytes();
+            rest = rest.get(BYTES[usize::from(kind)]..)?;
+        }
+    }
+    rest.is_empty().then_some(())
 }
 
 /// A bit for each word that is not zero.
@@ -92,14 +204,13 @@ fn put_length(out: &mut Vec<u8>, mut rest: usize) {
     out.push(rest as u8);
 }
 
-/// A byte with both lengths, the words without a match, and where the match is.
-fn put(out: &mut Vec<u8>, plain: &[Word], found: Option<(usize, usize)>) {
+/// A byte with both lengths, that is the number of words without a match and the length of the match, and where the match is.
+fn put(out: &mut Vec<u8>, plain: usize, found: Option<(usize, usize)>) {
     let long = found.map_or(0, |(_, len)| len - LEAST);
-    out.push((plain.len().min(15) << 4 | long.min(15)) as u8);
-    if plain.len() >= 15 {
-        put_length(out, plain.len() - 15);
+    out.push((plain.min(15) << 4 | long.min(15)) as u8);
+    if plain >= 15 {
+        put_length(out, plain - 15);
     }
-    out.extend_from_slice(plain.as_flattened());
     if let Some((distance, _)) = found {
         out.extend_from_slice(&(distance as u16).to_le_bytes());
         if long >= 15 {
@@ -116,10 +227,37 @@ fn same(words: &[Word], a: usize, b: usize) -> usize {
     n + one[n..].iter().zip(&two[n..]).take_while(|(x, y)| x == y).count()
 }
 
-/// False, with a part of the bytes in `out`, as soon as `out` is longer than `most`.
-fn search(words: &[Word], out: &mut Vec<u8>, most: usize) -> bool {
+/// In the number of plain words: [`put_plain`] has written them.
+const SQUEEZED: u32 = 1 << 31;
+
+/// The length of what [`put`] has written, the number of plain words, and then both.
+struct Part<'a> {
+    found: &'a [u8],
+    count: u32,
+    plain: &'a [u8],
+}
+
+impl Part<'_> {
+    fn of(packed: &[u8]) -> Option<Part<'_>> {
+        let (len, rest) = packed.split_first_chunk()?;
+        let (count, rest) = rest.split_first_chunk()?;
+        let (found, plain) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+        Some(Part { found, count: u32::from_le_bytes(*count), plain })
+    }
+}
+
+/// Appends a [`Part`]. False, with a part of it in `out`, as soon as `out` is longer than `most`.
+fn search(words: &[Word], plain: &mut [Word], out: &mut Vec<u8>, most: usize) -> bool {
+    let start = out.len();
+    out.extend_from_slice(&[0; 8]);
+    let mut count = 0;
+    let mut keep = |words: &[Word]| {
+        plain[count..count + words.len()].copy_from_slice(words);
+        count += words.len();
+        words.len()
+    };
     let mut table = [0u16; 1 << BITS];
-    let (mut at, mut plain) = (0, 0);
+    let (mut at, mut after) = (0, 0);
     let end = words.len().saturating_sub(1);
     // Steps grow while nothing is found, so that noise takes little time.
     let mut misses = 0;
@@ -136,14 +274,17 @@ fn search(words: &[Word], out: &mut Vec<u8>, most: usize) -> bool {
         }
         misses = 0;
         let len = same(words, before, at);
-        put(out, &words[plain..at], Some((at - before, len)));
+        put(out, keep(&words[after..at]), Some((at - before, len)));
         at += len;
-        plain = at;
+        after = at;
         if out.len() > most {
             return false;
         }
     }
-    put(out, &words[plain..], None);
+    put(out, keep(&words[after..]), None);
+    let lengths = [out.len() - start - 8, count].map(|n| (n as u32).to_le_bytes());
+    out[start..start + 8].copy_from_slice(lengths.as_flattened());
+    out.extend_from_slice(plain[..count].as_flattened());
     out.len() <= most
 }
 
@@ -185,15 +326,42 @@ pub fn pack(data: &[u8], out: &mut Vec<u8>, most: usize, room: &mut Room) -> boo
     }
     let at = out.len();
     out.extend_from_slice(&[0; 4]);
-    if !search(&room.masks[..lines.len().div_ceil(2)], out, most) {
+    let Room { masks, kept, plain, .. } = room;
+    if !search(&masks[..lines.len().div_ceil(2)], plain, out, most) {
         return false;
     }
     let len = (out.len() - at) as u32;
     out[at..at + 4].copy_from_slice(&len.to_le_bytes());
-    search(&room.kept[..n], out, most)
+    search(&kept[..n], plain, out, most)
 }
 
-/// Fills `out` with what [`pack`] has packed. False when the bytes are damaged or stand for another length. It takes no memory
+/// Appends a smaller form of what [`pack`] has packed. It takes half of the time of [`pack`]. False, with a part of it in `out`,
+/// for damaged bytes.
+#[must_use]
+pub fn squeeze(packed: &[u8], out: &mut Vec<u8>, room: &mut Room) -> bool {
+    let start = out.len();
+    let mut parts = || {
+        let split = u32::from_le_bytes(*packed.first_chunk()?) as usize;
+        out.extend_from_slice(&[0; 4]);
+        for part in [packed.get(4..split)?, packed.get(split..)?] {
+            let len = (out.len() - start) as u32;
+            out[start..start + 4].copy_from_slice(&len.to_le_bytes());
+            let Part { found, count, plain } = Part::of(part)?;
+            if count & SQUEEZED != 0 {
+                out.extend_from_slice(part);
+                continue;
+            }
+            out.extend_from_slice(&(found.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(count | SQUEEZED).to_le_bytes());
+            out.extend_from_slice(found);
+            put_plain(plain.as_chunks().0, &mut room.recent, out);
+        }
+        Some(())
+    };
+    parts().is_some()
+}
+
+/// Fills `out` with what [`pack`] or [`squeeze`] has packed. False when the bytes are damaged or stand for another length. It takes no memory
 /// from the allocator.
 #[must_use]
 pub fn unpack(packed: &[u8], out: &mut [u8], room: &mut Room) -> bool {
@@ -203,11 +371,12 @@ pub fn unpack(packed: &[u8], out: &mut [u8], room: &mut Room) -> bool {
 fn unpack_parts(packed: &[u8], lines: &mut [[u8; LINE]], room: &mut Room) -> Option<()> {
     let split = u32::from_le_bytes(*packed.first_chunk()?) as usize;
     let count = lines.len().div_ceil(2);
-    let masks = room.masks.get_mut(..count)?;
-    if undo(packed.get(4..split)?, masks)? != count {
+    let Room { masks, kept, plain, recent } = room;
+    let masks = masks.get_mut(..count)?;
+    if undo(packed.get(4..split)?, plain, recent, masks)? != count {
         return None;
     }
-    let n = undo(packed.get(split..)?, &mut room.kept)?;
+    let n = undo(packed.get(split..)?, plain, recent, kept)?;
     let mut from = 0;
     for (line, mask) in lines.iter_mut().zip(masks.as_flattened().as_chunks::<2>().0) {
         let bits = u16::from_le_bytes(*mask);
@@ -215,7 +384,7 @@ fn unpack_parts(packed: &[u8], lines: &mut [[u8; LINE]], room: &mut Room) -> Opt
             *line = [0; LINE];
             continue;
         }
-        let kept: &[Word; WORDS] = room.kept.get(from..)?.first_chunk()?;
+        let kept: &[Word; WORDS] = kept.get(from..)?.first_chunk()?;
         let mut k = 0;
         for (part, shift) in line.as_chunks_mut::<4>().0.as_chunks_mut::<4>().0.iter_mut().zip([0, 4, 8, 12])
         {
@@ -302,7 +471,15 @@ pub fn unpack_words(packed: &[u8], out: &mut [u8]) -> bool {
 }
 
 /// The opposite of [`search`]. Returns how many words it has written, or None for damaged bytes.
-fn undo(packed: &[u8], out: &mut [Word]) -> Option<usize> {
+fn undo(packed: &[u8], plain: &mut [Word], recent: &mut Recent, out: &mut [Word]) -> Option<usize> {
+    let Part { found: packed, count, plain: rest } = Part::of(packed)?;
+    let mut words = if count & SQUEEZED != 0 {
+        let words = plain.get_mut(..(count & !SQUEEZED) as usize)?;
+        take_plain(rest, recent, words)?;
+        &*words
+    } else {
+        rest.as_chunks::<4>().0
+    };
     let (mut from, mut to) = (0usize, 0usize);
     let length = |from: &mut usize, first: usize| {
         let mut n = first;
@@ -325,17 +502,16 @@ fn undo(packed: &[u8], out: &mut [Word]) -> Option<usize> {
         let plain = length(&mut from, token >> 4)?;
         // Most pieces are short. A copy of a fixed size takes few instructions, and what it writes too much comes again.
         if plain <= 4
-            && let Some(piece) = packed.get(from..).and_then(|p| p.first_chunk::<16>())
+            && let Some(piece) = words.first_chunk::<4>()
             && let Some(place) = out.get_mut(to..).and_then(|o| o.first_chunk_mut::<4>())
         {
-            place.as_flattened_mut().copy_from_slice(piece);
+            *place = *piece;
         } else {
-            let piece = packed.get(range(from, plain.checked_mul(4)?)?)?;
-            out.get_mut(range(to, plain)?)?.as_flattened_mut().copy_from_slice(piece);
+            out.get_mut(range(to, plain)?)?.copy_from_slice(words.get(..plain)?);
         }
-        (from, to) = (from + plain * 4, to + plain);
+        (words, to) = (&words[plain..], to + plain);
         if from == packed.len() {
-            return Some(to);
+            return words.is_empty().then_some(to);
         }
         let distance = usize::from(u16::from_le_bytes([*packed.get(from)?, *packed.get(from + 1)?]));
         from += 2;
@@ -370,10 +546,16 @@ mod tests {
         let (mut packed, mut room) = (vec![1, 2, 3], Room::new(data.len()));
         assert!(pack(data, &mut packed, usize::MAX / 2, &mut room));
         assert_eq!(packed[..3], [1, 2, 3]);
-        let mut out = vec![9; data.len()];
-        assert!(unpack(&packed[3..], &mut out, &mut room));
-        assert!(out == data, "{} bytes changed", data.len());
-        packed.len() - 3
+        let mut squeezed = Vec::new();
+        assert!(squeeze(&packed[3..], &mut squeezed, &mut room));
+        for packed in [&packed[3..], &squeezed] {
+            let mut out = vec![9; data.len()];
+            assert!(unpack(packed, &mut out, &mut room));
+            assert!(out == data, "{} bytes changed", data.len());
+        }
+        let mut again = Vec::new();
+        assert!(squeeze(&squeezed, &mut again, &mut room) && again == squeezed);
+        squeezed.len()
     }
 
     fn noise(len: usize, mut seed: u32) -> Vec<u8> {
@@ -396,8 +578,11 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, b)| match i / 4 % 7 {
-                    0 | 3 | 4 => 0,
+                    0 | 3 => 0,
                     1 => (i / 400) as u8,
+                    // An address near others, and a small number.
+                    2 => [*b, *b & 15, 0x34, 0x12][i % 4],
+                    4 => [*b, *b, 0, 0][i % 4],
                     _ => *b,
                 })
                 .collect();
@@ -455,6 +640,19 @@ mod tests {
     }
 
     #[test]
+    fn words_near_others_take_fewer_bytes() {
+        // Addresses in two places, and nothing comes twice in a row.
+        let mut seed = 1u32;
+        let words = (0..16_384).map(|_| {
+            seed = seed.wrapping_mul(0x9e37_79b1).wrapping_add(12_345);
+            0x1000_0000 + (seed >> 31) * 0x1_6000 + (seed >> 12 & 0xffc)
+        });
+        let data: Vec<u8> = words.flat_map(u32::to_le_bytes).collect();
+        let packed = there_and_back(&data);
+        assert!(packed < data.len() / 8 * 5, "{packed}");
+    }
+
+    #[test]
     fn a_limit_ends_the_work() {
         let (data, mut room) = (noise(64_000, 1), Room::new(64_000));
         assert!(!pack(&data, &mut Vec::new(), 40_000, &mut room));
@@ -465,16 +663,21 @@ mod tests {
         let (mut packed, mut room) = (Vec::new(), Room::new(4096));
         let data: Vec<u8> = (0..1024u32).flat_map(|i| (i / 10 % 7).to_le_bytes()).collect();
         assert!(pack(&data, &mut packed, usize::MAX / 2, &mut room));
-        let mut out = vec![0; data.len()];
-        assert!(!unpack(&packed[..packed.len() - 1], &mut out, &mut room));
-        assert!(!unpack(&[], &mut out, &mut room));
-        assert!(!unpack(&packed, &mut out[..192], &mut room));
-        for i in 0..packed.len() {
-            for bit in 0..8 {
-                let mut bad = packed.clone();
-                bad[i] ^= 1 << bit;
-                // It may give wrong bytes, but it stays inside of its memory and ends.
-                let _ = unpack(&bad, &mut out, &mut room);
+        let mut squeezed = Vec::new();
+        assert!(squeeze(&packed, &mut squeezed, &mut room));
+        for packed in [packed, squeezed] {
+            let mut out = vec![0; data.len()];
+            assert!(!unpack(&packed[..packed.len() - 1], &mut out, &mut room));
+            assert!(!unpack(&[], &mut out, &mut room));
+            assert!(!unpack(&packed, &mut out[..192], &mut room));
+            for i in 0..packed.len() {
+                for bit in 0..8 {
+                    let mut bad = packed.clone();
+                    bad[i] ^= 1 << bit;
+                    // It may give wrong bytes, but it stays inside of its memory and ends.
+                    let _ = unpack(&bad, &mut out, &mut room);
+                    let _ = squeeze(&bad, &mut Vec::new(), &mut room);
+                }
             }
         }
     }

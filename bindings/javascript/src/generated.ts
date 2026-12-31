@@ -13,8 +13,14 @@ export interface StartOptions {
   dark?: boolean;
   /** Dots per inch. */
   density?: number;
+  /** Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window. */
+  fixedScreen?: boolean;
+  /** Change between light and dark together with this computer. This needs a window. */
+  followTheme?: boolean;
   /** Height of the screen in pixels. */
   height?: number;
+  /** Show the notifications of the app as notifications of this computer. This needs a window. */
+  hostNotifications?: boolean;
   /** Language tag such as `de-DE`. */
   locale?: string;
   /** Let the app hear the microphone of this computer. Without it the app records silence. */
@@ -64,6 +70,16 @@ export abstract class Actions {
   /** Takes a picture of the screen. Points for tap and swipe are pixels of this picture. */
   screenshot(): Promise<Uint8Array> {
     return this.act("screenshot", {});
+  }
+
+  /** The icon of the app or of one of its shortcuts, as a picture. */
+  icon(options: {
+    /** ID of a shortcut, for its icon. One without an icon has that of the app. */
+    shortcut?: string;
+    /** Width and height in pixels, at most 1024. */
+    size?: number;
+  } = {}): Promise<Uint8Array> {
+    return this.act("icon", { ...options });
   }
 
   /** All views on the screen with class, id, text, state and bounds. The top window comes last. */

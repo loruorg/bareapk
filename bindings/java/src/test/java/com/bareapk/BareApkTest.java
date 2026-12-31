@@ -54,6 +54,9 @@ class BareApkTest {
     @Test
     void theRest() {
         assertEquals((byte) 0x89, app.screenshot()[0]);
+        // The last byte of the width in the header of the file.
+        assertEquals(64, app.icon(new Actions.IconOptions().size(64))[19]);
+        assertEquals(32, app.icon(new Actions.IconOptions().size(64).shortcut("new"))[19]);
         assertEquals("com.bareapk.test", app.info().packageName());
         app.setClipboard("copied");
         assertEquals("copied", app.getClipboard());
