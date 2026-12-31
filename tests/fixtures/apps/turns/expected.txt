@@ -72,3 +72,11 @@ Turns: plain 0 411x842 portrait day de-DE Dreht sich 0
 > {"request":"key","action":"press","code":4}
 Turns: restless onResume
 Turns: plain onDestroy false
+> {"request":"send","component":".Asker"}
+Turns: twice onCreate false
+Turns: twice onDestroy true
+Turns: twice onCreate true
+Turns: twice focus
+> {"request":"key","action":"press","code":4}
+Turns: asker got 5 -1
+Turns: twice onDestroy false

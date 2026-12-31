@@ -21,6 +21,7 @@
         <activity android:name=".Below" android:exported="true" />
         <activity android:name=".Restless" android:exported="true" />
         <activity android:name=".Twice" android:exported="true" />
+        <activity android:name=".Asker" android:exported="true" />
         <activity android:name=".Doorway" android:exported="true" />
         <activity
             android:name=".Glass"

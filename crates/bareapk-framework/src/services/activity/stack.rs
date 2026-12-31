@@ -835,22 +835,27 @@ impl Stack {
         Ok(true)
     }
 
-    /// The person goes back from an activity that does not care. The first screen of a home app stays: behind it is nothing.
-    pub fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+    /// The person goes back from an activity that does not care. It ends itself through `callback`, so its result comes with it.
+    /// The first screen of a home app stays: behind it is nothing.
+    pub fn back(&self, env: &Env, token: Ref, callback: Ref) -> Result<(), Thrown> {
         let first = {
             let records = self.records.lock();
             let alone = records.list.iter().filter(|r| !r.finishing).count() == 1;
             let first = records.list.iter().find(|r| !r.finishing).filter(|r| r.token.get(env) == token);
             first.filter(|_| alone).map(|r| r.class.clone())
         };
-        let shows_home = |class: String| {
+        let shows_home = |class: &str| {
             let own = self.session.app.manifest.activities.iter().find(|a| a.name == class);
             own.is_some_and(is_home)
         };
-        if !first.is_some_and(shows_home) {
-            self.finish(env, token, RESULT_CANCELED, Ref::NULL)?;
+        match first {
+            // A phone keeps the last activity in memory, and it does not hear that it ends.
+            Some(class) if !shows_home(&class) => {
+                self.finish(env, token, RESULT_CANCELED, Ref::NULL).map(drop)
+            }
+            Some(_) => Ok(()),
+            None => env.call(callback, "requestFinish", "()V", ()),
         }
-        Ok(())
     }
 
     fn finish_id(
