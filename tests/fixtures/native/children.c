@@ -151,6 +151,13 @@ static int child(int argc, char **argv) {
     }
     if (!strcmp(mode, "crash")) abort();
     if (!strcmp(mode, "copies")) return own_memory();
+    if (!strcmp(mode, "write")) {
+        // To nobody.
+        int out[2];
+        if (argc > 2) signal(SIGPIPE, SIG_IGN);
+        if (pipe(out) || close(out[0])) return 1;
+        return write(out[1], "x", 1) < 0 ? errno : 0;
+    }
     if (!strcmp(mode, "folder")) {
         char folder[PATH_MAX];
         say("  works in %s\n", getcwd(folder, sizeof folder));
@@ -184,6 +191,8 @@ static void programs(void) {
     say("threads: %s\n", wait_for(START("p", "threads")));
     say("crash: %s\n", wait_for(START("p", "crash")));
     say("copies: %s\n", wait_for(START("p", "copies")));
+    say("nobody reads: %s\n", wait_for(START("p", "write")));
+    say("it is ignored: %s\n", wait_for(START("p", "write", "on")));
 }
 
 static void copies(void) {
