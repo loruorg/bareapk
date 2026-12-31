@@ -133,17 +133,22 @@ their players. An app that never stops takes the pages of files out of its memor
 and then every 64 seconds.
 
 At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
-collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
-(`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free places between
-objects count as zeros. After a wake-up the system notes which pages are written, so the next sleep packs only those again. The world stays stopped, so the first thread that wants to run managed code brings all pages back before
-it goes on. The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it
-sleeps again after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first of these times comes again.
-The thread of Java that watches finalizers does not wake it. Two rules make it safe:
+collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed in pieces of 64 KB, and
+the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
+places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
+others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
+again stays packed. The next sleep packs only the pieces that came back.
 
-- Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
-  `drowsy` fails.
+The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
+after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
+of these times comes again. The thread of Java that watches finalizers does not wake it. Three rules make it safe:
+
+- Code in `Env::blocking` does not use memory of the runtime. If it does while the runtime sleeps, the fault brings the piece
+  back, and the test `drowsy` fails.
 - The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
   `Env::lend`, and the pages of such arrays stay as they are.
+- A system call gets an error in place of a fault. So `Env::text`, `Array::as_slice` and `Env::lend` bring packed memory back
+  before they return. Other code that gives an address of the heap to the system calls `Vm::bring_back`.
 
 A session that is paused is packed after a second, too.
 
@@ -398,7 +403,13 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
-  frame and changes nothing about the rules of the page.
+  frame and changes nothing about the rules of the page. In that time the browser throws input away, and it would run other
+  scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
+- A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
+  program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
+  an address and give it to the embedder.
+- `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
+  there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.

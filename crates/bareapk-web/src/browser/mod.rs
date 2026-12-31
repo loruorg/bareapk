@@ -5,8 +5,10 @@
 //! never waits. A third one unpacks pictures.
 
 mod asks;
+mod calls;
 mod cdp;
 mod certificate;
+mod content;
 mod events;
 mod find;
 mod flow;
@@ -17,10 +19,13 @@ mod loopback;
 mod origins;
 mod page;
 mod pipe;
+mod preferences;
 mod proxy;
 mod requests;
 mod service;
 mod setup;
+mod snap;
+mod trips;
 mod values;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -68,6 +73,8 @@ pub struct Options {
     pub fonts: Option<PathBuf>,
     /// Public keys, as `SubjectPublicKeyInfo`, of authorities that the pages trust beside those of the browser.
     pub authorities: Vec<Vec<u8>>,
+    /// Name of the app for servers, in the header `X-Requested-With` of each request for a document.
+    pub app: Option<String>,
     /// A browser in place of the one that is found.
     pub program: Option<PathBuf>,
 }
@@ -115,6 +122,8 @@ pub(crate) struct Link {
     pub decoder: frames::Decoder,
     child: Mutex<std::process::Child>,
     pub version: OnceLock<String>,
+    /// The folder of a browser in a snap.
+    snap: Option<PathBuf>,
     host: Weak<Host>,
 }
 
@@ -140,7 +149,7 @@ impl Host {
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
         let find = || match self.options.lock().program.clone() {
-            Some(path) => path.is_file().then_some(Program { path, version: None }),
+            Some(path) => path.is_file().then(|| Program::at(path)),
             None => find(),
         };
         let find = || {
@@ -206,6 +215,10 @@ impl Host {
         let pages: Vec<_> =
             self.link().map(|link| link.pages.lock().values().cloned().collect()).unwrap_or_default();
         pages.iter().filter_map(Weak::upgrade).for_each(|page| page.network_changed());
+    }
+
+    fn app(&self) -> Option<String> {
+        self.options.lock().app.clone()
     }
 
     fn is_offline(&self) -> bool {
@@ -380,6 +393,12 @@ impl Host {
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)
             .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
+        if let Some(name) = &program.snap {
+            options.folder = snap::folder(name, &options.folder)
+                .map_err(|e| format!("cannot make a folder in the snap {name}: {e}"))?;
+            // It has a list of its own.
+            options.fonts = None;
+        }
         if self.forgets.swap(false, Ordering::AcqRel) {
             for name in ["Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases"] {
                 // Most of them do not exist.
@@ -388,11 +407,15 @@ impl Host {
         }
         std::fs::create_dir_all(&options.folder)
             .map_err(|e| format!("cannot make the folder {}: {e}", options.folder.display()))?;
+        preferences::prepare(&options.folder)
+            .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
         let mut command = std::process::Command::new(&program.path);
         let relay = self.loopback.lock().as_ref().and_then(|way| way.relay());
         command.args(arguments(&options, relay)).arg(format!("--user-data-dir={}", options.folder.display()));
-        home::prepare(&mut command, &options.folder)
-            .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
+        if program.snap.is_none() {
+            home::prepare(&mut command, &options.folder)
+                .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
+        }
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         if let Some(list) = options
@@ -402,6 +425,12 @@ impl Host {
             .and_then(|fonts| font_list(fonts, &options.folder))
         {
             command.env("FONTCONFIG_FILE", list);
+        }
+        #[cfg(target_os = "linux")]
+        if program.snap.is_none() {
+            let path = quiet_programs(&options.folder)
+                .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
+            command.env("PATH", path);
         }
         let started =
             pipe::start(command).map_err(|e| format!("cannot start {}: {e}", program.path.display()))?;
@@ -421,11 +450,16 @@ impl Host {
                 decoder: frames::Decoder::default(),
                 child: Mutex::new(started.child),
                 version: OnceLock::new(),
+                snap: program.snap.is_some().then(|| options.folder.clone()),
                 host: self.me.clone(),
             }
         });
         made.map_err(|e| format!("cannot read from the browser: {e}"))?;
-        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}))?;
+        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}));
+        let version = version.inspect_err(|_| {
+            link.connection.close();
+            link.reap();
+        })?;
         let product = version["product"].as_str().unwrap_or_default();
         let version = product.rsplit('/').next().unwrap_or_default().to_owned();
         self.keep_version(&version);
@@ -542,6 +576,25 @@ fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
     out
 }
 
+/// A search path whose first programs do nothing. With these names, the browser would start others for a link, and that is
+/// for the app to decide.
+#[cfg(target_os = "linux")]
+fn quiet_programs(folder: &Path) -> std::io::Result<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+    let own = folder.join("bin");
+    std::fs::create_dir_all(&own)?;
+    for name in ["xdg-open", "xdg-email", "xdg-settings"] {
+        let file = own.join(name);
+        if !file.exists() {
+            std::fs::write(&file, "#!/bin/sh\nexit 1\n")?;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&old)))
+        .map_err(std::io::Error::other)
+}
+
 /// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.
 fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBuf> {
     let file = folder.join("fonts.conf");
@@ -570,6 +623,12 @@ fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBu
 }
 
 impl Link {
+    /// The place where the browser can read a file.
+    pub fn readable(&self, file: PathBuf) -> PathBuf {
+        let copy = self.snap.as_deref().and_then(|folder| snap::copy_for(folder, &file).ok());
+        copy.unwrap_or(file)
+    }
+
     /// Waits for the end of the process, in a thread of its own if that takes time.
     fn reap(&self) {
         let mut child = self.child.lock();
@@ -587,7 +646,7 @@ impl Link {
     /// The session of a page, which the browser announces after it made the page.
     pub fn session_of(&self, target: &str) -> Option<String> {
         let mut sessions = self.sessions.lock();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + cdp::PATIENCE;
         loop {
             if let Some(session) = sessions.remove(target) {
                 return Some(session);

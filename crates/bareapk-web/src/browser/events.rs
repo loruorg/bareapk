@@ -1,5 +1,6 @@
 //! A page in the browser: what the browser reports. Everything here runs on the thread that reads, so nothing waits.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -8,15 +9,21 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::calls::Calls;
 use super::cdp::read;
+use super::content;
 use super::frames::Packed;
-use super::page::{Core, Own, Place, can_navigate};
+use super::input::Inputs;
+use super::page::{Core, Left, Place, can_navigate};
 use super::requests::error_of;
+use super::trips::Own;
 use crate::page::*;
 use crate::url::scheme;
 
 /// The longest time for the browser to change from one document to the next, on a computer with much other work.
 const SWAP: Duration = Duration::from_secs(10);
+/// How long the browser and a page can tell about the same link.
+const SAME: Duration = Duration::from_millis(300);
 /// How long to wait before the next question in that time.
 const PAUSE: Duration = Duration::from_millis(4);
 
@@ -182,8 +189,15 @@ impl Core {
             let state = &mut *state;
             let at = history["currentIndex"].as_u64().unwrap_or_default() as usize;
             let current_id = history["entries"][at]["id"].as_i64();
-            if let (Some(document), Some(id)) = (state.arriving.take(), current_id) {
-                state.documents.insert(id, document);
+            let arrived = state.arrived.take();
+            if let (Some((form, document)), Some(id)) = (arrived, current_id) {
+                if let Some(document) = document {
+                    state.documents.insert(id, document);
+                }
+                match form {
+                    Some(form) => state.forms.insert(id, form),
+                    None => state.forms.remove(&id),
+                };
             }
             let first = state.first_entry;
             let list = history["entries"].as_array().into_iter().flatten();
@@ -191,11 +205,12 @@ impl Core {
                 let id = e["id"].as_i64().unwrap_or_default();
                 let url = match state.documents.get(&id) {
                     Some(document) => document.shown.clone(),
-                    None => e["url"].as_str().unwrap_or_default().to_owned(),
+                    None => content::from_browser(e["url"].as_str().unwrap_or_default()).into_owned(),
                 };
                 let original_url =
                     e["userTypedURL"].as_str().filter(|u| !u.is_empty() && !u.starts_with("data:"));
-                let original_url = original_url.map_or_else(|| url.clone(), str::to_owned);
+                let original_url =
+                    original_url.map_or_else(|| url.clone(), |url| content::from_browser(url).into_owned());
                 (id, Entry { url, original_url, title: e["title"].as_str().unwrap_or_default().to_owned() })
             };
             state.entries = list.map(entry).filter(|(id, _)| Some(*id) != first).collect();
@@ -203,6 +218,7 @@ impl Core {
             state.current = position.unwrap_or(state.entries.len().saturating_sub(1));
             let ids: Vec<i64> = state.entries.iter().map(|(id, _)| *id).collect();
             state.documents.retain(|id, _| ids.contains(id));
+            state.forms.retain(|id, _| ids.contains(id));
             Event::History {
                 entries: state.entries.iter().map(|(_, e)| e.clone()).collect(),
                 current: state.current,
@@ -217,6 +233,7 @@ impl Core {
         let had = {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
+            (state.inputs, state.calls) = (Inputs::default(), Calls::default());
             state.place.take().is_some()
         };
         if had {
@@ -228,11 +245,23 @@ impl Core {
     }
 
     pub(super) fn event(&self, method: &str, params: &RawValue) {
+        // A picture has no address in it, and it is long.
+        if method != "Page.screencastFrame"
+            && let Cow::Owned(text) = content::from_browser(params.get())
+            && let Ok(params) = RawValue::from_string(text)
+        {
+            return self.event_told(method, &params);
+        }
+        self.event_told(method, params);
+    }
+
+    fn event_told(&self, method: &str, params: &RawValue) {
         match method {
             "Page.screencastFrame" => self.frame(params),
             "Fetch.requestPaused" => self.paused(params),
             "Runtime.bindingCalled" => self.told(params),
             "Debugger.paused" => self.stopped(params),
+            "Debugger.resumed" => self.goes_on(),
             // It comes for each script, and nobody needs it.
             "Debugger.scriptParsed" => {}
             _ => {
@@ -281,6 +310,11 @@ impl Core {
                 let mut state = self.state.lock();
                 (state.agent, state.main) = (None, None);
                 state.channels.answers.clear();
+                // Scripts that waited are gone with their page.
+                state.calls = Calls::default();
+                state.inputs.forget_hurry();
+                drop(state);
+                self.go_on();
             }
             "Runtime.executionContextDestroyed" => {
                 let id = value["executionContextId"].as_i64();
@@ -291,6 +325,12 @@ impl Core {
                 if state.main == id {
                     state.main = None;
                 }
+                state.calls.forget(id.unwrap_or_default());
+                drop(state);
+                self.go_on();
+            }
+            "Page.frameStartedNavigating" if is_main && text("navigationType") == "differentDocument" => {
+                self.state.lock().started = Some(text("loaderId").to_owned());
             }
             "Page.frameNavigated" => self.navigated(&place, &value["frame"]),
             "Page.navigatedWithinDocument" if is_main => {
@@ -299,7 +339,8 @@ impl Core {
                 {
                     let mut state = self.state.lock();
                     state.url.clone_from(&url);
-                    if is_fragment {
+                    state.trips.moved();
+                    if is_fragment && state.trips.is_empty() {
                         state.pending = None;
                     }
                 }
@@ -318,7 +359,7 @@ impl Core {
             // A document that was stopped ends without the event for the end of its load.
             "Page.frameStoppedLoading" if is_main => self.finished(&place),
             "Page.lifecycleEvent" if is_main && text("name") == "firstPaint" => self.became_visible(),
-            "Page.frameRequestedNavigation" => self.wants_to_go(&place, value, is_main),
+            "Page.frameRequestedNavigation" => self.wants_to_go(value, is_main),
             "Page.windowOpen" => {
                 let gesture = value["userGesture"].as_bool().unwrap_or_default();
                 self.state.lock().window = Some((text("url").to_owned(), gesture));
@@ -380,15 +421,25 @@ impl Core {
             if url == "about:blank" && state.entries.is_empty() && state.pending.as_deref() != Some(&*url) {
                 return;
             }
-            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
-            state.own = None;
-            state.pending = None;
+            let entry = state.trips.entry.take();
+            let is_reload = entry.is_some() && state.entries.get(state.current).map(|(id, _)| *id) == entry;
+            if let Some(trip) = state.trips.arrived(failed_url.unwrap_or(&url)) {
+                state.arriving = trip.document;
+            }
+            // The embedder may have ordered another document already, and the browser may be on its way to that.
+            let is_last = state.trips.is_empty()
+                && state.started.as_deref().is_none_or(|started| Some(started) == frame["loaderId"].as_str());
+            if is_last {
+                state.pending = None;
+            }
             state.asked_by_proxy.clear();
             state.refused.clear();
             // A document from memory without an address of its own.
-            if state.arriving.is_some() && url.starts_with("data:") {
+            let document = state.arriving.take();
+            if document.is_some() && url.starts_with("data:") {
                 url = "about:blank".into();
             }
+            state.arrived = Some((state.form.take(), document));
             if let Some(failed) = failed_url {
                 failed.clone_into(&mut url);
             }
@@ -399,10 +450,13 @@ impl Core {
             let started = Event::Started { url: url.clone() };
             let then =
                 if state.is_error { vec![visited] } else { vec![started, visited, Event::Progress(30)] };
-            (then, state.is_error.then(|| std::mem::take(&mut state.error)))
+            let why = state.is_error.then(|| std::mem::take(&mut state.error));
+            // Words for this page would come into the next one.
+            (then, why.filter(|_| is_last))
         };
         self.hold(then);
         self.greet_document(place);
+        self.tell_certificate(place, &url);
         // The browser would go on with pictures of the page before, if it was told to send some while it changed the pages.
         self.cast(place);
         if let Some(why) = why {
@@ -442,7 +496,7 @@ impl Core {
             if state.pending.as_deref() != Some(url) {
                 return;
             }
-            (state.own, state.pending) = (None, None);
+            state.pending = None;
         }
         self.emit(Event::Progress(100));
         self.emit(Event::Finished { url: url.to_owned() });
@@ -469,7 +523,6 @@ impl Core {
         }
         {
             let mut state = self.state.lock();
-            state.own = None;
             (state.is_loading, state.pending) = (false, None);
             // The event of the network may have told it already.
             if state.is_error && state.url == url {
@@ -492,32 +545,70 @@ impl Core {
         self.emit(Event::Finished { url: url.to_owned() });
     }
 
-    /// A page wants to go to an address that is not for the browser, such as `mailto:`.
-    fn wants_to_go(&self, place: &Place, value: &Value, is_main: bool) {
+    /// The browser tells about an address that is not for it, such as `mailto:`. The scripts in the page stop most of them.
+    fn wants_to_go(&self, value: &Value, is_main: bool) {
         let url = value["url"].as_str().unwrap_or_default().to_owned();
         let known = ["about", "data", "blob", "javascript", "chrome-error", "filesystem"];
         let kind = scheme(&url);
-        if can_navigate(&url) || kind.is_none_or(|k| known.contains(&k.as_str())) {
+        let is_shown = can_navigate(&url) && kind.as_deref() != Some("content");
+        if is_shown || kind.is_none_or(|k| known.contains(&k.as_str())) {
             return;
         }
-        let request = Request {
-            url: url.clone(),
-            method: "GET".into(),
-            is_main_frame: is_main,
-            is_document: true,
-            has_gesture: value["reason"].as_str() == Some("anchorClick"),
-            ..Request::default()
-        };
-        self.leave_to_embedder(request, place);
+        self.wants_to_leave(url, value["reason"].as_str() == Some("anchorClick"), is_main, false);
+        // Some of these come before the page stops them.
+        let me = self.me.clone();
+        self.host.later.run_at(Instant::now() + SAME, move || {
+            let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };
+            let is_open = me.state.lock().left.take_if(|left| !left.is_stopped).is_some();
+            if is_open {
+                let text = "the browser asks if it may start another program, and the page gets no touch until it is \
+                            loaded again. Pages without an address cannot prevent it";
+                me.client.event(Event::Note(text.into()));
+            }
+        });
     }
 
-    pub(super) fn leave_to_embedder(&self, request: Request, _place: &Place) {
+    /// Asks the embedder about an address that is not for the browser. Some of them are told by the browser and by the page.
+    pub(super) fn wants_to_leave(
+        &self,
+        url: String,
+        has_gesture: bool,
+        is_main_frame: bool,
+        is_stopped: bool,
+    ) {
+        let now = Instant::now();
+        {
+            let left = &mut self.state.lock().left;
+            if let Some(old) = left
+                && old.url == url
+                && now < old.at + SAME
+            {
+                old.is_stopped |= is_stopped;
+                return;
+            }
+            *left = Some(Left { url: url.clone(), at: now, is_stopped });
+        }
+        let request = Request {
+            url,
+            method: "GET".into(),
+            is_main_frame,
+            is_document: true,
+            has_gesture,
+            ..Request::default()
+        };
+        self.leave_to_embedder(request);
+    }
+
+    pub(super) fn leave_to_embedder(&self, request: Request) {
         let me = self.me.clone();
         let (url, is_main) = (request.url.clone(), request.is_main_frame);
         let reply = Box::new(move |is_taken| {
-            if let Some(me) = me.upgrade().filter(|_| !is_taken && is_main) {
-                me.navigation_failed(&url, "net::ERR_UNKNOWN_URL_SCHEME");
+            let Some(me) = me.upgrade().filter(|_| !is_taken && is_main) else { return };
+            if scheme(&url).as_deref() == Some("content") {
+                let own = Own::Url { headers: Vec::new() };
+                return me.when_there(move |me, place| me.navigate(place, &url, own, None));
             }
+            me.navigation_failed(&url, "net::ERR_UNKNOWN_URL_SCHEME");
         });
         self.client.takes_over(request, reply);
     }
@@ -555,7 +646,7 @@ impl Core {
 
     pub(super) fn find_with(&self, script: String) {
         let me = self.me.clone();
-        self.ask_agent(script, move |found| {
+        self.ask_in_turn(script, move |found| {
             let number = |i: usize| found[i].as_u64().unwrap_or_default() as u32;
             if let Some(me) = me.upgrade() {
                 me.emit(Event::Found { current: number(0), count: number(1), is_done: true });

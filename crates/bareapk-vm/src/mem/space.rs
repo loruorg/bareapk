@@ -301,8 +301,9 @@ impl Space {
         unsafe { std::slice::from_raw_parts(self.at(from), (to - from) as usize) }
     }
 
-    /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
-    pub fn usable_parts(&self) -> Vec<(usize, usize)> {
+    /// Start and length of the memory that the runtime writes to, without code and without the memory of guests, in order.
+    /// `packed` are pieces of it that nobody can use at the moment.
+    pub fn usable_parts(&self, packed: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
         let changes = self.changes.load(Acquire);
         let mut usable = self.usable.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,6 +313,16 @@ impl Space {
             let mut parts = bareapk_mem::writable_parts(self.at(META_START) as usize, len);
             let (end, cells) = (self.at(end) as usize, self.at(CELLS_START) as usize);
             parts.retain(|(start, _)| *start < end || *start >= cells);
+            parts.extend(packed.iter().filter(|(start, _)| {
+                (self.at(META_START) as usize..self.at(CELLS_END) as usize).contains(start)
+            }));
+            parts.sort_unstable();
+            // A piece that came back is a mapping of its own.
+            parts.dedup_by(|next, last| {
+                let is_next = last.0 + last.1 == next.0;
+                last.1 += if is_next { next.1 } else { 0 };
+                is_next
+            });
             *usable = (changes, parts);
         }
         usable.1.clone()

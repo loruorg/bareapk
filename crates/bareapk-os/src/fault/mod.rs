@@ -86,6 +86,8 @@ pub type Handler = fn(&mut Context<'_>, &Fault) -> Action;
 
 const MOST: usize = 8;
 static HANDLERS: [AtomicUsize; MOST] = [const { AtomicUsize::new(0) }; MOST];
+/// The one that comes before the others, or 0.
+static FIRST: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     /// The innermost guard of this thread.
@@ -106,6 +108,15 @@ pub fn add_handler(handler: Handler) {
     panic!("more than {MOST} fault handlers");
 }
 
+/// Adds the handler that sees each fault before all others. It is for memory that comes back when somebody touches it: such a
+/// fault is no mistake of the code, also not of guest code that called a function of the host. There is one in a process.
+pub fn set_first_handler(handler: Handler) {
+    install();
+    let new = handler as *const () as usize;
+    let old = FIRST.swap(new, Ordering::AcqRel);
+    assert!(old == 0 || old == new, "two fault handlers want to be the first");
+}
+
 /// Installs the handler of the host. Threads that run guest code call it once more for the stack that signals run on.
 pub fn install() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -117,12 +128,10 @@ pub fn install() {
 fn dispatch(context: &mut Context<'_>, fault: &Fault) -> bool {
     let point = POINT.get();
     let mut unwind = !point.is_null();
-    for slot in &HANDLERS {
-        let h = slot.load(Ordering::Acquire);
-        if h == 0 {
-            break;
-        }
-        // SAFETY: only `add_handler` writes the slots, with functions of this type.
+    let first = FIRST.load(Ordering::Acquire);
+    let others = HANDLERS.iter().map(|slot| slot.load(Ordering::Acquire)).take_while(|h| *h != 0);
+    for h in std::iter::once(first).filter(|h| *h != 0).chain(others) {
+        // SAFETY: only the two functions above write the slots, with functions of this type.
         let h: Handler = unsafe { std::mem::transmute::<usize, Handler>(h) };
         match h(context, fault) {
             Action::Pass => {}
