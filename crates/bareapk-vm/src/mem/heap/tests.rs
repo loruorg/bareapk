@@ -114,6 +114,39 @@ fn large_objects_waste_no_addresses() {
     assert_eq!(heap.lock().high, high + (8 << 20));
 }
 
+/// Small objects can get the place of a large one. With the mark of that, a new object would count as old, and what only it leads
+/// to would be lost.
+#[test]
+fn dead_large_objects_leave_no_marks() {
+    const SIZE: u32 = LARGE;
+    let heap = heap();
+    let bump = Bump::default();
+    let large: Vec<u32> =
+        (0..CHUNK * 4 / SIZE).map(|_| heap.alloc(&bump, SIZE, Until::Full).unwrap()).collect();
+    for at in &large {
+        heap.found().marks.set(*at);
+    }
+    heap.sweep(heap.close(true));
+    // As if the large ones had got all addresses once, except for some in front of them.
+    let high = heap.lock().high;
+    heap.lock().low = high - CHUNK / 2;
+    // A collection beside the app finds that they are dead.
+    heap.forget(heap.next_found());
+    heap.turn_found();
+    heap.sweep(heap.close(true));
+    // The first chunk leaves free addresses where large objects were, and the second one covers them while the next collection
+    // works.
+    let fill = || (0..CHUNK / 1024).map(|_| heap.alloc(&bump, 1024, Until::Full).unwrap()).collect::<Vec<_>>();
+    let first = fill();
+    heap.forget(heap.next_found());
+    let new = fill();
+    heap.turn_found();
+    let places = first.iter().chain(&new).filter(|at| large.contains(at)).count();
+    assert!(places as u32 > CHUNK / SIZE, "{places}");
+    let old: Vec<_> = new.iter().filter(|at| heap.is_old(**at)).collect();
+    assert!(old.is_empty(), "{old:x?}");
+}
+
 /// A note for a static field must lead to its class, wherever that lies.
 #[test]
 fn objects_of_an_app_are_found_from_their_end() {
