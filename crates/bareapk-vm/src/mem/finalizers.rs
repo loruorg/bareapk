@@ -16,8 +16,9 @@ const STUCK: Duration = Duration::from_millis(100);
 impl Vm {
     /// Lets the threads that free things catch up when they are far behind. For a thread that needs new memory often.
     pub(crate) fn catch_up(&self, env: &Env) {
-        let all = &self.finalizers;
-        if all.waiting() > MANY {
+        let (all, heap) = (&self.finalizers, self.heap());
+        // With much free memory they can go on beside the app.
+        if all.waiting() > MANY && heap.used() > heap.max() / 4 {
             all.wait(env, MANY / 2);
         }
         // Another thread has been asked for a complete collection long before this.
