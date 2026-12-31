@@ -73,7 +73,11 @@ impl Vm {
             .or_insert_with(|| {
                 // The code was checked before it ran, so there is an answer.
                 let live = method.code().expect("bytecode").live_at(pc, called);
-                Arc::new(live.unwrap_or_else(|e| panic!("{} waits at {pc}, called: {called}: {e}", pretty(method))))
+                Arc::new(
+                    live.unwrap_or_else(|e| {
+                        panic!("{} waits at {pc}, called: {called}: {e}", pretty(method))
+                    }),
+                )
             })
             .clone()
     }

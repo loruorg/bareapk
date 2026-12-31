@@ -61,11 +61,15 @@ impl Vm {
     fn root_of(&self, env: &Env, others: &[&Env], object: u32) -> String {
         let mut roots: Vec<Root<'_>> = vec![
             ("the start image".into(), Box::new(|m| m.scan_image())),
-            ("the classes".into(), Box::new(|m| self.classes().iter().for_each(|c| m.mark(c.object().offset())))),
+            (
+                "the classes".into(),
+                Box::new(|m| self.classes().iter().for_each(|c| m.mark(c.object().offset()))),
+            ),
             ("the dead references".into(), Box::new(|m| m.mark(self.pending.load(Relaxed)))),
         ];
         for t in std::iter::once(&env).chain(others) {
-            let place = t.frames().next().map_or("no method".into(), |(m, pc)| format!("{} at {pc}", pretty(m)));
+            let place =
+                t.frames().next().map_or("no method".into(), |(m, pc)| format!("{} at {pc}", pretty(m)));
             let about = format!("thread {}, state {}, in {place}", t.tid(), t.state.load(Relaxed));
             roots.push((format!("the records of {about}"), Box::new(|m| m.scan_records(t))));
             roots.push((format!("the stack of {about}"), Box::new(|m| m.scan_host_stack(t))));
