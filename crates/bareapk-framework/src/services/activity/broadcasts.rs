@@ -6,15 +6,33 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
+use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::stack::Stack;
 use crate::java;
 use crate::services::package::{info, matches};
+use crate::services::policy;
 use crate::session::Session;
 
 const FLAG_REGISTERED_ONLY: i32 = 0x4000_0000;
+const FLAG_INCLUDE_BACKGROUND: i32 = 0x0100_0000;
+/// An app for this version or a newer one hears in its manifest only what names the app.
+const NAMED_ONLY: i32 = 26;
+/// Actions of the system that all manifests hear nevertheless.
+const FOR_ALL: [&str; 10] = [
+    "android.accounts.LOGIN_ACCOUNTS_CHANGED",
+    "android.intent.action.BOOT_COMPLETED",
+    "android.intent.action.DOWNLOAD_COMPLETE",
+    "android.intent.action.EVENT_REMINDER",
+    "android.intent.action.LOCALE_CHANGED",
+    "android.intent.action.LOCKED_BOOT_COMPLETED",
+    "android.intent.action.MY_PACKAGE_REPLACED",
+    "android.intent.action.PROVIDER_CHANGED",
+    "android.intent.action.TIMEZONE_CHANGED",
+    "android.intent.action.TIME_SET",
+];
 /// `BatteryManager` and the action that every app may ask for at any time.
 const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
 const SUCCESS: i32 = 0;
@@ -106,6 +124,8 @@ pub(crate) struct Options {
     pub outcome: Outcome,
     pub ordered: bool,
     pub sticky: bool,
+    /// What a receiver must have.
+    pub permissions: Vec<String>,
 }
 
 impl Broadcasts {
@@ -120,21 +140,40 @@ impl Broadcasts {
         Ok(out)
     }
 
-    /// Receivers of the manifest for an intent.
-    fn declared(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Vec<Target>, Thrown> {
+    /// Receivers of the manifest for an intent. Newer apps get one for everybody only when it needs a permission that no
+    /// foreign app can have.
+    fn declared(&self, env: &Env, intent: Ref, for_all: bool, options: &Options) -> Result<Vec<Target>, Thrown> {
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ParceledListSlice;";
-        let mime = java::text(env, mime)?;
+        let mime = java::text(env, options.mime.as_deref())?;
         let found: Ref =
             env.call(packages, "queryIntentReceivers", text, (intent, mime, info::get::META_DATA, 0))?;
         let mut out = Vec::new();
         java::for_each(env, env.call(found, "getList", "()Ljava/util/List;", ())?, |found| {
             let activity: Ref = env.field(found, "activityInfo")?;
+            let version: i32 = env.field(env.field::<Ref>(activity, "applicationInfo")?, "targetSdkVersion")?;
+            if for_all
+                && version >= NAMED_ONLY
+                && !policy::need_signature(env, &self.session, &options.permissions)
+            {
+                return self.refuse(env, intent, activity);
+            }
             let priority = env.field(found, "priority")?;
             out.push(Target::Manifest(Arc::new(env.global(activity)), priority));
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// Says in the log why a receiver of the manifest hears nothing, as a phone does.
+    fn refuse(&self, env: &Env, intent: Ref, receiver: Ref) -> Result<(), Thrown> {
+        let intent = java::string(env, env.call(intent, "toString", "()Ljava/lang/String;", ())?)?.unwrap_or_default();
+        let name = info::name_of(env, receiver)?;
+        let name = env.call(name, "flattenToShortString", "()Ljava/lang/String;", ())?;
+        let name = java::string(env, name)?.unwrap_or_default();
+        let text = format!("Background execution not allowed: receiving {intent} to {name}");
+        self.session.log.write(0, LogLevel::Warn, "BroadcastQueue".into(), text);
+        Ok(())
     }
 
     pub fn send(&self, env: &Env, intent: Ref, options: Options) -> Result<i32, Thrown> {
@@ -149,13 +188,17 @@ impl Broadcasts {
         let mime = options.mime.as_deref();
         let component: Ref = env.field(intent, "mComponent")?;
         let package = java::text_field(env, intent, "mPackage")?;
-        if package.is_some_and(|p| self.session.package(&p).is_none()) {
+        if package.as_deref().is_some_and(|p| self.session.package(p).is_none()) {
             return Ok(SUCCESS);
         }
         let registered = if component.is_null() { self.matching(env, intent, mime)? } else { Vec::new() };
         let flags: i32 = env.field(intent, "mFlags")?;
-        let mut targets =
-            if flags & FLAG_REGISTERED_ONLY != 0 { Vec::new() } else { self.declared(env, intent, mime)? };
+        let for_all = component.is_null() && package.is_none() && flags & FLAG_INCLUDE_BACKGROUND == 0;
+        let mut targets = if flags & FLAG_REGISTERED_ONLY != 0 {
+            Vec::new()
+        } else {
+            self.declared(env, intent, for_all, &options)?
+        };
         if options.ordered {
             targets.splice(0..0, registered.into_iter().map(Target::Registered));
             targets.sort_by_key(|t| std::cmp::Reverse(t.priority()));
@@ -193,9 +236,12 @@ impl Broadcasts {
         action: &str,
         fill: impl FnOnce(Ref) -> Result<(), Thrown>,
     ) -> Result<(), Thrown> {
-        let action = env.new_string(action)?;
-        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+        let name = env.new_string(action)?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (name,))?;
         fill(intent)?;
+        if FOR_ALL.contains(&action) {
+            env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_INCLUDE_BACKGROUND,))?;
+        }
         self.send(env, intent, Options::default()).map(|_| ())
     }
 

@@ -30,6 +30,14 @@ pub(crate) fn set_text(env: &Env, object: Ref, name: &str, value: Option<&str>) 
     env.set_field(object, name, value)
 }
 
+/// The texts of a `String[]`. Null has none, and a null in it is an empty text.
+pub(crate) fn strings(env: &Env, array: Ref) -> Result<Vec<String>, Thrown> {
+    if array.is_null() {
+        return Ok(Vec::new());
+    }
+    env.elements::<Ref>(array)?.iter().map(|text| Ok(string(env, text)?.unwrap_or_default())).collect()
+}
+
 /// Sets a field that some versions of the platform do not have.
 pub(crate) fn set_known<T: JavaType>(env: &Env, object: Ref, name: &str, value: T) -> Result<(), Thrown> {
     let mut class = Some(env.class_of(object));

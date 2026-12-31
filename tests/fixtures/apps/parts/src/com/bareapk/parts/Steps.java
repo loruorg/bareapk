@@ -173,6 +173,8 @@ public final class Steps extends Activity {
         filter.setPriority(9);
         registerReceiver(pings, filter, RECEIVER_NOT_EXPORTED);
         sendBroadcast(new Intent(PING).setPackage(getPackageName()).putExtra("text", "plain"));
+        // An app for a new version hears this only where its code asked for it.
+        sendBroadcast(new Intent(PING).putExtra("text", "open"));
         Intent ordered = new Intent(PING).setPackage(getPackageName()).putExtra("text", "ordered");
         sendOrderedBroadcast(ordered, null, new BroadcastReceiver() {
             @Override
@@ -211,7 +213,8 @@ public final class Steps extends Activity {
     private void storage() {
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         clipboard.setPrimaryClip(ClipData.newPlainText("label", "copied"));
-        Say.it("clip " + clipboard.getPrimaryClip().getItemAt(0).getText() + " " + clipboard.hasPrimaryClip());
+        Say.it("clip " + clipboard.getPrimaryClip().getItemAt(0).getText() + " " + clipboard.hasPrimaryClip() + " "
+                + (clipboard.getPrimaryClipDescription().getTimestamp() > 0));
         SharedPreferences preferences = getSharedPreferences("numbers", MODE_PRIVATE);
         preferences.edit().putInt("n", 5).putString("s", "\u00fc<&>").commit();
         Say.it("preferences " + preferences.getAll().size() + " " + preferences.getString("s", ""));

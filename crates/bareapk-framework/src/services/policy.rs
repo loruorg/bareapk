@@ -95,6 +95,19 @@ impl Permissions {
     }
 }
 
+/// If all of some permissions go only to apps with the key of the app that defines them.
+pub(super) fn need_signature(env: &Env, session: &Session, names: &[String]) -> bool {
+    /// `PermissionInfo.PROTECTION_MASK_BASE` with `PROTECTION_FLAG_PRIVILEGED`, and `PROTECTION_SIGNATURE`.
+    const MASK: i32 = 0x1f;
+    const SIGNATURE: i32 = 2;
+    let level = |name: &String| {
+        let of = |m: &Manifest| m.defined_permissions.iter().find(|p| p.name == *name).map(|p| p.protection);
+        let own = session.packages().iter().find_map(|app| of(&app.manifest));
+        own.or_else(|| of(&platform::platform(env)?.manifest))
+    };
+    !names.is_empty() && names.iter().all(|name| level(name).is_some_and(|l| l & MASK == SIGNATURE))
+}
+
 pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type P = Permissions;
     let list = |_: &P, env: &Env| env.new_object("java/util/ArrayList", "()V", ());

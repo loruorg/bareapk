@@ -129,11 +129,7 @@ pub(crate) struct Query {
 }
 
 fn texts(env: &Env, array: Ref) -> Result<Option<Vec<String>>, Thrown> {
-    if array.is_null() {
-        return Ok(None);
-    }
-    let all = env.elements::<Ref>(array)?;
-    all.iter().map(|t| Ok(java::string(env, t)?.unwrap_or_default())).collect::<Result<_, _>>().map(Some)
+    if array.is_null() { Ok(None) } else { java::strings(env, array).map(Some) }
 }
 
 impl Query {

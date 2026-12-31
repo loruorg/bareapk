@@ -123,8 +123,7 @@ fn categories(env: &Env, intent: Ref) -> Result<Vec<String>, Thrown> {
     if set.is_null() {
         return Ok(Vec::new());
     }
-    let array: Ref = env.call(set, "toArray", "()[Ljava/lang/Object;", ())?;
-    env.elements::<Ref>(array)?.iter().map(|c| Ok(java::string(env, c)?.unwrap_or_default())).collect()
+    java::strings(env, env.call(set, "toArray", "()[Ljava/lang/Object;", ())?)
 }
 
 impl Filters {

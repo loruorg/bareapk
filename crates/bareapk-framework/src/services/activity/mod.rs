@@ -166,7 +166,7 @@ impl ActivityManager {
         code: i32,
         data: Option<String>,
         extras: Ref,
-        _permissions: Ref,
+        permissions: Ref,
         _excluded: Ref,
         _excluded_packages: Ref,
         _operation: i32,
@@ -176,7 +176,9 @@ impl ActivityManager {
     ) -> Result<i32, Thrown> {
         let extras = extras.non_null().map(|e| Arc::new(env.global(e)));
         let outcome = Outcome { code, data, extras };
-        broadcasts(env).send(env, intent, broadcasts::Options { mime, result_to, outcome, ordered, sticky })
+        let permissions = java::strings(env, permissions)?;
+        let options = broadcasts::Options { mime, result_to, outcome, ordered, sticky, permissions };
+        broadcasts(env).send(env, intent, options)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.

@@ -33,6 +33,7 @@ Parts: battery 100 of 100
 Parts: memory true true true
 Parts: own receiver plain ordered false
 Parts: declared receiver plain ordered false
+Parts: own receiver open ordered false
 Parts: own receiver ordered ordered true
 Parts: declared receiver ordered ordered true
 Parts: last receiver 3 start+own+declared
@@ -40,7 +41,7 @@ Parts: pending true false true com.bareapk.parts
 Parts: canceled
 Parts: declared receiver pending ordered false
 Parts: alarm true
-Parts: clip copied true
+Parts: clip copied true true
 Parts: preferences 2 ü<&>
 Parts: file true
 Parts: permission false
