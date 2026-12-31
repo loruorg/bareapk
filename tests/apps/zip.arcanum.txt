@@ -1,0 +1,136 @@
+# Encrypted container manager compatible with VeraCrypt.
+apk zip.arcanum_13.apk
+sha256 b0be001b6d50d2ec62a3f37fdb4dbecd631f0bfb8c71f3e41094034d2d20b372
+
+> start
+> wait_for text=Welcome to Arcanum
+> tap text=Next
+> tap text=Next
+> tap text=Next
+> tap text=Get Started
+> wait_for text=Set your PIN
+> tap text=1
+> tap text=2
+> tap text=3
+> tap text=4
+> picture pin
+> tap text=Continue
+> wait {"ms":800}
+> picture confirm
+> tap text=1
+> tap text=2
+> tap text=3
+> tap text=4
+> tap text=Confirm
+> wait_for text=PIN Created!
+> picture created
+> tap text=I understand
+> wait_for text=Enter PIN
+> tap text=1
+> tap text=2
+> tap text=3
+> tap text=4
+> tap text=Unlock
+> wait {"ms":2500}
+> picture inside
+> tap desc=New vault
+> wait {"ms":1000}
+> picture add
+> tap text~=Create
+> wait {"ms":1500}
+> picture create
+> tap text=Next
+> wait {"ms":1000}
+> picture place
+> tap text=App Storage
+> wait {"ms":500}
+> tap text=Next
+> wait {"ms":1000}
+> picture step3
+> tap text=Next
+> wait {"ms":1000}
+> picture step4
+> tap text=Custom
+> wait {"ms":600}
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"20"}
+> wait {"ms":600}
+> picture size
+> tap text=Next
+> wait {"ms":1000}
+> tap text=Password
+> type_text correct horse battery
+> tap text=Confirm Password
+> type_text correct horse battery
+> wait {"ms":500}
+> picture password
+> tap text=Next
+> wait {"ms":1000}
+> picture step6
+> tap text=Next
+> wait {"ms":1000}
+> picture step7
+> tap text=Next
+> wait_for text=Filesystem
+> tap text=FAT
+> wait {"ms":500}
+> picture step8
+> tap text=Next
+> wait {"ms":1500}
+# The app takes its random numbers from the way of a finger.
+> swipe {"from":[321, 930],"to":[185, 1025],"duration_ms":700}
+> swipe {"from":[185, 1025],"to":[570, 778],"duration_ms":700}
+> swipe {"from":[570, 778],"to":[172, 688],"duration_ms":700}
+> swipe {"from":[172, 688],"to":[100, 1031],"duration_ms":700}
+> swipe {"from":[100, 1031],"to":[642, 916],"duration_ms":700}
+> swipe {"from":[642, 916],"to":[899, 680],"duration_ms":700}
+> swipe {"from":[899, 680],"to":[307, 1152],"duration_ms":700}
+> swipe {"from":[307, 1152],"to":[629, 988],"duration_ms":700}
+> swipe {"from":[629, 988],"to":[363, 796],"duration_ms":700}
+> swipe {"from":[363, 796],"to":[926, 728],"duration_ms":700}
+> swipe {"from":[926, 728],"to":[348, 839],"duration_ms":700}
+> swipe {"from":[348, 839],"to":[106, 886],"duration_ms":700}
+> swipe {"from":[554, 1002],"to":[353, 761],"duration_ms":700}
+> swipe {"from":[353, 761],"to":[270, 626],"duration_ms":700}
+> swipe {"from":[270, 626],"to":[426, 1134],"duration_ms":700}
+> swipe {"from":[426, 1134],"to":[554, 702],"duration_ms":700}
+> swipe {"from":[554, 702],"to":[422, 1187],"duration_ms":700}
+> swipe {"from":[422, 1187],"to":[711, 661],"duration_ms":700}
+> swipe {"from":[711, 661],"to":[825, 1008],"duration_ms":700}
+> picture summary
+> wait_for text~=Cryptographic entropy collected
+# The title has the same text as the button.
+> tap_at {"x":540,"y":2118}
+> wait_for {"selector":"text=Vault Created!","timeout_ms":30000}
+> picture done
+> tap text=Open Vault
+> wait_for text=Got it
+> picture vault
+> tap text=Got it
+> gone text=Got it
+> tap text=Password
+> type_text correct horse battery
+> tap desc=Unlock the vault
+> wait {"ms":8000}
+> picture open
+> stop
+> start
+> wait_for text=Enter PIN
+> tap text=1
+> tap text=1
+> tap text=1
+> tap text=1
+> tap text=Unlock
+> wait {"ms":1500}
+> picture wrong
+> tap desc=Delete
+> tap desc=Delete
+> tap desc=Delete
+> tap desc=Delete
+> tap text=1
+> tap text=2
+> tap text=3
+> tap text=4
+> tap text=Unlock
+> wait_for text=vault.hc
+> picture again
