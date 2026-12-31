@@ -390,8 +390,14 @@ mod tests {
             ("armeabi-v7a", "/system/bin/linker", "armeabi-v7a"),
             ("arm64-v8a", "/system/bin/linker64", "arm64-v8a"),
         ] {
-            let layout =
-                AndroidLayout { image: image.clone(), profile: profile.clone(), abi: abi.into(), ..Default::default() };
+            let layout = AndroidLayout {
+                image: image.clone(),
+                profile: profile.clone(),
+                package: "org.example".into(),
+                app_dir: "/data/app/org.example".into(),
+                apks: vec![],
+                abi: abi.into(),
+            };
             let os = crate::Os::new(OsConfig::android(&layout).unwrap()).unwrap();
             let file = os.host_path(linker).unwrap_or_default();
             assert!(file.starts_with(image.join("lib").join(expected)), "{abi}: {}", file.display());
