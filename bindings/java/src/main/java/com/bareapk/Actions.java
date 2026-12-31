@@ -27,6 +27,35 @@ public abstract class Actions {
         return (byte[]) act("screenshot", arguments);
     }
 
+    /** Optional arguments of {@code icon}. */
+    public static final class IconOptions {
+        final Map<String, Object> values = new LinkedHashMap<>();
+
+        /** ID of a shortcut, for its icon. One without an icon has that of the app. */
+        public IconOptions shortcut(String shortcut) {
+            values.put("shortcut", shortcut);
+            return this;
+        }
+
+        /** Width and height in pixels, at most 1024. */
+        public IconOptions size(int size) {
+            values.put("size", size);
+            return this;
+        }
+    }
+
+    /** The icon of the app or of one of its shortcuts, as a picture. */
+    public byte[] icon() {
+        return icon(new IconOptions());
+    }
+
+    /** The icon of the app or of one of its shortcuts, as a picture. */
+    public byte[] icon(IconOptions options) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.putAll(options.values);
+        return (byte[]) act("icon", arguments);
+    }
+
     /** All views on the screen with class, id, text, state and bounds. The top window comes last. */
     public List<View> viewTree() {
         Map<String, Object> arguments = new LinkedHashMap<>();

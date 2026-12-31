@@ -38,9 +38,27 @@ public final class StartOptions {
         return this;
     }
 
+    /** Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window. */
+    public StartOptions fixedScreen(boolean fixedScreen) {
+        values.put("fixed_screen", fixedScreen);
+        return this;
+    }
+
+    /** Change between light and dark together with this computer. This needs a window. */
+    public StartOptions followTheme(boolean followTheme) {
+        values.put("follow_theme", followTheme);
+        return this;
+    }
+
     /** Height of the screen in pixels. */
     public StartOptions height(int height) {
         values.put("height", height);
+        return this;
+    }
+
+    /** Show the notifications of the app as notifications of this computer. This needs a window. */
+    public StartOptions hostNotifications(boolean hostNotifications) {
+        values.put("host_notifications", hostNotifications);
         return this;
     }
 
