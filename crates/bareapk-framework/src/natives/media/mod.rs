@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_media::mixer::{GROUPS, Mixer};
 use bareapk_media::pcm::{Sample, places_for};
-use bareapk_native::user;
+use bareapk_os::user;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 

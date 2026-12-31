@@ -91,9 +91,8 @@ impl Shared {
     }
 
     /// Fonts and rules for line ends, for pages that are drawn here. None when the platform has no fonts.
-    pub fn for_pages(&self) -> Option<bareapk_web::small::Platform> {
-        let fonts = self.all_fonts()?;
-        Some(bareapk_web::small::Platform { fonts, rules: self.shared_rules().clone() })
+    pub fn for_pages(&self) -> Option<(Arc<SystemFonts>, Arc<BreakRules>)> {
+        Some((self.all_fonts()?, self.shared_rules().clone()))
     }
 
     /// Fonts of the computer, for characters that no other font has.
