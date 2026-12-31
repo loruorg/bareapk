@@ -1,8 +1,8 @@
 {
   "systems": {
-    "linux": null,
-    "windows": null,
-    "macos": null
+    "linux": "Ubuntu 26.04 on x86-64 and 24.04 on arm64: six apps, each started twice, on every release. Windows open with X11 and with Wayland.",
+    "windows": "Windows Server 2025 on x86-64 and Windows 11 on arm64: six apps, each started twice, on every release.",
+    "macos": "macOS 26: six apps, each started twice, on every release."
   },
   "numbers": {
     "machine": "Ryzen 9 7900X with Debian 13",
