@@ -52,6 +52,14 @@ pub struct GcStats {
     pub(crate) last: Option<Instant>,
 }
 
+/// Calls `f` with the lowest address of the stack where the app can have references. What the collector calls lies below it, and
+/// has old values of other calls between its own, which would keep dead objects.
+fn from_here<R>(f: impl FnOnce(usize) -> R) -> R {
+    let (mut f, mut out) = (Some(f), None);
+    sys::with_registers(&mut |sp| out = f.take().map(|f| f(sp)));
+    out.expect("`with_registers` calls its argument")
+}
+
 impl Vm {
     /// The registers that are read after the instruction at `pc`, remembered for the next collection.
     pub(super) fn live_registers(&self, method: &'static Method, pc: u32, called: bool) -> Arc<Live> {
@@ -69,29 +77,31 @@ impl Vm {
     /// Collects garbage while the app stands still. `seen` is the number of collections that the caller knows of: if there was
     /// another one in the meantime, nothing happens.
     pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
-        let turn = self.take_turn(env);
-        self.collect_in_turn(env, extent, seen);
-        drop(turn);
+        from_here(|sp| {
+            let _turn = self.take_turn(env);
+            self.collect_in_turn(env, sp, extent, seen);
+        });
         self.tell_queues(env);
     }
 
     /// For a thread that got no memory. It asks `alloc` again when it is alone with the heap: a collection of another thread
     /// can have helped, or was the wrong one. None if even a complete collection does not give enough.
     pub(crate) fn make_room(&self, env: &Env, alloc: impl Fn() -> Option<u32>) -> Option<u32> {
-        let turn = self.take_turn(env);
-        let after = |extent| {
-            self.collect_in_turn(env, extent, None);
-            alloc()
-        };
-        let found = alloc().or_else(|| after(Extent::Full)).or_else(|| after(Extent::WithSoft));
-        drop(turn);
+        let found = from_here(|sp| {
+            let _turn = self.take_turn(env);
+            let after = |extent| {
+                self.collect_in_turn(env, sp, extent, None);
+                alloc()
+            };
+            alloc().or_else(|| after(Extent::Full)).or_else(|| after(Extent::WithSoft))
+        });
         self.tell_queues(env);
         found
     }
 
-    fn collect_in_turn(&self, env: &Env, extent: Extent, seen: Option<u64>) {
+    fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {
         let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
-        let done = self.pause(env, seen, |others| self.collect_stopped(env, others, extent));
+        let done = self.pause(env, sp, seen, |others| self.collect_stopped(env, others, extent));
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
@@ -106,6 +116,11 @@ impl Vm {
     /// object that becomes alive again while this thread works is on a stack, or in an object that got a note for the new
     /// reference. The second stop looks there, and at what is new. What dies in between is found next time.
     pub(crate) fn collect_beside(&self, env: &Env, seen: Option<u64>) {
+        from_here(|sp| self.collect_beside_from(env, sp, seen));
+        self.tell_queues(env);
+    }
+
+    fn collect_beside_from(&self, env: &Env, sp: usize, seen: Option<u64>) {
         let _turn = self.take_turn(env);
         let heap = self.heap();
         env.blocking(|| heap.forget(heap.next_found()));
@@ -116,7 +131,7 @@ impl Vm {
             heap.is_marking.store(true, Relaxed);
             (m, rubbish)
         };
-        let Some(((mut m, rubbish), pause, between)) = self.pause(env, seen, begin) else { return };
+        let Some(((mut m, rubbish), pause, between)) = self.pause(env, sp, seen, begin) else { return };
         self.sweep(rubbish);
         heap.adapt(pause, between);
         env.blocking(|| {
@@ -134,7 +149,7 @@ impl Vm {
             }
         });
         let found = std::mem::take(&mut m.found);
-        let done = self.pause(env, None, |others| {
+        let done = self.pause(env, sp, None, |others| {
             heap.is_marking.store(false, Relaxed);
             heap.turn_found();
             let mut m = Marker::new(self, false);
@@ -146,7 +161,6 @@ impl Vm {
         if let Some((rubbish, ..)) = done {
             self.sweep(rubbish);
         }
-        self.tell_queues(env);
     }
 
     /// Memory outside of the heap that ends with an object, or with the finalizer that waits for it.
@@ -179,10 +193,11 @@ impl Vm {
     }
 
     /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
-    /// began. None if `seen` is not the number of collections any more.
+    /// began. None if `seen` is not the number of collections any more. `sp` is the end of the stack of this thread that counts.
     fn pause<R>(
         &self,
         env: &Env,
+        sp: usize,
         seen: Option<u64>,
         work: impl FnOnce(&[&Env]) -> R,
     ) -> Option<(R, Duration, Duration)> {
@@ -192,11 +207,8 @@ impl Vm {
         }
         let (start, busy) = (Instant::now(), self.thread_time());
         let stopped = self.stop_world(Some(env), world);
-        let (mut work, mut result) = (Some(work), None);
-        sys::with_registers(&mut |sp| {
-            env.set_saved_sp(sp);
-            result = work.take().map(|work| work(&stopped.others));
-        });
+        env.set_saved_sp(sp);
+        let result = work(&stopped.others);
         drop(stopped);
         env.ask(crate::thread::POLL_CLEAR);
         let pause = start.elapsed();
@@ -209,7 +221,7 @@ impl Vm {
         stats.longest_us = stats.longest_us.max(us);
         stats.work_us += busy;
         stats.most_work_us = stats.most_work_us.max(busy);
-        result.map(|r| (r, pause, between))
+        Some((result, pause, between))
     }
 
     /// Processor time of the calling thread in nanoseconds.

@@ -485,11 +485,19 @@ fn noted() {
     // Better code comes as soon as the first one has counted enough.
     let jit = Jit { explain: true, report: Some(Arc::new(report)), bytes: u32::MAX, ..Jit::default() };
     let only = &["Notes", "ShortLived"];
-    if check("noted", &Mode { jit: Some(jit), is_harried: true, only, ..Mode::default() }).is_none() {
-        return;
+    // The first code for the method and for its loop, and then the better one. On a computer with much other work the program
+    // can end before that.
+    for _ in 0..5 {
+        texts.lock().unwrap().clear();
+        let mode = Mode { jit: Some(jit.clone()), is_harried: true, only, ..Mode::default() };
+        if check("noted", &mode).is_none() {
+            return;
+        }
+        if texts.lock().unwrap().len() > 2 {
+            break;
+        }
     }
     let texts = texts.lock().unwrap();
-    // The first code for the method and for its loop, and then the better one.
     assert!(texts.len() > 2, "the better code did not come: {}", texts.len());
     for text in texts.iter() {
         // The only bytes that the method writes are notes.

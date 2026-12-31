@@ -165,16 +165,31 @@ impl Large {
         self.free_by_size.insert((len, start));
     }
 
+    /// The object gets the end of the free part. The part for large objects grows down, so what is left at its edge becomes one
+    /// piece with the next memory. At the start, each object of a little more than 1 MB would waste as much again.
     fn take(&mut self, len: u32) -> Option<u32> {
         let (size, start) = *self.free_by_size.range((len, 0)..).next()?;
         self.free_by_size.remove(&(size, start));
         self.free.remove(&start);
         if size > len {
-            self.free.insert(start + len, size - len);
-            self.free_by_size.insert((size - len, start + len));
+            self.free.insert(start, size - len);
+            self.free_by_size.insert((size - len, start));
         }
-        self.objects.insert(start, len);
-        Some(start)
+        let at = start + size - len;
+        self.objects.insert(at, len);
+        Some(at)
+    }
+
+    /// Gives up a chunk that starts at `from`. False if it is not free.
+    fn give_back(&mut self, from: u32) -> bool {
+        let Some(len) = self.free.get(&from).copied().filter(|len| *len >= CHUNK) else { return false };
+        self.free.remove(&from);
+        self.free_by_size.remove(&(len, from));
+        if len > CHUNK {
+            self.free.insert(from + CHUNK, len - CHUNK);
+            self.free_by_size.insert((len - CHUNK, from + CHUNK));
+        }
+        true
     }
 }
 
@@ -596,7 +611,12 @@ impl Heap {
     fn clean_block(&self, b: &mut Blocks) -> Option<u32> {
         if b.clean.is_empty() {
             if b.high - b.low < CHUNK {
-                return None;
+                if !b.large.give_back(b.high) {
+                    return None;
+                }
+                // SAFETY: it was committed for large objects, and none of them uses it. It has their old contents.
+                unsafe { std::ptr::write_bytes(self.space.at(b.high), 0, CHUNK as usize) };
+                b.high += CHUNK;
             }
             self.space.commit(b.low, CHUNK).ok()?;
             b.clean.extend((0..CHUNK / BLOCK).rev().map(|i| b.low + i * BLOCK));
@@ -633,7 +653,8 @@ impl Heap {
                 at
             }
             None => {
-                let grow = len.checked_next_multiple_of(CHUNK)?;
+                let edge = b.large.free.get(&b.high).copied().unwrap_or(0);
+                let grow = (len - edge).checked_next_multiple_of(CHUNK)?;
                 if b.high - b.low < grow {
                     return None;
                 }
@@ -643,11 +664,10 @@ impl Heap {
                 b.large.give(start, grow);
                 let at = b.large.take(len)?;
                 drop(b);
-                // The merged range can go on with pages that were used before.
-                if at < start || at + len > start + grow {
-                    // SAFETY: as above.
-                    unsafe { std::ptr::write_bytes(self.space.at(at), 0, len as usize) };
-                }
+                // The object can go on behind the new memory, in pages that were used before.
+                let used = (start + grow).max(at);
+                // SAFETY: as above.
+                unsafe { std::ptr::write_bytes(self.space.at(used), 0, (at + len - used) as usize) };
                 at
             }
         };

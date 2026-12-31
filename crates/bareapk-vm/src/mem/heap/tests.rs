@@ -84,6 +84,36 @@ fn holes_have_the_limit_of_the_heap() {
     assert!(room >= RESERVE - 2 * BLOCK as usize, "{room}");
 }
 
+/// Objects of a little more than a chunk, and then small ones where they were.
+#[test]
+fn large_objects_waste_no_addresses() {
+    let heap = heap();
+    let bump = Bump::default();
+    let len = CHUNK + LARGE_UNIT;
+    let top = heap.lock().high;
+    let mut all: Vec<u32> = std::iter::from_fn(|| heap.alloc(&bump, len, Until::Full)).collect();
+    assert_eq!(all.len(), 63);
+    assert!(top - heap.lock().high <= 63 * len + CHUNK, "{}", top - heap.lock().high);
+    all.sort_unstable();
+    assert!(all.windows(2).all(|w| w[0] + len == w[1]) && all[62] + len == top);
+    for at in &all {
+        // SAFETY: the object is new and has this size.
+        unsafe { std::ptr::write_bytes(heap.space.at(*at), 0xff, len as usize) };
+    }
+    heap.sweep(heap.close(true));
+    assert_eq!((heap.used(), heap.lock().large.free.len()), (0, 1));
+    // As if the large ones had got all addresses once.
+    let high = heap.lock().high;
+    heap.lock().low = high;
+    for _ in 0..8 << 10 {
+        let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+        // SAFETY: as above.
+        assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+        assert!(at >= high && heap.is_object(at) && !heap.is_large(at));
+    }
+    assert_eq!(heap.lock().high, high + (8 << 20));
+}
+
 /// Threads go on while the sweep looks at what is alive.
 #[test]
 fn the_limit_counts_what_no_sweep_has_seen() {
