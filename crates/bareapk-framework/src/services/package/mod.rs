@@ -172,9 +172,10 @@ impl Packages {
     ) -> Result<Ref, Thrown> {
         let packages = self.session.packages();
         let found = intents::query(env, &packages, kind, intent, kind_text.as_deref(), flags)?;
+        let is_answered = !found.is_empty();
         let list = java::list(env, found, |m| m.resolve_info(env, flags))?;
         if kind == ComponentKind::Activity
-            && let Some(screen) = crate::system::resolve(env, intent)?
+            && let Some(screen) = crate::system::resolve(env, intent, is_answered)?
         {
             env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (resolve_info(env, screen)?,))?;
         }
@@ -261,7 +262,7 @@ impl Packages {
         let (kind, flags) = (ComponentKind::Activity, flags | get::DEFAULT_ONLY);
         let packages = self.session.packages();
         let own = intents::query(env, &packages, kind, intent, mime.as_deref(), flags)?;
-        let screen = crate::system::resolve(env, intent)?;
+        let screen = crate::system::resolve(env, intent, !own.is_empty())?;
         // Several can do it equally well, so a person chooses.
         let is_open = match &own[..] {
             [_] => screen.is_some(),

@@ -343,6 +343,14 @@ impl Device for Runtime {
         self.log_error(format!("Threads of {}\n{}", self.session.app.package(), self.vm.describe_threads()));
     }
 
+    fn ignores_orientation(&self) -> bool {
+        self.session.device.state().ignores_requests
+    }
+
+    fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
+        self.change_device(move |state| state.ignores_requests = on).map(drop)
+    }
+
     fn battery(&self) -> (u8, bool) {
         let state = self.session.device.state();
         (state.battery_percent, state.charging)

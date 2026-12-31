@@ -608,7 +608,8 @@
         case "Click": {
           element.scrollIntoView({ block: "nearest", inline: "nearest" });
           const box = element.getClientRects()[0] || element.getBoundingClientRect();
-          return [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+          const [left, top, right, bottom] = toView(box);
+          return [(left + right) / 2, (top + bottom) / 2];
         }
         case "Focus": element.focus(); break;
         case "ClearFocus": element.blur(); break;

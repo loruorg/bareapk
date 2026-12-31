@@ -205,6 +205,14 @@ impl Device for App {
         Device::clear_logs(&self.runtime());
     }
 
+    fn ignores_orientation(&self) -> bool {
+        Device::ignores_orientation(&self.runtime())
+    }
+
+    fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
+        Device::ignore_orientation(&self.runtime(), on)
+    }
+
     fn battery(&self) -> (u8, bool) {
         Device::battery(&self.runtime())
     }

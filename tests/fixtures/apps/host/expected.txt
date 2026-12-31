@@ -14,6 +14,25 @@ Host: hover 7 true 540 1200
 Host: hover 10 true 540 1200
 > {"request":"scroll","x":540,"y":1200,"dx":0,"dy":-1.5}
 Host: scroll -1.5
+> {"request":"keyboard","down":true,"code":44,"text":"p"}
+Host: key 0 44 times 0 plain
+Host: capture true
+> {"request":"keyboard","down":false,"code":44}
+Host: key 1 44 times 0 plain
+> {"request":"captured_mouse","dx":3,"dy":-4.5}
+Host: captured 2 true 3.0 -4.5 buttons 0 0 wheel 0.0
+> {"request":"captured_mouse","buttons":1}
+Host: captured 0 true 0.0 0.0 buttons 1 0 wheel 0.0
+Host: captured 11 true 0.0 0.0 buttons 1 1 wheel 0.0
+> {"request":"captured_mouse","scroll":-1}
+Host: captured 12 true 0.0 0.0 buttons 0 1 wheel 0.0
+Host: captured 1 true 0.0 0.0 buttons 0 0 wheel 0.0
+Host: captured 8 true 0.0 0.0 buttons 0 0 wheel -1.0
+> {"request":"focus","focused":false}
+Host: capture false
+Host: focus false
+> {"request":"focus","focused":true}
+Host: focus true
 > {"request":"pointer","action":"down","id":0,"x":540,"y":294}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":294}
 > {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}

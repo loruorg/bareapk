@@ -300,3 +300,47 @@ fn colours_beyond_the_target_are_cut_before_they_mix() {
     });
     assert_eq!(argb(&b, 0, 0), 0xffff_ff00);
 }
+
+#[test]
+fn a_drawing_keeps_the_pixels_that_it_began_with() {
+    let (below, source) = (white(8, 8), white(4, 4));
+    source.erase(RED);
+    let mut surface = Surface::new(&below);
+    // The layer is open, so nothing is drawn yet.
+    surface.draw(|c| {
+        c.save_layer(None, &LayerPaint::default());
+        c.draw_bitmap(&source, 0.0, 0.0, &Paint::default());
+    });
+    // The same thread changes the picture, and draws into it.
+    source.erase(BLUE);
+    Surface::new(&source).draw(|c| c.draw_bitmap(&below, 0.0, 0.0, &Paint::default()));
+    surface.draw(|c| c.restore());
+    assert_eq!((argb(&below, 1, 1), argb(&below, 5, 5)), (0xffff0000, 0xffffffff));
+    assert_eq!(argb(&source, 1, 1), 0xffffffff);
+}
+
+#[test]
+fn threads_draw_bitmaps_into_each_other() {
+    let (a, b) = (white(60, 60), white(60, 60));
+    let into = |to: &Bitmap, from: &Bitmap| {
+        for i in 0..1000 {
+            Surface::new(to).draw(|c| c.draw_bitmap(from, (i % 7) as f32, 0.0, &Paint::default()));
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| into(&a, &b));
+        s.spawn(|| into(&b, &a));
+        s.spawn(|| {
+            for _ in 0..1000 {
+                let mut surface = Surface::new(&b);
+                surface.draw(|c| {
+                    c.save_layer(None, &LayerPaint::default());
+                    c.draw_bitmap(&a, 0.0, 0.0, &Paint::default());
+                });
+                a.erase(Color::WHITE);
+                surface.draw(|c| c.restore());
+            }
+        });
+    });
+    assert_eq!((argb(&a, 30, 30), argb(&b, 30, 30)), (0xffffffff, 0xffffffff));
+}

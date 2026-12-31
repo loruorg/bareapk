@@ -5,8 +5,13 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.FileObserver;
+import android.os.PerformanceHintManager;
+import android.os.StatFs;
 import android.provider.Settings;
 import android.util.Log;
 import java.io.File;
@@ -71,6 +76,31 @@ public class Programs extends Activity {
         log("file " + file.length() + " " + redirected.getInputStream().getClass().getSimpleName());
         Process prop = Runtime.getRuntime().exec("getprop ro.build.version.sdk");
         log("sdk " + read(prop.getInputStream()));
+        device();
+    }
+
+    /** What apps ask about the device and their process. */
+    private void device() {
+        StatFs data = new StatFs("/data");
+        StatFs own = new StatFs(getFilesDir().getPath());
+        log("room " + (data.getAvailableBytes() > 0) + " " + (data.getTotalBytes() == own.getTotalBytes()));
+        PerformanceHintManager hints = getSystemService(PerformanceHintManager.class);
+        int[] threads = {android.os.Process.myTid()};
+        log("hints " + hints.getPreferredUpdateRateNanos() + " " + hints.createHintSession(threads, 16_666_666));
+        log("statistics " + Debug.getRuntimeStats().size() + " "
+                + (Long.parseLong(Debug.getRuntimeStat("art.gc.bytes-allocated")) > 0));
+        String[] names = Build.FINGERPRINT.split("[/:]");
+        log("build " + names[0].equals(Build.BRAND) + " " + names[1].equals(Build.PRODUCT) + " "
+                + names[2].equals(Build.DEVICE) + " " + names[4].equals(Build.ID) + " " + names[6]);
+        long before = Binder.clearCallingIdentity();
+        int caller = Binder.getCallingUidOrThrow();
+        Binder.restoreCallingIdentity(before);
+        try {
+            Binder.getCallingUidOrThrow();
+            log("somebody calls");
+        } catch (IllegalStateException e) {
+            log("caller " + (caller == getApplicationInfo().uid) + " then nobody");
+        }
     }
 
     private void watch() {

@@ -1,5 +1,6 @@
 //! `IWindowManager` and `IWindowSession`: the windows of the app, their places and their focus.
 
+mod drag;
 mod focus;
 
 use std::sync::Arc;
@@ -17,9 +18,12 @@ use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
+use crate::natives::view::window_infos;
 use crate::screen::{self, Shown};
 use crate::session::Session;
 use crate::timeline::Part;
+use drag::Drag;
+pub(crate) use drag::Step;
 use focus::Front;
 pub(crate) use focus::Touched;
 
@@ -140,6 +144,12 @@ pub(crate) struct Windows {
     awake: AtomicBool,
     /// The user works with keys. Views show which one of them has the focus then.
     by_keys: AtomicBool,
+    /// The window that has the mouse alone. It is the one with the focus.
+    captor: Mutex<Option<Arc<Channel>>>,
+    /// Something that a finger carries from one view to another.
+    drag: Mutex<Option<Drag>>,
+    /// A finger is on the screen.
+    touching: AtomicBool,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -154,6 +164,9 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             away: AtomicBool::new(false),
             awake: AtomicBool::new(false),
             by_keys: AtomicBool::new(false),
+            captor: Mutex::default(),
+            drag: Mutex::default(),
+            touching: AtomicBool::new(false),
         })
     };
     slot.0.get_or_init(make).clone()
@@ -484,10 +497,14 @@ impl Windows {
             layer: w.layer.clone(),
             dim: if w.style.dims() { w.style.dim } else { 0.0 },
         };
+        let shadow = self.drag.lock().as_ref().and_then(Drag::shown);
         let (shown, awake) = {
             let list = self.list.lock();
             let visible = || list.iter().filter(|w| w.visible);
-            (visible().map(show).collect(), visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0))
+            (
+                visible().map(show).chain(shadow).collect(),
+                visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0),
+            )
         };
         let screen = screen::of(env.vm());
         screen.bars.set_look(self.look());
@@ -500,6 +517,7 @@ impl Windows {
             // The window is on the screen, whatever a service makes of it.
             env.ignore(services.windows_changed(env));
         }
+        window_infos::changed(env);
     }
 
     /// The app has drawn a window for the first time, or after a change.
@@ -512,8 +530,11 @@ impl Windows {
         if !transaction.is_null() {
             env.call::<()>(transaction, "apply", "()V", ())?;
         }
-        if is_first && let Some(services) = accessibility::of(env.vm()) {
-            env.ignore(services.windows_changed(env));
+        if is_first {
+            if let Some(services) = accessibility::of(env.vm()) {
+                env.ignore(services.windows_changed(env));
+            }
+            window_infos::changed(env);
         }
         let Some(token) = activity else { return Ok(()) };
         let stack = super::activity::stack(env);
@@ -693,6 +714,35 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
             })
+            .method(
+                "performDrag",
+                |w: &W,
+                 env: &Env,
+                 window: Ref,
+                 flags: i32,
+                 shadow: Ref,
+                 _source: i32,
+                 x: f32,
+                 y: f32,
+                 grip_x: f32,
+                 grip_y: f32,
+                 data: Ref| {
+                    w.begin_drag(env, window, flags, shadow, (x, y), (grip_x, grip_y), data)
+                },
+            )
+            .method("dropForAccessibility", |w: &W, env: &Env, _window: Ref, x: i32, y: i32| {
+                let is_dragging = w.is_dragging();
+                w.drag_by(env.vm(), Step::Up, (x as f32, y as f32));
+                is_dragging
+            })
+            .method("reportDropResult", |w: &W, env: &Env, _window: Ref, taken: bool| {
+                w.end_drag(env, None, taken)
+            })
+            .method("cancelDragAndDrop", |w: &W, env: &Env, token: Ref, _at_once: bool| {
+                w.end_drag(env, Some(token), false)
+            })
+            .method("dragRecipientEntered", |_: &W, _: &Env, _: Ref| {})
+            .method("dragRecipientExited", |_: &W, _: &Env, _: Ref| {})
             .method("getWindowId", |w: &W, env: &Env, window: Ref| w.id_of(env, window))
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)

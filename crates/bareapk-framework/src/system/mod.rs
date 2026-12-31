@@ -224,19 +224,15 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
     Some(&SCREENS[at])
 }
 
-/// If an intent asks for the home screen, and the app is none itself.
+/// If an intent asks for the home screen.
 fn is_for_home(env: &Env, intent: Ref) -> Result<bool, Thrown> {
-    const CATEGORY: &str = "android.intent.category.HOME";
-    let has_own = |app: &crate::app::InstalledApp| {
-        app.manifest.activities.iter().any(|a| a.filters.iter().any(|f| f.has_category(CATEGORY)))
-    };
-    let asks: bool =
-        env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(CATEGORY)?,))?;
-    Ok(asks && !has_own(&crate::session::session(env).app))
+    let category = env.new_string("android.intent.category.HOME")?;
+    env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (category,))
 }
 
-/// `ActivityInfo` of the screen that answers an intent, or None if there is none.
-pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
+/// `ActivityInfo` of the screen that answers an intent, or None if there is none. `is_answered` says that an app answers it
+/// too: an app that is a home screen takes the place of this one.
+pub(crate) fn resolve(env: &Env, intent: Ref, is_answered: bool) -> Result<Option<Ref>, Thrown> {
     let component: Ref = env.field(intent, "mComponent")?;
     let screen = match crate::services::package::component_name(env, component)? {
         Some((package, class)) if package == PACKAGE => {
@@ -267,7 +263,7 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
                 return info(env, &SCREENS[0]).map(Some);
             }
             if action == "android.intent.action.MAIN" && is_for_home(env, intent)? {
-                return home(env).map(Some);
+                return if is_answered { Ok(None) } else { home(env).map(Some) };
             }
             let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
             let about = subjects.find_map(|about| screen_about(&action, about));

@@ -220,6 +220,11 @@ impl Host {
         self.options.lock().app.clone()
     }
 
+    /// Pixels of the screen for each pixel of a page, as they were at the start.
+    fn density(&self) -> f32 {
+        self.options.lock().density
+    }
+
     fn is_offline(&self) -> bool {
         self.options.lock().is_offline
     }
