@@ -39,7 +39,7 @@ fn read(env: &Env) -> Option<Arc<Platform>> {
         let apk = Arc::new(ApkAssets::open(file, None, Usage { system: true, ..Usage::default() })?);
         let mut assets = AssetManager::new();
         assets.set_apks(vec![apk.clone()]);
-        let manifest = Manifest::read(&mut assets, 1)?;
+        let manifest = Manifest::read(&mut assets, 0)?;
         let signature = apk.archive().and_then(|archive| sign::signers(archive, session.device.api).ok());
         Ok(Platform { manifest, signature })
     };
