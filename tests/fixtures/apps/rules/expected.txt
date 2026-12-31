@@ -18,6 +18,13 @@ Rules: quiet: SecurityException Notification policy access denied
 Rules: sound 2 true
 Rules: changed package:com.bareapk.rules com.bareapk.rules.Rules$Part
 Rules: after a while 0
+Rules: not ours: SecurityException uid 10100 cannot get secrets for accounts of type: com.examp
+Rules: one step: only in two steps
+Rules: session null null
+Rules: added ada 1234 1
+Rules: removed true
+Rules: accounts 1
+Rules: accounts 0
 Rules: waits false
 > {"request": "shell", "command": "cmd notification allow_dnd com.bareapk.rules"}
 < "code":0

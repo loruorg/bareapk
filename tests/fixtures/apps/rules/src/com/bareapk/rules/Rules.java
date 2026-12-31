@@ -1,5 +1,10 @@
 package com.bareapk.rules;
 
+import android.accounts.Account;
+import android.accounts.AccountManager;
+import android.accounts.AccountManagerFuture;
+import android.accounts.AuthenticatorException;
+import android.accounts.OperationCanceledException;
 import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.AlarmManager.AlarmClockInfo;
@@ -25,6 +30,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.service.notification.Condition;
 import android.util.Log;
+import java.io.IOException;
 import java.util.List;
 
 /** Meets rules of the system that an app hears of only on a device: limits, permissions and the state of things. */
@@ -160,7 +166,50 @@ public final class Rules extends Activity {
                 allowed();
             }
         }, new IntentFilter(NotificationManager.ACTION_NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED));
-        handler.postDelayed(() -> say("waits " + notifications.isNotificationPolicyAccessGranted()), 900);
+        handler.postDelayed(this::accounts, 900);
+    }
+
+    /** The answer of an authenticator goes to the caller, without what is not for the caller. */
+    private void accounts() {
+        AccountManager manager = AccountManager.get(this);
+        manager.addOnAccountsUpdatedListener(accounts -> say("accounts " + accounts.length), handler, false);
+        say("not ours: " + thrown(() -> manager.getPassword(new Account("ada", "com.example"))));
+        manager.addAccount(Accounts.TYPE, null, null, null, null, first -> {
+            say("one step: " + failed(first));
+            manager.startAddAccountSession(Accounts.TYPE, null, null, null, null, second -> {
+                Bundle answer = result(second);
+                Bundle session = answer.getBundle(AccountManager.KEY_ACCOUNT_SESSION_BUNDLE);
+                say("session " + session.getString("secret") + " " + answer.getString(AccountManager.KEY_PASSWORD));
+                manager.finishSession(session, null, third -> {
+                    Account account = new Account(result(third).getString(AccountManager.KEY_ACCOUNT_NAME), Accounts.TYPE);
+                    say("added " + account.name + " " + manager.getPassword(account) + " "
+                            + manager.getAccountVisibility(account, getPackageName()));
+                    say("removed " + manager.removeAccountExplicitly(account));
+                    handler.postDelayed(
+                            () -> say("waits " + notifications.isNotificationPolicyAccessGranted()), 100);
+                }, handler);
+            }, handler);
+        }, handler);
+    }
+
+    private static Bundle result(AccountManagerFuture<Bundle> future) {
+        try {
+            return future.getResult();
+        } catch (OperationCanceledException | IOException | AuthenticatorException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String failed(AccountManagerFuture<Bundle> future) {
+        try {
+            return "nothing " + future.getResult();
+        } catch (OperationCanceledException | IOException | AuthenticatorException e) {
+            Throwable last = e;
+            while (last.getCause() != null) {
+                last = last.getCause();
+            }
+            return last.getMessage();
+        }
     }
 
     private void allowed() {
