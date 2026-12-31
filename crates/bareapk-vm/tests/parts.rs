@@ -1,9 +1,10 @@
 //! A platform whose DEX files do not have the code of their methods.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bareapk_dex::parts;
-use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
 /// A folder that is removed at the end.
 struct Folder(PathBuf);
@@ -14,14 +15,17 @@ impl Drop for Folder {
     }
 }
 
-/// The boot files of a platform in a folder of their own. `lib` has no code. The other files stay where they are.
-fn cut(image: &Path, lib: &str) -> Folder {
-    let folder = Folder(std::env::temp_dir().join(format!("bareapk-parts-{}", std::process::id())));
+const LIB: &str = "framework/core-oj.dex";
+
+/// The boot files of a platform in a folder of their own. [`LIB`] has only the code that is to be kept. The other files stay
+/// where they are.
+fn cut(image: &Path, name: &str, keep: impl Fn(u32) -> bool) -> (Folder, BTreeMap<u32, Vec<u8>>) {
+    let folder = Folder(std::env::temp_dir().join(format!("bareapk-{name}-{}", std::process::id())));
     std::fs::create_dir_all(folder.0.join("framework")).unwrap();
     let list = std::fs::read_to_string(image.join("framework/boot.json")).unwrap();
     let place = image.to_str().unwrap().replace('\\', "/");
     let list = list.replace("\"framework/", &format!("\"{place}/framework/"));
-    let list = list.replace(&format!("{place}/{lib}"), lib);
+    let list = list.replace(&format!("{place}/{LIB}"), LIB);
     std::fs::write(folder.0.join("framework/boot.json"), list).unwrap();
 
     // The runtime reads the language data from the same folder.
@@ -34,14 +38,17 @@ fn cut(image: &Path, lib: &str) -> Folder {
             .unwrap();
     }
 
-    let mut bytes = std::fs::read(image.join(lib)).unwrap();
-    let found = parts::cut(&mut bytes, |_| false).unwrap();
-    std::fs::write(folder.0.join(lib), bytes).unwrap();
-    let to = folder.0.join(format!("{lib}.parts"));
-    std::fs::create_dir(&to).unwrap();
-    assert!(found.len() > 1);
-    found.iter().for_each(|(number, part)| std::fs::write(to.join(number.to_string()), part).unwrap());
-    folder
+    let mut bytes = std::fs::read(image.join(LIB)).unwrap();
+    let found = parts::cut(&mut bytes, keep).unwrap();
+    std::fs::write(folder.0.join(LIB), bytes).unwrap();
+    (folder, found)
+}
+
+fn start(image: &Path, folder: &Folder) -> Attached {
+    let mut registry = Registry::new();
+    bareapk_vm::natives::register(&mut registry);
+    let os = bareapk_vm::plain_os(image, vec![]).unwrap();
+    Vm::start(Options::new(folder.0.clone(), os), registry).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn text(env: &Env) -> Result<String, Thrown> {
@@ -53,36 +60,40 @@ fn text(env: &Env) -> Result<String, Thrown> {
     env.string(env.call::<Ref>(list, "toString", "()Ljava/lang/String;", ())?)
 }
 
+fn check(env: &Env) {
+    match text(env) {
+        Ok(text) => assert_eq!(text, "[apple, fig, pear]"),
+        Err(thrown) => panic!("{}", env.describe(env.catch(thrown))),
+    }
+}
+
 #[test]
 fn code_comes_when_a_method_runs_first() {
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
-    const LIB: &str = "framework/core-oj.dex";
-    let folder = cut(&image, LIB);
-    let mut registry = Registry::new();
-    bareapk_vm::natives::register(&mut registry);
-    let os = bareapk_vm::plain_os(&image, vec![]).unwrap();
-    let env = Vm::start(Options::new(folder.0.clone(), os), registry).unwrap_or_else(|e| panic!("{e}"));
-    match text(&env) {
-        Ok(text) => assert_eq!(text, "[apple, fig, pear]"),
-        Err(thrown) => panic!("{}", env.describe(env.catch(thrown))),
-    }
+    let (folder, found) = cut(&image, "parts", |_| false);
+    let to = folder.0.join(format!("{LIB}.parts"));
+    std::fs::create_dir(&to).unwrap();
+    assert!(found.len() > 1);
+    found.iter().for_each(|(number, part)| std::fs::write(to.join(number.to_string()), part).unwrap());
+    let env = start(&image, &folder);
+    check(&env);
 
-    // A platform that keeps what ran needs no part for the same work.
+    // A platform that keeps the code of the list needs no part for the same work.
     let used = env.vm().used_methods();
-    let offsets: Vec<u32> =
-        used.lines().filter_map(|line| line.strip_prefix(LIB)?.trim().parse().ok()).collect();
-    assert!(offsets.len() > 1000, "{} methods", offsets.len());
-    let mut bytes = std::fs::read(image.join(LIB)).unwrap();
-    parts::cut(&mut bytes, |off| offsets.contains(&off)).unwrap();
-    let whole = std::fs::read(image.join(LIB)).unwrap();
-    let kept = offsets.iter().all(|&off| bytes[off as usize..][..16] == whole[off as usize..][..16]);
-    assert!(kept && bytes != whole);
+    let offsets = used.lines().filter_map(|line| line.strip_prefix(LIB)?.trim().parse().ok());
+    let offsets: BTreeSet<u32> = offsets.collect();
+    let (small, rest) = cut(&image, "used", |off| offsets.contains(&off));
+    assert!(rest.values().map(Vec::len).sum::<usize>() > found.values().map(Vec::len).sum::<usize>() / 2);
+    // A thread belongs to one runtime.
+    std::thread::scope(|scope| {
+        scope.spawn(|| check(&start(&image, &small)));
+    });
 
     // A part that is gone ends the call and nothing else.
-    std::fs::remove_dir_all(folder.0.join(format!("{LIB}.parts"))).unwrap();
+    std::fs::remove_dir_all(to).unwrap();
     let classes =
         ["PriorityQueue", "zip/Adler32", "concurrent/Phaser", "Formatter", "concurrent/SynchronousQueue"];
     let error = classes.iter().find_map(|class| {
@@ -91,5 +102,5 @@ fn code_comes_when_a_method_runs_first() {
     });
     let error = error.expect("a method that has not run before");
     assert!(error.contains("InternalError") && error.contains("core-oj.dex.parts"), "{error}");
-    assert_eq!(text(&env).ok().as_deref(), Some("[apple, fig, pear]"));
+    check(&env);
 }

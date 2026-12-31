@@ -186,39 +186,6 @@ pub trait PictureDecoder: Send {
     fn reset(&mut self);
 }
 
-/// Gives pictures the times of the packets in the right order: the picture that is shown next has the smallest time that is
-/// left.
-#[derive(Default)]
-pub(super) struct Times(Vec<i64>);
-
-impl Times {
-    pub fn push(&mut self, time: i64) {
-        let at = self.0.partition_point(|t| *t <= time);
-        self.0.insert(at, time);
-    }
-
-    pub fn next(&mut self) -> i64 {
-        if self.0.is_empty() { 0 } else { self.0.remove(0) }
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-}
-
-/// A plane of samples with more than 8 bits, made shorter to 8.
-pub(super) fn shorten(
-    rows: impl Iterator<Item = impl Iterator<Item = u16>>,
-    bits: u32,
-    width: usize,
-) -> Plane {
-    let mut data = Vec::new();
-    for row in rows {
-        data.extend(row.take(width).map(|v| (v >> (bits - 8)).min(255) as u8));
-    }
-    Plane::new(data, width)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,14 +260,5 @@ mod tests {
         let planes = [short.clone(), short.clone(), short];
         let p = Picture { width: 40, height: 2, planes, colors: Colors::default(), time: 0 };
         p.to_rgba(&mut [0; 320], 160);
-    }
-
-    #[test]
-    fn times_are_given_in_order() {
-        let mut t = Times::default();
-        for v in [0, 120, 40, 80] {
-            t.push(v);
-        }
-        assert_eq!([t.next(), t.next(), t.next(), t.next(), t.next()], [0, 40, 80, 120, 0]);
     }
 }
