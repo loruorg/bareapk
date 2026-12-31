@@ -5,7 +5,7 @@ Screens: packages true true 1000 1 -3 0 2000 true
 Screens: permissions android 1 take pictures and videos, Camera true none
 Screens: browser true 1 true true null
 Screens: refusals SecurityException SecurityException SecurityException IllegalArgumentException SecurityException - false false
-Screens: sounds 1 true Default ringtone (Bell)
+Screens: sounds 1 true Default (Bell)
 Screens: links true {garden.example.org=0}
 Screens: no links of com.example.nobody
 > {"request": "shell", "command": "mkdir -p /tmp /sdcard/Download/Docs; echo hello > /sdcard/Download/a.txt; echo x > /sdcard/Download/b.png; pm revoke com.bareapk.systemtest android.permission.CAMERA"}
