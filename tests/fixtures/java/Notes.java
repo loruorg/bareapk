@@ -57,7 +57,9 @@ public class Notes {
             table[i] = i * 1_664_525 + 1_013_904_223 & table.length - 1;
         }
         int sum = 0, wrong = 0;
-        for (int round = 0; round < 50; round++) {
+        // The collector needs time to come to the wrong moment, and how many rounds that takes depends on the computer.
+        long end = System.nanoTime() + 1_000_000_000L;
+        for (int round = 0; round < 10 || System.nanoTime() < end; round++) {
             sum += fill(all, old, table, round);
             for (int i = 0; i < all.length; i++) {
                 Pair p = all[i * 7919 % all.length];
