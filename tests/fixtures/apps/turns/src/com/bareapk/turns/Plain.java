@@ -32,4 +32,11 @@ public final class Plain extends Activity {
         super.onDestroy();
         Say.it("plain onDestroy " + isChangingConfigurations());
     }
+
+    /** The old window goes before the activity is made again. */
+    @Override
+    public void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        Say.it("plain detached");
+    }
 }

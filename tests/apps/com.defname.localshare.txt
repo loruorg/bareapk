@@ -1,0 +1,67 @@
+# Gives files to other devices in the network: a small web server.
+apk com.defname.localshare_15.apk
+sha256 368f136aee07c07d84dd765fc3def1085841fa348a799ee23a5bc72053acc559
+
+file notes.txt
+| Shared line
+
+> start {"offline":false}
+> tap text=Don't show again
+# The button of the menu has no text. Another program of the computer can have the usual port.
+> tap_at {"x":75,"y":85}
+> tap text=Settings
+> wait_for text=Port (1024 - 65535)
+> clear class=EditText & nth=1
+> type_text {"selector":"class=EditText & nth=1","text":"18423\n"}
+> picture port
+> scroll_to text=Upload Feature
+> picture settings
+# The field has the focus, and it gives it up first.
+> press_key back
+> tap text=Add Files
+> tap text=Computer/
+> tap text~=notes.txt
+> wait_for text~=1 files
+> tap text=Start Sharing
+> wait_for {"selector":"text~=:18423/","timeout_ms":8000}
+> notifications
+< Listening on
+# Another computer opens the page.
+> fetch {"selector":"text~=http://","path":""}
+< HTTP/1.1 200 OK
+< notes.txt
+> scroll_to text=GET
+> picture sharing
+> scroll_to text=QR Code
+> tap text=QR Code
+> wait_for text=Close
+> picture code
+> press_key back
+> tap text=Stop Sharing
+> wait_for text=Sharing is Off
+> tap desc=Clear All
+> wait_for text~=No files added yet
+
+# The port stays.
+> stop
+> start {"offline":false}
+> tap text=Add Files
+> tap text=Computer/
+> tap text~=notes.txt
+> tap text=Start Sharing
+> wait_for {"selector":"text~=:18423/","timeout_ms":8000}
+
+> rotate landscape
+> wait_for text=Sharing is Active
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Sharing is Active
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Sharing is Active
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Sharing is Active
+> picture large

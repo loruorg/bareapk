@@ -1,0 +1,72 @@
+# Translates texts with a server of the user's choice.
+apk com.bnyro.translate_57.apk
+sha256 7dc12dfbd9efed6775c73da3002b8230aa75b627b80d0575be54f23464cff818
+
+serve POST https://libretranslate.example.org/translate application/json
+| {"translatedText":"Rosen"}
+
+serve https://libretranslate.example.org/languages application/json
+| [{"code":"en","name":"English","targets":["de","en"]},{"code":"de","name":"German","targets":["de","en"]}]
+
+> start
+> wait_for text=Translate You
+# The button of the menu has no text.
+> tap_at {"x":1008,"y":84}
+> tap text=Settings
+> tap text=Selected engine
+> picture engines
+> tap text=LibreTranslate
+> wait_for text=API key (Optional)
+> clear class=EditText & nth=1
+> type_text {"selector":"class=EditText & nth=1","text":"https://libretranslate.example.org"}
+# The app takes another server when it starts.
+> press_key back
+> stop
+> start
+> wait_for text=Translate You
+> type_text {"selector":"class=EditText & nth=1","text":"Roses"}
+> wait_for {"selector":"text~=Rosen","timeout_ms":10000}
+> requests
+< Roses
+> picture translated
+# The buttons of the bar have no text: a heart, and the menu.
+> tap_at {"x":753,"y":84}
+> tap_at {"x":1008,"y":84}
+> tap text=History
+> wait_for text=Rosen
+> picture history
+> press_key back
+> wait_for text=Translate You
+> tap_at {"x":1008,"y":84}
+> tap text=Favorites
+> wait_for text=Rosen
+> picture favorites
+> press_key back
+
+# Other languages.
+> tap text=Auto
+> wait_for text=German
+> picture languages
+> tap text=German
+> wait_for text=Translate You
+> type_text {"selector":"class=EditText & nth=1","text":"Rosen"}
+> wait_for {"selector":"text~=Rosen & nth=2","timeout_ms":10000}
+> picture german
+> stop
+> start
+> wait_for text=German
+
+> rotate landscape
+> wait_for text=German
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=German
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=German
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=German
+> picture large

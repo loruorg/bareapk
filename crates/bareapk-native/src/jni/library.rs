@@ -234,6 +234,26 @@ impl Libraries {
     }
 }
 
+/// Changes the list of variables that the C library has.
+pub(super) fn set_variable(
+    process: &Arc<Process>,
+    env: &Env,
+    name: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
+    let name = lend(process, name)?;
+    match value {
+        Some(value) => {
+            let value = lend(process, value)?;
+            platform(process, env, "libc.so", "setenv", &[name.address(), value.address(), 1])?;
+        }
+        None => {
+            platform(process, env, "libc.so", "unsetenv", &[name.address()])?;
+        }
+    }
+    Ok(())
+}
+
 fn symbol(process: &Arc<Process>, env: &Env, handle: u64, name: &str) -> Result<u64, String> {
     let name = lend(process, name)?;
     platform(process, env, "libdl.so", "dlsym", &[handle, name.address()])

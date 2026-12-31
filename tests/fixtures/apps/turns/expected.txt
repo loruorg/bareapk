@@ -3,12 +3,15 @@ Turns: plain 0 411x842 portrait day en-US Turns 0
 > {"request":"resize","width":1080,"height":2400,"density":420}
 > {"request":"rotate","orientation":"landscape"}
 Turns: plain onDestroy true
+Turns: plain detached
 Turns: plain 1 866x387 landscape day en-US Turns 1
 > {"request":"set_theme","theme":"dark"}
 Turns: plain onDestroy true
+Turns: plain detached
 Turns: plain 2 866x387 landscape night en-US Turns 1
 > {"request":"set_locale","locale":"de-DE"}
 Turns: plain onDestroy true
+Turns: plain detached
 Turns: plain 3 866x387 landscape night de-DE Dreht sich 1
 > {"request":"send","component":".Handles","extras":{"text":{"string":"started"}}}
 Turns: handles started 866x387 landscape night de-DE Dreht sich 1
@@ -26,10 +29,12 @@ Turns: handles changed 411x842 portrait night de-DE Dreht sich 0
 > {"request":"key","action":"press","code":4}
 Turns: handles back
 Turns: plain onDestroy true
+Turns: plain detached
 Turns: plain 4 411x842 portrait night de-DE Dreht sich 0
 > {"request":"send","component":".Wide"}
 Turns: wide 866x387 landscape night de-DE Dreht sich 1
 Turns: plain onDestroy true
+Turns: plain detached
 Turns: plain 5 411x842 portrait night de-DE Dreht sich 0
 > {"request":"send","component":".Below"}
 Turns: below onStart
@@ -48,6 +53,7 @@ Turns: glass onStart
 Turns: glass onResume
 Turns: below onStart
 Turns: plain onDestroy false
+Turns: plain detached
 > {"request":"key","action":"press","code":4}
 Turns: glass onPause
 Turns: below onResume
@@ -67,3 +73,19 @@ Turns: twice onCreate false
 Turns: twice onDestroy true
 Turns: twice onCreate true
 Turns: twice focus
+> {"request":"send","component":".Restless"}
+Turns: restless onResume
+> {"request":"send","component":".Plain"}
+Turns: plain 0 411x842 portrait day de-DE Dreht sich 0
+> {"request":"key","action":"press","code":4}
+Turns: restless onResume
+Turns: plain onDestroy false
+Turns: plain detached
+> {"request":"send","component":".Asker"}
+Turns: twice onCreate false
+Turns: twice onDestroy true
+Turns: twice onCreate true
+Turns: twice focus
+> {"request":"key","action":"press","code":4}
+Turns: asker got 5 -1
+Turns: twice onDestroy false

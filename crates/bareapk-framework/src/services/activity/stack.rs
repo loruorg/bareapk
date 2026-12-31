@@ -601,11 +601,39 @@ impl Stack {
         let resume = self.resume_item(env)?;
         self.send(env, id, &items, Some(resume))?;
         self.uncover(env)?;
-        let token = self.with(id, |r| r.token.clone()).filter(|_| has_missed);
-        match (crate::services::window::windows_of(env.vm()), token) {
-            (Some(windows), Some(token)) => windows.activity_changed(env, token.get(env)),
-            _ => Ok(()),
+        let (Some(windows), Some(token)) = (window::windows_of(env.vm()), self.with(id, |r| r.token.clone()))
+        else {
+            return Ok(());
+        };
+        if has_missed {
+            windows.activity_changed(env, token.get(env))?;
         }
+        // Its picture is there already, so it does not draw a first one again.
+        if windows.shows(env, token.get(env)) { self.drawn(env, token.get(env)) } else { Ok(()) }
+    }
+
+    /// The window of an activity has a picture, so nobody sees the finished ones below it any more. An app that moves all the
+    /// time never says that it is idle, and the others must not wait for that.
+    pub fn drawn(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        const TRANSITION: i64 = 500;
+        let Some(id) = self.find(env, token) else { return Ok(()) };
+        if self.with(id, |r| r.state == State::Resumed) != Some(true) {
+            return Ok(());
+        }
+        self.remove_finished(env)?;
+        let has_paused = self.records.lock().list.iter().any(|r| r.state == State::Paused);
+        if !has_paused {
+            return Ok(());
+        }
+        let token = env.global(token);
+        alarm::after(env, TRANSITION, move |env| super::stack(env).idle(env, token.get(env)));
+        Ok(())
+    }
+
+    fn remove_finished(&self, env: &Env) -> Result<(), Thrown> {
+        let finished = |r: &&Record| r.finishing && !matches!(r.state, State::Destroying | State::Pausing);
+        let gone: Vec<u64> = self.records.lock().list.iter().filter(finished).map(|r| r.id).collect();
+        gone.into_iter().try_for_each(|id| self.destroy(env, id))
     }
 
     /// Gives an activity a result that no other activity made.
@@ -682,22 +710,14 @@ impl Stack {
         if self.unseen.load(Ordering::Relaxed) {
             return self.settle(env);
         }
-        let (gone, hidden) = {
+        let hidden: Vec<(u64, bool)> = {
             let records = self.records.lock();
             let covered = |at: usize| records.list[at + 1..].iter().any(|r| !r.translucent && !r.finishing);
             let from_top = records.list.iter().enumerate().rev();
             let paused = from_top.filter(|(_, r)| r.state == State::Paused);
-            let hidden: Vec<(u64, bool)> = paused
-                .filter(|(at, r)| !r.finishing && covered(*at))
-                .map(|(_, r)| (r.id, r.no_history))
-                .collect();
-            let finished = |r: &&Record| r.finishing && r.state != State::Destroying;
-            let gone: Vec<u64> = records.list.iter().filter(finished).map(|r| r.id).collect();
-            (gone, hidden)
+            paused.filter(|(at, r)| !r.finishing && covered(*at)).map(|(_, r)| (r.id, r.no_history)).collect()
         };
-        for id in gone {
-            self.destroy(env, id)?;
-        }
+        self.remove_finished(env)?;
         for (id, no_history) in hidden {
             if no_history {
                 self.with(id, |r| r.finishing = true);
@@ -844,22 +864,27 @@ impl Stack {
         Ok(true)
     }
 
-    /// The person goes back from an activity that does not care. The first screen of a home app stays: behind it is nothing.
-    pub fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+    /// The person goes back from an activity that does not care. It ends itself through `callback`, so its result comes with it.
+    /// The first screen of a home app stays: behind it is nothing.
+    pub fn back(&self, env: &Env, token: Ref, callback: Ref) -> Result<(), Thrown> {
         let first = {
             let records = self.records.lock();
             let alone = records.list.iter().filter(|r| !r.finishing).count() == 1;
             let first = records.list.iter().find(|r| !r.finishing).filter(|r| r.token.get(env) == token);
             first.filter(|_| alone).map(|r| r.class.clone())
         };
-        let shows_home = |class: String| {
+        let shows_home = |class: &str| {
             let own = self.session.app.manifest.activities.iter().find(|a| a.name == class);
             own.is_some_and(is_home)
         };
-        if !first.is_some_and(shows_home) {
-            self.finish(env, token, RESULT_CANCELED, Ref::NULL)?;
+        match first {
+            // A phone keeps the last activity in memory, and it does not hear that it ends.
+            Some(class) if !shows_home(&class) => {
+                self.finish(env, token, RESULT_CANCELED, Ref::NULL).map(drop)
+            }
+            Some(_) => Ok(()),
+            None => env.call(callback, "requestFinish", "()V", ()),
         }
-        Ok(())
     }
 
     fn finish_id(

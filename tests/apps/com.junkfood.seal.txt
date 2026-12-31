@@ -1,0 +1,53 @@
+# Loads videos and sound from web sites. The work is done by programs beside the app: Python, and others that it starts.
+apk com.junkfood.seal_11314.apk
+sha256 095c2275152653155219d0f276f7a8e09be6436b3196cf1d1b56ebb5a39bf488
+
+serve http://files.example.org/roses.mp4 video/mp4
+|~ film 320 180 2000
+
+> start
+> tap text=Close
+> type_text {"selector":"class=EditText","text":"http://files.example.org/roses.mp4"}
+> tap desc=Download
+> wait_for text=Configure before download
+> picture configure
+> tap text=Download
+> wait_for {"selector":"text=Format selection","timeout_ms":30000}
+> wait_for text=roses
+> picture formats
+> tap text=mp4 - unknown
+> tap text=Download
+> wait_for {"selector":"text=roses","timeout_ms":20000}
+> picture loaded
+> shell ls /sdcard/Download/Seal
+< roses [roses].mp4
+> tap desc=Downloads
+> wait_for text=roses
+> picture downloads
+> press_key back
+> tap desc=Settings
+> tap text=General
+> wait_for text=Update yt-dlp
+> picture general
+> stop
+
+# The list of downloads stays.
+> start
+> tap text=Close
+> tap desc=Downloads
+> wait_for text=roses
+
+> rotate landscape
+> wait_for text=roses
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=roses
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=roses
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=roses
+> picture large
