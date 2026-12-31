@@ -24,7 +24,8 @@ const FRAME_PIXELS: u32 = 1600 * 2560;
 const STDERR_TAIL: usize = 16 << 10;
 /// How long the last event of an app can take after its end.
 const LAST_WORD: Duration = Duration::from_secs(1);
-const STOP_TIME: Duration = Duration::from_secs(5);
+/// A session has 2 seconds for the last words of its app and 5 for files that a busy disk has not taken yet.
+const STOP_TIME: Duration = Duration::from_secs(10);
 
 type Answer = (Result<Reply>, Payload);
 

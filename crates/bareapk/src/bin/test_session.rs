@@ -29,6 +29,7 @@ struct State {
     down: Option<(f32, f32)>,
     log: Vec<LogLine>,
     frames: u64,
+    is_slow_to_end: bool,
 }
 
 const TITLE: Bounds = Bounds { left: 40, top: 40, right: 680, bottom: 140 };
@@ -48,6 +49,7 @@ fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn E
         down: None,
         log: Vec::new(),
         frames: 0,
+        is_slow_to_end: false,
     };
     let app = Arc::new(TestApp { host, begin: Instant::now(), state: Mutex::new(state) });
     app.host.event(Event::Started { package: "com.bareapk.test".into() });
@@ -215,6 +217,9 @@ impl Engine for TestApp {
             | Request::Rotate { .. }
             | Request::SetTheme { .. } => Reply::Done,
             Request::Stop => {
+                if self.state().is_slow_to_end {
+                    std::thread::sleep(Duration::from_secs(4));
+                }
                 self.host.event(Event::Ended(ExitReason::Stopped));
                 Reply::Done
             }
@@ -270,6 +275,11 @@ impl Engine for TestApp {
                 "crash" => {
                     eprintln!("java.lang.IllegalStateException: asked to crash");
                     std::process::abort();
+                }
+                // As one whose files a busy disk does not take.
+                "end slowly" => {
+                    self.state().is_slow_to_end = true;
+                    Reply::Done
                 }
                 "exit" => {
                     self.host.event(Event::Ended(ExitReason::Finished { code: 7 }));
