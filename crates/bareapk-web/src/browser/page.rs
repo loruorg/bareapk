@@ -469,7 +469,8 @@ impl Core {
         }
         let (waiting, behind) = {
             let mut state = self.state.lock();
-            let behind: Vec<_> = state.behind.extract_if(.., |(since, _)| is_answer && *since <= taken).collect();
+            let behind: Vec<_> =
+                state.behind.extract_if(.., |(since, _)| is_answer && *since <= taken).collect();
             (std::mem::take(&mut state.drawn), behind)
         };
         waiting.into_iter().for_each(|reply| reply(()));
