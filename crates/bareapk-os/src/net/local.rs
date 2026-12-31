@@ -49,7 +49,7 @@ struct State {
     limit: usize,
     /// Nothing more will come.
     ended: bool,
-    /// The other side closed with data unread.
+    /// The other side has cut the connection off.
     reset: bool,
     read_shut: bool,
     write_shut: bool,
@@ -373,14 +373,16 @@ impl Endpoint {
     pub fn shutdown(&self, how: i32) -> Result<()> {
         let peer = {
             let mut s = self.state.lock();
-            if !s.connected && s.backlog.is_none() {
+            let is_open = s.connected || s.backlog.is_some();
+            // Linux does the work before it gives the error, and programs wake a thread that receives datagrams with it.
+            if is_open || self.flavor == Flavor::Datagram {
+                s.read_shut |= how != SHUT_WR;
+                s.write_shut |= how != SHUT_RD;
+            }
+            if !is_open {
+                drop(s);
+                self.queue.notify();
                 return Err(Errno::ENOTCONN);
-            }
-            if how != SHUT_WR {
-                s.read_shut = true;
-            }
-            if how != SHUT_RD {
-                s.write_shut = true;
             }
             s.peer.upgrade()
         };
@@ -394,8 +396,9 @@ impl Endpoint {
         Ok(())
     }
 
-    /// The socket is closed. The other side reads what is left and then the end.
-    pub fn close(&self) {
+    /// The socket is closed. The other side reads what is left and then the end, or an error if the connection is `cut` off,
+    /// as it always is with data unread.
+    pub fn close(&self, cut: bool) {
         let (peer, unread, waiting) = {
             let mut s = self.state.lock();
             s.read_shut = true;
@@ -406,14 +409,14 @@ impl Endpoint {
             (s.peer.upgrade(), unread, s.backlog.take())
         };
         for w in waiting.into_iter().flat_map(|(_, w)| w) {
-            w.close();
+            w.close(false);
         }
         if let Some(p) = peer
             && self.flavor != Flavor::Datagram
         {
             let mut s = p.state.lock();
             s.ended = true;
-            s.reset |= unread;
+            s.reset |= unread || cut;
             drop(s);
             p.queue.notify();
         }
@@ -541,7 +544,7 @@ impl UnixSocket {
 
 impl Drop for UnixSocket {
     fn drop(&mut self) {
-        self.end.close();
+        self.end.close(false);
     }
 }
 

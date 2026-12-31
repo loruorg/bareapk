@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Kind, NativeCode, Ref, This, Thrown};
 use bareapk_web::page::Message;
 
 use super::messages::{self, Hearer};
-use super::view::{View, origin_uri};
+use super::view::View;
 use super::{give, on_main, uri, web};
 use crate::java;
 
@@ -479,7 +479,8 @@ pub(super) fn listener_message(
     let arguments = [
         object,
         write(env, view, message.clone())?,
-        origin_uri(env, &message.origin)?,
+        // Without the slash that the origin of a permission has.
+        uri(env, &message.origin)?,
         super::boolean(env, message.is_main_frame)?,
         reply,
     ];

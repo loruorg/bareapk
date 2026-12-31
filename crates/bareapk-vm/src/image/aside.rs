@@ -101,7 +101,7 @@ impl Maker {
 }
 
 /// Lets classes be as if they had never started.
-pub(super) fn forget_starts(vm: &Vm, classes: &[&'static Class]) {
+fn forget_starts(vm: &Vm, classes: &[&'static Class]) {
     for class in classes {
         let object = class.object().offset();
         for at in (vm.static_base()..class.mirror_size).step_by(4) {

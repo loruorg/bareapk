@@ -180,9 +180,12 @@ pub(super) fn register(reg: &mut Registry) {
             .method("storeFence", "()V", |_: &Env, _: Ref| fence(Release))
             .method("park", "(ZJ)V", park)
             .method("unpark", "(Ljava/lang/Object;)V", |env: &Env, _: Ref, thread: Ref| {
-                if let Some(t) = thread.non_null().and_then(|t| env.shared_of(t)) {
-                    t.unpark();
+                let Some(thread) = thread.non_null() else { return Ok(()) };
+                match env.shared_of(thread) {
+                    Some(t) => t.unpark(),
+                    None => env.set_field(thread, super::threads::EARLY_PERMIT, true)?,
                 }
+                Ok(())
             });
     }
     reg.class("sun/misc/Unsafe")

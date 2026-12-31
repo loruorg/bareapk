@@ -144,7 +144,7 @@ pub fn connect(site: u64, to: u64) {
     // Another piece of code memory may be too far away. Then the jump stays as it is.
     if (-(1 << 27)..1 << 27).contains(&distance) {
         let p = site as usize as *mut u32;
-        // SAFETY: the site is a jump in code memory, which lives as long as the process.
+        // SAFETY: the site is a jump in code memory, which lives as long as the translations.
         open(|| unsafe { AtomicU32::from_ptr(p) }.store(jump(distance as i32), Ordering::Release));
         publish(p.cast(), 4);
     }

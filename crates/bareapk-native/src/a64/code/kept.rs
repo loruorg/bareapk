@@ -10,6 +10,8 @@ use bareapk_os::fault::Context;
 
 use super::super::cache::{HEAD, Head, MOST_LIBRARIES, Piece, Places, SLOTS};
 use super::super::cpu::Cpu;
+#[cfg(target_os = "linux")]
+use super::super::files::Pages;
 use super::super::files::{Bytes, Library, Plan};
 use super::super::region::Region;
 use super::super::x64::run::RAW;
@@ -25,7 +27,7 @@ const ELSEWHERE: u32 = u32::MAX;
 
 /// True for guests whose translations hold no address that changes from one session to the next, except that of the library.
 pub fn is_kept(guest: Abi) -> bool {
-    guest == Abi::Arm64
+    guest != Abi::X86_64
 }
 
 impl Code {
@@ -147,9 +149,9 @@ impl Code {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Regions that are in no file yet.
+    /// Regions that are in no file yet, where they are worth a write.
     pub fn fresh(&self) -> usize {
-        self.libraries.read().iter().map(|l| l.fresh).sum()
+        self.libraries.read().iter().map(Library::worth).sum()
     }
 
     /// The thread that gets a sign when there are regions for files.
@@ -175,7 +177,7 @@ impl Code {
             .libraries
             .read()
             .iter()
-            .filter(|l| l.fresh > 0)
+            .filter(|l| l.worth() > 0)
             .map(|l| (l.first..l.first + (l.range.end - l.range.start), l.plan()))
             .collect();
         let mut result = Ok(());
@@ -191,7 +193,7 @@ impl Code {
                     }
                 }
                 if let Some(l) = self.libraries.write().iter_mut().find(|l| l.first == range.start) {
-                    l.fresh = l.fresh.saturating_sub(count);
+                    l.note_saved(count);
                 }
             }
             result = result.and(written);
@@ -278,12 +280,13 @@ fn share(to: *mut u8, file: &File, head: &Head) -> Option<Bytes> {
         &[][..]
     } else {
         let p = map(std::ptr::null_mut(), tables.len(), libc::PROT_READ, 0, tables.start)?;
-        // SAFETY: the pages stay as long as the process, and files with translations never change.
+        // SAFETY: the pages stay as long as their owner below, and files with translations never change.
         unsafe { std::slice::from_raw_parts(p, tables.len()) }
     };
     let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
     map(to, head.code_len as usize, all, libc::MAP_FIXED, HEAD)?;
-    Some(Bytes::Shared(bytes))
+    // SAFETY: the mapping was made above, and files with translations never change.
+    Some(Bytes::Shared(unsafe { Pages::new(bytes) }))
 }
 
 /// Writes the address of a library to its place at the start of a code memory.

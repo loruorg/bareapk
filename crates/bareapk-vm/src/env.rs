@@ -11,7 +11,7 @@ use crate::interp::frame::{Frame, Region};
 use crate::jni::Locals;
 use crate::mem::collect::Extent;
 use crate::mem::handles::{Global, Weak};
-use crate::mem::heap::Bump;
+use crate::mem::heap::{Bump, Until};
 use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, CLASS_WORD, JavaType, Ref, array_data};
 use crate::thread::{NATIVE, Shared};
@@ -58,6 +58,8 @@ pub struct Env {
     pub(crate) guard: AtomicUsize,
     /// The reserves are in use, so there are none for a second overflow.
     is_deep: Cell<bool>,
+    /// The thread makes the error for a full heap, and may use the reserve.
+    is_full: Cell<bool>,
     pub(crate) exception: Cell<Ref>,
     pub(crate) bump: Bump,
     /// The youngest activation of a method.
@@ -103,6 +105,7 @@ impl Env {
             floor: Cell::new(floor),
             guard: AtomicUsize::new(floor),
             is_deep: Cell::new(false),
+            is_full: Cell::new(false),
             exception: Cell::new(Ref::NULL),
             bump: Bump::default(),
             frame: Cell::new(std::ptr::null_mut()),
@@ -270,7 +273,7 @@ impl Env {
     /// Memory for an object, full of zeros. None if there is none even after a collection.
     #[inline(always)]
     pub(crate) fn alloc_words(&self, size: u32) -> Option<u32> {
-        match self.vm.heap().alloc(&self.bump, size, false) {
+        match self.vm.heap().alloc(&self.bump, size, Until::Due) {
             Some(p) => Some(p),
             None => self.alloc_after_collection(size),
         }
@@ -280,9 +283,12 @@ impl Env {
     #[inline(never)]
     fn alloc_after_collection(&self, size: u32) -> Option<u32> {
         let heap = self.vm.heap();
+        if self.is_full.get() {
+            return heap.alloc(&self.bump, size, Until::Reserve);
+        }
         for extent in [Extent::Young, Extent::Full, Extent::WithSoft] {
             self.vm.collect(self, extent, Some(self.vm.gc_count()));
-            if let Some(p) = heap.alloc(&self.bump, size, true) {
+            if let Some(p) = heap.alloc(&self.bump, size, Until::Full) {
                 return Some(p);
             }
         }
@@ -335,7 +341,22 @@ impl Env {
             heap.max().saturating_sub(heap.used()),
             heap.max()
         );
-        self.throw("java/lang/OutOfMemoryError", &text)
+        if self.is_full.replace(true) {
+            // An app that keeps very many such errors uses up the reserve too.
+            let last = self.vm.last_error.get().map_or(Ref::NULL, |e| e.get(self));
+            return self.throw_object(last);
+        }
+        if self.vm.last_error.get().is_none() {
+            let text =
+                "OutOfMemoryError thrown while trying to throw OutOfMemoryError; no stack trace available";
+            if let Ok(made) = self.bare_exception("java/lang/OutOfMemoryError", text) {
+                // Another thread can have been first.
+                let _ = self.vm.last_error.set(self.global(made));
+            }
+        }
+        let thrown = self.throw("java/lang/OutOfMemoryError", &text);
+        self.is_full.set(false);
+        thrown
     }
 
     /// Collects garbage now.
@@ -408,7 +429,12 @@ impl Env {
         let known = self.fields.borrow().get(&key).filter(|(_, n)| **n == *name).map(|(f, _)| *f);
         let field = match known {
             Some(f) => Some(f),
-            None => class.find_field_by(&|f| f.is_static() == is_static && f.name() == name),
+            None => {
+                let find =
+                    |class: &'static Class| class.find_field_named(name, &|f| f.is_static() == is_static);
+                let of_platform = (!is_static).then(|| find(class.of_platform())).flatten();
+                of_platform.or_else(|| find(class))
+            }
         };
         let Some(field) = field else {
             let kind = if is_static { "static" } else { "instance" };

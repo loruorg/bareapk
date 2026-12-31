@@ -21,6 +21,7 @@ mod process;
 pub(crate) mod proxy;
 pub(crate) mod reflect;
 mod regex;
+mod resources;
 pub(crate) mod runtime;
 pub(crate) mod start;
 mod strict;
@@ -47,6 +48,7 @@ pub fn register(reg: &mut Registry) {
     arrays::register(reg);
     proxy::register(reg);
     runtime::register(reg);
+    resources::register(reg);
     unsafe_::register(reg);
     constants::register(reg);
     posix::register(reg);

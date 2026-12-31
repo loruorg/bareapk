@@ -30,6 +30,8 @@ const PROTOCOL_ERROR: &str = "javax/net/ssl/SSLProtocolException";
 pub(super) const WANT_READ: i32 = 2;
 const CLOSED: i32 = 6;
 
+pub(super) const CLOSED_BY_PEER: &str = "Connection closed by peer";
+
 const HANDSHAKE_START: i32 = 16;
 const HANDSHAKE_DONE: i32 = 32;
 
@@ -192,6 +194,10 @@ impl Ssl {
         };
         self.pump(call, c)?;
         if c.is_handshaking() {
+            // The other side sends nothing more, although its socket can stay open.
+            if lock(&self.facts).received_close {
+                return Err(env.throw(HANDSHAKE_ERROR, CLOSED_BY_PEER));
+            }
             return Ok(WANT_READ);
         }
         if !std::mem::replace(&mut *lock(&self.finished), true) {
@@ -361,15 +367,20 @@ impl Ssl {
             if n.input.is_empty() || !c.wants_read() {
                 return Ok(());
             }
+            // The engine leaves out an end that comes in clear text, because anybody can send it. Then nothing more comes, and
+            // the handshake must not wait for it.
+            let ends = c.is_handshaking() && matches!(n.input[..], [.., 21, 3, _, 0, 2, 1, 0]);
             let used =
                 c.read_tls(&mut &n.input[..]).map_err(|e| env.throw(PROTOCOL_ERROR, &e.to_string()))?;
             n.input.drain(..used);
             drop(n);
+            lock(&self.facts).received_close |= ends;
             let result = call.run(|| c.process_new_packets());
             self.learn(c);
             // An exception of a callback says more than the error of the engine that it caused.
             env.checked(())?;
             if let Err(e) = result {
+                self.release_tickets(c);
                 self.flush(c);
                 let class = if c.is_handshaking() { HANDSHAKE_ERROR } else { PROTOCOL_ERROR };
                 return Err(throw_tls(env, class, &e));
@@ -382,14 +393,30 @@ impl Ssl {
         }
     }
 
+    /// Takes what the engine wants to send. A server of TLS 1.3 has tickets for later sessions after the handshake. On a phone
+    /// they wait until the server writes something, because a client that only sends would never read them.
     fn flush(&self, c: &mut Connection) {
+        let tickets = matches!(c, Connection::Server(_))
+            && !c.is_handshaking()
+            && c.protocol_version() == Some(ProtocolVersion::TLSv1_3);
         let mut n = lock(&self.network);
+        let n = &mut *n;
+        let to = if tickets && !n.has_written { &mut n.tickets } else { &mut n.output };
         while c.wants_write() {
             // Writing to memory does not fail.
-            if !matches!(c.write_tls(&mut n.output), Ok(1..)) {
+            if !matches!(c.write_tls(to), Ok(1..)) {
                 break;
             }
         }
+    }
+
+    /// Lets everything go out from now on, the tickets first.
+    fn release_tickets(&self, c: &mut Connection) {
+        self.flush(c);
+        let mut n = lock(&self.network);
+        let tickets = std::mem::take(&mut n.tickets);
+        n.output.extend(tickets);
+        n.has_written = !c.is_handshaking();
     }
 
     /// Takes over what the engine knows.
@@ -494,6 +521,9 @@ impl Ssl {
             lock(&self.facts).last = CLOSED;
             return Ok(-1);
         }
+        if !data.is_empty() {
+            self.release_tickets(c);
+        }
         let n = c.writer().write(data).map_err(|e| call.env.throw(PROTOCOL_ERROR, &e.to_string()))?;
         self.flush(c);
         Ok(n as i32)
@@ -505,6 +535,7 @@ impl Ssl {
         if let Engine::Running(c) = &mut taken.engine
             && !std::mem::replace(&mut lock(&self.facts).sent_close, true)
         {
+            self.release_tickets(c);
             c.send_close_notify();
             self.flush(c);
         }
