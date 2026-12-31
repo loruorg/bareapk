@@ -6,6 +6,7 @@ use crate::errno::Result;
 use crate::fs::MountPoint;
 use crate::fs::host::{HostFolder, HostFs};
 use crate::fs::memory::MemoryFs;
+use crate::fs::native;
 use crate::{Os, Uname};
 
 /// User, groups and process number of the app.
@@ -125,7 +126,7 @@ impl Default for OsConfig {
                 link("/system/product", "/product"),
                 link("/system/system_ext", "/system_ext"),
             ],
-            temp_dir: std::env::temp_dir(),
+            temp_dir: native::temp_dir(),
             uname: Uname {
                 sysname: "Linux".to_owned(),
                 nodename: "localhost".to_owned(),

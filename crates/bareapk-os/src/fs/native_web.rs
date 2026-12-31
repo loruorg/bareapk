@@ -82,6 +82,11 @@ pub fn open(path: &Path, a: Access) -> Result<File> {
     Ok(o.open(path)?)
 }
 
+/// The library of the target does not know one.
+pub fn temp_dir() -> std::path::PathBuf {
+    "/tmp".into()
+}
+
 pub fn make_dir(path: &Path) -> Result<()> {
     Ok(std::fs::create_dir(path)?)
 }
