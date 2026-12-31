@@ -1,6 +1,7 @@
 # A dungeon in small pictures.
 apk com.shatteredpixel.shatteredpixeldungeon_937.apk
 sha256 04660408c27e9bcb8d30f209d08c18d830aea172b63a382ad48647658c2e7eba
+restless
 # Android says this about every game whose engine starts for more than a second.
 allow SurfaceSyncGroup
 

@@ -33,11 +33,15 @@ serve POST https://api.example.org/items application/json 201
 | {"id": 7}
 header ETag: "a"
 allow java.net.UnknownHostException
+restless
 ```
 
 `tone` makes a sound with a frequency and a length in milliseconds, `song` the same with texts and a cover, `image` a picture with a width and a height, and `film` a
 video with sound that has all three. A page can have them too, with `|~ tone 440 2000`, `|~ image 640 480` or
 `|~ film 640 480 2000` as its content. `|= iVBORw0K` adds bytes in Base64.
+
+Before each step, the runner waits up to 2.5 seconds until the app rests. `restless` is for an app that draws always, such as a game: after three steps without a
+rest, the wait is 0.2 seconds.
 
 The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
