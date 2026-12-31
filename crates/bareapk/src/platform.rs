@@ -1,9 +1,9 @@
-//! Installed Android platforms. The files come from Google, and the user accepts Google's licence for them.
+//! Installed Android platforms. The files come from Google, and the user accepts Google's license for them.
 
 use std::path::PathBuf;
 
 use bareapk_control::{Failure, FailureKind};
-use bareapk_image::{Abi, Catalog, Error, Http, Info, License, Options, PackageFile, Progress};
+use bareapk_image::{Error, Info, Options, PackageFile, Progress};
 
 use crate::{Result, Runtime};
 
@@ -19,7 +19,7 @@ pub struct Platform {
     pub info: Info,
 }
 
-fn failure(error: Error) -> Failure {
+pub(crate) fn failure(error: Error) -> Failure {
     let kind = match error {
         Error::Cancelled => FailureKind::Ended,
         Error::Refused { .. } => FailureKind::NotFound,
@@ -34,6 +34,14 @@ fn failure(error: Error) -> Failure {
 }
 
 impl Runtime {
+    /// The platform folder that somebody has chosen in place of an installed one. The inner `None` is for a folder that has no
+    /// platform.
+    #[allow(clippy::option_option)]
+    pub(crate) fn given_platform(&self) -> Option<Option<Platform>> {
+        let folder = self.given_image()?;
+        Some(Info::read(folder).ok().map(|info| Platform { folder: folder.to_owned(), info }))
+    }
+
     /// Installed platforms, the newest first.
     pub fn platforms(&self) -> Vec<Platform> {
         let folders = std::fs::read_dir(self.platforms_folder())
@@ -47,80 +55,13 @@ impl Runtime {
         platforms
     }
 
-    /// Downloads a platform from Google (about 700 MB) and installs it (about 230 MB).
-    ///
-    /// `accept` gets Google's licence. It returns true when the user has read the text and agrees.
-    pub fn install_platform(
-        &self,
-        api: u32,
-        accept: &mut dyn FnMut(&License) -> bool,
-        progress: Progress,
-    ) -> Result<Platform> {
-        self.with_package(api, Abi::Arm64V8a, accept, progress, |file, progress| {
-            self.build(std::slice::from_ref(file), progress)
-        })
-    }
-
-    /// Adds the libraries for another processor type to the installed platform of an API level. Apps that have only `x86_64` or
-    /// `armeabi-v7a` code need them. The download has 300 to 700 MB, and the libraries take up to 16 MB.
-    pub fn install_abi(
-        &self,
-        api: u32,
-        abi: Abi,
-        accept: &mut dyn FnMut(&License) -> bool,
-        progress: Progress,
-    ) -> Result<Platform> {
-        let installed = self.platforms().into_iter().find(|p| p.info.api == api).ok_or_else(|| {
-            let text = format!("Android with API level {api} is not installed. Run `bareapk setup` first");
-            Failure::new(FailureKind::SetupNeeded, text)
-        })?;
-        if installed.info.rules < bareapk_image::RULES {
-            let text = format!(
-                "the files of API level {api} are from an older BareAPK. Run `bareapk setup --api {api}` first"
-            );
-            return Err(Failure::new(FailureKind::SetupNeeded, text));
-        }
-        self.with_package(api, abi, accept, progress, |file, progress| {
-            let info = bareapk_image::add_abi(file, abi, &installed.folder, progress).map_err(failure)?;
-            Ok(Platform { folder: installed.folder.clone(), info })
-        })
-    }
-
-    /// Downloads a package, lets `use_it` work with it, and removes it.
-    fn with_package<T>(
-        &self,
-        api: u32,
-        abi: Abi,
-        accept: &mut dyn FnMut(&License) -> bool,
-        progress: Progress,
-        use_it: impl FnOnce(&PackageFile, Progress) -> Result<T>,
-    ) -> Result<T> {
-        let http = Http::new().map_err(failure)?;
-        let catalog = Catalog::fetch(&http).map_err(failure)?;
-        let package = catalog.find(abi.package_platform(&api.to_string()), abi).ok_or_else(|| {
-            let text = format!("Google has no package for API level {api} with {abi} code");
-            Failure::new(FailureKind::NotFound, text)
-        })?;
-        if !accept(package.license()) {
-            return Err(Failure::new(FailureKind::Ended, "the licence was not accepted"));
-        }
-        let folder = self.data_folder().join("downloads");
-        let file = bareapk_image::download(&http, package, &package.license().accept(), &folder, progress)
-            .map_err(failure)?;
-        let result = use_it(&file, progress)?;
-        // The package has done its work. A file that stays costs only disk space.
-        let _ = std::fs::remove_file(&file.path);
-        let _ = std::fs::remove_dir(&folder);
-        Ok(result)
-    }
-
     /// Installs a platform from package files that the user has.
-    pub fn install_platform_from(&self, files: &[PathBuf], progress: Progress) -> Result<Platform> {
+    pub(crate) fn install_platform_from(&self, files: &[PathBuf], progress: Progress) -> Result<Platform> {
         let files: Vec<_> = files.iter().map(PackageFile::local).collect();
         self.build(&files, progress)
     }
 
-    fn build(&self, files: &[PackageFile], progress: Progress) -> Result<Platform> {
+    pub(crate) fn build(&self, files: &[PackageFile], progress: Progress) -> Result<Platform> {
         let platforms = self.platforms_folder();
         let failed = |error: std::io::Error| {
             Failure::new(FailureKind::Internal, format!("cannot use `{}`: {error}", platforms.display()))

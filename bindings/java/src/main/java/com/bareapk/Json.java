@@ -178,6 +178,11 @@ final class Json {
         return (String) field(value, name);
     }
 
+    static byte[] bytes(Object value, String name) {
+        String text = text(value, name);
+        return text == null ? null : Base64.getDecoder().decode(text);
+    }
+
     static boolean bool(Object value, String name) {
         return Boolean.TRUE.equals(field(value, name));
     }

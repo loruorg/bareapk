@@ -26,6 +26,8 @@ module BareAPK
 
   # Starts apps. Closing it stops all of them.
   class Runtime
+    include Methods
+
     # @param program [String] the bareapk program, when it is not on the PATH
     # @param data [String] folder for profiles and platform files, in place of the one of the user
     # @param image [String] platform folder, in place of an installed one
@@ -45,6 +47,13 @@ module BareAPK
 
     def close
       @driver.close
+    end
+
+    private
+
+    def ask(method, **arguments, &on_event)
+      result = @driver.ask(method, arguments.compact, &on_event)
+      result.key?(:icon) ? result.merge(icon: result[:icon].unpack1("m")) : result
     end
   end
 

@@ -51,7 +51,8 @@ impl Action {
     }
 }
 
-/// Everything that a client can send, with JSON schemas: the options of a start and all actions.
+/// Everything that a client can send, with JSON schemas: the options of a start, the actions of an app, and the methods that
+/// need no app.
 pub fn describe() -> Value {
     let actions = ACTIONS.iter().map(|action| {
         json!({
@@ -61,7 +62,7 @@ pub fn describe() -> Value {
             "arguments": action.schema(),
         })
     });
-    json!({ "start": schema::<crate::server::StartApp>(), "actions": actions.collect::<Vec<_>>() })
+    json!({ "start": schema::<crate::server::StartApp>(), "actions": actions.collect::<Vec<_>>(), "methods": crate::methods::describe() })
 }
 
 /// All actions.

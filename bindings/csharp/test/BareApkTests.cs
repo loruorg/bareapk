@@ -18,18 +18,22 @@ public sealed class BareApkTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
-        var target = Path.Combine(Environment.GetEnvironmentVariable("CARGO_TARGET_DIR") ?? Path.Combine(Here(), "../../../target"), "debug");
         var apk = Path.Combine(folder, "test.apk");
         await File.WriteAllTextAsync(apk, "");
-        runtime = new Runtime(new RuntimeOptions
+        runtime = new Runtime(Options(folder) with { Image = folder });
+        app = await runtime.StartAsync(new StartOptions { Apk = apk, Width = 720, Height = 1280 });
+    }
+
+    private static RuntimeOptions Options(string data)
+    {
+        var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
+        var target = Path.Combine(Environment.GetEnvironmentVariable("CARGO_TARGET_DIR") ?? Path.Combine(Here(), "../../../target"), "debug");
+        return new RuntimeOptions
         {
             Program = Path.Combine(target, "bareapk" + suffix),
-            Data = folder,
-            Image = folder,
+            Data = data,
             Arguments = ["--session-program", Path.Combine(target, "bareapk-test-session" + suffix)],
-        });
-        app = await runtime.StartAsync(new StartOptions { Apk = apk, Width = 720, Height = 1280 });
+        };
     }
 
     public async Task DisposeAsync()
@@ -59,6 +63,38 @@ public sealed class BareApkTests : IAsyncLifetime
         Assert.Equal("com.bareapk.test", (await app.InfoAsync()).Package);
         await app.SetClipboardAsync("copied");
         Assert.Equal("copied", await app.GetClipboardAsync());
+    }
+
+    [Fact]
+    public async Task WhatNeedsNoApp()
+    {
+        var status = await runtime.PlatformAsync(abi: "x86_64");
+        Assert.Equal((false, "missing"), (status.Installed, status.Reason));
+        Assert.False(await runtime.CancelSetupAsync());
+        var inspected = await Assert.ThrowsAsync<BareApkException>(() => runtime.InspectAsync("/no/such.apk", iconSize: 48));
+        var refused = await Assert.ThrowsAsync<BareApkException>(() => runtime.SetupAsync(false));
+        Assert.Equal(("invalid_request", "invalid_request"), (inspected.Kind, refused.Kind));
+    }
+
+    private sealed class Notes : IProgress<SetupEvent>
+    {
+        public System.Collections.Generic.List<string> Kinds { get; } = [];
+
+        public void Report(SetupEvent value) => Kinds.Add(value.Kind);
+    }
+
+    [Fact]
+    public async Task EventsOfASetup()
+    {
+        // A platform without files is enough for a setup that finds nothing to do.
+        var data = Path.Combine(folder, "data");
+        var place = Directory.CreateDirectory(Path.Combine(data, "platforms", "android-34")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(place, "image.json"), """{"version":1,"rules":1000,"api":34,"release":"14","abis":["arm64-v8a"]}""");
+        await using var own = new Runtime(Options(data));
+        var notes = new Notes();
+        var status = await own.SetupAsync(true, progress: notes);
+        Assert.Equal(["prepare", "finished"], notes.Kinds);
+        Assert.Equal((true, 34, 0L), (status.Installed, status.Api, status.DownloadSize));
     }
 
     [Fact]

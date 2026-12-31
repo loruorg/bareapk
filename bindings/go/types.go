@@ -136,6 +136,62 @@ type Event struct {
 	Trace       string     `json:"trace"`
 }
 
+// AppPackage is what an APK file is.
+type AppPackage struct {
+	Package     string `json:"package"`
+	Label       string `json:"label"`
+	VersionName string `json:"version_name"`
+	VersionCode int64  `json:"version_code"`
+	MinSDK      int    `json:"min_sdk"`
+	TargetSDK   int    `json:"target_sdk"`
+	// ABIs are the processors that its machine code is for. It is empty when the app has no machine code.
+	ABIs         []string `json:"abis"`
+	Permissions  []string `json:"permissions"`
+	MainActivity string   `json:"main_activity"`
+	// Icon is a PNG file. It is nil without IconSize, and when the resources are not enough to draw it.
+	Icon []byte `json:"icon"`
+}
+
+// PlatformStatus says whether apps can start.
+type PlatformStatus struct {
+	Installed bool `json:"installed"`
+	API       int  `json:"api"`
+	// ABIs are the processor types whose libraries are there.
+	ABIs []string `json:"abis"`
+	// Reason says why a setup is needed: missing, incomplete, outdated or missing_abi.
+	Reason string `json:"reason"`
+	// Message is the same for people.
+	Message string `json:"message"`
+	// DownloadSize is what a setup downloads, in bytes. It is nil when Google's list could not be read.
+	DownloadSize *int64 `json:"download_size"`
+	// Setup is what a setup does now, or how the last one failed.
+	Setup *SetupEvent `json:"setup"`
+}
+
+// License is Google's license for the platform files.
+type License struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// SetupEvent is what a setup does now. Kind is waiting, download, verify, unpack, prepare, finished or failed.
+type SetupEvent struct {
+	Kind string `json:"event"`
+	// Done and Total are bytes, or for unpack the parts of a package.
+	Done  int64 `json:"done"`
+	Total int64 `json:"total"`
+	// Name is the part that is unpacked.
+	Name string `json:"name"`
+	// Warning says why apps start slower than they could.
+	Warning string `json:"warning"`
+	// Error says why the setup failed.
+	Error *Error `json:"error"`
+}
+
+type cancellation struct {
+	Cancelled bool `json:"cancelled"`
+}
+
 type picture struct {
 	PNG []byte `json:"png"`
 }

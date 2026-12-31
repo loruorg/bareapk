@@ -16,6 +16,7 @@ pub enum Type {
     Map,
 }
 
+#[derive(Clone)]
 pub struct Argument {
     pub name: String,
     pub kind: Type,
@@ -37,6 +38,10 @@ pub enum Output {
     LogLines,
     Clipboard,
     Shell,
+    Package,
+    Platform,
+    License,
+    Cancelled,
 }
 
 pub struct Action {
@@ -44,6 +49,8 @@ pub struct Action {
     pub help: String,
     pub arguments: Vec<Argument>,
     pub output: Output,
+    /// It takes long and sends events meanwhile.
+    pub has_events: bool,
 }
 
 impl Action {
@@ -59,17 +66,19 @@ impl Action {
 pub struct Api {
     pub start: Vec<Argument>,
     pub actions: Vec<Action>,
+    /// What needs no app.
+    pub methods: Vec<Action>,
 }
 
 impl Api {
     pub fn parse(json: &[u8]) -> Result<Self, String> {
         let root: Value =
             serde_json::from_slice(json).map_err(|error| format!("the actions are not JSON: {error}"))?;
-        let actions = root["actions"].as_array().ok_or("there are no actions")?;
-        Ok(Self {
-            start: arguments(&root["start"])?,
-            actions: actions.iter().map(action).collect::<Result<_, _>>()?,
-        })
+        let all = |name: &str| {
+            let list = root[name].as_array().ok_or(format!("there are no {name}"))?;
+            list.iter().map(action).collect::<Result<_, String>>()
+        };
+        Ok(Self { start: arguments(&root["start"])?, actions: all("actions")?, methods: all("methods")? })
     }
 }
 
@@ -86,10 +95,15 @@ fn action(value: &Value) -> Result<Action, String> {
         "logs" => Output::LogLines,
         "get_clipboard" => Output::Clipboard,
         "shell" => Output::Shell,
+        "inspect" => Output::Package,
+        "platform" | "setup" => Output::Platform,
+        "license" => Output::License,
+        "cancel_setup" => Output::Cancelled,
         _ => Output::Nothing,
     };
     let arguments = arguments(&value["arguments"]).map_err(|error| format!("{name}: {error}"))?;
-    Ok(Action { help: text(&value["description"]), name, arguments, output })
+    let has_events = value["has_events"] == true;
+    Ok(Action { help: text(&value["description"]), name, arguments, output, has_events })
 }
 
 /// Required arguments first, in the order of the schema. Then the others by name.
@@ -117,7 +131,8 @@ fn text(value: &Value) -> String {
 
 fn kind(field: &Value) -> Option<Type> {
     if let Some(values) = field["enum"].as_array() {
-        return Some(Type::Choice(values.iter().map(text).collect()));
+        // An optional one has null as one more value.
+        return Some(Type::Choice(values.iter().filter(|value| !value.is_null()).map(text).collect()));
     }
     let name = match &field["type"] {
         Value::Array(names) => names.iter().filter_map(Value::as_str).find(|name| *name != "null")?,

@@ -104,4 +104,6 @@ bareapk_text_free(bareapk_act(app, "tap", "{\"selector\": \"text=New note\"}"));
 bareapk_app_free(app);
 ```
 
+`bareapk_call` does what [needs no app](control.md#without-an-app), such as `inspect` and `setup`.
+
 [`bareapk.h`](https://github.com/loruorg/bareapk/blob/main/crates/bareapk-ffi/include/bareapk.h) describes each function.

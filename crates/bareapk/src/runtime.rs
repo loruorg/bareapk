@@ -48,6 +48,11 @@ impl Runtime {
         &self.data
     }
 
+    /// The platform folder of [`with_image`](Self::with_image).
+    pub(crate) fn given_image(&self) -> Option<&Path> {
+        self.image.as_deref()
+    }
+
     /// The program that runs the sessions.
     pub fn program(&self) -> &Path {
         &self.program
