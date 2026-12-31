@@ -23,7 +23,7 @@ pub fn start(mut command: Command) -> Result<Started> {
     let (reader, to_write) = std::io::pipe()?;
     let (input, output) = (to_read.as_raw_fd(), to_write.as_raw_fd());
     command.arg("--remote-debugging-pipe");
-    // SAFETY: between fork and exec only `fcntl`, `dup2` and `close` run, which are safe there. The descriptors are open,
+    // SAFETY: between fork and exec only `fcntl`, `dup2`, `prctl` and `setsid` run, which are safe there. The descriptors are open,
     // because the pipes live until after the start.
     unsafe {
         command.pre_exec(move || {
@@ -33,6 +33,9 @@ pub fn start(mut command: Command) -> Result<Started> {
             let (input, output) = (high(input)?, high(output)?);
             check(libc::dup2(input, IN))?;
             check(libc::dup2(output, OUT))?;
+            // It ends with this process, also when that is killed. The closed pipe alone leaves it time to write files.
+            #[cfg(target_os = "linux")]
+            check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong))?;
             // A terminal or a debugger that sends signals to a group does not reach the browser, which ends with its pipe.
             check(libc::setsid()).map(|_| ())
         });

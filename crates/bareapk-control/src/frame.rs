@@ -105,14 +105,61 @@ pub struct FrameBuffer {
 }
 
 impl FrameBuffer {
+    /// Makes one that lies in memory if the system has such files, and else in the folder for temporary files. Others open it
+    /// by its [`path`](Self::path) while this process has it. A write to a file on a disk waits for the disk, and with much
+    /// other work that takes seconds, in which the app stands still.
+    pub fn share(name: &str, width: u32, height: u32) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        if let Ok(own) = Self::in_memory(name, width, height) {
+            return Ok(own);
+        }
+        Self::create(&std::env::temp_dir().join(format!("{name}.frames")), width, height)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn in_memory(name: &str, width: u32, height: u32) -> io::Result<Self> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: the call only asks for a setting of this process.
+        if unsafe { libc::prctl(libc::PR_GET_DUMPABLE) } != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "no other process may see its files",
+            ));
+        }
+        let name = std::ffi::CString::new(name)?;
+        // SAFETY: the name ends with a zero.
+        let new = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        if new < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor is new, and nobody else has it.
+        let file = unsafe { File::from_raw_fd(new) };
+        let path = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()));
+        let own = Self::fill(file, &path, width, height)?;
+        // There are systems without `/proc`.
+        Self::open(&path)?;
+        Ok(own)
+    }
+
     /// Makes the file, large enough for pictures of `width * height` pixels in any shape.
     pub fn create(path: &Path, width: u32, height: u32) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        #[cfg(windows)]
+        {
+            // The pages stay in memory while there is room.
+            const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+            std::os::windows::fs::OpenOptionsExt::attributes(&mut options, FILE_ATTRIBUTE_TEMPORARY);
+        }
+        let file = options.read(true).write(true).create(true).truncate(true).open(path)?;
+        Self::fill(file, path, width, height)
+    }
+
+    fn fill(file: File, path: &Path, width: u32, height: u32) -> io::Result<Self> {
         let capacity = (width as usize)
             .checked_mul(height as usize)
             .and_then(|pixels| pixels.checked_mul(PIXEL))
             .filter(|bytes| *bytes > 0 && *bytes <= 1 << 30)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the screen is empty or too large"))?;
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
         file.set_len((HEADER + 2 * capacity) as u64)?;
         let buffer = Self::map(file, path, capacity)?;
         buffer.word(AT_MAGIC).store(MAGIC, Ordering::Release);
@@ -335,6 +382,20 @@ mod tests {
 
     fn solid(width: u32, height: u32, value: u8) -> Vec<u8> {
         vec![value; (width * height) as usize * PIXEL]
+    }
+
+    #[test]
+    fn a_shared_one_opens_by_its_path() {
+        let writer = FrameBuffer::share("bareapk-test-share", 8, 4).unwrap();
+        #[cfg(target_os = "linux")]
+        assert!(writer.path().starts_with("/proc"), "it lies on a disk: {}", writer.path().display());
+        let reader = FrameBuffer::open(writer.path()).unwrap();
+        writer.write(FrameView::new(8, 4, 32, &solid(8, 4, 7))).unwrap();
+        assert_eq!(reader.read().unwrap().pixels, solid(8, 4, 7));
+        drop(reader);
+        let path = writer.path().to_owned();
+        drop(writer);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

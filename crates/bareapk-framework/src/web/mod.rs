@@ -24,6 +24,7 @@ mod trust;
 mod view;
 pub(crate) mod worker;
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_control::Network;
@@ -36,8 +37,6 @@ use crate::natives::os::looper;
 use crate::session::Session;
 use worker::Worker;
 
-/// Folder in the profile for everything that pages store.
-const FOLDER: &str = "web";
 /// The version that a page sees when no browser tells its own.
 const VERSION: &str = "113.0.5672.136";
 
@@ -59,15 +58,27 @@ pub(crate) struct Web {
 struct Slot(OnceLock<Arc<Web>>);
 
 pub(crate) fn web(env: &Env) -> Arc<Web> {
-    env.vm().extension::<Slot>().0.get_or_init(|| Arc::new(Web::new(env))).clone()
+    let start = || {
+        let web = Arc::new(Web::new(env));
+        let (host, ports) = (web.host.clone(), web.ports.clone());
+        // It writes into the profile, so it must be gone before anybody hears of the end.
+        web.session.at_end(move || {
+            ports.close();
+            host.end();
+        });
+        web
+    };
+    env.vm().extension::<Slot>().0.get_or_init(start).clone()
 }
 
-/// Ends the browser of a session, if it has one.
-pub(crate) fn end(vm: &Vm) {
-    if let Some(web) = vm.extension::<Slot>().0.get() {
-        web.ports.close();
-        web.host.shut_down();
-    }
+/// The folder in a profile for everything that pages store.
+pub(crate) fn folder(profile: &Path) -> PathBuf {
+    profile.join("web")
+}
+
+/// Where the browser of a profile has its files.
+pub fn browser_folder(profile: &Path) -> PathBuf {
+    folder(profile).join("browser")
 }
 
 /// The proxy for pages, and whether they have no network at all.
@@ -92,7 +103,7 @@ pub(crate) fn network_changed(vm: &Vm, network: &Network) {
 impl Web {
     fn new(env: &Env) -> Self {
         let session = crate::session::session(env);
-        let folder = session.options.profile.join(FOLDER);
+        let folder = folder(&session.options.profile);
         let (proxy, is_offline) = way_out(&session, &session.options.network);
         let options = Options {
             density: session.device.state().display.density as f32 / 160.0,
@@ -103,7 +114,7 @@ impl Web {
             authorities: trust::authorities(env, &session.options.image),
             app: Some(session.app.manifest.package.clone()),
             program: None,
-            folder: folder.join("browser"),
+            folder: browser_folder(&session.options.profile),
         };
         let vm = env.vm();
         let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));

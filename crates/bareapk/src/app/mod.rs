@@ -11,14 +11,19 @@ use std::{
 };
 
 use bareapk_control::{
-    Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine, MemoryReport,
-    NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, Theme,
-    ViewNode,
+    Bounds, Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine,
+    MemoryReport, NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo,
+    Stats, Theme, ViewNode,
 };
 
 pub use self::element::Element;
 use self::process::Process;
 use crate::{Key, Result, Selector, picture};
+
+/// How long a view may move before it counts as one that always moves.
+const MOVING: Duration = Duration::from_secs(1);
+/// The pause between two looks at a view that moves: longer than a frame.
+const LOOK: Duration = Duration::from_millis(60);
 
 /// A running app. Clones refer to the same app. The app ends when the last one is dropped.
 #[derive(Clone, Debug)]
@@ -157,13 +162,23 @@ impl App {
         Ok(selector.find_all(&self.view_tree()?).into_iter().map(|node| Element::new(self, node)).collect())
     }
 
-    /// Waits until a view fits.
+    /// Waits until a view fits and stands still. The lines of a menu that opens move, and a tap would hit another one. A
+    /// view that always moves is taken where it is after a second.
     pub fn wait_for(&self, selector: &str, timeout: Duration) -> Result<Element> {
         let parsed: Selector = selector.parse()?;
         let end = Instant::now() + timeout;
+        let mut seen: Option<(Bounds, Instant)> = None;
         loop {
             if let Some(node) = parsed.find(&self.view_tree()?) {
-                return Ok(Element::new(self, node));
+                let since = seen.map_or_else(Instant::now, |(_, since)| since);
+                let rests = seen.is_some_and(|(before, _)| before == node.bounds);
+                if rests || since.elapsed() >= MOVING || Instant::now() >= end {
+                    return Ok(Element::new(self, node));
+                }
+                seen = Some((node.bounds, since));
+                // It returns at once when the app already rests. An app that never does is no error here.
+                let _ = self.wait_for_idle(LOOK / 3, LOOK);
+                continue;
             }
             if Instant::now() >= end {
                 return Err(Failure::new(
