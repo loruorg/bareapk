@@ -2,6 +2,7 @@
 //!
 //! The device has the platform, called `android`, the app of the session, and what tools installed beside it.
 
+mod enabled;
 pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
@@ -15,6 +16,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use sha2::Digest;
 
 use super::Context;
+use super::activity::pending;
 use crate::app::InstalledApp;
 use crate::java;
 use crate::session::Session;
@@ -53,6 +55,11 @@ const FEATURES: [&str; 22] = [
     "android.software.verified_boot",
     "android.software.webview",
 ];
+
+pub(crate) fn has_feature(name: &str) -> bool {
+    FEATURES.contains(&name)
+}
+
 /// OpenGL ES 3.2.
 const GL_ES: i32 = 0x3_0002;
 
@@ -157,14 +164,71 @@ impl Packages {
         platform::user(uid).map(|(_, name)| name.to_owned())
     }
 
+    fn names_for_uids(&self, env: &Env, all: Ref) -> Result<Ref, Thrown> {
+        let all = if all.is_null() { Vec::new() } else { env.read_array::<i32>(all)? };
+        if all.is_empty() {
+            return Ok(Ref::NULL);
+        }
+        java::array(env, "java/lang/String", all, |uid| {
+            java::text(env, self.name_for_uid(env, uid).as_deref())
+        })
+    }
+
+    /// The packages that a caller wants to see in a list.
+    fn shown(&self, flags: i64) -> Vec<Arc<InstalledApp>> {
+        if flags & (get::SYSTEM_ONLY | get::FACTORY_ONLY) != 0 { Vec::new() } else { self.session.packages() }
+    }
+
     fn installed_packages(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
-        let list = java::list(env, self.session.packages(), |app| info::package(env, &app, flags))?;
+        let list = java::list(env, self.shown(flags), |app| info::package(env, &app, flags))?;
+        java::add(env, list, platform::package(env, crate::system::PACKAGE, flags)?)?;
         java::slice(env, list)
     }
 
     fn installed_applications(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
-        let list = java::list(env, self.session.packages(), |app| info::application(env, &app, flags))?;
+        let list = java::list(env, self.shown(flags), |app| info::application(env, &app, flags))?;
+        java::add(env, list, platform::application(env, crate::system::PACKAGE)?)?;
         java::slice(env, list)
+    }
+
+    /// The packages that have at least one of some permissions. The answer tells which.
+    fn holders(&self, env: &Env, permissions: Ref, flags: i64) -> Result<Ref, Thrown> {
+        let wanted = java::strings(env, permissions)?;
+        let out = env.new_object("java/util/ArrayList", "()V", ())?;
+        for app in self.shown(flags) {
+            let has: Vec<&String> = wanted.iter().filter(|name| app.has_permission(name)).collect();
+            if !has.is_empty() {
+                let info = info::package(env, &app, flags)?;
+                if flags & get::PERMISSIONS == 0 {
+                    env.set_field(info, "requestedPermissions", env.new_string_array(&has)?)?;
+                    env.set_field(info, "requestedPermissionsFlags", env.new_array_from(&vec![1 | 2; has.len()])?)?;
+                }
+                java::add(env, out, info)?;
+            }
+        }
+        java::slice(env, out)
+    }
+
+    /// An `IntentSender` that starts a package as the home screen does. For a package that nobody can start it fails when it is
+    /// sent.
+    fn launch_sender(&self, env: &Env, package: String) -> Result<Ref, Thrown> {
+        let action = env.new_string(MAIN)?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+        let app = self.session.package(&package);
+        let package = env.new_string(&package)?;
+        match app.as_ref().and_then(|app| app.manifest.main_activity()) {
+            Some(main) => {
+                let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+                env.call::<Ref>(intent, "setClassName", types, (package, env.new_string(&main.name)?))?;
+            }
+            None => {
+                let types = "(Ljava/lang/String;)Landroid/content/Intent;";
+                env.call::<Ref>(intent, "setPackage", types, (package,))?;
+            }
+        }
+        let intents = java::array(env, "android/content/Intent", [intent], Ok)?;
+        let sender = pending::senders(env).get(env, &pending::Wanted::of_activity(intents))?;
+        env.new_object("android/content/IntentSender", "(Landroid/content/IIntentSender;)V", (sender,))
     }
 
     fn query(
@@ -335,35 +399,13 @@ impl Packages {
     }
 
     fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        version <= 0 && FEATURES.contains(&name.as_str())
+        version <= 0 && has_feature(&name)
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {
         let is_open = || platform::uid(&package).is_some();
         let has = self.session.package(&package).map_or_else(is_open, |app| app.has_permission(&name));
         if has { GRANTED } else { DENIED }
-    }
-
-    /// `PackageManager.COMPONENT_ENABLED_STATE_*`. 0 stands for what the manifest says.
-    fn enabled(&self, env: &Env, name: Ref) -> Result<i32, Thrown> {
-        let Some((package, class)) = component_name(env, name)? else { return Ok(0) };
-        Ok(self.session.package(&package).map_or(0, |app| app.switch(&class)))
-    }
-
-    fn set_enabled(&self, env: &Env, name: Ref, state: i32) -> Result<(), Thrown> {
-        if let Some((package, class)) = component_name(env, name)?
-            && let Some(app) = self.session.package(&package)
-        {
-            app.set_switch(class, state);
-        }
-        Ok(())
-    }
-
-    fn set_all_enabled(&self, env: &Env, list: Ref) -> Result<(), Thrown> {
-        java::for_each(env, list, |one| {
-            let name = env.call(one, "getComponentName", "()Landroid/content/ComponentName;", ())?;
-            self.set_enabled(env, name, env.call(one, "getEnabledState", "()I", ())?)
-        })
     }
 
     fn library_names(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -408,6 +450,12 @@ fn resolve_info(env: &Env, info: Ref) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
+/// Only the system chooses which app opens something.
+fn refuse_preference(env: &Env) -> Result<(), Thrown> {
+    let text = "Permission Denial: it needs android.permission.SET_PREFERRED_APPLICATIONS";
+    Err(env.throw("java/lang/SecurityException", text))
+}
+
 /// If an intent asks for everything that a home screen can start.
 fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
     let is_open = java::text_field(env, intent, "mPackage")?.is_none_or(|p| p == crate::system::PACKAGE)
@@ -450,7 +498,8 @@ pub(crate) fn providers_of(
     let all = app.manifest.providers.iter();
     let mut own: Vec<_> = all.filter(|p| p.enabled && process.is_none_or(|name| p.process == name)).collect();
     own.sort_by_key(|p| std::cmp::Reverse(p.attributes.int(INIT_ORDER).unwrap_or(0)));
-    java::list(env, own, |p| info::component(env, app, p, flags))
+    let application = info::application(env, app, flags)?;
+    java::list(env, own, |p| info::component_in(env, app, application, p, flags))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -522,7 +571,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getComponentEnabledSetting", Packages::enabled)
         .method("setComponentEnabledSetting", Packages::set_enabled)
         .method("setComponentEnabledSettings", Packages::set_all_enabled)
-        .method("getApplicationEnabledSetting", |_: &Packages, _: &Env| 0)
+        .method("getApplicationEnabledSetting", Packages::whole_enabled)
+        .method("setApplicationEnabledSetting", Packages::set_whole_enabled)
+        .method("getNamesForUids", Packages::names_for_uids)
+        .method("getPackagesHoldingPermissions", Packages::holders)
+        .method("getLaunchIntentSenderForPackage", Packages::launch_sender)
+        .method("addPreferredActivity", |_: &Packages, env: &Env| refuse_preference(env))
+        .method("replacePreferredActivity", |_: &Packages, env: &Env| refuse_preference(env))
+        // Nobody can choose an app for good, so there is nothing to tell or to forget.
+        .method("getPreferredActivities", |_: &Packages, _: &Env| 0)
+        .method("clearPackagePreferredActivities", |_: &Packages, _: &Env| {})
         .method("notifyPackageUse", |_: &Packages, _: &Env| {})
         .method("getServicesSystemSharedLibraryPackageName", |_: &Packages, _: &Env| "android.ext.services")
         .method("getSharedSystemSharedLibraryPackageName", |_: &Packages, _: &Env| "android.ext.shared");

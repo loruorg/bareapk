@@ -81,6 +81,14 @@ pub(crate) struct Wanted {
     pub flags: i32,
 }
 
+impl Wanted {
+    /// One use of an activity, for a sender that nobody changes.
+    pub fn of_activity(intents: Ref) -> Self {
+        let flags = ONE_SHOT | IMMUTABLE;
+        Self { kind: ACTIVITY, to: Ref::NULL, who: None, request: 1, intents, types: Ref::NULL, flags }
+    }
+}
+
 /// Each binder is a different pending intent for the Java side.
 fn new_object(env: &Env) -> Result<Ref, Thrown> {
     let binder = env.new_object("android/os/Binder", "()V", ())?;

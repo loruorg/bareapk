@@ -1,7 +1,8 @@
 //! Descriptions of the app as Java objects: `PackageInfo`, `ApplicationInfo`, `ActivityInfo` and the others.
 
 use bareapk_apk::manifest::{
-    Attributes, Component, ComponentKind, Instrumentation, Manifest, Match, MetaData, Pattern, attr,
+    Attributes, Component, ComponentKind, Instrumentation, Manifest, Match, MetaData, Pattern, UsesPermission,
+    attr,
 };
 use bareapk_apk::res::kind;
 use bareapk_apk::sign::Signature;
@@ -28,6 +29,9 @@ pub(crate) mod get {
     pub const SIGNATURES: i64 = 0x40;
     pub const SIGNING_CERTIFICATES: i64 = 0x0800_0000;
     pub const URI_PATTERNS: i64 = 0x800;
+    /// Packages that belong to the system, and those that it came with.
+    pub const SYSTEM_ONLY: i64 = 0x10_0000;
+    pub const FACTORY_ONLY: i64 = 0x20_0000;
 }
 
 /// Bits of `ApplicationInfo.flags`.
@@ -55,6 +59,7 @@ mod app_flag {
     pub const CLEARTEXT: i32 = 1 << 27;
     pub const EXTRACT_LIBS: i32 = 1 << 28;
     pub const HARDWARE: i32 = 1 << 29;
+    pub const MULTI_ARCH: i32 = 1 << 31;
 }
 
 /// Bits of `ApplicationInfo.privateFlags`.
@@ -71,6 +76,8 @@ mod private_flag {
 }
 
 pub(crate) const GAME_CATEGORY: i32 = 0;
+/// `usesPermissionFlags="neverForLocation"`, which has the same bit in `PackageInfo`.
+const NEVER_FOR_LOCATION: i32 = 1 << 16;
 
 fn bits(a: &Attributes, list: &[(u32, bool, i32)]) -> i32 {
     list.iter().filter(|(id, default, _)| a.bool(*id).unwrap_or(*default)).map(|(_, _, bit)| bit).sum()
@@ -253,6 +260,7 @@ fn application_flags(m: &Manifest) -> i32 {
                 (attr::SUPPORTS_RTL, false, f::RTL),
                 (attr::USES_CLEARTEXT_TRAFFIC, !newer(28), f::CLEARTEXT),
                 (attr::HARDWARE_ACCELERATED, newer(14), f::HARDWARE),
+                (attr::MULTI_ARCH, false, f::MULTI_ARCH),
             ],
         )
         | bits(
@@ -314,6 +322,17 @@ pub(crate) fn name_of(env: &Env, info: Ref) -> Result<Ref, Thrown> {
 
 /// `ActivityInfo` for activities and receivers, `ServiceInfo` or `ProviderInfo`.
 pub(crate) fn component(env: &Env, app: &InstalledApp, c: &Component, flags: i64) -> Result<Ref, Thrown> {
+    component_in(env, app, application(env, app, flags)?, c, flags)
+}
+
+/// Like [`component`], for several parts of a package that have one `ApplicationInfo` in common.
+pub(crate) fn component_in(
+    env: &Env,
+    app: &InstalledApp,
+    application: Ref,
+    c: &Component,
+    flags: i64,
+) -> Result<Ref, Thrown> {
     let m = &app.manifest;
     let class = match c.kind {
         ComponentKind::Activity | ComponentKind::Receiver => "android/content/pm/ActivityInfo",
@@ -323,7 +342,7 @@ pub(crate) fn component(env: &Env, app: &InstalledApp, c: &Component, flags: i64
     let out = env.new_object(class, "()V", ())?;
     let a = &c.attributes;
     item(env, out, &c.name, &m.package, a, &c.meta_data, flags)?;
-    env.set_field(out, "applicationInfo", application(env, app, flags)?)?;
+    env.set_field(out, "applicationInfo", application)?;
     java::set_text(env, out, "processName", Some(&c.process))?;
     java::set_text(env, out, "splitName", c.split.as_deref())?;
     env.set_field(out, "enabled", app.is_enabled(c))?;
@@ -487,7 +506,8 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
     java::set_text(env, out, "versionName", m.version_name.as_deref())?;
     env.set_field(out, "versionCode", m.version_code as i32)?;
     env.set_field(out, "versionCodeMajor", (m.version_code >> 32) as i32)?;
-    env.set_field(out, "applicationInfo", application(env, app, flags)?)?;
+    let own = application(env, app, flags)?;
+    env.set_field(out, "applicationInfo", own)?;
     env.set_field(out, "firstInstallTime", app.installed_at)?;
     env.set_field(out, "lastUpdateTime", app.installed_at)?;
     env.set_field(out, "installLocation", m.attributes.int(attr::INSTALL_LOCATION).unwrap_or(-1))?;
@@ -506,7 +526,7 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
     ] {
         let shown: Vec<_> = list.iter().filter(|c| app.is_enabled(c) || flags & get::DISABLED != 0).collect();
         if flags & flag != 0 && !shown.is_empty() {
-            env.set_field(out, field, java::array(env, class, shown, |c| component(env, app, c, flags))?)?;
+            env.set_field(out, field, java::array(env, class, shown, |c| component_in(env, app, own, c, flags))?)?;
         }
     }
     if flags & get::INSTRUMENTATION != 0 && !m.instrumentation.is_empty() {
@@ -518,9 +538,13 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
         let names: Vec<&str> = m.permissions.iter().map(|p| p.name.as_str()).collect();
         if !names.is_empty() {
             env.set_field(out, "requestedPermissions", env.new_string_array(&names)?)?;
-            // `REQUESTED_PERMISSION_REQUIRED` and `REQUESTED_PERMISSION_GRANTED`.
-            let states: Vec<i32> =
-                names.iter().map(|n| 1 | if app.has_permission(n) { 2 } else { 0 }).collect();
+            // `PackageInfo.REQUESTED_PERMISSION_*`: required, granted, implicit and never for a location.
+            let state = |p: &UsesPermission| {
+                1 | i32::from(app.has_permission(&p.name)) << 1
+                    | i32::from(p.implied) << 2
+                    | (p.flags & NEVER_FOR_LOCATION)
+            };
+            let states: Vec<i32> = m.permissions.iter().map(state).collect();
             env.set_field(out, "requestedPermissionsFlags", env.new_array_from(&states)?)?;
         }
         if !m.defined_permissions.is_empty() {

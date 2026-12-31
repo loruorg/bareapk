@@ -18,10 +18,6 @@ const ALLOWED: i32 = 0;
 
 struct Permissions(Arc<Session>);
 
-fn add(env: &Env, list: Ref, item: Ref) -> Result<(), Thrown> {
-    env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (item,)).map(drop)
-}
-
 impl Permissions {
     fn info(&self, env: &Env, name: String, _package: Ref, flags: i32) -> Result<Ref, Thrown> {
         let mut out = Ref::NULL;
@@ -65,7 +61,7 @@ impl Permissions {
         let out = env.new_object("java/util/ArrayList", "()V", ())?;
         self.each(env, |m| {
             for own in &m.permission_groups {
-                add(env, out, info::permission_group(env, &m.package, own, flags.into())?)?;
+                java::add(env, out, info::permission_group(env, &m.package, own, flags.into())?)?;
             }
             Ok(())
         })?;
@@ -79,7 +75,7 @@ impl Permissions {
         self.each(env, |m| {
             is_known |= m.permission_groups.iter().any(|g| Some(&g.name) == group.as_ref());
             for own in m.defined_permissions.iter().filter(|p| p.group == group) {
-                add(env, out, info::permission(env, &m.package, own, flags.into())?)?;
+                java::add(env, out, info::permission(env, &m.package, own, flags.into())?)?;
             }
             Ok(())
         })?;

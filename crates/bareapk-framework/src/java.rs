@@ -78,6 +78,11 @@ pub(crate) fn array<T>(
     refs.to_array(env.find_class(class)?)
 }
 
+/// Adds to a `java.util.List`.
+pub(crate) fn add(env: &Env, list: Ref, item: Ref) -> Result<(), Thrown> {
+    env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (item,)).map(drop)
+}
+
 /// A `ParceledListSlice`, in which services send long lists.
 pub(crate) fn slice(env: &Env, list: Ref) -> Result<Ref, Thrown> {
     env.new_object("android/content/pm/ParceledListSlice", "(Ljava/util/List;)V", (list,))

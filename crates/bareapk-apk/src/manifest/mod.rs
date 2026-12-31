@@ -18,13 +18,44 @@ use component::{Context, class_name, meta_data, process_name};
 const WHAT: &str = "manifest";
 
 /// A permission that the app asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UsesPermission {
     pub name: String,
     /// Newest platform that needs it.
     pub max_sdk: Option<i32>,
     /// `neverForLocation` and other flags.
     pub flags: i32,
+    /// Only a device with all of these features is asked.
+    pub features: Vec<String>,
+    /// A device with one of these features is not asked.
+    pub absent_features: Vec<String>,
+    /// The manifest does not name it. Another permission brings it.
+    pub implied: bool,
+}
+
+impl UsesPermission {
+    fn read(name: String, element: &Element) -> Self {
+        let a = &element.attributes;
+        let features = |id, tag| {
+            let children = element.children(tag).filter_map(|child| child.attributes.name(attr::NAME));
+            a.name(id).into_iter().chain(children).map(str::to_owned).collect()
+        };
+        Self {
+            name,
+            max_sdk: a.int(attr::MAX_SDK_VERSION).filter(|sdk| *sdk != 0),
+            flags: a.int(attr::USES_PERMISSION_FLAGS).unwrap_or(0),
+            features: features(attr::REQUIRED_FEATURE, "required-feature"),
+            absent_features: features(attr::REQUIRED_NOT_FEATURE, "required-not-feature"),
+            implied: false,
+        }
+    }
+
+    /// If a device is asked for it.
+    pub fn is_for(&self, sdk: i32, has_feature: impl Fn(&str) -> bool) -> bool {
+        self.max_sdk.is_none_or(|max| max >= sdk)
+            && self.features.iter().all(|name| has_feature(name))
+            && !self.absent_features.iter().any(|name| has_feature(name))
+    }
 }
 
 /// A permission, group or tree that the app defines.
@@ -105,6 +136,7 @@ pub struct Manifest {
     pub target_sdk: i32,
     pub max_sdk: Option<i32>,
     pub compile_sdk: i32,
+    /// Not all of them are for each device: see [`UsesPermission::is_for`].
     pub permissions: Vec<UsesPermission>,
     pub defined_permissions: Vec<Permission>,
     pub permission_groups: Vec<Permission>,
@@ -177,17 +209,20 @@ impl Manifest {
         Ok(out)
     }
 
+    /// The same permission can be there more than once, for different devices.
+    fn add_permission(&mut self, permission: UsesPermission) {
+        if !self.permissions.contains(&permission) {
+            self.permissions.push(permission);
+        }
+    }
+
     fn read_child(&mut self, element: &Element) {
         let a = &element.attributes;
         let name = || a.name(attr::NAME).map(str::to_owned);
         match element.name.as_str() {
             "uses-permission" | "uses-permission-sdk-23" | "uses-permission-sdk-m" => {
-                if let Some(name) = name()
-                    && !self.permissions.iter().any(|p| p.name == name)
-                {
-                    let max_sdk = a.int(attr::MAX_SDK_VERSION);
-                    let flags = a.int(attr::USES_PERMISSION_FLAGS).unwrap_or(0);
-                    self.permissions.push(UsesPermission { name, max_sdk, flags });
+                if let Some(name) = name() {
+                    self.add_permission(UsesPermission::read(name, element));
                 }
             }
             "permission" | "permission-tree" | "permission-group" => {
@@ -302,11 +337,7 @@ impl Manifest {
                 }
             }
         }
-        for permission in split.permissions {
-            if !self.permissions.iter().any(|p| p.name == permission.name) {
-                self.permissions.push(permission);
-            }
-        }
+        split.permissions.into_iter().for_each(|permission| self.add_permission(permission));
         for library in split.application.libraries {
             if !self.application.libraries.iter().any(|l| l.name == library.name) {
                 self.application.libraries.push(library);

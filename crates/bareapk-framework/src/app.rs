@@ -210,6 +210,8 @@ impl InstalledApp {
         for cookie in 2..=parts.len() {
             manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
         }
+        manifest.permissions =
+            permission::of_device(&manifest, image.api as i32, crate::services::package::has_feature);
         let label = manifest.application.attributes.text(bareapk_apk::manifest::attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
@@ -227,6 +229,7 @@ impl InstalledApp {
         for (name, decision) in &decisions.answers {
             if decision.granted {
                 granted.insert(name.clone());
+                granted.extend(permission::brought_by(name, manifest.target_sdk));
             } else {
                 granted.remove(name);
             }
@@ -319,6 +322,7 @@ impl InstalledApp {
             let mut all = self.granted.write();
             if granted {
                 all.insert(name.clone());
+                all.extend(permission::brought_by(&name, self.manifest.target_sdk));
             } else {
                 all.remove(&name);
             }
