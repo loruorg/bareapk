@@ -1,0 +1,40 @@
+Shortcuts: opened with MAIN
+Shortcuts: kept
+Shortcuts: manifest note New note, Write a new note 2 {android.shortcut.conversation} true
+Shortcuts: set true
+Shortcuts: set 0 The two 1 The one 2 The three
+Shortcuts: added 0 The four 1 The two 2 The one 3 The three
+Shortcuts: updated 0 Third 1 The four 2 The two 3 The one
+Shortcuts: pushed 0 The five 1 Third 2 The four 3 The two 4 The one
+Shortcuts: removed 0 The five 1 Third 2 The two
+Shortcuts: manifest: IllegalArgumentException Manifest shortcut ID=note may not be manipulated via APIs
+Shortcuts: activity: IllegalStateException Cannot publish shortcut: activity ComponentInfo{com.bareapk.shortcuts/com.bareapk.shortcuts.Note} is not main activity
+Shortcuts: label: IllegalArgumentException Short label must be provided
+Shortcuts: many: IllegalArgumentException Max number of dynamic shortcuts exceeded
+Shortcuts: full 14 last many12
+Shortcuts: done 0 The chat
+> {"request": "shortcuts"}
+< "items":[{"id":"note","label":"New note","long_label":"Write a new note"},{"id":"chat","label":"The chat","long_label":null}]
+> {"request": "icon", "size": 8, "shortcut": "chat"}
+< "width":8,"height":8} [255, 0, 0, 255]
+> {"request": "open_shortcut", "id": "chat"}
+< done
+Shortcuts: note android.intent.action.EDIT chat
+> {"request": "open_shortcut", "id": "note"}
+< done
+Shortcuts: note android.intent.action.INSERT yellow
+> {"request": "shell", "command": "input keyevent BACK"}
+< "code":0
+Shortcuts: opened with VIEW
+> {"request": "shell", "command": "pm install -r $(pm path com.bareapk.shortcuts | cut -d: -f2)"}
+< "code":0
+Shortcuts: opened with MAIN
+Shortcuts: kept 0 The chat
+> {"request": "icon", "size": 8, "shortcut": "chat"}
+< "width":8,"height":8} [255, 0, 0, 255]
+> {"request": "set_locale", "locale": "de"}
+< done
+Shortcuts: opened with MAIN
+Shortcuts: kept 0 The chat
+> {"request": "shortcuts"}
+< "items":[{"id":"note","label":"Neue Notiz","long_label":"Eine neue Notiz schreiben"},{"id":"chat","label":"The chat","long_label":null}]

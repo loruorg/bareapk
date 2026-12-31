@@ -4,17 +4,19 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
 use bareapk_native::Jni;
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::app::InstalledApp;
 use crate::device::Device;
-use crate::launch::{Begin, Waiting};
+use crate::instrument::Tests;
+use crate::launch::{Begin, Cause, Waiting};
+use crate::timeline::Timeline;
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
@@ -25,13 +27,31 @@ pub(crate) struct Update {
     pub version: String,
 }
 
+/// Another app that this one brings. It needs a session of its own.
+#[derive(Clone, Debug)]
+pub(crate) struct Other {
+    /// Copies in the profile, for the host.
+    pub files: Vec<PathBuf>,
+    pub package: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Prepared {
+    Update(Update),
+    Other(Other),
+}
+
 /// Puts another version in the place of the app. The session does not know who can do that.
 pub(crate) trait Updater: Send + Sync {
     /// Checks files of the device and keeps copies. An error has the form of the package manager.
-    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String>;
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Prepared, String>;
 
     /// Ends this process and starts the new version. All threads that run Java code stop, so none of them can call it.
     fn run(&self, update: Update) -> Result<(), String>;
+
+    /// Ends the process of this session and starts the app as from the home screen.
+    fn restart(&self, own: &Session) -> Result<(), String>;
 }
 
 pub(crate) struct Session {
@@ -43,17 +63,42 @@ pub(crate) struct Session {
     pub waiting: Mutex<Option<Waiting>>,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
-    pub app: InstalledApp,
+    pub app: Arc<InstalledApp>,
+    /// What tools installed beside the app.
+    beside: RwLock<Vec<Arc<InstalledApp>>>,
+    /// What this process runs in place of the app's first activity.
+    pub tests: Option<Tests>,
     pub device: Device,
     pub os: Arc<Os>,
     pub log: Arc<Log>,
-    pub start: Instant,
+    pub timeline: Arc<Timeline>,
+    disabled_changes: OnceLock<Vec<i64>>,
+    shell_rights: RwLock<ShellRights>,
     /// What must stop with the session.
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
     updater: OnceLock<Box<dyn Updater>>,
+}
+
+/// The permissions of the shell that a test has taken for its process.
+#[derive(Default)]
+pub(crate) enum ShellRights {
+    #[default]
+    None,
+    Some(Vec<String>),
+    All,
+}
+
+impl ShellRights {
+    fn cover(&self, permission: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Some(names) => names.iter().any(|name| name == permission),
+            Self::All => true,
+        }
+    }
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -65,37 +110,107 @@ impl Session {
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
         app: InstalledApp,
+        beside: Vec<InstalledApp>,
         device: Device,
         os: Arc<Os>,
         begin: Option<Begin>,
+        timeline: Arc<Timeline>,
     ) -> Arc<Self> {
-        let is_update = begin.as_ref().is_some_and(|b| b.waiting.is_none());
-        let (log, waiting) = match begin {
-            Some(begin) => (begin.log, begin.waiting),
+        let (log, cause) = match begin {
+            Some(begin) => (begin.log, begin.cause),
             None => {
                 let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
-                (Arc::new(new), None)
+                (Arc::new(new), Cause::Restart)
             }
         };
-        let main = &app.manifest.application.process;
-        let process = waiting.as_ref().map_or_else(|| main.clone(), |w| w.process.clone());
+        let is_update = matches!(cause, Cause::Update);
+        let mut process = app.manifest.application.process.clone();
+        let (mut waiting, mut tests) = (None, None);
+        match cause {
+            Cause::Activity(activity) => {
+                process.clone_from(&activity.process);
+                waiting = Some(activity);
+            }
+            Cause::Tests(new) => {
+                if let Some(target) = beside.iter().find(|b| b.package() == new.target) {
+                    process.clone_from(&target.manifest.application.process);
+                }
+                tests = Some(new);
+            }
+            Cause::Update | Cause::Restart => {}
+        }
         Arc::new(Self {
             options,
             host,
             process,
             waiting: Mutex::new(waiting),
             is_update,
-            app,
+            app: Arc::new(app),
+            beside: RwLock::new(beside.into_iter().map(Arc::new).collect()),
+            tests,
             device,
             os,
             log,
-            start: Instant::now(),
+            timeline,
+            disabled_changes: OnceLock::new(),
+            shell_rights: RwLock::default(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             jni: OnceLock::new(),
             updater: OnceLock::new(),
         })
+    }
+
+    /// The app, followed by the packages beside it.
+    pub fn packages(&self) -> Vec<Arc<InstalledApp>> {
+        std::iter::once(&self.app).chain(&*self.beside.read()).cloned().collect()
+    }
+
+    pub fn package(&self, name: &str) -> Option<Arc<InstalledApp>> {
+        if name == self.app.package() {
+            return Some(self.app.clone());
+        }
+        self.beside.read().iter().find(|b| b.package() == name).cloned()
+    }
+
+    /// If the process may do something: its packages share a user, and so their permissions.
+    pub fn may(&self, permission: &str) -> bool {
+        self.shell_rights.read().cover(permission)
+            || self.packages().iter().any(|app| app.has_permission(permission))
+    }
+
+    pub fn set_shell_rights(&self, rights: ShellRights) {
+        *self.shell_rights.write() = rights;
+    }
+
+    /// Adds a package beside the app, in the place of its older version.
+    pub fn add_package(&self, new: InstalledApp) {
+        self.remove_package(new.package());
+        self.beside.write().push(Arc::new(new));
+    }
+
+    pub fn remove_package(&self, name: &str) {
+        self.beside.write().retain(|b| b.package() != name);
+    }
+
+    /// The package that this process started with: that of the app, or the one that the tests are for.
+    pub fn first_package(&self) -> Arc<InstalledApp> {
+        self.tests.as_ref().and_then(|t| self.package(&t.target)).unwrap_or_else(|| self.app.clone())
+    }
+
+    /// Changes of the platform that are off for the app. The first call reads them from files.
+    pub fn disabled_changes(&self) -> &[i64] {
+        self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+    }
+
+    /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
+    pub fn runs(&self, process: &str) -> bool {
+        let package = process.split(':').next().unwrap_or_default();
+        process == self.process
+            || process == crate::system::PACKAGE
+            || self.tests.is_some() && process == self.app.manifest.application.process
+            || self.beside.read().iter().any(|b| b.package() == package)
     }
 
     /// Writes an error of Rust code into the log of the app.
@@ -167,6 +282,9 @@ impl Session {
     /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Relaxed);
+        if let Some(tests) = &self.tests {
+            tests.crashed();
+        }
         self.end(ExitReason::Stopped);
     }
 
@@ -184,8 +302,13 @@ impl Session {
         updater.ok_or_else(|| "INSTALL_FAILED_INTERNAL_ERROR: this session cannot replace its app".into())
     }
 
-    pub fn prepare_update(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
-        self.updater()?.prepare(files, downgrade)
+    pub fn prepare_install(&self, files: &[String]) -> Result<Prepared, String> {
+        self.updater()?.prepare(files, false)
+    }
+
+    /// Starts the app again after its tests have ended.
+    pub fn restart(&self) -> Result<(), String> {
+        self.updater()?.restart(self)
     }
 
     pub fn run_update(&self, update: Update) -> Result<(), String> {

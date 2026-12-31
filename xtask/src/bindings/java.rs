@@ -89,6 +89,7 @@ pub fn actions(api: &Api) -> String {
             Output::View => ("View", "return View.read(", ")"),
             Output::Views => ("List<View>", "return Json.list(", ", View::read)"),
             Output::Notifications => ("List<Notification>", "return Json.list(", ", Notification::read)"),
+            Output::Shortcuts => ("List<Shortcut>", "return Json.list(", ", Shortcut::read)"),
             Output::LogLines => ("List<LogLine>", "return Json.list(", ", LogLine::read)"),
             Output::Clipboard => ("String", "return Json.text(", ", \"text\")"),
             Output::Shell => ("ShellResult", "return ShellResult.read(", ")"),

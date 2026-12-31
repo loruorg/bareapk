@@ -106,7 +106,7 @@ pub enum Event {
     },
     /// The first complete picture of the app is on the screen.
     FirstFrame {
-        /// Milliseconds since the session began.
+        /// Milliseconds since somebody asked for the app, see [`SessionOptions::asked_at`](crate::SessionOptions::asked_at).
         after_ms: u64,
     },
     /// The visible activity changed.
@@ -126,6 +126,11 @@ pub enum Event {
         /// How many there are now.
         count: u32,
     },
+    /// The app offers other shortcuts now. The list can be read with a request.
+    Shortcuts {
+        /// How many there are now.
+        count: u32,
+    },
     /// The app wants another program to open an address.
     OpenUrl {
         /// The address.
@@ -135,6 +140,18 @@ pub enum Event {
     OpenApp {
         /// An APK, or an archive with split APKs.
         path: PathBuf,
+    },
+    /// The app installs another app, and a person has agreed. Each session runs one app, so the host starts another session, or
+    /// does what it wants with the files. It answers with [`Request::InstallAnswer`](crate::Request::InstallAnswer).
+    InstallApp {
+        /// Names the question in the answer.
+        number: u32,
+        /// The base APK, followed by its split APKs. They are copies, which belong to the host now.
+        files: Vec<PathBuf>,
+        /// Package name.
+        package: String,
+        /// Name that a person sees.
+        label: String,
     },
     /// The screen has another size now.
     Resized {

@@ -150,6 +150,18 @@ fn tokens(line: &str) -> Vec<&str> {
     out
 }
 
+impl Entry {
+    /// A key that names no character for telephone numbers has the digit that it types, or else such a sign.
+    fn find_number(&mut self) {
+        let typed = || self.behaviors.iter().rev().filter_map(|b| char::from_u32(b.character.into()));
+        if self.number == 0 {
+            let digit = typed().find(char::is_ascii_digit);
+            let sign = || typed().find(|c| "()#*-+,.':;/".contains(*c));
+            self.number = digit.or_else(sign).map_or(0, |c| c as u16);
+        }
+    }
+}
+
 impl KeyMap {
     /// Reads a `.kcm` file. Lines that make no sense are left out.
     pub fn parse(text: &str) -> KeyMap {
@@ -164,7 +176,9 @@ impl KeyMap {
                     out.keys.insert(code, Entry::default());
                 }
             } else if line == "}" {
-                key = None;
+                if let Some(entry) = key.take().and_then(|k| out.keys.get_mut(&k)) {
+                    entry.find_number();
+                }
             } else if let (Some((names, value)), Some(entry)) =
                 (line.split_once(':'), key.and_then(|k| out.keys.get_mut(&k)))
             {
@@ -315,6 +329,7 @@ key NUMPAD_ENTER {
         assert_eq!([of(ALT), of(CTRL)], ['ç', '\0']);
         assert_eq!((map.label(29), map.number(29)), (65, 50));
         assert_eq!(map.character(10, SHIFT), 35);
+        assert_eq!((map.number(10), map.number(111)), (51, 0));
         assert_eq!(map.fallback(111, ALT | ALT_LEFT | SHIFT), Some((3, ALT_LEFT | SHIFT)));
         assert_eq!(map.fallback(111, 0), None);
         assert_eq!((map.character(160, 0), map.fallback(160, 0)), (10, Some((66, 0))));

@@ -153,6 +153,23 @@ pub(crate) fn for_each(
     (0..count).try_for_each(|n| each(env.call(list, "get", "(I)Ljava/lang/Object;", (n,))?))
 }
 
+/// Runs `each` for the keys and values of a `java.util.Map`.
+pub(crate) fn for_each_entry(
+    env: &Env,
+    map: Ref,
+    mut each: impl FnMut(Ref, Ref) -> Result<(), Thrown>,
+) -> Result<(), Thrown> {
+    let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
+    // Some maps of the platform cannot give their entries as an array.
+    let iterator: Ref = env.call(entries, "iterator", "()Ljava/util/Iterator;", ())?;
+    while env.call::<bool>(iterator, "hasNext", "()Z", ())? {
+        let entry: Ref = env.call(iterator, "next", "()Ljava/lang/Object;", ())?;
+        let key: Ref = env.call(entry, "getKey", "()Ljava/lang/Object;", ())?;
+        each(key, env.call(entry, "getValue", "()Ljava/lang/Object;", ())?)?;
+    }
+    Ok(())
+}
+
 /// The text of a `CharSequence` or any other object, or None for null.
 pub(crate) fn string(env: &Env, object: Ref) -> Result<Option<String>, Thrown> {
     if object.is_null() {

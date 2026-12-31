@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use bareapk_os::Os;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
@@ -13,8 +14,12 @@ const COUNT: usize = 23;
 /// Places of the times that the drawing thread adds, in nanoseconds.
 const SYNC: std::ops::RangeInclusive<usize> = 12..=13;
 const DRAW: usize = 14;
-const SWAP: std::ops::RangeInclusive<usize> = 15..=16;
-const DONE: std::ops::RangeInclusive<usize> = 19..=22;
+const SWAP: usize = 15;
+const FRAME_DONE: usize = 16;
+/// The work for which a phone has a graphics card: the pixels.
+const PIXELS_DONE: usize = 19;
+const SHOWN: std::ops::RangeInclusive<usize> = 20..=21;
+const PIXELS_BEGIN: usize = 22;
 /// Frames that an observer may be late.
 const MOST: usize = 10;
 
@@ -52,10 +57,20 @@ impl Times {
         self.0[DRAW] = env.vm().os().monotonic_nanos();
     }
 
-    pub fn drawn(&mut self, env: &Env) {
-        let now = env.vm().os().monotonic_nanos();
-        self.0[SWAP].fill(now);
-        self.0[DONE].fill(now);
+    pub fn begin_pixels(&mut self, os: &Os) {
+        self.0[PIXELS_BEGIN] = os.monotonic_nanos();
+    }
+
+    /// The pixels are there, and go to the screen now.
+    pub fn end_pixels(&mut self, os: &Os) {
+        let now = os.monotonic_nanos();
+        (self.0[PIXELS_DONE], self.0[SWAP]) = (now, now);
+    }
+
+    pub fn shown(&mut self, os: &Os) {
+        let now = os.monotonic_nanos();
+        self.0[FRAME_DONE] = now;
+        self.0[SHOWN].fill(now);
     }
 }
 

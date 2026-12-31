@@ -174,7 +174,7 @@ impl Space {
             fixed: OnceLock::new(),
             shared,
             mapped: Mutex::default(),
-            images: Mutex::new(image.and_then(|i| mapped(base, i)).into_iter().collect()),
+            images: Mutex::new(image.map(|i| mapped(base, i)).into_iter().collect()),
             changes: AtomicU32::new(1),
             usable: Mutex::default(),
         };
@@ -238,7 +238,7 @@ impl Space {
         for s in &image.head.sections {
             self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
         }
-        self.images().extend(mapped(self.base, image));
+        self.images().push(mapped(self.base, image));
         self.note_change();
         Ok(())
     }
@@ -304,11 +304,14 @@ impl Space {
     /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
     pub fn usable_parts(&self) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
-        let part = |from, to| bareapk_mem::writable_parts(self.at(from) as usize, (to - from) as usize);
         let changes = self.changes.load(Acquire);
         let mut usable = self.usable.lock().unwrap_or_else(|e| e.into_inner());
         if usable.0 != changes {
-            let parts = [part(META_START, end), part(CELLS_START, CELLS_END)].concat();
+            // One question for both, because the answer lists all of the process.
+            let len = (CELLS_END - META_START) as usize;
+            let mut parts = bareapk_mem::writable_parts(self.at(META_START) as usize, len);
+            let (end, cells) = (self.at(end) as usize, self.at(CELLS_START) as usize);
+            parts.retain(|(start, _)| *start < end || *start >= cells);
             *usable = (changes, parts);
         }
         usable.1.clone()
@@ -550,11 +553,11 @@ impl Drop for Space {
     }
 }
 
-/// Where the sections of an image are. None if the system has no more descriptors, which costs only memory.
-fn mapped(base: *mut u8, image: &ImageFile) -> Option<Mapped> {
+/// Where the sections of an image are.
+fn mapped(base: *mut u8, image: &ImageFile) -> Mapped {
     let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
     let parts = image.head.sections.iter().filter(|s| s.length > 0).map(part).collect();
-    Some(Mapped { file: image.file.try_clone().ok()?, parts })
+    Mapped { file: image.file.try_clone().ok(), parts }
 }
 
 /// Opens a part of the range for memory, but not the place for the objects of an app. A file can go there later.

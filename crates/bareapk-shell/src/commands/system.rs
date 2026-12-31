@@ -251,7 +251,7 @@ pub(super) fn mount(env: &mut Env, _arguments: &[String]) -> Done {
     }
 }
 
-/// A process of the device: the app is the only one.
+/// A process of the device. At each time an app has one, which can also belong to another package, such as tests.
 struct Process {
     pid: i32,
     uid: u32,
@@ -259,8 +259,8 @@ struct Process {
 }
 
 fn processes(env: &Env) -> Vec<Process> {
-    let app = env.device.app();
-    vec![Process { pid: env.os().getpid(), uid: app.uid, name: app.package }]
+    let os = env.os();
+    vec![Process { pid: os.getpid(), uid: env.device.app().uid, name: os.process_name() }]
 }
 
 pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
@@ -599,17 +599,17 @@ pub(super) fn top(env: &mut Env, arguments: &[String]) -> Done {
     let turns = options.number(env, "top", 'n', if options.has('b') { 1 } else { 3 })?.max(1);
     let wait = options.value('d').and_then(duration).unwrap_or(Duration::from_secs(3));
     let cpu = |env: &Env| match env.device.ask(Request::Stats) {
-        Ok((bareapk_control::Reply::Stats(stats), _)) => stats,
-        _ => bareapk_control::Stats::default(),
+        Ok((bareapk_control::Reply::Stats(stats), _)) => (stats.cpu_ms, stats.uptime_ms),
+        _ => (0, 0),
     };
     let mut before = cpu(env);
     for turn in 0..turns {
         std::thread::sleep(if turn == 0 { Duration::from_millis(200) } else { wait });
         env.check()?;
-        let stats = cpu(env);
-        let passed = stats.uptime_ms.saturating_sub(before.uptime_ms).max(1);
-        let used = stats.cpu_ms.saturating_sub(before.cpu_ms) as f64 * 100.0 / passed as f64;
-        before = stats;
+        let (cpu_ms, uptime_ms) = cpu(env);
+        let passed = uptime_ms.saturating_sub(before.1).max(1);
+        let used = cpu_ms.saturating_sub(before.0) as f64 * 100.0 / passed as f64;
+        before = (cpu_ms, uptime_ms);
         let (info, memory) = (env.os().sysinfo(), env.os().memory_use());
         let mut out = String::from("Tasks: 1 total,   1 running,   0 sleeping,   0 stopped,   0 zombie\n");
         out += &format!(
@@ -621,7 +621,7 @@ pub(super) fn top(env: &mut Env, arguments: &[String]) -> Done {
         out += "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS\n";
         for p in processes(env) {
             let share = memory.resident as f64 * 100.0 / info.total_ram.max(1) as f64;
-            let seconds = stats.cpu_ms as f64 / 1000.0;
+            let seconds = cpu_ms as f64 / 1000.0;
             out += &format!(
                 "{:>5} {:<12} 10 -10 {:>4} {:>4}    0 S {used:>5.1} {share:>5.1} {:>3}:{:05.2} {}\n",
                 p.pid,

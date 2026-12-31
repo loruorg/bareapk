@@ -523,6 +523,43 @@ public abstract class Actions {
         act("dismiss_notification", arguments);
     }
 
+    /** What the app offers to open from outside, as a phone shows it when a person presses the icon of the app. */
+    public List<Shortcut> shortcuts() {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        return Json.list(act("shortcuts", arguments), Shortcut::read);
+    }
+
+    /** Opens a shortcut of the app. `shortcuts` lists them. */
+    public void openShortcut(String id) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("id", id);
+        act("open_shortcut", arguments);
+    }
+
+    /** Optional arguments of {@code answerInstall}. */
+    public static final class AnswerInstallOptions {
+        final Map<String, Object> values = new LinkedHashMap<>();
+
+        /** Why the other app is not installed. Without it, it is. */
+        public AnswerInstallOptions error(String error) {
+            values.put("error", error);
+            return this;
+        }
+    }
+
+    /** Tells the app how the installation of another app has ended, after the event `install_app`. */
+    public void answerInstall(int number) {
+        answerInstall(number, new AnswerInstallOptions());
+    }
+
+    /** Tells the app how the installation of another app has ended, after the event `install_app`. */
+    public void answerInstall(int number, AnswerInstallOptions options) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("number", number);
+        arguments.putAll(options.values);
+        act("answer_install", arguments);
+    }
+
     /** Optional arguments of {@code logs}. */
     public static final class LogsOptions {
         final Map<String, Object> values = new LinkedHashMap<>();
