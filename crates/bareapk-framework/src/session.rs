@@ -183,6 +183,12 @@ impl Session {
         let _ = self.trial.set(trial);
     }
 
+    pub fn end_trial(&self, has_crashed: bool) {
+        if let Some(trial) = self.trial.get() {
+            trial.end(has_crashed);
+        }
+    }
+
     pub fn network(&self) -> Network {
         self.network.read().clone()
     }
@@ -298,9 +304,7 @@ impl Session {
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
             // The host can end the process when it hears of the end.
-            if let Some(trial) = self.trial.get() {
-                trial.end(is_crash(&reason));
-            }
+            self.end_trial(is_crash(&reason));
             self.stop_helpers();
             self.host.event(Event::Ended(reason));
         }

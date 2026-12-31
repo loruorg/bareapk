@@ -346,7 +346,9 @@ pub(crate) fn start(
     let _ = give.send(session.clone());
     // This thread has time until the runtime is ready.
     session.disabled_changes();
-    let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    let running = told.recv().map_err(|_| internal("the runtime ended while it started")).flatten();
+    // A broken image can be the reason.
+    let (vm, keeper) = running.inspect_err(|_| session.end_trial(true))?;
     // The first text needs this, and this thread has nothing else to do.
     crate::natives::text::prepare(&vm);
     Ok(Started { session, vm, keeper })
