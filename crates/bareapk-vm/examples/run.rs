@@ -46,6 +46,14 @@ fn natives() -> Registry {
     registry
         .class("android/os/SystemClock")
         .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
+    registry.class("android/util/Log").method("isLoggable", "(Ljava/lang/String;I)Z", |_: &Env, _: Ref, level: i32| level > 3).method(
+        "println_native",
+        "(IILjava/lang/String;Ljava/lang/String;)I",
+        |_: &Env, _: i32, _: i32, tag: Option<String>, text: Option<String>| {
+            eprintln!("{}: {}", tag.unwrap_or_default(), text.unwrap_or_default());
+            0
+        },
+    );
     // Libraries of tests ask what device this is.
     let property = |env: &Env, name: &str| env.vm().os().property(name).filter(|value| !value.is_empty());
     registry
