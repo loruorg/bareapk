@@ -8,7 +8,7 @@ The package is in no registry yet. Build it in this folder with `npm install && 
 
 ```js
 import { writeFile } from "node:fs/promises";
-import { Runtime } from "bareapk";
+import { Runtime } from "@bareapk/bareapk";
 
 const runtime = new Runtime();
 const app = await runtime.start("notes.apk");
