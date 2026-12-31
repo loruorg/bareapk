@@ -127,19 +127,19 @@ impl TestApp {
             ..view("android.widget.TextView", "line", at)
         });
         let children = [
-                ViewNode { text: Some("Test app".into()), ..view("android.widget.TextView", "title", TITLE) },
-                ViewNode {
-                    text: (!state.text.is_empty()).then(|| state.text.clone()),
-                    hint: Some("Type here".into()),
-                    editable: true,
-                    focused: true,
-                    ..view("android.widget.EditText", "field", FIELD)
-                },
-                ViewNode {
-                    text: Some(format!("Taps: {}", state.taps)),
-                    clickable: true,
-                    ..view("android.widget.Button", "count", BUTTON)
-                },
+            ViewNode { text: Some("Test app".into()), ..view("android.widget.TextView", "title", TITLE) },
+            ViewNode {
+                text: (!state.text.is_empty()).then(|| state.text.clone()),
+                hint: Some("Type here".into()),
+                editable: true,
+                focused: true,
+                ..view("android.widget.EditText", "field", FIELD)
+            },
+            ViewNode {
+                text: Some(format!("Taps: {}", state.taps)),
+                clickable: true,
+                ..view("android.widget.Button", "count", BUTTON)
+            },
         ];
         ViewNode {
             children: children.into_iter().chain(line).collect(),

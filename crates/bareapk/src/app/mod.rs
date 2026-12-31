@@ -11,9 +11,9 @@ use std::{
 };
 
 use bareapk_control::{
-    Bounds, Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine, MemoryReport,
-    NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, Theme,
-    ViewNode,
+    Bounds, Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine,
+    MemoryReport, NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo,
+    Stats, Theme, ViewNode,
 };
 
 pub use self::element::Element;
