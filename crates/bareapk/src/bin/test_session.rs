@@ -46,7 +46,8 @@ fn start(mut options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<d
     if options.apks[0].extension().is_none_or(|kind| kind != "apk") {
         return Err(Failure::new(FailureKind::InvalidRequest, "the file is not an APK"));
     }
-    if let Some(window) = host.window() {
+    let window = host.window();
+    if let Some(window) = &window {
         let display = &mut options.display;
         (display.width, display.height, display.density) = (window.width, window.height, window.density);
     }
@@ -67,7 +68,10 @@ fn start(mut options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<d
     app.host.event(Event::Started { package: "com.bareapk.test".into() });
     app.host.event(Event::Activity { name: "com.bareapk.test.MainActivity".into() });
     app.log("started");
-    app.log(&format!("density {density}"));
+    // The tests of the languages count the lines of an app without a window.
+    if window.is_some() {
+        app.log(&format!("density {density}"));
+    }
     app.draw();
     app.host.event(Event::FirstFrame { after_ms: 0 });
     Ok(app)
