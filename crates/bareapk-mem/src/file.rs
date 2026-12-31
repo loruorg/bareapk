@@ -68,12 +68,12 @@ impl Drop for MappedFile {
     }
 }
 
-#[cfg(not(target_os = "unknown"))]
+#[cfg(not(target_family = "wasm"))]
 pub use clean::{
     add as note_file_pages, is_in_file, release_files, release_pages, remove as forget_file_pages,
 };
 
-#[cfg(not(target_os = "unknown"))]
+#[cfg(not(target_family = "wasm"))]
 mod clean {
     use std::sync::{Mutex, PoisonError};
 
