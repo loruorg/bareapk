@@ -1,10 +1,14 @@
 ---
 import { cube } from "../data/cube";
+import { takesFiles } from "../demo/mode";
+import { offer } from "../demo/pack";
 
 interface Props {
   standIn: boolean;
 }
 const { standIn } = Astro.props;
+const files = takesFiles || standIn;
+const pack = standIn ? undefined : offer(cube.id);
 ---
 
 <div class="demo" id="demo" data-stand-in={standIn} hidden>
@@ -17,10 +21,16 @@ const { standIn } = Astro.props;
   <p role="status" data-demo="say"></p>
   <a class="plain" href="/docs/install" data-demo="install" hidden>Install BareAPK</a>
   <p data-demo="own">
-    <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle under the {cube.license} license. Or{" "}
-    <button class="plain" type="button" data-demo="choose">open an APK of yours</button><span class="drop">, or drop it on this page</span>.
+    <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle under the{" "}
+    {cube.license} license.
+    {files && (
+      <>
+        Or <button class="plain" type="button" data-demo="choose">open an APK of yours</button><span class="drop">, or drop it on this page</span>.
+      </>
+    )}
   </p>
-  <input type="file" accept=".apk,application/vnd.android.package-archive" data-demo="file" hidden />
+  {pack && <p data-demo="papers"><a href="/licenses">Licenses and sources</a> of the files that it loads</p>}
+  {files && <input type="file" accept=".apk,application/vnd.android.package-archive" data-demo="file" hidden />}
 </div>
 
 <style>

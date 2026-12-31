@@ -1,0 +1,59 @@
+---
+import { cube } from "../data/cube";
+import { site } from "../data/site";
+import { FOLDER, offer } from "../demo/pack";
+import Base from "../layouts/Base.astro";
+
+const pack = offer(cube.id);
+const titles: Record<string, string> = {
+  "platform.md": "What the platform files are and how they are made",
+  "base.txt": "Android framework",
+  "libcore.txt": "Core classes of Android",
+  "core-sources.tar.gz": "Source code of the core classes",
+  "icu.txt": "ICU, for languages and regions",
+  "noto.txt": "Noto, the fonts for other scripts",
+  "roboto.txt": "Roboto, the font",
+  "timezone.txt": "Time zones",
+};
+const papers = (pack?.papers ?? []).map(({ name, url, size }) => {
+  const file = name.replace(/^.*\//, "");
+  return { href: FOLDER + url, title: titles[file] ?? file, size };
+});
+const kilobytes = (size: number) => (size < 1e6 ? `${Math.ceil(size / 1000)} KB` : `${(size / 1e6).toFixed(1)} MB`);
+---
+
+<Base
+  title="Licenses of the demo - BareAPK"
+  description="Licenses and source code of the app and of the Android files that the demo on bareapk.com loads into the browser."
+  reading
+>
+  <article class="text page">
+    <h1>Licenses of the demo</h1>
+    <p>
+      The demo on the <a href="/">start page</a> loads three things into your browser: BareAPK, one app, and files of Android.
+    </p>
+    <h2>BareAPK</h2>
+    <p>
+      Apache-2.0. The <a href={`${site.repo}/blob/main/LICENSE`}>license</a>, the{" "}
+      <a href={`${site.repo}/blob/main/NOTICE`}>notices</a> and the <a href={site.repo}>source code</a> are on GitHub.
+    </p>
+    <h2>{cube.name}</h2>
+    <p>
+      {cube.name} {cube.version} is the unchanged release of its maker, under the{" "}
+      {pack?.app.license ? <a href={FOLDER + pack.app.license}>{cube.license} license</a> : `${cube.license} license`}. Its{" "}
+      <a href={cube.source}>source code</a> is on GitHub.
+    </p>
+    <h2>Android files</h2>
+    <p>They come from the Android Open Source Project, and not from Google's packages for phones or emulators.</p>
+    <ul>
+      {papers.map(({ href, title, size }) => <li><a href={href}>{title}</a>, {kilobytes(size)}</li>)}
+    </ul>
+  </article>
+</Base>
+
+<style>
+  .page {
+    max-width: calc(50rem + 2 * var(--gutter));
+    padding: 2rem var(--gutter) 5rem;
+  }
+</style>
