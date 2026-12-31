@@ -11,6 +11,8 @@ pub enum Error {
     NotFound { what: &'static str, name: String },
     /// The data is well formed, but uses something that this crate does not read.
     Unsupported { what: &'static str, detail: String },
+    /// The app comes in several APKs, and not all that it needs are there.
+    MissingSplit { package: String },
     /// A signature or digest does not match the contents.
     Signature { scheme: &'static str, detail: String },
 }
@@ -46,6 +48,11 @@ impl fmt::Display for Error {
             Self::Malformed { what, detail } => write!(f, "damaged {what}: {detail}"),
             Self::NotFound { what, name } => write!(f, "no {what} named {name}"),
             Self::Unsupported { what, detail } => write!(f, "unsupported {what}: {detail}"),
+            Self::MissingSplit { package } => write!(
+                f,
+                "{package} is split into several APKs, and some of them are missing. Open all of them together, or the archive \
+                 that has them (.apks, .xapk or .apkm)"
+            ),
             Self::Signature { scheme, detail } => write!(f, "signature {scheme}: {detail}"),
         }
     }

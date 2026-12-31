@@ -37,4 +37,5 @@ The demo has the same classes in other files: those that its apps use in framewo
 all others in rest/. Code that these apps do not run is in the folders framework/*.dex.parts, and zeros are in its place.
 
 The settings java/security/security.properties are changed: they name only providers whose classes are there, so the line for
-com.android.org.bouncycastle.jce.provider.BouncyCastleProvider is left out, and JSSEProvider has its number.
+com.android.org.bouncycastle.jce.provider.BouncyCastleProvider is left out, and JSSEProvider has its number. The usual type of
+key stores is AndroidKeyStore, because BKS belongs to that provider.
