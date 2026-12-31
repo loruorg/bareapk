@@ -374,6 +374,14 @@ The sounds for calls, messages and alarms are computed when somebody asks for th
 shared storage (`Os::storage_changes`), so the app sees a new file at once. What other programs of the computer change is seen
 after 1.5 seconds. While a file is pending, the app says what it is. After that only the file says it.
 
+`ContactsContract` has an entry for each account that knows a person (`raw_contacts`). `services/provider/contacts/people.rs`
+joins the entries that an app calls one person, and those of the same name in different accounts. The table `people` keeps
+what a list and a search need, so both read one row for each person. The operations of `applyBatch` are one transaction
+(`Store::change`): when one fails, none of them has happened.
+
+The device never sleeps by itself. A tester can ask for it with `cmd deviceidle force-idle` (`services/idle.rs`). Alarms that
+do not ask for it wait then until `cmd deviceidle unforce`.
+
 The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
 windows (`bars.rs`). Their buttons send the keys for back and home.
 

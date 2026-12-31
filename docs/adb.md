@@ -43,6 +43,16 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
 file and text commands.
 
+These commands show what the app does in a state that is rare on your desk:
+
+| Command | |
+|---|---|
+| `cmd deviceidle force-idle`, `unforce` | the device sleeps, so most alarms wait, and it wakes up again |
+| `cmd notification allow_dnd <package>` | the app may switch Do not disturb on and off, as a person can allow in the settings |
+| `cmd notification set_dnd priority`, `off` | Do not disturb is on or off |
+| `dumpsys battery set level 5` | the battery is nearly empty |
+| `cmd appops set <package> <operation> ignore` | an operation such as `CAMERA` gives nothing |
+
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
 A debugger attaches to the only process of the device, also when the app is not debuggable:
