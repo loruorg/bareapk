@@ -683,7 +683,13 @@ impl Heap {
         if size > BLOCK {
             return None;
         }
-        if size > b.immortal.1 - b.immortal.0 {
+        // The part for an app has many blocks in a row, and no object may lie in two of them: whoever looks for the object at a
+        // place, such as that of a static field, goes back to the start of the block and not further.
+        let rest = BLOCK - b.immortal.0 % BLOCK;
+        if size > rest {
+            b.immortal.0 += rest;
+        }
+        if b.immortal.0 + size > b.immortal.1 {
             let block = self.clean_block(&mut b)?;
             self.set_state(block, BlockState::Immortal);
             b.immortal = (block, block + BLOCK);
@@ -837,12 +843,9 @@ impl Heap {
         /// An app that starts makes some megabytes that stay. The collection at rest looks at them soon.
         const LEAST: usize = 16 << 20;
         let (live, before) = (self.live.load(Relaxed), self.full_live.load(Relaxed));
-        live > before + before / 2 + LEAST
-    }
-
-    /// True if there is so little room that a collection of new objects alone does not help for long.
-    pub(crate) fn is_nearly_full(&self) -> bool {
-        self.used() + self.step.load(Relaxed) > self.max()
+        // Close to the limit it must begin early, because it goes on beside an app that needs memory meanwhile.
+        let room = self.max().saturating_sub(before);
+        live > before + (before / 2 + LEAST).min(room / 4)
     }
 
     fn set_trigger(&self, live: usize) {

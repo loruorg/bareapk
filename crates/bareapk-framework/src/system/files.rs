@@ -106,7 +106,7 @@ fn way_to(env: &Env, uri: &Uri) -> Vec<Place> {
     for part in path.strip_prefix(STORAGE).unwrap_or_default().split('/').filter(|part| !part.is_empty()) {
         folder = format!("{folder}/{part}");
         // The last part can be a file.
-        if !env.vm().os().stat(&folder).is_ok_and(|s| s.is_dir()) {
+        if !env.disk(|os| os.stat(&folder)).is_ok_and(|s| s.is_dir()) {
             break;
         }
         way.push(Place::Device(folder.clone()));
@@ -209,11 +209,18 @@ impl State {
     }
 
     fn device_lines(&self, env: &Env, folder: &str) -> Result<Vec<Line>, Thrown> {
-        let os = env.vm().os();
+        let all = env.disk(|os| {
+            let names = crate::files::list(os, folder).into_iter().filter(|n| !n.starts_with('.'));
+            let look = |name: String| {
+                let path = format!("{folder}/{name}");
+                let is_folder = os.stat(&path).is_ok_and(|s| s.is_dir());
+                (name, path, is_folder)
+            };
+            names.map(look).collect::<Vec<_>>()
+        });
         let mut lines = Vec::new();
-        for name in crate::files::list(os, folder).into_iter().filter(|n| !n.starts_with('.')) {
-            let path = format!("{folder}/{name}");
-            if os.stat(&path).is_ok_and(|s| s.is_dir()) {
+        for (name, path, is_folder) in all {
+            if is_folder {
                 lines.push(Line::Folder(Place::Device(path)));
             } else if self.is_wanted(&mime_of(env, &name)?) {
                 lines.push(Line::File(Place::Device(path)));
