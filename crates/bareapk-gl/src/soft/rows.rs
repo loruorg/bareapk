@@ -73,6 +73,15 @@ impl Mix {
         })
     }
 
+    /// Whether new colors take the place of the old ones as they are.
+    #[inline(always)]
+    fn is_copy(&self, new: &[u32]) -> bool {
+        let takes = self.source.iter().all(|(mask, rest)| mask | rest == 255);
+        let hides = self.target.iter().all(|(_, rest)| *rest == 0);
+        // One number for the whole row, so that the compiler can use vectors.
+        takes && hides && new.iter().fold(u32::MAX, |all, p| all & p) >> 24 == 255
+    }
+
     /// Joins new colors with those of a row.
     #[inline(always)]
     fn run(&self, row: &mut [[u8; 4]], new: &[u32], opaque: bool) {
@@ -367,8 +376,8 @@ impl<'a> Rows<'a> {
         // SAFETY: the pixels lie inside of the picture, because the area does, and only this thread uses the row.
         let to = unsafe { std::slice::from_raw_parts_mut(self.paint.at(x, y), count) };
         match &self.mix {
-            Some(mix) => mix.run(to, new, opaque),
-            None => {
+            Some(mix) if !mix.is_copy(new) => mix.run(to, new, opaque),
+            _ => {
                 let full = if opaque { 0xff00_0000 } else { 0 };
                 to.iter_mut().zip(new).for_each(|(to, p)| *to = (*p | full).to_le_bytes());
             }
@@ -433,6 +442,27 @@ mod tests {
         Mix::new(&add).unwrap().run(&mut row, &[0x0102_0364], true);
         assert_eq!(row, [[255, 4, 2, 255]]);
         assert!(Mix::new(&Blend { source: [BlendFactor::DstColor; 2], ..over }).is_none());
+    }
+
+    #[test]
+    fn a_copy_is_what_blending_gives() {
+        let factors = [BlendFactor::One, BlendFactor::Zero, BlendFactor::SrcAlpha];
+        let targets = [BlendFactor::One, BlendFactor::Zero, BlendFactor::OneMinusSrcAlpha];
+        let rows: [&[u32]; 3] = [&[0xff01_80fe, 0xff00_0000], &[0xff01_80fe, 0xfe00_0000], &[0, 0x0001_0203]];
+        let mut copies = 0;
+        for (source, target) in factors.iter().flat_map(|s| targets.map(|t| (*s, t))) {
+            let mix =
+                Mix::new(&Blend { source: [source; 2], target: [target; 2], equation: [BlendEquation::Add; 2] });
+            let mix = mix.unwrap();
+            for new in rows.iter().filter(|r| mix.is_copy(r)) {
+                let mut row = [[9, 200, 77, 130], [255, 1, 0, 255]];
+                mix.run(&mut row, new, false);
+                assert_eq!(row.map(u32::from_le_bytes), **new);
+                copies += 1;
+            }
+        }
+        // The full row, once for each source that takes it and each target that then vanishes.
+        assert_eq!(copies, 4);
     }
 
     #[test]
