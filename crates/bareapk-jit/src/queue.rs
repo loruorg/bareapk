@@ -26,6 +26,10 @@ const IDLE: Duration = Duration::from_millis(500);
 const URGENT: u32 = 4;
 /// A method has much of the time if one of this many notes is about it.
 const MUCH: u32 = 10;
+/// The work for quick code of a method is one. This is the work for the code of a method that runs often.
+const BETTER: u32 = 6;
+/// A maker of a file that saves less than this work for each session costs more to start.
+const LEAST: u32 = 20;
 
 impl Options {
     /// How often a method must be seen before it is compiled.
@@ -45,7 +49,9 @@ pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
         state: Mutex::default(),
         changed: Condvar::new(),
         notes: AtomicU32::new(0),
+        notes_before: AtomicU32::new(0),
         made: Mutex::default(),
+        worked: AtomicU32::new(0),
     });
     if vm.set_compiler(Jit { work: work.clone() }) {
         Ok(Keeper { work })
@@ -81,10 +87,13 @@ struct Work {
     options: Options,
     state: Mutex<State>,
     changed: Condvar,
-    /// How often the interpreter has noted a method.
+    /// How often the interpreter has noted a method, and that number when somebody last asked if it is quiet.
     notes: AtomicU32,
+    notes_before: AtomicU32,
     /// The methods that got code, by their numbers.
     made: Mutex<BTreeMap<u32, &'static Method>>,
+    /// The work for code that a file for the app can have.
+    worked: AtomicU32,
 }
 
 struct Jit {
@@ -132,6 +141,10 @@ impl Work {
             .unwrap_or_else(|_| (Err(Refused::Failed("the compiler panicked".into())), String::new()));
         if result.is_ok() {
             lock(&self.made).insert(method.number(), method);
+            if vm.can_have_code_ahead(method) {
+                let work = if self.shared.is_often(method.number()) { BETTER } else { 1 };
+                self.worked.fetch_add(work, Relaxed);
+            }
         }
         if let Some(report) = &self.options.report {
             report(Report { method: method.full_name(), loop_at, result, time: start.elapsed(), text });
@@ -238,16 +251,35 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    /// True if so many methods that are worth code are not in the file of the app that a new file pays.
+    /// True if the interpreter had little to do since the last question. This needs nothing of the runtime, which can sleep.
+    pub fn is_quiet(&self) -> bool {
+        /// The interpreter notes a method about each 3 us, so this is a hundredth of a second.
+        const FEW: u32 = 3000;
+        let now = self.work.notes.load(Relaxed);
+        now.wrapping_sub(self.work.notes_before.swap(now, Relaxed)) < FEW
+    }
+
+    /// True if the compiler has worked so much that the answer of [`has_news`](Keeper::has_news) can be yes. This needs nothing of
+    /// the runtime, which can sleep.
+    pub fn has_worked(&self) -> bool {
+        self.work.worked.load(Relaxed) >= LEAST
+    }
+
+    /// True if a new file for the app pays, because it saves the sessions after this one more work than it costs.
     pub fn has_news(&self, vm: &Vm) -> bool {
-        /// Fewer methods cost less than a maker needs to start.
-        const LEAST: usize = 20;
-        /// One of this many methods is new.
-        const PART: usize = 20;
+        /// So many sessions pay for the file.
+        const SESSIONS: usize = 20;
+        let work = |is_often: bool| if is_often { BETTER as usize } else { 1 };
         let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
-        let all = self.worth_code(vm);
-        let new = all.iter().filter(|(number, m)| !known.contains(number) && vm.can_have_code_ahead(m)).count();
-        new > LEAST.max(known.len() / PART)
+        let often: HashSet<u32> = vm.seen_ahead(Part::App).into_iter().map(|(number, _)| number).collect();
+        let saved = |(n, _): (&u32, _)| {
+            let is_often = self.work.shared.is_often(*n);
+            let is_there = known.contains(n) && (often.contains(n) || !is_often);
+            if is_there { 0 } else { work(is_often) }
+        };
+        let saves: usize = self.worth_code(vm).iter().filter(|(_, m)| vm.can_have_code_ahead(m)).map(saved).sum();
+        let costs = saves + known.iter().map(|n| work(often.contains(n))).sum::<usize>();
+        saves >= LEAST as usize && saves * SESSIONS >= costs
     }
 
     /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
@@ -262,13 +294,18 @@ impl Keeper {
         self.write_notes(vm, self.worth_code(vm))
     }
 
-    /// The methods that have code from this session, and those that the interpreter has noted several times.
+    /// The methods that have code from this session, those that the interpreter has noted several times, and in the first
+    /// session of an app those that it has run several times. A method that runs rarely is slow in the interpreter too, because
+    /// nothing of it is in the caches of the processor, and the way there from machine code is long.
     fn worth_code(&self, vm: &Vm) -> BTreeMap<u32, &'static Method> {
         /// The interpreter notes a method about each 3 us, so this one has run for some microseconds.
         const TIMES: u32 = 3;
+        /// Methods that run only once, such as class initializers, are many and large.
+        const RUNS: u32 = 2;
         let mut methods = lock(&self.work.made).clone();
         let noted = vm.noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
         methods.extend(noted.map(|(m, _)| (m.number(), m)));
+        methods.extend(vm.ran_methods(RUNS).into_iter().map(|m| (m.number(), m)));
         methods
     }
 

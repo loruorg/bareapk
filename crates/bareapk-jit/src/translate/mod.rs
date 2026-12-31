@@ -9,7 +9,6 @@ mod memory;
 mod objects;
 mod operations;
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use bareapk_vm::compiled::helper::{self, Helper};
@@ -23,6 +22,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
+use crate::compile::{CONV, Shared, name_of};
 use crate::flow::Kind;
 use crate::names::Names;
 use crate::objects::Site;
@@ -30,8 +30,7 @@ use crate::operands::Bank;
 use crate::opt::proof;
 use crate::plan::Body;
 use crate::shape::{Shape, helper_signature, loop_signature};
-use crate::Refused;
-use crate::compile::{CONV, Shared, name_of};
+use crate::{Map, Refused};
 
 /// Parts of memory that no two accesses of different parts share, so that the compiler can keep values from one part while
 /// another one changes.
@@ -98,12 +97,12 @@ struct Scope {
     caller: Option<u32>,
     /// The last site, because an instruction can need it several times.
     last_site: Option<(u32, u32)>,
-    variables: HashMap<(u16, Bank), Variable>,
+    variables: Map<(u16, Bank), Variable>,
     blocks: Vec<Block>,
     /// The current block runs rarely.
     is_cold: bool,
     /// For each list of handlers, where exceptions go, and the site that stands for the list.
-    landings: HashMap<usize, (Block, u32)>,
+    landings: Map<usize, (Block, u32)>,
     caught: Variable,
     result: Option<(Value, u8)>,
     compared: Option<(u16, Compared)>,
@@ -128,14 +127,14 @@ pub struct Translator<'a> {
     words: Option<StackSlot>,
     /// The frame of a native method while it runs.
     native_frame: Option<StackSlot>,
-    signatures: HashMap<Signature, SigRef>,
+    signatures: Map<Signature, SigRef>,
     inlined: Vec<Inlined>,
     /// Calls that note the classes of their objects.
     probes: Vec<Probe>,
     /// The instructions that make objects.
     sites: Vec<Site>,
     /// The fields of objects without memory, by the site and the offset.
-    fields: HashMap<(usize, u32), Variable>,
+    fields: Map<(usize, u32), Variable>,
     /// Where the code counts, if it notes anything.
     counter: Option<u32>,
     scope: Scope,
@@ -187,11 +186,11 @@ pub fn translate(
         exit,
         words: None,
         native_frame: None,
-        signatures: HashMap::new(),
+        signatures: Map::default(),
         inlined: Vec::new(),
         probes: Vec::new(),
         sites,
-        fields: HashMap::new(),
+        fields: Map::default(),
         counter: if looks { Some(shared.new_cells(1)?) } else { None },
         scope,
     };
@@ -221,8 +220,8 @@ impl Scope {
             outer,
             caller,
             last_site: None,
-            variables: HashMap::new(),
-            landings: HashMap::new(),
+            variables: Map::default(),
+            landings: Map::default(),
             caught: b.declare_var(I32),
             result: None,
             compared: None,
