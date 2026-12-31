@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
-    OwnPicture, WindowSize,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Reply, Request,
+    SessionOptions, WindowSize,
 };
 use bareapk_os::NetworkPolicy;
 use bareapk_shell::{Shell, Tasks, User};

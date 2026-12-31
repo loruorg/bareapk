@@ -68,13 +68,6 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
     })
 }
 
-/// Gives memory back while nobody draws.
-pub(crate) fn rest(vm: &Vm) {
-    if let Some(gl) = vm.known_extension::<Gl>() {
-        gl.egl.rest();
-    }
-}
-
 /// The end of the app, after its last thread.
 pub(crate) fn end(vm: &Arc<Vm>, limit: Duration) {
     if let Some(gl) = vm.known_extension::<Gl>() {
