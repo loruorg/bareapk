@@ -1,0 +1,136 @@
+# Edits the files of a folder, with a server that shows its web pages.
+apk com.foxdebug.acode_1033.apk
+sha256 ec8ea78f4b36dc7ced8799ba57d28b73d4faf5b5631b389e6bff401f68351057
+
+> shell mkdir -p /sdcard/Garden; echo '<h1>Beans</h1>' > /sdcard/Garden/index.html
+> start
+> wait_for text~=Enable update checks
+> tap text=Cancel
+> gone text=Confirm
+> picture welcome
+
+# A folder of the device, from the file screen of the system.
+> tap text~=Open folder Ctrl
+> wait_for text=File Browser
+> wait {"ms":800}
+> tap_in {"selector":"id=root","x":0.84,"y":0.02}
+> tap text=Add path
+> tap id=uri
+> tap text=Internal storage/
+> tap text=Garden/
+> tap text=USE THIS FOLDER
+> wait_for text=Garden
+> tap text=OK
+> gone text=Add path
+> tap text=Garden
+> wait_for text=index.html
+> tap text=Select folder & class=Button
+> gone text=File Browser
+
+# A file of it.
+> tap_in {"selector":"id=root","x":0.05,"y":0.02}
+> tap text=index.html
+> wait_for text=<h1>Beans</h1>
+> wait {"ms":800}
+> tap_in {"selector":"id=root","x":0.5,"y":0.3}
+> wait {"ms":500}
+> type_text <p>Water them.</p>
+> wait_for text~=<p>Water them.</p>
+> picture edited
+> tap text=Save file
+> wait {"ms":1500}
+> shell cat /sdcard/Garden/index.html
+< <h1>Beans</h1>\n<p>Water them.</p>
+
+# The server of the app shows the page.
+> tap_in {"selector":"id=root","x":0.84,"y":0.02}
+> wait_for {"selector":"text=Water them.","timeout_ms":20000}
+> find text~=http://127.0.0.1
+> picture page
+> press_key back
+> wait_for text=Save file
+
+# A hint lies over the buttons until somebody closes it.
+> tap_in {"selector":"id=toast","x":0.93,"y":0.5}
+> gone id=toast
+
+# Undo, redo and search.
+> tap text=Undo
+> gone text~=Water
+> tap text=Redo
+> wait_for text~=Water
+> tap text=Search in file
+> wait_for text=Next Match
+> type_text them
+> press_key enter
+> wait_for text=of
+> picture search
+> tap text=Close
+> gone text=Next Match
+
+# A new file.
+> tap_in {"selector":"id=root","x":0.94,"y":0.02}
+> tap text=New file
+> wait_for text=Enter file name
+> type_text note.md
+> tap text=OK
+> gone text=Enter file name
+> wait {"ms":500}
+> tap_in {"selector":"id=root","x":0.5,"y":0.3}
+> wait {"ms":500}
+> type_text # Harvest
+> tap text=Save file
+> wait_for text=Select folder
+> tap text=Select folder & class=TextView & nth=2
+> wait_for text=File Browser
+> tap text=Select folder & class=Button
+> gone text=File Browser
+> wait {"ms":1500}
+> shell cat /sdcard/Garden/note.md
+< # Harvest
+
+# Settings.
+> tap_in {"selector":"id=root","x":0.94,"y":0.02}
+> tap text=Settings
+> tap text~=Fonts, tabs
+> wait_for text=Editor Settings
+> picture editor
+> tap text~=Font size
+> wait_for text=12px
+> press_key delete
+> press_key delete
+> press_key delete
+> press_key delete
+> type_text 20px
+> tap text=OK
+> gone text=OK
+> find text~=20px
+> press_key back
+> tap text~=App theme, contrast
+> tap text=Dark
+> wait {"ms":800}
+> picture theme
+> press_key back
+> wait {"ms":800}
+> press_key back
+> gone text~=App theme, contrast
+
+# Sizes.
+> rotate landscape
+> wait {"ms":1000}
+> picture landscape
+> rotate portrait
+> resize {"width":720,"height":1280,"density":320}
+> wait {"ms":1000}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait {"ms":1000}
+> picture large
+
+# The files and the theme are there after a new start.
+> stop
+> start
+> wait_for {"selector":"text=note.md","timeout_ms":20000}
+> wait {"ms":2000}
+> find text=# Harvest
+> picture again
