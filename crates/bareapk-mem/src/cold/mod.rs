@@ -9,7 +9,7 @@ mod packer;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{AtomicU32, Ordering::*, fence};
 
 use crate::map;
@@ -44,6 +44,14 @@ const CLOSED: u32 = 3;
 static ALL: [Place; 32] = [const { Place::new() }; 32];
 /// A bit for each of them that somebody has.
 static TAKEN: AtomicU32 = AtomicU32::new(0);
+
+/// Grows when memory leaves the parts of somebody. See [`is_late`].
+static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// The [`CHANGES`] at the last fault of this thread that belonged to nobody.
+    static SEEN: Cell<u32> = const { Cell::new(0) };
+}
 
 /// Parts of the memory that are packed together.
 pub struct Cold(&'static Place);
@@ -150,7 +158,7 @@ impl Cold {
 
     /// True from [`close`](Self::close) to [`open`](Self::open).
     pub fn is_closed(&self) -> bool {
-        self.0.state.load(Acquire) == CLOSED
+        self.0.change(|state, _| (state, state == CLOSED))
     }
 
     /// Packs what is open and changed, and gives its memory back. Returns the bytes of the pages and what is left of them, or
@@ -215,6 +223,7 @@ impl Cold {
                 };
                 inner.parts = inner.parts.iter().flat_map(rest).collect();
             }
+            CHANGES.fetch_add(1, Relaxed);
             (if state == CLOSED { CLOSED } else { inner.present_state() }, ())
         });
     }
@@ -290,6 +299,7 @@ impl Drop for Cold {
         self.bring_back(0, usize::MAX);
         self.0.change(|_, inner| {
             (inner.parts, inner.pieces, inner.room) = Default::default();
+            CHANGES.fetch_add(1, Relaxed);
             (OPEN, ())
         });
         if let Some(i) = ALL.iter().position(|place| std::ptr::eq(place, self.0)) {
@@ -357,7 +367,15 @@ pub fn on_fault(address: usize) -> Option<Touch> {
     if crate::late::commit_at(address) {
         return Some(Touch::Late);
     }
-    known.then_some(Touch::Done)
+    (known || is_late()).then_some(Touch::Done)
+}
+
+/// A page was closed when a thread used it, and its owner took it out of the parts before the fault came here. Then the
+/// instruction can run again, and a real mistake comes back as the next fault. So this is true once in each thread after such
+/// changes.
+fn is_late() -> bool {
+    let changes = CHANGES.load(Relaxed);
+    SEEN.replace(changes) != changes
 }
 
 /// The places of the bits that are set.
@@ -397,6 +415,7 @@ impl Inner {
     fn set_parts(&mut self, contents: &Contents<'_>) {
         self.parts.clone_from(&contents.parts);
         self.parts.sort_unstable();
+        CHANGES.fetch_add(1, Relaxed);
     }
 
     /// Packs the changed pages of the open parts between two addresses. Returns the bytes before and after, or None when all of

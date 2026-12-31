@@ -441,7 +441,7 @@ impl Os {
         let mut state = self.memory.state.lock();
         let State { table, host, .. } = &mut *state;
         if matches!(advice, MADV_DONTNEED | MADV_FREE) {
-            self.memory.let_go(start, end);
+            self.memory.bring_back(start, end);
         }
         let areas: Vec<Area> = table.overlapping(start, end).cloned().collect();
         for a in &areas {

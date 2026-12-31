@@ -96,6 +96,13 @@ impl Memory {
         }
     }
 
+    /// Has to come before the host drops contents of the guest, under the lock of the table.
+    pub(super) fn bring_back(&self, start: usize, end: usize) {
+        if let Some(Some(cold)) = self.cold.get() {
+            cold.bring_back(start, end - start);
+        }
+    }
+
     /// Has to come before the host changes a mapping of the guest, under the lock of the table.
     pub(super) fn let_go(&self, start: usize, end: usize) {
         if let Some(Some(cold)) = self.cold.get() {
