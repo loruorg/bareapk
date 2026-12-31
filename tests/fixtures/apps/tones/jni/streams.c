@@ -112,7 +112,7 @@ static void read_stream(void) {
     int16_t sound[3200];
     double start = now();
     AAudioStream_requestStart(s);
-    LOG("read %d %s", AAudioStream_read(s, sound, 3200, 10 * SECOND), lasted(start, 0.2));
+    LOG("read %d %s", AAudioStream_read(s, sound, 3200, SECOND / 1000), lasted(start, 0.2));
     LOG("pause %s", AAudio_convertResultToText(AAudioStream_requestPause(s)));
     LOG("stop %d", AAudioStream_requestStop(s));
     LOG("close %d", AAudioStream_close(s));
