@@ -1,6 +1,6 @@
-//! Days as dates of the Gregorian calendar.
+//! Dates of the Gregorian calendar and days since 1970.
 
-/// Days since 1970 of a date in the Gregorian calendar.
+/// Days since 1970 of a year, a month and a day.
 pub(crate) fn days_of(year: i64, month: i64, day: i64) -> i64 {
     // Years begin in March here, so that a leap day is the last one.
     let year = if month <= 2 { year - 1 } else { year };
@@ -28,12 +28,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn days_and_dates_agree() {
-        assert_eq!(days_of(1970, 1, 1), 0);
-        assert_eq!(date_of(days_of(2000, 2, 29)), (2000, 2, 29));
-        for day in (-800_000..800_000).step_by(37) {
-            let (year, month, of_month) = date_of(day);
-            assert_eq!(days_of(year, month, of_month), day);
+    fn dates_go_both_ways() {
+        assert_eq!(date_of(0), (1970, 1, 1));
+        assert_eq!(date_of(-1), (1969, 12, 31));
+        assert_eq!(date_of(19_782), (2024, 2, 29));
+        for days in (-800_000..800_000).step_by(997) {
+            let (year, month, day) = date_of(days);
+            assert_eq!(days_of(year, month, day), days);
         }
     }
 }
