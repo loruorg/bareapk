@@ -3,6 +3,7 @@
 //! The rows are kept in a database in the profile, so a file has the same number each time. Before a question is answered,
 //! the database is compared with the files.
 
+mod address;
 pub(crate) mod consent;
 mod facts;
 mod lists;
@@ -762,12 +763,14 @@ impl Provider for Media {
                 env.call::<()>(out, "putLong", "(Ljava/lang/String;J)V", (key, rows[0][0].to_int()))?;
             }
             "scan_volume" => self.compare(env, true)?,
+            // Nothing goes on behind the calls here.
+            "wait_for_idle" => {}
+            "get_document_uri" => put_object("uri", self.as_document(env, extras)?)?,
+            "get_media_uri" => put_object("uri", self.of_document(env, extras)?)?,
             "scan_file" => {
-                let path = argument.unwrap_or_default().replacen("/sdcard/", &format!("{STORAGE}/"), 1);
-                if let Some(id) = self.row_for(env, &path, self.owner_by_place(&path))? {
-                    let uri = Uri::object(env, &format!("content://media/external_primary/file/{id}"))?;
-                    put_object("android.intent.extra.STREAM", uri)?;
-                }
+                let path = argument.and_then(|path| place::path_in(false, &path));
+                let address = path.map_or(Ok(Ref::NULL), |path| self.address_of(env, &path))?;
+                put_object("android.intent.extra.STREAM", address)?;
             }
             _ => env.vm().note_missing(&format!("media provider, method {method}")),
         }

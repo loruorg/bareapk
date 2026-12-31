@@ -116,6 +116,12 @@ public final class Gallery extends Activity {
         say("folder " + (alarms.isDirectory() || alarms.mkdirs()));
         draw(new FileOutputStream(odd));
         Uri near = MediaStore.scanFile(resolver, odd);
+        say("scanned " + near.toString().contains("/images/media/"));
+        try {
+            say("document " + MediaStore.getDocumentUri(this, near));
+        } catch (SecurityException e) {
+            say("no document " + e.getMessage());
+        }
         ContentValues values = values("edited.png");
         values.put(MediaColumns.RELATIVE_PATH, "Alarms/");
         try {

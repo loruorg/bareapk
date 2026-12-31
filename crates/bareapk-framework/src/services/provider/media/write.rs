@@ -10,6 +10,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::super::documents::{STORAGE, create, free_name, full_name, mime_of};
 use super::super::rows::{Row, text_of};
 use super::super::{Query, Uri};
+use super::address::typed;
 use super::lists::{MEMBERS, list_of, with_file_name};
 use super::place::{self, Rules};
 use super::{ABSENT, Found, Media, has_files, now, schema, target, thumbs};
@@ -27,17 +28,6 @@ struct Chosen {
     is_download: bool,
     is_pending: bool,
     mime: String,
-}
-
-/// The table in the addresses of files of a type.
-fn typed(media_type: i64) -> Option<&'static str> {
-    match media_type {
-        schema::IMAGE => Some("images/media"),
-        schema::AUDIO => Some("audio/media"),
-        schema::VIDEO => Some("video/media"),
-        schema::LIST => Some("audio/playlists"),
-        _ => None,
-    }
 }
 
 /// All addresses of a file. It is in the table of all files and in the one for its type.

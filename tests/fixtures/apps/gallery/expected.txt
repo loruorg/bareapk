@@ -9,6 +9,8 @@ Gallery: outside Requested path /data/system/other.jpg doesn't appear under [/st
 Gallery: deleted 1 false
 Gallery: own folder 1
 Gallery: folder true
+Gallery: scanned true
+Gallery: no document The app is not given any access to the document under path /storage/emulated/0/Alarms/odd.png
 Gallery: alone Primary directory Alarms not allowed for content://media/external/images/media; allowed directories are [DCIM, Pictures]
 Gallery: beside Alarms/
 Gallery: cleared 1 1 true
