@@ -16,7 +16,7 @@ pub(crate) mod rare;
 mod state;
 mod steps;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod texts;
 mod vector;
 
