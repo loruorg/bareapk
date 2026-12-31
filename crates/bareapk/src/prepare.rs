@@ -93,7 +93,9 @@ fn make_for_app(
 ) -> std::result::Result<(), String> {
     let mut plan = None;
     // The first answer is about everything before the picture.
-    app.upgrade().map(|running| running.runtime().is_quiet());
+    if let Some(running) = app.upgrade() {
+        running.runtime().is_quiet();
+    }
     for time in 1..=TIMES {
         std::thread::sleep(SETTLED);
         let Some(running) = app.upgrade() else { return Ok(()) };
