@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{IoSliceMut, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -625,10 +625,11 @@ fn a_connection_through_a_proxy_has_a_port_at_once() {
 #[test]
 fn a_proxy_that_is_not_there() {
     let s = session();
-    // It has a port and does not listen, so each system refuses a connection, and no other test gets the port meanwhile.
-    let silent = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-    silent.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
-    let port = silent.local_addr().unwrap().as_socket().unwrap().port();
+    // The port of a client: nobody listens there, and no other test gets it meanwhile. A port that is only bound does not do,
+    // because macOS gives no answer there.
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let port = client.local_addr().unwrap().port();
     let p = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port, user: None };
     s.set_network_policy(NetworkPolicy::Proxy(p));
     let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
