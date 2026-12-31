@@ -11,6 +11,7 @@ mod formats;
 mod present;
 mod program;
 mod start;
+mod stream;
 mod texture;
 mod vertices;
 mod view;
@@ -69,8 +70,11 @@ pub fn card_of(texture: &Arc<dyn Texture>) -> Option<Arc<Gpu>> {
 /// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
 pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
     let _open = exit::enter();
-    let card = start::open(wish)?;
-    Some(Arc::new_cyclic(|me| Gpu {
+    Some(with(start::open(wish)?))
+}
+
+fn with(card: Card) -> Arc<Gpu> {
+    Arc::new_cyclic(|me| Gpu {
         me: me.clone(),
         card: Held::new(card),
         work: Held::new(Mutex::new(Work::new())),
@@ -80,7 +84,7 @@ pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
         usages: Mutex::default(),
         viewer: Mutex::default(),
         buffers: Mutex::default(),
-    }))
+    })
 }
 
 impl Gpu {

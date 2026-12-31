@@ -197,10 +197,20 @@ impl Advanced {
         let old = bare(attachment(&p.old));
         let raster = Raster { depth_write: false, ..Raster::default() };
         let before = [sampled(&color.texture, color.level, order), sampled(&p.own, 0, Channel::PLAIN)];
-        rectangle(device, &copy, &values, &before[..copy.linked().samplers.len()], &old, &raster, area, 0);
+        rectangle(
+            device,
+            &copy,
+            &values,
+            &before[..copy.linked().samplers.len()],
+            &[],
+            &old,
+            &raster,
+            area,
+            0,
+        );
         let mut raster = raster;
         raster.color_mask[0] = mask;
         let both = [sampled(&p.own, 0, Channel::PLAIN), sampled(&p.old, 0, Channel::PLAIN)];
-        rectangle(device, &mix, &values, &both, &bare(color.clone()), &raster, area, 0);
+        rectangle(device, &mix, &values, &both, &[], &bare(color.clone()), &raster, area, 0);
     }
 }

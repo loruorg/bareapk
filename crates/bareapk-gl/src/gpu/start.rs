@@ -16,6 +16,9 @@ pub struct Card {
     pub queue: wgpu::Queue,
     pub features: wgpu::Features,
     pub info: wgpu::AdapterInfo,
+    /// The processor writes and reads buffers of the card where they are. Without this, a command copies all bytes. On macOS
+    /// the driver keeps a pool of 160 MB and more for a program that gives such commands in each picture.
+    pub shares: bool,
     /// Texts about wrong calls of ours. A right program makes none.
     pub errors: Arc<Mutex<Vec<String>>>,
     /// Counts the errors that nobody has asked for.
@@ -97,8 +100,16 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
         return None;
     }
     let there = adapter.features();
-    let features =
+    let mut features =
         WANTED.into_iter().filter(|f| there.contains(*f)).fold(wgpu::Features::empty(), |a, b| a | b);
+    let shares = info.device_type == wgpu::DeviceType::IntegratedGpu
+        && matches!(info.backend, wgpu::Backend::Metal | wgpu::Backend::Vulkan)
+        && there.contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        && adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE);
+    features.set(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS, shares);
     let descriptor = wgpu::DeviceDescriptor {
         label: None,
         required_features: features,
@@ -121,5 +132,5 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
             own.push(e.to_string());
         }
     }));
-    Some(Card { instance, adapter, device, queue, features, info, errors, faults })
+    Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults })
 }

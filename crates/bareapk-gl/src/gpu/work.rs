@@ -8,78 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::Gpu;
-use super::texture::next_number;
+pub use super::stream::{Place, Stream};
 use crate::device::{Counter, Rect, Target};
-
-/// Bytes of a buffer of the stream. Larger data gets one of its own.
-const CHUNK: usize = 1 << 20;
-
-struct Chunk {
-    buffer: wgpu::Buffer,
-    number: u64,
-    data: Vec<u8>,
-    used: usize,
-}
-
-/// A place in a buffer of the card.
-#[derive(Clone)]
-pub struct Place {
-    pub buffer: wgpu::Buffer,
-    /// The number of the buffer.
-    pub number: u64,
-    pub offset: u64,
-}
-
-/// Memory for data that lives as long as a batch.
-#[derive(Default)]
-pub struct Stream {
-    chunks: Vec<Chunk>,
-}
-
-impl Stream {
-    /// Room for some bytes. `align` is a power of two, and at least 4.
-    pub fn room(&mut self, gpu: &Gpu, len: usize, align: usize) -> (&mut [u8], Place) {
-        let fits = |c: &Chunk| c.used.next_multiple_of(align) + len <= c.data.len();
-        let at = self.chunks.iter().position(fits).unwrap_or_else(|| {
-            let size = CHUNK.max(len.next_multiple_of(4));
-            let buffer = gpu.card.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: size as u64,
-                usage: wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::VERTEX
-                    | wgpu::BufferUsages::INDEX
-                    | wgpu::BufferUsages::UNIFORM
-                    | wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            self.chunks.push(Chunk { buffer, number: next_number(), data: vec![0; size], used: 0 });
-            self.chunks.len() - 1
-        });
-        let chunk = &mut self.chunks[at];
-        let start = chunk.used.next_multiple_of(align);
-        chunk.used = (start + len).next_multiple_of(4);
-        let place = Place { buffer: chunk.buffer.clone(), number: chunk.number, offset: start as u64 };
-        (&mut chunk.data[start..start + len], place)
-    }
-
-    pub fn put(&mut self, gpu: &Gpu, bytes: &[u8], align: usize) -> Place {
-        let (to, place) = self.room(gpu, bytes.len(), align);
-        to.copy_from_slice(bytes);
-        place
-    }
-
-    /// Gives all data to the card, before the batch starts.
-    fn send(&mut self, queue: &wgpu::Queue) {
-        for c in self.chunks.iter_mut().filter(|c| c.used > 0) {
-            queue.write_buffer(&c.buffer, 0, &c.data[..c.used.min(c.data.len())]);
-            c.used = 0;
-        }
-        // Buffers for one large thing are rarely needed again.
-        self.chunks.retain(|c| c.data.len() == CHUNK);
-        self.chunks.truncate(8);
-    }
-}
 
 /// What a pass has set, so that nothing is set twice.
 #[derive(Default)]
@@ -272,8 +202,9 @@ impl Work {
         }
         self.counters.resolve(gpu, &mut self.encoder);
         let Some(encoder) = self.encoder.take() else { return self.batch - 1 };
-        self.stream.send(&gpu.card.queue);
+        self.stream.send(gpu);
         let mark = gpu.card.queue.submit([encoder.finish()]);
+        self.stream.sent();
         self.counters.map();
         let number = self.batch;
         self.sent.insert(number, mark);

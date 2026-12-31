@@ -242,6 +242,37 @@ fn smaller_levels_are_made() {
 }
 
 #[test]
+fn a_buffer_that_changes_now_and_then() {
+    everywhere(20, |app| {
+        let p = app.program(PLAIN, COLORED);
+        let (at, color) = (app.attribute(p, "at"), app.attribute(p, "color"));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+        // Some of it never changes. The second size is too large to go to the card again as a whole.
+        for size in [64usize, 1 << 20] {
+            gl!(app, glBufferData(ARRAY_BUFFER, size, 0, DYNAMIC_DRAW));
+            gl!(app, glEnableVertexAttribArray(at));
+            gl!(app, glVertexAttribPointer(at, 2, FLOAT, false, 0, 0));
+            // Each batch draws one column. The app rests between some of them, for longer than a buffer stays in the stream.
+            for (i, rest) in (0..64).map(|i| (i, if i % 16 == 9 { 40 } else { 0 })) {
+                let x = |n: i32| n as f32 / 32.0 - 1.0;
+                let corners = [x(i), -1.0, x(i + 1), -1.0, x(i), 1.0, x(i + 1), 1.0];
+                gl!(app, glBufferSubData(ARRAY_BUFFER, 0, 32, &corners));
+                gl!(app, glVertexAttrib4f(color, i as f32 / 255.0, 1.0, 0.0, 1.0));
+                for _ in 0..=rest {
+                    gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+                    gl!(app, glFlush());
+                }
+            }
+            for i in 0..64 {
+                app.expect(i, 20, [i as u8, 255, 0, 255]);
+            }
+        }
+    });
+}
+
+#[test]
 fn depth_blending_and_culling() {
     everywhere(20, |app| {
         let p = app.program(PLAIN, COLORED);
