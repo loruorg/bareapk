@@ -270,8 +270,9 @@ impl Runtime {
         if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
             return Ok(());
         }
-        let _awake = self.vm.attach("prepare", true)?;
-        self.vm.keep_pages()
+        let awake = self.vm.attach("prepare", true)?;
+        // It reads and writes files, and a collection must not wait for the disk.
+        awake.blocking(|| self.vm.keep_pages())
     }
 
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
