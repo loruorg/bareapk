@@ -473,6 +473,35 @@ A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare
 - The last program of an image filter gives its colors directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
 
+## Sound
+
+`AudioTrack`, players of files, `libaaudio` and `libOpenSLES` all give their sound to one mixer (`media/src/mixer`). Its thread
+runs while something plays. Without a loudspeaker the time runs on in the same way, and also while a sound server does not answer
+(`mixer/speaker.rs`).
+
+A late thread is a gap that everybody hears, so sound waits at two places, and each one keeps more when a thread was late:
+
+- Between the app and the mixer: beside its own buffer, an app may give 20 to 80 ms more while its track plays. The app does not
+  see this room, because `getBufferSizeInFrames` and the like tell only of its buffer.
+- Between the mixer and the loudspeaker: 20 to 80 ms in a queue without locks (`device/queue.rs`) on macOS and Windows, where the
+  system asks for the sound on a thread that must never wait. On Linux the sound server keeps 40 ms.
+
+A silence after which the sound goes on within 200 ms is a gap. `Stats::sound_gaps` counts them, and the first one has a line in
+the log of the app.
+
+The threads on this way run before others of the computer (`bareapk-os/src/priority`): the one of the loudspeaker, those that call
+the app for `libaaudio` and `libOpenSLES`, and each thread of the app that takes `THREAD_PRIORITY_AUDIO`. That is a class of
+service on macOS, the scheduler for multimedia on Windows, and a nice value on Linux, for which the service `rtkit` is asked when
+the program has no right to it. The host does not hear of other priorities.
+
+A session that nobody hears asks for nothing of this.
+
+No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
+code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
+
+`cargo xtask sound` counts the gaps in three tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
+which collects garbage all the time.
+
 ## Web pages
 
 `android.webkit` has its classes at run time (`framework/src/web`), and its pages come from `bareapk-web`. That crate knows

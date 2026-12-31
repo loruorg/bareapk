@@ -36,8 +36,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use bareapk_control::LogLevel;
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
-use bareapk_media::mixer::{GROUPS, Mixer};
+use bareapk_media::mixer::{GROUPS, Gaps, Host, Mixer};
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_native::user;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
@@ -125,10 +126,27 @@ impl Sound {
     }
 }
 
+fn host(vm: &Vm) -> Host {
+    let session = crate::session::of(vm);
+    let own = session.as_ref().map(Arc::downgrade);
+    Host {
+        audible: session.is_some_and(|s| crate::launch::is_heard(&s.options)),
+        prepare: || bareapk_os::priority::make_urgent(true),
+        tell: Box::new(move |gaps| {
+            let Some(session) = own.as_ref().and_then(std::sync::Weak::upgrade) else { return };
+            let text = if gaps.app > 0 {
+                "The sound broke off, because the app gave it too late. The app may now give more of it in advance."
+            } else {
+                "The sound broke off, because this computer is busy. More of it now waits for the loudspeaker."
+            };
+            session.log.write(0, LogLevel::Warn, "Sound".into(), text.into());
+        }),
+    }
+}
+
 pub(crate) fn mixer(vm: &Vm) -> Arc<Sound> {
-    let audible = crate::session::of(vm).is_some_and(|s| s.options.sound.unwrap_or(s.options.window));
     vm.extension_or(|| Sound {
-        mixer: Mixer::new(audible),
+        mixer: Mixer::with(host(vm)),
         waiting: AtomicUsize::new(0),
         told: Mutex::default(),
     })
@@ -140,6 +158,12 @@ impl std::ops::Deref for Sound {
     fn deref(&self) -> &Mixer {
         &self.mixer
     }
+}
+
+/// How often the sound of the app broke off and went on.
+pub(crate) fn gaps(vm: &Vm) -> u64 {
+    let gaps = vm.known_extension::<Sound>().map_or(Gaps::default(), |sound| sound.gaps());
+    u64::from(gaps.app) + u64::from(gaps.speaker)
 }
 
 /// True while the app plays a sound, or waits for a player.

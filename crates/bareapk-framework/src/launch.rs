@@ -190,7 +190,15 @@ fn kernel(
     }
     let os = Os::new(config).map_err(|e| fail("the session", e))?;
     os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    if is_heard(options) {
+        os.put_sound_first();
+    }
     Ok(os)
+}
+
+/// The sound of the app goes to the loudspeaker of the computer. An app without a window is silent unless somebody asks for it.
+pub(crate) fn is_heard(options: &SessionOptions) -> bool {
+    options.sound.unwrap_or(options.window)
 }
 
 /// All native methods of a session.

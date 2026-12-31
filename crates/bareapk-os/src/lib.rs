@@ -35,6 +35,7 @@ pub mod net;
 mod parker;
 mod pipe;
 mod poll;
+pub mod priority;
 mod proc;
 mod props;
 mod remote;
@@ -47,7 +48,7 @@ mod wait;
 mod waits;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
@@ -113,6 +114,8 @@ pub struct Os {
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
     pub(crate) start_stack: AtomicU64,
+    /// Somebody hears the app, so its threads for sound run before others.
+    pub(crate) is_heard: AtomicBool,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
@@ -172,6 +175,7 @@ impl Os {
             command_line: Mutex::new(vec![config.process_name]),
             auxv: Mutex::default(),
             start_stack: AtomicU64::new(0),
+            is_heard: AtomicBool::new(false),
             crash_log: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),
