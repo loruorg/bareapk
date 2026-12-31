@@ -178,6 +178,12 @@ A Java thread is a host thread. A thread is in one of two states. In `Managed` i
 safepoints (method entry, loop back edge, allocation, return from a native). In `Native` it does not touch the heap, and
 the collector does not wait for it. Every blocking host call happens in `Native`.
 
+A disk that other programs keep busy answers after seconds. A thread that waits for it in `Managed` holds up a collection, and with
+it all threads. So code with an `Env` goes to files through `Env::disk`, and other code through `outside` or `save`. The lowest calls
+do not leave `Managed` by themselves: their caller can hold a lock, and would then wait for a collection that waits for the next
+one at this lock. In a build with debug assertions they panic instead (`waits.rs` in `bareapk-os`, `vfs.rs` in `bareapk-sql`).
+Take a lock inside of `disk` and give it back there.
+
 Heap access from Rust uses atomic loads and stores (`Relaxed` for plain fields, `Acquire`/`Release` or `SeqCst` for
 volatile ones), because Java programs race.
 
@@ -482,9 +488,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
-- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
-  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
-  to the end.
+- `FileDescriptor.sync` returns when the contents are on the disk. For the journal of the file system it waits a tenth of a
+  second at most, and that wait goes on behind the app (`behind.rs`). The main thread of an app waits there for its settings, and
+  Linux writes what other programs have changed first, which can take many seconds. Databases wait to the end.
 
 ## Guest machine code
 

@@ -138,7 +138,7 @@ fn set_address(
     let bad = || env.throw("java/io/IOException", "Failed to instantiate extractor.");
     // The Java side makes a service only for addresses on the web.
     if service.is_null() {
-        let file = File::open(env.vm().os(), &address).map_err(|_| bad())?;
+        let file = env.blocking(|| File::open(env.vm().os(), &address)).map_err(|_| bad())?;
         return set(env, this, Arc::new(file));
     }
     let mut download = Download::new(env, service, &address, &headers(env, keys, values)?)?;
