@@ -178,7 +178,7 @@ pub struct Session {
     pub host: Arc<Host>,
     told: Receiver<()>,
     pub seen: usize,
-    _folder: tempfile::TempDir,
+    root: tempfile::TempDir,
     _turn: MutexGuard<'static, ()>,
 }
 
@@ -208,10 +208,22 @@ pub fn open_with(prepare: impl FnOnce(&mut Options), change: impl FnOnce(&mut Se
     let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
     change(&mut settings);
     page.set_settings(settings);
-    Some(Session { book, page, host, told, seen: 0, _folder: folder, _turn: turn })
+    Some(Session { book, page, host, told, seen: 0, root: folder, _turn: turn })
+}
+
+/// The browser writes into its folder until it has ended, so that the folder would stay.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.host.end();
+    }
 }
 
 impl Session {
+    /// Where the browser has its files.
+    pub fn folder(&self) -> PathBuf {
+        self.root.path().join("browser")
+    }
+
     /// Waits for a line that begins so, after those that were seen before.
     pub fn wait(&mut self, start: &str) -> String {
         let end = Instant::now() + PATIENCE;
@@ -232,16 +244,21 @@ impl Session {
 
     pub fn show(&mut self, html: &str) {
         self.seen = self.book.lines.lock().unwrap().len();
+        self.load(html);
+        let start = self.seen;
+        self.wait("finished https://own.test/dir/page.html");
+        // What came while the page was loaded can be waited for after this.
+        self.seen = start;
+    }
+
+    /// Begins to load a page.
+    pub fn load(&self, html: &str) {
         self.page.load(Load::Data {
             body: html.into(),
             mime: "text/html".into(),
             base: Some("https://own.test/dir/page.html".into()),
             history: Some("https://own.test/shown".into()),
         });
-        let start = self.seen;
-        self.wait("finished https://own.test/dir/page.html");
-        // What came while the page was loaded can be waited for after this.
-        self.seen = start;
     }
 
     pub fn evaluate(&self, script: &str) -> String {

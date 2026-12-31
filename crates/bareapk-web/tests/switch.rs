@@ -114,6 +114,13 @@ fn open(has_browser: bool) -> Option<Session> {
     Some(Session { page, told, seen: Vec::new(), engines, _folder: folder })
 }
 
+/// The browser writes into its folder until it has ended, so that the folder would stay.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.engines.browser().end();
+    }
+}
+
 impl Session {
     fn wait(&mut self, line: &str) {
         let end = Instant::now() + PATIENCE;

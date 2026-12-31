@@ -157,6 +157,6 @@ fn both_engines_agree() {
             failed.push(name);
         }
     }
-    host.shut_down();
+    host.end();
     assert!(failed.is_empty(), "not alike: {failed:?}");
 }

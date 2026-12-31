@@ -199,7 +199,7 @@ fn choose_intent(env: &Env, wanted: &Wanted) -> Result<Ref, Thrown> {
 /// Files of the host for the addresses that an app has chosen. What only a provider can read is copied.
 fn copies(env: &Env, uris: Ref) -> Result<Vec<PathBuf>, Thrown> {
     let web = super::web(env);
-    let folder = web.session.options.profile.join(super::FOLDER).join("uploads");
+    let folder = super::folder(&web.session.options.profile).join("uploads");
     let mut out = Vec::new();
     for item in env.elements::<Ref>(uris)?.iter() {
         let Some(address) = java::string(env, item)? else { continue };

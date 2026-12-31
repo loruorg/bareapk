@@ -9,7 +9,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use bareapk_control::{
@@ -91,6 +91,10 @@ impl Process {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
         }
+        let browser = Leftover {
+            folder: bareapk_framework::browser_folder(&options.profile),
+            since: SystemTime::now(),
+        };
         let mut child = command.spawn().map_err(|error| {
             let _ = std::fs::remove_file(&frames_path);
             Failure::new(FailureKind::NotFound, format!("cannot start `{}`: {error}", program.display()))
@@ -116,12 +120,18 @@ impl Process {
             frames: Some(frames),
             frames_path: frames_path.clone(),
         };
-        process.write(&FromController::Start { options: Box::new(options), frames: Some(frames_path) })?;
+        let order = FromController::Start { options: Box::new(options), frames: Some(frames_path) };
+        if let Err(failure) = process.write(&order) {
+            // Nobody reads, so nobody else says that it is over.
+            finish(&shared);
+            return Err(failure);
+        }
 
         let (ready, started) = mpsc::channel();
         thread::spawn(move || {
             read(receiver, &shared, &ready);
             let _ = collector.join();
+            browser.end();
             finish(&shared);
         });
         match started.recv() {
@@ -233,14 +243,16 @@ impl Process {
     fn reap(&self, time: Duration) {
         let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
         let end = Instant::now() + time;
-        while Instant::now() < end {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return;
+        while matches!(child.try_wait(), Ok(None)) {
+            if Instant::now() >= end {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        // The thread that reads also ends what the session has left behind.
+        self.wait_within(STOP_TIME);
     }
 
     fn end_failure(&self) -> Failure {
@@ -251,6 +263,18 @@ impl Process {
             Some(ExitReason::Stopped) | None => "the app has ended".to_owned(),
         };
         Failure::new(FailureKind::Ended, text)
+    }
+}
+
+/// The browser of a session that was killed. A session that ends by itself leaves none.
+struct Leftover {
+    folder: PathBuf,
+    since: SystemTime,
+}
+
+impl Leftover {
+    fn end(&self) {
+        bareapk_web::browser::end_leftover(&self.folder, self.since);
     }
 }
 

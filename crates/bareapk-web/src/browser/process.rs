@@ -1,0 +1,340 @@
+//! The processes of a browser: the one that has the pipe, and those that it starts. They write into the profile of the app, so
+//! none of them may outlive it.
+
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use parking_lot::Mutex;
+
+/// How long killed processes may take. One that waits for a disk ends only after the answer.
+const LAST: Duration = Duration::from_secs(2);
+
+/// The processes of one browser.
+pub(super) struct Process {
+    child: Mutex<Child>,
+    group: Group,
+    /// Says whom to end when the app was killed.
+    note: PathBuf,
+    is_gone: AtomicBool,
+}
+
+impl Process {
+    /// `folder` is that of the browser. The note about it lies beside it.
+    pub fn new(child: Child, folder: &Path) -> Self {
+        let note = note_of(folder);
+        // Without the note, the browser of an app that was killed still ends, but nobody waits for that.
+        let _ = std::fs::write(&note, child.id().to_string());
+        Self { group: Group::of(&child, folder), child: Mutex::new(child), note, is_gone: AtomicBool::new(false) }
+    }
+
+    /// Waits until this time for the end of all processes, and kills those that are left.
+    pub fn end(&self, until: Instant) {
+        // Another program can have the number by now.
+        if self.is_gone.load(Ordering::Acquire) {
+            return;
+        }
+        // The system keeps the number of the first one until somebody has asked how it ended.
+        let is_alive = || matches!(self.child.lock().try_wait(), Ok(None)) || self.group.is_alive();
+        if !ends_by(until, is_alive) {
+            self.group.kill();
+            // It has ended a moment ago, or it was killed with its group.
+            let _ = self.child.lock().kill();
+            ends_by(Instant::now() + LAST, is_alive);
+        }
+        if !self.is_gone.swap(true, Ordering::AcqRel) {
+            // The folder can be gone already.
+            let _ = std::fs::remove_file(&self.note);
+        }
+    }
+}
+
+/// Ends the browser in this folder if its app was killed and left it behind. `since` is when the session of the app started: a
+/// note from before that is about processes whose numbers belong to others now.
+pub fn end_leftover(folder: &Path, since: SystemTime) {
+    /// Some disks know the time of a file only so well.
+    const COARSE: Duration = Duration::from_secs(2);
+    let note = note_of(folder);
+    let written = std::fs::metadata(&note).and_then(|data| data.modified());
+    if !written.is_ok_and(|at| at + COARSE >= since) {
+        return;
+    }
+    let id = std::fs::read_to_string(&note).ok().and_then(|text| text.trim().parse().ok());
+    if let Some(group) = id.and_then(|id| Group::find(id, folder)) {
+        group.kill();
+        ends_by(Instant::now() + LAST, || group.is_alive());
+    }
+    // The next session writes its own.
+    let _ = std::fs::remove_file(&note);
+}
+
+fn note_of(folder: &Path) -> PathBuf {
+    folder.with_extension("pid")
+}
+
+/// Waits until this time. False if there is still something alive.
+fn ends_by(until: Instant, is_alive: impl Fn() -> bool) -> bool {
+    let mut step = Duration::from_millis(2);
+    while is_alive() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(step.min(left));
+        step = (step * 2).min(Duration::from_millis(40));
+    }
+    true
+}
+
+/// The processes that have one number together: that of the first of them.
+#[cfg(unix)]
+struct Group {
+    id: i32,
+    #[cfg(target_os = "linux")]
+    folder: String,
+}
+
+#[cfg(unix)]
+impl Group {
+    fn of(child: &Child, folder: &Path) -> Self {
+        Self::new(child.id(), folder).unwrap_or_else(|| unreachable!("a process has a positive number"))
+    }
+
+    fn find(id: u32, folder: &Path) -> Option<Self> {
+        Self::new(id, folder)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    fn new(id: u32, folder: &Path) -> Option<Self> {
+        // The numbers 0 and 1 stand for more than one group.
+        let id = i32::try_from(id).ok().filter(|id| *id > 1)?;
+        Some(Self {
+            id,
+            #[cfg(target_os = "linux")]
+            folder: folder.display().to_string(),
+        })
+    }
+
+    fn signal(&self, signal: i32) -> bool {
+        // SAFETY: the call has no conditions. The number is above 1, so it names one group.
+        unsafe { libc::kill(-self.id, signal) == 0 }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn is_alive(&self) -> bool {
+        self.signal(0)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn kill(&self) {
+        self.signal(libc::SIGKILL);
+    }
+
+    /// Without a first process of the system that looks after orphans, as in a container, dead ones stay in the group.
+    #[cfg(target_os = "linux")]
+    fn is_alive(&self) -> bool {
+        !self.members().is_empty()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn kill(&self) {
+        self.signal(libc::SIGKILL);
+        for id in self.members() {
+            // SAFETY: the call has no conditions.
+            unsafe { libc::kill(id, libc::SIGKILL) };
+        }
+    }
+
+    /// The living processes of the group, and the one that waits for crashes, which leaves the group.
+    #[cfg(target_os = "linux")]
+    fn members(&self) -> Vec<i32> {
+        let Ok(all) = std::fs::read_dir("/proc") else { return Vec::new() };
+        let ids = all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok());
+        let is_ours = |id: &i32| {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{id}/stat")) else { return false };
+            // The name is in brackets and can have any character.
+            let Some((start, rest)) = stat.rsplit_once(')') else { return false };
+            let mut rest = rest.split_ascii_whitespace();
+            let (state, group) = (rest.next().unwrap_or_default(), rest.nth(1));
+            let is_dead = matches!(state, "Z" | "X");
+            let waits_for_crashes = || {
+                start.contains("(chrome_crashpad")
+                    && std::fs::read(format!("/proc/{id}/cmdline"))
+                        .is_ok_and(|line| String::from_utf8_lossy(&line).contains(&self.folder))
+            };
+            !is_dead && (group.and_then(|g| g.parse().ok()) == Some(self.id) || waits_for_crashes())
+        };
+        ids.filter(is_ours).collect()
+    }
+}
+
+/// A job: all processes that a first one starts belong to it. The system ends them when this process ends, however that happens.
+#[cfg(windows)]
+struct Group {
+    /// None if the system refused a job, or for processes of a session that is gone.
+    job: Option<std::os::windows::io::OwnedHandle>,
+    /// The first process of a session that is gone.
+    first: Option<std::os::windows::io::OwnedHandle>,
+}
+
+#[cfg(windows)]
+impl Group {
+    fn of(child: &Child, _: &Path) -> Self {
+        Self { job: Self::job_for(child), first: None }
+    }
+
+    fn job_for(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+
+        // SAFETY: both pointers may be null.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return None;
+        }
+        // SAFETY: the handle is new, and nobody else has it.
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: both handles are open, and the pointer and the size are those of the structure that this kind has.
+        let is_done = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ) != 0
+                && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+        };
+        is_done.then_some(job)
+    }
+
+    /// The system has killed them with their session. They only need a moment.
+    fn find(id: u32, _: &Path) -> Option<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+        // SAFETY: the call has no conditions.
+        let first = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
+        if first.is_null() {
+            return None;
+        }
+        // SAFETY: the handle is new, and nobody else has it.
+        Some(Self { job: None, first: Some(unsafe { OwnedHandle::from_raw_handle(first) }) })
+    }
+
+    fn is_alive(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+        if let Some(first) = &self.first {
+            // SAFETY: the handle is open.
+            return unsafe { WaitForSingleObject(first.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+        }
+        let Some(job) = &self.job else { return false };
+        let mut count = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the handle is open, and the pointer and the size are those of the structure that this kind has.
+        let is_told = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut count).cast(),
+                size_of_val(&count) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        is_told != 0 && count.ActiveProcesses > 0
+    }
+
+    fn kill(&self) {
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+        if let Some(job) = &self.job {
+            // SAFETY: the handle is open.
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        }
+    }
+}
+
+/// No browser starts on other systems.
+#[cfg(not(any(unix, windows)))]
+struct Group;
+
+#[cfg(not(any(unix, windows)))]
+impl Group {
+    fn of(_: &Child, _: &Path) -> Self {
+        Self
+    }
+
+    fn find(_: u32, _: &Path) -> Option<Self> {
+        None
+    }
+
+    fn is_alive(&self) -> bool {
+        false
+    }
+
+    fn kill(&self) {}
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    use super::*;
+
+    /// Two processes that ignore a closed pipe, and the group that they have together.
+    fn stubborn() -> Child {
+        Command::new("sh").args(["-c", "sleep 60 & sleep 60; true"]).process_group(0).spawn().unwrap()
+    }
+
+    fn is_there(child: &Child) -> bool {
+        Group::new(child.id(), Path::new("/nothing")).unwrap().is_alive()
+    }
+
+    #[test]
+    fn kills_the_whole_group() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("browser");
+        let process = Process::new(stubborn(), &folder);
+        assert!(process.group.is_alive() && root.path().join("browser.pid").exists());
+        process.end(Instant::now() + Duration::from_millis(50));
+        assert!(!process.group.is_alive() && !root.path().join("browser.pid").exists());
+        assert!(!matches!(process.child.lock().try_wait(), Ok(None)));
+    }
+
+    #[test]
+    fn ends_only_a_leftover_of_this_session() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("browser");
+        let start = SystemTime::now();
+        let mut child = stubborn();
+        std::fs::write(note_of(&folder), child.id().to_string()).unwrap();
+        // The next session has not started a browser.
+        end_leftover(&folder, start + Duration::from_secs(60));
+        assert!(is_there(&child));
+        let waiter = std::thread::spawn(move || child.wait().map(|_| child).unwrap());
+        end_leftover(&folder, start);
+        assert!(!is_there(&waiter.join().unwrap()) && !note_of(&folder).exists());
+        // Nonsense names nobody.
+        for text in ["", "0", "1", "-5", "x"] {
+            std::fs::write(note_of(&folder), text).unwrap();
+            end_leftover(&folder, start);
+        }
+    }
+}

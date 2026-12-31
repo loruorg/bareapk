@@ -178,7 +178,7 @@ impl Core {
             let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };
             let place = me.enter(host).or_else(|text| {
                 // Without memory a browser can end before it has begun.
-                if host.link().is_some() {
+                if host.link().is_some() || host.is_over() {
                     return Err(text);
                 }
                 me.client.event(Event::Note(format!("{text}, so it starts again")));
@@ -186,6 +186,7 @@ impl Core {
             });
             match place {
                 Ok(place) => work(&me, &place),
+                Err(_) if host.is_over() => {}
                 Err(text) => {
                     me.client.event(Event::Note(text));
                     me.client.event(Event::Gone { crashed: false });

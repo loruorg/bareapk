@@ -1,6 +1,7 @@
 //! Pages in the browser of this computer. Without one, each test says so and ends.
 
 mod book;
+mod ending;
 mod servers;
 
 use std::sync::Arc;
