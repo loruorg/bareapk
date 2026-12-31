@@ -59,6 +59,8 @@ export interface StartOptions {
   systemBars?: boolean;
   /** Time zone such as `Europe/Berlin`. */
   timeZone?: string;
+  /** Title of the window in place of the name of the app. This needs a window. */
+  title?: string;
   /** Width of the screen in pixels. */
   width?: number;
   /** Show a window. Without it the app is headless. */

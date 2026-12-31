@@ -334,7 +334,7 @@ class Methods:
         return bool(self._ask("forget", {"apk": apk})["forgotten"])
 
 
-def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
+def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, title: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.
 
     ``apk``: Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
@@ -359,8 +359,9 @@ def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optiona
     ``splits``: Split APKs of the same app.
     ``system_bars``: Show the bars of a phone: time and battery above, the buttons for back and home below.
     ``time_zone``: Time zone such as `Europe/Berlin`.
+    ``title``: Title of the window in place of the name of the app. This needs a window.
     ``width``: Width of the screen in pixels.
     ``window``: Show a window. Without it the app is headless.
     """
-    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "fixed_screen": fixed_screen, "follow_theme": follow_theme, "height": height, "host_notifications": host_notifications, "locale": locale, "microphone": microphone, "offline": offline, "open_ports": open_ports, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "shortcut": shortcut, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "width": width, "window": window}
+    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "fixed_screen": fixed_screen, "follow_theme": follow_theme, "height": height, "host_notifications": host_notifications, "locale": locale, "microphone": microphone, "offline": offline, "open_ports": open_ports, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "shortcut": shortcut, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "title": title, "width": width, "window": window}
     return {name: value for name, value in options.items() if value is not None}

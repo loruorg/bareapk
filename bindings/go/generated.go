@@ -50,6 +50,8 @@ type StartOptions struct {
 	SystemBars *bool `json:"system_bars,omitempty"`
 	// Time zone such as `Europe/Berlin`.
 	TimeZone string `json:"time_zone,omitempty"`
+	// Title of the window in place of the name of the app. This needs a window.
+	Title string `json:"title,omitempty"`
 	// Width of the screen in pixels.
 	Width *int `json:"width,omitempty"`
 	// Show a window. Without it the app is headless.

@@ -243,6 +243,14 @@ impl AppBuilder {
         self
     }
 
+    /// Title of the window in place of the name of the app, for example to tell two copies of one app apart. Task bars on Linux
+    /// and Windows show it too.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.options.title = Some(title.into());
+        self
+    }
+
     /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
     /// window, so that each pixel of the app is one of the host.
     #[must_use]
