@@ -500,6 +500,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isIntentSenderAnActivity", |_: &M, env: &Env, sender: Ref| {
             senders(env).is_activity(env, sender)
         })
+        .method("isIntentSenderTargetedToPackage", |_: &M, env: &Env, sender: Ref| {
+            senders(env).has_target(env, sender)
+        })
         .method("registerIntentSenderCancelListenerEx", |_: &M, env: &Env, sender: Ref, end: Ref| {
             senders(env).watch(env, sender, end)
         })

@@ -328,6 +328,20 @@ impl Senders {
         self.kind(env, object) == ACTIVITY
     }
 
+    /// If the device knows who gets it. As on a phone, an intent that names both a package and a component does not count.
+    pub fn has_target(&self, env: &Env, object: Ref) -> Result<bool, Thrown> {
+        let known = self.list.lock().iter().find(|s| s.object.get(env) == object).map(|s| s.intents.clone());
+        let Some(intents) = known else { return Ok(false) };
+        for intent in &intents {
+            let intent = intent.get(env);
+            let has = |field: &str| env.field::<Ref>(intent, field).map(|value| !value.is_null());
+            if !intent.is_null() && has("mPackage")? && has("mComponent")? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// `ActivityManager.PendingIntentInfo`.
     pub fn info(&self, env: &Env, object: Ref) -> Result<Ref, Thrown> {
         let Some(sender) = self.find(env, object) else { return Ok(Ref::NULL) };
