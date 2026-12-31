@@ -92,6 +92,7 @@ impl Shelf {
 
 /// Takes up to `want` objects from a shelf, as a list.
 fn take(class: usize, want: u16) -> Kept {
+    note_stack();
     let mut shelf = SHELVES[class].lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = Kept { first: null_mut(), count: 0 };
     while out.count < want {
@@ -143,6 +144,12 @@ fn note_end(p: *mut u8, size: usize) {
     }
 }
 
+/// The C library makes the stacks of threads, and tells nobody where. So each thread notes its own now and then.
+fn note_stack() {
+    let here = 0u8;
+    note_end(std::hint::black_box(&raw const here).cast_mut(), 1);
+}
+
 /// Gets memory from the browser for all objects that come later: `bytes`, or as much of it as the browser gives.
 ///
 /// Another thread learns a moment later that the memory has grown. Until then an instruction that fills or copies in the new
@@ -161,7 +168,7 @@ pub fn reserve(bytes: usize) {
             unsafe { System.dealloc(piece, layout) };
             return;
         }
-        size /= 2;
+        size -= size / 4;
     }
 }
 
@@ -310,6 +317,39 @@ mod tests {
         }
         empty_thread_cache();
         assert_eq!(heap_use(), HeapUse::default());
+    }
+
+    /// Large objects and stacks count from the moment when somebody uses them, and what is only reserved does not.
+    #[test]
+    fn the_end_is_that_of_the_highest_use() {
+        const RESERVED: usize = 64 << 20;
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        reserve(RESERVED);
+        let size = std::arch::wasm32::memory_size::<0>() * crate::pages::PAGE;
+        assert!(START.load(Relaxed) != 0 && memory_end() + RESERVED / 2 < size, "{} of {size}", memory_end());
+        let work = || {
+            let layout = Layout::from_size_align(24, 8).unwrap();
+            // SAFETY: the object goes back once, with its layout.
+            unsafe { Allocator.dealloc(Allocator.alloc(layout), layout) };
+            empty_thread_cache();
+            let here = 0u8;
+            (std::hint::black_box(&raw const here) as usize, memory_end())
+        };
+        // The thread finds objects on the shelf. A new piece for it would lie behind its stack.
+        work();
+        let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(work).unwrap();
+        let (stack, end) = thread.join().unwrap();
+        // The calls that note it lie a little deeper than this one.
+        assert!(end + 4096 > stack, "the stack is at {stack}, and the end at {end}");
+        let layout = Layout::from_size_align(20 << 20, 64).unwrap();
+        // SAFETY: as above.
+        let large = unsafe {
+            let p = Allocator.alloc(layout);
+            Allocator.dealloc(p, layout);
+            p as usize
+        };
+        assert!(memory_end() >= large + layout.size());
+        assert_eq!(std::arch::wasm32::memory_size::<0>() * crate::pages::PAGE, size, "the memory has grown");
     }
 
     /// Objects of all sizes from several threads, given back by others, never lie over each other.
