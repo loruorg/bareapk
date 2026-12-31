@@ -47,6 +47,8 @@ pub struct Source {
     pub base: String,
     /// Reasons that are clear before the layout.
     doubts: Vec<String>,
+    /// Pictures are missing, because the settings did not allow them.
+    pub lacks_pictures: bool,
 }
 
 /// Something that a document needs from outside.
@@ -72,6 +74,7 @@ impl Source {
             pictures: Vec::new(),
             base: address.to_owned(),
             doubts: Vec::new(),
+            lacks_pictures: false,
         };
         let nodes = out.document.below(Document::ROOT);
         let base = nodes.iter().find(|n| out.document.name(**n) == "base");
@@ -131,7 +134,11 @@ impl Source {
             }
             "img" => {
                 let Some(src) = attribute("src").map(|s| s.trim().to_owned()) else { return };
-                if src.is_empty() || self.addresses.contains_key(&src) || !settings.loads_images {
+                if src.is_empty() || self.addresses.contains_key(&src) {
+                    return;
+                }
+                if !settings.loads_images {
+                    self.lacks_pictures = true;
                     return;
                 }
                 let address = crate::url::resolve(&self.base, &src);

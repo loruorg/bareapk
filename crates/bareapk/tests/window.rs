@@ -75,7 +75,8 @@ struct Session {
 }
 
 impl Session {
-    fn start(display: &str, profile: &std::path::Path) -> Self {
+    /// None on a computer without the libraries that a window needs. The program names them.
+    fn start(display: &str, profile: &std::path::Path) -> Option<Self> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bareapk-test-session"));
         command.env("DISPLAY", display).env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -84,8 +85,17 @@ impl Session {
         let options = SessionOptions { window: true, ..SessionOptions::new(profile, "test.apk", profile) };
         sender.send(&FromController::Start { options: Box::new(options), frames: None }, &[]).unwrap();
         let mut out = Self { process: Running(child), sender, receiver };
-        out.until(|message| matches!(message, FromSession::Ready).then_some(()));
-        out
+        loop {
+            match out.receiver.receive::<FromSession>().unwrap().expect("the session starts").0 {
+                FromSession::Ready => return Some(out),
+                FromSession::Refused { failure } if failure.message.contains("libraries are missing") => {
+                    eprintln!("skipped: {failure}");
+                    return None;
+                }
+                FromSession::Refused { failure } => panic!("{failure}"),
+                _ => {}
+            }
+        }
     }
 
     /// Reads messages until one has what is wanted.
@@ -192,7 +202,7 @@ fn an_app_in_a_window() {
         return;
     };
     let profile = tempfile::tempdir().unwrap();
-    let mut session = Session::start(&display, profile.path());
+    let Some(mut session) = Session::start(&display, profile.path()) else { return };
     let desk = Desk::new(&display);
 
     // The screen of the app is the inside of the window.

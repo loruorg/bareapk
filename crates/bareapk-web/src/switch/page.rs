@@ -176,14 +176,15 @@ impl Page for Switch {
                 let y = self.state.lock().scroll + dy.round() as i32;
                 self.move_to(y);
             }
-            Input::Key(key) if key.is_down => {
+            Input::Key(key) if !key.is_down => self.key_done(key.id, false),
+            Input::Key(key) => {
                 let (y, room) = {
                     let state = self.state.lock();
                     (state.scroll, state.size.height as i32)
                 };
                 let line = (40.0 * self.state.lock().size.density) as i32;
                 let step = room * 7 / 8;
-                match key.key.as_str() {
+                let has_moved = match key.key.as_str() {
                     "ArrowDown" => self.move_to(y + line),
                     "ArrowUp" => self.move_to(y - line),
                     "PageDown" | " " => self.move_to(y + step),
@@ -192,6 +193,7 @@ impl Page for Switch {
                     "End" => self.move_to(i32::MAX),
                     _ => false,
                 };
+                self.key_done(key.id, has_moved);
             }
             _ => {}
         }
@@ -469,6 +471,12 @@ impl Page for Switch {
 }
 
 impl Switch {
+    fn key_done(&self, id: u64, is_used: bool) {
+        if id != 0 {
+            self.client.event(Event::KeyDone { id, is_used });
+        }
+    }
+
     /// Goes back from pages of the browser to those that were there before it.
     fn go_back_over(&self, browser: Arc<dyn Page>, steps: i32, before: &[Past]) {
         let inside = self.state.lock().browser_place as i64;

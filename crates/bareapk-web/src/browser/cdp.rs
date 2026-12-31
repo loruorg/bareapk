@@ -13,7 +13,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 /// A browser that is silent for so long has hung.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 /// The buffer for messages is given back above this size.
 const KEPT: usize = 256 << 10;
 
