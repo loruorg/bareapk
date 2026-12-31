@@ -32,6 +32,9 @@ const CLOSED: i32 = 6;
 
 pub(super) const CLOSED_BY_PEER: &str = "Connection closed by peer";
 
+/// The option of a server that sends no tickets. Java code sets it, as long as an app does not ask for tickets.
+const NO_TICKET: i64 = 0x4000;
+
 const HANDSHAKE_START: i32 = 16;
 const HANDSHAKE_DONE: i32 = 32;
 
@@ -319,6 +322,9 @@ impl Ssl {
         config.alpn_protocols = protocol.into_iter().collect();
         config.ignore_client_order = true;
         config.session_storage = self.context.server_sessions.clone();
+        if s.options & NO_TICKET != 0 {
+            config.send_tls13_tickets = 0;
+        }
         drop(s);
         match call.run(|| accepted.into_connection(Arc::new(config))) {
             Ok(mut c) => {
