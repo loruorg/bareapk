@@ -204,8 +204,8 @@ impl Held {
         let next = doubt.after_life(self.uses);
         if next.uses == Uses::All && doubt.uses != Uses::All {
             let has_no_start = || remove(&self.starts, OF_PLATFORM, Some(self.begin)).is_ok();
-            let is_gone = remove(&self.images, OF_APP, None).is_ok()
-                && (self.uses != Uses::Nothing || has_no_start());
+            let is_gone =
+                remove(&self.images, OF_APP, None).is_ok() && (self.uses != Uses::Nothing || has_no_start());
             if !is_gone {
                 return;
             }
