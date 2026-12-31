@@ -205,8 +205,7 @@ impl Space {
             usable: Mutex::default(),
         };
         sections.iter().for_each(|s| space.note_area(s.place, s.length, Source::StartImage));
-        // Cards, marks and the like.
-        space.note_area(HEAP_LIMIT, FILES_START - HEAP_LIMIT, Source::Memory);
+        space.note_area(SESSION_START, tables as u32, Source::Memory);
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
         }
@@ -429,6 +428,7 @@ impl Space {
     pub fn commit_late(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: as in `commit`.
         let done = unsafe { sys::commit_late(self.at(offset), len as usize) };
+        self.note_table(offset, len);
         self.note_change();
         done
     }
@@ -437,8 +437,17 @@ impl Space {
     pub fn commit(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: the callers pass whole pages of the object range.
         let done = unsafe { sys::commit(self.at(offset), len as usize) };
+        self.note_table(offset, len);
         self.note_change();
         done
+    }
+
+    /// Notes a part of the tables behind the heap, such as cards and marks. Whoever brings pages ahead touches them, so this
+    /// comes when they are usable.
+    fn note_table(&self, offset: u32, len: u32) {
+        if (HEAP_LIMIT..FILES_START).contains(&offset) {
+            self.note_area(offset, len, Source::Memory);
+        }
     }
 
     /// Says that other parts are usable now.

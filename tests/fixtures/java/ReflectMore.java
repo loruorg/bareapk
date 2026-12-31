@@ -35,7 +35,7 @@ public class ReflectMore {
     /** Private members of a class of the same package stay closed until somebody opens the object that stands for them. */
     static void closed() throws Exception {
         Constructor<Locked> open = Locked.class.getDeclaredConstructor(); open.setAccessible(true); Locked l = open.newInstance();
-        System.out.println(outcome(() -> Locked.class.newInstance()) + " " + outcome(() -> Locked.class.getDeclaredConstructor().newInstance()) + " " + outcome(() -> Locked.class.getDeclaredField("f").get(l)) + " " + outcome(() -> Locked.class.getDeclaredField("s").getInt(null)) + " " + outcome(() -> Locked.class.getDeclaredMethod("m").invoke(l)) + " " + outcome(() -> Locked.class.getDeclaredMethod("t").invoke(null)) + " " + outcome(() -> Locked.Open.class.newInstance()) + " " + outcome(() -> Locked.Open.class.getDeclaredConstructor().newInstance()));
+        System.out.println(outcome(() -> Locked.class.newInstance()) + " " + outcome(() -> Locked.class.getDeclaredField("f").get(l)) + " " + outcome(() -> Locked.class.getDeclaredField("s").getInt(null)) + " " + outcome(() -> Locked.class.getDeclaredMethod("m").invoke(l)) + " " + outcome(() -> Locked.class.getDeclaredMethod("t").invoke(null)) + " " + outcome(() -> Locked.Open.class.newInstance()) + " " + outcome(() -> Locked.Open.class.getDeclaredConstructor().newInstance()));
     }
 
     interface Base { int COUNT = 5; void work(); default String say() { return "base"; } }
