@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 
 use super::documents::{STORAGE, mime_of, open_flags};
 use super::rows::{answer, cursor, failed, values_of};
-use super::{Provider, Query, Uri};
+use super::{Provider, Query, Uri, encode};
 use crate::files;
 use crate::launch::COMPUTER;
 use crate::session::Session;
@@ -432,6 +432,11 @@ fn java_hash(text: &str) -> i64 {
     i64::from(text.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))))
 }
 
+/// If an address came from [`Provider::lasting`].
+fn is_lasting(uri: &Uri) -> bool {
+    uri.parameters.iter().any(|(name, value)| name == "canonical" && value == "1")
+}
+
 impl Provider for Media {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         match uri.path.last().map(String::as_str) {
@@ -451,6 +456,29 @@ impl Provider for Media {
         let limit = if is_empty { Some(0) } else { query.limit.or(limit) };
         let query = Query { limit, ..query.clone() };
         answer(env, &self.base, table, &condition, &values, &query)
+    }
+
+    /// A song keeps its title when its number changes, for example with a new file.
+    fn lasting(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        let Some(("audio", Some(id))) = target(uri) else { return Ok(None) };
+        if is_lasting(uri) {
+            return Ok(Some(uri.text.clone()));
+        }
+        let rows = self.sql(env, "SELECT title FROM audio WHERE _id = ?", &[Value::Int(id)])?;
+        let title = rows.first().map(|row| row[0].to_text().text().into_owned()).filter(|t| !t.is_empty());
+        Ok(title.map(|title| format!("{}?title={}&canonical=1", uri.text, encode(&title))))
+    }
+
+    fn present(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        let title = uri.parameters.iter().find(|(name, _)| name == "title").map(|(_, title)| title.as_str());
+        let (Some(("audio", Some(id))), Some(title), true) = (target(uri), title, is_lasting(uri)) else {
+            return Ok(Some(uri.text.clone()));
+        };
+        self.compare(env, false)?;
+        let sql = "SELECT _id FROM audio WHERE title = ? ORDER BY _id = ? DESC, _id LIMIT 1";
+        let rows = self.sql(env, sql, &[Value::from(title), Value::Int(id)])?;
+        let base = uri.text.split('?').next().and_then(|text| text.rsplit_once('/')).map_or("", |(base, _)| base);
+        Ok(rows.first().map(|row| format!("{base}/{}", row[0].to_int())))
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {

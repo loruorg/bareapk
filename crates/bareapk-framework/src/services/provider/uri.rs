@@ -2,6 +2,18 @@
 
 use bareapk_vm::{Env, Ref, Thrown};
 
+/// Text for one value of an address.
+pub(crate) fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => out.push(char::from(byte)),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// `content://authority/a/b?key=value`, with its parts decoded.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Uri {
@@ -95,6 +107,8 @@ mod tests {
         assert_eq!(uri.parameters, [("limit".into(), "2".into()), ("x".into(), "/".into())]);
         assert_eq!(Uri::parse("content://settings").parts(), Vec::<&str>::new());
         assert_eq!(decode("100%"), "100%");
+        assert_eq!(encode("a b&ü"), "a%20b%26%C3%BC");
+        assert_eq!(decode(&encode("a b&ü%")), "a b&ü%");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::ui;
 use crate::java;
 use crate::services::activity::open_url;
+use crate::services::provider::encode;
 
 pub(crate) const CLASS: &str = "com.bareapk.system.Browser";
 const SEARCH: &str = "https://www.google.com/search?q=";
@@ -24,15 +25,7 @@ fn search(words: &str) -> String {
     if words.starts_with("http://") || words.starts_with("https://") {
         return words.to_owned();
     }
-    let mut out = String::from(SEARCH);
-    for byte in words.bytes() {
-        match byte {
-            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => out.push(char::from(byte)),
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+    format!("{SEARCH}{}", encode(words))
 }
 
 /// What an intent wants a program of the host to open.
@@ -78,7 +71,7 @@ mod tests {
 
     #[test]
     fn searches_for_words() {
-        assert_eq!(search("where am I?"), format!("{SEARCH}where+am+I%3F"));
+        assert_eq!(search("where am I?"), format!("{SEARCH}where%20am%20I%3F"));
         assert_eq!(search("https://bareapk.com/"), "https://bareapk.com/");
     }
 }

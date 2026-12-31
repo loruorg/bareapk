@@ -11,8 +11,6 @@ use super::lists::{MEMBERS, list_of, with_file_name};
 use super::place::{self, Rules};
 use super::{ABSENT, Found, Media, has_files, is_empty, schema, target};
 
-/// From this version on, an app cannot put a file where its type does not belong.
-const STRICT_FROM: i32 = 29;
 /// `MediaStore.VOLUME_EXTERNAL` and `VOLUME_EXTERNAL_PRIMARY`: two names for the only storage.
 const VOLUMES: [&str; 2] = ["external", "external_primary"];
 
@@ -83,10 +81,6 @@ impl Media {
         env.throw("java/lang/UnsupportedOperationException", &text)
     }
 
-    fn is_strict(&self) -> bool {
-        self.session.app.manifest.target_sdk >= STRICT_FROM
-    }
-
     /// The folder on the device for a path in the storage. Makes it when it is not there.
     fn folder(&self, env: &Env, uri: &Uri, table: &str, wish: &str, mime: &str) -> Result<String, Thrown> {
         let wish = wish.trim_matches('/');
@@ -94,7 +88,7 @@ impl Media {
             return Err(env.throw_argument(&format!("the path {wish} leaves the storage")));
         }
         let rules = Rules::of(table);
-        if self.is_strict() && !rules.allows(wish, mime) {
+        if !rules.allows(wish, mime, self.session.app.package()) {
             let top = wish.split('/').next().unwrap_or_default();
             let text = format!(
                 "Primary directory {top} not allowed for {uri}; allowed directories are [{}]",
@@ -123,7 +117,7 @@ impl Media {
                 if rules.takes(&mime) { mime } else { rules.mime.to_owned() }
             }
         };
-        if self.is_strict() && !rules.takes(&mime) {
+        if !rules.takes(&mime) {
             let kind = rules.kind;
             let text =
                 format!("MIME type {mime} cannot be inserted into {uri}; expected MIME type under {kind}/*");
@@ -240,6 +234,11 @@ impl Media {
             return self.move_member(env, uri, list, member, values, query);
         }
         let values = &with_file_name(target(uri).map_or("", |(table, _)| table), values);
+        // The size and other facts come from the file, so a wish for them changes nothing.
+        let is_wish = |name: &str| name == "_display_name" || schema::WRITABLE.contains(&name);
+        if !values.iter().any(|(name, _)| is_wish(name)) && text_of(values, "relative_path").is_none() {
+            return Ok(0);
+        }
         let rows = self.chosen(env, uri, query)?;
         for row in &rows {
             self.place(env, uri, row, values)?;

@@ -75,8 +75,12 @@ impl Rules {
         self.kind.is_empty() || mime.split('/').next() == Some(self.kind)
     }
 
-    /// If files of a type may lie in a folder.
-    pub fn allows(&self, folder: &str, mime: &str) -> bool {
+    /// If files of a type may lie in a folder. The app has a folder of its own for all types.
+    pub fn allows(&self, folder: &str, mime: &str, package: &str) -> bool {
+        let own = folder.trim_matches('/').strip_prefix("Android/media/");
+        if own.is_some_and(|rest| rest.split('/').next() == Some(package)) {
+            return true;
+        }
         let top = folder.split('/').find(|p| !p.is_empty()).unwrap_or_default();
         let is_in = |all: &[&str]| all.iter().any(|f| f.eq_ignore_ascii_case(top));
         is_in(self.folders) || self.by_type && is_in(Rules::of_mime(mime).folders)
@@ -106,13 +110,16 @@ mod tests {
 
     #[test]
     fn tables_have_folders() {
-        assert!(Rules::of("images").allows("DCIM/Vacation/", "image/png"));
-        assert!(Rules::of("images").allows("/pictures", "image/png"));
-        assert!(!Rules::of("images").allows("Movies", "image/png"));
-        assert!(!Rules::of("downloads").allows("Pictures", "image/png"));
-        assert!(Rules::of("files").allows("Pictures", "image/png"));
-        assert!(!Rules::of("files").allows("Pictures", "text/plain"));
-        assert!(!Rules::of("files").allows("", "text/plain"));
+        let allows = |table, folder, mime| Rules::of(table).allows(folder, mime, "a.b");
+        assert!(allows("images", "DCIM/Vacation/", "image/png"));
+        assert!(allows("images", "/pictures", "image/png"));
+        assert!(!allows("images", "Movies", "image/png"));
+        assert!(!allows("downloads", "Pictures", "image/png"));
+        assert!(allows("files", "Pictures", "image/png"));
+        assert!(!allows("files", "Pictures", "text/plain"));
+        assert!(!allows("files", "", "text/plain"));
+        assert!(allows("images", "Android/media/a.b/x", "image/png"));
+        assert!(!allows("images", "Android/media/a.bc", "image/png"));
         assert!(Rules::of("video").takes("video/mp4") && !Rules::of("video").takes("image/png"));
     }
 

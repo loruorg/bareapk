@@ -91,7 +91,7 @@ pub(super) fn answer(
         Some(columns) if !columns.is_empty() => columns.join(", "),
         _ => "*".into(),
     };
-    let mut sql = format!("SELECT {columns} FROM {table}{condition}");
+    let mut sql = format!("SELECT {columns} FROM {table}{condition}{}", query.group);
     if let Some(order) = query.order.as_deref().filter(|o| !o.trim().is_empty()) {
         sql += &format!(" ORDER BY {order}");
     }
@@ -106,7 +106,17 @@ pub(super) fn answer(
         })
     };
     let (names, rows) = result.map_err(|e| failed(env, &e))?;
-    cursor(env, &names, rows)
+    let cursor = cursor(env, &names, rows)?;
+    if !query.honored.is_empty() {
+        // Lists that load page by page look here if they got one page or everything.
+        let names: Vec<String> = query.honored.iter().map(|n| format!("android:query-arg-{n}")).collect();
+        let extras = env.new_object("android/os/Bundle", "()V", ())?;
+        let types = "(Ljava/lang/String;[Ljava/lang/String;)V";
+        let key = env.new_string("android.content.extra.HONORED_ARGS")?;
+        env.call::<()>(extras, "putStringArray", types, (key, env.new_string_array(&names)?))?;
+        env.call::<()>(cursor, "setExtras", "(Landroid/os/Bundle;)V", (extras,))?;
+    }
+    Ok(cursor)
 }
 
 /// A condition of the provider itself, with its values.

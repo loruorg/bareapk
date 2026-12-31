@@ -28,7 +28,7 @@ pub(crate) use documents::{
     path_of as document_path,
 };
 pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
-pub(crate) use uri::{Uri, decode, fits_mime};
+pub(crate) use uri::{Uri, decode, encode, fits_mime};
 
 thread_local! {
     /// If the shell of the device asks now, which may more than an app.
@@ -103,6 +103,16 @@ pub(crate) trait Provider: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// An address that finds the item also after its number has changed, when the provider has such ones.
+    fn lasting(&self, _env: &Env, _uri: &Uri) -> Result<Option<String>, Thrown> {
+        Ok(None)
+    }
+
+    /// The item that an address of [`lasting`](Self::lasting) finds now.
+    fn present(&self, _env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        Ok(Some(uri.text.clone()))
+    }
+
     /// Runs a method of its own. The answer is a `Bundle` or null.
     fn call(&self, env: &Env, method: &str, _argument: Option<String>, _extras: Ref) -> Result<Ref, Thrown> {
         env.vm().note_missing(&format!("provider method {method}"));
@@ -122,9 +132,13 @@ pub(crate) struct Query {
     pub columns: Option<Vec<String>>,
     pub selection: Option<String>,
     pub arguments: Vec<String>,
+    /// `GROUP BY` with its columns, and perhaps `HAVING` with a condition.
+    pub group: String,
     pub order: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// The wishes that a provider need not know. The answer names those that it followed.
+    pub honored: Vec<&'static str>,
     /// `MediaStore.MATCH_*` for files that are pending, in the trash, and favourites.
     pub matches: [i64; 3],
 }
@@ -159,15 +173,27 @@ impl Query {
         };
         out.selection = text("sql-selection")?;
         out.arguments = list("sql-selection-args")?.unwrap_or_default();
+        let mut group = text("sql-group-by")?;
+        if let Some(columns) = list("group-columns")? {
+            out.honored.push("group-columns");
+            group = Some(columns.join(", "));
+        }
+        if let Some(group) = group.filter(|g| !g.trim().is_empty()) {
+            let having = text("sql-having")?.filter(|h| !h.trim().is_empty());
+            out.group = format!(" GROUP BY {group}{}", having.map_or(String::new(), |h| format!(" HAVING {h}")));
+        }
         out.order = text("sql-sort-order")?;
         if out.order.is_none()
             && let Some(columns) = list("sort-columns")?
         {
+            out.honored.push("sort-columns");
             // `ContentResolver.QUERY_SORT_DIRECTION_DESCENDING`.
             let end = if number("sort-direction")? == Some(1) { " DESC" } else { "" };
             out.order = Some(columns.iter().map(|c| format!("{c}{end}")).collect::<Vec<_>>().join(", "));
         }
         (out.limit, out.offset) = (number("limit")?, number("offset")?);
+        out.honored.extend(out.limit.map(|_| "limit"));
+        out.honored.extend(out.offset.map(|_| "offset"));
         for (to, name) in out.matches.iter_mut().zip(["match-pending", "match-trashed", "match-favorite"]) {
             *to = number(name)?.unwrap_or(0);
         }
@@ -271,6 +297,22 @@ impl Transport {
         self.mime_later(env, Ref::NULL, uri, callback)
     }
 
+    /// Finds the other address of an item with `find`, and sends it to a `RemoteCallback`.
+    fn other_address(
+        &self,
+        env: &Env,
+        uri: Ref,
+        callback: Ref,
+        find: impl FnOnce(&dyn Provider, &Uri) -> Result<Option<String>, Thrown>,
+    ) -> Result<(), Thrown> {
+        let found = find(&*self.0, &Uri::read(env, uri)?)?;
+        let found = found.map_or(Ok(Ref::NULL), |text| Uri::object(env, &text))?;
+        let out = env.new_object("android/os/Bundle", "()V", ())?;
+        let key = env.new_string("result")?;
+        env.call::<()>(out, "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V", (key, found))?;
+        env.call(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
+    }
+
     fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
         self.0.insert(env, &self.to_write(env, uri)?, values)
     }
@@ -349,7 +391,6 @@ impl Transport {
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
     let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
-    let same = |_: &T, _: &Env, _: Ref, uri: Ref| uri;
     let service = Service::new(&class, "android/os/Binder", &[INTERFACE], Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)
@@ -365,8 +406,12 @@ fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Th
         .method("getStreamTypes", T::stream_types)
         .method("applyBatch", T::run_all)
         .method("call", T::call)
-        .method("canonicalize", same)
-        .method("uncanonicalize", same)
+        .method("canonicalizeAsync", |t: &T, env: &Env, _: Ref, uri: Ref, callback: Ref| {
+            t.other_address(env, uri, callback, |provider, uri| provider.lasting(env, uri))
+        })
+        .method("uncanonicalizeAsync", |t: &T, env: &Env, _: Ref, uri: Ref, callback: Ref| {
+            t.other_address(env, uri, callback, |provider, uri| provider.present(env, uri))
+        })
         .method("refresh", |_: &T, _: &Env| false)
         // `PackageManager.PERMISSION_GRANTED`: the app has asked for the permission when it got here.
         .method("checkUriPermission", |_: &T, _: &Env| 0)
