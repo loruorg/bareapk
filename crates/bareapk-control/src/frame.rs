@@ -121,7 +121,10 @@ impl FrameBuffer {
         use std::os::fd::{AsRawFd, FromRawFd};
         // SAFETY: the call only asks for a setting of this process.
         if unsafe { libc::prctl(libc::PR_GET_DUMPABLE) } != 1 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "no other process may see its files"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "no other process may see its files",
+            ));
         }
         let name = std::ffi::CString::new(name)?;
         // SAFETY: the name ends with a zero.
