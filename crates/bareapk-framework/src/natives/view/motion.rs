@@ -469,11 +469,14 @@ fn scale(_: &Env, event: E, by: f32) {
     }
 }
 
-/// Fields of the native part in a parcel. They stay in this process, so the layout is free.
+/// Fields of the native part in a parcel. The numbers of pointers and samples come first, as on a phone. The rest stays in
+/// this process, so its layout is free.
 fn write(env: &Env, event: E, parcel: Ref) -> Result<(), Thrown> {
     let parcel = parcel::of_object(env, parcel)?;
     let e = event.0.lock().clone();
     for value in [
+        e.pointers.len() as i32,
+        e.samples.len() as i32,
         e.id,
         e.device,
         e.source,
@@ -485,8 +488,6 @@ fn write(env: &Env, event: E, parcel: Ref) -> Result<(), Thrown> {
         e.meta,
         e.buttons,
         e.classification,
-        e.pointers.len() as i32,
-        e.samples.len() as i32,
     ] {
         parcel.write_i32(value);
     }
@@ -513,7 +514,10 @@ fn write(env: &Env, event: E, parcel: Ref) -> Result<(), Thrown> {
 fn read(env: &Env, old: Option<E>, parcel: Ref) -> Result<E, Thrown> {
     let p = parcel::of_object(env, parcel)?;
     let mut e = Motion::default();
-    let mut counts = [0; 2];
+    let (pointers, samples) = (p.read_i32(), p.read_i32());
+    if !(1..=16).contains(&pointers) || !(1..=0xffff).contains(&samples) {
+        return Err(env.throw("java/lang/RuntimeException", "Failed to read MotionEvent from parcel."));
+    }
     for field in [
         &mut e.id,
         &mut e.device,
@@ -528,11 +532,6 @@ fn read(env: &Env, old: Option<E>, parcel: Ref) -> Result<E, Thrown> {
         &mut e.classification,
     ] {
         *field = p.read_i32();
-    }
-    counts.iter_mut().for_each(|c| *c = p.read_i32());
-    let [pointers, samples] = counts;
-    if !(1..=16).contains(&pointers) || !(1..=100_000).contains(&samples) {
-        return Err(env.throw("java/lang/RuntimeException", "Failed to read MotionEvent from parcel."));
     }
     e.transform.iter_mut().for_each(|v| *v = p.read_f32());
     e.precision = (p.read_f32(), p.read_f32());

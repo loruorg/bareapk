@@ -111,7 +111,7 @@ pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Resu
 }
 
 /// As [`decode_to`], but the work is done when somebody needs the pixels. Nobody hears of a flaw then, so this is for files that
-/// are known to be good. None for a picture that is not wanted as it is in its file.
+/// are known to be good. None for a picture whose form is only known after the work.
 pub fn decode_later(
     bytes: impl AsRef<[u8]> + Send + Sync + 'static,
     info: &PictureInfo,
@@ -120,10 +120,9 @@ pub fn decode_later(
 ) -> Option<Bitmap> {
     let wanted = options.format.unwrap_or(PixelFormat::Rgba8888);
     let format = if options.exact { wanted } else { info.output_format(wanted) };
-    let is_whole = target.crop.is_none() && (target.width, target.height) == (info.width, info.height);
     if info.format != FileFormat::Png
         || format != PixelFormat::Rgba8888
-        || !is_whole
+        || target.crop.is_some()
         || !Orientation::read(bytes.as_ref()).is_upright()
     {
         return None;
@@ -133,7 +132,7 @@ pub fn decode_later(
         (true, true) => AlphaType::Unpremultiplied,
         (true, false) => AlphaType::Premultiplied,
     };
-    let (width, height) = (info.width, info.height);
+    let (width, height) = (target.width, target.height);
     let made = ImageInfo { width, height, format, alpha, space: options.space.unwrap_or(info.space) };
     let (target, options) = (*target, options.clone());
     Bitmap::later(made, move || Some(decode_to(bytes.as_ref(), &target, &options).ok()?.bitmap))
@@ -215,14 +214,23 @@ mod tests {
         for (png, unpremultiplied) in [(file(EncodeFormat::Png), false), (half.clone(), false), (half, true)]
         {
             let info = inspect(&png).unwrap();
-            let target = Target { width: info.width, height: info.height, crop: None };
             let options = DecodeOptions { unpremultiplied, ..DecodeOptions::default() };
-            let now = decode_to(&png, &target, &options).unwrap().bitmap;
-            let later = decode_later(png.clone(), &info, &target, &options).unwrap();
-            assert_eq!(later.info(), now.info());
-            assert_eq!(later.read().bytes(), now.read().bytes());
-            let larger = Target { width: info.width * 2, ..target };
-            assert!(decode_later(png, &info, &larger, &options).is_none());
+            let mut sizes = vec![(info.width, info.height)];
+            if !unpremultiplied {
+                sizes.extend([
+                    (info.width * 2, info.height),
+                    (info.width.div_ceil(2), info.height.div_ceil(2)),
+                ]);
+            }
+            for (width, height) in sizes {
+                let target = Target { width, height, crop: None };
+                let now = decode_to(&png, &target, &options).unwrap().bitmap;
+                let later = decode_later(png.clone(), &info, &target, &options).unwrap();
+                assert_eq!(later.info(), now.info());
+                assert_eq!(later.read().bytes(), now.read().bytes(), "{width}x{height}");
+                let part = Target { crop: Some(IRect::new(0, 0, 1, 1)), ..target };
+                assert!(decode_later(png.clone(), &info, &part, &options).is_none());
+            }
         }
         let jpeg = file(EncodeFormat::Jpeg(90));
         let target = Target { width: 64, height: 32, crop: None };

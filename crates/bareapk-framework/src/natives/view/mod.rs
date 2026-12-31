@@ -8,6 +8,7 @@ pub(crate) mod scale;
 pub(crate) mod surface;
 pub(crate) mod transaction;
 mod velocity;
+pub(crate) mod window_infos;
 
 use bareapk_vm::Registry;
 
@@ -19,4 +20,5 @@ pub(super) fn register(reg: &mut Registry) {
     surface::register(reg);
     transaction::register(reg);
     velocity::register(reg);
+    window_infos::register(reg);
 }
