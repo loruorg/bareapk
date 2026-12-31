@@ -25,11 +25,14 @@ unsafe impl Send for Bytes {}
 unsafe impl Sync for Bytes {}
 
 impl Bytes {
-    /// Room for so many bytes, which nobody has written yet.
+    /// Room for so many bytes, which nobody has written yet, and zeros up to the next multiple of [`ALIGN`].
     fn new(len: usize) -> io::Result<Bytes> {
-        let layout = Layout::from_size_align(len.max(1), ALIGN).map_err(io::Error::other)?;
+        let size = len.max(1).checked_next_multiple_of(ALIGN).ok_or(io::ErrorKind::OutOfMemory)?;
+        let layout = Layout::from_size_align(size, ALIGN).map_err(io::Error::other)?;
         // SAFETY: the size is not zero.
         let at = NonNull::new(unsafe { alloc(layout) }).ok_or(io::ErrorKind::OutOfMemory)?;
+        // SAFETY: the bytes behind `len` are new, and belong to this value.
+        unsafe { at.as_ptr().add(len).write_bytes(0, size - len) };
         Ok(Bytes { at, layout })
     }
 
@@ -109,6 +112,8 @@ fn shared(key: Key, read: impl FnOnce() -> io::Result<Bytes>) -> io::Result<Arc<
 }
 
 /// The contents of a file. The file must not change while this lives.
+///
+/// They begin at a multiple of 4096, and behind them lie zeros up to the next one, as in a map of a file.
 #[derive(Clone, Debug)]
 pub struct MappedFile {
     bytes: Arc<Bytes>,
@@ -181,6 +186,9 @@ mod tests {
         // SAFETY: the bytes belong to the test, and only their addresses count.
         let inside = unsafe { std::slice::from_raw_parts(first.at.as_ptr().add(100), 4900) };
         assert!(is_in_file(inside));
+        // SAFETY: as above. The last page has zeros behind the end.
+        let rest = unsafe { std::slice::from_raw_parts(first.at.as_ptr().add(5000), 2 * ALIGN - 5000) };
+        assert!(rest.iter().all(|b| *b == 0));
         // A change makes another file of it, and another file has another number.
         assert!(!Arc::ptr_eq(&first, &shared(key(1, 8), new).unwrap()));
         assert!(!Arc::ptr_eq(&first, &shared(key(2, 7), new).unwrap()));
