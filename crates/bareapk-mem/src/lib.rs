@@ -29,7 +29,7 @@ mod words;
 #[cfg(not(target_family = "wasm"))]
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_family = "wasm"))]
-pub use cold::{Cold, Contents, Mapped, Touch, on_fault, release_unchanged};
+pub use cold::{Cold, Contents, Mapped, Touch, bring_back, on_fault, release_unchanged};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
 pub use file::{forget_file_pages, is_in_file, note_file_pages, release_files, release_pages};

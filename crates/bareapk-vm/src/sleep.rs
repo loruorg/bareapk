@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use bareapk_mem::{Cold, Contents, Touch};
-use bareapk_os::fault::{self, Action, Context, Fault, Kind};
+use bareapk_mem::{Cold, Contents};
+use bareapk_os::fault;
 
 use crate::thread::Stopped;
 use crate::{Env, Vm};
@@ -52,31 +52,6 @@ const MANY: usize = 1024;
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-static FAULTS: AtomicUsize = AtomicUsize::new(0);
-/// The instruction of the last one.
-static LAST_FAULT: AtomicUsize = AtomicUsize::new(0);
-
-/// Gives tables their pages, and brings pages back for code that uses them without a word to the runtime.
-fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
-    if !matches!(fault.kind, Kind::Denied | Kind::Unmapped) {
-        return Action::Pass;
-    }
-    match bareapk_mem::on_fault(fault.address) {
-        None => return Action::Pass,
-        Some(Touch::Closed) => {
-            LAST_FAULT.store(fault.pc, Relaxed);
-            FAULTS.fetch_add(1, Relaxed);
-        }
-        Some(Touch::Packed | Touch::Late | Touch::Done) => {}
-    }
-    Action::Resume
-}
-
-/// Has to come before the first use of a table from [`bareapk_mem::commit_late`].
-pub(crate) fn watch_faults() {
-    fault::set_first_handler(on_fault);
 }
 
 impl Sleep {
@@ -134,7 +109,7 @@ impl Vm {
             return None;
         }
         let cold = self.sleep.cold.get_or_init(|| {
-            watch_faults();
+            fault::watch_packed_memory();
             Cold::new()
         });
         let cold = cold.as_ref()?;
@@ -227,13 +202,13 @@ impl Vm {
     /// How often code in this process has touched the memory of a runtime that sleeps. It works, but it is a mistake: code
     /// outside of managed state has no business there.
     pub fn sleep_faults() -> usize {
-        FAULTS.load(Relaxed)
+        fault::uses_of_closed_memory().0
     }
 
     /// How far the instruction of the last such mistake lies behind this function, for `nm` or a debugger.
     #[inline(never)]
     pub fn last_sleep_fault() -> usize {
-        LAST_FAULT.load(Relaxed).wrapping_sub(Vm::last_sleep_fault as *const () as usize)
+        fault::uses_of_closed_memory().1.wrapping_sub(Vm::last_sleep_fault as *const () as usize)
     }
 
     /// Ends the sleep, if there is one. Whoever wants to stop the world calls this first.

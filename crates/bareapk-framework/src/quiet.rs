@@ -27,7 +27,8 @@ const NAP: Duration = Duration::from_millis(250);
 const LAST_NAP: u32 = 8;
 /// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
 const LONG_NAP: Duration = Duration::from_secs(5);
-/// What an app does not use for so long after the first sleep is packed more tightly. That takes too much time for each sleep.
+/// What an app does not use for so long after the first sleep is packed more tightly, and the memory of its own code is packed,
+/// too. That takes too much time for each sleep.
 const LONG_REST: Duration = Duration::from_secs(30);
 
 pub(crate) struct Quiet {
@@ -119,7 +120,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         busy: AtomicU32::new(0),
         nap: Rest::after(NAP, run(sleep)),
         naps: Naps::default(),
-        long: Rest::after(LONG_REST, run(|vm| vm.squeeze())),
+        long: Rest::after(LONG_REST, run(pack_tightly)),
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
@@ -150,6 +151,7 @@ fn check(vm: &Arc<Vm>) {
         quiet.long.put_off();
         quiet.check.used_a_little(DELAY);
         vm.forget_sleep();
+        vm.os().memory().forget_packed();
         let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
         // Windows can only take all pages of a process at once, and that is too slow for one that works.
         if !cfg!(windows) && (matches!(busy, 3 | 5 | 8 | 16 | 32) || busy.is_multiple_of(64)) {
@@ -254,6 +256,12 @@ fn sleep(vm: &Arc<Vm>) {
         // A thread was busy, or there is nothing to win. Some more tries tell.
         again();
     }
+}
+
+/// For what the app does not use in a long rest.
+fn pack_tightly(vm: &Arc<Vm>) {
+    vm.squeeze();
+    vm.os().memory().pack();
 }
 
 #[cfg(test)]

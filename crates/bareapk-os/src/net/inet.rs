@@ -19,6 +19,7 @@ use crate::Os;
 use crate::abi::*;
 use crate::errno::{Errno, Result};
 use crate::file::{FileObject, Io, Stat, anon_stat};
+use crate::mem::Use;
 use crate::wait::{Attempt, WaitQueue};
 
 /// The ports for those who take any: the first one, and how many there are.
@@ -545,6 +546,7 @@ impl Socket for InetSocket {
             };
             let mut sent = 0;
             let result = run(os, &self.end.queue, wait, || {
+                let _use = Use::of(m.bytes);
                 while sent < m.bytes.len() {
                     match h.socket.send(&m.bytes[sent..]) {
                         Ok(n) => sent += n,
@@ -585,16 +587,19 @@ impl Socket for InetSocket {
         let h = self.udp_host(os)?;
         let v6 = h.socket.local_addr().is_ok_and(|a| a.is_ipv6());
         let to = if v6 { shown(to, AF_INET6) } else { to };
-        run(os, &self.end.queue, wait, || match h.socket.send_to(m.bytes, &to.into()) {
-            Ok(n) => {
-                os.net.traffic.count_sent(n);
-                Attempt::Done(Ok(n))
+        run(os, &self.end.queue, wait, || {
+            let _use = Use::of(m.bytes);
+            match h.socket.send_to(m.bytes, &to.into()) {
+                Ok(n) => {
+                    os.net.traffic.count_sent(n);
+                    Attempt::Done(Ok(n))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    h.blocked(POLLOUT);
+                    Attempt::Again(None)
+                }
+                Err(e) => Attempt::Done(Err(e.into())),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                h.blocked(POLLOUT);
-                Attempt::Again(None)
-            }
-            Err(e) => Attempt::Done(Err(e.into())),
         })
     }
 
