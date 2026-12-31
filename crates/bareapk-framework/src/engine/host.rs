@@ -46,13 +46,15 @@ impl Runtime {
 }
 
 fn app_icon(env: &Env, package: &str) -> Result<Ref, Thrown> {
-    let app: Ref = env.call_static(
+    // The app has no `Application` yet when somebody asks directly after the start.
+    let thread: Ref = env.call_static(
         "android/app/ActivityThread",
-        "currentApplication",
-        "()Landroid/app/Application;",
+        "currentActivityThread",
+        "()Landroid/app/ActivityThread;",
         (),
     )?;
-    let manager: Ref = env.call(app, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
+    let system: Ref = env.call(thread, "getSystemContext", "()Landroid/app/ContextImpl;", ())?;
+    let manager: Ref = env.call(system, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
     let name = env.new_string(package)?;
     let text = "(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;";
     env.call(manager, "getApplicationIcon", text, (name,))

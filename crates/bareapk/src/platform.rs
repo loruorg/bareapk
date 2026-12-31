@@ -20,8 +20,10 @@ pub struct Platform {
 }
 
 pub(crate) fn failure(error: Error) -> Failure {
+    if matches!(error, Error::Cancelled) {
+        return crate::setup::cancelled();
+    }
     let kind = match error {
-        Error::Cancelled => FailureKind::Ended,
         Error::Refused { .. } => FailureKind::NotFound,
         _ => FailureKind::Internal,
     };

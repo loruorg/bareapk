@@ -159,7 +159,7 @@ fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn cancelled() -> Failure {
+pub(crate) fn cancelled() -> Failure {
     Failure::new(FailureKind::Ended, "the setup was cancelled")
 }
 
@@ -177,7 +177,8 @@ impl Work {
     fn end(self: &Arc<Self>, error: Option<&Failure>) {
         let mut works = hold(&WORKS);
         works.running.retain(|work| !Arc::ptr_eq(work, self));
-        if let Some(error) = error {
+        // Nobody needs to hear why a cancelled one has ended.
+        if let Some(error) = error.filter(|error| error.kind != FailureKind::Ended) {
             works.failed.push((self.data.clone(), SetupEvent::Failed { error: error.clone() }));
         }
     }
@@ -588,10 +589,22 @@ mod tests {
             assert!(runtime.clone().cancel_setup());
             true
         });
-        let failure = result.unwrap_err();
-        assert_eq!(failure.kind, FailureKind::Ended);
+        assert_eq!(result.unwrap_err().kind, FailureKind::Ended);
         install(&runtime, 34, bareapk_image::RULES, r#"["arm64-v8a"]"#);
-        assert_eq!(runtime.platform_status(None).setup, Some(SetupEvent::Failed { error: failure }));
+        assert_eq!(runtime.platform_status(None).setup, None);
+    }
+
+    #[test]
+    fn a_failure_can_be_read_later() {
+        let folder = tempfile::tempdir().unwrap();
+        let runtime = runtime(folder.path());
+        install(&runtime, 34, bareapk_image::RULES, r#"["arm64-v8a"]"#);
+        let what = Setup { packages: vec![folder.path().join("none.zip")], ..Setup::default() };
+        let error = runtime.set_up(&what, &mut |_| true, &mut |_| true).unwrap_err();
+        assert!(error.message.contains("none.zip"), "{error}");
+        assert_eq!(runtime.platform_status(None).setup, Some(SetupEvent::Failed { error }));
+        runtime.set_up(&Setup::default(), &mut |_| true, &mut |_| true).unwrap();
+        assert_eq!(runtime.platform_status(None).setup, None);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 #[allow(dead_code)]
 mod common;
 
-use std::{io::Cursor, time::Duration};
+use std::io::Cursor;
 
 use bareapk::AppPackage;
 
@@ -22,7 +22,7 @@ fn both_ways_give_the_same_icon() {
     // At 420 dpi an adaptive icon has 189 pixels, so that lengths in dp are the same in both.
     let Some(apk) = common::apk("shortcuts") else { return };
     let Some(common::Session { app, _folder }) = common::begin_with(&apk, 420) else { return };
-    app.wait_for_idle(Duration::from_millis(100), Duration::from_secs(30)).unwrap();
+    // A program asks for it directly after the start.
     let from_app = pixels(&app.icon(SIZE, None).unwrap());
     let package = AppPackage::inspect(&[apk], Some(SIZE)).unwrap();
     let from_file = pixels(&package.icon.expect("the resources are enough"));
