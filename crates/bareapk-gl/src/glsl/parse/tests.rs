@@ -53,7 +53,9 @@ fn a_common_shader_of_version_1_is_read() {
 fn older_versions_leave_more_words_to_the_shader() {
     let with = |version: &str, name: &str| {
         let head = format!("#version {version}\nprecision mediump float;\n");
-        fragment(&format!("{head}void main() {{ lowp vec4 {name} = vec4(1.0); {name} *= 2.0; {name}.x = 3.0; }}"))
+        fragment(&format!(
+            "{head}void main() {{ lowp vec4 {name} = vec4(1.0); {name} *= 2.0; {name}.x = 3.0; }}"
+        ))
     };
     for name in ["sample", "buffer", "shared", "smooth", "layout", "filter", "patch"] {
         assert!(with("100", name).is_ok(), "{name}");
