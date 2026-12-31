@@ -10,6 +10,7 @@
 mod body;
 mod calls;
 mod flow;
+mod values;
 
 use std::collections::HashMap;
 
@@ -23,6 +24,9 @@ use calls::Calls;
 /// The function that calls the collector with the place where the stacks begin.
 const LOWEST: &str = "with_registers";
 const STACK_POINTER: &str = "__stack_pointer";
+/// The crates whose code has references to Java objects.
+const OWNERS: [&str; 5] =
+    ["bareapk_framework", "bareapk_jit", "bareapk_native", "bareapk_vm", "bareapk_wasm"];
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let (from, to, lowest) = match arguments {
@@ -31,12 +35,13 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         _ => return Err("usage: web-roots FROM.wasm TO.wasm [FUNCTION]".into()),
     };
     let before = std::fs::read(from).map_err(|e| format!("cannot read {from}: {e}"))?;
-    let (after, report) = convert(&before, lowest).map_err(|e| format!("{from}: {e}"))?;
+    let (after, report) = convert(&before, lowest, &OWNERS).map_err(|e| format!("{from}: {e}"))?;
     std::fs::write(to, &after).map_err(|e| format!("cannot write {to}: {e}"))?;
     println!(
-        "{} of {} functions can lead to a collection, {} write {} values. {} KB became {} KB",
+        "{} of {} functions can lead to a collection, {} of them have references, {} write {} values. {} KB became {} KB",
         report.reaching,
         report.functions,
+        report.keeping,
         report.changed,
         report.stores,
         before.len() >> 10,
@@ -50,6 +55,8 @@ pub(crate) struct Report {
     pub functions: usize,
     /// How many of them can lead to a collection.
     pub reaching: usize,
+    /// How many of those can have references that nobody else has.
+    pub keeping: usize,
     pub changed: usize,
     /// Places in the code that write one value.
     pub stores: usize,
@@ -76,11 +83,12 @@ impl Module {
 
 type Failed = Box<dyn std::error::Error>;
 
-/// Gives the program with the added code. `lowest` is a part of the name of the function that the collector starts from.
-pub(crate) fn convert(wasm: &[u8], lowest: &str) -> Result<(Vec<u8>, Report), Failed> {
+/// Gives the program with the added code. `lowest` is a part of the name of the function that the collector starts from. Only
+/// functions that have to do with the crates `owners` have references. Without any, all can.
+pub(crate) fn convert(wasm: &[u8], lowest: &str, owners: &[&str]) -> Result<(Vec<u8>, Report), Failed> {
     let module = read(wasm)?;
     let stack_pointer = module.stack_pointer.ok_or("it has no name for the stack pointer")?;
-    let calls = Calls::find(&module, wasm, lowest)?;
+    let calls = Calls::find(&module, wasm, lowest, owners)?;
     let mut report =
         Report { functions: module.functions.len(), reaching: calls.count(), ..Report::default() };
     let (mut index, mut bodies) = (module.imported as u32, Vec::new());
@@ -89,10 +97,17 @@ pub(crate) fn convert(wasm: &[u8], lowest: &str) -> Result<(Vec<u8>, Report), Fa
     for payload in Parser::new(0).parse_all(wasm) {
         let ValidPayload::Func(function, body) = validator.payload(&payload?)? else { continue };
         let raw = body.as_bytes();
-        let changes = calls.reaches(index) && !calls.is_lowest(index);
+        let changes = calls.reaches(index) && calls.keeps(index) && !calls.is_lowest(index);
+        report.keeping += usize::from(changes);
         let mut checker = function.into_validator(allocations);
         let new = if changes {
-            let flow = flow::read(&module, &calls, &body, &mut checker)?;
+            let flow = flow::read(
+                &module,
+                &calls,
+                &body,
+                &mut checker,
+                (module.type_of(index).params().len(), stack_pointer),
+            )?;
             body::write(raw, &flow, module.type_of(index), &module.types, stack_pointer)?
         } else {
             None

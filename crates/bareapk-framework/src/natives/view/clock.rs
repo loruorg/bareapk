@@ -83,9 +83,10 @@ impl Clock {
         clock
     }
 
-    /// The time of the next tick.
-    fn next(&self) -> i64 {
-        let (now, last) = (self.os.monotonic_nanos(), self.last.load(Ordering::Relaxed));
+    /// The time of the next tick. `before` is the last one that the caller has used, if it does not wait for the ticks of the app.
+    fn next(&self, before: i64) -> i64 {
+        let now = self.os.monotonic_nanos();
+        let last = self.last.load(Ordering::Relaxed).max(before.min(now));
         let Some(beat) = self.session.as_ref().and_then(|s| s.host.beat()) else {
             // Nobody waits for a beat while the screen stands still. The first frame after that starts a new beat at once.
             return (last + self.interval.load(Ordering::Relaxed)).max(now);
@@ -108,7 +109,7 @@ impl Clock {
                 self.asked.wait(&mut waiting);
                 continue;
             }
-            let next = self.next();
+            let next = self.next(0);
             let first = waiting.calls.iter().map(|(after, ..)| *after).min();
             // Whoever draws wants the next one. A call can be for a later time.
             let tick = if waiting.receivers.is_empty() { first.map_or(next, |f| f.max(next)) } else { next };
@@ -184,9 +185,10 @@ fn clock(vm: &Vm) -> Arc<Clock> {
     vm.extension_or(|| Shared(Clock::start(os, crate::session::of(vm)))).0.clone()
 }
 
-/// The time of the next tick, for code that draws without the app.
-pub(crate) fn next_tick(vm: &Vm) -> i64 {
-    clock(vm).next()
+/// The time of the next tick, for code that draws without the app. Nobody else keeps the time of its frame `before`, and without
+/// that it would draw as often as the processor can.
+pub(crate) fn next_tick(vm: &Vm, before: i64) -> i64 {
+    clock(vm).next(before)
 }
 
 /// Nanoseconds between two ticks.

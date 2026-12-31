@@ -1,5 +1,5 @@
-//! The shared mappings of files, for a system where all mappings of a file are the bytes of the file itself. So several can have
-//! the same address, and a release does not say which one it means.
+//! The mappings of files whose bytes others have too, for a system where such a mapping is these bytes. So several can have the
+//! same address, and a release does not say which one it means.
 
 use crate::abi::GUEST_PAGE;
 
@@ -11,7 +11,13 @@ struct Mapping<K> {
     len: usize,
     /// How much of it is released.
     gone: usize,
-    _keeper: K,
+    keeper: K,
+}
+
+impl<K> Mapping<K> {
+    fn overlaps(&self, at: usize, len: usize) -> bool {
+        self.start < at + len && at < self.start + self.len
+    }
 }
 
 impl<K> Shared<K> {
@@ -21,7 +27,20 @@ impl<K> Shared<K> {
 
     /// `keeper` lives as long as the mapping.
     pub fn add(&mut self, start: usize, len: usize, keeper: K) {
-        self.0.push(Mapping { start, len: len.next_multiple_of(GUEST_PAGE), gone: 0, _keeper: keeper });
+        self.0.push(Mapping { start, len: len.next_multiple_of(GUEST_PAGE), gone: 0, keeper });
+    }
+
+    /// What keeps the bytes of a range.
+    pub fn keepers(&self, at: usize, len: usize) -> impl Iterator<Item = &K> {
+        self.0.iter().filter(move |m| m.overlaps(at, len)).map(|m| &m.keeper)
+    }
+
+    /// Ends the mapping that has exactly this range, and says whether others still have a part of it. None if there is no such
+    /// mapping.
+    pub fn end(&mut self, at: usize, len: usize) -> Option<bool> {
+        let i = self.0.iter().position(|m| (m.start, m.len, m.gone) == (at, len, 0))?;
+        self.0.swap_remove(i);
+        Some(self.0.iter().any(|m| m.overlaps(at, len)))
     }
 
     /// Releases a range. False if it belongs to no mapping.
@@ -62,6 +81,19 @@ mod tests {
             assert_eq!(Rc::strong_count(&keeper), 1, "all are gone");
             assert!(!shared.release(0, PAGE));
         }
+    }
+
+    #[test]
+    fn the_last_one_takes_the_place_with_it() {
+        let mut shared = Shared::new();
+        for (at, len) in [(0, 2 * PAGE), (0, PAGE), (0, 2 * PAGE), (4 * PAGE, PAGE)] {
+            shared.add(at, len, at);
+        }
+        assert_eq!(shared.keepers(PAGE, PAGE).count(), 2);
+        assert_eq!(shared.end(PAGE, PAGE), None);
+        assert_eq!([0, 1, 2].map(|_| shared.end(0, 2 * PAGE)), [Some(true), Some(true), None]);
+        assert_eq!((shared.end(0, PAGE), shared.end(4 * PAGE, PAGE)), (Some(false), Some(false)));
+        assert_eq!(shared.keepers(0, 8 * PAGE).count(), 0);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::exec::Core;
 use crate::exec::eval::Ex;
 use crate::exec::frame::FrameSize;
 use crate::exec::plan::{AggregateCall, Query, WindowStep};
-use crate::parse::ast::{Cte, Select, Window};
+use crate::parse::ast::{Cte, Expr, Select, Window};
 use crate::value::{Affinity, Collation, Value};
 
 /// An expression and what comparisons need to know about it.
@@ -89,6 +89,10 @@ pub(crate) struct Scope {
     /// The places of the results that come from `*`.
     pub starred: Vec<usize>,
     pub use_aliases: bool,
+    /// The results that have a name, for conditions after `ON`: these come before any result is compiled.
+    pub early: Vec<(String, Expr)>,
+    /// A condition after `ON` is being compiled.
+    pub use_early: bool,
     /// A function of the result depends on the order in which the rows of the tables come.
     pub needs_order: bool,
     pub allow: Allow,

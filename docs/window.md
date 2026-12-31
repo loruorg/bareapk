@@ -13,6 +13,9 @@ The screen of the app has the size of the window, so each pixel of the app is on
 of the window, the app gets a new layout, as on a tablet with free windows. An app that only works upright or sideways turns the
 window.
 
+Zoom and a screen with another scale give the app another density. Its activities start again for that, as on a phone. Many games
+end when that happens, so a running game keeps its density until its next start, and the window scales the picture.
+
 With `--size 1080x2400` or `--density 420` the screen keeps that size and the window scales the picture.
 
 The window has the name of the app. `--title "Notes of Ada"` gives it another one, which helps when you run an app twice with two
@@ -61,6 +64,9 @@ The window keeps these keys for itself:
 
 The app plays through the loudspeaker of your system. `--mute` turns that off. With `--headless` the app is silent unless you
 add `--sound`.
+
+On a busy computer the sound can break off. BareAPK then keeps more of it ready, writes one line into the log of the app, and
+counts the gaps as `sound_gaps` in `stats`. On Linux the service `rtkit` lets the sound go before other programs.
 
 An app that records gets silence. With `--microphone` it hears the microphone of your computer, if it has the permission to
 record.

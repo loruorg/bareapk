@@ -22,6 +22,8 @@ struct Copies {
     own: Option<Own>,
     /// The bytes in the stream: the batch, their version, and the place.
     stream: Option<(u64, u64, Place)>,
+    /// The card has the buffer in its list.
+    known: bool,
 }
 
 struct Own {
@@ -39,6 +41,9 @@ impl Gpu {
     pub fn place(&self, work: &mut Work, buffer: &Arc<Buffer>, keep: bool) -> Option<Place> {
         let side = buffer.side(Side::default)?;
         let mut copies = side.0.lock();
+        if !std::mem::replace(&mut copies.known, true) {
+            self.buffers.lock().add(buffer);
+        }
         let version = buffer.read().version;
         let batch = work.batch;
         if let Some((b, v, place)) = &copies.stream
@@ -153,6 +158,20 @@ impl Gpu {
         // The card has these bytes already.
         if let Some(own) = side.0.lock().own.as_mut() {
             own.version = contents.version;
+        }
+    }
+
+    /// Forgets the copies of all buffers. What a shader has written comes back before that.
+    pub fn leave_buffers(&self) {
+        let all = self.buffers.lock().take();
+        for buffer in all {
+            let is_stale = buffer.read().stale;
+            if is_stale {
+                self.fetch_buffer(&buffer);
+            }
+            if let Some(side) = buffer.side(Side::default) {
+                *side.0.lock() = Copies::default();
+            }
         }
     }
 

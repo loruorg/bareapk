@@ -403,7 +403,15 @@ impl Os {
         let mut state = self.memory.state.lock();
         let State { table, host, .. } = &mut *state;
         self.memory.let_go(start, end);
+        let ended = host.end_shared(start, end - start);
+        if ended == Some(true) {
+            // The range still belongs to another mapping.
+            return Ok(());
+        }
         let gone = table.cut(start, end);
+        if ended.is_some() {
+            return Ok(());
+        }
         // Areas that share a page of the host go in one step. In two, the page could belong to another thread already when
         // it is given back for the second time.
         let mut ranges: Vec<(usize, usize)> = vec![];

@@ -52,7 +52,7 @@ impl Counters {
 
     /// A place for the next answer. None when the batch has too many.
     pub fn next_question(&mut self, counter: &Arc<dyn Counter>) -> Option<u32> {
-        let any: &dyn std::any::Any = crate::soft::moved_counter(counter).unwrap_or(counter).as_ref();
+        let any: &dyn std::any::Any = counter.as_ref();
         let counter: &CardCounter = any.downcast_ref()?;
         if self.used >= QUESTIONS {
             return None;

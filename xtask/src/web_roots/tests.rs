@@ -3,7 +3,7 @@
 
 use wasmi::{Caller, Engine, Extern, Linker, Module, Store};
 
-use super::convert;
+use super::{Report, convert};
 
 const TOP: usize = 65536;
 
@@ -12,6 +12,10 @@ type Seen = Vec<Vec<u32>>;
 
 /// Runs `test` of a program with one number, before and after the step. Gives what the collector saw after it.
 fn run(functions: &str, argument: i32, wanted: i32) -> Seen {
+    run_with(functions, argument, wanted, &[]).0
+}
+
+fn run_with(functions: &str, argument: i32, wanted: i32, owners: &[&str]) -> (Seen, Report) {
     let text = format!(
         r#"(module
             (import "host" "with_registers" (func $with_registers))
@@ -21,14 +25,14 @@ fn run(functions: &str, argument: i32, wanted: i32) -> Seen {
             {functions})"#
     );
     let before = wat::parse_str(text).unwrap();
-    let (after, report) = convert(&before, "with_registers").unwrap();
+    let (after, report) = convert(&before, "with_registers", owners).unwrap();
     wasmparser::Validator::new().validate_all(&after).unwrap();
     assert!(report.changed > 0, "{report:?}");
     assert_eq!(execute(&before, argument).0, wanted, "the program itself is wrong");
     let (result, seen) = execute(&after, argument);
     assert_eq!(result, wanted);
     assert!(!seen.is_empty(), "nobody has collected");
-    seen
+    (seen, report)
 }
 
 fn execute(wasm: &[u8], argument: i32) -> (i32, Seen) {
@@ -76,11 +80,12 @@ fn two_references_in_one_number() {
 #[test]
 fn four_references_in_a_vector() {
     let seen = run(
-        r#"(func (export "test") (param i32) (result i32) (local $four v128)
-            (local.set $four (v128.const i32x4 0xa1 0xa2 0xa3 0xa4))
+        r#"(data (i32.const 64) "\a1\00\00\00\a2\00\00\00\a3\00\00\00\a4\00\00\00")
+        (func (export "test") (param i32) (result i32) (local $four v128)
+            (local.set $four (v128.load (local.get 0)))
             (call $with_registers)
             (i32x4.extract_lane 3 (local.get $four)))"#,
-        0,
+        64,
         0xa4,
     );
     assert!(has(&seen[0], &[0xa1, 0xa2, 0xa3, 0xa4]), "{seen:x?}");
@@ -110,9 +115,10 @@ fn operands_that_wait() {
 /// The value changes in each round, and each way out of the function brings the stack pointer back.
 #[test]
 fn rounds_and_ways_out() {
-    let functions = r#"(func (export "test") (param $n i32) (result i32) (local $i i32) (local $sum i32)
+    let functions = r#"(data (i32.const 64) "\00\01\00\00")
+        (func (export "test") (param $n i32) (result i32) (local $i i32) (local $sum i32)
             (loop $again
-                (local.set $sum (i32.add (local.get $sum) (i32.const 0x100)))
+                (local.set $sum (i32.add (local.get $sum) (i32.load (i32.const 64))))
                 (call $with_registers)
                 (if (i32.eq (local.get $n) (i32.const 77)) (then (return (i32.const 1))))
                 (br_if 1 (i32.const 2) (i32.eq (local.get $n) (i32.const 78)))
@@ -144,6 +150,44 @@ fn a_call_of_itself_and_through_a_table() {
     assert!(has(&seen[0], &[0x4001, 0x4002, 0x4003]), "{seen:x?}");
 }
 
+/// Nobody has to find a constant, the answer to a comparison, or the function's own part of the stack.
+#[test]
+fn only_what_can_be_a_reference() {
+    let (seen, report) = run_with(
+        r#"(func (export "test") (param $n i32) (result i32)
+                (local $own i32) (local $is i32) (local $seven i32) (local $sum i32) (local $byte i32)
+            (local.set $own (i32.sub (global.get $__stack_pointer) (i32.const 16)))
+            (global.set $__stack_pointer (local.get $own))
+            (local.set $is (i32.lt_u (local.get $n) (i32.const 9)))
+            (local.set $seven (i32.const 7))
+            (local.set $byte (i32.load8_u (i32.const 100)))
+            (local.set $sum (i32.add (local.get $n) (i32.const 0x100)))
+            (call $with_registers)
+            (global.set $__stack_pointer (i32.add (local.get $own) (i32.const 16)))
+            (i32.add (local.get $sum)
+                (i32.add (local.get $byte) (i32.add (local.get $is) (local.get $seven)))))"#,
+        5,
+        0x105 + 8,
+        &[],
+    );
+    assert!(has(&seen[0], &[0x105]), "{seen:x?}");
+    assert_eq!(report.stores, 1);
+}
+
+/// A function that has nothing to do with the runtime writes nothing, so its caller writes what it gives to it. One that calls
+/// the runtime itself can be another function that does the same.
+#[test]
+fn functions_of_other_crates() {
+    let functions = r#"(func $4core4hold (param $r i32) (result i32) (call $with_registers) (local.get $r))
+        (func $6engine4work (param i32) (result i32) (call $4core4hold (i32.add (local.get 0) (i32.const 0x300))))
+        (func $4core4same (param $r i32) (result i32)
+            (i32.add (call $6engine4work (local.get $r)) (local.get $r)))
+        (func (export "test") (param i32) (result i32) (call $4core4same (local.get 0)))"#;
+    let (seen, report) = run_with(functions, 0x40, 0x380, &["engine"]);
+    assert!(has(&seen[0], &[0x340, 0x40]), "{seen:x?}");
+    assert_eq!((report.reaching, report.keeping), (5, 3), "{report:?}");
+}
+
 #[test]
 fn others_stay_as_they_are() {
     let text = r#"(module (import "host" "with_registers" (func $with_registers))
@@ -151,8 +195,8 @@ fn others_stay_as_they_are() {
         (func $draws (param i32) (result i32) (i32.mul (local.get 0) (local.get 0)))
         (func $collects (param i32) (result i32) (call $with_registers) (call $draws (local.get 0))))"#;
     let before = wat::parse_str(text).unwrap();
-    let (_, report) = convert(&before, "with_registers").unwrap();
+    let (_, report) = convert(&before, "with_registers", &[]).unwrap();
     assert_eq!((report.functions, report.reaching, report.changed, report.stores), (3, 2, 1, 1));
-    let error = convert(&before, "another").unwrap_err().to_string();
+    let error = convert(&before, "another", &[]).unwrap_err().to_string();
     assert!(error.contains("no function that calls the collector"), "{error}");
 }

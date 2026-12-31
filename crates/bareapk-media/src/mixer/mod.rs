@@ -6,6 +6,7 @@ mod effects;
 mod resample;
 mod room;
 mod shape;
+mod speaker;
 mod stretch;
 mod track;
 
@@ -21,12 +22,13 @@ pub use effects::{BANDS, Effects, Settings};
 pub use resample::{Frame, Resampler};
 pub use room::Room;
 pub use shape::{Between, Curve, Shaper};
+use speaker::{Open, Speaker};
 use track::Output;
 #[cfg(test)]
 use track::Status;
 pub use track::{Event, Format, Options, Track};
 
-use crate::device::{self, Device};
+use crate::device;
 
 /// Frames for each second of the sum.
 pub const RATE: u32 = 48_000;
@@ -46,6 +48,43 @@ struct Inner {
     ended: bool,
 }
 
+/// How often the sound broke off and went on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gaps {
+    /// The app gave its sound too late.
+    pub app: u32,
+    /// The computer was too busy to bring the sound to the loudspeaker.
+    pub speaker: u32,
+}
+
+#[derive(Default)]
+struct Counts {
+    app: AtomicU32,
+    speaker: Arc<AtomicU32>,
+}
+
+impl Counts {
+    fn now(&self) -> Gaps {
+        Gaps { app: self.app.load(Ordering::Relaxed), speaker: self.speaker.load(Ordering::Relaxed) }
+    }
+}
+
+/// What a mixer asks from the program that has it.
+pub struct Host {
+    /// The sound goes to the loudspeaker of the computer. It is opened when something plays.
+    pub audible: bool,
+    /// Called at the start of each thread that brings sound to the loudspeaker, for example to let it run before others.
+    pub prepare: fn(),
+    /// Called once, some time after the first gap.
+    pub tell: Box<dyn Fn(Gaps) + Send + Sync>,
+}
+
+impl Default for Host {
+    fn default() -> Host {
+        Host { audible: false, prepare: || (), tell: Box::new(|_| ()) }
+    }
+}
+
 pub(crate) struct Shared {
     inner: Mutex<Inner>,
     changed: Condvar,
@@ -54,8 +93,9 @@ pub(crate) struct Shared {
     /// By the number of the audio session.
     effects: Mutex<HashMap<i32, Weak<Effects>>>,
     has_effects: AtomicBool,
-    /// The sound goes to the loudspeaker.
-    audible: bool,
+    gaps: Counts,
+    host: Host,
+    open: Open,
 }
 
 /// The mixer of a session. Its thread runs while something plays.
@@ -64,6 +104,14 @@ pub struct Mixer(Arc<Shared>);
 impl Mixer {
     /// `audible` asks for the loudspeaker of the computer. It is opened when something plays.
     pub fn new(audible: bool) -> Mixer {
+        Mixer::with(Host { audible, ..Host::default() })
+    }
+
+    pub fn with(host: Host) -> Mixer {
+        Mixer::over(device::open_with, host)
+    }
+
+    fn over(open: Open, host: Host) -> Mixer {
         let inner = Inner { tracks: Vec::new(), woken: false, running: false, ended: false };
         Mixer(Arc::new(Shared {
             inner: Mutex::new(inner),
@@ -71,7 +119,9 @@ impl Mixer {
             levels: [const { AtomicU32::new(1.0f32.to_bits()) }; GROUPS],
             effects: Mutex::default(),
             has_effects: AtomicBool::new(false),
-            audible,
+            gaps: Counts::default(),
+            host,
+            open,
         }))
     }
 
@@ -109,6 +159,18 @@ impl Mixer {
         all.insert(session, Arc::downgrade(&effects));
         self.0.has_effects.store(true, Ordering::Release);
         effects
+    }
+
+    /// The gaps in all sound since the start.
+    pub fn gaps(&self) -> Gaps {
+        self.0.gaps.now()
+    }
+
+    /// For a thread that makes the sound of a track.
+    pub(crate) fn prepare_thread(&self) {
+        if self.0.host.audible {
+            (self.0.host.prepare)();
+        }
     }
 
     /// True while something of a group plays.
@@ -163,13 +225,15 @@ impl Shared {
         [t.session(), 0].iter().find_map(|n| all.get(n).and_then(Weak::upgrade))
     }
 
-    /// Mixes the next frames.
-    fn render(&self, out: &mut [Frame], heard: bool) {
+    /// Mixes the next frames. `tracks` keeps its memory for the next call, because the thread of a loudspeaker must not wait for
+    /// the allocator.
+    fn render(&self, out: &mut [Frame], heard: bool, tracks: &mut Vec<Arc<Track>>) {
         let mut block = [[0.0; 2]; BLOCK];
-        let (now, tracks) = (Instant::now(), self.tracks());
+        let now = Instant::now();
+        tracks.extend(self.inner.lock().tracks.iter().filter_map(Weak::upgrade));
         for part in out.chunks_mut(BLOCK) {
             part.fill([0.0; 2]);
-            for t in &tracks {
+            for t in tracks.iter() {
                 let level = f32::from_bits(self.levels[t.group.min(GROUPS - 1)].load(Ordering::Relaxed));
                 // Nobody hears the difference without a loudspeaker, but somebody can look at the sound.
                 let effects = self.effects_of(t).filter(|e| heard || e.is_watched());
@@ -179,11 +243,13 @@ impl Shared {
                 *v = v.clamp(-1.0, 1.0);
             }
         }
+        tracks.clear();
     }
 
     fn run(self: Arc<Self>) {
-        let mut speaker: Option<Box<dyn Device>> = None;
-        let mut audible = self.audible;
+        let mut speaker = Speaker::new();
+        let mut told = self.gaps.now() != Gaps::default();
+        let mut tracks = Vec::new();
         let mut next = Instant::now();
         let mut last = Instant::now();
         let mut silent = [[0.0; 2]; BLOCK];
@@ -201,20 +267,20 @@ impl Shared {
                 inner.running = false;
                 return;
             }
-            if audible && speaker.is_none() {
-                drop(inner);
-                let own = self.clone();
-                speaker = device::open(RATE, Box::new(move |out| own.render(out, true))).ok();
-                // A computer without a loudspeaker is like one that nobody hears.
-                audible = speaker.is_some();
+            drop(inner);
+            // A computer without a loudspeaker is like one that nobody hears.
+            let asks = self.host.audible && speaker.asks(&self);
+            let mut inner = self.inner.lock();
+            if inner.woken || inner.ended {
                 continue;
             }
-            if let Some(device) = &speaker {
-                // The device asks for the sound by itself.
+            if asks {
                 self.changed.wait_for(&mut inner, Duration::from_millis(500));
                 drop(inner);
-                if device.is_lost() {
-                    speaker = None;
+                let gaps = self.gaps.now();
+                if !told && gaps != Gaps::default() {
+                    told = true;
+                    (self.host.tell)(gaps);
                 }
                 continue;
             }
@@ -235,7 +301,7 @@ impl Shared {
                 // The computer slept. The time that is gone does not play now.
                 next = now;
             }
-            self.render(&mut silent, false);
+            self.render(&mut silent, false, &mut tracks);
         }
     }
 }
@@ -264,19 +330,61 @@ mod tests {
         let mut out = [[0.0; 2]; 400];
         assert_eq!(t.write(&frames(600, 8192), None), 2400);
         t.state.lock().status = Status::for_test();
-        mixer.0.render(&mut out, true);
+        mixer.0.render(&mut out, true, &mut Vec::new());
         assert_eq!((t.position(), out[0]), (0, [0.0; 2]));
         // Not more than the buffer has room for, and no wait with a time of zero.
         assert_eq!(t.write(&frames(600, 8192), Some(Duration::ZERO)), 1600);
-        mixer.0.render(&mut out, true);
+        mixer.0.render(&mut out, true, &mut Vec::new());
         assert_eq!((t.position(), out[399]), (400, [0.25; 2]));
         for _ in 0..3 {
-            mixer.0.render(&mut out, true);
+            mixer.0.render(&mut out, true, &mut Vec::new());
         }
         assert_eq!((t.position(), t.underruns(), out[300]), (1000, 1, [0.0; 2]));
         t.stop();
-        mixer.0.render(&mut out, true);
+        mixer.0.render(&mut out, true, &mut Vec::new());
         assert_eq!((t.position(), t.is_playing()), (0, false));
+    }
+
+    #[test]
+    fn an_app_that_was_late_gets_more_room() {
+        let mixer = Mixer::new(false);
+        let t = mixer.stream(options(RATE, BLOCK));
+        let write = |n: usize| t.write(&frames(n, 8192), Some(Duration::ZERO)) / 4;
+        let turn = || mixer.0.render(&mut [[0.0; 2]; BLOCK], true, &mut Vec::new());
+        assert_eq!(write(9000), BLOCK);
+        t.state.lock().status = Status::for_test();
+        // Beside its buffer it has 20 ms, and more when it comes late. It does not see that.
+        assert_eq!(t.state.lock().spare, 960);
+        for (gaps, spare) in [1920, 3840, 3840].into_iter().enumerate() {
+            turn();
+            assert_eq!(write(9000), BLOCK + spare, "after {gaps} gaps");
+            assert_eq!((t.limit(), t.capacity(), mixer.gaps().app), (BLOCK, BLOCK, gaps as u32));
+            for _ in 0..(BLOCK + spare) / BLOCK {
+                turn();
+            }
+            assert_eq!(t.underruns(), gaps as u32);
+            turn();
+            assert_eq!((t.underruns(), write(BLOCK)), (gaps as u32 + 1, BLOCK));
+        }
+        // It is on time as long as a quarter waits.
+        let on_time = mixer.stream(options(RATE, 4 * BLOCK));
+        let give = || on_time.write(&frames(9000, 1), Some(Duration::ZERO)) / 4;
+        give();
+        on_time.state.lock().status = Status::for_test();
+        t.pause();
+        for _ in 0..8 {
+            turn();
+            turn();
+            give();
+        }
+        assert_eq!(on_time.state.lock().spare, 960);
+        t.state.lock().status = Status::for_test();
+        // The sound was over, and another one begins.
+        turn();
+        turn();
+        t.state.lock().starved = Instant::now().checked_sub(Duration::from_millis(300));
+        write(BLOCK);
+        assert_eq!((t.underruns(), mixer.gaps().app), (4, 3));
     }
 
     #[test]
@@ -285,7 +393,7 @@ mod tests {
         let t = mixer.stream(options(RATE, 1000));
         t.write(&frames(1000, 1), None);
         t.state.lock().status = Status::for_test();
-        mixer.0.render(&mut [[0.0; 2]; 1000], true);
+        mixer.0.render(&mut [[0.0; 2]; 1000], true, &mut Vec::new());
         t.pause();
         assert_eq!(t.stamp().map(|s| s.0), Some(1000));
         // Nothing has played since, so nobody can tell from it what plays now.
@@ -302,7 +410,7 @@ mod tests {
         t.set_loop(100, 200, 2);
         t.state.lock().status = Status::for_test();
         let mut out = [[0.0; 2]; 450];
-        mixer.0.render(&mut out, true);
+        mixer.0.render(&mut out, true, &mut Vec::new());
         assert_eq!((out[99], out[100], out[399], out[400]), ([0.0; 2], [0.5; 2], [0.5; 2], [0.0; 2]));
         assert!(!t.is_playing());
         assert_eq!(t.position(), 400);
@@ -332,6 +440,76 @@ mod tests {
         assert!(!mixer.is_active());
     }
 
+    /// Asks for sound during its first half second.
+    struct Short(Arc<AtomicBool>);
+
+    impl device::Device for Short {
+        fn is_lost(&self) -> bool {
+            false
+        }
+    }
+
+    impl Drop for Short {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_sound_goes_on_when_the_server_stands_still() {
+        let audible = || Host { audible: true, ..Host::default() };
+        let play = |open: Open| {
+            let mixer = Mixer::over(open, audible());
+            let t = mixer.stream(options(16_000, 1600));
+            t.start();
+            let start = Instant::now();
+            // 2 s of sound, and the buffer has 0.1 s.
+            assert_eq!(t.write(&frames(32_000, 100), None), 128_000);
+            start.elapsed().as_secs_f64()
+        };
+        // It does not answer for a long time.
+        let late = play(|_, _, _| {
+            std::thread::sleep(Duration::from_secs(20));
+            Err(device::NoDevice("too late".into()))
+        });
+        assert!((1.5..6.0).contains(&late), "{late}");
+        // It stops in the middle, and so does each one after it.
+        let short = play(|_, mut fill, _| {
+            let over = Arc::new(AtomicBool::new(false));
+            let end = over.clone();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    if !end.load(Ordering::Relaxed) {
+                        fill(&mut [[0.0; 2]; BLOCK]);
+                        std::thread::sleep(TICK);
+                    }
+                }
+            });
+            Ok(Box::new(Short(over)))
+        });
+        assert!((2.5..12.0).contains(&short), "{short}");
+        // It stands still for 2 s and goes on. Nobody opens another one, and the app does not wait for it.
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let mixer = Mixer::over(
+            |_, mut fill, _| {
+                OPENED.fetch_add(1, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    for turn in 0..500 {
+                        fill(&mut [[0.0; 2]; BLOCK]);
+                        std::thread::sleep(if turn == 20 { Duration::from_secs(2) } else { TICK });
+                    }
+                });
+                Ok(Box::new(Short(Arc::default())))
+            },
+            audible(),
+        );
+        let t = mixer.stream(options(16_000, 1600));
+        t.start();
+        assert_eq!(t.write(&frames(48_000, 100), None), 192_000);
+        assert!(t.state.lock().is_heard);
+        assert_eq!(OPENED.load(Ordering::Relaxed), 1);
+    }
+
     #[test]
     fn effects_change_the_tracks_of_their_session() {
         let mixer = Mixer::new(false);
@@ -345,17 +523,17 @@ mod tests {
         let effects = mixer.effects(7);
         effects.set(Settings { gain: 6.02, ..Settings::default() });
         let mut out = [[0.0; 2]; 400];
-        mixer.0.render(&mut out, true);
+        mixer.0.render(&mut out, true, &mut Vec::new());
         // One is twice as loud, and the other one is as before.
         assert!((out[399][0] - 0.15).abs() < 1e-3, "{}", out[399][0]);
         drop(effects);
-        mixer.0.render(&mut out, true);
+        mixer.0.render(&mut out, true, &mut Vec::new());
         assert!((out[399][0] - 0.1).abs() < 1e-3);
         assert_eq!(tracks[0].session(), 7);
         // Somebody who watches the session sees its sound, also without a loudspeaker.
         let effects = mixer.effects(8);
         effects.watch(true);
-        mixer.0.render(&mut out[..100], false);
+        mixer.0.render(&mut out[..100], false, &mut Vec::new());
         let seen = effects.last(300);
         assert!(seen[..200].iter().all(|v| *v == 0.0) && seen[200..].iter().all(|v| (v - 0.05).abs() < 1e-3));
         effects.watch(false);

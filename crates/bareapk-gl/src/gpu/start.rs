@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
@@ -17,6 +18,8 @@ pub struct Card {
     pub info: wgpu::AdapterInfo,
     /// Texts about wrong calls of ours. A right program makes none.
     pub errors: Arc<Mutex<Vec<String>>>,
+    /// Counts the errors that nobody has asked for.
+    pub faults: Arc<AtomicU64>,
 }
 
 /// Wakes the thread that waits for a future.
@@ -109,12 +112,14 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
     // The driver has loaded more libraries for the device, and they end first.
     super::exit::watch();
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
-    let own = errors.clone();
+    let faults: Arc<AtomicU64> = Arc::default();
+    let (own, count) = (errors.clone(), faults.clone());
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+        count.fetch_add(1, Ordering::Relaxed);
         let mut own = own.lock();
         if own.len() < 100 {
             own.push(e.to_string());
         }
     }));
-    Some(Card { instance, adapter, device, queue, features, info, errors })
+    Some(Card { instance, adapter, device, queue, features, info, errors, faults })
 }

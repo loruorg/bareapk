@@ -3,7 +3,7 @@
 use wasmparser::{FuncType, ValType};
 
 use super::flow::{Flow, Kind};
-use super::{Failed, can_refer, number};
+use super::{Failed, number};
 
 pub(super) struct New {
     pub code: Vec<u8>,
@@ -138,14 +138,14 @@ pub(super) fn write(
                 w.op(code::LOCAL_SET, x);
                 taken.push(x);
             }
-            for (at, ty) in save.rest.iter().rev() {
-                let x = spare.take(*ty);
+            for waiting in save.rest.iter().rev() {
+                let x = spare.take(waiting.ty);
                 w.op(code::LOCAL_SET, x);
-                rest.push((x, *at, *ty));
+                rest.push((x, waiting));
             }
-            for (x, at, ty) in rest.into_iter().rev() {
-                if can_refer(ty) {
-                    w.store(x, ty, plan.operands + at * 16);
+            for (x, waiting) in rest.into_iter().rev() {
+                if waiting.can_refer {
+                    w.store(x, waiting.ty, plan.operands + waiting.at * 16);
                 }
                 w.op(code::LOCAL_GET, x);
             }
@@ -215,11 +215,11 @@ impl Plan {
             }
         }
         let operands = size.next_multiple_of(16);
-        let high = flow.saves.iter().flat_map(|s| &s.rest).map(|(at, _)| at + 1).max().unwrap_or(0);
+        let high = flow.saves.iter().flat_map(|s| &s.rest).map(|w| w.at + 1).max().unwrap_or(0);
         let mut spare: Vec<(ValType, u32)> = Vec::new();
         for save in &flow.saves {
             let mut own: Vec<(ValType, u32)> = Vec::new();
-            for ty in save.taken.iter().chain(save.rest.iter().map(|(_, ty)| ty)) {
+            for ty in save.taken.iter().chain(save.rest.iter().map(|w| &w.ty)) {
                 match own.iter_mut().find(|(t, _)| t == ty) {
                     Some((_, n)) => *n += 1,
                     None => own.push((*ty, 1)),
