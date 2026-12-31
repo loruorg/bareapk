@@ -151,6 +151,7 @@ fn note_end(p: *mut u8, size: usize) {
 pub fn reserve(bytes: usize) {
     /// No free part of the memory before this call is as large.
     const LEAST: usize = 16 << 20;
+    const SMALLEST: usize = 1 << 20;
     /// What the library adds for its records is less.
     const RECORDS: usize = 1 << 20;
     let piece = |size| {
@@ -163,14 +164,20 @@ pub fn reserve(bytes: usize) {
     // gets only the first part, it ends the program. So the piece behind the gap is a small one. It lies at the end of the
     // memory then, and the library makes that longer in one step or not at all.
     let Some(first) = piece(LEAST) else { return };
-    let mut size = bytes.saturating_sub(LEAST + RECORDS);
-    let mut rest = None;
-    while size >= LEAST && rest.is_none() {
-        rest = piece(size);
-        size /= 2;
-    }
     START.store(first.0 as usize, Relaxed);
-    for (p, layout) in rest.into_iter().chain([first]) {
+    // Smaller and smaller pieces, up to the limit of the browser. What is left there would be lost for a large object.
+    let mut left = bytes.saturating_sub(LEAST + RECORDS);
+    let mut size = left;
+    let mut rest = [None; 16];
+    for slot in &mut rest {
+        if size < SMALLEST {
+            break;
+        }
+        *slot = piece(size);
+        left -= if slot.is_some() { size } else { 0 };
+        size = left.min(size / 2);
+    }
+    for (p, layout) in rest.into_iter().flatten().chain([first]) {
         // SAFETY: the piece is from the call above, and goes back once.
         unsafe { System.dealloc(p, layout) };
     }
