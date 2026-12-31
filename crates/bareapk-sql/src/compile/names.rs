@@ -69,6 +69,7 @@ impl Compiler<'_> {
         while next > 0 {
             let i = next - 1;
             let scope = &self.scopes[i];
+            let (jump, use_early) = (scope.jump, scope.use_early);
             let mut found = find(&scope.sources, schema, table, name);
             if let (Match::Nothing, true, None) = (&found, scope.use_aliases, table) {
                 let alias = scope.aliases.iter().find(|(alias, _)| same(alias, name));
@@ -76,6 +77,11 @@ impl Compiler<'_> {
                     self.check_alias(i, name, value)?;
                     found = Match::One(value.clone());
                 }
+            }
+            if let (Match::Nothing, true, None) = (&found, use_early, table)
+                && let Some(value) = self.early_alias(i, name)?
+            {
+                found = Match::One(value);
             }
             match found {
                 Match::Many => return Err(Error::sql(format!("ambiguous column name: {full}"))),
@@ -89,7 +95,7 @@ impl Compiler<'_> {
                 }
                 Match::Nothing => {}
             }
-            next = scope.jump.unwrap_or(i);
+            next = jump.unwrap_or(i);
         }
         if table.is_none() && quoted {
             // SQLite takes a name in double quotes that nobody knows as a text.
@@ -99,6 +105,25 @@ impl Compiler<'_> {
             return Ok(Typed::constant(Value::Int(same(name, "true").into())));
         }
         Err(Error::sql(format!("no such column: {full}")))
+    }
+
+    /// The value of a result column whose name is in a condition after `ON`. It is compiled there once more, because the results
+    /// come after the tables.
+    fn early_alias(&mut self, scope: usize, name: &str) -> Result<Option<Typed>> {
+        let Some(at) = self.scopes[scope].early.iter().position(|(alias, _)| same(alias, name)) else {
+            return Ok(None);
+        };
+        let expr = self.scopes[scope].early[at].1.clone();
+        // Results do not know the names of each other, and also not those of a query inside of the condition.
+        self.scopes[scope].use_early = false;
+        let inner = self.scopes.split_off(scope + 1);
+        // The columns inside are found again when the result itself is compiled.
+        let all = self.found.take();
+        let value = self.allowing(Allow::Nothing, |c| c.expr(&expr));
+        self.found = all;
+        self.scopes.extend(inner);
+        self.scopes[scope].use_early = true;
+        value.map(Some)
     }
 
     /// A name of a result column can stand for a function over many rows only where such a function can be.

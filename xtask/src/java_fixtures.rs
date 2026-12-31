@@ -1,7 +1,8 @@
 //! Java test programs: one DEX file with all of them, and for each what the JVM of this computer prints.
 //!
 //! Each file `tests/fixtures/java/Name.java` has a class `Name` with a `main` method. The runtime must print the same
-//! as the JVM. The result goes to `target/fixtures/java`: `programs.dex` and `Name.expected`.
+//! as the JVM. The result goes to `target/fixtures/java`: `programs.dex` and `Name.expected`. The source of the program `Wide`
+//! is made here, because it is long and has nothing to read.
 
 use std::error::Error;
 use std::fs::File;
@@ -79,11 +80,14 @@ fn build(names: &[String]) -> Result<()> {
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "java"))
         .collect();
-    sources.sort();
     if classes.exists() {
         std::fs::remove_dir_all(&classes)?;
     }
     std::fs::create_dir_all(&classes)?;
+    let made = out.join("Wide.java");
+    std::fs::write(&made, wide())?;
+    sources.push(made);
+    sources.sort();
     execute(
         Command::new(tools.java.join("javac"))
             .args(["-nowarn", "-g", "-parameters", "--release", "17", "-encoding", "UTF-8", "-d"])
@@ -104,6 +108,31 @@ fn build(names: &[String]) -> Result<()> {
     })?;
     println!("{} programs in {}", programs.len(), out.display());
     Ok(())
+}
+
+/// A program with a class that has more static fields than a block of the heap has room for, such as the lists of resources of
+/// large apps.
+fn wide() -> String {
+    let fields: Vec<String> = (0..9000).map(|i| format!("v{i}={i}")).collect();
+    let fields = fields.join(",");
+    format!(
+        "public class Wide {{
+    static class Many {{ static final int {fields}; static int own = 7; }}
+    static class Below extends Many {{ static int more = 8; }}
+    public static void main(String[] args) throws Exception {{
+        int count = 0; long sum = 0;
+        for (java.lang.reflect.Field f : Many.class.getDeclaredFields()) {{
+            if (f.getName().startsWith(\"v\")) {{ count++; sum += f.getInt(null); }}
+        }}
+        byte[][] kept = new byte[64][];
+        for (int i = 0; i < 4000; i++) kept[i % 64] = new byte[10_000];
+        System.gc();
+        Class<?> parent = new Below().getClass().getSuperclass();
+        System.out.println(count + \" \" + sum + \" \" + parent.getSimpleName() + \" \" + Many.own + Below.more + \" \" + kept.length);
+    }}
+}}
+"
+    )
 }
 
 pub(crate) fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {

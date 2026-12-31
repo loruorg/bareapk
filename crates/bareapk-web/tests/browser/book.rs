@@ -289,6 +289,12 @@ impl Session {
         panic!("the picture has {last:x?} and not {wanted:x}");
     }
 
+    /// Waits until the page is drawn at its first scale. A person taps what is there to see.
+    pub fn until_drawn(&self) {
+        self.evaluate("requestAnimationFrame(() => requestAnimationFrame(() => { window.isDrawn = true }))");
+        self.until("window.isDrawn", "true");
+    }
+
     /// Waits until a script gives a result.
     pub fn until(&self, script: &str, wanted: &str) {
         let end = Instant::now() + PATIENCE;

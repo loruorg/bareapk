@@ -278,6 +278,15 @@ impl Target {
         self.layer.taker.lock().is_some() || self.layer.listener.lock().is_some()
     }
 
+    /// Whether a person sees the app in a window, and at least half of that is this surface.
+    pub fn fills_window(&self) -> bool {
+        if !self.session.options.window || self.is_off_screen() {
+            return false;
+        }
+        let area = |(width, height): (i32, i32)| i64::from(width.max(0)) * i64::from(height.max(0));
+        2 * area(self.size()) >= area(self.session.device.state().size())
+    }
+
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);

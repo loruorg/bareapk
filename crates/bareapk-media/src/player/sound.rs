@@ -62,6 +62,7 @@ impl Heard {
 
 pub fn run(shared: &Shared) -> Result<()> {
     let Some(chosen) = &shared.sound else { return Ok(()) };
+    (*shared.mixer).as_ref().prepare_thread();
     let mut heard = Heard::new(chosen)?;
     let mut known = 0;
     let mut frames = 0u64;

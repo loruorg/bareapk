@@ -93,14 +93,11 @@ fn node(out: &mut String, view: &ViewNode, index: usize, package: &str) {
 }
 
 /// The views as `uiautomator dump` writes them.
-fn hierarchy(windows: &[ViewNode], package: &str, rotation: u32) -> String {
+fn hierarchy(window: &ViewNode, package: &str, rotation: u32) -> String {
     let mut out = format!(
         "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"{rotation}\">"
     );
-    // The highest window is the one that a person uses.
-    if let Some(top) = windows.last() {
-        node(&mut out, top, 0, package);
-    }
+    node(&mut out, window, 0, package);
     out + "</hierarchy>"
 }
 
@@ -119,9 +116,9 @@ pub(super) fn uiautomator(env: &mut Env, arguments: &[String]) -> Done {
     }
     // The tree is asked for when the app rests. One that never does is read as it is.
     let _ = ask(env, Request::WaitForIdle { quiet_ms: 300, timeout_ms: 5000 });
-    let windows = match ask(env, Request::ViewTree) {
-        Ok((Reply::ViewTree { windows }, _)) => windows,
-        Ok(_) => return env.fail(1, "ERROR: null root node returned by UiTestAutomationBridge."),
+    let window = match env.device.views_in_use() {
+        Ok(Some(window)) => window,
+        Ok(None) => return env.fail(1, "ERROR: null root node returned by UiTestAutomationBridge."),
         Err(e) => return env.fail(1, format!("ERROR: {}", e.message)),
     };
     let info = info(env);
@@ -129,7 +126,7 @@ pub(super) fn uiautomator(env: &mut Env, arguments: &[String]) -> Done {
     let front = env.device.activities().into_iter().find(|activity| activity.state == "RESUMED");
     let package = front.map(|activity| activity.package).or(info.as_ref().map(|i| i.package.clone()));
     let package = package.unwrap_or_default();
-    let xml = hierarchy(&windows, &package, info.as_ref().map_or(0, rotation));
+    let xml = hierarchy(&window, &package, info.as_ref().map_or(0, rotation));
     let file = arguments[1..].iter().find(|a| !a.starts_with('-')).cloned();
     let file = file.unwrap_or_else(|| "/sdcard/window_dump.xml".into());
     if file == "/dev/tty" || file == "/dev/stdout" {
@@ -209,7 +206,7 @@ mod tests {
     fn writes_views() {
         let child = ViewNode { text: Some("a <b> & \"c\"\n".into()), enabled: true, ..ViewNode::default() };
         let root = ViewNode { class: "x.Y".into(), children: vec![child], ..ViewNode::default() };
-        let xml = hierarchy(&[ViewNode::default(), root], "com.a", 1);
+        let xml = hierarchy(&root, "com.a", 1);
         assert!(xml.contains("rotation=\"1\"") && xml.contains("class=\"x.Y\" package=\"com.a\""));
         assert!(
             xml.contains("text=\"a &lt;b&gt; &amp; &quot;c&quot;&#10;\"")

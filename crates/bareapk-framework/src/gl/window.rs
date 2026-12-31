@@ -42,4 +42,8 @@ impl Window for SurfaceWindow {
     fn number(&self) -> u64 {
         Arc::as_ptr(&self.target.layer) as u64
     }
+
+    fn is_large(&self) -> bool {
+        self.target.fills_window()
+    }
 }

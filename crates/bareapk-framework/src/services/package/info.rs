@@ -234,16 +234,21 @@ fn library_infos(env: &Env, wanted: &[&Library], all: &[Library], depth: usize) 
     })
 }
 
+/// Whether the app says that it is a game.
+pub(crate) fn is_game(m: &Manifest) -> bool {
+    let a = &m.application.attributes;
+    a.bool(attr::IS_GAME).unwrap_or(false) || a.int(attr::APP_CATEGORY) == Some(GAME_CATEGORY)
+}
+
 fn application_flags(m: &Manifest) -> i32 {
     use app_flag as f;
     let (a, screens) = (&m.application.attributes, &m.screens);
     let newer = |sdk| m.target_sdk >= sdk;
-    let game = a.bool(attr::IS_GAME).unwrap_or(false) || a.int(attr::APP_CATEGORY) == Some(GAME_CATEGORY);
     let extract = m.application.extract_native_libs.unwrap_or(true);
     f::INSTALLED
         | if m.application.debuggable { f::DEBUGGABLE } else { 0 }
         | if m.application.has_code { f::HAS_CODE } else { 0 }
-        | if game { f::GAME } else { 0 }
+        | if is_game(m) { f::GAME } else { 0 }
         | if extract { f::EXTRACT_LIBS } else { 0 }
         | bits(
             a,
