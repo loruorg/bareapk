@@ -477,7 +477,9 @@ impl Stack {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
             (Some((top, state)), None) => {
-                if state == State::Waiting && let Some(left) = self.way_left(env, top) {
+                if state == State::Waiting
+                    && let Some(left) = self.way_left(env, top)
+                {
                     alarm::after(env, left, |env| super::stack(env).settle(env));
                     return Ok(());
                 }
