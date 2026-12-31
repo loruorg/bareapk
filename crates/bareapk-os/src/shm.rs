@@ -1,6 +1,7 @@
 //! Memory with a descriptor: `memfd_create` and `/dev/ashmem`.
 
 use std::fs::File;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use parking_lot::Mutex;
@@ -13,7 +14,7 @@ use crate::file::{FileObject, Io, MapSource, OpenFile, Stat, anon_stat, next_ino
 use crate::fs::native;
 
 pub(crate) struct SharedMemory {
-    file: File,
+    file: Arc<File>,
     ino: u64,
     seals: AtomicI32,
     ashmem: Option<Mutex<Ashmem>>,
@@ -59,7 +60,7 @@ impl SharedMemory {
         let info =
             Ashmem { name: "dev/ashmem".to_owned(), size: 0, prot: PROT_READ | PROT_WRITE | PROT_EXEC };
         Ok(SharedMemory {
-            file: hidden_file(os)?,
+            file: Arc::new(hidden_file(os)?),
             ino: next_inode(),
             seals: AtomicI32::new(F_SEAL_SEAL),
             ashmem: Some(Mutex::new(info)),
@@ -70,7 +71,7 @@ impl SharedMemory {
     /// The same memory for guests that may only read it.
     pub fn read_only_copy(&self) -> Result<SharedMemory> {
         let seals = AtomicI32::new(F_SEAL_SEAL | F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK);
-        Ok(SharedMemory { file: self.file.try_clone()?, ino: self.ino, seals, ashmem: None, system: true })
+        Ok(SharedMemory { file: self.file.clone(), ino: self.ino, seals, ashmem: None, system: true })
     }
 
     pub fn seals(&self) -> i32 {
@@ -222,7 +223,7 @@ impl Os {
         }
         let sealed = if flags & MFD_ALLOW_SEALING != 0 { 0 } else { F_SEAL_SEAL };
         let object = SharedMemory {
-            file: hidden_file(self)?,
+            file: Arc::new(hidden_file(self)?),
             ino: next_inode(),
             seals: AtomicI32::new(sealed),
             ashmem: None,
