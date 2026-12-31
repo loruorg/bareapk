@@ -161,6 +161,15 @@ int main(void) {
     CHECK(uname(&u) == 0 && strcmp(u.sysname, "Linux") == 0 && strcmp(u.machine, MACHINE) == 0);
     CHECK(prctl(PR_SET_NAME, "fixture") == 0 && prctl(PR_GET_NAME, b) == 0 && strcmp(b, "fixture") == 0);
     struct timespec a, z;
+    clockid_t clocks[] = {CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_BOOTTIME};
+    for (int i = 0; i < 3000; i++) {
+        // The library can read a clock without the kernel, and both must agree.
+        struct timespec t[3];
+        clockid_t c = clocks[i % 3];
+        CHECK(clock_gettime(c, &t[0]) == 0 && syscall(SYS_clock_gettime, c, &t[1]) == 0 && clock_gettime(c, &t[2]) == 0);
+        for (int k = 0; k < 2; k++)
+            CHECK(t[k].tv_sec < t[k + 1].tv_sec || (t[k].tv_sec == t[k + 1].tv_sec && t[k].tv_nsec <= t[k + 1].tv_nsec));
+    }
     clock_gettime(CLOCK_MONOTONIC, &a);
     usleep(3000);
     clock_gettime(CLOCK_MONOTONIC, &z);
