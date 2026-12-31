@@ -1,7 +1,7 @@
 export const site = {
   name: "BareAPK",
   /** The newest version that everybody can install. The repository has the next one before its packages are out. */
-  version: "0.1.1",
+  version: "0.1.2",
   url: "https://bareapk.com",
   repo: "https://github.com/loruorg/bareapk",
   short:

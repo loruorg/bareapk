@@ -44,6 +44,7 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
     case "picture":
       return `${app} runs, but this browser shows nothing of its 3D graphics.`;
     case "crash":
+      if (detail.startsWith("no answer")) return `${app} did not start: ${detail}. Try it again.`;
       return `${app} stopped with an error (${detail}).`;
   }
 }

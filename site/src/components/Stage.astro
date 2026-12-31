@@ -37,7 +37,7 @@ const { name, icon } = Astro.props;
     position: relative;
     display: grid;
     grid-template-columns: calc(360px * var(--k)) minmax(0, 1fr);
-    gap: 0 3.5rem;
+    gap: 0 var(--beside, 3.5rem);
     padding: calc(var(--margin) + 1.75rem) 0 calc(var(--margin) + 1.75rem);
     touch-action: pan-y pinch-zoom;
   }
