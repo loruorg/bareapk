@@ -181,7 +181,12 @@ pub fn reserve(bytes: usize) {
             break;
         }
         *slot = piece(size);
-        left -= if slot.is_some() { size } else { 0 };
+        match slot {
+            // The library had this one already. While nobody gives it back, the next one is new.
+            Some((p, _)) if *p < first.0 => continue,
+            Some(_) => left -= size,
+            None => {}
+        }
         size = left.min(size / 2);
     }
     for (p, layout) in rest.into_iter().flatten().chain([first]) {
