@@ -67,10 +67,13 @@ pub struct OsConfig {
     pub network: crate::NetworkPolicy,
 }
 
+/// The user of `adb shell`, and its folder.
+const SHELL: u32 = 2000;
+const SHELL_FOLDER: &str = "/data/local/tmp";
+
 impl Default for OsConfig {
     fn default() -> OsConfig {
         const SYSTEM: u32 = 1000;
-        const SHELL: u32 = 2000;
         let folder = |path: &str, mode, uid, gid| (path.to_owned(), mode, uid, gid);
         let link = |path: &str, target: &str| (path.to_owned(), target.to_owned());
         let variable = |name: &str, value: &str| (name.to_owned(), value.to_owned());
@@ -102,7 +105,7 @@ impl Default for OsConfig {
                 folder("/data/user_de", 0o711, SYSTEM, SYSTEM),
                 folder("/data/user_de/0", 0o771, SYSTEM, SYSTEM),
                 folder("/data/local", 0o751, 0, 0),
-                folder("/data/local/tmp", 0o771, SHELL, SHELL),
+                folder(SHELL_FOLDER, 0o771, SHELL, SHELL),
                 folder("/data/misc", 0o1771, SYSTEM, 9998),
             ],
             links: vec![
@@ -153,7 +156,7 @@ impl Default for OsConfig {
 pub struct AndroidLayout {
     /// The platform folder that `bareapk-image` makes.
     pub image: PathBuf,
-    /// The data of the session. It gets the folders `data`, `data_de`, `storage` and `tmp`.
+    /// The data of the session. It gets the folders `data`, `data_de`, `shell`, `storage` and `tmp`.
     pub profile: PathBuf,
     pub package: String,
     /// Guest folder of the app, such as `/data/app/~~x==/org.example-y==`.
@@ -187,7 +190,7 @@ impl OsConfig {
         let mut c = OsConfig { process_name: layout.package.clone(), ..OsConfig::default() };
         let uid = c.identity.uid;
         let (image, profile) = (&layout.image, &layout.profile);
-        for dir in ["data", "data_de", "storage", "tmp"] {
+        for dir in ["data", "data_de", "shell", "storage", "tmp"] {
             std::fs::create_dir_all(profile.join(dir))?;
         }
         for dir in ["data/cache", "data/code_cache", "data/files"] {
@@ -250,6 +253,9 @@ impl OsConfig {
             HostFolder::private(profile.join("data_de"), uid),
         ));
         c.mounts.push(Mount::host("/storage/emulated/0", HostFolder::shared(profile.join("storage"), uid)));
+        // What a computer has put there is still there when the app starts again, for example the files of its tests.
+        let shell = HostFolder { dir_mode: 0o771, ..HostFolder::private(profile.join("shell"), SHELL) };
+        c.mounts.push(Mount::host(SHELL_FOLDER, shell));
         for (name, file) in &layout.apks {
             let mut one = HostFolder::read_only(file);
             (one.uid, one.gid) = (1000, 1000);

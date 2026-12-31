@@ -145,7 +145,9 @@ fn turn(app: &App, number: usize, lives: &mut Vec<Life>) {
     shell(app, "am start -W --activity-clear-task -n com.bareapk.tested/.Tested");
     if number.is_multiple_of(RESTART) {
         lives.extend(app.runtime().life());
+        shell(app, &format!("echo {number} > /data/local/tmp/note"));
         assert_eq!(shell(app, "pm install -r $(pm path com.bareapk.tested | cut -d: -f2)"), "Success\n");
+        assert_eq!(shell(app, "cat /data/local/tmp/note"), format!("{number}\n"), "files of the shell stay");
     }
     ask(app, Request::WaitForIdle { quiet_ms: 20, timeout_ms: 5000 });
 }
