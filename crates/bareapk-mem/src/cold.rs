@@ -246,7 +246,8 @@ pub fn on_fault(address: usize) -> Option<Touch> {
     for place in ALL.iter().filter(|place| place.is_taken.load(Acquire)) {
         let found = place.change(|state, inner| {
             let after = inner.pieces.partition_point(|piece| piece.start <= address);
-            let piece = after.checked_sub(1).filter(|i| address - inner.pieces[*i].start < inner.pieces[*i].len);
+            let piece =
+                after.checked_sub(1).filter(|i| address - inner.pieces[*i].start < inner.pieces[*i].len);
             match piece {
                 Some(i) if inner.pieces[i].is_closed => {
                     inner.open_piece(i);
@@ -381,7 +382,9 @@ impl Inner {
     /// Brings a piece back. Other threads see all of it or nothing, but for pieces of a file.
     fn open_piece(&mut self, i: usize) {
         let page = page_size();
-        let (piece, Some(Rooms { pages: room, words })) = (&mut self.pieces[i], &mut self.room) else { return };
+        let (piece, Some(Rooms { pages: room, words })) = (&mut self.pieces[i], &mut self.room) else {
+            return;
+        };
         if !std::mem::replace(&mut piece.is_closed, false) {
             return;
         }
@@ -468,8 +471,11 @@ impl Packer<'_> {
             return Some(Packed { pages, differences, bytes: Box::default() });
         }
         let mut bytes = Vec::with_capacity(used);
-        words::pack(&rooms.pages[..used], &mut bytes, used / 8 * 7, &mut rooms.words)
-            .then(|| Packed { pages, differences, bytes: bytes.as_slice().into() })
+        words::pack(&rooms.pages[..used], &mut bytes, used / 8 * 7, &mut rooms.words).then(|| Packed {
+            pages,
+            differences,
+            bytes: bytes.as_slice().into(),
+        })
     }
 }
 
@@ -732,7 +738,11 @@ mod tests {
             assert!(unsafe { cold.close(all(Vec::new())) }.is_none());
             assert_eq!(on_fault(p as usize + (1 << 20)), None, "it lies between the parts");
             assert_eq!(on_fault(other + (400 << 10)), Some(Touch::Closed), "nobody should use it now");
-            assert_eq!(on_fault(other + (400 << 10)), Some(Touch::Done), "a second thread with the same fault goes on");
+            assert_eq!(
+                on_fault(other + (400 << 10)),
+                Some(Touch::Done),
+                "a second thread with the same fault goes on"
+            );
             cold.open();
             assert!(!cold.is_closed() && !cold.packed().is_empty());
             assert_eq!(on_fault(p as usize), Some(Touch::Packed));

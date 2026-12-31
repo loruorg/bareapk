@@ -89,8 +89,10 @@ pub fn populate(start: usize, len: usize) -> bool {
 pub fn new_usable(len: usize) -> Option<usize> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let (access, flags) =
-            (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE);
+        let (access, flags) = (
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+        );
         // SAFETY: the system chooses a free place.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, flags, -1, 0) };
         (p != libc::MAP_FAILED).then_some(p as usize)

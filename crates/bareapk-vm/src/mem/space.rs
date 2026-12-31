@@ -313,7 +313,9 @@ impl Space {
             let mut parts = bareapk_mem::writable_parts(self.at(META_START) as usize, len);
             let (end, cells) = (self.at(end) as usize, self.at(CELLS_START) as usize);
             parts.retain(|(start, _)| *start < end || *start >= cells);
-            parts.extend(packed.iter().filter(|(start, _)| (self.at(META_START) as usize..self.at(CELLS_END) as usize).contains(start)));
+            parts.extend(packed.iter().filter(|(start, _)| {
+                (self.at(META_START) as usize..self.at(CELLS_END) as usize).contains(start)
+            }));
             parts.sort_unstable();
             // A piece that came back is a mapping of its own.
             parts.dedup_by(|next, last| {

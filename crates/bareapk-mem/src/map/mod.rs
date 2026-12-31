@@ -6,9 +6,9 @@
 mod host;
 
 pub(crate) use host::changed_pages;
-pub use host::writable_parts;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use host::own_pages;
+pub use host::writable_parts;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
