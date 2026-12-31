@@ -7,7 +7,7 @@ use super::token::{self, Kind, Token};
 use super::{Failure, Stage};
 
 /// Extensions that a shader can ask for.
-pub const EXTENSIONS: [&str; 31] = [
+pub const EXTENSIONS: [&str; 34] = [
     "GL_OES_standard_derivatives",
     "GL_OES_EGL_image_external",
     "GL_OES_EGL_image_external_essl3",
@@ -39,6 +39,9 @@ pub const EXTENSIONS: [&str; 31] = [
     "GL_OES_geometry_point_size",
     "GL_OES_tessellation_shader",
     "GL_OES_tessellation_point_size",
+    "GL_KHR_blend_equation_advanced",
+    "GL_EXT_primitive_bounding_box",
+    "GL_OES_primitive_bounding_box",
 ];
 
 #[derive(Clone)]

@@ -20,8 +20,8 @@ pub use image::storage_format;
 use naga::{Module, ResourceBinding};
 pub use pass::{PLACE as PASSED_PLACE, passed};
 pub use stages::{
-    Between, GIVEN, HEAD, INNER, MADE, OUTER, PATCH, POINT_SIZE, POSITION, STAGES, STARTS, STRIP, has_middle,
-    numbers,
+    Between, GIVEN, HEAD, INNER, LAYER, MADE, OUTER, PATCH, POINT_SIZE, POSITION, STAGES, STARTS, STRIP,
+    has_middle, numbers,
 };
 
 use super::Stage;
@@ -44,8 +44,12 @@ pub struct Options {
     pub tinted: u8,
     /// Attributes that come as whole numbers and are floats for the shader. True is for those with a sign.
     pub scaled: Vec<(u32, bool)>,
+    /// The fragment shader runs for each sample, and all that it gets belongs to the sample.
+    pub each_sample: bool,
     /// The near end of the depth has a larger number than the far end.
     pub reversed: bool,
+    /// The card has no word for tests before the shader, so it decides itself.
+    pub no_early_tests: bool,
     /// The vertices are done already, and the shader gives them away as they are.
     pub passed: bool,
 }
@@ -72,7 +76,7 @@ pub const DRIVER_BLOCK: u32 = 1;
 pub const FIRST_BLOCK: u32 = 2;
 
 /// Bindings in [`STORAGE`]: buffers first, then the buffer with counters, then images.
-pub const COUNTERS: u32 = crate::limits::STORAGE_BLOCKS as u32 * 2;
+pub const COUNTERS: u32 = (crate::limits::STORAGE_BLOCKS * 2 + crate::limits::IMAGE_UNIFORMS) as u32;
 pub const FIRST_IMAGE: u32 = COUNTERS + 1;
 
 /// Places in the block that the back end fills.
@@ -85,9 +89,13 @@ pub mod driver {
     pub const INSTANCE: u32 = 28;
     /// Four factors for the colors that [`Options::tinted`](super::Options::tinted) names.
     pub const TINT: u32 = 32;
+    /// The layer of the target.
+    pub const LAYER: u32 = 48;
+    /// For each image, the number of texels of a buffer.
+    pub const IMAGES: u32 = 64;
     /// For each sampler: how it repeats in three directions, whether it uses smaller levels, their lowest and highest
     /// number, and the number of texels of a buffer.
-    pub const TEXTURES: u32 = 48;
+    pub const TEXTURES: u32 = IMAGES + 4 * crate::limits::IMAGE_UNIFORMS as u32;
     pub const TEXTURE_SIZE: u32 = 16;
 
     pub fn size(samplers: usize) -> usize {
@@ -115,7 +123,7 @@ type Lowered<T> = Result<T, String>;
 
 pub fn lower(linked: &Linked, stage: Stage, options: &Options) -> Lowered<Module> {
     if options.passed {
-        return Ok(pass::build(linked));
+        return Ok(pass::build(linked, options.each_sample));
     }
     let shader = linked.shader(stage).ok_or("the program has no such shader")?;
     let code = shader.code.get(stage)?;

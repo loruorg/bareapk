@@ -256,7 +256,7 @@ impl Stages {
             if wanted != v.corners {
                 return Err("the draw has other primitives than the geometry shader reads".into());
             }
-            v = self.primitives(pool, bound, shader, &g.geometry, &v);
+            v = self.primitives(pool, bound, shader, &g.geometry, &v, d.layer);
         }
         Ok(self.finish(v, varyings))
     }
@@ -342,6 +342,7 @@ impl Stages {
         shader: &Shader,
         g: &crate::glsl::tree::Geometry,
         v: &Vertices,
+        layer: Option<u32>,
     ) -> Vertices {
         let given = v.gathered();
         let given_size = (v.corners * v.stride * 4) as u32;
@@ -380,6 +381,12 @@ impl Stages {
                 at += part.len() as u32;
                 order.extend(groups(topology, &numbers, None).0);
             }
+        }
+        if let Some(layer) = layer {
+            // All corners of a primitive have the same layer, or the app cannot know which one counts.
+            let of = |i: u32| words[i as usize * stride + lower::LAYER as usize / 4];
+            let own = order.chunks_exact(corners).filter(|one| of(one[0]) == layer);
+            order = own.flatten().copied().collect();
         }
         Vertices { words, stride, order, corners }
     }

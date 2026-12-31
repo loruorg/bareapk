@@ -1,5 +1,8 @@
 //! Uniforms: their names for the program, locations, and places in memory.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use super::resources::Counter;
 use super::{ImageSlot, Linked, Place, SamplerSlot, Stages};
 use crate::glsl::Stage;
@@ -27,7 +30,8 @@ pub struct Uniform {
     /// The number of the first sampler, image or counter.
     pub slot: u32,
     pub stages: Stages,
-    /// Number of elements of the outermost array in a storage buffer, and the bytes between two of them.
+    /// Number of elements of the outermost array of structures or arrays in a storage buffer, and the bytes between two of
+    /// them.
     pub outer: (u32, u32),
 }
 
@@ -138,8 +142,16 @@ struct Whole {
 
 pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
     let mut wholes: Vec<Whole> = Vec::new();
+    check_locations(&linked.shaders)?;
     for shader in &linked.shaders {
         collect(shader, &mut wholes)?;
+    }
+    // A shader that only names a uniform can still say its location.
+    for whole in wholes.iter_mut().filter(|w| w.variable.layout.location.is_none()) {
+        let mut all = linked.shaders.iter().flat_map(|s| &s.variables);
+        let same = |v: &&Variable| v.storage == Storage::Uniform && v.block.is_none();
+        let found = all.find(|v| same(v) && v.name == whole.variable.name && v.layout.location.is_some());
+        whole.variable.layout.location = found.and_then(|v| v.layout.location);
     }
     let mut taken = vec![];
     // Locations that the text gives come first.
@@ -198,6 +210,22 @@ pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
     Ok(())
 }
 
+/// Two uniforms cannot share a location that the text gives, also when no shader uses them.
+fn check_locations(shaders: &[Arc<Shader>]) -> Result<(), String> {
+    let mut owners: HashMap<u32, &str> = HashMap::new();
+    let all = shaders.iter().flat_map(|s| &s.variables);
+    for v in all.filter(|v| v.storage == Storage::Uniform && v.block.is_none()) {
+        let Some(first) = v.layout.location else { continue };
+        for at in first..first.saturating_add(v.ty.locations()).min(1 << 16) {
+            let owner = *owners.entry(at).or_insert(&v.name);
+            if owner != &*v.name {
+                return Err(format!("the uniforms '{owner}' and '{}' have the same location", v.name));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes a uniform into the list of locations. None when one of them is taken.
 fn place(taken: &mut Vec<Option<(u32, u32)>>, uniform: u32, at: u32, count: u32) -> Option<()> {
     let end = (at + count) as usize;
@@ -226,15 +254,19 @@ fn collect(shader: &Shader, wholes: &mut Vec<Whole>) -> Result<(), String> {
         if let Some(known) = wholes.iter_mut().find(|w| w.variable.name == v.name) {
             let (a, b) = (&known.variable.layout, &v.layout);
             let differs = |a: Option<u32>, b: Option<u32>| a.is_some() && b.is_some() && a != b;
+            // Phones disagree about shaders of version 1.00, so apps with those get what works.
+            let same_precision = a.precision == b.precision && known.variable.ty.same_precision(&v.ty);
             if !same_type(&known.variable.ty, &v.ty)
                 || differs(a.location, b.location)
                 || differs(a.binding, b.binding)
                 || a.format != b.format
+                || !(shader.version < 300 || same_precision)
             {
                 return Err(format!("the uniform '{}' differs between two shaders", v.name));
             }
             known.variable.layout.location = a.location.or(b.location);
             known.variable.layout.binding = known.variable.layout.binding.or(b.binding);
+            known.variable.layout.counted |= v.layout.counted;
             known.stages.add(shader.stage);
             known.users.push(user);
             continue;
@@ -259,6 +291,8 @@ fn add_slots(linked: &mut Linked, v: &Variable, stages: Stages) -> Result<u32, S
                 format: l.format.unwrap_or(0),
                 readonly: l.readonly,
                 writeonly: l.writeonly,
+                // The number comes later.
+                block: l.counted.then_some(0),
                 stages,
             };
             linked.images.extend(std::iter::repeat_n(slot, count as usize));

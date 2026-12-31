@@ -10,6 +10,17 @@ use crate::limits;
 type Visit<'a> = dyn FnMut(&mut dyn FnMut(&crate::glsl::tree::Expr)) + 'a;
 
 impl Parser {
+    /// A function that counts in its parameter can get every image of that type.
+    fn mark_counted(&mut self) {
+        let all = self.variables.iter().filter(|v| v.layout.counted && v.storage != Storage::Uniform);
+        let types: Vec<_> = all.map(|v| v.ty.clone()).collect();
+        for v in &mut self.variables {
+            if v.storage == Storage::Uniform && types.contains(v.ty.innermost().0) {
+                v.layout.counted = true;
+            }
+        }
+    }
+
     pub(super) fn finish(mut self) -> Parsed<Shader> {
         let main = match self.scopes[0].get("main") {
             Some(Symbol::Functions(all)) => {
@@ -34,6 +45,10 @@ impl Parser {
                     .fail("a geometry shader needs layouts for its input, its output and max_vertices");
             }
         }
+        if self.stage == Stage::TessControl && self.tessellation.vertices.is_none() {
+            return self.fail("a control shader needs a layout with the number of vertices");
+        }
+        self.mark_counted();
         // Each program keeps them as long as it lives.
         self.variables.shrink_to_fit();
         Ok(Shader {
