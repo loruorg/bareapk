@@ -68,7 +68,13 @@ pub(super) fn show_text(
 ) -> Result<(), Thrown> {
     let words = java::string(env, text)?.unwrap_or_default();
     session(env).host.event(Event::Toast { text: words });
-    add(env, package, token, What::Text(Arc::new(env.global(text)), Arc::new(env.global(listener))), duration);
+    add(
+        env,
+        package,
+        token,
+        What::Text(Arc::new(env.global(text)), Arc::new(env.global(listener))),
+        duration,
+    );
     Ok(())
 }
 

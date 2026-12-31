@@ -15,6 +15,8 @@ const BIND_AUTO_CREATE: i64 = 1;
 const STATE_TOP: i32 = 2;
 /// `Service.STOP_FOREGROUND_REMOVE`.
 const STOP_FOREGROUND_REMOVE: i32 = 1;
+/// `Service.STOP_FOREGROUND_DETACH`: the notification is no matter of the service any more.
+const STOP_FOREGROUND_DETACH: i32 = 2;
 
 struct Connection {
     /// `IServiceConnection`.
@@ -35,6 +37,13 @@ struct Binding {
     rebind: bool,
 }
 
+/// A connection to a service that does not run. It keeps nobody waiting, and works when somebody else starts the service.
+struct Waiting {
+    class: String,
+    intent: Arc<Global>,
+    connection: Connection,
+}
+
 struct Running {
     class: String,
     token: Arc<Global>,
@@ -44,6 +53,8 @@ struct Running {
     last_start: i32,
     /// ID of its notification.
     foreground: Option<i32>,
+    /// ID of the notification that it left when it went to the background. It goes together with the service.
+    left: Option<i32>,
     bindings: Vec<Binding>,
 }
 
@@ -57,13 +68,14 @@ impl Running {
 pub(crate) struct Services {
     stack: Arc<Stack>,
     list: Mutex<Vec<Running>>,
+    waiting: Mutex<Vec<Waiting>>,
 }
 
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Services>>);
 
 pub(crate) fn services(env: &Env) -> Arc<Services> {
-    let make = || Arc::new(Services { stack: super::stack(env), list: Mutex::default() });
+    let make = || Arc::new(Services { stack: super::stack(env), list: Mutex::default(), waiting: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
@@ -108,6 +120,7 @@ impl Services {
             started: false,
             last_start: 0,
             foreground: None,
+            left: None,
             bindings: Vec::new(),
         });
         let compat = "android/content/res/CompatibilityInfo";
@@ -116,6 +129,11 @@ impl Services {
             "(Landroid/os/IBinder;Landroid/content/pm/ServiceInfo;Landroid/content/res/CompatibilityInfo;I)V";
         let thread = self.stack.thread(env);
         env.call::<()>(thread, "scheduleCreateService", text, (token, info, compat, STATE_TOP))?;
+        let waiting: Vec<Waiting> = self.waiting.lock().extract_if(.., |w| w.class == class).collect();
+        for Waiting { intent, connection, .. } in waiting {
+            self.connect(env, &class, intent.get(env), connection)?;
+        }
+        self.bind_waiting(env, &class)?;
         Ok((class, name))
     }
 
@@ -175,7 +193,7 @@ impl Services {
             at.map(|at| list.remove(at))
         };
         let Some(gone) = gone else { return Ok(()) };
-        if let Some(id) = gone.foreground {
+        if let Some(id) = gone.foreground.or(gone.left) {
             notification::let_go(env, id, true)?;
         }
         let thread = self.stack.thread(env);
@@ -230,16 +248,27 @@ impl Services {
             return Ok(0);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        let connection = Connection { object: Arc::new(env.global(connection)), flags };
         if flags & BIND_AUTO_CREATE != 0 {
             self.create(env, info)?;
         } else if self.with(&class, |_| ()).is_none() {
             // The service is not made for this connection, and the caller is told that all is well.
+            let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+            let intent = Arc::new(env.global(copy));
+            self.waiting.lock().push(Waiting { class, intent, connection });
             return Ok(1);
         }
-        let at = self.binding(env, &class, intent)?;
+        self.connect(env, &class, intent, connection)?;
+        self.bind_waiting(env, &class)?;
+        Ok(1)
+    }
+
+    /// Adds a connection to a service that is there. It hears of the binder at once if `onBind` has given one.
+    fn connect(&self, env: &Env, class: &str, intent: Ref, connection: Connection) -> Result<(), Thrown> {
+        let at = self.binding(env, class, intent)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
-        let (copy, object) = (Arc::new(env.global(copy)), Arc::new(env.global(connection)));
-        let ready = self.with(&class, |s| {
+        let (copy, object) = (Arc::new(env.global(copy)), connection.object.clone());
+        let ready = self.with(class, |s| {
             let at = at.unwrap_or_else(|| {
                 s.bindings.push(Binding {
                     intent: copy,
@@ -252,7 +281,7 @@ impl Services {
                 s.bindings.len() - 1
             });
             let binding = &mut s.bindings[at];
-            binding.connections.push(Connection { object: object.clone(), flags });
+            binding.connections.push(connection);
             let again = binding.rebind && binding.connections.len() == 1;
             binding.bound |= again;
             binding.rebind = false;
@@ -266,8 +295,7 @@ impl Services {
                 self.ask(env, &token, &intent, true)?;
             }
         }
-        self.bind_waiting(env, &class)?;
-        Ok(1)
+        Ok(())
     }
 
     fn ask(&self, env: &Env, token: &Global, intent: &Global, rebind: bool) -> Result<(), Thrown> {
@@ -311,6 +339,10 @@ impl Services {
     /// Ends the bindings of a connection, or only those to one service.
     pub fn unbind(&self, env: &Env, connection: Ref, only: Option<&str>) -> Result<bool, Thrown> {
         let (mut classes, mut left) = (Vec::new(), Vec::new());
+        let is_it = |w: &mut Waiting| {
+            only.is_none_or(|class| w.class == class) && w.connection.object.get(env) == connection
+        };
+        let waited = self.waiting.lock().extract_if(.., is_it).count() > 0;
         for s in self.list.lock().iter_mut().filter(|s| only.is_none_or(|class| s.class == class)) {
             for b in &mut s.bindings {
                 let before = b.connections.len();
@@ -332,7 +364,7 @@ impl Services {
         for class in &classes {
             self.end_if_unused(env, class)?;
         }
-        Ok(!classes.is_empty())
+        Ok(waited || !classes.is_empty())
     }
 
     /// `onUnbind` has answered, and says if it wants `onRebind`.
@@ -379,9 +411,20 @@ impl Services {
             return Err(env.throw("java/lang/IllegalArgumentException", "null notification"));
         }
         let new = (id != 0).then_some(id);
-        let old = self.with(&class, |s| std::mem::replace(&mut s.foreground, new)).flatten();
+        let (old, left) = self
+            .with(&class, |s| {
+                let old = std::mem::replace(&mut s.foreground, new);
+                let stays = new.is_none() && flags & (STOP_FOREGROUND_REMOVE | STOP_FOREGROUND_DETACH) == 0;
+                let left = if stays { old.or(s.left) } else { None };
+                (old, std::mem::replace(&mut s.left, left).filter(|_| old.is_none()))
+            })
+            .unwrap_or_default();
         if new.is_some() {
             notification::hold(env, id, object)?;
+        }
+        // The next notification of the service takes the place of the one that it left.
+        if let Some(left) = left.filter(|left| new.is_some_and(|new| new != *left)) {
+            notification::let_go(env, left, true)?;
         }
         match old {
             Some(old) => notification::let_go(env, old, new.is_some() || flags & STOP_FOREGROUND_REMOVE != 0),

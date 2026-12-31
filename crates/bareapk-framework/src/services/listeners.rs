@@ -41,9 +41,7 @@ type L = Arc<Listeners>;
 struct Slot(OnceLock<L>);
 
 pub(crate) fn listeners(env: &Env) -> L {
-    let make = || {
-        Arc::new(Listeners { session: session(env), running: Mutex::default() })
-    };
+    let make = || Arc::new(Listeners { session: session(env), running: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 

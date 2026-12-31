@@ -42,7 +42,8 @@ impl Switched {
             return Ok(());
         }
         let is_it = |name: &str| split(name).is_some_and(|(p, c)| p == package && c == class);
-        let mut names: Vec<String> = value.split(':').filter(|n| !n.is_empty() && !is_it(n)).map(str::to_owned).collect();
+        let mut names: Vec<String> =
+            value.split(':').filter(|n| !n.is_empty() && !is_it(n)).map(str::to_owned).collect();
         if on {
             names.push(format!("{package}/{class}"));
         }

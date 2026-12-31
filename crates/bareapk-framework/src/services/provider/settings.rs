@@ -10,8 +10,8 @@ use parking_lot::Mutex;
 
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
-use crate::services::switched;
 use crate::java;
+use crate::services::switched;
 use crate::session::Session;
 
 type Table = BTreeMap<String, String>;

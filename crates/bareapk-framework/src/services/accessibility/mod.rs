@@ -14,9 +14,9 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
+use super::package::info;
 use super::provider::settings;
 use super::switched::Switched;
-use super::package::info;
 use crate::java;
 use crate::natives::view::input::{FROM_SYSTEM, Key};
 use crate::session::{Session, session};
