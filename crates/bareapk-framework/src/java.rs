@@ -40,14 +40,7 @@ pub(crate) fn strings(env: &Env, array: Ref) -> Result<Vec<String>, Thrown> {
 
 /// Sets a field that some versions of the platform do not have.
 pub(crate) fn set_known<T: JavaType>(env: &Env, object: Ref, name: &str, value: T) -> Result<(), Thrown> {
-    let mut class = Some(env.class_of(object));
-    while let Some(c) = class {
-        if c.declared_fields().iter().any(|f| f.name() == name) {
-            return env.set_field(object, name, value);
-        }
-        class = c.superclass();
-    }
-    Ok(())
+    if env.has_field(object, name) { env.set_field(object, name, value) } else { Ok(()) }
 }
 
 /// A `java.util.ArrayList` of objects that `each` makes.
