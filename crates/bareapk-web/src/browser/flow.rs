@@ -42,6 +42,8 @@ pub struct Flow {
     is_fast: bool,
     /// When the browser took the newest picture.
     last: Option<Instant>,
+    /// When the picture before was read here. Until then the browser leaves others out.
+    read: Option<Instant>,
     close_ones: u32,
     /// Without a picture for this time the movement is over.
     pause: Duration,
@@ -76,7 +78,8 @@ impl Flow {
         self.pause = (now.saturating_duration_since(taken) * FEW).clamp(MOVEMENT, LONGEST);
         let gap = self.last.map(|last| taken.saturating_duration_since(last));
         self.last = self.last.max(Some(taken));
-        if was_asked_for || gap.is_none_or(|gap| gap >= self.pause) {
+        let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
+        if !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause)) {
             self.close_ones = 0;
             return false;
         }
@@ -191,6 +194,20 @@ mod tests {
         // Each picture needs 300 ms, so these three belong together.
         assert!(!flow.came(at(0), at(300)) && !flow.came(at(400), at(700)));
         assert_eq!(flow.next(at(700)), Step::Wait(at(1300)));
+    }
+
+    #[test]
+    fn asks_after_a_standstill() {
+        let at = times();
+        let mut flow = Flow::default();
+        // Nobody read the first picture until the second one was there, so the browser can have left out a third one.
+        assert!(!flow.came(at(0), at(3000)) && !flow.came(at(2500), at(3010)));
+        assert!(matches!(flow.next(at(3010)), Step::Wait(_)));
+        assert_eq!(flow.next(at(4100)), Step::Ask);
+        // The answer is read before the next one is taken, and that is the end.
+        assert!(!flow.came(at(4110), at(4130)));
+        flow.answered(at(4100));
+        assert_eq!(flow.next(at(5000)), Step::Nothing);
     }
 
     #[test]

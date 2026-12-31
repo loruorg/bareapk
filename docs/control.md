@@ -26,7 +26,8 @@ A selector describes a view:
 
 When several views fit, the first one of the top window counts. Views without a size are never found.
 
-`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there. `find` looks once and returns a list.
+`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there, and then until it stands still, for example
+while a menu opens. A view that never does is taken where it is after a second. `find` looks once and returns a list.
 `view_tree` returns every view on the screen with its state and its bounds.
 
 Some toolkits paint their widgets by themselves, for example Flutter. They describe them only while assistive technology is on.
@@ -221,8 +222,9 @@ bareapk run chat.apk --profile anna
 bareapk run chat.apk --profile ben
 ```
 
-One session at a time uses a profile. While it runs, another start with this profile waits up to 2 seconds for its end and then fails
-with `invalid_request` and the text `this profile is in use by another session`. After a crash or a kill the profile is free at once.
+One session at a time uses a profile. While it runs, another start with this profile fails after 2 seconds with `invalid_request` and
+the text `this profile is in use by another session`. When the first session is ending already, the start waits up to 12 seconds until it
+has saved everything. After a crash or a kill the profile is free at once.
 
 The first starts of an app leave files that make the next ones faster, and all profiles use them. When your program installs an
 app now and opens it later, make these files at once:

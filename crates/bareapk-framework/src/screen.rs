@@ -87,8 +87,10 @@ pub(crate) struct Screen {
     windows: Mutex<Vec<Shown>>,
     /// All layers, to find those that belong to another one.
     layers: Mutex<Vec<Weak<Layer>>>,
+    /// Keeps the layers as they are while somebody looks at them, and counts their changes. Nobody waits for the host with it.
+    still: Mutex<u64>,
     /// The picture that is put together, when there is more than one. It is empty otherwise. Also makes pictures reach
-    /// the host one by one.
+    /// the host one by one, so whoever has it can wait for the host.
     buffer: Mutex<Vec<u8>>,
     /// Does the same on the graphics card when a picture is there.
     composer: Mutex<Option<Composer>>,
@@ -194,7 +196,8 @@ impl Screen {
 
     /// Changes layers. The host sees nothing of it before `change` is done.
     pub fn together<R>(&self, change: impl FnOnce() -> R) -> R {
-        let _still = self.buffer.lock();
+        let mut changes = self.still.lock();
+        *changes += 1;
         change()
     }
 
@@ -222,7 +225,10 @@ impl Screen {
         let (width, height) = size(session);
         let all = IRect::new(0, 0, width as i32, height as i32);
         let mut buffer = self.buffer.lock();
-        let parts = self.parts(session);
+        let (before, parts) = {
+            let changes = self.still.lock();
+            (*changes, self.parts(session))
+        };
         let part = match change {
             Some((new, part)) => {
                 let Some(piece) = parts.iter().find(|p| p.is(new)) else {
@@ -270,13 +276,13 @@ impl Screen {
             });
             return;
         }
-        let pieces: Vec<_> = parts.iter().map(Part::piece).collect();
         let give = |pixels: &[u8], part: IRect| {
             count(session);
             let damage = Bounds { left: part.left, top: part.top, right: part.right, bottom: part.bottom };
             let stride = width as usize * 4;
             session.host.present(FrameView { damage, ..FrameView::new(width, height, stride, pixels) });
         };
+        let mut pieces: Vec<_> = parts.iter().map(Part::piece).collect();
         if let [one] = &pieces[..]
             && one.fits(width, height)
             && one.alpha >= 1.0
@@ -284,24 +290,33 @@ impl Screen {
             *buffer = Vec::new();
             return give(&one.picture.look(), part);
         }
+        let changes = self.still.lock();
+        let is_same = *changes == before;
+        if !is_same {
+            pieces = self.parts(session).iter().map(Part::piece).collect();
+            if pieces.is_empty() {
+                return;
+            }
+        }
         let stack = Stack::new(&pieces, width, height);
         if let Some(alone) = stack.alone() {
+            drop(changes);
             *buffer = Vec::new();
-            return give(alone, part);
+            return give(alone, if is_same { part } else { all });
         }
         // The rest of an old mixture is right only when it has the same size.
         let size = width as usize * height as usize * 4;
-        let part = if buffer.len() == size { part } else { all };
+        let part = if is_same && buffer.len() == size { part } else { all };
         buffer.resize(size, 0);
         stack.mix(&mut buffer, part);
+        drop((stack, changes));
         give(&buffer, part);
     }
 
     /// The present picture, or None before the app has drawn.
     pub fn picture(&self, session: &Session) -> Option<Picture> {
         let (width, height) = size(session);
-        // Nobody changes several layers meanwhile.
-        let _still = self.buffer.lock();
+        let _still = self.still.lock();
         let pieces: Vec<_> = self.parts(session).iter().map(Part::piece).collect();
         if pieces.is_empty() {
             return None;

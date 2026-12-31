@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bareapk::{App, FailureKind, Result, Runtime};
+use bareapk::{App, FailureKind, Request, Result, Runtime};
 
 struct Fixture {
     folder: tempfile::TempDir,
@@ -97,5 +97,25 @@ fn fifty_starts_in_a_row() {
             new.unwrap_or_else(|failure| panic!("start {number}: {failure}"))
         });
     }
+    app.info().unwrap();
+}
+
+#[test]
+fn the_next_session_waits_for_a_slow_end() {
+    let fixture = Fixture::new();
+    let app = fixture.start("work").unwrap();
+    app.request(Request::Shell { command: "end slowly".into() }).unwrap();
+    let begin = Instant::now();
+    thread::scope(|scope| {
+        let old = scope.spawn(|| app.stop().unwrap());
+        // The order to stop must be there first.
+        thread::sleep(Duration::from_millis(300));
+        fixture.start("work").unwrap().info().unwrap();
+        old.join().unwrap();
+    });
+    assert!(begin.elapsed() > Duration::from_secs(3), "the old session ended at once");
+    // The mark of the old session says nothing about the new one.
+    let app = fixture.start("work").unwrap();
+    assert!(is_in_use(fixture.start("work")));
     app.info().unwrap();
 }
