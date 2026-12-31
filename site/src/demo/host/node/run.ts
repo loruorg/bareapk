@@ -9,14 +9,14 @@
  * line. The last picture goes to the file of `--picture` as plain pixels, and its size is printed.
  */
 
-import { mkdirSync, openSync, readdirSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { Worker } from "node:worker_threads";
-import { Machine, type MachineFile } from "../machine.ts";
+import { Machine } from "../machine.ts";
 import { lastPicture } from "../screen.ts";
-import type { FromThread } from "../shared.ts";
+import { filesOf } from "./files.ts";
+import { hand } from "./hand.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -44,21 +44,6 @@ function pair(text: string): [string, string] {
   const at = text.indexOf("=");
   if (at < 1) throw new Error(`"${text}" needs the form NAME=VALUE`);
   return [text.slice(0, at), text.slice(at + 1)];
-}
-
-function filesOf(name: string, path: string): MachineFile[] {
-  const one = (file: string, as: string): MachineFile => ({
-    name: as,
-    size: statSync(file).size,
-    async load(into) {
-      into.set(await readFile(file));
-    },
-  });
-  if (!statSync(path).isDirectory()) return [one(path, name)];
-  return readdirSync(path, { recursive: true, withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .map((file) => one(file, `${name.replace(/\/$/, "")}/${relative(path, file).split(sep).join("/")}`));
 }
 
 const [path, ...rest] = positionals;
@@ -92,12 +77,7 @@ const machine = new Machine(
     takesFiles: true,
   },
   {
-    hand(hear, fail) {
-      const worker = new Worker(new URL("./worker.ts", import.meta.url));
-      worker.on("message", (message: FromThread) => hear(message));
-      worker.on("error", (error) => fail(String(error)));
-      return { start: (kit) => worker.postMessage(kit), end: () => worker.terminate() };
-    },
+    hand,
     tell: (text, payload) => console.log(payload.length > 0 ? `${text} + ${payload.length} bytes` : text),
     output: (stream, text) => writeSync(stream, text),
     write: (name, at, data) => writeSync(placeOf(name), data, 0, data.length, at),

@@ -68,10 +68,20 @@ pub struct Driver {
 }
 
 impl Driver {
-    pub fn start(program: &Path, image: &Path, data: &Path) -> Result<Self, String> {
+    /// `session_program` runs the apps in place of `program`.
+    pub fn start(
+        program: &Path,
+        session_program: Option<&Path>,
+        image: &Path,
+        data: &Path,
+    ) -> Result<Self, String> {
         let fail = |e: std::io::Error| format!("cannot run {}: {e}", program.display());
         let mut command = Command::new(program);
-        command.arg("--image").arg(image).arg("--data").arg(data).arg("driver");
+        command.arg("--image").arg(image).arg("--data").arg(data);
+        if let Some(other) = session_program {
+            command.arg("--session-program").arg(other);
+        }
+        command.arg("driver");
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(fail)?;
         let (input, output) = (child.stdin.take(), child.stdout.take());
         let output = output.ok_or("the driver has no output")?;
