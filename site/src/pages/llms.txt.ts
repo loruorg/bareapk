@@ -15,7 +15,7 @@ BareAPK is free, has the license Apache-2.0, and needs no account. Version ${sit
 Start:
 
 \`\`\`sh
-npm install -g bareapk          # or: pip install bareapk, cargo install --locked bareapk
+pip install bareapk             # or: cargo install --locked bareapk
 bareapk setup --accept-license  # downloads about 700 MB of Android files from Google, once. Read the license before with \`bareapk setup\`
 bareapk run app.apk             # opens the app in a window. --headless shows none
 \`\`\`
