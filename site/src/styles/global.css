@@ -159,8 +159,36 @@ pre {
 .text th {
   font-weight: 700;
 }
+/* A phone has no room for a name beside its meaning, so the meaning goes below it. */
+@media (max-width: 40rem) {
+  .text table:not(:has(th:nth-child(3))) {
+    :is(tbody, tr, td) {
+      display: block;
+    }
+    thead {
+      display: none;
+    }
+    td {
+      padding-right: 0;
+    }
+    td:first-child {
+      padding-bottom: 0;
+      font-weight: 700;
+    }
+    td + td {
+      padding-top: 0.15rem;
+    }
+  }
+}
+/* A browser may break a line after each hyphen, also in the name of an option. */
+@media (min-width: 40rem) {
+  .text table:not(:has(th:nth-child(3))) td:first-child code {
+    white-space: nowrap;
+  }
+}
 .text :not(pre) > code {
   font-weight: 550;
+  overflow-wrap: break-word;
 }
 .text pre {
   overflow-x: auto;

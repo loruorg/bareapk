@@ -48,7 +48,7 @@ await runtime.close();
 
 This is version 0.1.0. Its commands and interfaces can still change.
 
-50 of 50 apps from F-Droid start and show their first screen. 50 of them pass a script that uses them from start to end.
+50 of 50 apps from F-Droid start and show their first screen. All of them pass a script that uses them from start to end.
 
 On a Ryzen 9 7900X with Debian 13, without a network, the median of these apps shows its first picture 36 ms after its very first start and
 26 ms after later starts. While it is open it uses 9 MB of memory, 4 MB of them its own. 50 sessions of one app use 152 MB together at rest.

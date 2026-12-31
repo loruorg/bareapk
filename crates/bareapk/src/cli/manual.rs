@@ -19,6 +19,19 @@ fn cell(text: impl ToString) -> String {
     text.to_string().replace('|', "\\|").replace('\n', " ").trim().to_owned()
 }
 
+/// A sentence of the help with its options as code. The site makes a dash of two bare hyphens.
+fn sentence(text: impl ToString) -> String {
+    let word = |word: &str| {
+        let option = word.trim_end_matches(['.', ',', ')', ':']);
+        if option.starts_with("--") {
+            format!("`{option}`{}", &word[option.len()..])
+        } else {
+            word.to_owned()
+        }
+    };
+    cell(text).split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// `--size <WIDTHxHEIGHT>`, or the name of an argument without dashes.
 fn spelling(argument: &Arg) -> String {
     let value = argument.get_value_names().map(|names| names[0].to_string()).unwrap_or_default();
@@ -38,7 +51,7 @@ fn table(command: &Command, out: &mut String) {
     }
     *out += "\n| Option | Meaning |\n|---|---|\n";
     for argument in arguments {
-        let help = argument.get_help().map(cell).unwrap_or_default();
+        let help = argument.get_help().map(sentence).unwrap_or_default();
         let usual: Vec<_> = argument.get_default_values().iter().map(|v| v.to_string_lossy()).collect();
         let usual = if usual.is_empty() || !argument.get_action().takes_values() {
             String::new()

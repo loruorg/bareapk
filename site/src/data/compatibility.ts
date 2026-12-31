@@ -29,7 +29,7 @@ const count = (value: "starts" | "used") => apps.filter((app) => app[value] === 
 
 export const summary =
   `${count("starts")} of ${apps.length} apps from F-Droid start and show their first screen. ` +
-  `${count("used")} of them pass a script that uses them from start to end.`;
+  `${count("used") === apps.length ? "All" : count("used")} of them pass a script that uses them from start to end.`;
 
 const n = data.numbers;
 export const numbers =

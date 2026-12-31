@@ -53,7 +53,7 @@ bareapk run APK [SPLITS]...
 | `--density DENSITY` | Density of the screen in dots per inch, for example 420 |
 | `--system-bars` | Show the bars of a phone: time, battery, back and home |
 | `--landscape` | Hold the device sideways |
-| `--dark` | Use the dark theme. Without --dark and --light, a window has the theme of this computer |
+| `--dark` | Use the dark theme. Without `--dark` and `--light`, a window has the theme of this computer |
 | `--light` | Use the light theme |
 | `--locale LOCALE` | Language, for example de-DE |
 | `--time-zone ZONE` | Time zone, for example Europe/Berlin |
