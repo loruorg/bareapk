@@ -6,24 +6,7 @@ use crate::api::Gl;
 use crate::device::{Blend, Culled, Raster, Rect};
 use crate::gl;
 use crate::limits;
-
-/// How pixels lie in the memory of the app.
-#[derive(Clone, Copy, Debug)]
-pub struct Store {
-    pub alignment: u32,
-    /// Pixels in a row, if it is not the width of the picture.
-    pub row_length: u32,
-    pub image_height: u32,
-    pub skip_pixels: u32,
-    pub skip_rows: u32,
-    pub skip_images: u32,
-}
-
-impl Default for Store {
-    fn default() -> Self {
-        Self { alignment: 4, row_length: 0, image_height: 0, skip_pixels: 0, skip_rows: 0, skip_images: 0 }
-    }
-}
+pub use crate::pixels::outside::Store;
 
 pub struct State {
     pub raster: Raster,

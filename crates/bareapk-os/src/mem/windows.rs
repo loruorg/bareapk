@@ -415,6 +415,11 @@ impl Host {
         self.protect(table, at, len, prot)
     }
 
+    /// Each mapping has a place of its own here.
+    pub fn end_shared(&mut self, _at: usize, _len: usize) -> Option<bool> {
+        None
+    }
+
     pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
         for (from, to, kind) in self.parts(at, len) {
             let Some(kind) = kind else {

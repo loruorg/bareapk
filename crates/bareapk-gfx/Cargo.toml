@@ -12,10 +12,15 @@ readme = "README.md"
 keywords = ["graphics", "rasterizer", "text", "canvas", "android"]
 categories = ["graphics", "rendering"]
 
+[features]
+default = ["heif"]
+# HEIF and AVIF pictures.
+heif = ["dep:gamut-av1", "dep:rust_h265"]
+
 [dependencies]
 bareapk-mem.workspace = true
 bytemuck.workspace = true
-gamut-av1.workspace = true
+gamut-av1 = { workspace = true, optional = true }
 gif.workspace = true
 harfrust.workspace = true
 icu_locale.workspace = true
@@ -29,7 +34,7 @@ parking_lot = { workspace = true, features = ["arc_lock", "send_guard"] }
 png.workspace = true
 quick-xml.workspace = true
 read-fonts.workspace = true
-rust_h265.workspace = true
+rust_h265 = { workspace = true, optional = true }
 unicode-bidi.workspace = true
 zune-jpeg.workspace = true
 

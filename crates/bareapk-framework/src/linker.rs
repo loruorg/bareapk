@@ -4,21 +4,13 @@
 use std::sync::Arc;
 
 use bareapk_control::{ExitReason, LogLevel};
-use bareapk_native::program::Commands;
-use bareapk_native::{Abi, Jni, Setup, Start};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
 
-use crate::engine::programs::ShellCommands;
+use crate::code::Code;
 use crate::session::{Session, log_level};
 
-pub(crate) struct Linker {
-    app: Arc<Jni>,
-}
-
-impl Linker {
-    pub fn new(app: Arc<Jni>) -> Self {
-        Self { app }
-    }
+struct Linker {
+    app: Arc<Code>,
 }
 
 impl NativeLinker for Linker {
@@ -38,7 +30,7 @@ impl NativeLinker for Linker {
     }
 }
 
-/// Connects the machine code of the app with the session.
+/// Connects the native code of the app with the session.
 pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
     // The session holds the kernel, so the kernel must not hold the session.
     let log = session.log.clone();
@@ -53,14 +45,6 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
             session.end(ExitReason::Crashed { trace: report.to_owned() });
         }
     }));
-    let runtime = Arc::downgrade(vm);
-    let libraries = move || runtime.upgrade().map(|vm| crate::guest::libraries(&vm)).unwrap_or_default();
-    let abi = session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default();
-    let code_folder = Some(session.app.made.path.join("code"));
-    let commands: Arc<dyn Commands> = Arc::new(ShellCommands(Arc::downgrade(vm)));
-    let start = Start { abi, code_folder, commands: Some(commands), ..Start::default() };
-    let setup = Setup { start, libraries: Box::new(libraries) };
-    let jni = Arc::new(Jni::new(vm, setup));
-    session.set_jni(jni.clone());
-    vm.set_native_linker(Linker::new(jni));
+    session.code.connect(vm, session);
+    vm.set_native_linker(Linker { app: session.code.clone() });
 }

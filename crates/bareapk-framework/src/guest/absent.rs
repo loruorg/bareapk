@@ -274,7 +274,7 @@ fn merge(_: &Guest, t: &mut Thread) -> Answer {
 /// The one runtime that there is.
 fn runtimes(g: &Guest, t: &mut Thread) -> Answer {
     let (list, room, count) = (t.argument(0), t.argument(1) as i32, t.argument(2));
-    let jni = g.vm().and_then(|vm| crate::session::of(&vm)?.jni());
+    let jni = g.vm().and_then(|vm| crate::session::of(&vm)?.code.jni());
     let Some((_, vm)) = jni.map(|jni| jni.interfaces()).filter(|i| i.1 != 0) else { return Ok(JNI_ERROR) };
     let told = count == 0 || user::write(count, 1i32).is_ok();
     let given = room < 1 || t.write_address(list, vm).is_ok();

@@ -75,10 +75,7 @@ impl Pool {
     /// The pool of this process, with a thread for each fast core up to eight.
     pub fn global() -> &'static Pool {
         static POOL: OnceLock<Pool> = OnceLock::new();
-        POOL.get_or_init(|| {
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-            Pool::new(cores.clamp(1, 8) - 1)
-        })
+        POOL.get_or_init(|| Pool::new(bareapk_mem::processors().min(8) - 1))
     }
 
     /// Threads that work at the same time, with the caller.
@@ -122,7 +119,7 @@ impl Pool {
         }
         for _ in 0..new {
             let shared = self.shared.clone();
-            // Without threads (WebAssembly) or when the system refuses one, the caller does the work.
+            // Without threads (WebAssembly without a system) or when the system refuses one, the caller does the work.
             if start(move || worker(&shared)).is_err() {
                 self.shared.lock().alive -= 1;
             }
@@ -144,9 +141,9 @@ impl Pool {
 }
 
 fn start(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(target_os = "unknown"))]
     let started = bareapk_mem::spawn("raster", bareapk_mem::STACK, work);
-    #[cfg(target_family = "wasm")]
+    #[cfg(target_os = "unknown")]
     let started = std::thread::Builder::new().spawn(work);
     started.map(drop)
 }

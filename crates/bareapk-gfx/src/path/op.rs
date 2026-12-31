@@ -58,13 +58,12 @@ impl Path {
         let eps = (largest * 1e-9).max(1e-6);
         // The sweep checks its own rules with assertions. A shape that breaks one gives no result here, as in
         // Android, where the operation then returns false.
-        let run = std::panic::AssertUnwindSafe(|| {
+        let contours = bareapk_mem::attempt(|| {
             let top = Topology::from_paths_binary(&one, &two, eps).ok()?;
             Some(top.contours(|w: &BinaryWindingNumber| {
                 op.keeps(inside(a.fill, w.shape_a), inside(b.fill, w.shape_b)) != outside
             }))
-        });
-        let contours = std::panic::catch_unwind(run).ok()??;
+        })??;
         let fill = if outside { FillType::InverseEvenOdd } else { FillType::EvenOdd };
         let mut out = Path { fill, ..Path::default() };
         for c in contours.contours() {

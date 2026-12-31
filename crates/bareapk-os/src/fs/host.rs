@@ -328,7 +328,7 @@ impl HostFs {
             };
             #[cfg(unix)]
             let ino = std::os::unix::fs::DirEntryExt::ino(&e);
-            #[cfg(windows)]
+            #[cfg(not(unix))]
             let ino = 1;
             all.push(DirEntry { name, ino, kind: (kind >> 12) as u8 });
         }
@@ -401,7 +401,12 @@ impl FileSystem for HostFs {
                 ..Access::default()
             };
             let file = native::open(&host, access)?;
-            return Ok(Box::new(HostFile { file, home: Some((fs, path.to_owned())), stat, writable: write }));
+            return Ok(Box::new(HostFile {
+                file: Arc::new(file),
+                home: Some((fs, path.to_owned())),
+                stat,
+                writable: write,
+            }));
         }
         if flags & O_CREAT == 0 {
             return Err(Errno::ENOENT);
@@ -412,7 +417,12 @@ impl FileSystem for HostFs {
         let file = native::open(&host, access)?;
         self.set_mode(path, mode, false)?;
         let stat = self.fill(&native::stat_file(&file)?, Some(mode));
-        Ok(Box::new(HostFile { file, home: Some((fs, path.to_owned())), stat, writable: write }))
+        Ok(Box::new(HostFile {
+            file: Arc::new(file),
+            home: Some((fs, path.to_owned())),
+            stat,
+            writable: write,
+        }))
     }
 
     fn mkdir(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
@@ -586,7 +596,7 @@ impl FileSystem for HostFs {
 
 /// An open file of the host.
 pub(crate) struct HostFile {
-    file: File,
+    file: Arc<File>,
     home: Option<(Arc<HostFs>, String)>,
     /// From the time of `open`. The host is asked for the fields that change.
     stat: Stat,
@@ -595,7 +605,7 @@ pub(crate) struct HostFile {
 
 impl HostFile {
     /// A file without a name in any mount, such as shared memory.
-    pub fn unnamed(file: File, stat: Stat) -> HostFile {
+    pub fn unnamed(file: Arc<File>, stat: Stat) -> HostFile {
         HostFile { file, home: None, stat, writable: true }
     }
 
@@ -606,13 +616,13 @@ impl HostFile {
         }
     }
 
-    /// Writes the contents to the disk, and gives the wait for the journal as work for another thread. It has a handle of its
-    /// own, so that the app can close the file. None when the system has no such parts.
+    /// Writes the contents to the disk, and gives the wait for the journal as work for another thread. It keeps
+    /// the file open when the app closes it. None when the system has no such parts.
     pub(crate) fn sync_apart(&self) -> Result<Option<impl FnOnce() -> Result<()> + Send + 'static>> {
         if !native::write_contents(&self.file) {
             return Ok(None);
         }
-        let file = self.file.try_clone()?;
+        let file = self.file.clone();
         Ok(Some(move || native::sync(&file, false)))
     }
 }

@@ -6,6 +6,9 @@ export const megabytes = (bytes: number) => {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)}\u00a0MB`;
 };
 
+export const readyText = (bytes: number) =>
+  `A real Android app, in this browser. ${megabytes(bytes)} to download before it starts, and nothing to install.`;
+
 const lacks: Record<Missing, string> = {
   webassembly: "WebAssembly",
   threads: "threads for WebAssembly",
@@ -13,13 +16,16 @@ const lacks: Record<Missing, string> = {
   simd: "the vector instructions of WebAssembly",
   memory: "enough memory for one page",
   canvas: "a canvas that a thread can draw on",
+  webgl: "WebGL 2 (look for hardware acceleration in its settings)",
 };
 
 export const missingText = (missing: Missing[]) => {
   const names = [...new Set(missing.map((name) => lacks[name]))];
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  return `This browser cannot run the app here, because it lacks ${list}. A current Chrome, Edge, Firefox or Safari can. In the window is a recording.`;
+  return `This browser cannot run the app here, because it lacks ${list}. A current Chrome, Edge, Firefox or Safari can.`;
 };
+
+export const fileText = "Let go, and it runs here. The file stays in this browser.";
 
 /** What happened, and what the visitor can do. `app` is the name of the app or of the file. */
 export function errorText({ kind, detail }: EngineError, app: string): string {
@@ -29,10 +35,13 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
     case "memory":
       return `This browser has too little memory left for ${app}. Close other tabs and try again.`;
     case "apk":
-      return `${app} is no APK, or it is damaged (${detail}).`;
+      return `${app} cannot run: ${detail}.`;
     case "needs":
-      return `${app} needs ${detail}, which BareAPK does not have in a browser. Installed on a computer it can do more.`;
+      if (detail === "WebGL 2")
+        return `${app} needs WebGL 2, and this browser gave none. Look for hardware acceleration in its settings.`;
+      if (detail === "a newer Android") return `${app} needs a newer Android than the one here.`;
+      return `${app} needs ${detail}. BareAPK has that on a computer, but not in a browser.`;
     case "crash":
-      return `${app} stopped with an error: ${detail}.`;
+      return `${app} stopped with an error (${detail}).`;
   }
 }

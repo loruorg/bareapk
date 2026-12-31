@@ -3,9 +3,10 @@
 #[cfg_attr(any(target_os = "linux", target_os = "android"), path = "linux.rs")]
 #[cfg_attr(target_vendor = "apple", path = "apple.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(any(target_vendor = "apple", windows))]
 use host::changed_pages;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use host::own_pages;
@@ -43,7 +44,7 @@ pub struct Part {
 }
 
 /// Start and length of the pages next to each other that are marked, from marks for the pages from `start` on.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(any(target_vendor = "apple", windows))]
 fn runs(start: usize, page: usize, marks: impl Iterator<Item = bool>) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for (i, _) in marks.enumerate().filter(|(_, own)| *own) {
@@ -58,7 +59,7 @@ fn runs(start: usize, page: usize, marks: impl Iterator<Item = bool>) -> Vec<(us
 
 /// Calls `see` for each page of some parts that this process has for itself, in order: with the number of the part and the
 /// address. None when the system does not answer.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usize)) -> Option<()> {
     for (n, &(start, len)) in parts.iter().enumerate() {
         for (at, len) in changed_pages(start, len)? {
@@ -155,6 +156,8 @@ fn title(m: &Mapping, names: &[Named], program: &str) -> String {
 mod tests {
     use super::*;
 
+    // In a browser nobody can tell which pages of a range were used.
+    #[cfg(not(target_os = "wasi"))]
     #[test]
     fn named_memory_is_found() {
         const LEN: usize = 8 << 20;

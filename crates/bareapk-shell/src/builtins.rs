@@ -509,7 +509,7 @@ fn sh(env: &mut Env, arguments: &[String]) -> Done {
         }
         return match inner.follow_input() {
             Err(Stop::Closed) => Err(Stop::Closed),
-            done => Ok(crate::code(done)),
+            done => Ok(crate::start::code(done)),
         };
     };
     match env.open(file).map(|input| input.all()) {

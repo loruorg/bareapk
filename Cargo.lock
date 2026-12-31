@@ -252,7 +252,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "windows-sys 0.61.2",
  "x11rb",
@@ -312,7 +312,7 @@ dependencies = [
  "indexmap",
  "libm",
  "memchr",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rayon-core",
  "rustc-hash 2.1.5",
 ]
@@ -427,7 +427,7 @@ dependencies = [
  "base64 0.22.1",
  "directories",
  "getrandom 0.4.4",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rsa",
  "sha1 0.11.0",
  "tempfile",
@@ -520,7 +520,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "mdns-sd",
- "parking_lot",
+ "parking_lot 0.13.0",
  "png",
  "quick-xml 0.43.0",
  "serde",
@@ -548,7 +548,7 @@ dependencies = [
  "jpeg-encoder",
  "kurbo",
  "linesweeper",
- "parking_lot",
+ "parking_lot 0.13.0",
  "png",
  "quick-xml 0.43.0",
  "read-fonts 0.47.0",
@@ -568,7 +568,7 @@ dependencies = [
  "cranelift-native",
  "libc",
  "naga",
- "parking_lot",
+ "parking_lot 0.13.0",
  "postcard",
  "serde",
  "wgpu",
@@ -614,9 +614,10 @@ dependencies = [
  "amr-nb",
  "amr-wb",
  "av1oxide",
+ "bareapk-mem",
  "cpal",
  "opus-pure",
- "parking_lot",
+ "parking_lot 0.13.0",
  "pulseaudio",
  "rusty_aac",
  "rusty_flac",
@@ -648,7 +649,7 @@ dependencies = [
  "bareapk-os",
  "bareapk-vm",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "sha2",
  "windows-sys 0.61.2",
 ]
@@ -659,7 +660,7 @@ version = "0.1.1"
 dependencies = [
  "bareapk-mem",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "polling",
  "socket2",
  "tempfile",
@@ -671,6 +672,7 @@ name = "bareapk-pdf"
 version = "0.1.1"
 dependencies = [
  "bareapk-gfx",
+ "bareapk-mem",
  "hayro-interpret",
  "krilla",
 ]
@@ -683,7 +685,7 @@ dependencies = [
  "bareapk-os",
  "base64 0.22.1",
  "md-5",
- "parking_lot",
+ "parking_lot 0.13.0",
  "regex",
  "sha1 0.11.0",
  "sha2",
@@ -696,7 +698,7 @@ version = "0.1.1"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
@@ -743,6 +745,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-wasm"
+version = "0.1.1"
+dependencies = [
+ "bareapk-control",
+ "bareapk-framework",
+ "bareapk-media",
+ "bareapk-mem",
+ "bareapk-os",
+ "bareapk-vm",
+ "libc",
+ "parking_lot 0.13.0",
+ "serde_json",
+]
+
+[[package]]
 name = "bareapk-web"
 version = "0.1.1"
 dependencies = [
@@ -751,7 +768,7 @@ dependencies = [
  "getrandom 0.4.4",
  "html5ever",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "polling",
  "rustls",
  "rustls-rustcrypto",
@@ -1845,6 +1862,12 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foldhash"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -2168,13 +2191,22 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
+version = "0.15.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+dependencies = [
+ "foldhash 0.1.5",
+]
+
+[[package]]
+name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash",
+ "foldhash 0.2.0",
 ]
 
 [[package]]
@@ -2183,7 +2215,7 @@ version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
- "foldhash",
+ "foldhash 0.2.0",
 ]
 
 [[package]]
@@ -2771,6 +2803,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "leb128fmt"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2846,6 +2884,15 @@ name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -3596,8 +3643,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -3609,6 +3666,18 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -4109,7 +4178,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
- "foldhash",
+ "foldhash 0.2.0",
  "font-types 0.12.7",
  "once_cell",
  "smallvec",
@@ -4830,7 +4899,7 @@ version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -4871,13 +4940,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
+name = "string-interner"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23de088478b31c349c9ba67816fa55d9355232d63c3afea8bf513e31f0f1d2c0"
+dependencies = [
+ "hashbrown 0.15.5",
+ "serde",
+]
+
+[[package]]
 name = "string_cache"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ffa8a5dbe8b3f0bbe29d4c3225daafaeead63afdc1b65fc4c01a1384166038e6"
 dependencies = [
  "new_debug_unreachable",
- "parking_lot",
+ "parking_lot 0.12.5",
  "phf_shared 0.14.0",
  "precomputed-hash",
 ]
@@ -5445,6 +5524,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-encoder"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.264.0",
+]
+
+[[package]]
+name = "wasmi"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3f534336d3e3b8dbb46536709482591cfecfc1efa060424242c2a7b0ad1a5ce"
+dependencies = [
+ "spin",
+ "wasmi_collections",
+ "wasmi_core",
+ "wasmi_ir",
+ "wasmparser 0.228.0",
+ "wat",
+]
+
+[[package]]
+name = "wasmi_collections"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3"
+dependencies = [
+ "string-interner",
+]
+
+[[package]]
+name = "wasmi_core"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "330754f7444461731da70bfb6f675be079745f1489effa33050907dda71a0a4e"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "wasmi_ir"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1087dd09108e51ea829e584f80443c1c424b811898eda4a832c660294051a3b0"
+dependencies = [
+ "wasmi_core",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.228.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
+dependencies = [
+ "bitflags 2.13.3",
+ "indexmap",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
+dependencies = [
+ "bitflags 2.13.3",
+ "indexmap",
+ "semver",
+]
+
+[[package]]
 name = "wasmtime-internal-core"
 version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5452,6 +5603,28 @@ checksum = "c2d48c922a9e0d3c03ecb81f87f813d7d6482df83887062542d50f67d3cf3ec1"
 dependencies = [
  "hashbrown 0.17.2",
  "libm",
+]
+
+[[package]]
+name = "wast"
+version = "264.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "398d8ec24feb170a7225c6111ed41b3a25ed592c1fdd12671669036570352ef5"
+dependencies = [
+ "bumpalo",
+ "leb128fmt",
+ "memchr",
+ "unicode-width",
+ "wasm-encoder",
+]
+
+[[package]]
+name = "wat"
+version = "1.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93"
+dependencies = [
+ "wast",
 ]
 
 [[package]]
@@ -5776,9 +5949,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d69b34b28350a5c6690d7023ebf72be32c9d1abed381045a0b6bdc067f20ba8"
 dependencies = [
  "cfg-if",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
 ]
@@ -6216,8 +6389,11 @@ version = "0.0.0"
 dependencies = [
  "bareapk-apk",
  "bareapk-desk",
+ "bareapk-dex",
+ "bareapk-image",
  "bareapk-media",
  "base64 0.22.1",
+ "bytemuck",
  "getrandom 0.4.4",
  "md-5",
  "p256",
@@ -6227,6 +6403,9 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "sha2",
+ "wasmi",
+ "wasmparser 0.264.0",
+ "wat",
 ]
 
 [[package]]

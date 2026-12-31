@@ -47,10 +47,10 @@ bareapk-adb.workspace = true
 bareapk-apk.workspace = true
 bareapk-framework.workspace = true
 bareapk-gfx.workspace = true
-bareapk-gl.workspace = true
+bareapk-gl = { workspace = true, features = ["draw"] }
 bareapk-image.workspace = true
 bareapk-mem.workspace = true
-bareapk-web.workspace = true
+bareapk-web = { workspace = true, features = ["browser"] }
 arboard.workspace = true
 axum.workspace = true
 base64.workspace = true

@@ -12,6 +12,16 @@ cargo xtask apps /path/to/apks --scripts tests/package --only-scripts   # the sh
 cargo xtask apps /path/to/apks tldr glxy --long 130   # no script: the apps work for 130 seconds without a rest
 ```
 
+The program for browsers runs the same scripts in Node. Its platform folder has the program as `bareapk.wasm`:
+
+```bash
+BAREAPK_IMAGE=/path/to/web-image cargo xtask apps /path/to/apks twistcubee --only-scripts --session-program site/src/demo/host/node/session.ts
+```
+
+Its data are gone when the app ends, so a script that starts its app again finds nothing saved.
+
+With `--session-program site/scripts/session-browser.ts` the app runs in the engine of the page in a headless Chromium. `BAREAPK_IMAGE` is then the folder that `site/scripts/demo-files.ts` has made, with its list as `parts.json`.
+
 The first lines name the file at `https://f-droid.org/repo/` and its SHA-256:
 
 ```

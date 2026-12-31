@@ -31,6 +31,7 @@ use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
 use parking_lot::Mutex;
 
+use crate::compiler::Keeper;
 use crate::device::State;
 use crate::launch::{self, Started};
 use crate::natives::media;
@@ -39,7 +40,7 @@ use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
 use crate::session::Session;
-use crate::{Addresses, guest, screen};
+use crate::{Addresses, compiler, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -54,7 +55,7 @@ pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
     /// None on processors that the compiler does not know, and in copies that only run commands.
-    keeper: Option<bareapk_jit::Keeper>,
+    keeper: Option<Keeper>,
     fingers: Arc<input::Fingers>,
     /// Holds the threads of the app while it is paused.
     frozen: Arc<Mutex<Option<Frozen>>>,
@@ -65,7 +66,7 @@ pub struct Runtime {
 #[derive(Clone)]
 pub struct Settings {
     /// The compiler for Java code.
-    pub compiler: bareapk_jit::Options,
+    pub compiler: compiler::Options,
     /// Use the start image of the platform if there is one.
     pub start_image: bool,
     /// Write the names of Java methods with machine code to `/tmp/perf-PID.map`, where the profiler of Linux looks for them.
@@ -75,7 +76,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            compiler: bareapk_jit::Options::default(),
+            compiler: compiler::Options::default(),
             start_image: crate::USES_START_IMAGE,
             lists_code: false,
         }
@@ -95,9 +96,9 @@ impl Runtime {
         Ok(Self { session, vm, keeper, fingers, frozen, next_start })
     }
 
-    /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
+    /// The methods that ran often: those of the platform, then those of the app, in the form that the compiler reads.
     pub fn noted_methods(&self) -> [String; 2] {
-        bareapk_jit::profile::noted(&self.vm)
+        compiler::noted(&self.vm)
     }
 
     /// The main thread of the app. A request can come right after the start, when there is none yet, so this waits for it.
@@ -166,11 +167,7 @@ impl Runtime {
             let held = self.vm.freeze();
             let failed = |e| Failure::new(FailureKind::Internal, format!("the app cannot be paused: {e}"));
             *frozen = Some(held.map_err(failed)?);
-            if let Some(jni) = self.session.jni()
-                && let Some(process) = jni.process()
-            {
-                process.freeze();
-            }
+            self.session.code.freeze();
         }
         Ok(())
     }
@@ -190,23 +187,14 @@ impl Runtime {
                 std::mem::forget(frozen);
             }
         }
-        if let Some(jni) = self.session.jni()
-            && let Some(process) = jni.process()
-        {
-            process.end();
-        }
-        guest::end(&self.vm);
+        self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
     }
 
     fn resume(&self) {
         let mut frozen = self.frozen.lock();
-        if let Some(jni) = self.session.jni()
-            && let Some(process) = jni.process()
-        {
-            process.thaw();
-        }
+        self.session.code.thaw();
         *frozen = None;
     }
 
@@ -230,7 +218,7 @@ impl Runtime {
     /// Native methods, services and service methods that the app used and that nobody has written, with the number of
     /// calls.
     pub fn missing(&self) -> Vec<(String, u64)> {
-        [self.vm.missing(), self.session.missing_native()].concat()
+        [self.vm.missing(), self.session.code.missing()].concat()
     }
 
     /// True if the session started from a start image, see [`make_start_image`](crate::make_start_image).
@@ -258,6 +246,12 @@ impl Runtime {
         self.vm.used_classes()
     }
 
+    /// The methods of the platform that the session has called so far, for a platform without the code of the others. Each line
+    /// has the name of a DEX file and the offset of the code in it.
+    pub fn used_methods(&self) -> String {
+        self.vm.used_methods()
+    }
+
     /// True if the app had little new to do since the last question, so that its start is over.
     pub fn is_quiet(&self) -> bool {
         self.keeper.as_ref().is_none_or(|k| k.is_quiet())
@@ -277,10 +271,7 @@ impl Runtime {
         has_worked.then(|| self.plan(|keeper, env| keeper.has_news(env)))?
     }
 
-    fn plan(
-        &self,
-        has_news: impl Fn(&bareapk_jit::Keeper, &Env) -> bool,
-    ) -> Option<(String, std::path::PathBuf)> {
+    fn plan(&self, has_news: impl Fn(&Keeper, &Env) -> bool) -> Option<(String, std::path::PathBuf)> {
         /// To link fewer classes takes less than the maker needs to start.
         const LEAST: usize = 40;
         // The runtime can sleep, and its classes with it.

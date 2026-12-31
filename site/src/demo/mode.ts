@@ -4,4 +4,4 @@
  */
 export type Mode = "recording" | "engine" | "stand-in";
 
-export const mode: Mode = "recording";
+export const mode: Mode = "engine";

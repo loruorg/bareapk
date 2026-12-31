@@ -1,8 +1,7 @@
-import release from "../../../bindings/javascript/package.json";
-
 export const site = {
   name: "BareAPK",
-  version: release.version,
+  /** The newest version that everybody can install. The repository has the next one before its packages are out. */
+  version: "0.1.1",
   url: "https://bareapk.com",
   repo: "https://github.com/loruorg/bareapk",
   short:

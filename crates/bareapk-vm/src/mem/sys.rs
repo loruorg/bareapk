@@ -5,6 +5,13 @@ use std::io;
 /// Granularity of [`commit`] and [`discard`]. Larger than each page size in use.
 pub const PAGE: usize = 0x1_0000;
 
+/// Bytes of the stack for bytecode. The first thread has more, as on a phone.
+pub const JAVA_STACK: usize = 1 << 20;
+pub const MAIN_JAVA_STACK: usize = 4 << 20;
+
+/// The host can make better code of a function while it runs, and only the next call gets it.
+pub const CODE_GETS_BETTER: bool = false;
+
 /// Reserves addresses that nobody can read or write yet.
 pub fn reserve(len: usize) -> io::Result<*mut u8> {
     #[cfg(unix)]
@@ -370,6 +377,12 @@ pub fn stack_pointer() -> usize {
         std::arch::asm!("move {}, $sp", out(reg) sp, options(nomem, nostack, preserves_flags));
     }
     sp
+}
+
+/// For systems whose stack nobody can see. Here the stack pointer says enough.
+#[inline(always)]
+pub fn is_too_deep(_depth: impl FnOnce() -> u32) -> bool {
+    false
 }
 
 /// Gives memory that the program has freed back to the system. The allocators of some systems keep it for the next time.

@@ -4,7 +4,7 @@ use super::{Coords, TileMode};
 use crate::color::{Color, ColorSpace, Xform};
 use crate::geom::{Matrix, Point};
 use crate::raster::lanes::{Lanes, N, Quad};
-use crate::raster::simd::kernels;
+use crate::raster::simd::{kernels, larger, smaller};
 
 /// Where the colours lie.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -357,7 +357,7 @@ kernels! {
 
     fn clamp(t: &mut Lanes) {
         for v in &mut t.0 {
-            *v = v.max(0.0).min(1.0);
+            *v = smaller(larger(*v, 0.0), 1.0);
         }
     }
 

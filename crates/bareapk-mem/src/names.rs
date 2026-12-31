@@ -63,7 +63,7 @@ pub(crate) fn forget(p: *mut u8) {
 }
 
 fn seen(p: usize) -> &'static AtomicU16 {
-    &SEEN[(p >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48]
+    &SEEN[((p as u64 >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as usize]
 }
 
 /// Runs `f` unless this thread is in it already or about to end.

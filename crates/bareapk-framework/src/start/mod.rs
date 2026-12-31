@@ -1,6 +1,13 @@
 //! The start image: the platform's classes as a session has them after its first moments, made once for each platform and
 //! version of the program.
 
+#[cfg(all(feature = "jit", any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+mod code;
+#[cfg(not(all(
+    feature = "jit",
+    any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")
+)))]
+#[path = "../without/ahead.rs"]
 mod code;
 mod natives;
 mod steps;
@@ -120,7 +127,10 @@ fn maker_options(session: &SessionOptions, addresses: Addresses) -> Result<Optio
         ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
         ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
     ] {
-        config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
+        // A small image may lack a part, for example the hyphenation data.
+        if image.path(from).exists() {
+            config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
+        }
     }
     let failed = |text: String| Failure::new(FailureKind::Internal, text);
     let no_files = |e: bareapk_os::Errno| failed(format!("cannot prepare the files: {}", e.message()));

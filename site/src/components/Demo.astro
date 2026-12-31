@@ -1,27 +1,51 @@
 ---
 import { cube } from "../data/cube";
+import { atOnce } from "../demo/host/download.ts";
+import { FOLDER, offer } from "../demo/pack";
+import { readyText } from "../demo/texts";
 
 interface Props {
   standIn: boolean;
 }
 const { standIn } = Astro.props;
+const pack = standIn ? undefined : offer(cube.id);
+const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum + part.wire, 0) : 0;
 ---
 
+{pack && <link rel="preconnect" href={FOLDER} crossorigin="anonymous" />}
 <div class="demo" id="demo" data-stand-in={standIn} hidden>
   <div class="act">
     <button class="button" type="button" data-demo="main">Run {cube.name} here</button>
+    <button class="plain" type="button" data-demo="choose">Open your own APK</button>
     <button class="button" type="button" data-demo="stop" hidden>Stop</button>
     <button class="plain" type="button" data-demo="back" hidden>Back key</button>
   </div>
   <progress data-demo="bar" max="1" value="0" aria-label="Download" hidden></progress>
-  <p role="status" data-demo="say"></p>
+  <p role="status" data-demo="say">{pack && readyText(size)}</p>
   <a class="plain" href="/docs/install" data-demo="install" hidden>Install BareAPK</a>
   <p data-demo="own">
-    <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle under the {cube.license} license. Or{" "}
-    <button class="plain" type="button" data-demo="choose">open an APK of yours</button><span class="drop">, or drop it on this page</span>.
+    <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle ({cube.license}).{" "}
+    {pack && <a href="/licenses">Licenses and sources</a>}
+  </p>
+  <p data-demo="note">
+    Your own APK stays in this browser<span class="drop">, also when you drop it on the phone</span>. Small apps run best.
+    There is no network, no native code and no web pages here.
   </p>
   <input type="file" accept=".apk,application/vnd.android.package-archive" data-demo="file" hidden />
 </div>
+
+{pack && (
+  <script is:inline>
+    {
+      // Before the first picture, so that nothing jumps. A browser that cannot run the demo gets the film a moment later.
+      const demo = document.getElementById("demo");
+      demo.hidden = false;
+      // A click before the scripts are here counts as soon as they are.
+      demo.querySelector('[data-demo="main"]').addEventListener("click", () => demo.classList.add("pressed"), { once: true });
+      document.documentElement.classList.add("offers-demo");
+    }
+  </script>
+)}
 
 <style>
   .demo {
@@ -44,6 +68,13 @@ const { standIn } = Astro.props;
     min-height: 3.75rem;
     padding: 0 1.9rem;
     font-size: 1.25rem;
+  }
+  @media (max-width: 22rem) {
+    .demo .button {
+      padding: 0 1.2rem;
+      font-size: 1.125rem;
+      white-space: nowrap;
+    }
   }
   .demo p {
     font-size: 1.0625rem;

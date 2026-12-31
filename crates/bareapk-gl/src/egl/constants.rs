@@ -18,6 +18,7 @@ pub const BAD_MATCH: i32 = 0x3009;
 pub const BAD_NATIVE_WINDOW: i32 = 0x300b;
 pub const BAD_PARAMETER: i32 = 0x300c;
 pub const BAD_SURFACE: i32 = 0x300d;
+pub const CONTEXT_LOST: i32 = 0x300e;
 pub const BUFFER_SIZE: i32 = 0x3020;
 pub const ALPHA_SIZE: i32 = 0x3021;
 pub const BLUE_SIZE: i32 = 0x3022;

@@ -6,11 +6,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Weak};
 
 use parking_lot::{Mutex, RwLock};
-use socket2::{Domain, Protocol, Socket, Type};
 
 use super::NetworkPolicy;
 use super::address::plain;
 use super::host::HostSocket;
+use super::sockets::{Domain, Protocol, Socket, Type};
 use crate::Os;
 use crate::abi::POLLIN;
 use crate::wait::WaitQueue;

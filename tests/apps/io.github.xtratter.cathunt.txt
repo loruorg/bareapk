@@ -1,0 +1,24 @@
+# A game for cats: a canvas that draws always, sounds, and a wide screen.
+apk io.github.xtratter.cathunt_8.apk
+sha256 fdb645c21931ce3b10ea7cc9a4fb39340babdc801d01253cd267fcef8d06476b
+restless
+
+> start
+> wait_for {"selector":"desc=Settings","timeout_ms":20000}
+> wait {"ms":1500}
+> picture game
+> rate {"ms":2000,"least":20}
+> tap_at {"x":1200,"y":540}
+> long_press desc=Settings
+> wait_for text=Who runs around
+> scroll_to text=Large
+> tap text=Large
+> wait_for text=✓  Large
+> scroll_to text=30%
+> tap text=30%
+> wait_for text=✓  30%
+> picture settings
+> scroll_to text=Done
+> tap text=Done
+> gone text=Who runs around
+> rate {"ms":2000,"least":20}

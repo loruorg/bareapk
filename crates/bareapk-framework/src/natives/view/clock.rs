@@ -11,7 +11,8 @@ use bareapk_os::Os;
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::natives::os::looper::{self, GuestCall, Looper};
+use crate::code::GuestCall;
+use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
 
 const SECOND: f64 = 1e9;

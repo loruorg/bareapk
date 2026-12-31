@@ -254,6 +254,11 @@ impl Host {
         )
     }
 
+    /// Each mapping has a place of its own here.
+    pub fn end_shared(&mut self, _at: usize, _len: usize) -> Option<bool> {
+        None
+    }
+
     /// Gives back the host pages in which no guest page is left. `table` no longer has the range.
     pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
         let free = |from: usize, to: usize| {
