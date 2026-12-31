@@ -31,6 +31,7 @@ pub(crate) mod locale;
 pub(crate) mod location;
 mod media_session;
 mod names;
+mod needs;
 pub(crate) mod network;
 pub(crate) mod notification;
 pub(crate) mod package;
@@ -75,7 +76,8 @@ pub(crate) struct Context<'a> {
 impl Context<'_> {
     /// Starts to make the service with a Rust value behind it.
     pub fn service<T: Send + Sync + 'static>(&self, value: T) -> Service<T> {
-        Service::new(self.class, "android/os/Binder", &[self.interface], value).otherwise(java::empty)
+        let service = Service::new(self.class, "android/os/Binder", &[self.interface], value);
+        needs::guard(service.otherwise(java::empty), self.interface, self.session)
     }
 }
 

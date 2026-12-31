@@ -174,6 +174,11 @@ impl Session {
         self.beside.read().iter().find(|b| b.package() == name).cloned()
     }
 
+    /// Lets the kernel give internet sockets only to an app that may have them.
+    pub fn follow_internet(&self) {
+        self.os.forbid_internet(!self.may("android.permission.INTERNET"));
+    }
+
     /// If the process may do something: its packages share a user, and so their permissions.
     pub fn may(&self, permission: &str) -> bool {
         self.shell_rights.read().cover(permission)
@@ -182,16 +187,19 @@ impl Session {
 
     pub fn set_shell_rights(&self, rights: ShellRights) {
         *self.shell_rights.write() = rights;
+        self.follow_internet();
     }
 
     /// Adds a package beside the app, in the place of its older version.
     pub fn add_package(&self, new: InstalledApp) {
         self.remove_package(new.package());
         self.beside.write().push(Arc::new(new));
+        self.follow_internet();
     }
 
     pub fn remove_package(&self, name: &str) {
         self.beside.write().retain(|b| b.package() != name);
+        self.follow_internet();
     }
 
     /// The package that this process started with: that of the app, or the one that the tests are for.

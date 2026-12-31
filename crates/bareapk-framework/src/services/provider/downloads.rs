@@ -290,8 +290,12 @@ impl Downloads {
 }
 
 impl Downloads {
-    /// Refuses a file that the app may not name.
+    /// Refuses an app without the network, and a file that the app may not name.
     fn check_place(&self, env: &Env, values: &[(String, Value)]) -> Result<(), Thrown> {
+        if !self.0.session.may("android.permission.INTERNET") {
+            let text = "INTERNET permission is required to use the download manager";
+            return Err(env.throw("java/lang/SecurityException", text));
+        }
         let kind = values.iter().find(|(name, _)| name == "destination").map(|(_, value)| value.to_int());
         let path = match kind {
             Some(TO_FILE) => {

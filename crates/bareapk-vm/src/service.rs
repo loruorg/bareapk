@@ -90,10 +90,14 @@ pub struct Service<T> {
     value: T,
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
+    guard: Option<Guard>,
 }
 
 /// The answer for methods without a function.
 type Otherwise = fn(&Env, &Method) -> Result<Value, Thrown>;
+
+/// Looks at each call before its method, by the name of the method.
+type Guard = Box<dyn Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync>;
 
 impl<T: Send + Sync + 'static> Service<T> {
     /// `name` is the name of the new class. All names have slashes.
@@ -105,7 +109,14 @@ impl<T: Send + Sync + 'static> Service<T> {
             value,
             bound: Vec::new(),
             otherwise: |_, method| Ok(Value::zero(method.shorty()[0])),
+            guard: None,
         }
+    }
+
+    /// Asks `look` before each call. What it throws goes to the caller, and the method does not run.
+    pub fn guard(mut self, look: impl Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync + 'static) -> Self {
+        self.guard = Some(Box::new(look));
+        self
     }
 
     /// Sets what methods without a function answer, in place of zero. They count as missing all the same.
@@ -149,7 +160,12 @@ impl<T: Send + Sync + 'static> Service<T> {
         let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
         let class = env.make_class(
             &spec,
-            Arc::new(Table { value: self.value, bound: self.bound, otherwise: self.otherwise }),
+            Arc::new(Table {
+                value: self.value,
+                bound: self.bound,
+                otherwise: self.otherwise,
+                guard: self.guard,
+            }),
         )?;
         env.new_object_of(class, "()V", ())
     }
@@ -190,11 +206,15 @@ struct Table<T> {
     /// In the order of the names.
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
+    guard: Option<Guard>,
 }
 
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
     fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
         let method = call.method();
+        if let Some(guard) = &self.guard {
+            guard(env, method.name_bytes())?;
+        }
         match function_of(&self.bound, method) {
             Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
             // `IInterface` has this method, and a service in the same process is its own binder.

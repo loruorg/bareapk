@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
@@ -68,6 +69,8 @@ const COUNT: u32 = (1 << 17) - 2;
 #[derive(Default)]
 pub(crate) struct PolicyState {
     policy: RwLock<NetworkPolicy>,
+    /// The kernel gives no internet socket to an app without the permission for the network.
+    pub forbidden: AtomicBool,
     invented: Mutex<Invented>,
 }
 
@@ -122,6 +125,15 @@ impl Os {
         *self.net.policy.policy.write() = policy;
     }
 
+    /// Refuses internet sockets from now on, or allows them again.
+    pub fn forbid_internet(&self, forbidden: bool) {
+        self.net.policy.forbidden.store(forbidden, Ordering::Relaxed);
+    }
+
+    pub fn is_internet_forbidden(&self) -> bool {
+        self.net.policy.forbidden.load(Ordering::Relaxed)
+    }
+
     /// Looks up a name. `family` is `AF_INET`, `AF_INET6` or `AF_UNSPEC`. It blocks as long as the resolver of the host does.
     pub fn resolve(&self, name: &str, family: i32) -> Result<Vec<IpAddr>, Lookup> {
         let wanted = |ip: &IpAddr| match family {
@@ -150,6 +162,7 @@ impl Os {
             return some(vec![Ipv6Addr::LOCALHOST.into()]);
         }
         match self.network_policy() {
+            _ if self.is_internet_forbidden() => Err(Lookup::NoData),
             NetworkPolicy::Off => Err(Lookup::NoData),
             NetworkPolicy::Host => {
                 let found = (name.as_str(), 0u16).to_socket_addrs().map_err(|_| Lookup::NoData)?;

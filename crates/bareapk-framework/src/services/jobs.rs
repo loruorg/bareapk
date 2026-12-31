@@ -224,7 +224,8 @@ impl Jobs {
             Ref::NULL
         } else {
             let text = "()Landroid/net/Network;";
-            env.call(super::find(env, "connectivity")?, "getActiveNetwork", text, ())?
+            let connectivity = super::find(env, "connectivity")?;
+            super::needs::as_system(|| env.call(connectivity, "getActiveNetwork", text, ()))?
         };
         let text = "(Landroid/os/IBinder;Ljava/lang/String;ILandroid/os/PersistableBundle;Landroid/os/Bundle;\
                     Landroid/content/ClipData;IZZZ[Landroid/net/Uri;[Ljava/lang/String;Landroid/net/Network;)V";

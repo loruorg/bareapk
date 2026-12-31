@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use bareapk_os::Errno;
 use bareapk_os::abi::*;
-use bareapk_os::net::{Interface, SockAddr, name_of, read_ip, write_ip};
+use bareapk_os::net::{Interface, Lookup, SockAddr, name_of, read_ip, write_ip};
 
 use super::{fill, from_java, to_java, with_port};
 use crate::object::Ref;
@@ -21,6 +21,19 @@ fn throw_gai(env: &Env, function: &str, error: i32) -> Thrown {
     made.map_or_else(|t| t, |e| env.throw_object(e))
 }
 
+/// The error for an app without the permission for the network. Java code makes a `SecurityException` of it.
+fn forbidden(env: &Env, function: &str) -> Thrown {
+    let make = || {
+        let function = env.new_string(function)?;
+        let cause = (function, Errno::EPERM.raw());
+        let cause = env.new_object("android/system/ErrnoException", "(Ljava/lang/String;I)V", cause)?;
+        let types = "(Ljava/lang/String;ILjava/lang/Throwable;)V";
+        let error = Lookup::NoData as i32;
+        env.new_object("android/system/GaiException", types, (function, error, cause))
+    };
+    make().map_or_else(|t| t, |e| env.throw_object(e))
+}
+
 fn look_up(env: &Env, _: Ref, name: Ref, hints: Ref, _network: i32) -> Result<Ref, Thrown> {
     let name = env.string(name)?;
     let flags: i32 = env.field(hints, "ai_flags")?;
@@ -31,6 +44,9 @@ fn look_up(env: &Env, _: Ref, name: Ref, hints: Ref, _network: i32) -> Result<Re
             return Err(throw_gai(env, "android_getaddrinfo", EAI_NONAME));
         }
         None => {
+            if env.vm().os().is_internet_forbidden() {
+                return Err(forbidden(env, "android_getaddrinfo"));
+            }
             let found = env.blocking(|| env.vm().os().resolve(&name, family));
             let found = found.map_err(|e| throw_gai(env, "android_getaddrinfo", e as i32))?;
             found.into_iter().map(|ip| (ip, 0)).collect()

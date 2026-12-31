@@ -5,7 +5,7 @@ use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::Context;
+use super::{Context, needs};
 use crate::java;
 
 const NETWORK: i32 = 100;
@@ -195,6 +195,15 @@ impl Connectivity {
         messenger: Ref,
         timeout: i32,
     ) -> Result<Ref, Thrown> {
+        /// `NetworkRequest.Type.TRACK_DEFAULT` and `REQUEST`: an app that only looks, and one that wants a network.
+        const LOOKS: i32 = 2;
+        const WANTS: i32 = 3;
+        let session = crate::session::session(env);
+        match kind {
+            LOOKS => needs::check(env, &session, &["ACCESS_NETWORK_STATE"])?,
+            WANTS => needs::check(env, &session, &["CHANGE_NETWORK_STATE", "WRITE_SETTINGS"])?,
+            _ => {}
+        }
         add(env, wanted, kind, messenger, timeout)
     }
 

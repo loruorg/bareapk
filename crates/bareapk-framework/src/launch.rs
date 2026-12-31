@@ -277,6 +277,7 @@ pub(crate) fn start(
     for error in errors {
         session.log_error("PackageManager", &error);
     }
+    session.follow_internet();
     let hears = Arc::downgrade(&session);
     session.os.set_port_sink(Box::new(move |ports| {
         if let Some(session) = hears.upgrade() {

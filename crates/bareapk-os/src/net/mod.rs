@@ -155,6 +155,7 @@ impl Os {
         }
         let object: Box<dyn FileObject> = match domain {
             AF_UNIX => Box::new(UnixSocket::new(Endpoint::new(Flavor::of(kind)?), kind)),
+            AF_INET | AF_INET6 if self.is_internet_forbidden() => return Err(Errno::EPERM),
             AF_INET | AF_INET6 => Box::new(inet::InetSocket::new(domain, kind, protocol)?),
             AF_NETLINK => Box::new(netlink::NetlinkSocket::new(kind, protocol)?),
             AF_PACKET => return Err(Errno::EPERM),
