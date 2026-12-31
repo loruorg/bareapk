@@ -19,9 +19,10 @@ fn set(env: &Env, on: bool) -> Result<(), Thrown> {
     if env.vm().extension::<Idle>().0.swap(on, Ordering::Relaxed) == on {
         return Ok(());
     }
+    broadcasts(env).send_system(env, "android.os.action.DEVICE_IDLE_MODE_CHANGED", |_| Ok(()))?;
     // Alarms wait while the device sleeps.
     alarm::look_again(env);
-    broadcasts(env).send_system(env, "android.os.action.DEVICE_IDLE_MODE_CHANGED", |_| Ok(()))
+    Ok(())
 }
 
 /// `cmd deviceidle` with these words.

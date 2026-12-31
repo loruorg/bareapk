@@ -1,14 +1,18 @@
 //! `INotificationManager`: notifications and their channels. The host hears how many there are, and a controller can read
 //! them.
 
+mod channels;
+
 use std::sync::{Arc, OnceLock};
 
 use bareapk_control::{Event, NotificationInfo};
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
+use self::channels::Channels;
+use super::app_ops::app_ops;
 use super::disturb::disturb;
-use super::{Context, listeners, toast};
+use super::{Context, alarm, listeners, toast};
 use crate::java;
 use crate::natives::os::looper;
 use crate::session::Session;
@@ -45,16 +49,12 @@ impl Posted {
     }
 }
 
-type Named = Mutex<Vec<(String, Arc<Global>)>>;
-
 #[derive(Default)]
 pub(crate) struct Notifications {
     posted: Mutex<Vec<Posted>>,
     /// IDs of services in the foreground.
     held: Mutex<Vec<i32>>,
-    /// `NotificationChannel` objects and their groups, by ID.
-    channels: Named,
-    groups: Named,
+    channels: Channels,
 }
 
 #[derive(Default)]
@@ -136,6 +136,11 @@ const ONGOING: i32 = 0x2;
 const AUTO_CANCEL: i32 = 0x10;
 const NO_CLEAR: i32 = 0x20;
 const FOREGROUND_SERVICE: i32 = 0x40;
+const USER_INITIATED_JOB: i32 = 0x8000;
+/// The first platform with channels.
+const CHANNELS_FROM: i32 = 26;
+/// More notifications of an app are not shown.
+const MOST: usize = 50;
 
 /// The label of a button of a notification.
 fn action_label(env: &Env, action: Ref) -> Result<String, Thrown> {
@@ -206,20 +211,6 @@ fn is_allowed(session: &Session) -> bool {
     session.app.manifest.target_sdk < ASKS_FROM || session.app.has_permission(PERMISSION)
 }
 
-fn find(all: &Named, env: &Env, id: &str) -> Ref {
-    all.lock().iter().find(|(i, _)| i == id).map_or(Ref::NULL, |(_, o)| o.get(env))
-}
-
-fn get(all: &Named, env: &Env, id: Option<String>) -> Result<Ref, Thrown> {
-    java::copy(env, find(all, env, &id.unwrap_or_default()))
-}
-
-fn list(all: &Named, env: &Env) -> Result<Ref, Thrown> {
-    let objects: Vec<_> = all.lock().iter().map(|(_, o)| o.clone()).collect();
-    let list = java::list(env, objects, |o| java::copy(env, o.get(env)))?;
-    java::slice(env, list)
-}
-
 impl Notifications {
     fn changed(&self, env: &Env, session: &Session) {
         let count = self.posted.lock().len() as u32;
@@ -249,14 +240,28 @@ impl Notifications {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;
-        if tag.is_none() && self.held.lock().contains(&id) {
-            let flags: i32 = env.field(object, "flags")?;
-            env.set_field(object, "flags", flags | FOREGROUND_SERVICE | ONGOING)?;
+        let is_held = tag.is_none() && self.held.lock().contains(&id);
+        if self.refuse(env, session, id, &tag, object, is_held)? {
+            return Ok(());
         }
+        // Only the system says what belongs to a service or a job.
+        let flags = env.field::<i32>(object, "flags")? & !(FOREGROUND_SERVICE | USER_INITIATED_JOB);
+        let of_service = if is_held { FOREGROUND_SERVICE | ONGOING } else { 0 };
+        env.set_field(object, "flags", flags | of_service)?;
         let time =
             env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
         let new = Posted { id, tag, object: Arc::new(env.global(object)), time };
         let shown = new.for_status_bar(env, session)?;
+        let timeout: i64 = env.call(object, "getTimeoutAfter", "()J", ())?;
+        if timeout > 0 {
+            let own = new.object.clone();
+            // A newer one with the same number has a time of its own.
+            alarm::after(env, timeout, move |env| {
+                let session = crate::session::session(env);
+                get_or_make(env.vm()).cancel(env, &session, |p| Arc::ptr_eq(&p.object, &own));
+                Ok(())
+            });
+        }
         {
             let mut posted = self.posted.lock();
             posted.retain(|p| (p.id, &p.tag) != (new.id, &new.tag));
@@ -264,6 +269,48 @@ impl Notifications {
         }
         self.changed(env, session);
         listeners::tell(env, shown, false)
+    }
+
+    /// If a notification is not shown. The log says why.
+    fn refuse(
+        &self,
+        env: &Env,
+        session: &Session,
+        id: i32,
+        tag: &Option<String>,
+        object: Ref,
+        is_held: bool,
+    ) -> Result<bool, Thrown> {
+        let channel = java::string(env, env.call(object, "getChannelId", "()Ljava/lang/String;", ())?)?;
+        let knows_channels = session.app.manifest.target_sdk >= CHANNELS_FROM;
+        let mut why = if knows_channels { self.channels.refusal(env, channel.as_deref())? } else { None };
+        let is_new = self.object(id, tag.as_deref()).is_none();
+        if is_new && !is_held && self.posted.lock().len() >= MOST {
+            why = Some("Package has already posted or enqueued 50 notifications. Not showing more");
+        }
+        let Some(why) = why else { return Ok(false) };
+        let text = format!(
+            "{why} for pkg={}, channelId={}, id={id}, tag={}",
+            session.app.package(),
+            channel.as_deref().unwrap_or("null"),
+            tag.as_deref().unwrap_or("null")
+        );
+        session.log_error("NotificationService", &text);
+        Ok(true)
+    }
+
+    /// Removes the notifications of channels that are gone.
+    fn cancel_channels(&self, env: &Env, session: &Session, gone: &[String]) -> Result<(), Thrown> {
+        let posted = self.posted.lock().clone();
+        let mut lost = Vec::new();
+        for one in posted {
+            let channel = env.call(one.object.get(env), "getChannelId", "()Ljava/lang/String;", ())?;
+            if java::string(env, channel)?.is_some_and(|id| gone.contains(&id)) {
+                lost.push(one.object);
+            }
+        }
+        self.cancel_own(env, session, |p| lost.iter().any(|one| Arc::ptr_eq(one, &p.object)));
+        Ok(())
     }
 
     fn cancel(&self, env: &Env, session: &Session, which: impl Fn(&Posted) -> bool) {
@@ -287,41 +334,6 @@ impl Notifications {
     fn cancel_own(&self, env: &Env, session: &Session, which: impl Fn(&Posted) -> bool) {
         let held = self.held.lock().clone();
         self.cancel(env, session, |p| which(p) && !(p.tag.is_none() && held.contains(&p.id)));
-    }
-
-    /// Adds channels. Those that exist keep the choices of the person who uses the device, and get only a new name.
-    fn add_channels(&self, env: &Env, slice: Ref) -> Result<(), Thrown> {
-        java::for_each(env, env.call(slice, "getList", "()Ljava/util/List;", ())?, |channel| {
-            let id = java::string(env, env.call(channel, "getId", "()Ljava/lang/String;", ())?)?;
-            let id = id.unwrap_or_default();
-            let old = find(&self.channels, env, &id);
-            if old.is_null() {
-                let kept = java::copy(env, channel)?;
-                self.channels.lock().push((id, Arc::new(env.global(kept))));
-                return Ok(());
-            }
-            // An app can make its channel less important, and only the person can make it more important.
-            let importance: i32 = env.call(channel, "getImportance", "()I", ())?;
-            if importance < env.call(old, "getImportance", "()I", ())? {
-                env.call::<()>(old, "setImportance", "(I)V", (importance,))?;
-            }
-            let name: Ref = env.call(channel, "getName", "()Ljava/lang/CharSequence;", ())?;
-            env.call::<()>(old, "setName", "(Ljava/lang/CharSequence;)V", (name,))?;
-            let text: Ref = env.call(channel, "getDescription", "()Ljava/lang/String;", ())?;
-            env.call(old, "setDescription", "(Ljava/lang/String;)V", (text,))
-        })
-    }
-
-    fn add_groups(&self, env: &Env, slice: Ref) -> Result<(), Thrown> {
-        java::for_each(env, env.call(slice, "getList", "()Ljava/util/List;", ())?, |group| {
-            let id = java::string(env, env.call(group, "getId", "()Ljava/lang/String;", ())?)?;
-            let id = id.unwrap_or_default();
-            let group = java::copy(env, group)?;
-            let mut groups = self.groups.lock();
-            groups.retain(|(known, _)| *known != id);
-            groups.push((id, Arc::new(env.global(group))));
-            Ok(())
-        })
     }
 
     /// An array of `StatusBarNotification`.
@@ -443,24 +455,27 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             },
         )
         .method("createNotificationChannels", |m: &M, env: &Env, _: Ref, slice: Ref| {
-            m.all.add_channels(env, slice)
+            m.all.channels.add(env, slice, disturb(env).is_allowed())
         })
         .method("createNotificationChannelGroups", |m: &M, env: &Env, _: Ref, slice: Ref| {
-            m.all.add_groups(env, slice)
+            m.all.channels.add_groups(env, slice)
         })
         .method("getNotificationChannel", |m: &M, env: &Env, _: Ref, _: i32, _: Ref, id: Option<String>| {
-            get(&m.all.channels, env, id)
+            m.all.channels.get(env, id)
         })
-        .method("getNotificationChannels", |m: &M, env: &Env| list(&m.all.channels, env))
+        .method("getNotificationChannels", |m: &M, env: &Env| m.all.channels.list(env))
         .method("getNotificationChannelGroup", |m: &M, env: &Env, _: Ref, id: Option<String>| {
-            get(&m.all.groups, env, id)
+            m.all.channels.get_group(env, id)
         })
-        .method("getNotificationChannelGroups", |m: &M, env: &Env| list(&m.all.groups, env))
-        .method("deleteNotificationChannel", |m: &M, _: &Env, _: Ref, id: Option<String>| {
-            m.all.channels.lock().retain(|(known, _)| Some(known) != id.as_ref());
+        .method("getNotificationChannelGroups", |m: &M, env: &Env| m.all.channels.list_groups(env))
+        .method("deleteNotificationChannel", |m: &M, env: &Env, _: Ref, id: Option<String>| {
+            let id = id.unwrap_or_default();
+            let is_gone = m.all.channels.delete(env, &id)?;
+            if is_gone { m.all.cancel_channels(env, &m.session, &[id]) } else { Ok(()) }
         })
-        .method("deleteNotificationChannelGroup", |m: &M, _: &Env, _: Ref, id: Option<String>| {
-            m.all.groups.lock().retain(|(known, _)| Some(known) != id.as_ref());
+        .method("deleteNotificationChannelGroup", |m: &M, env: &Env, _: Ref, id: Option<String>| {
+            let gone = m.all.channels.delete_group(env, &id.unwrap_or_default())?;
+            m.all.cancel_channels(env, &m.session, &gone)
         })
         .method("getZenMode", |_: &M, env: &Env| disturb(env).mode())
         .method("isNotificationPolicyAccessGranted", |_: &M, env: &Env| disturb(env).is_allowed())
@@ -489,7 +504,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             disturb(env).set_applies(env, &id, condition)
         })
         .method("areBubblesAllowed", |_: &M, _: &Env| false)
-        .method("canUseFullScreenIntent", |_: &M, _: &Env| true)
+        .method("canUseFullScreenIntent", |m: &M, env: &Env| {
+            let may = m.session.may("android.permission.USE_FULL_SCREEN_INTENT");
+            Ok::<_, Thrown>(may && app_ops(env).allows(env, "android:use_full_screen_intent")?)
+        })
         .method(
             "enqueueTextToast",
             |_: &M,

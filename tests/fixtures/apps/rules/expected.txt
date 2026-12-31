@@ -1,0 +1,36 @@
+Rules: no flag: SecurityException com.bareapk.rules: One of RECEIVER_EXPORTED or RECEIVER_NOT_
+Rules: network WIFI true
+Rules: mobile false
+Rules: group: IllegalArgumentException NotificationChannelGroup doesn't exist
+Rules: shown one 1
+Rules: shown off 1
+Rules: shown unknown 1
+Rules: members 1
+Rules: deleted null 0
+Rules: default: IllegalArgumentException Cannot delete default channel
+Rules: most 50
+Rules: next clock 0
+Rules: next clock 5000
+Rules: alarms 500 true
+Rules: no clock null
+Rules: silent: SecurityException Not allowed to change Do Not Disturb state
+Rules: quiet: SecurityException Notification policy access denied
+Rules: sound 2 true
+Rules: changed package:com.bareapk.rules com.bareapk.rules.Rules$Part
+Rules: after a while 0
+Rules: waits false
+> {"request": "shell", "command": "cmd notification allow_dnd com.bareapk.rules"}
+< "code":0
+Rules: filter 4
+Rules: policy 8
+Rules: rule Night 2
+Rules: removed true 1
+Rules: awake
+> {"request": "shell", "command": "cmd deviceidle enabled deep; cmd deviceidle force-idle deep"}
+< "output":"1\nNow forced in to deep idle mode\n"
+Rules: sleeps true
+Rules: alarm in the sleep
+> {"request": "shell", "command": "cmd deviceidle unforce"}
+< "code":0
+Rules: sleeps false
+Rules: late alarm
