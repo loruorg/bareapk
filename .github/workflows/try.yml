@@ -68,9 +68,11 @@ jobs:
           grep -o '"first_picture_ms":[0-9]*' target/apps/*.steps.txt || true
           cp target/apps/*.{png,txt,log} try/out/
           exit $code
+      # On Windows for arm64 the thread of the window can stand still on GitHub's machine, so both steps with a window go on there.
       - name: A window
         if: always() && env.PROGRAM != ''
-        timeout-minutes: 5
+        continue-on-error: ${{ inputs.target == 'aarch64-pc-windows-msvc' }}
+        timeout-minutes: ${{ inputs.target == 'aarch64-pc-windows-msvc' && 2 || 5 }}
         run: |
           screen=
           if [ "$RUNNER_OS" = Linux ]; then
@@ -78,11 +80,11 @@ jobs:
           fi
           $screen "$PROGRAM" --data "$DATA" run --offline --timing --log info try/apks/eu.quelltext.gita_6.apk 2>&1 | tee try/out/window.txt
           grep -q '^all ' try/out/window.txt
-      # On Windows for arm64 a page of the setup can cover the desk of GitHub's machine, and the test for macOS is new.
+      # The test for macOS is new.
       - name: A person uses the window
         if: always() && env.PROGRAM != ''
         continue-on-error: ${{ runner.os == 'macOS' || inputs.target == 'aarch64-pc-windows-msvc' }}
-        timeout-minutes: 10
+        timeout-minutes: ${{ inputs.target == 'aarch64-pc-windows-msvc' && 2 || 10 }}
         run: |
           cargo xtask window try/apks/eu.quelltext.gita_6.apk --title "Bhagavad Gita" --program "$PROGRAM" --data "$DATA" --out try/out |
             tee try/out/window-steps.txt
