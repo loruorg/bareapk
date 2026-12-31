@@ -182,6 +182,20 @@ lto = false
 codegen-units = 64
 incremental = true
 
+# The program for a page. A visitor waits for its bytes, so only what runs all the time is made for speed. The names of the
+# functions stay for `cargo xtask web-roots`, which takes them out.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+debug = false
+
+[profile.web.package.bareapk-vm]
+opt-level = 3
+
+[profile.web.package.bareapk-gfx]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 lto = "fat"

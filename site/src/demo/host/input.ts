@@ -2,17 +2,13 @@
 
 import { Field } from "./field.ts";
 import { keyCode, keyText, metaState } from "./keys.ts";
+import { placeOf, type Size } from "./place.ts";
 
 export type Send = (request: Record<string, unknown>) => void;
 
 /** Pixels of the wheel that make one step, and the same for browsers that count in lines. */
 const STEP = 100;
 const LINES = 3;
-
-export interface Size {
-  readonly width: number;
-  readonly height: number;
-}
 
 /** Listens until the signal comes. `size` gives the pixels of the last picture. */
 export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, signal: AbortSignal): Field {
@@ -24,11 +20,13 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
     canvas.addEventListener(name, act, { signal, passive: false });
 
   const at = (event: MouseEvent): [number, number] => {
+    const { left, top, scale } = placeOf(canvas, size());
     // The page may show the canvas smaller than it is.
     const box = canvas.getBoundingClientRect();
-    const { width, height } = size();
-    return [((event.clientX - box.left) * width) / box.width, ((event.clientY - box.top) * height) / box.height];
+    const zoom = box.width / canvas.clientWidth;
+    return [((event.clientX - box.left) / zoom - left) / scale, ((event.clientY - box.top) / zoom - top) / scale];
   };
+  const isInside = ([x, y]: [number, number]) => x >= 0 && y >= 0 && x < size().width && y < size().height;
   const pointer = (event: PointerEvent, action: string, id: number) => {
     const [x, y] = at(event);
     const pressure = event.pointerType === "mouse" || event.pressure === 0 ? 1 : event.pressure;
@@ -48,7 +46,7 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
   };
 
   on("pointerdown", (event) => {
-    if (event.button !== 0 || fingers.has(event.pointerId)) return;
+    if (event.button !== 0 || fingers.has(event.pointerId) || !isInside(at(event))) return;
     // The browser would select text of the page or give the focus to something else.
     event.preventDefault();
     field.focus();
