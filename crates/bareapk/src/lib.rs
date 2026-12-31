@@ -27,6 +27,7 @@ pub mod engine;
 mod host;
 mod key;
 mod package;
+mod picture;
 pub mod platform;
 pub mod prepare;
 mod runtime;
@@ -38,9 +39,9 @@ mod window;
 pub use app::{App, Element, Events};
 pub use bareapk_control::{
     Bounds, Display, Event, ExitReason, Failure, FailureKind, Frame, Intent, IntentKind, IntentValue,
-    KeyAction, LogLevel, LogLine, MemoryPart, MemoryReport, MemorySite, Network, NotificationInfo, OpenPort,
-    OpenPorts, Orientation, PointerAction, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo,
-    StartPart, Stats, Theme, ViewNode,
+    KeyAction, LogLevel, LogLine, MemoryPart, MemoryReport, MemorySite, Network, NextStart, NotificationInfo,
+    OpenPort, OpenPorts, Orientation, PointerAction, Reply, Request, SessionInfo, SessionOptions,
+    ShortcutInfo, StartPart, Stats, Theme, ViewNode,
 };
 pub use key::Key;
 pub use package::AppPackage;

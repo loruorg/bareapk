@@ -22,6 +22,14 @@ class Actions:
         """Takes a picture of the screen. Points for tap and swipe are pixels of this picture."""
         return bytes(self._act("screenshot", {}))
 
+    def icon(self, *, shortcut: Optional[str] = None, size: Optional[int] = None) -> bytes:
+        """The icon of the app or of one of its shortcuts, as a picture.
+
+        ``shortcut``: ID of a shortcut, for its icon. One without an icon has that of the app.
+        ``size``: Width and height in pixels, at most 1024.
+        """
+        return bytes(self._act("icon", {"shortcut": shortcut, "size": size}))
+
     def view_tree(self) -> List[View]:
         """All views on the screen with class, id, text, state and bounds. The top window comes last."""
         return [View._read(item) for item in self._act("view_tree", {})]
@@ -261,7 +269,7 @@ class Actions:
         self._act("resume", {})
 
 
-def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, height: Optional[int] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
+def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.
 
     ``apk``: Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
@@ -269,7 +277,10 @@ def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optiona
     ``adb_port``: Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the app has the address.
     ``dark``: Dark theme.
     ``density``: Dots per inch.
+    ``fixed_screen``: Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.
+    ``follow_theme``: Change between light and dark together with this computer. This needs a window.
     ``height``: Height of the screen in pixels.
+    ``host_notifications``: Show the notifications of the app as notifications of this computer. This needs a window.
     ``locale``: Language tag such as `de-DE`.
     ``microphone``: Let the app hear the microphone of this computer. Without it the app records silence.
     ``offline``: Start without a network.
@@ -286,5 +297,5 @@ def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optiona
     ``width``: Width of the screen in pixels.
     ``window``: Show a window. Without it the app is headless.
     """
-    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "height": height, "locale": locale, "microphone": microphone, "offline": offline, "open_ports": open_ports, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "shortcut": shortcut, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "width": width, "window": window}
+    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "fixed_screen": fixed_screen, "follow_theme": follow_theme, "height": height, "host_notifications": host_notifications, "locale": locale, "microphone": microphone, "offline": offline, "open_ports": open_ports, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "shortcut": shortcut, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "width": width, "window": window}
     return {name: value for name, value in options.items() if value is not None}

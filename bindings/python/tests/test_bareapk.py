@@ -15,6 +15,9 @@ def test_input_and_views(app: App) -> None:
 
 def test_the_rest(app: App) -> None:
     assert app.screenshot().startswith(b"\x89PNG")
+    # The size is in the header of the file.
+    assert int.from_bytes(app.icon(size=64)[16:20], "big") == 64
+    assert int.from_bytes(app.icon(size=64, shortcut="new")[16:20], "big") == 32
     assert app.info().package == "com.bareapk.test"
     assert app.get_clipboard() is None
     app.set_clipboard("copied")

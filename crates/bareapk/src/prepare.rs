@@ -1,14 +1,16 @@
 //! Makes the start image of a platform, which lets apps start faster and share memory, and the image of an app for its next
 //! start.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use bareapk_control::{ExitReason, Network, NextStart, OpenPorts, SessionOptions};
 pub use bareapk_framework::Addresses;
 
-use crate::{Failure, FailureKind, Result};
+use crate::{App, Failure, FailureKind, Result};
 
 /// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
 const AT_MOST: Duration = Duration::from_secs(8);
@@ -18,6 +20,11 @@ const SETTLED: Duration = Duration::from_secs(1);
 const TIMES: usize = 8;
 /// Times between later looks for code that the session had to compile.
 const LATER: [Duration; 2] = [Duration::from_secs(9), Duration::from_secs(50)];
+/// Runs of an app before its first start: one can leave the start image, one the image of the app, and one the list of the
+/// pages that a start with both needs.
+const RUNS: usize = 3;
+/// How long one of them takes at most.
+const RUN: Duration = Duration::from_secs(60);
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
@@ -30,13 +37,82 @@ pub fn run(platform: &Path, addresses: Addresses) -> Result<Option<String>> {
 }
 
 /// Makes the image of an app for its next sessions. `plan` is the file that [`make_after_start`] writes, and the result gets its
-/// place next to it.
-pub fn run_for_app(platform: &Path, plan: &Path, addresses: Addresses) -> Result<String> {
-    let text = std::fs::read_to_string(plan)
-        .map_err(|e| Failure::new(FailureKind::NotFound, format!("cannot read {}: {e}", plan.display())))?;
+/// place next to it. None if another process makes it at this moment, for a session of the app with another profile.
+pub fn run_for_app(platform: &Path, plan: &Path, addresses: Addresses) -> Result<Option<String>> {
+    let failed = |e: std::io::Error, file: &Path| {
+        Failure::new(FailureKind::NotFound, format!("cannot open {}: {e}", file.display()))
+    };
+    let lock = plan.with_extension("lock");
+    let turn = File::options().write(true).create(true).truncate(false).open(&lock);
+    // The lock ends with this value.
+    let turn = turn.map_err(|e| failed(e, &lock))?;
+    if turn.try_lock().is_err() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(plan).map_err(|e| failed(e, plan))?;
     let to = plan.with_extension("classes");
     let made = bareapk_framework::make_app_image(platform, &text, &to, addresses)?;
-    Ok(format!("Prepared {} classes, {} KB", made.classes, made.bytes >> 10))
+    Ok(Some(format!("Prepared {} classes, {} KB", made.classes, made.bytes >> 10)))
+}
+
+/// Runs an app without a window and a network, in profiles that are gone afterwards, until a run leaves nothing new for the
+/// next one.
+pub(crate) fn run_before_first_start(program: &Path, usual: SessionOptions) -> Result<()> {
+    if !bareapk_framework::USES_START_IMAGE {
+        return Ok(());
+    }
+    let options = SessionOptions {
+        network: Network::Off,
+        open_ports: OpenPorts::Off,
+        window: false,
+        sound: Some(false),
+        microphone: false,
+        shared_folder: None,
+        adb_port: None,
+        ..usual
+    };
+    for _ in 0..RUNS {
+        let failed = |e| Failure::new(FailureKind::Internal, format!("no folder for a run of the app: {e}"));
+        let folder = tempfile::Builder::new().prefix("bareapk-").tempdir().map_err(failed)?;
+        let app = App::start(
+            program,
+            SessionOptions { profile: folder.path().join("profile"), ..options.clone() },
+        )?;
+        let next = wait_for_next(&app)?;
+        // It can have ended by itself.
+        let _ = app.stop();
+        app.wait();
+        if next == NextStart::Same {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn wait_for_next(app: &App) -> Result<NextStart> {
+    let begin = Instant::now();
+    loop {
+        match app.exit_reason() {
+            None => {}
+            Some(ExitReason::Crashed { trace }) => {
+                return Err(Failure::new(FailureKind::Ended, format!("the app crashed: {trace}")));
+            }
+            // It did all that it wanted, so there is nothing to make faster.
+            Some(_) => return Ok(NextStart::Same),
+        }
+        match app.info() {
+            Ok(info) if info.next_start != NextStart::Open => return Ok(info.next_start),
+            Ok(_) => {}
+            // The next round says why.
+            Err(_) if app.exit_reason().is_some() => {}
+            Err(failure) => return Err(failure),
+        }
+        if begin.elapsed() > RUN {
+            let text = format!("the start of the app was not over after {} s", RUN.as_secs());
+            return Err(Failure::new(FailureKind::Timeout, text));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The same in a process of the program that runs the sessions.
@@ -73,15 +149,28 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
         let made = if has_start_image {
             make_for_app(&platform, &app, addresses)
         } else {
-            make(&platform, None, addresses)
+            let made = make(&platform, None, addresses);
+            tell(&app, if made.is_ok() { NextStart::Faster } else { NextStart::Same });
+            made
         };
         // Apps work without it, so this is only a note in the log of the program.
         if let Err(why) = made {
+            tell(&app, NextStart::Same);
             eprintln!("the next start will not be faster: {why}");
+        }
+        if let Some(app) = app.upgrade() {
+            app.runtime().remove_unused_files();
         }
     };
     if let Err(error) = std::thread::Builder::new().name("prepare".into()).spawn(work) {
         eprintln!("the next start will not be faster: {error}");
+    }
+}
+
+/// Whoever asks the session hears this.
+fn tell(app: &Weak<bareapk_framework::App>, next: NextStart) {
+    if let Some(app) = app.upgrade() {
+        app.runtime().set_next_start(next);
     }
 }
 
@@ -118,6 +207,9 @@ fn make_for_app(
             break;
         }
     }
+    if plan.is_none() {
+        tell(app, NextStart::Same);
+    }
     for time in LATER {
         if plan.is_none() {
             std::thread::sleep(time);
@@ -129,10 +221,15 @@ fn make_for_app(
     let file = to.with_extension("plan");
     let write = || {
         std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
-        std::fs::write(&file, plan)
+        // A maker for another session of the app can read it at this moment.
+        let own = to.with_extension(format!("{}.plan", std::process::id()));
+        std::fs::write(&own, plan)?;
+        std::fs::rename(&own, &file)
     };
     write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    make(platform, Some(&file), addresses)
+    make(platform, Some(&file), addresses)?;
+    tell(app, NextStart::Faster);
+    Ok(())
 }
 
 fn make(platform: &Path, plan: Option<&Path>, addresses: Addresses) -> std::result::Result<(), String> {

@@ -43,6 +43,7 @@ is a pixel of the screen.
 |---|---|
 | `info`, `stats` | |
 | `screenshot` | |
+| `icon` | `size` in pixels, `shortcut`: the ID of a shortcut, or nothing for the app. The result is a PNG |
 | `view_tree`, `find` | `selector` for `find` |
 | `wait_for` | `selector`, `timeout_ms` |
 | `wait_for_idle` | `quiet_ms`, `timeout_ms` |
@@ -114,6 +115,17 @@ them in the profile, so a menu of your own program can start the app with one: `
 you want. Then answer with `answer_install` and the number. With an `error`, the first app hears that the installation failed.
 `bareapk run` opens the other app by itself.
 
+## An app in a window
+
+Start with `window` and the app has a window on this computer. You can still control it. The size of the screen follows the
+window. Three more options of the start change how the window behaves:
+
+| Option | Meaning |
+|---|---|
+| `fixed_screen` | the screen keeps `width`, `height` and `density`, and the window scales the picture |
+| `follow_theme` | the app changes between light and dark together with this computer |
+| `host_notifications` | the notifications of the app come as notifications of this computer |
+
 ## Servers of an app
 
 When an app runs a server for its network, programs on this computer reach it on 127.0.0.1. Start the app with `open_ports` (in
@@ -151,3 +163,14 @@ app do not see each other, so you can run one app many times:
 bareapk run chat.apk --profile anna
 bareapk run chat.apk --profile ben
 ```
+
+The first starts of an app leave files that make the next ones faster, and all profiles use them. When your program installs an
+app now and opens it later, make these files at once:
+
+```sh
+bareapk prepare chat.apk
+```
+
+In Rust this is `runtime.app("chat.apk").prepare()`. It runs the app up to three times for some seconds, without a window and a
+network, in profiles that it deletes afterwards. Leave the APK where it is: a copy at another place counts as another app. On
+Windows it does nothing yet.

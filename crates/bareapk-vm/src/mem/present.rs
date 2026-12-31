@@ -67,18 +67,28 @@ pub fn program() -> Option<Program> {
     None
 }
 
+/// Brings a part of a mapped file into the memory of the process. It waits for the disk.
+///
+/// # Safety
+/// `p..p + len` is mapped and can be read, and starts at a multiple of the size of a page.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub unsafe fn bring(p: *mut u8, len: usize) {
+    // `madvise` does this for all pages at once, but it holds the lock of the whole address space meanwhile, and each thread
+    // that maps something waits for it. A fault only holds that of its mapping, and brings the pages around along.
+    for at in (0..len).step_by(super::sys::page_size()) {
+        // SAFETY: the page can be read. The value does not matter, so a write of another thread does no harm.
+        unsafe { p.add(at).read_volatile() };
+    }
+}
+
 /// Brings a part of a mapped file into the memory of the process, in one go. It waits for the disk.
 ///
 /// # Safety
-/// `p..p + len` is mapped, and starts at a multiple of the size of a page.
+/// `p..p + len` is mapped and can be read, and starts at a multiple of the size of a page.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub unsafe fn bring(p: *mut u8, len: usize) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    // SAFETY: this advice changes no memory.
-    if unsafe { libc::madvise(p.cast(), len, libc::MADV_POPULATE_READ) } == 0 {
-        return;
-    }
     #[cfg(unix)]
-    // SAFETY: the same. Older systems only read the file. An error means that the pages come one by one.
+    // SAFETY: this advice changes no memory. An error means that the pages come one by one.
     unsafe {
         libc::madvise(p.cast(), len, libc::MADV_WILLNEED);
     }
@@ -97,14 +107,20 @@ pub unsafe fn bring(p: *mut u8, len: usize) {
 /// when other threads write to them meanwhile.
 ///
 /// # Safety
-/// As for [`bring`].
+/// As for [`bring`], and the memory can be written.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub unsafe fn bring_own(p: *mut u8, len: usize) {
-    // SAFETY: this advice changes no memory. An error means that the pages come one by one.
-    unsafe { libc::madvise(p.cast(), len, libc::MADV_POPULATE_WRITE) };
+    use std::hint::black_box;
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+    for at in (0..len).step_by(super::sys::page_size()) {
+        // SAFETY: the page can be written, and one step of the processor reads the byte and writes it back. The compiler must
+        // not see that nothing changes, because it would leave the write out.
+        unsafe { AtomicU8::from_ptr(p.add(at)) }.fetch_or(black_box(0), Relaxed);
+    }
 }
 
-/// Other systems have no call for it, and no list asks for it there.
+/// Other systems do not tell which pages were written, so no list asks for it there.
 ///
 /// # Safety
 /// As for [`bring`].

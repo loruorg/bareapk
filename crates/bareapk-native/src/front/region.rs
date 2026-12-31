@@ -14,7 +14,7 @@ use crate::abi::Abi;
 use crate::functions::Function;
 
 /// Instructions of the program in a region at most. Each becomes one or two on average.
-const MOST: usize = 256;
+const MOST: usize = 128;
 /// How far the search for a reader of the flags goes.
 const LOOK: usize = 16;
 /// Jumps over more bytes begin another region.

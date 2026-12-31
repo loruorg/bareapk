@@ -7,17 +7,20 @@ use bareapk_gfx::path::{Cap, Join, PathData};
 use bareapk_gfx::vector::{
     Change, Clip, Group, Part, Repeat, Track, Vector, VectorAnimator, VectorDraw, VectorPath,
 };
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Owned, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::animator::{CurvePeer, callback};
 use super::canvas::CanvasPeer;
 use super::peers::{ColorFilterPeer, PathPeer, ShaderPeer, read_rect};
 
-/// The whole picture of a `VectorDrawable`.
-struct TreePeer(Arc<Vector>);
-/// A group, a path or a clip.
-struct PartPeer(Part);
+/// The whole picture of a `VectorDrawable`. It owns its root group. Java code frees only the picture.
+struct TreePeer {
+    picture: Arc<Vector>,
+    _root: Owned,
+}
+/// A group, a path or a clip, and the parts that a group owns.
+struct PartPeer(Part, Mutex<Vec<Owned>>);
 /// `PathParser.PathData`.
 struct DataPeer(Mutex<Arc<PathData>>);
 /// `VectorDrawableAnimatorRT`.
@@ -42,8 +45,12 @@ fn path(env: &Env, part: &PartPeer) -> Result<Arc<VectorPath>, Thrown> {
     if let Part::Path(p) = &part.0 { Ok(p.clone()) } else { Err(wrong(env)) }
 }
 
+fn tree(env: &Env, picture: Arc<Vector>, root: &P) -> T {
+    Peer::new(env, TreePeer { picture, _root: root.owned() })
+}
+
 fn new_part(env: &Env, part: Part) -> P {
-    Peer::new(env, PartPeer(part))
+    Peer::new(env, PartPeer(part, Mutex::default()))
 }
 
 fn parse(env: &Env, text: &str) -> Result<Arc<PathData>, Thrown> {
@@ -67,13 +74,13 @@ fn draw(
 ) -> Result<i32, Thrown> {
     let bounds = read_rect(env, at)?.to_rect();
     let filter = filter.map(|f| f.0.clone());
-    let Some(pixels) = tree.0.place(&canvas.matrix(), &bounds, filter) else { return Ok(0) };
+    let Some(pixels) = tree.picture.place(&canvas.matrix(), &bounds, filter) else { return Ok(0) };
     canvas.draw_at(
         &bounds,
         mirrored,
-        || Op::Live(Arc::new(VectorDraw::new(tree.0.clone()))),
+        || Op::Live(Arc::new(VectorDraw::new(tree.picture.clone()))),
         |painter| {
-            tree.0.draw_staged(painter);
+            tree.picture.draw_staged(painter);
         },
     );
     Ok(pixels as i32)
@@ -82,17 +89,17 @@ fn draw(
 fn register_tree(reg: &mut Registry) {
     reg.class(CLASS)
         .method("nCreateTree", "(J)J", |env: &Env, root: P| {
-            Ok::<T, Thrown>(Peer::new(env, TreePeer(Vector::new(group(env, &root)?))))
+            Ok::<T, Thrown>(tree(env, Vector::new(group(env, &root)?), &root))
         })
         .method("nCreateTreeFromCopy", "(JJ)J", |env: &Env, from: T, root: P| {
-            Ok::<T, Thrown>(Peer::new(env, TreePeer(from.0.copy(group(env, &root)?))))
+            Ok::<T, Thrown>(tree(env, from.picture.copy(group(env, &root)?), &root))
         })
         .method("nSetRendererViewportSize", "(JFF)V", |_: &Env, tree: T, width: f32, height: f32| {
-            tree.0.set_viewport(width, height);
+            tree.picture.set_viewport(width, height);
         })
-        .method("nSetRootAlpha", "(JF)Z", |_: &Env, tree: T, alpha: f32| tree.0.set_alpha(alpha))
-        .method("nGetRootAlpha", "(J)F", |_: &Env, tree: T| tree.0.alpha())
-        .method("nSetAntiAlias", "(JZ)V", |_: &Env, tree: T, on: bool| tree.0.set_anti_alias(on))
+        .method("nSetRootAlpha", "(JF)Z", |_: &Env, tree: T, alpha: f32| tree.picture.set_alpha(alpha))
+        .method("nGetRootAlpha", "(J)F", |_: &Env, tree: T| tree.picture.alpha())
+        .method("nSetAntiAlias", "(JZ)V", |_: &Env, tree: T, on: bool| tree.picture.set_anti_alias(on))
         .method("nSetAllowCaching", "(JZ)V", |_: &Env, _: T, _: bool| {})
         .method("nDraw", "(JJJLandroid/graphics/Rect;ZZ)I", draw);
 }
@@ -116,6 +123,7 @@ fn register_parts(reg: &mut Registry) {
         .method("nSetName", "(JLjava/lang/String;)V", |_: &Env, _: P, _: Option<String>| {})
         .method("nAddChild", "(JJ)V", |env: &Env, to: P, part: P| {
             group(env, &to)?.add(part.0.clone());
+            to.1.lock().push(part.owned());
             Ok::<(), Thrown>(())
         })
         .method(
@@ -312,6 +320,9 @@ fn add_animator(
         repeats: u32::try_from(repeats).ok(),
         repeat,
     });
+    // Java code gives both away with this call.
+    holder.free();
+    curve.free();
 }
 
 fn start(env: &Env, set: &VectorAnimatorPeer, animator: Ref, id: i32, backward: bool) {
@@ -380,7 +391,7 @@ fn register_animated(reg: &mut Registry) {
             holder(env, Change::Data(part.0.clone(), from, to))
         })
         .method("nCreateRootAlphaPropertyHolder", "(JFF)J", |env: &Env, tree: T, from: f32, to: f32| {
-            holder(env, Change::Alpha(tree.0.clone(), vec![from, to]))
+            holder(env, Change::Alpha(tree.picture.clone(), vec![from, to]))
         })
         .method("nStart", START, |env: &Env, set: A, animator: Ref, id: i32| {
             start(env, &set, animator, id, false);

@@ -3,7 +3,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex};
 
-use rustls::client::{ClientConfig, ClientConnection, Resumption};
+use rustls::client::{ClientConfig, ClientConnection, Resumption, Tls12Resumption};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::server::{Accepted, Acceptor, ServerConfig, ServerSessionMemoryCache, StoresServerSessions};
@@ -31,6 +31,9 @@ pub(super) const WANT_READ: i32 = 2;
 const CLOSED: i32 = 6;
 
 pub(super) const CLOSED_BY_PEER: &str = "Connection closed by peer";
+
+/// The option of a side that has nothing to do with tickets. Java code sets it, as long as an app does not ask for them.
+const NO_TICKET: i64 = 0x4000;
 
 const HANDSHAKE_START: i32 = 16;
 const HANDSHAKE_DONE: i32 = 32;
@@ -245,7 +248,10 @@ impl Ssl {
             .with_custom_certificate_verifier(self.context.server_check.clone())
             .with_client_cert_resolver(self.context.client_certificates.clone());
         config.alpn_protocols = s.protocols.clone();
-        config.resumption = Resumption::store(self.tickets.clone());
+        let has_tickets = s.options & NO_TICKET == 0;
+        let old =
+            if has_tickets { Tls12Resumption::SessionIdOrTickets } else { Tls12Resumption::SessionIdOnly };
+        config.resumption = Resumption::store(self.tickets.clone()).tls12_resumption(old);
         if let Some(old) = &s.session {
             *lock(&self.tickets.old) = old.ticket();
         } else if s.no_new_sessions {
@@ -319,6 +325,9 @@ impl Ssl {
         config.alpn_protocols = protocol.into_iter().collect();
         config.ignore_client_order = true;
         config.session_storage = self.context.server_sessions.clone();
+        if s.options & NO_TICKET != 0 {
+            config.send_tls13_tickets = 0;
+        }
         drop(s);
         match call.run(|| accepted.into_connection(Arc::new(config))) {
             Ok(mut c) => {

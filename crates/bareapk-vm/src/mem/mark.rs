@@ -251,6 +251,12 @@ impl<'a> Marker<'a> {
     }
 
     pub fn drain_parallel(&mut self, workers: usize) {
+        /// To start the threads takes about as long as these objects.
+        const FEW: usize = 8192;
+        for _ in 0..FEW {
+            let Some(o) = self.stack.pop() else { return };
+            self.scan(o);
+        }
         if workers < 2 {
             return self.drain();
         }
@@ -377,6 +383,7 @@ impl<'a> Marker<'a> {
             if is_finalizer && self.is_dead(referent) {
                 self.vm.set_word(r + known.zombie, referent);
                 self.vm.set_word(r + known.referent, 0);
+                self.vm.finalizers.note_dead();
                 self.enqueue(r);
                 self.mark(referent);
             } else if !is_finalizer {

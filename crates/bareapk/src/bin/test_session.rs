@@ -9,8 +9,8 @@ use std::{
 };
 
 use bareapk::{
-    Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NotificationInfo, PointerAction,
-    Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
+    Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NextStart, NotificationInfo,
+    PointerAction, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
 };
 use bareapk_control::{Engine, EngineHost, FrameView};
 
@@ -168,6 +168,7 @@ impl Engine for TestApp {
                     open_ports: vec![],
                     start_image: false,
                     app_image: false,
+                    next_start: NextStart::Open,
                 })
             }
             Request::Stats => Reply::Stats(Stats {
@@ -227,6 +228,12 @@ impl Engine for TestApp {
                     Reply::Screenshot { width, height },
                     if raw { pixels } else { png(width, height, &pixels)? },
                 ));
+            }
+            // The size tells a test whether it asked for the app or for a shortcut.
+            Request::Icon { size, shortcut } => {
+                let side = if shortcut.is_some() { size / 2 } else { size };
+                let pixels = [11, 59, 46, 255].repeat((side * side) as usize);
+                return Ok((Reply::Screenshot { width: side, height: side }, pixels));
             }
             Request::ViewTree => Reply::ViewTree { windows: vec![self.views()] },
             Request::WaitForIdle { quiet_ms, .. } => {

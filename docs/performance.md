@@ -116,14 +116,15 @@ shares.
 
 | | Median | Mean |
 |---|---|---|
-| Private memory | 5 MB | 9.7 MB |
-| Resident memory | 10 MB | 20.6 MB |
+| Private memory | 5 MB | 7.2 MB |
+| Resident memory | 10 MB | 18.1 MB |
 
 The mean is higher because a few apps still work at that time, such as games and apps with a large library of their own.
 
 When an app shows no new pictures, the session gives up its caches and packs its Java heap. This happens about four seconds
-after the start, and a touch brings everything back. 50 sessions of the same small app, side by side, take 185 MB together, or
-3.7 MB each. While nobody uses them, none of their threads runs.
+after the start, and a touch brings everything back. After 30 more seconds it also packs the memory of machine code in the app.
+50 sessions of the same small app, side by side, take 152 MB together 45 seconds after their start, or 3.0 MB each. While nobody
+uses them, none of their threads runs.
 
 On macOS and Windows a session does not pack its heap.
 
