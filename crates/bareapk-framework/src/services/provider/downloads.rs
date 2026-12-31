@@ -214,6 +214,23 @@ impl State {
         }
     }
 
+    /// Puts a complete file of a shared folder in the media list, where galleries and players look, and keeps its address.
+    fn list_file(&self, env: &Env, id: i64) -> Result<(), Thrown> {
+        let rows = self.sql(env, "SELECT _data FROM rows WHERE _id = ?", &[Value::Int(id)])?;
+        let path = rows.first().map(|row| row[0].to_text().text().into_owned()).unwrap_or_default();
+        let resolver = super::batch::resolver(env)?;
+        if resolver.is_null() || !place::is_listed(&path) {
+            return Ok(());
+        }
+        let file = env.new_object("java/io/File", "(Ljava/lang/String;)V", (env.new_string(&path)?,))?;
+        let types = "(Landroid/content/ContentResolver;Ljava/io/File;)Landroid/net/Uri;";
+        let address: Ref =
+            env.call_static("android/provider/MediaStore", "scanFile", types, (resolver, file))?;
+        let Some(address) = java::string(env, address)? else { return Ok(()) };
+        let sql = "UPDATE rows SET mediaprovider_uri = ?1, mediastore_uri = ?1, scanned = 1 WHERE _id = ?2";
+        self.sql(env, sql, &[Value::from(address.as_str()), Value::Int(id)]).map(drop)
+    }
+
     /// Runs a download to its end and tells the app.
     fn run(&self, env: &Env, id: i64, stop: &AtomicBool) -> Result<(), Thrown> {
         let status = self.fetch(env, id, stop).unwrap_or_else(|thrown| {
@@ -224,6 +241,13 @@ impl State {
         self.running.lock().remove(&id);
         if stop.load(Ordering::Relaxed) {
             return Ok(());
+        }
+        // The file is there, so the app hears of a success also when the list does not take it.
+        if status == SUCCESS
+            && let Err(thrown) = self.list_file(env, id)
+        {
+            let text = env.describe(env.catch(thrown));
+            self.session.log_error("DownloadManager", &text);
         }
         let values = [Value::Int(status), Value::Int(now()), Value::Int(id)];
         self.sql(env, "UPDATE rows SET status = ?, lastmod = ? WHERE _id = ?", &values)?;
@@ -355,7 +379,9 @@ impl Provider for Downloads {
                 )?;
             }
         }
-        if !is_done {
+        if is_done {
+            self.0.list_file(env, id)?;
+        } else {
             self.0.start(env, id);
         }
         Uri::object(env, &format!("content://downloads/my_downloads/{id}"))

@@ -37,6 +37,15 @@ fn plain(path: &str) -> String {
     other.map_or(path.clone(), |rest| format!("{STORAGE}{rest}"))
 }
 
+/// If the media list has a file: it is in the shared storage, and in no folder of an app.
+pub(super) fn is_listed(path: &str) -> bool {
+    let path = plain(path);
+    let inside = path.strip_prefix(STORAGE).and_then(|rest| rest.strip_prefix('/'));
+    inside.is_some_and(|inside| {
+        !["Android/data/", "Android/obb/", "Android/media/"].iter().any(|own| inside.starts_with(own))
+    })
+}
+
 /// If an app may name this file: in its own folders, in a public folder, or for an old app anywhere in the shared storage.
 pub(super) fn may_use(app: &InstalledApp, path: &str) -> bool {
     let path = plain(path);
@@ -60,5 +69,12 @@ mod tests {
         assert_eq!(plain("/sdcard/Download/../a.bin"), format!("{STORAGE}/a.bin"));
         assert_eq!(plain("/sdcards/a"), "/sdcards/a");
         assert_eq!(plain("/storage/self/primary"), STORAGE);
+    }
+
+    #[test]
+    fn own_files_of_an_app_are_not_listed() {
+        assert!(is_listed("/sdcard/Download/a.pdf"));
+        assert!(!is_listed("/sdcard/Android/data/com.example/files/a.pdf"));
+        assert!(!is_listed("/data/data/com.example/cache/downloads/1"));
     }
 }
