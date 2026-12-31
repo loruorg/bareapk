@@ -299,4 +299,45 @@ module BareAPK
       nil
     end
   end
+
+  # One method for each thing that needs no app.
+  module Methods
+    # What an APK file is, without starting it: package, name, version, permissions and icon.
+    # @param apk [String] Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
+    # @param icon_size [Integer] Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.
+    # @param splits [Array<String>] Split APKs of the same app.
+    def inspect_apk(apk, icon_size: nil, splits: nil)
+      ask("inspect", apk: apk, icon_size: icon_size, splits: splits)
+    end
+
+    # Whether the Android platform files are installed. Apps need them, and `setup` gets them.
+    # @param abi ["arm64-v8a", "x86_64", "armeabi-v7a"] Ask also for the libraries for this processor type.
+    def platform(abi: nil)
+      ask("platform", abi: abi)
+    end
+
+    # Google's license for the platform files. The user has to accept it before `setup`.
+    def license
+      ask("license")
+    end
+
+    # Gets the platform files from Google, or what is missing of them. The download has about 700 MB.
+    # @param accept_license [Boolean] The user has read the text of `license` and accepts it.
+    # @param abi ["arm64-v8a", "x86_64", "armeabi-v7a"] Get also the libraries for this processor type.
+    # @yield [Hash] each event, with its kind in `:event`
+    def setup(accept_license, abi: nil, &on_event)
+      ask("setup", accept_license: accept_license, abi: abi, &on_event)
+    end
+
+    # Cancels a setup. The next one goes on with the download.
+    def cancel_setup
+      ask("cancel_setup")[:cancelled]
+    end
+
+    # Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays.
+    # @param apk [String] Path of the APK or archive that apps were started with. The file can be gone already.
+    def forget(apk)
+      ask("forget", apk: apk)[:forgotten]
+    end
+  end
 end

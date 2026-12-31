@@ -30,11 +30,14 @@ struct State {
     log: Vec<LogLine>,
     frames: u64,
     is_slow_to_end: bool,
+    /// How many looks at the views it takes until the line of the menu is at its place. `None` without a menu.
+    menu: Option<i32>,
 }
 
 const TITLE: Bounds = Bounds { left: 40, top: 40, right: 680, bottom: 140 };
 const FIELD: Bounds = Bounds { left: 40, top: 200, right: 680, bottom: 300 };
 const BUTTON: Bounds = Bounds { left: 40, top: 360, right: 680, bottom: 480 };
+const LINE: Bounds = Bounds { left: 40, top: 700, right: 680, bottom: 760 };
 
 fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
     if options.apks[0].extension().is_none_or(|kind| kind != "apk") {
@@ -50,6 +53,7 @@ fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn E
         log: Vec::new(),
         frames: 0,
         is_slow_to_end: false,
+        menu: None,
     };
     let app = Arc::new(TestApp { host, begin: Instant::now(), state: Mutex::new(state) });
     app.host.event(Event::Started { package: "com.bareapk.test".into() });
@@ -106,7 +110,12 @@ impl TestApp {
     }
 
     fn views(&self) -> ViewNode {
-        let state = self.state();
+        let mut state = self.state();
+        let line = state.menu.as_mut().map(|looks| {
+            let up = *looks * 70;
+            *looks = (*looks - 1).max(0);
+            Bounds { top: LINE.top - up, bottom: LINE.bottom - up, ..LINE }
+        });
         let view = |class: &str, id: &str, bounds| ViewNode {
             class: class.into(),
             id: Some(format!("com.bareapk.test:id/{id}")),
@@ -114,22 +123,28 @@ impl TestApp {
             enabled: true,
             ..ViewNode::default()
         };
+        let line = line.map(|at| ViewNode {
+            text: Some("Line".into()),
+            clickable: true,
+            ..view("android.widget.TextView", "line", at)
+        });
+        let children = [
+            ViewNode { text: Some("Test app".into()), ..view("android.widget.TextView", "title", TITLE) },
+            ViewNode {
+                text: (!state.text.is_empty()).then(|| state.text.clone()),
+                hint: Some("Type here".into()),
+                editable: true,
+                focused: true,
+                ..view("android.widget.EditText", "field", FIELD)
+            },
+            ViewNode {
+                text: Some(format!("Taps: {}", state.taps)),
+                clickable: true,
+                ..view("android.widget.Button", "count", BUTTON)
+            },
+        ];
         ViewNode {
-            children: vec![
-                ViewNode { text: Some("Test app".into()), ..view("android.widget.TextView", "title", TITLE) },
-                ViewNode {
-                    text: (!state.text.is_empty()).then(|| state.text.clone()),
-                    hint: Some("Type here".into()),
-                    editable: true,
-                    focused: true,
-                    ..view("android.widget.EditText", "field", FIELD)
-                },
-                ViewNode {
-                    text: Some(format!("Taps: {}", state.taps)),
-                    clickable: true,
-                    ..view("android.widget.Button", "count", BUTTON)
-                },
-            ],
+            children: children.into_iter().chain(line).collect(),
             ..view("android.widget.FrameLayout", "root", Bounds { left: 0, top: 0, right: 720, bottom: 1280 })
         }
     }
@@ -139,8 +154,12 @@ impl TestApp {
         match action {
             PointerAction::Down => state.down = Some(at),
             PointerAction::Up => {
-                if state.down.take().is_some_and(|down| inside(BUTTON, down)) && inside(BUTTON, at) {
+                let down = state.down.take();
+                if down.is_some_and(|down| inside(BUTTON, down)) && inside(BUTTON, at) {
                     state.taps += 1;
+                }
+                if state.menu.is_some() && inside(LINE, at) {
+                    state.menu = None;
                 }
             }
             PointerAction::Move | PointerAction::Cancel => {}
@@ -191,6 +210,10 @@ impl Engine for TestApp {
             }
             Request::Key { code: 67, .. } => {
                 self.state().text.pop();
+                Reply::Done
+            }
+            Request::Key { code: 82, .. } => {
+                self.state().menu = Some(4);
                 Reply::Done
             }
             Request::Keyboard { down: true, text: Some(text), .. } => {
@@ -311,6 +334,10 @@ fn png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, Failure> {
 }
 
 fn main() -> ExitCode {
+    // A setup asks the program of the sessions for a start image. This app needs none.
+    if std::env::args().nth(1).is_some_and(|command| command == "prepare") {
+        return ExitCode::SUCCESS;
+    }
     match bareapk::session::serve(std::io::stdin(), std::io::stdout(), start) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {

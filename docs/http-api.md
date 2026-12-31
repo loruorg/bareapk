@@ -28,9 +28,13 @@ A request from a web page is refused, also with the token.
 | `POST /v1/apps/{id}/{action}` | the arguments of the [action](control.md) | its result. `screenshot` and `icon` return `image/png` |
 | `GET /v1/apps/{id}/events` | | events as server-sent events, until the app ends |
 | `GET /v1/actions` | | all actions with JSON schemas |
+| `POST /v1/{method}` | the arguments of `inspect`, `platform`, `license`, `setup`, `cancel_setup` or `forget` | its result, as [Control an app](control.md#without-an-app) describes |
 
 `POST /v1/apps` also takes `width`, `height`, `density`, `locale`, `time_zone`, `dark`, `system_bars`, `proxy`, `offline`,
 `open_ports`, `activity`, `window`, `fixed_screen`, `follow_theme`, `host_notifications`, `software_graphics` and `splits`.
 `bareapk actions` prints what each one does.
+
+`POST /v1/setup` answers with server-sent events until the setup is done, and ends the setup when you close the connection. If it
+fails after its first event, the last event is `failed` with the `error`.
 
 An error has the form `{"error": {"kind": "timeout", "message": "..."}}` with a fitting status.

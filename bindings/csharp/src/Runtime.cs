@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -30,7 +31,7 @@ public sealed record RuntimeOptions
 }
 
 /// <summary>Starts apps. Disposing it stops all of them.</summary>
-public sealed class Runtime : IAsyncDisposable
+public sealed partial class Runtime : IAsyncDisposable
 {
     internal static readonly JsonSerializerOptions Json = new()
     {
@@ -42,6 +43,7 @@ public sealed class Runtime : IAsyncDisposable
     private readonly Task reader;
     private readonly SemaphoreSlim writing = new(1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> waiting = new();
+    private readonly ConcurrentDictionary<long, IProgress<SetupEvent>> watching = new();
     private readonly ConcurrentDictionary<string, Channel<AppEvent>> events = new();
     private long last;
     private volatile bool closed;
@@ -83,9 +85,28 @@ public sealed class Runtime : IAsyncDisposable
 
     internal Channel<AppEvent> Events(string app) => events.GetOrAdd(app, _ => Channel.CreateUnbounded<AppEvent>());
 
-    internal async Task<JsonElement> AskAsync(string method, object parameters, CancellationToken cancellation)
+    private async Task<T> ActAsync<T>(string method, Dictionary<string, object?> arguments, CancellationToken cancellation, IProgress<SetupEvent>? progress = null)
+    {
+        var given = arguments.Where(argument => argument.Value is not null).ToDictionary(argument => argument.Key, argument => argument.Value);
+        try
+        {
+            return (await AskAsync(method, given, cancellation, progress)).Deserialize<T>(Json)!;
+        }
+        catch (OperationCanceledException) when (method == "setup")
+        {
+            await CancelSetupAsync(CancellationToken.None);
+            throw;
+        }
+    }
+
+    // The result has one field.
+    private async Task<bool> FlagAsync(string method, Dictionary<string, object?> arguments, CancellationToken cancellation) =>
+        (await AskAsync(method, arguments, cancellation)).EnumerateObject().First().Value.GetBoolean();
+
+    internal async Task<JsonElement> AskAsync(string method, object parameters, CancellationToken cancellation, IProgress<SetupEvent>? progress = null)
     {
         var id = Interlocked.Increment(ref last);
+        if (progress is not null) watching[id] = progress;
         var answer = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         waiting[id] = answer;
         if (closed) End();
@@ -104,7 +125,14 @@ public sealed class Runtime : IAsyncDisposable
         {
             writing.Release();
         }
-        return await answer.Task.WaitAsync(cancellation);
+        try
+        {
+            return await answer.Task.WaitAsync(cancellation);
+        }
+        finally
+        {
+            watching.TryRemove(id, out _);
+        }
     }
 
     private void End()
@@ -121,6 +149,11 @@ public sealed class Runtime : IAsyncDisposable
         {
             using var document = JsonDocument.Parse(line);
             var message = document.RootElement.Clone();
+            if (message.TryGetProperty("request", out var request))
+            {
+                Report(request.GetInt64(), message.GetProperty("event"));
+                continue;
+            }
             if (message.TryGetProperty("event", out var happened))
             {
                 Events(message.GetProperty("app").GetString()!).Writer.TryWrite(new AppEvent(happened.GetProperty("event").GetString()!, happened));
@@ -140,6 +173,20 @@ public sealed class Runtime : IAsyncDisposable
         closed = true;
         End();
         foreach (var channel in events.Values) channel.Writer.TryComplete();
+    }
+
+    private void Report(long id, JsonElement happened)
+    {
+        if (!watching.TryGetValue(id, out var progress)) return;
+        try
+        {
+            progress.Report(happened.Deserialize<SetupEvent>(Json)!);
+        }
+        catch (Exception error)
+        {
+            // A mistake in the code of the caller belongs to the caller. The other requests go on.
+            if (waiting.TryRemove(id, out var answer)) answer.TrySetException(error);
+        }
     }
 
     /// <summary>Stops all apps and the program.</summary>

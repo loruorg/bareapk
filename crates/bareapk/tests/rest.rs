@@ -4,10 +4,10 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bareapk::{App, LogLevel, MemoryPart};
-use common::{Session, start, until};
+use common::{Session, begin, start, until};
 
 /// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
 /// without a start image. With one, an app has about half of the first.
@@ -76,4 +76,37 @@ fn a_picture_comes_back() {
     assert!(app.screenshot().unwrap() == before, "the picture is another one after the rest");
     wait_for_rest(&app);
     assert!(app.screenshot().unwrap() == before, "the picture is another one after two rests");
+}
+
+/// Each clock of the app beats every 50 ms. This is enough for a computer with much other work.
+const LATE: Duration = Duration::from_secs(3);
+
+/// The process of an app stands still when the computer sleeps, or when it has too little memory.
+#[test]
+fn all_clocks_go_on_after_a_standstill() {
+    const CLOCKS: [&str; 8] = ["frame", "message", "plan", "sleep", "park", "wait", "give", "take"];
+    let Some(Session { app, _folder }) = begin("beats") else { return };
+    until("the app draws", || app.stats().unwrap().frames > 10);
+    let send = |signal| {
+        // SAFETY: the process is the one of the app, which lives as long as `app`.
+        assert_eq!(unsafe { libc::kill(app.process_id().cast_signed(), signal) }, 0);
+    };
+    for round in 1..=12 {
+        std::thread::sleep(Duration::from_millis(round * 37 % 100));
+        send(libc::SIGSTOP);
+        std::thread::sleep(Duration::from_millis(round * 211 % 700));
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        send(libc::SIGCONT);
+        let (start, frames) = (Instant::now(), app.stats().unwrap().frames);
+        loop {
+            let log = app.logs(LogLevel::Info, 400).unwrap();
+            let beats = |clock: &&str| log.iter().any(|l| l.time_ms >= since && l.message == *clock);
+            let still: Vec<_> = CLOCKS.iter().filter(|clock| !beats(clock)).collect();
+            if still.is_empty() && app.stats().unwrap().frames > frames {
+                break;
+            }
+            assert!(start.elapsed() < LATE, "stop {round}: no beat of {still:?}, or no new picture");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
