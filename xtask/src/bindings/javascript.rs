@@ -51,7 +51,8 @@ pub fn generate(api: &Api) -> String {
 
 /// A method of an app or of the runtime. `ask` sends its request.
 fn method(action: &Action, ask: &str) -> String {
-    let flag = if let Output::Flag(name) = action.output { format!("{{ {name}: boolean }}") } else { String::new() };
+    let flag =
+        if let Output::Flag(name) = action.output { format!("{{ {name}: boolean }}") } else { String::new() };
     let output = match action.output {
         Output::Nothing => "void",
         Output::Png => "Uint8Array",
