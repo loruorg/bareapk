@@ -79,7 +79,7 @@ try {
             text += new TextDecoder().decode(bytes);
           },
           gl(message) {
-            if (message.type !== "missing") surfaces?.hear(message);
+            if (message.type !== "missing" && message.type !== "lacks") surfaces?.hear(message);
           },
         },
       );

@@ -75,7 +75,7 @@ export function serve(kit: Kit, post: Post): void {
       wasi_snapshot_preview1: wasi(kit, views, post, () => instance.exports) as WebAssembly.ModuleImports,
       bareapk: {
         ...calls(kit, views, post),
-        ...glCalls(kit, post),
+        ...glCalls(kit, views, post),
         attempt: attempts(() => instance.exports),
       } as WebAssembly.ModuleImports,
     });

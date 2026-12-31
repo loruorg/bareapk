@@ -17,7 +17,9 @@ export type GlMessage =
   | { type: "open"; context: number; port: MessagePort }
   | { type: "place"; context: number; place: Place | undefined }
   /** The app wants OpenGL, and this browser cannot draw it. */
-  | { type: "missing" };
+  | { type: "missing" }
+  /** The app asked for something that no page has, and got an error. */
+  | { type: "lacks"; what: string };
 
 /** From the page to the worker of a context. */
 export type ToPainter =

@@ -163,6 +163,8 @@ class Running implements Session {
   #isShown = false;
   #hasName = false;
   #tellFirst: () => void = () => {};
+  /** Something of OpenGL that the app wanted and did not get. */
+  #lack: string | undefined;
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
   /** What the app said last about an exception that nobody caught. */
@@ -204,6 +206,7 @@ class Running implements Session {
         },
         gl: (message) => {
           if (message.type === "missing") this.#failGl(message);
+          else if (message.type === "lacks") this.#lack ??= message.what;
           else this.#gl.hear(message);
         },
         sound: (at) => this.#sound.play(this.#machine.kit.memory, at),
@@ -308,7 +311,9 @@ class Running implements Session {
     this.#gl.stop();
     this.#sound.stop();
     this.#answers.clear();
-    this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });
+    if (!(why instanceof EngineError)) this.#end({ by: why });
+    else if (why.kind === "crash" && this.#lack) this.#end({ by: "error", error: new EngineError("needs", this.#lack) });
+    else this.#end({ by: "error", error: why });
   }
 
   #checkFirst(): void {
