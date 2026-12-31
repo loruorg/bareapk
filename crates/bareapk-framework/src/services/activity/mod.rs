@@ -91,6 +91,7 @@ impl ActivityManager {
     }
 
     fn fill_bind_data(&self, env: &Env, data: Ref) -> Result<(), Thrown> {
+        crate::services::effects::start(env, &self.session);
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
         env.set_field(data, "appInfo", info::application(env, &self.session.first_package(), 0)?)?;

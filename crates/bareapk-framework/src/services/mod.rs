@@ -16,6 +16,7 @@ pub(crate) mod clipboard;
 pub(crate) mod content;
 mod discovery;
 pub(crate) mod display;
+mod effects;
 mod enabled;
 mod fixed;
 mod grants;

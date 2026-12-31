@@ -45,6 +45,8 @@ pub(crate) struct State {
     pub locale: String,
     /// Languages that the app has chosen for itself, as a list of tags with commas. Empty for those of the device.
     pub app_locales: String,
+    /// How large texts are, as a factor.
+    pub font_scale: f32,
     pub battery_percent: u8,
     pub charging: bool,
     /// Where the device is, once a controller has said it.
@@ -238,6 +240,7 @@ impl Device {
             app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
             app_locales: String::new(),
+            font_scale: 1.0,
             battery_percent: 100,
             charging: true,
             position: None,
@@ -273,7 +276,7 @@ impl Device {
         let (w, h) = state.size();
         let object = env.new_object("android/content/res/Configuration", "()V", ())?;
         let set = |name: &str, value: i32| env.set_field(object, name, value);
-        env.set_field(object, "fontScale", 1.0f32)?;
+        env.set_field(object, "fontScale", state.font_scale)?;
         // The languages of the device come after those of the app.
         let tags = match state.app_locales.as_str() {
             "" => state.locale.clone(),
@@ -350,6 +353,7 @@ mod tests {
             app_theme: None,
             locale: "en-US".into(),
             app_locales: String::new(),
+            font_scale: 1.0,
             battery_percent: 100,
             charging: true,
             position: None,

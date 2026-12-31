@@ -11,7 +11,7 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
-use super::{Context, accessibility};
+use super::{Context, accessibility, effects};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -821,9 +821,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInitialDisplayDensity", density)
         .method("getBaseDisplayDensity", density)
         .method("getWindowInsets", M::insets)
-        .method("getCurrentAnimatorScale", |_: &M, _: &Env| 1.0f32)
-        .method("getAnimationScale", |_: &M, _: &Env| 1.0f32)
-        .method("getAnimationScales", |_: &M, env: &Env| env.new_array_from(&[1.0f32, 1.0, 1.0]))
+        .method("getCurrentAnimatorScale", |_: &M, env: &Env| effects::speed(env, 2))
+        .method("getAnimationScale", |_: &M, env: &Env, kind: i32| effects::speed(env, kind))
+        .method("getAnimationScales", |_: &M, env: &Env| effects::speeds(env))
+        .method("setAnimationScale", |_: &M, env: &Env, kind: i32, factor: f32| {
+            effects::set_speed(env, kind, factor)
+        })
+        .method("setAnimationScales", |_: &M, env: &Env, factors: Ref| {
+            let factors = env.read_array::<f32>(factors)?;
+            (0..).zip(factors).try_for_each(|(kind, factor)| effects::set_speed(env, kind, factor))
+        })
         .method("getDefaultDisplayRotation", |m: &M, _: &Env| m.state().rotation())
         .method("watchRotation", |m: &M, _: &Env| m.state().rotation())
         .method("getImeDisplayId", |_: &M, _: &Env| 0)

@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::java;
-use crate::services::switched;
+use crate::services::{effects, switched};
 use crate::session::Session;
 
 type Table = BTreeMap<String, String>;
@@ -268,6 +268,7 @@ pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> 
     if table == "secure" {
         switched::follow(env, name);
     }
+    effects::follow(env, table, name);
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
