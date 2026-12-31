@@ -5,10 +5,12 @@
 pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
+pub(crate) mod platform;
 
 use std::sync::Arc;
 
 use bareapk_apk::manifest::{Component, ComponentKind, Instrumentation};
+use bareapk_apk::sign::Signature;
 use bareapk_vm::{Env, Ref, Thrown};
 use sha2::Digest;
 
@@ -74,7 +76,10 @@ impl Packages {
     }
 
     fn package_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
-        self.session.package(&name).map_or(Ok(Ref::NULL), |app| info::package(env, &app, flags))
+        match self.session.package(&name) {
+            Some(app) => info::package(env, &app, flags),
+            None => platform::package(env, &name, flags),
+        }
     }
 
     fn application_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
@@ -128,16 +133,15 @@ impl Packages {
     }
 
     fn uid(&self, env: &Env, name: String, _flags: i64) -> i32 {
-        match name.as_str() {
-            "android" => 1000,
-            _ if self.is_installed(&name) => env.vm().os().getuid() as i32,
-            _ => -1,
+        if self.is_installed(&name) {
+            return env.vm().os().getuid() as i32;
         }
+        platform::uid(&name).unwrap_or(-1)
     }
 
     fn packages_for_uid(&self, env: &Env, uid: i32) -> Result<Ref, Thrown> {
-        if uid == 1000 {
-            return env.new_string_array(&["android"]);
+        if let Some((package, _)) = platform::user(uid) {
+            return env.new_string_array(&[package]);
         }
         if uid != env.vm().os().getuid() as i32 {
             return Ok(Ref::NULL);
@@ -147,11 +151,10 @@ impl Packages {
     }
 
     fn name_for_uid(&self, env: &Env, uid: i32) -> Option<String> {
-        match uid {
-            1000 => Some("android.uid.system:1000".into()),
-            _ if uid == env.vm().os().getuid() as i32 => Some(self.session.app.package().to_owned()),
-            _ => None,
+        if uid == env.vm().os().getuid() as i32 {
+            return Some(self.session.app.package().to_owned());
         }
+        platform::user(uid).map(|(_, name)| name.to_owned())
     }
 
     fn installed_packages(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
@@ -304,13 +307,19 @@ impl Packages {
         java::slice(env, out)
     }
 
-    fn check_signatures(&self, _env: &Env, first: String, second: String) -> i32 {
-        let keys = |app: &InstalledApp| {
-            let signers = app.signature.iter().flat_map(|s| &s.signers);
-            signers.filter_map(|s| s.first().cloned()).collect::<Vec<_>>()
-        };
-        match (self.session.package(&first), self.session.package(&second)) {
-            (Some(first), Some(second)) if keys(&first) == keys(&second) => SIGNATURE_MATCH,
+    /// The certificates that a package is signed with now, or nothing when it is not here.
+    fn keys(&self, env: &Env, package: &str) -> Option<Vec<bareapk_apk::Bytes>> {
+        let first = |s: &Signature| s.signers.iter().filter_map(|s| s.first().cloned()).collect::<Vec<_>>();
+        if let Some(app) = self.session.package(package) {
+            return Some(app.signature.as_ref().map(first).unwrap_or_default());
+        }
+        platform::uid(package)?;
+        Some(platform::platform(env)?.signature.as_ref().map(first).unwrap_or_default())
+    }
+
+    fn check_signatures(&self, env: &Env, first: String, second: String) -> i32 {
+        match (self.keys(env, &first), self.keys(env, &second)) {
+            (Some(first), Some(second)) if first == second => SIGNATURE_MATCH,
             (Some(_), Some(_)) => SIGNATURE_NO_MATCH,
             _ => SIGNATURE_UNKNOWN_PACKAGE,
         }
@@ -330,7 +339,8 @@ impl Packages {
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {
-        let has = self.session.package(&package).is_some_and(|app| app.has_permission(&name));
+        let is_open = || platform::uid(&package).is_some();
+        let has = self.session.package(&package).map_or_else(is_open, |app| app.has_permission(&name));
         if has { GRANTED } else { DENIED }
     }
 
@@ -423,13 +433,9 @@ pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thro
 
 /// `ApplicationInfo` of a package, or null when the device does not have it.
 pub(crate) fn application(env: &Env, name: &str, flags: i64) -> Result<Ref, Thrown> {
-    let session = crate::session::session(env);
-    if let Some(app) = session.package(name) {
-        info::application(env, &app, flags)
-    } else if name == crate::system::PACKAGE {
-        platform(env, session.device.api)
-    } else {
-        Ok(Ref::NULL)
+    match crate::session::session(env).package(name) {
+        Some(app) => info::application(env, &app, flags),
+        None => platform::application(env, name),
     }
 }
 
@@ -447,23 +453,6 @@ pub(crate) fn providers_of(
     java::list(env, own, |p| info::component(env, app, p, flags))
 }
 
-/// The package of the platform, which some code asks for its version or resources.
-pub(crate) fn platform(env: &Env, api: u32) -> Result<Ref, Thrown> {
-    let out = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
-    for field in ["packageName", "processName"] {
-        java::set_text(env, out, field, Some("android"))?;
-    }
-    for field in ["sourceDir", "publicSourceDir"] {
-        java::set_text(env, out, field, Some("/system/framework/framework-res.apk"))?;
-    }
-    java::set_text(env, out, "dataDir", Some("/data/system"))?;
-    env.set_field(out, "uid", 1000)?;
-    // `FLAG_SYSTEM`, `FLAG_HAS_CODE`, `FLAG_PERSISTENT`, `FLAG_INSTALLED`.
-    env.set_field(out, "flags", 1 | 1 << 2 | 1 << 3 | 1 << 23)?;
-    env.set_field(out, "targetSdkVersion", api as i32)?;
-    Ok(out)
-}
-
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let value = Packages { session: context.session.clone() };
     let service = context
@@ -476,12 +465,15 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getProviderInfo", Packages::provider_info)
         .method("getInstrumentationInfoAsUser", Packages::tests_info)
         .method("queryInstrumentationAsUser", Packages::query_tests)
-        .method("isPackageAvailable", |p: &Packages, _: &Env, name: String| p.is_installed(&name))
+        .method("isPackageAvailable", |p: &Packages, _: &Env, name: String| {
+            p.is_installed(&name) || platform::uid(&name).is_some()
+        })
         .method("getPackageUid", Packages::uid)
         .method("getPackagesForUid", Packages::packages_for_uid)
         .method("getNameForUid", Packages::name_for_uid)
         .method("getTargetSdkVersion", |p: &Packages, _: &Env, name: String| {
-            p.session.package(&name).map_or(-1, |app| app.manifest.target_sdk)
+            let of_device = platform::uid(&name).map_or(-1, |_| p.session.device.api as i32);
+            p.session.package(&name).map_or(of_device, |app| app.manifest.target_sdk)
         })
         .method("getInstalledPackages", Packages::installed_packages)
         .method("getInstalledApplications", Packages::installed_applications)

@@ -52,7 +52,7 @@ fn load(env: &Env, app: Option<&InstalledApp>) -> Result<(), Thrown> {
     let types = "()Landroid/app/ActivityThread;";
     let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
     let Some(app) = app else {
-        let description = platform(env, session(env).device.api)?;
+        let description = platform::application(env, system::PACKAGE)?;
         make_application(env, thread, description)?;
         return Ok(());
     };

@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use bareapk_apk::manifest::Manifest;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
-use super::package::info;
+use super::package::{info, platform};
 use crate::java;
 use crate::session::Session;
 
@@ -17,11 +18,72 @@ const ALLOWED: i32 = 0;
 
 struct Permissions(Arc<Session>);
 
+fn add(env: &Env, list: Ref, item: Ref) -> Result<(), Thrown> {
+    env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (item,)).map(drop)
+}
+
 impl Permissions {
     fn info(&self, env: &Env, name: String, _package: Ref, flags: i32) -> Result<Ref, Thrown> {
-        let m = &self.0.app.manifest;
-        let found = m.defined_permissions.iter().find(|p| p.name == name);
-        found.map_or(Ok(Ref::NULL), |p| info::permission(env, &m.package, p, flags.into()))
+        let mut out = Ref::NULL;
+        self.each(env, |m| {
+            if let Some(own) = m.defined_permissions.iter().find(|p| p.name == name)
+                && out.is_null()
+            {
+                out = info::permission(env, &m.package, own, flags.into())?;
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Runs `each` for everything that defines permissions: the packages of the process and the platform.
+    fn each(
+        &self,
+        env: &Env,
+        mut each: impl FnMut(&Manifest) -> Result<(), Thrown>,
+    ) -> Result<(), Thrown> {
+        for app in self.0.packages() {
+            each(&app.manifest)?;
+        }
+        platform::platform(env).map_or(Ok(()), |platform| each(&platform.manifest))
+    }
+
+    fn group(&self, env: &Env, name: String, flags: i32) -> Result<Ref, Thrown> {
+        let mut out = Ref::NULL;
+        self.each(env, |m| {
+            if let Some(own) = m.permission_groups.iter().find(|p| p.name == name)
+                && out.is_null()
+            {
+                out = info::permission_group(env, &m.package, own, flags.into())?;
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    fn groups(&self, env: &Env, flags: i32) -> Result<Ref, Thrown> {
+        let out = env.new_object("java/util/ArrayList", "()V", ())?;
+        self.each(env, |m| {
+            for own in &m.permission_groups {
+                add(env, out, info::permission_group(env, &m.package, own, flags.into())?)?;
+            }
+            Ok(())
+        })?;
+        java::slice(env, out)
+    }
+
+    /// The permissions of a group, or those that have none. Null says that there is no such group.
+    fn of_group(&self, env: &Env, group: Option<String>, flags: i32) -> Result<Ref, Thrown> {
+        let out = env.new_object("java/util/ArrayList", "()V", ())?;
+        let mut is_known = group.is_none();
+        self.each(env, |m| {
+            is_known |= m.permission_groups.iter().any(|g| Some(&g.name) == group.as_ref());
+            for own in m.defined_permissions.iter().filter(|p| p.group == group) {
+                add(env, out, info::permission(env, &m.package, own, flags.into())?)?;
+            }
+            Ok(())
+        })?;
+        if is_known { java::slice(env, out) } else { Ok(Ref::NULL) }
     }
 
     fn grant(&self, _: &Env, _package: Ref, name: String) {
@@ -42,8 +104,9 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
         .method("grantRuntimePermission", P::grant)
         .method("revokeRuntimePermission", P::revoke)
         .method("getSplitPermissions", list)
-        .method("getAllPermissionGroups", |_: &P, env: &Env| java::empty_slice(env))
-        .method("queryPermissionsByGroup", |_: &P, env: &Env| java::empty_slice(env))
+        .method("getPermissionGroupInfo", P::group)
+        .method("getAllPermissionGroups", P::groups)
+        .method("queryPermissionsByGroup", P::of_group)
         .method("shouldShowRequestPermissionRationale", |p: &P, _: &Env, _package: Ref, name: String| {
             p.0.app.may_explain(&name)
         })

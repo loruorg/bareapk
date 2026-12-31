@@ -4,6 +4,7 @@ use bareapk_apk::manifest::{
     Attributes, Component, ComponentKind, Instrumentation, Manifest, Match, MetaData, Pattern, attr,
 };
 use bareapk_apk::res::kind;
+use bareapk_apk::sign::Signature;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use crate::app::InstalledApp;
@@ -539,8 +540,8 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
         })?;
         env.set_field(out, "reqFeatures", list)?;
     }
-    if flags & (get::SIGNATURES | get::SIGNING_CERTIFICATES) != 0 {
-        signing(env, app, out, flags)?;
+    if let Some(signature) = &app.signature {
+        signing(env, signature, out, flags)?;
     }
     Ok(out)
 }
@@ -573,8 +574,8 @@ pub(crate) fn tests(env: &Env, app: &InstalledApp, own: &Instrumentation, flags:
     Ok(out)
 }
 
-fn signing(env: &Env, app: &InstalledApp, out: Ref, flags: i64) -> Result<(), Thrown> {
-    let Some(signature) = &app.signature else { return Ok(()) };
+/// The certificates in a `PackageInfo`, for those who ask for them.
+pub(super) fn signing(env: &Env, signature: &Signature, out: Ref, flags: i64) -> Result<(), Thrown> {
     let make = |der: &bareapk_apk::Bytes| {
         let bytes: Vec<i8> = der.iter().map(|b| *b as i8).collect();
         env.new_object("android/content/pm/Signature", "([B)V", (env.new_array_from(&bytes)?,))
@@ -620,6 +621,20 @@ pub(crate) fn permission(
     env.set_field(out, "protectionLevel", p.protection)?;
     java::set_text(env, out, "group", p.group.as_deref())?;
     env.set_field(out, "descriptionRes", p.attributes.resource(attr::DESCRIPTION) as i32)?;
+    Ok(out)
+}
+
+/// `PermissionGroupInfo`.
+pub(crate) fn permission_group(
+    env: &Env,
+    package: &str,
+    group: &bareapk_apk::manifest::Permission,
+    flags: i64,
+) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/pm/PermissionGroupInfo", "()V", ())?;
+    item(env, out, &group.name, package, &group.attributes, &[], flags)?;
+    env.set_field(out, "descriptionRes", group.attributes.resource(attr::DESCRIPTION) as i32)?;
+    env.set_field(out, "priority", group.attributes.int(attr::PRIORITY).unwrap_or(0))?;
     Ok(out)
 }
 

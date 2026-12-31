@@ -353,8 +353,7 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     // The screens lay themselves out again and do not start again when the device is turned.
     env.set_field(out, "configChanges", -1)?;
     env.set_field(out, "screenOrientation", -1)?;
-    let api = crate::session::session(env).device.api;
-    env.set_field(out, "applicationInfo", crate::services::package::platform(env, api)?)?;
+    env.set_field(out, "applicationInfo", crate::services::package::platform::application(env, PACKAGE)?)?;
     Ok(out)
 }
 

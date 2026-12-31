@@ -13,6 +13,7 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -58,6 +59,12 @@ public class Screens extends Activity {
             log("brightness " + (rows.moveToFirst() ? rows.getString(0) : "none") + ", secure "
                     + written(() -> Settings.Secure.putInt(getContentResolver(), "own_value", 1)) + ", system "
                     + written(() -> Settings.System.putInt(getContentResolver(), name[0], 9)));
+        }
+        try {
+            log("packages " + Device.packages(this));
+            log("permissions " + Device.permissions(this));
+        } catch (PackageManager.NameNotFoundException e) {
+            log("not found " + e.getMessage());
         }
     }
 
