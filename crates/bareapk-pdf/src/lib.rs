@@ -6,7 +6,6 @@ mod shapes;
 mod write;
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use read::PdfFile;
 pub use write::{Page, write};
@@ -39,5 +38,5 @@ impl std::error::Error for PdfError {}
 
 /// Files come from anywhere. A fault in the parser must end the file, not the app.
 fn guarded<T>(error: PdfError, run: impl FnOnce() -> Result<T, PdfError>) -> Result<T, PdfError> {
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or(Err(error))
+    bareapk_mem::attempt(run).unwrap_or(Err(error))
 }

@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, mpsc};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, FromController, FromSession,
-    Payload, Reply, Request,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, FromController,
+    FromSession, Payload, Reply, Request,
 };
 
-use crate::host;
+use crate::{host, screen::SCREEN};
 
 /// The way to the page.
 struct Page {
@@ -36,11 +36,16 @@ impl EngineHost for Page {
         }
     }
 
-    // A test asks for a screenshot.
-    fn present(&self, _: FrameView<'_>) {}
+    fn present(&self, frame: FrameView<'_>) {
+        SCREEN.present(frame);
+    }
+
+    fn beat(&self) -> Option<Beat> {
+        SCREEN.beat()
+    }
 
     fn pass(&self) -> bool {
-        true
+        !SCREEN.looks()
     }
 }
 
@@ -57,7 +62,10 @@ pub fn run() -> Result<(), String> {
     let page = Arc::new(Page { has_ended: AtomicBool::new(false), end: end.clone() });
     let start = || {
         let FromController::Start { options, .. } = next()? else {
-            return Err(Failure::new(FailureKind::InvalidRequest, "the first message must say what to start"));
+            return Err(Failure::new(
+                FailureKind::InvalidRequest,
+                "the first message must say what to start",
+            ));
         };
         bareapk_framework::start(*options, page.clone())
     };
@@ -97,14 +105,7 @@ fn obey(engine: &Arc<dyn Engine>) {
                 continue;
             }
         };
-        let is_input = matches!(
-            body,
-            Request::Pointer { .. }
-                | Request::Key { .. }
-                | Request::Text { .. }
-                | Request::Scroll { .. }
-                | Request::CapturedMouse { .. }
-        );
+        let is_input = body.is_input();
         let engine = engine.clone();
         let work = move || answer(id, engine.handle(body));
         if is_input {

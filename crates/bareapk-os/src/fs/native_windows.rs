@@ -19,6 +19,9 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::mem::Use;
 
+/// Files can be on a disk that answers late.
+pub const HAS_DISK: bool = true;
+
 /// `stat` as the host gives it, with Linux file types.
 #[derive(Clone, Copy, Debug)]
 pub struct HostStat {

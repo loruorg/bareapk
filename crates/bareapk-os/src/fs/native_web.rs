@@ -10,6 +10,9 @@ use super::{Errno, Result, StatFs};
 use crate::abi::*;
 use crate::clock::Time;
 
+/// All files are in memory, and nobody waits for them.
+pub const HAS_DISK: bool = false;
+
 /// `stat` as the host gives it, with Linux file types.
 #[derive(Clone, Copy, Debug)]
 pub struct HostStat {

@@ -23,12 +23,14 @@ kernels! {
 
 /// Each pixel from the two around its position. The first one is at `u`, and each step is `du`. All lie in the row.
 pub(super) fn between(out: &mut [Px], row: &[Px], u: i64, du: i64) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_feature = "simd128"))]
     {
         #[cfg(target_arch = "x86_64")]
         let has = crate::raster::simd::has_avx2();
         #[cfg(target_arch = "aarch64")]
         let has = crate::raster::simd::has_neon();
+        #[cfg(target_feature = "simd128")]
+        let has = crate::raster::simd::has_simd128();
         let last = du.saturating_mul(out.len() as i64).saturating_add(u);
         if has && u >= 0 && du >= 0 && last <= i64::from(i32::MAX) {
             let n = out.len() / wide::BLOCK * wide::BLOCK;
@@ -144,6 +146,57 @@ mod wide {
                 vst1_u8(block.as_mut_ptr().cast(), vqmovun_s16(two));
             }
             u = u.wrapping_add(du.wrapping_mul(BLOCK as i32));
+        }
+    }
+}
+
+#[cfg(target_feature = "simd128")]
+mod wide {
+    use std::arch::wasm32::{
+        i16x8, i16x8_add, i16x8_load_extend_u8x8, i16x8_q15mulr_sat, i16x8_sub, i64x2_shuffle,
+        u8x16_narrow_i16x8, v128, v128_store,
+    };
+
+    use super::Px;
+
+    /// Pixels that are made together.
+    pub const BLOCK: usize = 4;
+
+    /// Two pixels with 16 bits for each channel.
+    ///
+    /// # Safety
+    /// The positions and the pixels after them lie in the row.
+    #[inline(always)]
+    unsafe fn two(row: &[Px], u: i32, v: i32) -> v128 {
+        // SAFETY: eight bytes are the two pixels that the caller promises.
+        let pair = |at: i32| unsafe {
+            i16x8_load_extend_u8x8(row.as_ptr().add((at >> super::POINT) as usize).cast())
+        };
+        let (first, second) = (pair(u), pair(v));
+        let (a, b) = (i64x2_shuffle::<0, 2>(first, second), i64x2_shuffle::<1, 3>(first, second));
+        // Eight bits of the share, where the product rounds as the portable way does.
+        let share = |at: i32| ((at >> 8 & 255) << 7) as i16;
+        let (k, l) = (share(u), share(v));
+        i16x8_add(a, i16x8_q15mulr_sat(i16x8_sub(b, a), i16x8(k, k, k, k, l, l, l, l)))
+    }
+
+    /// `out` has whole blocks, and the positions and those of the step after them fit in their type.
+    ///
+    /// # Safety
+    /// None. The versions for other processors need their instructions.
+    pub unsafe fn fill(out: &mut [Px], row: &[Px], u: i32, du: i32) {
+        let Some(steps) = out.len().checked_sub(1) else { return };
+        let last = (i64::from(u) + i64::from(du) * steps as i64) >> super::POINT;
+        assert!(u >= 0 && du >= 0 && last as usize + 1 < row.len(), "a position is outside of the row");
+        let mut u = u;
+        for block in out.as_chunks_mut::<BLOCK>().0 {
+            let at = |i: i32| u.wrapping_add(du.wrapping_mul(i));
+            // SAFETY: the positions only grow, and the last one was checked above. A block has the size of the register.
+            unsafe {
+                let four = u8x16_narrow_i16x8(two(row, at(0), at(1)), two(row, at(2), at(3)));
+                v128_store(block.as_mut_ptr().cast(), four);
+            }
+            u = at(BLOCK as i32);
         }
     }
 }

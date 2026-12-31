@@ -16,4 +16,5 @@ pub unsafe fn enter(f: extern "C" fn(*mut u8), data: *mut u8, _point: *mut Point
     f(data)
 }
 
+#[allow(dead_code)]
 pub unsafe fn resume_at(_context: &mut Context<'_>, _point: *mut Point) {}

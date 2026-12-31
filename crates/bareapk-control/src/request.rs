@@ -330,6 +330,25 @@ pub enum Request {
     Stop,
 }
 
+impl Request {
+    /// Whether a person does this with the screen, the mouse or the keyboard. Such requests must keep their order, and all others
+    /// can wait without holding them back.
+    pub fn is_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointer { .. }
+                | Self::Scroll { .. }
+                | Self::CapturedMouse { .. }
+                | Self::Key { .. }
+                | Self::Text { .. }
+                | Self::Keyboard { .. }
+                | Self::Compose { .. }
+                | Self::Hover { .. }
+                | Self::Focus { .. }
+        )
+    }
+}
+
 fn one() -> f32 {
     1.0
 }

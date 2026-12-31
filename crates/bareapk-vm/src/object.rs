@@ -137,16 +137,9 @@ java_type!(u16, b'C', 1, u16, same, same, |v| v as u64, |r| r as u16);
 java_type!(i16, b'S', 1, u16, |v| v as u16, u16_i16, |v| v as i32 as u32 as u64, |r| r as i16);
 java_type!(i32, b'I', 2, u32, |v| v as u32, u32_i32, |v| v as u32 as u64, |r| r as i32);
 java_type!(i64, b'J', 3, u64, |v| v as u64, u64_i64, |v| v as u64, |r| r as i64);
-java_type!(
-    f32,
-    b'F',
-    2,
-    u32,
-    f32::to_bits,
-    f32::from_bits,
-    |v: f32| u64::from(v.to_bits()),
-    |r| { f32::from_bits(r as u32) }
-);
+java_type!(f32, b'F', 2, u32, f32::to_bits, f32::from_bits, |v: f32| u64::from(v.to_bits()), |r| {
+    f32::from_bits(r as u32)
+});
 java_type!(f64, b'D', 3, u64, f64::to_bits, f64::from_bits, f64::to_bits, f64::from_bits);
 java_type!(Ref, b'L', 2, u32, Ref::offset, Ref, |v: Ref| u64::from(v.0), |r| Ref(r as u32));
 
