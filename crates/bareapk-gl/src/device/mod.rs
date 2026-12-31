@@ -479,6 +479,10 @@ pub trait Device: Send + Sync {
     fn fence(&self) -> Arc<dyn Fence>;
     /// Starts all work that waits.
     fn flush(&self);
+    /// The same at the end of a picture that a window shows.
+    fn flush_picture(&self) {
+        self.flush();
+    }
     /// Waits for all work.
     fn finish(&self);
     /// The app does not need these pictures any more. Their pixels can be anything from now on.

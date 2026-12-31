@@ -152,6 +152,12 @@ mod tests {
         // More than one fault of the system brings along.
         const PAGES: usize = 64;
         let (size, file) = (sys::page_size(), std::fs::File::open("/proc/self/exe").unwrap());
+        // An emulator of another processor shows the table of its own process, where our addresses mean nothing.
+        let own = std::hint::black_box([1u8]);
+        if pages(own.as_ptr() as usize & !(size - 1), size).unwrap() != [Some(true)] {
+            eprintln!("skipped: the system does not tell which pages this program has");
+            return;
+        }
         // SAFETY: a new mapping touches no memory that is there.
         let p = unsafe {
             let access = libc::PROT_READ | libc::PROT_WRITE;

@@ -65,7 +65,8 @@ jobs:
       - run: rustup target add "$TARGET"
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install --yes qemu-user
-      - run: cargo test --target "$TARGET" -p bareapk-vm -p bareapk-jit
+      # Tests in comments are linked by a system linker, which does not know this target. The other jobs run them.
+      - run: cargo test --target "$TARGET" -p bareapk-vm -p bareapk-jit --lib --bins --tests
 
   portable:
     name: build ${{ matrix.target }}
