@@ -9,6 +9,7 @@ const HEAD: &str = "#version 320 es\nprecision highp float;\n";
 const VERTEX: &str = "#version 320 es\nin vec4 at; void main() { gl_Position = at; }";
 const GREATER: u32 = 0x204;
 const INCR: u32 = 0x1e02;
+const ONE: u32 = 1;
 const SIZE: (i32, i32) = (63, 47);
 
 /// A picture with four samples, a depth and a stencil. Its size is odd, so groups of pixels lie across its borders.
