@@ -16,7 +16,7 @@ use super::calls::Calls;
 use super::cdp::Outcome;
 use super::content;
 use super::events::Held;
-use super::flow::{Flow, Step};
+use super::flow::{self, Flow, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::setup::css_size;
@@ -414,7 +414,8 @@ impl Core {
                 let is_late = number.is_some_and(|number| state.streams.is_old(number, now));
                 // One from before the answer can be older than it, whatever its time says.
                 let is_newest = is_newest && !is_late && state.answered.is_none_or(|at| taken > at);
-                let turns = number.is_some() && !is_late && state.flow.came(taken, now);
+                let is_new = !is_same && !flow::is_echo(taken, state.captured, state.answered);
+                let turns = number.is_some() && !is_late && state.flow.came(taken, now, is_new);
                 (place, turns, is_newest, false)
             }
         };

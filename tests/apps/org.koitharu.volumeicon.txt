@@ -29,16 +29,15 @@ sha256 37ba1dee29f1b0edc063b49526616904d45b12c9e20ca8d591b3fde5203e5e89
 > notifications
 < "title":"Volume level: 93%"
 
-# The button of the notification, by request and on the screen.
-> tap_notification {"id":6,"action":"Mute"}
-! "event":"toast","text":"Volume is muted"
+# The key for silence. The app also has a button for it in the notification. Its intent names no package and its receiver is not
+# exported, so that button does nothing from Android 14 on.
+> press_key 164
 > notifications
 < "title":"Volume is muted"
 < "actions":["Unmute"]
-# The app sets three tenths of the highest volume then.
-> tap text=UNMUTE
+> press_key 164
 > notifications
-< "title":"Volume level: 26%"
+< "title":"Volume level: 93%"
 
 # Its settings.
 > tap text=SETTINGS
