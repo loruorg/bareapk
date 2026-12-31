@@ -7,6 +7,7 @@ use super::memory::{load, mask, store};
 use super::rare::{compare as compare_numbers, repeats};
 use super::state::set_flags;
 use crate::cpu::Cpu;
+use crate::user::place;
 
 const RSI: usize = 6;
 const RDI: usize = 7;
@@ -82,9 +83,10 @@ fn many(c: &Cpu, work: u8, from: u64, to: u64, size: u8) -> Option<u64> {
             if to.wrapping_sub(from) < bytes as u64 {
                 return None;
             }
+            let (from, to) = (place(from as usize) as u64, place(to as usize) as u64);
             std::ptr::copy(from as usize as *const u8, to as usize as *mut u8, bytes);
         } else if size == 0 {
-            std::ptr::write_bytes(to as usize as *mut u8, c.x[RAX as usize] as u8, bytes);
+            std::ptr::write_bytes(place(to as usize) as *mut u8, c.x[RAX as usize] as u8, bytes);
         } else {
             return None;
         }
