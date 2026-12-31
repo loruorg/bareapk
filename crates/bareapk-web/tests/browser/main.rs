@@ -449,6 +449,18 @@ fn a_new_page_can_be_zoomed() {
     }
 }
 
+/// Every phone has WebGL, so pages rely on it.
+#[test]
+fn pages_have_webgl() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<canvas id=c></canvas><script>const g = c.getContext('webgl2'); const p = new Uint8Array(4);\
+         if (g) { g.clearColor(1, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p) }\
+         </script>",
+    );
+    assert_eq!(s.evaluate("[!!g, ...p]"), "[true,255,0,0,255]");
+}
+
 /// A device can change its density while an app runs.
 #[test]
 fn a_page_follows_the_density() {
