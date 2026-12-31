@@ -222,13 +222,11 @@ fn below_system(list: &[(i32, bool)]) -> usize {
     list.iter().position(|(kind, _)| *kind >= FIRST_SYSTEM).unwrap_or(list.len())
 }
 
-/// The corner and the size of the pixels of a window. One with a shadow has more on each side, which it names in its
-/// parameters.
-fn pixels_of(
-    env: &Env,
-    (left, top, right, bottom): Frame,
-    params: Ref,
-) -> Result<((f32, f32), (i32, i32)), Thrown> {
+/// The corner of the pixels of a window, and their size.
+type Pixels = ((f32, f32), (i32, i32));
+
+/// A window with a shadow has more pixels on each side, which it names in its parameters.
+fn pixels_of(env: &Env, (left, top, right, bottom): Frame, params: Ref) -> Result<Pixels, Thrown> {
     let room: Ref = env.field(params, "surfaceInsets")?;
     let side = |name: &str| env.field::<i32>(room, name);
     let (left, top) = (left - side("left")?, top - side("top")?);

@@ -108,7 +108,8 @@ fn set_variant(g: &Guest, t: &mut Thread) -> Answer {
 
 /// The font for the start of a text, and how many units of the text it can draw.
 fn find(g: &Guest, t: &Thread) -> Option<u64> {
-    let (name, at, len, to) = (text(t.argument(1)), t.argument(2), t.argument(3) as u32 as usize, t.argument(4));
+    let (name, at, len, to) =
+        (text(t.argument(1)), t.argument(2), t.argument(3) as u32 as usize, t.argument(4));
     let bytes = user::read_bytes(at, len.min(MOST) * 2).ok()?;
     let units: Vec<u16> = bytes.as_chunks().0.iter().map(|unit| u16::from_ne_bytes(*unit)).collect();
     let matcher = g.matchers.get(t.argument(0))?;
