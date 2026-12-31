@@ -80,10 +80,9 @@ jobs:
           fi
           $screen "$PROGRAM" --data "$DATA" run --offline --timing --log info try/apks/eu.quelltext.gita_6.apk 2>&1 | tee try/out/window.txt
           grep -q '^all ' try/out/window.txt
-      # The test for macOS is new.
       - name: A person uses the window
         if: always() && env.PROGRAM != ''
-        continue-on-error: ${{ runner.os == 'macOS' || inputs.target == 'aarch64-pc-windows-msvc' }}
+        continue-on-error: ${{ inputs.target == 'aarch64-pc-windows-msvc' }}
         timeout-minutes: ${{ inputs.target == 'aarch64-pc-windows-msvc' && 2 || 10 }}
         run: |
           cargo xtask window try/apks/eu.quelltext.gita_6.apk --title "Bhagavad Gita" --program "$PROGRAM" --data "$DATA" --out try/out |
