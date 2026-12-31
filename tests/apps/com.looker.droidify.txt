@@ -1,0 +1,102 @@
+# Finds and installs apps of F-Droid repositories.
+apk com.looker.droidify_780.apk
+sha256 bb23d12e8b82a5cba906e61def49dc39c11468d2333633a72e107ca422e8f879
+
+# A signed repository with one invented app.
+serve https://fdroid.example.org/repo/index-v1.jar application/java-archive
+|= UEsDBBQACAgIAG4pn10AAAAAAAAAAAAAAAAUAAAATUVUQS1JTkYvTUFOSUZFU1QuTUYVzMEKgjAYAOC7sHfYsYgtZ9hh0MFs4iETKqyOQ39lkdtyS7Knr67f4SukVi04
+|= TyoYnDKaY0ZDFKQDSA8N2U4cRz+hbEUZnon6oawDnDTGevXq5yhAwUH2wLHSDbzJyOjdGY2CU56QKF6Tnep+O8diOoPT6lnHUZWFN7soluyajaL8WJH4Vh73edhdXFpO
+|= ZvNPv1BLBwiE5PCEkgAAAJgAAABQSwMEFAAICAgAbimfXQAAAAAAAAAAAAAAAA0AAABNRVRBLUlORi9SLlNGdc1NT4MwAMbxOwnfoUeNKfI2wkg8FGFjLiCj6KI3BhUK
+|= UmYps+zTSzyaePvnOfweTGtWiIkT+Er4SAfmAUPTVeWRk0KQCvqzB8xl0QxLM8BNWH7S80gAqoazoFN/qyo4QtBcOTCgNRkFjAtGP5ZYnC6rJrZ+TlqMx02UXjd7bMWB
+|= n1JsoXTKXt5817ik+r38fviXWYIyiITg9DQJMnrgGjYJXWcJCvXDE+osSUrX5bPT6Y5kOVcVsHXq2JZ3E5ntbpFVJSl64gHKKiLhxdDacWB/Dz3Qx/vW/WoRdqwGFZZz
+|= 6prgKFPzsG2PuzwP8mD3HnE7KVfDL/oDUEsHCFLS4oT5AAAAOgEAAFBLAwQUAAgICABuKZ9dAAAAAAAAAAAAAAAADgAAAE1FVEEtSU5GL1IuUlNBM2hi+cnGqdXm0fad
+|= l5GdaUETyyuDJpZnTIyMhvwGvGycCW0ejKnMLEyMrAwG3AiFjAuamK4aNDFdNGhi3LmAmYmRiYkjQWHH87R/c9lB2qDqGLmB2sQMRQyE2JhDWZiFud0Ti1JS8xSKUgvy
+|= DRTEeY3MDI2MDQ0MDQ2NzKMk+I0MQQIG5lABnDqbGJWQLQG6jbmJkZ8BKM7F1MTIyLDm/Kr9+SWlxzuaZZe2Kof+epz9i+3U3FlKMw727vi0goM5NOfwkoBd7s45338o
+|= m5fHK54vOyAlf081UmrVEy++Y6u+bCl+9vxuuaG6xs9Vn78v5lx+T/I595kP5VW3hHcxiX7Y31G4OWt7we7zLkbddqobJ09efPSmvMuOwLtb5/60UfA3ylprf3jv1e//
+|= NO7eN7rerGO8sy5RSPzj9CPR6YaNeTnWk84se5eu2SqtxhS3cc2qS+fik2bzRukuTsw5Obezuq5QyXLFpMhCjaJPzFLmvawsrO5yfYpMm7iYZj50k9RefOvJekbt+Xo3
+|= zEXznFjkltlxT1nqUeLcLn6oNVNimt3+6Wu9L2S4PGdiZmRgXKxoIG8gCww9WT4WMRaRnr7re3TN0w6y2E4qzV/R/21b0wZFtJhiBoWdWpGI9d6vBrwVXY5urh9sVEOz
+|= 0vOrPuat+9R9+VRC6Mp7VsHu74Xlz1SqdHIXLumS5TZb+mh23PMQpUuBnJt2fvh3q+XDn5UJr43mHVPy8Vr34FH+W/+Y39t+WOea/bmk8uSt5NPJQg/2BHoVbddLLM68
+|= YRb3zKBQv5dJKOr20jkfLj5w/33qTnr8lecdWblFouzLbPmFGZ4GOGWw+dzcvOL0LDbZ2+sfmHzac6N3Bc+DoFtyc8RVT5zd+DBf2/Bg7rV/sx7Wy7iuEj/w2/jhi0KX
+|= uI3rBJzLf7W8qynleX1cwmfip7d/5v2WuhUTcWVbbH9+c9HdZyssrp4//W9P0bJe5o9PKq9a/6tfzyZua9jE+AKYkJ4Ac4CBEq4UiJrYkfLIgsYZBhLwQOVkNkTOMwYy
+|= CBlWQ36U5G8RZaCLkDUxVDCQQzN6IVq20kcoZzFUYlFgubNB6tnptOcbK3Jv+Eqq9Vdujp//VCjvTdlB5sJy949z0CKbpYmRoazHufH4+72da3/v/ii5XOCE4O0/y723
+|= OtZ9zY445fLgHZeC6Zb8Jv4AG5s11e9qOGbH5u9es/ClvseBf1LznpsZ7vFqDy43svw+ZavFlaV/r+YIqz04sFXpY1/K4w1RF9/Oqb+S3NzqGikacfKLn3IKR6t4z7Tv
+|= Kw5m3I6KWHw8WUDr5//FPdeWz7w943xpb+J/kztTv5xz+vVgof/ZYn1Wjez5M/zNayy3MMwts1sUzavIXBvlaJ/yuSx+3fmAvIJ/S9WWfe/+UqZv9tRMtDBojp1M82Xf
+|= sz/zfezvGLy+sVbn4aILqSuENzyV6fs5s4nzU/KU1YznjnA2vnL2jOA/LDTPNqYxpOP7bwe27wBQSwcIiXRutWQEAAD9BAAAUEsDBBQACAgIAG4pn10AAAAAAAAAAAAA
+|= AAANAAAAaW5kZXgtdjEuanNvbo1TTW/bMAz9K4LOWWrZiRznNvRQ9LAe1o/LMAy0RNlGHcmT5HVt4P8+yvGCAtmw+WJLfHx8fKSP3OPg+P7IY3fAEOEw8L0oZZnnW5ml
+|= Z8V/oA+ds3yf01GsuIUD8j2/Aa/Rsjl/xTuVEPNrPdiGbkBrjyHQZRvjEPZXV0Z71+k1/qQqPa6db66WbI1B+W6Icxn+cRgCM86zGnVgYDWrx74OfFqR2u8jyQxJcWdJ
+|= b9/z/ZevKz7ad0cCAnHQ55EPoJ6hwbuTaKp5ru9dwEDFFURsnO8wJSxtcaLsO4U2pKxPtw+poTG2zi9ED2PfDezGuxf0p2ZRXzjXQ4iPgyb+y1gYm4Y6Qf10svfa6cQr
+|= +GVoKSnWGQV7p6Dv3hLjkaP98HifPpaZfKaW2LUbbZxVhfFwAP9KgfkusNgim9tmzjBI/l6YfxuZOoERVDujmbMK14R8aSGGO3xJ/ROT6XyI7Pd6TNNEpi12zwO6NDsN
+|= 5M9WwfD8txF9E2uKUvkWQksAqMpCy6oqhBQ7nUmTGdQZyirLC1Pmm2Ind0YUxF1udgB1VQEKlCUak4syEwvTw+uQyoUWCEl3h87e6+en87KL1X/sTugaihijldrUIGrI
+|= 8kpXwtRys0WoxVYWmchOQEsz+TcWsayVASVNkVMT0mwollc7mYl6Wyucud5IjyDXIvgG43vZxeb8w542SpzP79Zo+jpNvwBQSwcItJsL9xQCAAD7AwAAUEsBAhQAFAAI
+|= CAgAbimfXYTk8ISSAAAAmAAAABQAAAAAAAAAAAAAAAAAAAAAAE1FVEEtSU5GL01BTklGRVNULk1GUEsBAhQAFAAICAgAbimfXVLS4oT5AAAAOgEAAA0AAAAAAAAAAAAA
+|= AAAA1AAAAE1FVEEtSU5GL1IuU0ZQSwECFAAUAAgICABuKZ9diXRutWQEAAD9BAAADgAAAAAAAAAAAAAAAAAIAgAATUVUQS1JTkYvUi5SU0FQSwECFAMUAAgICABuKZ9d
+|= tJsL9xQCAAD7AwAADQAAAAAAAAAAAAAApIGoBgAAaW5kZXgtdjEuanNvblBLBQYAAAAABAAEAPQAAAD3CAAAAAA=
+
+# The app ends its own work when it starts.
+allow androidx.work.impl.WorkerStoppedException
+
+> start
+> wait_for text=No available apps
+> tap text=Installed
+> wait_for text=No installed apps
+> tap text=Explore
+> tap desc=Sorting order
+> tap text=Name
+> tap desc=More options
+> tap text=Repositories
+> tap text=Add repository
+> type_text {"selector":"hint=Address","text":"https://fdroid.example.org/repo"}
+> type_text {"selector":"hint=Fingerprint","text":"918AFB793960D114ED742354FA0924D13BB0FED04B5017994E72C8ADF8C299D7"}
+> picture add
+> tap desc=Save
+> wait_for {"selector":"text~=fdroid.example.org","timeout_ms":10000}
+> picture repositories
+> press_key back
+> tap desc=Sync repositories
+> wait_for {"selector":"text=Rose Counter","timeout_ms":20000}
+> picture synced
+> tap text=Rose Counter
+> wait_for text=Provided by Garden repo
+> picture app
+> tap id=favourite
+> press_key back
+> wait_for text=Rose Counter
+
+# A search, the favourite apps, and the settings.
+> tap desc=Search
+> type_text {"selector":"id=search_src_text","text":"tulip\n"}
+> gone text=Rose Counter
+> clear id=search_src_text
+> type_text {"selector":"id=search_src_text","text":"rose\n"}
+> wait_for text=Rose Counter
+> press_key back
+> tap desc=More options
+> tap text=Favourites
+> wait_for text=Rose Counter
+> picture favourites
+> press_key back
+> tap desc=More options
+> tap text=Settings
+> tap text=Unstable updates
+> picture settings
+> press_key back
+
+# The list stays.
+> stop
+> start
+> wait_for text=Rose Counter
+
+> rotate landscape
+> wait_for text=Rose Counter
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Rose Counter
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Rose Counter
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Rose Counter
+> picture large

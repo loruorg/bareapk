@@ -36,12 +36,12 @@ fn prctl(t: &mut Thread, a: Args) -> Result<Answer> {
             let name = user::text(a[1])?;
             let n = name.len().min(15);
             b[..n].copy_from_slice(&name[..n]);
-            t.link.task.set_name(&String::from_utf8_lossy(&b[..n]));
+            t.task().set_name(&String::from_utf8_lossy(&b[..n]));
             Ok(0u64.into())
         }
         PR_GET_NAME => {
             let mut b = [0u8; 16];
-            let name = t.link.task.name();
+            let name = t.task().name();
             b[..name.len().min(15)].copy_from_slice(&name.as_bytes()[..name.len().min(15)]);
             ok(user::write(a[1], b))
         }
@@ -55,7 +55,7 @@ fn prctl(t: &mut Thread, a: Args) -> Result<Answer> {
             } else {
                 format!("[anon:{}]", String::from_utf8_lossy(&name))
             };
-            t.os().memory().set_name(t.host(a[2]) as usize, a[3] as usize, &name);
+            t.process().os().memory().set_name(t.host(a[2]) as usize, a[3] as usize, &name);
             Ok(0u64.into())
         }
         PR_GET_DUMPABLE | PR_GET_NO_NEW_PRIVS => Ok(0u64.into()),
@@ -116,6 +116,54 @@ fn affinity(t: &Thread, a: Args) -> Result<Answer> {
     Ok(n.into())
 }
 
+fn execute(t: &mut Thread, path: u64, arguments: u64, environment: u64) -> Result<Answer> {
+    let path = String::from_utf8_lossy(&user::text(path)?).into_owned();
+    execute_path(t, path, arguments, environment)
+}
+
+fn execute_path(t: &mut Thread, path: String, arguments: u64, environment: u64) -> Result<Answer> {
+    Ok(crate::fork::execute(t, path, arguments, environment)?.map_or(Answer::Done, Answer::Exit))
+}
+
+/// `wait4`. What the child has used is not known.
+fn wait(t: &Thread, a: Args) -> Result<Answer> {
+    let Some((pid, status)) = t.os().wait_child(a[0] as i32, a[2] as i32)? else { return Ok(0u64.into()) };
+    if a[1] != 0 {
+        user::write(a[1], status)?;
+    }
+    if a[3] != 0 {
+        t.put_longs(a[3], [0i64; 18])?;
+    }
+    Ok(pid.into())
+}
+
+/// `waitid`.
+fn wait_with_details(t: &Thread, a: Args) -> Result<Answer> {
+    const P_ALL: u64 = 0;
+    const P_PID: u64 = 1;
+    const CLD_EXITED: i32 = 1;
+    const CLD_KILLED: i32 = 2;
+    let which = match a[0] {
+        P_ALL => -1,
+        P_PID => a[1] as i32,
+        _ => return Err(Errno::EINVAL),
+    };
+    let ended = t.os().wait_child(which, a[3] as i32)?;
+    if a[2] != 0 {
+        let mut b = [0i32; 32];
+        if let Some((pid, status)) = ended {
+            let (code, value) =
+                if status & 0x7f == 0 { (CLD_EXITED, status >> 8) } else { (CLD_KILLED, status & 0x7f) };
+            (b[0], b[2]) = (crate::signal::SIGCHLD, code);
+            // With 64 bits, the part behind the first three numbers begins at the next multiple of 8.
+            let at = if t.abi().is_wide() { 4 } else { 3 };
+            (b[at], b[at + 1], b[at + 2]) = (pid, t.os().getuid() as i32, value);
+        }
+        user::write(a[2], b)?;
+    }
+    Ok(0u64.into())
+}
+
 pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
     let os = t.os().clone();
     let id = os.identity().clone();
@@ -134,7 +182,8 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             }
             91 => Err(Errno::EPERM),
             92 => Ok(0u64.into()),
-            95 | 260 => Err(Errno::ECHILD),
+            95 => wait_with_details(t, a),
+            260 => wait(t, a),
             118 | 119 => {
                 if own(i(0)) {
                     Ok(0u64.into())
@@ -187,7 +236,14 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             }
             154 => Ok(0u64.into()),
             155 | 156 => Ok(id.ppid.into()),
-            157 => Err(Errno::EPERM),
+            // The first process of an app leads a session already.
+            157 => {
+                if os.is_child() {
+                    Ok(id.pid.into())
+                } else {
+                    Err(Errno::EPERM)
+                }
+            }
             158 => {
                 if a[0] != 0 {
                     if (i(0) as usize) < id.groups.len() {
@@ -280,9 +336,10 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 _ => Err(Errno::EINVAL),
             },
             117 => Err(Errno::EPERM),
-            221 | 281 => {
-                t.process().note_missing("execve");
-                Err(Errno::EACCES)
+            221 => execute(t, a[0], a[1], a[2]),
+            281 => {
+                let path = super::files::path_at(t, i(0), a[1], a[4] as i32)?;
+                execute_path(t, path, a[2], a[3])
             }
             51 | 161 | 162 | 170 | 171 | 104..=106 => Err(Errno::EPERM),
             _ => not_here(),

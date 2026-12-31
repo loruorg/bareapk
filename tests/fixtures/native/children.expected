@@ -1,0 +1,30 @@
+  flower has 4 arguments, the last is '', ROSE is red
+show: exit 3
+  parent 1, number 1
+family: exit 0
+  renamed is the same process: 1
+again: exit 6
+  a thread goes on without the main thread
+threads: exit 0
+crash: signal 6
+fork: exit 5, the parent has 1
+vfork: exit 21
+  works in /
+folder: exit 0, errno 0
+  works in /proc
+moved: exit 0, the parent is still in /
+no program: 1, a folder: 1
+  kept 1, closed 1
+files: exit 0
+piped:  reads tulips
+the end: 0, exit 0
+twice: exit 0
+grandchild:1 nobody
+runs:  sleeps
+ready: 0, there: 0
+details: 1 1 1 15
+then: 1, signal 15
+gone: 1 1
+  ignored 1, handled 0, blocked 1
+masks: exit 0
+heard: 1

@@ -1,0 +1,177 @@
+# Projects, issues and merge requests of a GitLab server.
+apk com.gitlab.terrakok.gitfox_609.apk
+sha256 11d586a3d02e992bf42ddc33f4281d51911e569af0d800a9d019402624212e8e
+
+serve https://gitlab.com/terrakok/gitlab-client/raw/develop/PrivacyPolicy.txt text/plain
+| Nothing is kept.
+serve https://gitlab.example.org/api/v4/user application/json
+| {"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe","email":"zoe@example.org","created_at":"2026-01-02T03:04:05.000Z","is_admin":false,"bio":"","location":"","skype":"","linkedin":"","twitter":"","website_url":"","organization":"","last_sign_in_at":"2026-01-02T03:04:05.000Z","confirmed_at":"2026-01-02T03:04:05.000Z","color_scheme_id":1,"projects_limit":10,"current_sign_in_at":"2026-01-02T03:04:05.000Z","identities":[],"can_create_group":true,"can_create_project":true,"two_factor_enabled":false,"external":false}
+serve https://gitlab.example.org/api/v4/users/4 application/json
+| {"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe","email":"zoe@example.org","created_at":"2026-01-02T03:04:05.000Z","is_admin":false,"bio":"","location":"","skype":"","linkedin":"","twitter":"","website_url":"","organization":"","last_sign_in_at":"2026-01-02T03:04:05.000Z","confirmed_at":"2026-01-02T03:04:05.000Z","color_scheme_id":1,"projects_limit":10,"current_sign_in_at":"2026-01-02T03:04:05.000Z","identities":[],"can_create_group":true,"can_create_project":true,"two_factor_enabled":false,"external":false}
+serve https://gitlab.example.org/api/v4/projects?page=1 application/json
+| [{"id":7,"description":"Seeds and beds","default_branch":"main","visibility":"public","ssh_url_to_repo":"git@example.org:zoe/garden.git","http_url_to_repo":"https://gitlab.example.org/zoe/garden.git","web_url":"https://gitlab.example.org/zoe/garden","name":"Garden","name_with_namespace":"Zoë / Garden","path":"garden","path_with_namespace":"zoe/garden","issues_enabled":true,"open_issues_count":1,"merge_requests_enabled":true,"jobs_enabled":true,"wiki_enabled":true,"snippets_enabled":false,"container_registry_enabled":false,"created_at":"2026-01-02T03:04:05.000Z","last_activity_at":"2026-01-02T03:04:05.000Z","creator_id":4,"namespace":{"id":4,"name":"Zoë","path":"zoe","kind":"user","full_path":"zoe"},"archived":false,"avatar_url":null,"shared_runners_enabled":true,"forks_count":3,"star_count":12,"readme_url":"https://gitlab.example.org/zoe/garden/blob/main/README.md"}]
+serve https://gitlab.example.org/api/v4/projects application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7 application/json
+| {"id":7,"description":"Seeds and beds","default_branch":"main","visibility":"public","ssh_url_to_repo":"git@example.org:zoe/garden.git","http_url_to_repo":"https://gitlab.example.org/zoe/garden.git","web_url":"https://gitlab.example.org/zoe/garden","name":"Garden","name_with_namespace":"Zoë / Garden","path":"garden","path_with_namespace":"zoe/garden","issues_enabled":true,"open_issues_count":1,"merge_requests_enabled":true,"jobs_enabled":true,"wiki_enabled":true,"snippets_enabled":false,"container_registry_enabled":false,"created_at":"2026-01-02T03:04:05.000Z","last_activity_at":"2026-01-02T03:04:05.000Z","creator_id":4,"namespace":{"id":4,"name":"Zoë","path":"zoe","kind":"user","full_path":"zoe"},"archived":false,"avatar_url":null,"shared_runners_enabled":true,"forks_count":3,"star_count":12,"readme_url":"https://gitlab.example.org/zoe/garden/blob/main/README.md"}
+serve https://gitlab.example.org/api/v4/events?page=1 application/json
+| [{"project_id":7,"action_name":"pushed to","target_id":null,"target_iid":null,"target_type":null,"author_id":4,"target_title":null,"created_at":"2026-01-02T03:04:05.000Z","author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"author_username":"zoe","push_data":{"commit_count":1,"action":"pushed","ref_type":"branch","commit_from":"7777","commit_to":"8888","ref":"main","commit_title":"Sow the seeds"}}]
+serve https://gitlab.example.org/api/v4/events application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/events?page=1 application/json
+| [{"project_id":7,"action_name":"pushed to","target_id":null,"target_iid":null,"target_type":null,"author_id":4,"target_title":null,"created_at":"2026-01-02T03:04:05.000Z","author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"author_username":"zoe","push_data":{"commit_count":1,"action":"pushed","ref_type":"branch","commit_from":"7777","commit_to":"8888","ref":"main","commit_title":"Sow the seeds"}}]
+serve https://gitlab.example.org/api/v4/projects/7/events application/json
+| []
+serve https://gitlab.example.org/api/v4/issues?page=1 application/json
+| [{"id":70,"iid":1,"project_id":7,"title":"Water the roses","description":"Every **morning** at seven.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","closed_at":null,"labels":["plants"],"milestone":null,"assignees":[{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"}],"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"user_notes_count":1,"upvotes":0,"downvotes":0,"due_date":null,"confidential":false,"web_url":"https://gitlab.example.org/zoe/garden/issues/1","subscribed":true,"weight":null,"discussion_locked":false,"time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"}}]
+serve https://gitlab.example.org/api/v4/issues application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/issues?page=1 application/json
+| [{"id":70,"iid":1,"project_id":7,"title":"Water the roses","description":"Every **morning** at seven.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","closed_at":null,"labels":["plants"],"milestone":null,"assignees":[{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"}],"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"user_notes_count":1,"upvotes":0,"downvotes":0,"due_date":null,"confidential":false,"web_url":"https://gitlab.example.org/zoe/garden/issues/1","subscribed":true,"weight":null,"discussion_locked":false,"time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"}}]
+serve https://gitlab.example.org/api/v4/projects/7/issues application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/issues/1 application/json
+| {"id":70,"iid":1,"project_id":7,"title":"Water the roses","description":"Every **morning** at seven.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","closed_at":null,"labels":["plants"],"milestone":null,"assignees":[{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"}],"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"user_notes_count":1,"upvotes":0,"downvotes":0,"due_date":null,"confidential":false,"web_url":"https://gitlab.example.org/zoe/garden/issues/1","subscribed":true,"weight":null,"discussion_locked":false,"time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"}}
+serve https://gitlab.example.org/api/v4/projects/7/issues/1/notes?page=1 application/json
+| [{"id":9,"body":"The can is in the shed.","author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","system":false,"noteable_id":70,"noteable_type":"Issue","noteable_iid":1}]
+serve https://gitlab.example.org/api/v4/projects/7/issues/1/notes application/json
+| []
+serve https://gitlab.example.org/api/v4/merge_requests?page=1 application/json
+| [{"id":50,"iid":2,"project_id":7,"title":"Add tulips","description":"Red and yellow ones.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","target_branch":"main","source_branch":"tulips","upvotes":0,"downvotes":0,"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":null,"source_project_id":7,"target_project_id":7,"labels":[],"work_in_progress":false,"milestone":null,"merge_when_pipeline_succeeds":false,"merge_status":"can_be_merged","sha":"8888","merge_commit_sha":null,"user_notes_count":0,"should_remove_source_branch":null,"force_remove_source_branch":false,"web_url":"https://gitlab.example.org/zoe/garden/merge_requests/2","time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"},"squash":false,"discussion_locked":false,"changes_count":"1"}]
+serve https://gitlab.example.org/api/v4/merge_requests application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests?page=1 application/json
+| [{"id":50,"iid":2,"project_id":7,"title":"Add tulips","description":"Red and yellow ones.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","target_branch":"main","source_branch":"tulips","upvotes":0,"downvotes":0,"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":null,"source_project_id":7,"target_project_id":7,"labels":[],"work_in_progress":false,"milestone":null,"merge_when_pipeline_succeeds":false,"merge_status":"can_be_merged","sha":"8888","merge_commit_sha":null,"user_notes_count":0,"should_remove_source_branch":null,"force_remove_source_branch":false,"web_url":"https://gitlab.example.org/zoe/garden/merge_requests/2","time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"},"squash":false,"discussion_locked":false,"changes_count":"1"}]
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2 application/json
+| {"id":50,"iid":2,"project_id":7,"title":"Add tulips","description":"Red and yellow ones.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","target_branch":"main","source_branch":"tulips","upvotes":0,"downvotes":0,"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":null,"source_project_id":7,"target_project_id":7,"labels":[],"work_in_progress":false,"milestone":null,"merge_when_pipeline_succeeds":false,"merge_status":"can_be_merged","sha":"8888","merge_commit_sha":null,"user_notes_count":0,"should_remove_source_branch":null,"force_remove_source_branch":false,"web_url":"https://gitlab.example.org/zoe/garden/merge_requests/2","time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"},"squash":false,"discussion_locked":false,"changes_count":"1"}
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/notes?page=1 application/json
+| [{"id":9,"body":"The can is in the shed.","author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","system":false,"noteable_id":70,"noteable_type":"Issue","noteable_iid":1}]
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/notes application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/changes application/json
+| {"id":50,"iid":2,"project_id":7,"title":"Add tulips","description":"Red and yellow ones.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","target_branch":"main","source_branch":"tulips","upvotes":0,"downvotes":0,"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":null,"source_project_id":7,"target_project_id":7,"labels":[],"work_in_progress":false,"milestone":null,"merge_when_pipeline_succeeds":false,"merge_status":"can_be_merged","sha":"8888","merge_commit_sha":null,"user_notes_count":0,"should_remove_source_branch":null,"force_remove_source_branch":false,"web_url":"https://gitlab.example.org/zoe/garden/merge_requests/2","time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"},"squash":false,"discussion_locked":false,"changes_count":"1","changes":[{"old_path":"beds.txt","new_path":"beds.txt","a_mode":"100644","b_mode":"100644","diff":"@@ -1 +1,2 @@\n roses\n+tulips\n","new_file":false,"renamed_file":false,"deleted_file":false}]}
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/commits?page=1 application/json
+| [{"id":"8888","short_id":"8888","title":"Sow the seeds","created_at":"2026-01-02T03:04:05.000Z","parent_ids":["7777"],"message":"Sow the seeds","author_name":"Zoë Field","author_email":"zoe@example.org","authored_date":"2026-01-02T03:04:05.000Z","committer_name":"Zoë Field","committer_email":"zoe@example.org","committed_date":"2026-01-02T03:04:05.000Z"}]
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/commits application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/participants?page=1 application/json
+| [{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"}]
+serve https://gitlab.example.org/api/v4/projects/7/merge_requests/2/participants application/json
+| []
+serve https://gitlab.example.org/api/v4/todos?page=1 application/json
+| [{"id":5,"project":{"id":7,"name":"Garden","name_with_namespace":"Zoë / Garden","path":"garden","path_with_namespace":"zoe/garden"},"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"action_name":"assigned","target_type":"Issue","target":{"id":70,"iid":1,"project_id":7,"title":"Water the roses","description":"Every **morning** at seven.","state":"opened","created_at":"2026-01-02T03:04:05.000Z","updated_at":"2026-01-02T03:04:05.000Z","closed_at":null,"labels":["plants"],"milestone":null,"assignees":[{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"}],"author":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"assignee":{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe"},"user_notes_count":1,"upvotes":0,"downvotes":0,"due_date":null,"confidential":false,"web_url":"https://gitlab.example.org/zoe/garden/issues/1","subscribed":true,"weight":null,"discussion_locked":false,"time_stats":{"time_estimate":3600,"total_time_spent":1800,"human_time_estimate":"1h","human_total_time_spent":"30m"}},"target_url":"https://gitlab.example.org/zoe/garden/issues/1","body":"Water the roses","state":"pending","created_at":"2026-01-02T03:04:05.000Z"}]
+serve https://gitlab.example.org/api/v4/todos application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/labels?page=1 application/json
+| [{"id":3,"name":"plants","color":"#227722","description":"Green things","open_issues_count":1,"closed_issues_count":0,"open_merge_requests_count":0,"subscribed":false,"priority":null}]
+serve https://gitlab.example.org/api/v4/projects/7/labels application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/members?page=1 application/json
+| [{"id":4,"name":"Zoë Field","username":"zoe","state":"active","avatar_url":null,"web_url":"https://gitlab.example.org/zoe","access_level":50,"expires_at":null}]
+serve https://gitlab.example.org/api/v4/projects/7/members application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/milestones?page=1 application/json
+| [{"id":6,"iid":1,"project_id":7,"title":"Spring","description":"First flowers","start_date":"2026-03-01","due_date":"2026-05-31","state":"active","updated_at":"2026-01-02T03:04:05.000Z","created_at":"2026-01-02T03:04:05.000Z","web_url":"https://gitlab.example.org/m/1"}]
+serve https://gitlab.example.org/api/v4/projects/7/milestones application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/repository/branches/ application/json
+| [{"name":"main","merged":false,"protected":true,"default":true,"developers_can_push":false,"developers_can_merge":false,"can_push":true,"commit":{"id":"8888","short_id":"8888","title":"Sow the seeds","created_at":"2026-01-02T03:04:05.000Z","parent_ids":["7777"],"message":"Sow the seeds","author_name":"Zoë Field","author_email":"zoe@example.org","authored_date":"2026-01-02T03:04:05.000Z","committer_name":"Zoë Field","committer_email":"zoe@example.org","committed_date":"2026-01-02T03:04:05.000Z"}}]
+serve https://gitlab.example.org/api/v4/projects/7/repository/tree?page=1 application/json
+| [{"id":"1111","name":"README.md","type":"blob","path":"README.md","mode":"100644"}]
+serve https://gitlab.example.org/api/v4/projects/7/repository/tree application/json
+| []
+serve https://gitlab.example.org/api/v4/projects/7/repository/files/README.md application/json
+| {"file_name":"README.md","file_path":"README.md","size":39,"encoding":"base64","content":"IyBHYXJkZW4KCkhvdyB0aGUgKmJlZHMqIGFyZSBsYWlkIG91dC4K","content_sha256":"","ref":"main","blob_id":"1111","commit_id":"8888","last_commit_id":"8888"}
+serve https://gitlab.example.org/api/v4/projects/7/repository/commits/8888 application/json
+| {"id":"8888","short_id":"8888","title":"Sow the seeds","created_at":"2026-01-02T03:04:05.000Z","parent_ids":["7777"],"message":"Sow the seeds","author_name":"Zoë Field","author_email":"zoe@example.org","authored_date":"2026-01-02T03:04:05.000Z","committer_name":"Zoë Field","committer_email":"zoe@example.org","committed_date":"2026-01-02T03:04:05.000Z"}
+serve https://gitlab.example.org/api/v4/projects/7/repository/commits/8888/diff application/json
+| [{"old_path":"beds.txt","new_path":"beds.txt","a_mode":"100644","b_mode":"100644","diff":"@@ -1 +1,2 @@\n roses\n+tulips\n","new_file":false,"renamed_file":false,"deleted_file":false}]
+
+> start
+> wait_for {"selector":"text~=Nothing is kept","timeout_ms":10000}
+> tap text=OK
+> tap text=CUSTOM SERVER
+> clear id=serverPathValue
+> type_text {"selector":"id=serverPathValue","text":"https://gitlab.example.org/"}
+> type_text {"selector":"id=privateTokenValue","text":"token-1"}
+> tap id=loginButton
+> wait_for {"selector":"text=Sow the seeds","timeout_ms":10000}
+> requests
+< GET https://gitlab.example.org/api/v4/user
+> picture main
+
+# An issue: its text, its data and its comments.
+> tap text=Issues
+> tap text=Water the roses
+> wait_for text~=Every morning at seven
+> picture issue
+> tap desc=Info
+> wait_for text=plants
+> tap desc=Discussion
+> wait_for text=The can is in the shed.
+> press_key back
+> tap desc=Assigned
+> wait_for text=ASSIGNED
+
+# A merge request: the commits and the changed lines.
+> tap text=Merge Requests
+> tap text=Add tulips
+> wait_for text=Red and yellow ones.
+> tap desc=Commits
+> wait_for text=Sow the seeds
+> tap desc=Discussion
+> wait_for text=The can is in the shed.
+> tap desc=Changes
+> wait_for text~=tulips
+> picture changes
+> press_key back
+> tap text=Todos
+> wait_for text~=You assigned issue
+> picture todos
+
+# A project: its read me, labels, milestones, members and files.
+> tap class=ImageButton
+> wait_for text=https://gitlab.example.org/
+> picture drawer
+> tap text=Projects
+> tap text=Zoë / Garden
+> wait_for text~=How the beds are laid out
+> picture project
+> tap desc=Labels
+> wait_for text=Green things
+> tap desc=Milestones
+> wait_for text=Spring
+> tap desc=Members
+> wait_for text~=Zoë Field
+> tap desc=Files
+> tap text=README.md
+> wait_for text~=How the
+> picture file
+> press_key back
+> press_key back
+> press_key back
+> wait_for text=Projects
+
+# The account stays.
+> stop
+> start
+> wait_for {"selector":"text=Sow the seeds","timeout_ms":10000}
+
+> rotate landscape
+> wait_for text=Sow the seeds
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Sow the seeds
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Sow the seeds
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Sow the seeds
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Sow the seeds
