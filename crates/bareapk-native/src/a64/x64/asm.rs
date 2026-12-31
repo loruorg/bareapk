@@ -271,10 +271,6 @@ impl Asm {
 
     /// Loads an address of the guest. One near the library of the code counts from its start.
     pub fn mov_guest(&mut self, to: u8, v: u64) {
-        if v >> 32 == 0 && self.library.is_some_and(|(at, _)| at >> 32 == 0) {
-            // A file belongs to one address of such a library.
-            return self.mov_imm(to, v);
-        }
         let from = self.library.and_then(|(at, slot)| {
             let distance = i32::try_from(v.wrapping_sub(at) as i64).ok()?;
             Some((slot, distance))
