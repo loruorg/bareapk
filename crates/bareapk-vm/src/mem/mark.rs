@@ -7,7 +7,7 @@ use super::changed::changed;
 use super::heap::{Bits, Found, Heap};
 use super::space::{CARD_SHIFT, CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use crate::class::flag;
-use crate::interp::frame::{CALLED, ENTRY, Frame};
+use crate::interp::frame::{CALLED, ENTRY, Frame, MACHINE};
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::thread::NATIVE;
 use crate::{Env, Vm};
@@ -322,8 +322,9 @@ impl<'a> Marker<'a> {
         while let Some(f) = unsafe { frame.as_ref() } {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
-            // class. Without any, the younger one has its own copies.
-            called = !f.is_anchor() && f.flags.get() & ENTRY == 0;
+            // class. Without any, the younger one has its own copies. A native method that machine code calls says nothing
+            // about host code, and an activation that waits for machine code has its own mark.
+            called = !f.is_anchor() && f.flags.get() & (ENTRY | MACHINE) == 0;
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);
