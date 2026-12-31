@@ -78,6 +78,13 @@ pub(crate) fn array<T>(
     refs.to_array(env.find_class(class)?)
 }
 
+/// Gives an exception that nobody caught to the handlers of this thread: that of the app, which can show a report, and that
+/// of the platform, which writes the log and ends the process.
+pub(crate) fn dispatch_uncaught(env: &Env, error: Ref) -> Result<(), Thrown> {
+    let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
+    env.call(thread, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V", (error,))
+}
+
 /// Adds to a `java.util.List`.
 pub(crate) fn add(env: &Env, list: Ref, item: Ref) -> Result<(), Thrown> {
     env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (item,)).map(drop)

@@ -352,7 +352,16 @@ fn main_thread(start: Start) {
         Ok(()) => ExitReason::Finished { code: 0 },
         // Another process has taken the place of this one, or nobody has the app any more.
         Err(_) if env.vm().is_over() => return,
-        Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
+        Err(thrown) => {
+            let error = env.catch(thrown);
+            let trace = env.describe(error);
+            let told = crate::java::dispatch_uncaught(&env, error);
+            if env.vm().is_over() {
+                return;
+            }
+            env.ignore(told);
+            ExitReason::Crashed { trace }
+        }
     };
     session.end(reason);
 }
