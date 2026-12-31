@@ -500,6 +500,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
           (error) => running.fail(error),
         );
       } catch (error) {
+        isTold = true;
         crew.end();
         sound.stop();
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
