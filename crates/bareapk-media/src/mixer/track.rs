@@ -17,6 +17,8 @@ use crate::pcm::{Sample, two_channels};
 const PATIENCE: Duration = Duration::from_secs(1);
 /// Sound that an app may give beside its buffer while the track plays, in milliseconds: at first, and when it was late.
 const SPARE: (u32, u32) = (20, 80);
+/// A sound that begins with less than half of its buffer waits so long for more.
+const BEGIN: Duration = Duration::from_millis(20);
 /// A silence of this length is a gap in the sound. After a longer one another sound begins.
 const GAP: Duration = Duration::from_millis(200);
 
@@ -166,6 +168,10 @@ pub(super) struct State {
     is_ahead: bool,
     /// Frames that must be there before the sound begins.
     threshold: usize,
+    /// The sound begins with less than the threshold after a short time.
+    begins_soon: bool,
+    /// Since when there are frames for a sound that has not begun.
+    waits: Option<Instant>,
     started: bool,
     /// Old frames that have played since the last start.
     played: u64,
@@ -281,6 +287,8 @@ impl Track {
             spare: first,
             is_ahead: false,
             threshold: capacity,
+            begins_soon: false,
+            waits: None,
             started: false,
             played: 0,
             marker: None,
@@ -353,7 +361,7 @@ impl Track {
                 s.started = false;
             }
             // The time of a sound from before a pause says nothing about the sound that comes now.
-            (s.stamp, s.starved) = (None, None);
+            (s.stamp, s.starved, s.waits) = (None, None, None);
             // The first sound has its volume at once.
             s.heard = s.volume;
             s.status = Status::Playing;
@@ -570,6 +578,14 @@ impl Track {
         s.limit
     }
 
+    /// For an app that does not fill its buffer first: the sound begins with half of the buffer, or with less after a short time. The
+    /// first frames alone would make a gap when the next ones are a little late.
+    pub fn begin_soon(&self) {
+        let mut s = self.state.lock();
+        s.threshold = (s.limit / 2).max(1);
+        s.begins_soon = true;
+    }
+
     pub fn threshold(&self) -> usize {
         self.state.lock().threshold
     }
@@ -632,8 +648,13 @@ impl Track {
             let clip = matches!(s.source.data, Data::Clip(_));
             if !s.started && !draining && !clip && s.source.ready() < s.threshold {
                 s.starved.get_or_insert(now);
-                return;
+                let has_waited =
+                    s.source.ready() > 0 && now.duration_since(*s.waits.get_or_insert(now)) >= BEGIN;
+                if !s.begins_soon || !has_waited {
+                    return;
+                }
             }
+            s.waits = None;
             (s.started, s.is_heard) = (true, to.heard);
             let step = f64::from(s.rate) * f64::from(s.pitch) / f64::from(RATE);
             let change = f64::from(s.speed / s.pitch);

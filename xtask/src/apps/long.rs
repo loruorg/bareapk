@@ -30,19 +30,24 @@ pub struct Busy {
     /// How many looks have found an app that rests in spite of the touches.
     still: usize,
     starts: usize,
+    /// The app has closed itself each time before the end.
+    closes: bool,
     /// Memory after a third of the time and at the end, in MB.
     memory: [u64; 2],
 }
 
 impl Busy {
-    /// Whether the app has rested so much that the run says little.
+    /// Whether the app has rested so much, or lived so shortly, that the run says little.
     pub fn is_idle(&self) -> bool {
-        self.still * 2 > self.looks
+        self.closes || self.still * 2 > self.looks
     }
 }
 
 impl std::fmt::Display for Busy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.closes {
+            return write!(f, "closes itself, {} times in a row", self.starts);
+        }
         let share = self.still * 100 / self.looks.max(1);
         let rate = self.pictures as f64 / self.seconds.max(0.1);
         let [early, late] = self.memory;
@@ -105,7 +110,8 @@ pub fn run(driver: &mut Driver, name: &str, apk: &Path, own: &Value, time: Durat
             Err(refused) => {
                 let ended = driver.event(from, Duration::from_secs(2), |e| e["event"] == "ended");
                 let end = ended.map_or(Value::Null, |(_, event)| event);
-                if end["reason"] != "stopped" {
+                let closes = end["reason"] == "stopped" || end["reason"] == "finished" && end["code"] == 0;
+                if !closes {
                     let after = begin.elapsed().as_secs_f64();
                     let why = end["trace"].as_str().map_or_else(|| refused.to_string(), str::to_owned);
                     return Err(format!("it has ended after {after:.0} s: {why}"));
@@ -113,7 +119,7 @@ pub fn run(driver: &mut Driver, name: &str, apk: &Path, own: &Value, time: Durat
             }
         }
     }
-    Err(format!("the app has closed itself {STARTS} times"))
+    Ok(Busy { starts: STARTS, closes: true, ..Busy::default() })
 }
 
 fn keep_busy(driver: &mut Driver, app: &str, touches: &mut Touches, time: Duration) -> Result<Busy, Refused> {
@@ -181,10 +187,20 @@ mod tests {
 
     #[test]
     fn an_app_that_stands_still_proves_nothing() {
-        let busy =
-            Busy { seconds: 130.0, pictures: 7800, looks: 260, still: 13, starts: 1, memory: [80, 82] };
+        let busy = Busy {
+            seconds: 130.0,
+            pictures: 7800,
+            looks: 260,
+            still: 13,
+            starts: 1,
+            closes: false,
+            memory: [80, 82],
+        };
         assert!(!busy.is_idle());
         assert_eq!(busy.to_string(), "130 s, 60 pictures/s, still for 5 %, 80 to 82 MB");
         assert!(Busy { still: 131, ..busy }.is_idle());
+        let closed = Busy { starts: 4, closes: true, ..Busy::default() };
+        assert!(closed.is_idle());
+        assert_eq!(closed.to_string(), "closes itself, 4 times in a row");
     }
 }

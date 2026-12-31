@@ -1,8 +1,9 @@
 /** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
 
 import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
+import { checkApk } from "./apk.ts";
 import { atOnce, download, type Parts } from "./download.ts";
-import { crashOf, errorOf, type Failure } from "./ends.ts";
+import { crashOf, errorOf, type Failure, stopped } from "./ends.ts";
 import type { Area, Field } from "./field.ts";
 import { type GlPage, openGl } from "./gl/page.ts";
 import type { Failed } from "./gl/shared.ts";
@@ -204,7 +205,7 @@ class Running implements Session {
       },
     );
     const memory = this.#machine.kit.memory;
-    this.#gl = openGl(under, memory, (why) => this.#failGl(why));
+    this.#gl = openGl(under, memory, { fail: (why) => this.#failGl(why), seen: () => this.#checkFirst() });
     // An app can turn the device, and then its picture has another shape than the canvas.
     canvas.style.objectFit = "contain";
     this.#screen = Screen.of(canvas);
@@ -243,7 +244,9 @@ class Running implements Session {
   }
 
   #failGl(why: Failed): void {
-    this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : broken(why.text));
+    if (why.type === "missing") this.#finish(new EngineError("needs", "WebGL 2"));
+    else if (why.type === "unseen") this.#finish(new EngineError("picture", "OpenGL"));
+    else this.#finish(broken(why.text));
   }
 
   /** Loads files that the app will need, while the visitor looks at its first picture. */
@@ -311,7 +314,7 @@ class Running implements Session {
   }
 
   #checkFirst(): void {
-    if (this.#picture && this.#isShown && this.#hasName) this.#tellFirst();
+    if (this.#picture && this.#isShown && this.#hasName && this.#gl.isComplete()) this.#tellFirst();
   }
 
   #hear(message: FromSession, step: () => void): void {
@@ -375,8 +378,11 @@ class Running implements Session {
     }
     // Those before the last one were caught.
     const panic = [...this.#errors.matchAll(/panicked at [^\n]*\n([^\n]+)/g)].at(-1)?.[1];
-    const [line = ""] = (end.type === "crash" ? end.text : "").split("\n");
-    this.#finish(new EngineError(/memory/i.test(line) ? "memory" : "crash", panic ?? (line || "the engine stopped")));
+    const text = end.type === "crash" ? end.text : "";
+    if (text) console.warn(text);
+    const [lack] = /memory allocation of \d+ bytes failed/.exec(this.#errors) ?? [];
+    const reason = lack ?? panic ?? (text.split("\n")[0] || "the engine stopped");
+    this.#finish(stopped(reason));
   }
 
   #followSize(): void {
@@ -417,6 +423,9 @@ function missing(): Missing[] {
   return out;
 }
 
+/** The last start on each canvas. A new one ends it, because a canvas shows one app. */
+const turns = new WeakMap<HTMLCanvasElement, AbortController>();
+
 /** Gets each message of the program as it comes, with the bytes that belong to it. */
 export type Hear = (text: string, payload: Uint8Array) => void;
 
@@ -429,8 +438,12 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
     missing,
     size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
     async start(options) {
-      const { apk, onProgress, signal } = options;
-      signal.throwIfAborted();
+      const { apk, canvas, onProgress } = options;
+      options.signal.throwIfAborted();
+      const turn = new AbortController();
+      const signal = AbortSignal.any([options.signal, turn.signal]);
+      turns.get(canvas)?.abort(new DOMException("another app starts in its place", "AbortError"));
+      turns.set(canvas, turn);
       // This is still in the click of the visitor.
       const sound = new Sound();
       let steps = 0;
@@ -441,6 +454,13 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
         steps++;
         if (isHere) tellSteps();
       };
+      if (apk instanceof File) {
+        await checkApk(apk).catch((error) => {
+          sound.stop();
+          throw error;
+        });
+        signal.throwIfAborted();
+      }
       const crew = new Crew(WORKERS);
       let running: Running;
       try {
@@ -464,6 +484,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
         throw error;
       }
       const stop = () => void running.stop();
+      turn.signal.addEventListener("abort", stop, { once: true });
       signal.addEventListener("abort", stop, { once: true });
       const end = await Promise.race([running.first, running.ended]);
       signal.removeEventListener("abort", stop);

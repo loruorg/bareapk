@@ -82,6 +82,9 @@ public class Programs extends Activity {
         log("file " + file.length() + " " + redirected.getInputStream().getClass().getSimpleName());
         Process prop = Runtime.getRuntime().exec("getprop ro.build.version.sdk");
         log("sdk " + read(prop.getInputStream()));
+        // The library of this app is a program as well.
+        Process own = new ProcessBuilder(getApplicationInfo().nativeLibraryDir + "/libprograms.so").start();
+        log("own " + read(own.getInputStream()) + " err " + read(own.getErrorStream()) + " code " + own.waitFor());
         device();
     }
 

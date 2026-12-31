@@ -25,6 +25,8 @@ export const missingText = (missing: Missing[]) => {
   return `This browser cannot run the app here, because it lacks ${list}. A current Chrome, Edge, Firefox or Safari can.`;
 };
 
+export const fileText = "Let go, and it runs here. The file stays in this browser.";
+
 /** What happened, and what the visitor can do. `app` is the name of the app or of the file. */
 export function errorText({ kind, detail }: EngineError, app: string): string {
   switch (kind) {
@@ -33,12 +35,15 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
     case "memory":
       return `This browser has too little memory left for ${app}. Close other tabs and try again.`;
     case "apk":
-      return `${app} is no APK, or it is damaged (${detail}).`;
+      return `${app} cannot run: ${detail}.`;
     case "needs":
       if (detail === "WebGL 2")
         return `${app} needs WebGL 2, and this browser gave none. Look for hardware acceleration in its settings.`;
-      return `${app} needs ${detail}, which BareAPK does not have in a browser. Installed on a computer it can do more.`;
+      if (detail === "a newer Android") return `${app} needs a newer Android than the one here.`;
+      return `${app} needs ${detail}. BareAPK has that on a computer, but not in a browser.`;
+    case "picture":
+      return `${app} runs, but this browser shows nothing of its 3D graphics.`;
     case "crash":
-      return `${app} stopped with an error: ${detail}.`;
+      return `${app} stopped with an error (${detail}).`;
   }
 }

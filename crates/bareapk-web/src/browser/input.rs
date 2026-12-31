@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -275,7 +276,16 @@ impl Core {
         let text = format!("{guard}{}", script.text);
         let params = json!({ "expression": text, "returnByValue": true, "userGesture": true });
         let me = self.me.clone();
+        self.state.lock().unfinished += 1;
         place.ask("Runtime.evaluate", params, move |outcome| {
+            if let Some(me) = me.upgrade() {
+                let mut state = me.state.lock();
+                state.unfinished = state.unfinished.saturating_sub(1);
+                if state.unfinished == 0 {
+                    // Without a sender, nobody waits any more.
+                    state.when_finished = None;
+                }
+            }
             let is_early =
                 outcome.as_ref().is_ok_and(|o| o["exceptionDetails"]["exception"]["value"] == *key);
             if is_early && let Some(me) = me.upgrade() {
@@ -286,6 +296,23 @@ impl Core {
             let value = outcome.ok().filter(|o| o["exceptionDetails"].is_null());
             reply(value.map_or("null".into(), |o| values::as_result(&o["result"]["value"])));
         });
+    }
+
+    /// Lets the page finish the scripts that came before another document. The browser can bring that one in the middle of them,
+    /// and their messages would never come. This waits, on the thread that may.
+    pub(super) fn finish_scripts(&self) {
+        let finished = {
+            let mut state = self.state.lock();
+            if state.unfinished == 0 {
+                return;
+            }
+            let (tell, finished) = channel::<()>();
+            state.when_finished = Some(tell);
+            finished
+        };
+        // A question to the page would not do: it answers in the middle of a script that waits for the embedder. And a page
+        // that hangs does not hold up the next one for longer.
+        let _ = finished.recv_timeout(LIMIT);
     }
 
     pub(super) fn send_input(&self, place: &Place, input: Input) {

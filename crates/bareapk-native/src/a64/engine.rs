@@ -445,7 +445,7 @@ impl Engine {
                 known.targets.clear();
             }
             let pc = cpu.pc;
-            let mut target = *known.targets.at(pc);
+            let mut target = *known.targets.at(shared.guest, pc);
             if target.pc != pc {
                 let mut entry = code.find(pc);
                 if entry.is_none() {
@@ -475,7 +475,7 @@ impl Engine {
                     }
                 };
                 target = Target { pc, entry };
-                *known.targets.at(pc) = target;
+                *known.targets.at(shared.guest, pc) = target;
             }
             let why = match guarded(|| code.enter(cpu, target.entry, &known.targets), reason::LOOKUP) {
                 Ok(why) => why,

@@ -145,11 +145,11 @@ jobs:
       # have the main package, the others are of no use.
       - id: main
         run: |
-          code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/bareapk)
+          code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/@bareapk%2fbareapk)
           case $code in
             200) echo "is_there=true" >> "$GITHUB_OUTPUT" ;;
-            404) echo "::notice::npm does not have the package bareapk, so nothing goes there" ;;
-            *) echo "::error::npm answers $code for bareapk"; exit 1 ;;
+            404) echo "::notice::npm does not have the package @bareapk/bareapk, so nothing goes there" ;;
+            *) echo "::error::npm answers $code for @bareapk/bareapk"; exit 1 ;;
           esac
       - uses: actions/download-artifact@v8
         if: steps.main.outputs.is_there == 'true'

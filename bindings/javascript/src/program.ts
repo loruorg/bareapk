@@ -4,10 +4,10 @@ import { arch, platform } from "node:process";
 
 const file = platform === "win32" ? "bareapk.exe" : "bareapk";
 
-/** The program of the package for this computer (`bareapk-darwin-arm64` and others). */
+/** The program of the package for this computer (`@bareapk/darwin-arm64` and others). */
 export function bundledProgram(): string | undefined {
   try {
-    const program = createRequire(import.meta.url).resolve(`bareapk-${platform}-${arch}/${file}`);
+    const program = createRequire(import.meta.url).resolve(`@bareapk/${platform}-${arch}/${file}`);
     return existsSync(program) ? program : undefined;
   } catch {
     // The package for this computer is optional, and not every computer has one.

@@ -99,6 +99,7 @@ struct Own {
     environment: Vec<(String, String)>,
     folder: String,
     files: Slots,
+    is_copy: bool,
 }
 
 impl Os {
@@ -119,6 +120,7 @@ impl Os {
             environment: child.environment,
             folder: child.folder.trim_end_matches('/').to_owned(),
             files: Slots::of(files),
+            is_copy: false,
         });
         Ok((os, self.add_child(pid)))
     }
@@ -134,6 +136,7 @@ impl Os {
             environment: self.environment.clone(),
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(true),
+            is_copy: true,
         });
         (os, self.add_child(pid))
     }
@@ -148,6 +151,7 @@ impl Os {
             environment,
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(false),
+            is_copy: false,
         })
     }
 
@@ -156,6 +160,7 @@ impl Os {
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
             is_child: true,
+            is_copy: own.is_copy,
             children: own.children,
             fds: fd::FdTable::new(own.files),
             locks: self.locks.clone(),

@@ -2,27 +2,27 @@
   "isOpen": true,
   "program": {
     "name": "program",
-    "url": "bareapk.cb4955347133.wasm",
-    "size": 24866319,
-    "wire": 5229575,
+    "url": "bareapk.9dccff3c699f.wasm",
+    "size": 24873806,
+    "wire": 5231419,
     "memory": {
       "initial": 256,
       "maximum": 16384
     },
-    "digest": "cb49553471332fe3"
+    "digest": "9dccff3c699fd264"
   },
   "files": [
     {
       "name": "/image/image.json",
-      "url": "image.ede89df7a7e8.json",
-      "size": 951,
-      "wire": 423
+      "url": "image.8c914882af93.json",
+      "size": 1053,
+      "wire": 456
     },
     {
       "name": "/image/framework/libraries.json",
-      "url": "libraries.9e829bedc7d2.json",
-      "size": 465,
-      "wire": 134
+      "url": "libraries.d9a4dac6f96a.json",
+      "size": 524,
+      "wire": 152
     },
     {
       "name": "/image/etc/build.prop",
@@ -5021,6 +5021,13 @@
       "later": true
     },
     {
+      "name": "/image/framework/optional/org.apache.http.legacy.dex",
+      "url": "org-apache-http-legacy.35a63144c116.dex",
+      "size": 440852,
+      "wire": 161394,
+      "later": true
+    },
+    {
       "name": "/image/input/keychars/Virtual.kcm",
       "url": "Virtual.6356265ec24b.kcm",
       "size": 15716,
@@ -5627,50 +5634,56 @@
   ],
   "papers": [
     {
+      "name": "licenses/apache-http.txt",
+      "url": "licenses.3ed4706a7804/apache-http.txt",
+      "size": 10851,
+      "wire": 10851
+    },
+    {
       "name": "licenses/base.txt",
-      "url": "licenses.c900d33becc4/base.txt",
+      "url": "licenses.3ed4706a7804/base.txt",
       "size": 28879,
       "wire": 28879
     },
     {
       "name": "licenses/core-sources.tar.gz",
-      "url": "licenses.c900d33becc4/core-sources.tar.gz",
+      "url": "licenses.3ed4706a7804/core-sources.tar.gz",
       "size": 5373820,
       "wire": 5373820
     },
     {
       "name": "licenses/icu.txt",
-      "url": "licenses.c900d33becc4/icu.txt",
+      "url": "licenses.3ed4706a7804/icu.txt",
       "size": 21001,
       "wire": 21001
     },
     {
       "name": "licenses/libcore.txt",
-      "url": "licenses.c900d33becc4/libcore.txt",
+      "url": "licenses.3ed4706a7804/libcore.txt",
       "size": 427261,
       "wire": 427261
     },
     {
       "name": "licenses/noto.txt",
-      "url": "licenses.c900d33becc4/noto.txt",
+      "url": "licenses.3ed4706a7804/noto.txt",
       "size": 10620,
       "wire": 10620
     },
     {
       "name": "licenses/platform.md",
-      "url": "licenses.c900d33becc4/platform.md",
-      "size": 2820,
-      "wire": 2820
+      "url": "licenses.3ed4706a7804/platform.md",
+      "size": 3048,
+      "wire": 3048
     },
     {
       "name": "licenses/roboto.txt",
-      "url": "licenses.c900d33becc4/roboto.txt",
+      "url": "licenses.3ed4706a7804/roboto.txt",
       "size": 11359,
       "wire": 11359
     },
     {
       "name": "licenses/timezone.txt",
-      "url": "licenses.c900d33becc4/timezone.txt",
+      "url": "licenses.3ed4706a7804/timezone.txt",
       "size": 25750,
       "wire": 25750
     }

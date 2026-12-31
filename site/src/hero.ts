@@ -12,17 +12,27 @@ export async function mountHero() {
   if (!stage) return;
   if (import.meta.env.DEV) Object.assign(window, { peel: stage.peel });
   const demo = document.querySelector<HTMLElement>("#demo");
-  if (demo && (await runs(demo, stage))) return;
+  if (demo && (await runs(demo, stage, video))) return;
   film(stage, video);
 }
 
 /** False when this browser cannot run the demo. */
-async function runs(demo: HTMLElement, stage: Stage): Promise<boolean> {
+async function runs(demo: HTMLElement, stage: Stage, video: HTMLVideoElement): Promise<boolean> {
   const engine = await pick(demo);
   if (!engine) return false;
-  const ready = mountDemo(demo, stage, engine.engine, engine.own);
-  document.documentElement.classList.toggle("offers-demo", ready);
-  if (ready) for (const id of ["film", "controls"]) document.getElementById(id)?.setAttribute("hidden", "");
+  const offer = (ready: boolean) => {
+    document.documentElement.classList.toggle("offers-demo", ready);
+    for (const id of ["film", "controls"]) document.getElementById(id)?.toggleAttribute("hidden", ready);
+  };
+  let isFilm = false;
+  const ready = mountDemo(demo, stage, engine.engine, engine.own, () => {
+    if (isFilm) return;
+    isFilm = true;
+    offer(false);
+    stage.open = stage.alone = true;
+    film(stage, video);
+  });
+  offer(ready);
   return ready;
 }
 

@@ -16,22 +16,22 @@ const INDEX: usize = 9;
 const BUFFER: usize = 4096;
 const CODE: usize = 1 << 20;
 
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 
-    fn below(&mut self, n: u32) -> u32 {
+    pub fn below(&mut self, n: u32) -> u32 {
         (self.next() >> 33) as u32 % n
     }
 
     /// Small numbers and those at the ends, where flags change.
-    fn value(&mut self) -> u64 {
+    pub fn value(&mut self) -> u64 {
         let v = self.next();
         let v =
             [v, v & 0xff, v % 3, u64::MAX - v % 3, 0x7fff_fffe + v % 4, (1 << 63) + v % 3 - 1, v & 0xffff];
@@ -41,13 +41,13 @@ impl Random {
 
 /// An instruction: bytes before its number, the number, what follows, and the flags that the processor does not define.
 #[derive(Clone, Copy)]
-struct Form {
-    prefix: &'static [u8],
-    code: &'static [u8],
+pub struct Form {
+    pub prefix: &'static [u8],
+    pub code: &'static [u8],
     /// The part of the second byte that belongs to the number, when there is one.
     group: Option<u8>,
     constant: u8,
-    undefined: u8,
+    pub undefined: u8,
     /// Operands of 16 and 64 bits exist.
     sizes: bool,
 }
@@ -65,7 +65,7 @@ const fn group(code: &'static [u8], group: u8, constant: u8, undefined: u8) -> F
 }
 
 /// Instructions for general registers. 4 as the size of a constant means 2 with operands of 16 bits.
-fn integers() -> Vec<Form> {
+pub fn integers() -> Vec<Form> {
     let mut all = vec![];
     for op in 0..8u8 {
         for low in 0..4 {
@@ -126,7 +126,7 @@ fn integers() -> Vec<Form> {
 }
 
 /// Instructions for vector registers.
-fn vectors() -> Vec<Form> {
+pub fn vectors() -> Vec<Form> {
     let mut all = vec![];
     let mut add = |prefix: &'static [u8], code: &[u8], constant: u8| {
         all.push(form(prefix, Box::leak(code.to_vec().into_boxed_slice()), constant));
@@ -188,7 +188,7 @@ fn vectors() -> Vec<Form> {
 }
 
 /// The bytes of an instruction with random operands. Memory is around `rsi`, with an index in `r9`.
-fn instruction(r: &mut Random, f: &Form, keep: bool) -> Vec<u8> {
+pub fn instruction(r: &mut Random, f: &Form, keep: bool) -> Vec<u8> {
     let mut out = vec![];
     let small = f.sizes && r.below(5) == 0;
     if small {
@@ -351,7 +351,7 @@ fn finish(e: &mut Engine, shared: &Shared, c: &mut Cpu, end: u64) -> Option<()> 
 }
 
 /// `ud2`.
-const END: [u8; 2] = [0x0f, 0x0b];
+pub const END: [u8; 2] = [0x0f, 0x0b];
 
 fn engines() -> Option<[(Shared, Engine); 2]> {
     let slow = Shared::new(0..0, Abi::X86_64, How::Best);
@@ -520,7 +520,7 @@ fn condition(cc: u8, a: u64, b: u64) -> bool {
 }
 
 /// A loop with jumps over some of its parts.
-fn program(r: &mut Random, forms: &[Form]) -> Vec<u8> {
+pub fn program(r: &mut Random, forms: &[Form]) -> Vec<u8> {
     let count = 4 + r.below(24) as usize;
     let mut parts: Vec<Vec<u8>> = vec![];
     for _ in 0..count {
