@@ -4,7 +4,7 @@
 //! Most apps draw a few pictures and wait, or turn a small circle for as long as they load something. The driver of a card needs
 //! more memory and time than all of these pictures.
 //!
-//! The app gets [`objects`] that stand for those of the device that works now. No device sees them.
+//! The app gets `objects` that stand for those of the device that works now. No device sees them.
 
 mod load;
 mod objects;
