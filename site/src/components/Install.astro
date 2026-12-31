@@ -43,7 +43,8 @@ const ways = [
   }
   .ways {
     display: flex;
-    gap: 1.4rem;
+    flex-wrap: wrap;
+    gap: 0 1.4rem;
     margin-bottom: 0.9rem;
   }
   label {
@@ -89,6 +90,11 @@ const ways = [
   .install:has([value="cargo"]:checked) [data-way="cargo"],
   .install:has([value="file"]:checked) [data-way="file"] {
     display: block;
+  }
+  /* The longest command breaks in a narrow box. A visitor would not see that it goes on. */
+  .code :global(pre) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   @media (min-width: 60.01rem) and (max-width: 80rem) {
     .code :global(pre) {
