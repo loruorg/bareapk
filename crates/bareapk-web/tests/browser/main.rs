@@ -11,6 +11,14 @@ use bareapk_web::page::*;
 use book::{Book, PATIENCE, open};
 
 #[test]
+fn pages_have_the_time_of_the_device() {
+    let zone = |o: &mut bareapk_web::browser::Options| o.time_zone = Some("Pacific/Kiritimati".into());
+    let Some(mut s) = book::open_with(zone, |_| {}) else { return };
+    s.show("<p>");
+    assert_eq!(s.evaluate("new Date(0).getHours()"), "14");
+}
+
+#[test]
 fn a_document_from_memory_has_its_base() {
     let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
     s.book.file("https://own.test/dir/style.css", "text/css", "h1 { color: rgb(1, 2, 3) }");

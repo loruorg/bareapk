@@ -69,6 +69,8 @@ pub struct Options {
     pub proxy: Option<String>,
     /// The device has no network.
     pub is_offline: bool,
+    /// Such as `Europe/Berlin`. The device can be in another place than the computer.
+    pub time_zone: Option<String>,
     /// Folder with fonts, for systems where a program can choose its own.
     pub fonts: Option<PathBuf>,
     /// Public keys, as `SubjectPublicKeyInfo`, of authorities that the pages trust beside those of the browser.
@@ -207,6 +209,10 @@ impl Host {
     }
 
     /// The network of the device has changed. Pages feel at once whether there is one. A browser that runs keeps its proxy.
+    pub(super) fn time_zone(&self) -> Option<String> {
+        self.options.lock().time_zone.clone()
+    }
+
     pub fn set_network(&self, proxy: Option<String>, is_offline: bool) {
         {
             let mut options = self.options.lock();

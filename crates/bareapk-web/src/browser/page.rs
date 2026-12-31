@@ -263,6 +263,9 @@ impl Core {
         ] {
             place.send(method, params);
         }
+        if let Some(zone) = self.host.time_zone() {
+            place.send("Emulation.setTimezoneOverride", json!({ "timezoneId": zone }));
+        }
         self.install_scripts(place);
         self.apply_settings(place);
         self.apply_size(place);

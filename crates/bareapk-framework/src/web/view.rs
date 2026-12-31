@@ -477,6 +477,8 @@ fn destroy(view: &V, _: &Env) {
     if let Some(page) = view.open_page().filter(|_| !was_destroyed) {
         page.close();
     }
+    let mut known = view.known.lock();
+    (known.entries, known.current, known.url, known.wanted) = (Vec::new(), 0, None, None);
 }
 
 /// `saveWebArchive`: the page with all its parts as one file.
