@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 
 use super::calls::Calls;
 use super::cdp::read;
-use super::{content, error_page};
 use super::frames::Packed;
 use super::input::Inputs;
 use super::page::{Core, Left, Place, can_navigate};
 use super::requests::error_of;
 use super::trips::Own;
+use super::{content, error_page};
 use crate::page::*;
 use crate::url::scheme;
 

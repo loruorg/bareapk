@@ -41,11 +41,14 @@ const [amber, red, green, white] = ["255,192,64", "255,64,64", "64,255,64", "255
 /** Answers that wait until the test has seen its point. */
 let isSlow = false;
 const late: ServerResponse[] = [];
+/** What the browser has asked the server for. */
+const requests: string[] = [];
 const lab = await openLab({
   folder,
   kind: kind as Kind,
   program,
   answer(path, reply) {
+    requests.push(path);
     if (path === "/demo/no.apk") {
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1 }).end("x");
       return true;
@@ -145,6 +148,13 @@ try {
   check("the start ends with its last step", progress.at(-1)?.loaded === progress.at(-1)?.total, progress.at(-1));
   await shows("the first picture", 50, 50, amber);
   await shows("and what is beside it", 200, 400, ground);
+
+  const later = parts.files.find((part) => part.later);
+  const wasAsked = () => requests.some((path) => path.endsWith(`/${later?.url}`));
+  check("a file for later was not loaded", later !== undefined && !wasAsked(), requests);
+  const read = await tab.evaluate((name) => window.session.ask({ request: "read", name }), later?.name);
+  const all = { Ok: { read: later?.size, reply: "done", size: later?.size, sum: 0 } };
+  check("it comes when the program reads it", wasAsked() && same(read, all), read);
 
   await tab.mouse.move(180, 360);
   await tab.mouse.down();
