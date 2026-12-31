@@ -167,8 +167,8 @@ impl Worker {
                     aside.push((r, take(layers.last_mut().unwrap_or(base), r)));
                 }
                 Item::Back => {
-                    if let Some((r, pixels)) = aside.pop() {
-                        put_below(layers.last_mut().unwrap_or(base), r, &pixels);
+                    if let Some((r, mut pixels)) = aside.pop() {
+                        put_below(layers.last_mut().unwrap_or(base), r, &mut pixels);
                     }
                 }
                 Item::Pop { bounds, clip, brush } => {
@@ -304,16 +304,22 @@ fn take(from: &mut Layer<'_>, r: IRect) -> Vec<u8> {
     out
 }
 
-/// Paints the pixels of a rectangle below those that are there.
-fn put_below(to: &mut Layer<'_>, r: IRect, pixels: &[u8]) {
+/// Paints the pixels of a rectangle below those that are there. Afterwards `pixels` has no meaning.
+fn put_below(to: &mut Layer<'_>, r: IRect, pixels: &mut [u8]) {
     let bytes = to.format.bytes();
     let width = r.width() as usize;
     if width == 0 {
         return;
     }
-    for (y, saved) in (r.top..r.bottom).zip(pixels.chunks_exact(width * bytes)) {
+    for (y, saved) in (r.top..r.bottom).zip(pixels.chunks_exact_mut(width * bytes)) {
         to.touch(r.left, y, width);
         let row = to.row(r.left, y);
+        if row.format == PixelFormat::Rgba8888 {
+            let own = &mut row.bytes[..width * bytes];
+            blit::over_row(saved.as_chunks_mut().0, own.as_chunks().0);
+            own.copy_from_slice(saved);
+            continue;
+        }
         for (own, saved) in row.bytes[..width * bytes].chunks_mut(N * bytes).zip(saved.chunks(N * bytes)) {
             let n = own.len() / bytes;
             let (mut above, mut below) = (Quad::default(), Quad::default());

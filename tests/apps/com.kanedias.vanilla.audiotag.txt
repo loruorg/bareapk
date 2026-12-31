@@ -1,0 +1,45 @@
+# Changes the title and the artist that a music file has inside. Players open it for one song.
+apk com.kanedias.vanilla.audiotag_28.apk
+sha256 b0330724c83282e7b2cac8933da8c2a97670f4470dcc2dbf985e42b0752ce9c7
+
+tone music/roses.wav 440 2000
+> start
+> wait_for text=Tag Editor
+> shell am start -n com.kanedias.vanilla.audiotag/.TagEditActivity --eu ch.blinkenlights.android.vanilla.extra.URI file:///sdcard/Computer/music/roses.wav
+> wait_for text=Title
+> type_text {"selector":"class=EditText & nth=1","text":"Roses"}
+> type_text {"selector":"class=EditText & nth=2","text":"Anna"}
+> picture edit
+> tap text=OK
+! "text":"File written successfully!"
+
+# The file has the names now.
+> shell am start -n com.kanedias.vanilla.audiotag/.TagEditActivity --eu ch.blinkenlights.android.vanilla.extra.URI file:///sdcard/Computer/music/roses.wav
+> wait_for text=Roses
+> wait_for text=Anna
+> type_text {"selector":"class=EditText & nth=2","text":"Anna Lee"}
+> tap text=OK
+! "text":"File written successfully!"
+> stop
+> start
+> shell am start -n com.kanedias.vanilla.audiotag/.TagEditActivity --eu ch.blinkenlights.android.vanilla.extra.URI file:///sdcard/Computer/music/roses.wav
+> wait_for text=Anna Lee
+
+> rotate landscape
+> wait_for text=Anna Lee
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Anna Lee
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Anna Lee
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Anna Lee
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Anna Lee
+> tap text=CANCEL
+> gone text=Anna Lee

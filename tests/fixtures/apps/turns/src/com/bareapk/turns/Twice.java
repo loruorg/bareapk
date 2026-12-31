@@ -12,6 +12,9 @@ public final class Twice extends Activity {
         super.onCreate(state);
         isSecond = state != null;
         Say.it("twice onCreate " + isSecond);
+        if (isSecond) {
+            setResult(RESULT_OK);
+        }
     }
 
     @Override

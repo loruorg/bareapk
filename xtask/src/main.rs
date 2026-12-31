@@ -12,6 +12,7 @@ mod profile;
 mod start_classes;
 mod survey;
 mod version;
+mod window;
 
 use std::process::ExitCode;
 
@@ -64,6 +65,11 @@ const COMMANDS: &[Command] = &[
         "version",
         "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
         version::run,
+    ),
+    (
+        "window",
+        "Use an app in a window as a person does: `window APK --title NAME --program FILE`. Without an APK it prints its options.",
+        window::run,
     ),
 ];
 

@@ -3,6 +3,8 @@ package com.bareapk.programs;
 import android.app.Activity;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
@@ -134,6 +136,25 @@ public class Programs extends Activity {
             @Override
             public void onLost(Network network) {
                 log("network lost " + (manager.getActiveNetwork() != null));
+            }
+        });
+        // What libraries for work in the background wait for.
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                .build();
+        manager.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                NetworkCapabilities has = manager.getNetworkCapabilities(network);
+                log("network asked, login page " + has.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL));
+            }
+
+            @Override
+            public void onLost(Network network) {
+                log("network asked, lost");
             }
         });
     }

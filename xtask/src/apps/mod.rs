@@ -4,7 +4,9 @@
 
 mod authority;
 mod driver;
+mod fragments;
 mod ftp;
+mod mail;
 mod make;
 mod player;
 mod report;
@@ -156,9 +158,9 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Only servers with `https` need a platform folder that trusts them.
+/// Only servers with a certificate need a platform folder that trusts them.
 fn needs_authority(script: &Script) -> bool {
-    script.pages.iter().any(|page| page.scheme == Scheme::Https)
+    script.mailbox.is_some() || script.pages.iter().any(|page| page.scheme == Scheme::Https)
 }
 
 fn build(root: &Path, target: &Path) -> Result<PathBuf, String> {
@@ -264,7 +266,8 @@ impl Work<'_> {
         let mut pages = script.pages.clone();
         pages.iter_mut().for_each(|page| page.content = Content::Bytes(page.content.filled(fill)));
         // Without servers a script gets no network at all, so it means the same on each computer.
-        let server = (!pages.is_empty()).then(|| Server::start(pages, &self.authority)).transpose()?;
+        let start = || Server::start(pages, script.mailbox.clone(), &self.authority);
+        let server = script.has_server().then(start).transpose()?;
         for file in &script.files {
             let path = shared.join(&file.name);
             let parent = path.parent().unwrap_or(&shared);

@@ -304,7 +304,7 @@ impl Track {
                 return;
             }
             if s.status != Status::Paused {
-                (s.played, s.stamp) = (0, None);
+                s.played = 0;
                 s.next_period = s.period;
                 if matches!(s.source.data, Data::Clip(_)) {
                     s.source.read = 0;
@@ -312,7 +312,8 @@ impl Track {
                 }
                 s.started = false;
             }
-            s.starved = None;
+            // The time of a sound from before a pause says nothing about the sound that comes now.
+            (s.stamp, s.starved) = (None, None);
             // The first sound has its volume at once.
             s.heard = s.volume;
             s.status = Status::Playing;

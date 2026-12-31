@@ -11,6 +11,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::cdp::read;
+use super::events::Held;
 use super::page::Core;
 use super::requests::fulfill;
 use super::values;
@@ -108,6 +109,12 @@ impl Core {
     }
 
     fn make(&self, id: String, call: ObjectCall) {
+        if let Some(call) = self.held_back(Held::Call(id, call)) {
+            self.tell(call);
+        }
+    }
+
+    pub(super) fn make_now(&self, id: String, call: ObjectCall) {
         let me = self.me.clone();
         let reply = Box::new(move |result: Result<ScriptValue, String>| {
             let packed = match result {
