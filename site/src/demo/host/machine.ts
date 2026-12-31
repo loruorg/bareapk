@@ -1,5 +1,6 @@
 /** A running program, seen from the page: it makes the workers, loads files, and gives out what the program says in its order. */
 
+import type { GlMessage } from "./gl/shared.ts";
 import { memoryLimits } from "./memory.ts";
 import { RingWriter } from "./ring.ts";
 import { type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
@@ -35,6 +36,8 @@ export interface Surroundings {
   /** The program plays the ring of sound at this place in its memory, or nothing. */
   sound?(at: number | undefined): void;
   write?(name: string, at: number, bytes: Uint8Array): void;
+  /** Something for the OpenGL surfaces. */
+  gl?(message: GlMessage): void;
 }
 
 export interface Program {
@@ -54,6 +57,8 @@ export interface MachineOptions {
   readonly workers?: number;
   /** The surroundings have a `write`. */
   readonly takesFiles?: boolean;
+  /** The surroundings have a `gl`. */
+  readonly hasGl?: boolean;
 }
 
 export type MachineEnd = { type: "exit"; code: number } | { type: "crash"; text: string } | { type: "stopped" };
@@ -91,6 +96,7 @@ export class Machine {
       environment: [`RUST_MIN_STACK=${STACK}`, `BAREAPK_PROGRAM=${options.digest}`, ...(options.environment ?? [])],
       start: performance.timeOrigin + performance.now(),
       takesFiles: options.takesFiles ?? false,
+      hasGl: options.hasGl ?? false,
     };
     options.files.forEach((file, i) => {
       if (file.data) Atomics.store(this.#words, word.files + i, here);
@@ -166,6 +172,9 @@ export class Machine {
       case "grow":
         // One message can stand for several threads, and some of them have found a worker by now.
         while (this.#end && this.#free() < 0) this.#grow();
+        return;
+      case "gl":
+        this.#surroundings.gl?.(message.message);
         return;
       case "load":
         void this.#load(message.file);

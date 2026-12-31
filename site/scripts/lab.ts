@@ -18,6 +18,8 @@ export interface LabOptions {
   readonly kind?: Kind;
   /** A browser of this computer in place of the one of Playwright. */
   readonly program?: string | undefined;
+  /** More words for the command line of Chromium, such as those for the graphics card. */
+  readonly words?: readonly string[];
   readonly size?: { width: number; height: number };
   /** Changes what the server says for a file, for example to be late. True when it has answered. */
   readonly answer?: (path: string, reply: ServerResponse) => boolean;
@@ -39,8 +41,8 @@ const headers = {
 
 const page = `<!doctype html><html lang="en"><title>Lab</title><link rel="icon" href="data:,">
 <style>body{margin:0;height:3000px}#phone{position:relative;width:360px;height:720px}
-canvas{position:absolute;inset:0;width:100%;height:100%}#after{position:absolute;top:800px}</style>
-<div id="phone"><canvas id="under"></canvas><canvas id="canvas" tabindex="0"></canvas></div><button id="after">After</button>
+#under,#canvas{position:absolute;inset:0;width:100%;height:100%}#under{overflow:hidden;background:#000}#after{position:absolute;top:800px}</style>
+<div id="phone"><div id="under"></div><canvas id="canvas" tabindex="0"></canvas></div><button id="after">After</button>
 <script type="module">
 import { engineFor } from "/host/index.ts";
 import { Machine } from "/host/machine.ts";
@@ -105,7 +107,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
   try {
     browser = await players[kind].launch({
       ...(options.program ? { executablePath: options.program } : {}),
-      args: kind === "chromium" ? ["--password-store=basic", "--use-mock-keychain"] : [],
+      args: kind === "chromium" ? ["--password-store=basic", "--use-mock-keychain", ...(options.words ?? [])] : [],
     });
     const tab = await browser.newPage({ viewport: size, deviceScaleFactor: 2 });
     await tab.goto(url);

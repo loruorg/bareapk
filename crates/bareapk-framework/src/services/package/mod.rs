@@ -414,7 +414,7 @@ impl Packages {
     }
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
-        let gl = cfg!(feature = "gl").then_some(None);
+        let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
         let names = features().map(Some).chain(gl);
         let list = java::list(env, names, |name| {
             info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)

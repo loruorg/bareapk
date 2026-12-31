@@ -4,6 +4,7 @@
  */
 
 import { calls } from "./calls.ts";
+import { glCalls } from "./gl/thread.ts";
 import { Views } from "./memory.ts";
 import { type Kit, lock, type Post, QUEUE, unlock, word } from "./shared.ts";
 import { type Call, Ended, wasi } from "./wasi.ts";
@@ -63,7 +64,11 @@ export function serve(kit: Kit, post: Post): void {
       env: { memory: kit.memory },
       wasi: { "thread-spawn": spawn },
       wasi_snapshot_preview1: wasi(kit, views, post, () => instance.exports) as WebAssembly.ModuleImports,
-      bareapk: { ...calls(kit, views, post), attempt: attempts(() => instance.exports) } as WebAssembly.ModuleImports,
+      bareapk: {
+        ...calls(kit, views, post),
+        ...glCalls(kit, post),
+        attempt: attempts(() => instance.exports),
+      } as WebAssembly.ModuleImports,
     });
     const { _start, wasi_thread_start, bareapk_screen } = instance.exports as {
       _start(): void;

@@ -207,7 +207,7 @@ pub(super) fn find(name: &str) -> Option<Native> {
             Ok(1)
         },
         "eglWaitGL" | "eglWaitNative" => |env, gl, _| {
-            env.blocking(|| gl.egl.with_context(|c| c.device().fence()).map(|f| f.wait(1_000_000_000)));
+            env.blocking(|| gl.egl.finish_calls());
             gl.egl.answer(Ok(()));
             Ok(1)
         },

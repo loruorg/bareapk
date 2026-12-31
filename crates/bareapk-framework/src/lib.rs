@@ -36,7 +36,10 @@ mod engine;
 mod files;
 #[cfg(feature = "gl")]
 mod gl;
-#[cfg(not(feature = "gl"))]
+#[cfg(all(feature = "gl-remote", not(feature = "gl")))]
+#[path = "gl/remote.rs"]
+mod gl;
+#[cfg(not(any(feature = "gl", feature = "gl-remote")))]
 #[path = "without/gl.rs"]
 mod gl;
 #[cfg(feature = "code")]
@@ -77,10 +80,14 @@ use std::sync::Arc;
 use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
 use bareapk_vm::Registry;
 
+#[cfg(all(feature = "gl-remote", not(feature = "gl")))]
+pub use bareapk_gl::remote::Page as GlPage;
 pub use bareapk_os::{patiently, wait_for_saves};
 pub use compiler::Options as CompilerOptions;
 pub use engine::again::App;
 pub use engine::{Runtime, Settings};
+#[cfg(all(feature = "gl-remote", not(feature = "gl")))]
+pub use gl::draw_with;
 pub use image::{FORMAT as IMAGE_FORMAT, RULES as IMAGE_RULES};
 pub use made::forget;
 pub use start::{Addresses, USES_START_IMAGE, make_app_image, make_start_image, survey_start_image};

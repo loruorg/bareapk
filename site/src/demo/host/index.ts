@@ -12,6 +12,8 @@ import {
 } from "../engine.ts";
 import { atOnce, download, type Parts } from "./download.ts";
 import type { Area, Field } from "./field.ts";
+import { type GlPage, openGl } from "./gl/page.ts";
+import type { Failed } from "./gl/shared.ts";
 import { listen } from "./input.ts";
 import { Machine, type MachineEnd } from "./machine.ts";
 import type { Size } from "./place.ts";
@@ -136,6 +138,7 @@ class Running implements Session {
   readonly first: Promise<void>;
   readonly #machine: Machine;
   readonly #screen: Screen;
+  readonly #gl: GlPage;
   readonly #canvas: HTMLCanvasElement;
   readonly #field: Field;
   readonly #sound: Sound;
@@ -160,7 +163,7 @@ class Running implements Session {
     step: () => void,
     hear?: Hear,
   ) {
-    const { canvas, dark } = options;
+    const { canvas, under, dark } = options;
     this.#canvas = canvas;
     this.#sound = sound;
     this.ended = new Promise((resolve) => {
@@ -176,6 +179,7 @@ class Running implements Session {
         files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
         args: ["bareapk", "session"],
         workers: WORKERS,
+        hasGl: true,
       },
       {
         hand(hear, fail) {
@@ -191,14 +195,20 @@ class Running implements Session {
           hear?.(text, payload);
           this.#hear(JSON.parse(text) as FromSession, step);
         },
+        gl: (message) => {
+          if (message.type === "missing") this.#failGl(message);
+          else this.#gl.hear(message);
+        },
         sound: (at) => this.#sound.play(this.#machine.kit.memory, at),
         output: (stream, bytes) => {
           if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);
         },
       },
     );
+    const memory = this.#machine.kit.memory;
+    this.#gl = openGl(under, memory, (why) => this.#failGl(why));
     // An app can turn the device, and then its picture has another shape than the canvas.
-    for (const each of [canvas, options.under]) each.style.objectFit = "contain";
+    canvas.style.objectFit = "contain";
     this.#screen = Screen.of(canvas);
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
@@ -207,6 +217,7 @@ class Running implements Session {
         return;
       }
       this.#picture = message;
+      this.#gl.shape(message.width, message.height);
       options.onSize?.({ width: message.width, height: message.height });
       this.#checkFirst();
     });
@@ -231,6 +242,10 @@ class Running implements Session {
     this.#field = listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
     this.#over.signal.addEventListener("abort", () => canvas.style.removeProperty("cursor"));
     this.#followSize();
+  }
+
+  #failGl(why: Failed): void {
+    this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : new EngineError("crash", why.text));
   }
 
   /** Gives the program a message as it is. Nobody here waits for its answer. */
@@ -278,6 +293,7 @@ class Running implements Session {
     this.#over.abort();
     this.#screen.leave();
     this.#machine.stop();
+    this.#gl.stop();
     this.#sound.stop();
     this.#answers.clear();
     this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });

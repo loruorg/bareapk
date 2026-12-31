@@ -5,6 +5,8 @@
 #[cfg(target_os = "wasi")]
 mod check;
 #[cfg(target_os = "wasi")]
+mod gl;
+#[cfg(target_os = "wasi")]
 mod host;
 #[cfg(target_os = "wasi")]
 mod image;

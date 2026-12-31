@@ -2,7 +2,10 @@
 
 #[cfg(feature = "gl")]
 mod cards;
-#[cfg(not(feature = "gl"))]
+#[cfg(all(feature = "gl-remote", not(feature = "gl")))]
+#[path = "screen/far.rs"]
+mod cards;
+#[cfg(not(any(feature = "gl", feature = "gl-remote")))]
 #[path = "without/cards.rs"]
 mod cards;
 mod wall;
@@ -128,11 +131,16 @@ impl Part {
     }
 
     fn piece(&self) -> Piece {
+        if let Content::Card(card) = &self.content
+            && cards::is_hole(&card.frame)
+        {
+            return Piece::hole(self.x, self.y, self.size, self.alpha, self.dim);
+        }
         let mut picture = self.content.picture();
         if (picture.width, picture.height) != self.size {
             picture = sheet::finished(scaled(&picture.copy(), self.size.0, self.size.1));
         }
-        Piece { picture, x: self.x, y: self.y, alpha: self.alpha, dim: self.dim }
+        Piece { picture, x: self.x, y: self.y, alpha: self.alpha, dim: self.dim, hole: None }
     }
 }
 
@@ -256,6 +264,7 @@ impl Screen {
         if parts.is_empty() {
             return;
         }
+        cards::tell(session, &parts, (width, height));
         let scene = cards::scene(&parts, (width, height));
         if let Some(scene) = &scene
             && session.host.present_scene(scene)

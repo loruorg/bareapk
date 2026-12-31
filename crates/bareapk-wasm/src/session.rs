@@ -6,10 +6,10 @@ use std::sync::{Arc, mpsc};
 
 use bareapk_control::{
     Beat, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, FromController,
-    FromSession, Payload, Reply, Request,
+    FromSession, OwnPicture, Payload, Reply, Request,
 };
 
-use crate::{host, screen::SCREEN};
+use crate::{gl, host, screen::SCREEN};
 
 /// The way to the page.
 struct Page {
@@ -44,6 +44,10 @@ impl EngineHost for Page {
         SCREEN.beat()
     }
 
+    fn place_own(&self, pictures: &[OwnPicture]) {
+        gl::place(pictures);
+    }
+
     fn pass(&self) -> bool {
         !SCREEN.looks()
     }
@@ -58,6 +62,7 @@ fn next() -> Result<FromController, Failure> {
 
 /// Runs the app that the first message names, until it ends or the page stops it.
 pub fn run() -> Result<(), String> {
+    gl::start();
     bareapk_media::device::provide(crate::sound::open);
     let (end, ended) = mpsc::channel();
     let page = Arc::new(Page { has_ended: AtomicBool::new(false), end: end.clone() });
