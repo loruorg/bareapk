@@ -164,6 +164,9 @@ struct Run {
     /// ID of a shortcut to open instead of the main activity.
     #[arg(long, value_name = "ID", conflicts_with = "activity")]
     shortcut: Option<String>,
+    /// Title of the window in place of the name of the app.
+    #[arg(long, conflicts_with = "headless")]
+    title: Option<String>,
     /// Show no window. The app is then silent.
     #[arg(long)]
     headless: bool,
@@ -304,6 +307,15 @@ fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
     println!("Android API  {} or newer, made for {}", app.min_sdk, app.target_sdk);
     println!("Processors   {}", if app.abis.is_empty() { "all".to_owned() } else { app.abis.join(", ") });
     println!("Activity     {}", app.main_activity.as_deref().unwrap_or("none"));
+    for signer in &app.signers {
+        println!("Signed by    {signer}");
+    }
+    for older in &app.lineage {
+        println!("Before       {older}");
+    }
+    if let Some(error) = &app.signature_error {
+        println!("Signature    not valid: {error}");
+    }
     for permission in &app.permissions {
         println!("Permission   {permission}");
     }
@@ -346,6 +358,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     }
     if let Some(id) = run.shortcut {
         app = app.shortcut(id);
+    }
+    if let Some(title) = run.title {
+        app = app.title(title);
     }
     if run.sound || run.mute {
         app = app.sound(run.sound);

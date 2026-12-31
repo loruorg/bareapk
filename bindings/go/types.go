@@ -150,6 +150,12 @@ type AppPackage struct {
 	MainActivity string   `json:"main_activity"`
 	// Icon is a PNG file. It is nil without IconSize, and when the resources are not enough to draw it.
 	Icon []byte `json:"icon"`
+	// Signers are the SHA-256 of each signing certificate. It is empty without a valid signature.
+	Signers []string `json:"signers"`
+	// Lineage has the certificates that the maker used before, oldest first.
+	Lineage []string `json:"lineage"`
+	// SignatureError says why the signature is not valid.
+	SignatureError string `json:"signature_error"`
 }
 
 // PlatformStatus says whether apps can start.

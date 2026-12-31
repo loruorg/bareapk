@@ -37,8 +37,15 @@ impl Heap {
         let is_dead = |(at, _): &(&u32, &u32)| !marks.get(**at);
         let large: Vec<(u32, u32)> =
             b.large.objects.iter().filter(is_dead).map(|(at, len)| (*at, *len)).collect();
+        let other = &self.next_found().marks;
         for (at, _) in &large {
             self.starts.clear(*at);
+            // The other table can have its mark from before. Small objects can get this place, and one that starts here would
+            // count as old: nobody would look at what it leads to. To empty the table later is not enough, because that leaves
+            // out what lies between the small and the large objects at that time.
+            if other.get(*at) {
+                other.clear(*at);
+            }
             b.large.objects.remove(at);
         }
         let since = self.since.swap(0, Relaxed);

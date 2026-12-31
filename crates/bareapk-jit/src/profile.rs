@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
-use bareapk_vm::compiled::Path;
+use bareapk_vm::compiled::{Counted, Path};
 use bareapk_vm::{Class, Env, Method, Ref, Vm};
 
 /// The list for the platform, from runs of many apps. `cargo xtask profile` makes it.
@@ -113,9 +113,6 @@ fn descriptor(class: &Class) -> String {
 
 /// Writes a list with these methods and what their code has seen, the reverse of [`read`]. Collections go on meanwhile.
 pub fn write(env: &Env, methods: &[&'static Method], seen: &HashMap<u32, Arc<Feedback>>) -> String {
-    let all = env.vm().linked_methods();
-    env.safepoint();
-    let known: HashMap<u32, &Method> = all.into_iter().map(|m| (m.number(), m)).collect();
     let (mut out, mut class) = (String::new(), None);
     // Newer DEX files can have spaces in names, and this format cannot.
     let is_plain = |m: &Method| !m.name().contains(' ') && !descriptor(m.class()).contains(' ');
@@ -134,8 +131,9 @@ pub fn write(env: &Env, methods: &[&'static Method], seen: &HashMap<u32, Arc<Fee
         calls.sort_unstable_by_key(|c| c.0);
         for (path, classes) in calls.into_iter().filter(|c| !c.1.is_empty()) {
             let mut line = format!("  {}", path[0].1);
-            let inner =
-                path[1..].iter().map(|(number, pc)| Some((known.get(number).filter(|m| is_plain(m))?, pc)));
+            let inner = path[1..]
+                .iter()
+                .map(|(number, pc)| Some((env.method_numbered(*number).filter(|m| is_plain(m))?, pc)));
             for step in inner.collect::<Option<Vec<_>>>().into_iter().flatten() {
                 let (m, pc) = step;
                 let _ = write!(line, " {}->{}{}@{pc}", descriptor(m.class()), m.name(), m.descriptor());
@@ -157,7 +155,7 @@ pub fn write(env: &Env, methods: &[&'static Method], seen: &HashMap<u32, Arc<Fee
 /// in the first one, and those of the app in the second one.
 pub fn noted(vm: &Vm) -> [String; 2] {
     let mut lists = [const { BTreeMap::<String, Vec<String>>::new() }; 2];
-    for (method, count) in vm.noted_methods() {
+    for (method, Counted { noted: count, .. }) in vm.counted_methods(|c| c.noted > 0) {
         let class = method.class();
         let list = &mut lists[usize::from(!class.is_from_platform())];
         let line = format!(" {count} {}{}\n", method.name(), method.descriptor());
