@@ -192,13 +192,29 @@ fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> io::Result<usize> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn read_at(_: &std::fs::File, _: u64, _: &mut [u8]) -> io::Result<usize> {
-    Err(ErrorKind::Unsupported.into())
-}
+use one_position::{read_at, write_at};
 
-#[cfg(not(any(unix, windows)))]
-fn write_at(_: &std::fs::File, _: u64, _: &[u8]) -> io::Result<usize> {
-    Err(ErrorKind::Unsupported.into())
+/// For systems that can only read where a file stands. All threads share that place, so they take turns.
+#[cfg(any(test, not(any(unix, windows))))]
+mod one_position {
+    use std::fs::File;
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+
+    use parking_lot::Mutex;
+
+    static TURN: Mutex<()> = Mutex::new(());
+
+    pub fn read_at(mut file: &File, at: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let _turn = TURN.lock();
+        file.seek(SeekFrom::Start(at))?;
+        file.read(buffer)
+    }
+
+    pub fn write_at(mut file: &File, at: u64, bytes: &[u8]) -> io::Result<usize> {
+        let _turn = TURN.lock();
+        file.seek(SeekFrom::Start(at))?;
+        file.write(bytes)
+    }
 }
 
 /// Numbers without a pattern, for salts, `random()` and `randomblob`. They keep no secrets.
@@ -215,4 +231,28 @@ pub(crate) fn random() -> u64 {
     z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ z >> 31
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_position_reads_and_writes_the_same() {
+        let name = format!("bareapk-sql-place-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        // The second one is behind the end, and zeros come between.
+        assert_eq!(write_at(&file, 0, b"first").unwrap(), 5);
+        assert_eq!(one_position::write_at(&file, 8, b"second").unwrap(), 6);
+        assert_eq!(one_position::write_at(&file, 1, b"I").unwrap(), 1);
+        for (at, len) in [(0, 14), (3, 6), (10, 100), (14, 4), (90, 4)] {
+            let (mut own, mut other) = (vec![0xff; len], vec![0xff; len]);
+            let count = read_at(&file, at, &mut own).unwrap();
+            assert_eq!(one_position::read_at(&file, at, &mut other).unwrap(), count);
+            assert_eq!(own, other);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"fIrst\0\0\0second");
+        std::fs::remove_file(path).unwrap();
+    }
 }
