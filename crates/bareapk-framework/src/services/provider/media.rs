@@ -4,20 +4,21 @@
 //! the database is compared with the files.
 
 mod facts;
+mod place;
 mod schema;
+mod write;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bareapk_os::abi::AT_FDCWD;
 use bareapk_os::{Fd, Os};
 use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::documents::{STORAGE, create, mime_of, open_flags};
-use super::rows::{answer, cursor, failed, text_of, values_of};
+use super::documents::{STORAGE, mime_of, open_flags};
+use super::rows::{answer, cursor, failed, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
 use crate::launch::COMPUTER;
@@ -113,14 +114,22 @@ fn owner_of(uri: &Uri) -> Option<String> {
     })
 }
 
-/// Folder for new files of a table.
-fn default_folder(table: &str) -> &'static str {
-    match table {
-        "images" => "Pictures",
-        "video" => "Movies",
-        "audio" => "Music",
-        "downloads" => "Download",
-        _ => "Documents",
+/// Tables that are always empty here.
+fn is_empty(table: &str) -> bool {
+    ["lists", "thumbnails"].contains(&table)
+}
+
+/// If the rows of a table are files.
+fn has_files(table: &str) -> bool {
+    ["files", "images", "video", "audio", "downloads"].contains(&table)
+}
+
+/// The condition for a number of `MediaStore.MATCH_*`.
+fn fits(column: &str, how: i64, usual: i64) -> String {
+    match if how == 0 { usual } else { how } {
+        2 => format!(" AND coalesce({column}, 0) = 0"),
+        3 => format!(" AND {column} = 1"),
+        _ => String::new(),
     }
 }
 
@@ -217,9 +226,12 @@ impl Media {
     }
 
     fn refresh(&self, env: &Env, id: i64, file: &Found, facts: Facts) -> Result<(), Thrown> {
-        let sql = "UPDATE files SET _size = ?, date_modified = ? WHERE _id = ?";
+        let next = schema::NEXT;
+        let sql = format!(
+            "UPDATE files SET _size = ?, date_modified = ?, generation_modified = {next} WHERE _id = ?"
+        );
         let values = [Value::Int(file.size), Value::Int(file.changed), Value::Int(id)];
-        self.sql(env, sql, &values)?;
+        self.sql(env, &sql, &values)?;
         self.describe(env, id, facts)
     }
 
@@ -249,10 +261,13 @@ impl Media {
         let relative = folder.strip_prefix(STORAGE).unwrap_or(folder).trim_start_matches('/');
         let bucket = folder.rsplit('/').next().unwrap_or_default();
         let is_download = relative == "Download" || relative.starts_with("Download/");
-        let sql = "INSERT INTO files (_data, _display_name, title, mime_type, media_type, _size, date_added, \
-                   date_modified, datetaken, bucket_id, bucket_display_name, relative_path, \
-                   is_download, owner_package_name) \
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12)";
+        let next = schema::NEXT;
+        let sql = format!(
+            "INSERT INTO files (_data, _display_name, title, mime_type, media_type, _size, date_added, \
+             date_modified, datetaken, bucket_id, bucket_display_name, relative_path, \
+             is_download, owner_package_name, generation_added, generation_modified) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12, {next}, {next})"
+        );
         let values = [
             Value::from(file.path.as_str()),
             Value::from(name),
@@ -268,7 +283,7 @@ impl Media {
             owner.map_or(Value::Null, Value::from),
         ];
         let mut base = self.base.lock();
-        let result = base.query(sql, &values);
+        let result = base.query(&sql, &values);
         let id = base.last_insert_rowid();
         drop(base);
         result.map_err(|e| failed(env, &e))?;
@@ -304,23 +319,23 @@ impl Media {
             // A phone has its own sounds there. This one has none.
             out += " AND 0";
         }
-        if !["album_art", "albums", "artists", "genres", "lists", "thumbnails"].contains(&table) {
+        if has_files(table) {
+            const INCLUDE: i64 = 1;
+            const EXCLUDE: i64 = 2;
+            // Whoever knows the number of a file finds it also before it is complete, and in the trash.
+            let usual = if id.is_some() { INCLUDE } else { EXCLUDE };
+            let asked = uri.parameters.iter().any(|(name, value)| name == "includePending" && value == "1");
+            let [pending, trashed, favorite] = query.matches;
+            let own = [
+                fits("is_pending", if asked { INCLUDE } else { pending }, usual),
+                fits("is_trashed", trashed, usual),
+                fits("is_favorite", favorite, INCLUDE),
+            ];
             // It stands in front, because old apps close the bracket of the selection to add a `GROUP BY`.
-            out = out.replacen(" WHERE (", &format!(" WHERE {} AND (", self.visible()), 1);
+            let own = format!(" WHERE {}{} AND (", self.visible(), own.concat());
+            out = out.replacen(" WHERE (", &own, 1);
         }
         (out, query.arguments.iter().map(|a| Value::from(a.as_str())).collect())
-    }
-
-    fn uri_of(env: &Env, uri: &Uri, table: &str, id: i64) -> Result<Ref, Thrown> {
-        let volume = uri.path.first().map_or("external", String::as_str);
-        let kind = match table {
-            "images" => "images/media",
-            "video" => "video/media",
-            "audio" => "audio/media",
-            "downloads" => "downloads",
-            _ => "file",
-        };
-        Uri::object(env, &format!("content://media/{volume}/{kind}/{id}"))
     }
 
     fn path_of(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
@@ -356,6 +371,8 @@ impl Media {
                 &[value.clone(), Value::Int(id)],
             )?;
         }
+        let sql = format!("UPDATE files SET generation_modified = {} WHERE _id = ?", schema::NEXT);
+        self.sql(env, &sql, &[Value::Int(id)])?;
         if values.iter().any(|(n, _)| ["album", "artist", "relative_path"].contains(&n.as_str())) {
             self.number_names(env, id)
         } else {
@@ -397,8 +414,13 @@ fn java_hash(text: &str) -> i64 {
 
 impl Provider for Media {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
-        if uri.path.last().is_some_and(|p| p == "version") {
-            return cursor(env, &["version".into()], vec![vec![Value::from(schema::VERSION)]]);
+        match uri.path.last().map(String::as_str) {
+            Some("version") => {
+                return cursor(env, &["version".into()], vec![vec![Value::from(schema::VERSION)]]);
+            }
+            // The storage that is read now. A question waits for that here.
+            Some("media_scanner") => return cursor(env, &["volume".into()], Vec::new()),
+            _ => {}
         }
         let (table, id) = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
         self.compare(env, false)?;
@@ -430,79 +452,15 @@ impl Provider for Media {
     }
 
     fn insert(&self, env: &Env, uri: &Uri, values: Ref) -> Result<Ref, Thrown> {
-        let (table, None) = target(uri).ok_or_else(|| Self::unknown(env, uri))? else {
-            return Err(Self::unknown(env, uri));
-        };
-        let values = values_of(env, values)?;
-        let owner = Some(self.session.app.package());
-        let path = match text_of(&values, "_data") {
-            Some(path) => path.replacen("/sdcard/", &format!("{STORAGE}/"), 1),
-            None => {
-                let folder = text_of(&values, "relative_path");
-                let folder = folder.as_deref().unwrap_or(default_folder(table)).trim_matches('/').to_owned();
-                if folder.split('/').any(|p| p == "..") {
-                    return Err(env.throw_argument(&format!("the path {folder} leaves the storage")));
-                }
-                let mut full = STORAGE.to_owned();
-                for part in folder.split('/').filter(|p| !p.is_empty()) {
-                    full = format!("{full}/{part}");
-                    // A folder that exists is fine, and the file cannot be made if there is another reason.
-                    let _ = env.vm().os().mkdirat(AT_FDCWD, &full, 0o770);
-                }
-                let mime = text_of(&values, "mime_type").unwrap_or_default();
-                let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis());
-                let name = text_of(&values, "_display_name").or_else(|| text_of(&values, "title"));
-                create(env, &full, &mime, &name.unwrap_or_else(|| now.to_string()))?
-            }
-        };
-        let Some(id) = self.row_for(env, &path, owner)? else { return Ok(Ref::NULL) };
-        self.set(env, id, &values)?;
-        let new = Self::uri_of(env, uri, table, id)?;
-        crate::services::content::changed(env, new)?;
-        Ok(new)
+        self.write_new(env, uri, &values_of(env, values)?)
     }
 
     fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {
-        let (table, id) = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        let values = values_of(env, values)?;
-        let (condition, arguments) = self.condition(uri, table, id, query);
-        let rows = self.sql(env, &format!("SELECT _id, _data FROM {table}{condition}"), &arguments)?;
-        for row in &rows {
-            let (id, path) = (row[0].to_int(), row[1].to_text().text().into_owned());
-            let (folder, name) = path.rsplit_once('/').unwrap_or_default();
-            let folder = text_of(&values, "relative_path")
-                .map_or_else(|| folder.to_owned(), |f| format!("{STORAGE}/{}", f.trim_matches('/')));
-            let name = text_of(&values, "_display_name").unwrap_or_else(|| name.to_owned());
-            let to = format!("{folder}/{}", name.replace('/', "_"));
-            if to != path && !to.split('/').any(|p| p == "..") && env.vm().os().rename(&path, &to).is_ok() {
-                self.sql(env, "DELETE FROM files WHERE _data = ?", &[Value::from(to.as_str())])?;
-                let sql = "UPDATE files SET _data = ?, _display_name = ?, relative_path = ? WHERE _id = ?";
-                let relative = format!("{}/", folder[STORAGE.len()..].trim_matches('/'));
-                let new =
-                    [Value::from(to.as_str()), Value::from(name.as_str()), Value::from(relative.as_str())];
-                self.sql(env, sql, &[&new[..], &[Value::Int(id)]].concat())?;
-            }
-            self.set(env, id, &values)?;
-        }
-        if !rows.is_empty() {
-            crate::services::content::changed(env, Uri::object(env, &uri.text)?)?;
-        }
-        Ok(rows.len() as i32)
+        self.change(env, uri, &values_of(env, values)?, query)
     }
 
     fn delete(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
-        let (table, id) = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        let (condition, arguments) = self.condition(uri, table, id, query);
-        let rows = self.sql(env, &format!("SELECT _id, _data FROM {table}{condition}"), &arguments)?;
-        for row in &rows {
-            // The row of a file that is gone already goes too.
-            let _ = env.vm().os().unlinkat(AT_FDCWD, row[1].to_text().text().as_bytes(), 0);
-            self.sql(env, "DELETE FROM files WHERE _id = ?", &[row[0].clone()])?;
-        }
-        if !rows.is_empty() {
-            crate::services::content::changed(env, Uri::object(env, &uri.text)?)?;
-        }
-        Ok(rows.len() as i32)
+        self.erase(env, uri, query)
     }
 
     fn open(&self, env: &Env, uri: &Uri, mode: &str) -> Result<Fd, Thrown> {
@@ -549,7 +507,8 @@ impl Provider for Media {
         match method {
             "get_version" => put_text("android.intent.extra.TEXT", schema::VERSION)?,
             "get_generation" => {
-                let rows = self.sql(env, "SELECT coalesce(max(_id), 0) FROM files", &[])?;
+                self.compare(env, false)?;
+                let rows = self.sql(env, "SELECT coalesce(max(generation_modified), 0) FROM files", &[])?;
                 let key = env.new_string("android.intent.extra.INDEX")?;
                 env.call::<()>(out, "putLong", "(Ljava/lang/String;J)V", (key, rows[0][0].to_int()))?;
             }
@@ -586,6 +545,13 @@ mod tests {
         assert_eq!(owner("content://media/external/audio/genres/7/members").as_deref(), Some("genre_id = 7"));
         assert_eq!(owner("content://media/external/audio/genres/7"), None);
         assert_eq!(of("content://media/external/audio/artists/1 OR 1/albums"), None);
+    }
+
+    #[test]
+    fn matches_files() {
+        assert_eq!(fits("is_pending", 0, 2), " AND coalesce(is_pending, 0) = 0");
+        assert_eq!(fits("is_pending", 1, 2), "");
+        assert_eq!(fits("is_trashed", 3, 1), " AND is_trashed = 1");
     }
 
     #[test]
