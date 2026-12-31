@@ -47,14 +47,20 @@ impl Pipes<'_> {
     }
 
     fn give_up(self) {
-        self.app.iter().flatten().for_each(|fd| drop(self.os.close(*fd)));
+        self.close(self.app.iter().flatten());
+    }
+
+    /// An error of closing has nobody to hear it.
+    fn close<'f>(&self, fds: impl Iterator<Item = &'f Fd>) {
+        for fd in fds {
+            let _ = self.os.close(*fd);
+        }
     }
 }
 
 impl Drop for Pipes<'_> {
     fn drop(&mut self) {
-        // An error of closing has nobody to hear it.
-        self.own.iter().for_each(|fd| drop(self.os.close(*fd)));
+        self.close(self.own.iter());
     }
 }
 

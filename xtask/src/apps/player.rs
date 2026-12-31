@@ -470,9 +470,9 @@ impl<'a> Player<'a> {
         const ROUNDS: usize = 3;
         for round in 0..=ROUNDS {
             let node = self.do_action("wait_for", arguments)?;
-            // An empty field shows its hint.
-            let text =
-                node["text"].as_str().filter(|text| node["hint"].as_str() != Some(text)).unwrap_or_default();
+            // An empty field shows its hint. At first nobody can tell, because a field can have the same text as its hint.
+            let is_hint = round > 0 && node["hint"] == node["text"];
+            let text = node["text"].as_str().filter(|_| !is_hint).unwrap_or_default();
             if round == 0 {
                 self.do_action("tap", arguments)?;
                 // Some fields get the focus only with the next frame, and before that no key.

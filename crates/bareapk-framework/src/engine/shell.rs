@@ -347,7 +347,10 @@ impl Device for Runtime {
         let program = Program { call, folder, files: files.to_vec(), user };
         let pid = programs::start(&self.vm, program)?;
         let os = self.vm.os().clone();
-        let _hooked = stopper.then(move || drop(os.signal_child(pid, SIGKILL)));
+        let _hooked = stopper.then(move || {
+            // It can have ended a moment ago.
+            let _ = os.signal_child(pid, SIGKILL);
+        });
         Ok(programs::wait(self.vm.os(), pid))
     }
 
