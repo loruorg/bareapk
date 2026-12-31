@@ -29,12 +29,13 @@ fn invalid(text: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
 }
 
-/// Takes the memory of the range, and behind it what the allocator gets. It has to be the first memory that the program asks for,
-/// because the range has a fixed place. No thread may run yet, see [`bareapk_mem::reserve`].
+/// Takes the memory of the range, and behind it all the rest up to the limit that the page has set, for the allocator. It has to
+/// be the first memory that the program asks for, because the range has a fixed place. No thread may run yet, see
+/// [`bareapk_mem::reserve`]. The memory never grows after this, so an app that needs more hears that there is none.
 pub fn prepare() -> io::Result<()> {
     const PAGE: usize = 1 << 16;
-    /// More than an app needs with its pictures. Pages that nobody touches cost the computer nothing.
-    const MOST: usize = 640 << 20;
+    /// The limit of the program. No page can set a higher one. Pages that nobody touches cost the computer nothing.
+    const MOST: usize = 1 << 30;
     static DONE: OnceLock<Result<(), String>> = OnceLock::new();
     let take = || {
         let start = META_START as usize;
@@ -42,6 +43,8 @@ pub fn prepare() -> io::Result<()> {
             usize::MAX => Err(format!("the browser does not give {} MB of memory", RESERVED >> 20)),
             page if page * PAGE == start => {
                 bareapk_mem::reserve(MOST - RESERVED);
+                // The pages behind the last piece are too few for another one. Nobody uses them, but they could still grow.
+                while std::arch::wasm32::memory_grow::<0>(1) != usize::MAX {}
                 Ok(())
             }
             page => Err(format!("the program has {} MB before the runtime starts", (page * PAGE) >> 20)),
