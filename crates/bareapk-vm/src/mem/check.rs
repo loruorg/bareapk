@@ -44,24 +44,25 @@ impl Vm {
         if let Some(o) = self.heap().early_mark() {
             panic!("a new object at {o:#x} would count as old");
         }
-        if self.lost_objects(env, others, None).is_empty() {
+        if self.lost_objects(env, others, false).is_empty() {
             return;
         }
         // A thread that runs code of the host goes on during a collection. What it has written to its stack since then can look
-        // like the place of a dead object.
-        if let Some(o) = self.lost_objects(env, others, Some(env.tid())).first() {
+        // like the place of a dead object. So can the variables of a thread, which some systems keep there too: the random keys
+        // of a hash map that the collector makes are new words on its own stack.
+        if let Some(o) = self.lost_objects(env, others, true).first() {
             let name = self.class_at(*o).name();
             let (root, holders) = (self.root_of(env, others, *o), holders(env, *o));
             panic!("a collection has lost a {name} at {o:#x}: {holders}, found from {root}");
         }
     }
 
-    /// Objects without a mark that something refers to, with the host stacks of all threads or only of one.
-    fn lost_objects(&self, env: &Env, others: &[&Env], only_host: Option<u32>) -> Vec<u32> {
+    /// Objects without a mark that something refers to, with the stacks of the host or without.
+    fn lost_objects(&self, env: &Env, others: &[&Env], skips_hosts: bool) -> Vec<u32> {
         // Pages that nobody touches cost nothing.
         let mut table = vec![0u64; BITS_LEN as usize / 8];
         let marks = Bits::at(table.as_mut_ptr());
-        let mut m = Marker::for_check(self, &marks, only_host);
+        let mut m = Marker::for_check(self, &marks, skips_hosts);
         m.scan_image();
         self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
         m.drain();
@@ -100,7 +101,7 @@ impl Vm {
         let leads = |root: &Root<'_>| {
             let mut table = vec![0u64; BITS_LEN as usize / 8];
             let marks = Bits::at(table.as_mut_ptr());
-            let mut m = Marker::for_check(self, &marks, None);
+            let mut m = Marker::for_check(self, &marks, false);
             root.1(&mut m);
             m.drain();
             marks.get(object)

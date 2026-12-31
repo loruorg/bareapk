@@ -47,8 +47,8 @@ pub(super) struct Marker<'a> {
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
     clear_soft: bool,
-    /// If there is a number, only the stack of this thread counts.
-    only_host: Option<u32>,
+    /// Leaves out the stacks of the host.
+    skips_hosts: bool,
     /// Where the other threads stood when their stacks were read, for a check.
     pub places: Vec<Place>,
     /// Small objects of the start image lie in front of this place. They live as long as the runtime.
@@ -89,15 +89,15 @@ impl<'a> Marker<'a> {
             found: Vec::new(),
             code: None,
             clear_soft,
-            only_host: None,
+            skips_hosts: false,
             places: Vec::new(),
             first,
         }
     }
 
     /// One that puts its marks into another table and changes nothing else.
-    pub fn for_check(vm: &'a Vm, marks: &'a Bits, only_host: Option<u32>) -> Self {
-        Marker { marks, purpose: Purpose::Check, only_host, ..Marker::new(vm, false) }
+    pub fn for_check(vm: &'a Vm, marks: &'a Bits, skips_hosts: bool) -> Self {
+        Marker { marks, purpose: Purpose::Check, skips_hosts, ..Marker::new(vm, false) }
     }
 
     /// One that works beside the app and fills the other table.
@@ -317,7 +317,7 @@ impl<'a> Marker<'a> {
     /// Looks for references on the stacks of a stopped thread.
     pub fn scan_thread(&mut self, env: &Env) {
         self.scan_records(env);
-        if self.only_host.is_none_or(|own| own == env.tid()) {
+        if !self.skips_hosts {
             self.scan_host_stack(env);
         }
     }
