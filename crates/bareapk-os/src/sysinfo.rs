@@ -343,8 +343,7 @@ mod host {
     const MOST: u64 = 1 << 30;
 
     fn used() -> u64 {
-        const PAGE: u64 = 1 << 16;
-        std::arch::wasm32::memory_size::<0>() as u64 * PAGE
+        bareapk_mem::memory_end() as u64
     }
 
     pub fn current_cpu() -> usize {

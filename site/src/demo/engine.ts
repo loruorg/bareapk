@@ -8,10 +8,12 @@ export type ErrorKind =
   | "network"
   /** The browser gave less memory than the engine needs. */
   | "memory"
-  /** The file is no APK, or it is damaged. */
+  /** The file cannot be run. `detail` is a clause that says why, such as "it is not an APK". */
   | "apk"
   /** The app needs something that this browser or the engine for it does not have. `detail` names it, such as "WebGL 2". */
   | "needs"
+  /** The app ran, but this browser showed nothing of what it draws with `detail`. */
+  | "picture"
   /** The app or the engine stopped with an error. */
   | "crash";
 

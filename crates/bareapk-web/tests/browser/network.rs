@@ -152,6 +152,8 @@ fn a_page_that_began_without_a_network_gets_one() {
     let url = format!("http://127.0.0.1:{port}/page");
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait(&format!("error {url} Offline"));
+    // What stands there in place of the page becomes visible too, under the same address.
+    s.wait(&format!("visible {url}"));
     s.host.set_network(None, false).unwrap();
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait(&format!("visible {url}"));

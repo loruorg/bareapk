@@ -111,8 +111,9 @@ impl Gpu {
                 _ => None,
             };
             let order = if depth || stencil { Channel::PLAIN } else { order };
-            let format = (given.skip_srgb && t.description.format == Format::Srgba8)
-                .then_some(wgpu::TextureFormat::Rgba8Unorm);
+            let format = t.description.format;
+            let format = (given.skip_srgb && format.is_srgb())
+                .then(|| formats::texture(format.linear(), self.card.features));
             let look = Look {
                 dimension,
                 first_level,
@@ -323,7 +324,7 @@ impl Gpu {
         let images = linked.images.iter().zip(r.images).enumerate();
         for (i, (slot, image)) in images.filter(|(_, (slot, _))| slot.block.is_none()) {
             let t = image.texture.as_ref().and_then(own).ok_or("an image unit has no texture")?;
-            if !t.texture.usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
+            if !t.texture().usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
                 return Err("a texture cannot be an image on this card".into());
             }
             t.used.store(work.batch, Ordering::Relaxed);
@@ -596,10 +597,11 @@ impl Gpu {
             _ if differs && shapes => vec![(0, back), (1, front)],
             _ => vec![(0, None)],
         };
+        let is_deep = needs_depth(d);
         for (side, face) in sides {
-            let key = self.key(d, bound, inputs, points, apart, order, face, side);
+            let key = self.key(d, bound, inputs, points, apart, order, face, side, is_deep);
             let pipeline = program.pipeline(&key)?;
-            self.emit(work, d, bound, inputs, order, points, &pipeline, side)?;
+            self.emit(work, d, bound, inputs, order, points, &pipeline, side, is_deep)?;
         }
         Ok(())
     }
@@ -615,6 +617,7 @@ impl Gpu {
         order: &Order,
         cull: Option<wgpu::Face>,
         side: usize,
+        is_deep: bool,
     ) -> Key {
         let features = self.card.features;
         let linked = d.resources.program.linked();
@@ -623,7 +626,7 @@ impl Gpu {
         let colors = (0..last)
             .map(|i| {
                 let a = d.target.colors[i].as_ref()?;
-                let format = texture::own(&a.texture)?.texture.format();
+                let format = texture::own(&a.texture)?.texture().format();
                 let own = a.texture.description().format;
                 let written = linked.outputs.iter().find(|o| {
                     (o.location as usize..o.location as usize + o.ty.innermost().1 as usize).contains(&i)
@@ -676,7 +679,7 @@ impl Gpu {
             topology,
             wgpu::PrimitiveTopology::TriangleList | wgpu::PrimitiveTopology::TriangleStrip
         );
-        let depth = d.target.depth.as_ref().or(d.target.stencil.as_ref()).map(|a| {
+        let depth = d.target.deep().filter(|_| is_deep).map(|a| {
             let own = a.texture.description().format;
             let stencil = d.raster.stencil.filter(|_| d.target.stencil.is_some()).map(|s| [s[side], s[side]]);
             let both = d.raster.stencil.filter(|_| d.target.stencil.is_some() && cull.is_none());
@@ -755,9 +758,10 @@ impl Gpu {
         points: bool,
         pipeline: &(u64, wgpu::RenderPipeline),
         side: usize,
+        is_deep: bool,
     ) -> Result<(), String> {
-        let pass =
-            work.pass(self, d.target, None, d.counter).ok_or("the card cannot draw into this target")?;
+        let pass = work.pass(self, d.target, None, d.counter, is_deep);
+        let pass = pass.ok_or("the card cannot draw into this target")?;
         let set = &mut pass.set;
         let p = &mut pass.pass;
         if set.pipeline != pipeline.0 {
@@ -855,6 +859,16 @@ impl Gpu {
         work.part(self);
         Ok(())
     }
+}
+
+/// Whether the pass of a draw has the depth and the stencil of the target. They stay without memory until a draw looks at them.
+fn needs_depth(d: &Draw<'_>) -> bool {
+    let tests = d.raster.depth.is_some() && d.target.depth.is_some();
+    let counts = d.raster.stencil.is_some() && d.target.stencil.is_some();
+    // A pass has to have something.
+    let is_alone = d.target.colors.iter().all(Option::is_none);
+    let deep = d.target.deep().and_then(|a| own(&a.texture));
+    deep.is_some_and(|t| tests || counts || is_alone || t.is_made())
 }
 
 /// Whether the color of the border is none of those that a card has.

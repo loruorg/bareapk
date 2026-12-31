@@ -1,25 +1,44 @@
 /**
- * The worker of one OpenGL ES context. The browser shows the canvas when this worker has nothing more to do, so it goes back to
- * its messages only at the end of a frame. In between it waits for the next block in shared memory.
+ * The worker of one OpenGL ES context. It draws a frame to its end, and in between it waits for the next block in shared memory.
+ *
+ * Each finished picture goes to the page in a message, because there are browsers that do not show the canvas of a worker.
  */
 
 import type { Here } from "../hired.ts";
 import { NoWebGl, Painter } from "./painter.ts";
 import type { FromPainter, ToPainter } from "./shared.ts";
 
-let painter: Painter | undefined;
+/** Pictures on their way to the page. With more of them a slow card gets frames faster than it draws. */
+const AHEAD = 2;
 
-function tell(message: FromPainter): void {
-  self.postMessage(message);
+let painter: Painter | undefined;
+let away = 0;
+/** The first blocks of frames that wait until the page has seen a picture. */
+const waiting: number[] = [];
+
+function tell(message: FromPainter, transfer: Transferable[] = []): void {
+  self.postMessage(message, { transfer });
 }
 
-function draw(block: number): void {
-  if (!painter) return;
+/** Draws the frames that wait. */
+function work(): void {
+  while (painter && away < AHEAD) {
+    const block = waiting.shift();
+    if (block === undefined) return;
+    draw(painter, block);
+  }
+}
+
+function draw(own: Painter, block: number): void {
   try {
-    if (painter.draw(block) === "ended") {
+    if (own.draw(block) === "ended") {
       painter = undefined;
       tell({ type: "ended" });
+      return;
     }
+    const picture = own.take();
+    away++;
+    tell({ type: "picture", picture }, [picture]);
   } catch (error) {
     painter = undefined;
     if (error instanceof NoWebGl) tell({ type: "missing" });
@@ -28,11 +47,25 @@ function draw(block: number): void {
 }
 
 self.onmessage = ({ data }: MessageEvent<ToPainter>) => {
-  if (data.type === "start") {
-    painter = new Painter(data.canvas, data.memory);
-    data.canvas.addEventListener("webglcontextlost", () => tell({ type: "failed", text: "the graphics card is gone" }));
-    return;
+  switch (data.type) {
+    case "start":
+      if (typeof OffscreenCanvas !== "function") {
+        tell({ type: "missing" });
+        return;
+      }
+      painter = new Painter(data.memory, () => {
+        if (painter) tell({ type: "failed", text: "the graphics card is gone" });
+      });
+      return;
+    case "port":
+      data.port.onmessage = ({ data: block }: MessageEvent<number>) => {
+        waiting.push(block);
+        work();
+      };
+      return;
+    case "seen":
+      away--;
+      work();
   }
-  data.port.onmessage = ({ data: block }: MessageEvent<number>) => draw(block);
 };
 self.postMessage({ type: "here" } satisfies Here);

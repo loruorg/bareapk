@@ -3,7 +3,7 @@
 
 use crate::abi::Abi;
 use crate::cpu::Cpu;
-use crate::user;
+use crate::user::{self, place};
 
 /// What a function does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,7 +87,7 @@ const PART: usize = 32;
 unsafe fn search(at: usize, f: impl Fn(&[u8; PART]) -> u32) -> usize {
     let start = at & !(PART - 1);
     // SAFETY: a part that begins at a multiple of its size lies in one page, and the text is in it.
-    let mut found = f(unsafe { &*(start as *const [u8; PART]) }) >> (at - start) << (at - start);
+    let mut found = f(unsafe { &*(place(start) as *const [u8; PART]) }) >> (at - start) << (at - start);
     let mut part = start;
     while found == 0 {
         part += PART;
@@ -133,7 +133,10 @@ unsafe fn length(at: usize) -> usize {
 /// # Safety
 /// The caller guards against a fault.
 unsafe fn compare_texts(a: usize, b: usize, most: usize) -> i32 {
-    let mut i = 0;
+    if most == 0 {
+        return 0;
+    }
+    let (a, b, mut i) = (place(a), place(b), 0);
     while i < most {
         // Eight bytes at once while both lie in their pages.
         let near_end = |at: usize| at & 0xfff > 0x1000 - 8;
@@ -210,7 +213,7 @@ unsafe fn find(x: usize, byte: u8, n: usize) -> u64 {
     let last = (end - 1) & !(PART - 1);
     let mut part = x & !(PART - 1);
     // SAFETY: each part begins at a multiple of its size, so it lies in one page, and the range has some of its bytes.
-    let look = |part: usize| bits(unsafe { &*(part as *const [u8; PART]) }, |b| b == byte);
+    let look = |part: usize| bits(unsafe { &*(place(part) as *const [u8; PART]) }, |b| b == byte);
     let mut found = look(part) >> (x - part) << (x - part);
     while found == 0 && part < last {
         part += PART;
@@ -230,18 +233,19 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
         match f {
             Function::Move => {
                 if n != 0 {
-                    std::ptr::copy(y as *const u8, x as *mut u8, n);
+                    std::ptr::copy(place(y) as *const u8, place(x) as *mut u8, n);
                 }
                 x as u64
             }
             Function::Fill => {
                 if n != 0 {
-                    std::ptr::write_bytes(x as *mut u8, y as u8, n);
+                    std::ptr::write_bytes(place(x) as *mut u8, y as u8, n);
                 }
                 x as u64
             }
+            Function::Compare if n == 0 => 0,
             Function::Compare => {
-                let mut i = 0;
+                let (x, y, mut i) = (place(x), place(y), 0);
                 while n - i >= 8 {
                     let [p, q] = [x + i, y + i].map(|at| (at as *const u64).read_unaligned());
                     if p != q {
@@ -262,7 +266,7 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
             Function::Find => find(x, y as u8, n),
             Function::FindLast => {
                 let byte = y as u8;
-                (0..n).rev().find(|i| *((x + i) as *const u8) == byte).map_or(0, |i| (x + i) as u64)
+                (0..n).rev().find(|i| *(place(x + i) as *const u8) == byte).map_or(0, |i| (x + i) as u64)
             }
             Function::Length => length(x) as u64,
             Function::LengthUpTo => match find(x, 0, y) {
@@ -277,7 +281,7 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
                 if *(at as *const u8) == byte { at as u64 } else { 0 }
             }
             Function::CopyText => {
-                std::ptr::copy(y as *const u8, x as *mut u8, length(y) + 1);
+                std::ptr::copy(y as *const u8, place(x) as *mut u8, length(y) + 1);
                 x as u64
             }
         }
@@ -306,6 +310,26 @@ mod tests {
         c.x[..3].copy_from_slice(&a);
         run(&mut c, Abi::Arm64, f);
         c.x[0]
+    }
+
+    /// Nobody has the address zero, and a program that gives it gets a fault.
+    #[test]
+    fn the_address_zero_is_a_fault() {
+        use Function::*;
+        let text = c"text".as_ptr() as u64;
+        let one_is_zero = [Move, Compare, CompareTexts, CompareTextsUpTo, CopyText];
+        let cases =
+            one_is_zero.iter().flat_map(|f| [(*f, [0, 0, 8]), (*f, [0, text, 4]), (*f, [text, 0, 4])]);
+        let others = [Fill, Find, FindLast, Length, LengthUpTo, FindInText].map(|f| (f, [0, 8, 8]));
+        for (f, a) in cases.chain(others) {
+            // SAFETY: the functions own nothing, and none of these calls writes.
+            let result = unsafe { bareapk_os::fault::guard(|| _ = f.entry()(a[0], a[1], a[2])) };
+            assert!(result.is_err_and(|fault| fault.address < 8), "{f:?} {a:x?}");
+        }
+        // Without a length, nobody looks at the address.
+        for f in [Move, Fill, Compare, Find, FindLast, LengthUpTo, CompareTextsUpTo] {
+            one(f, [0, 0, 0]);
+        }
     }
 
     #[test]

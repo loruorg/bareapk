@@ -14,7 +14,7 @@ Website and documentation: [bareapk.com](https://bareapk.com)
 pip install bareapk
 ```
 
-`cargo install --locked bareapk` gives you the same program. The [releases](https://github.com/loruorg/bareapk/releases)
+`npm install -g @bareapk/bareapk` and `cargo install --locked bareapk` give you the same program. The [releases](https://github.com/loruorg/bareapk/releases)
 have it as a download for macOS, Windows and Linux, each for x86-64 and arm64.
 
 ## Open your first app
@@ -44,7 +44,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 
 ## What works
 
-This is version 0.1.1. Its commands and interfaces can still change.
+This is version 0.1.2. Its commands and interfaces can still change.
 
 50 of 50 apps from F-Droid start and show their first screen. All of them pass a script that uses them from start to end.
 

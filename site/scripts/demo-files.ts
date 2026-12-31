@@ -42,6 +42,8 @@ import { digestOf } from "../src/demo/host/node/files.ts";
 const LATER = [
   // Code and pictures that the usual app does not use.
   "/image/framework/*.dex.parts/*",
+  "/image/framework/optional/*.dex",
+  "/image/icu/tables/*.cnv",
   "/image/framework-res.apk.parts/**",
   "/image/rest/*.dex",
   "/image/fonts/Noto*.ttf",

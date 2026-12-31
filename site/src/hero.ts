@@ -12,17 +12,27 @@ export async function mountHero() {
   if (!stage) return;
   if (import.meta.env.DEV) Object.assign(window, { peel: stage.peel });
   const demo = document.querySelector<HTMLElement>("#demo");
-  if (demo && (await runs(demo, stage))) return;
+  if (demo && (await runs(demo, stage, video))) return;
   film(stage, video);
 }
 
 /** False when this browser cannot run the demo. */
-async function runs(demo: HTMLElement, stage: Stage): Promise<boolean> {
+async function runs(demo: HTMLElement, stage: Stage, video: HTMLVideoElement): Promise<boolean> {
   const engine = await pick(demo);
   if (!engine) return false;
-  const ready = mountDemo(demo, stage, engine.engine, engine.own);
-  document.documentElement.classList.toggle("offers-demo", ready);
-  if (ready) for (const id of ["film", "controls"]) document.getElementById(id)?.setAttribute("hidden", "");
+  const offer = (ready: boolean) => {
+    document.documentElement.classList.toggle("offers-demo", ready);
+    for (const id of ["film", "controls"]) document.getElementById(id)?.toggleAttribute("hidden", ready);
+  };
+  let play: ((plays: boolean) => void) | undefined;
+  const ready = mountDemo(demo, stage, engine.engine, engine.own, (plays) => {
+    if (!plays && !play) return;
+    offer(!plays);
+    stage.open = stage.alone = plays;
+    if (play) play(plays);
+    else play = film(stage, video);
+  });
+  offer(ready);
   return ready;
 }
 
@@ -59,17 +69,18 @@ function hasWebGl(): boolean {
   return context !== null;
 }
 
-/** The recording, with the buttons for it and for the phone. */
-function film(stage: Stage, video: HTMLVideoElement) {
+/** The recording, with the buttons for it and for the phone. The result takes it away and brings it back. */
+function film(stage: Stage, video: HTMLVideoElement): ((plays: boolean) => void) | undefined {
   const { peel, still } = stage;
   const toggle = document.querySelector<HTMLButtonElement>("#toggle");
   const pause = document.querySelector<HTMLButtonElement>("#pause");
-  if (!toggle || !pause) return;
+  if (!toggle || !pause) return undefined;
 
+  let isOn = true;
   let wanted = !still.matches;
   let near = true;
   const play = () => {
-    if (wanted && near && !document.hidden && peel.turns > 0) video.play().catch(() => {});
+    if (isOn && wanted && near && !document.hidden && peel.turns > 0) video.play().catch(() => {});
     else video.pause();
   };
   const say = () => {
@@ -101,11 +112,16 @@ function film(stage: Stage, video: HTMLVideoElement) {
     stage.bare(!off);
   });
   stage.element.querySelector(".close")?.addEventListener("click", () => {
-    if (off) toggle.click();
+    if (isOn && off) toggle.click();
   });
   name();
   say();
   toggle.parentElement?.removeAttribute("hidden");
   play();
   peek(stage);
+  return (plays) => {
+    isOn = plays;
+    play();
+    if (plays) peek(stage);
+  };
 }

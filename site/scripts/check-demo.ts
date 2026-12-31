@@ -62,6 +62,10 @@ const lab = await openLab({
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1 }).end("x");
       return true;
     }
+    if (path === "/demo/silent.apk") {
+      reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 6 }).end("silent");
+      return true;
+    }
     if (path === "/demo/broken.apk") {
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1000 });
       reply.write("half of it");
@@ -339,16 +343,12 @@ try {
   await shows("it draws", 60, 60, green);
   await tab.keyboard.press("c");
   const crash = await ended();
-  check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "java.lang.Error: no" }), crash);
+  check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "Error" }), crash);
   await go();
   await tab.mouse.click(60, 60);
   await tab.keyboard.press("k");
   const killed = await ended();
-  check(
-    "an app that kills itself",
-    same(killed, { by: "error", kind: "crash", detail: "java.lang.Error: why" }),
-    killed,
-  );
+  check("an app that kills itself", same(killed, { by: "error", kind: "crash", detail: "IOException" }), killed);
   await go();
   await tab.mouse.click(60, 60);
   await tab.keyboard.press("p");
@@ -364,6 +364,17 @@ try {
   check("a file that is not there", "error" in started && started.error === "network", started);
   started = await go("broken.apk");
   check("a connection that breaks", "error" in started && started.error === "network", started);
+  // The seconds of the page go by faster, so that nobody waits half a minute here.
+  await tab.evaluate(() => {
+    const real = window.setInterval;
+    window.setInterval = ((act: () => void) => {
+      window.setInterval = real;
+      return real(act, 40);
+    }) as typeof window.setInterval;
+  });
+  started = await go("silent.apk");
+  const isSilent = "error" in started && started.error === "crash" && started.detail === "no answer for 30 seconds";
+  check("a program that says nothing", isSilent, started);
   for (const part of [parts.program, ...parts.files.filter((file) => !file.later), ...parts.apps]) {
     breaks.set(`/demo/${part.url}`, part.size);
   }
@@ -395,6 +406,24 @@ try {
   check("scripts of workers that do not come at first", "ms" in next && absent.size === 0, [next, ...absent]);
   await tab.mouse.click(180, 360);
   await shows("and the app draws", 180, 360, green);
+  const limits = await tab.evaluate(async (apk) => {
+    await window.session.stop();
+    const { Memory } = WebAssembly;
+    const asked: number[] = [];
+    WebAssembly.Memory = class extends Memory {
+      constructor(limit: WebAssembly.MemoryDescriptor) {
+        asked.push(limit.maximum ?? 0);
+        if (asked.length < 3) throw new RangeError("could not allocate memory");
+        super(limit);
+      }
+    };
+    const start = await window.go(apk);
+    WebAssembly.Memory = Memory;
+    return "ms" in start ? asked : start;
+  }, app);
+  const isLess =
+    Array.isArray(limits) && limits.length === 3 && limits.every((limit, i) => limit < (limits[i - 1] ?? Infinity));
+  check("a browser that refuses the first two sizes of memory", isLess, limits);
   console.log(`that start took ${"ms" in started ? started.ms : "?"} ms`);
 } finally {
   await lab.close();

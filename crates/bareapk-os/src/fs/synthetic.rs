@@ -56,17 +56,32 @@ impl Item {
 
 /// Names that depend on the moment, such as those of `/proc/self/fd`.
 pub(crate) type Dynamic = fn(&Os, &str) -> Option<Result<Item>>;
+/// The process that a name of `/proc` belongs to, when that is not the one that asks. It answers with its own files.
+pub(crate) type Owner = fn(&Os, &str) -> Result<Option<Arc<Os>>>;
 
 pub(crate) struct SyntheticFs {
     items: RwLock<BTreeMap<String, Item>>,
     dynamic: Option<Dynamic>,
+    owner: Option<Owner>,
     name: &'static str,
     me: Weak<SyntheticFs>,
 }
 
 impl SyntheticFs {
     pub fn new(name: &'static str, dynamic: Option<Dynamic>) -> Arc<SyntheticFs> {
-        Arc::new_cyclic(|me| SyntheticFs { items: RwLock::default(), dynamic, name, me: me.clone() })
+        SyntheticFs::with_owner(name, dynamic, None)
+    }
+
+    pub fn with_owner(
+        name: &'static str,
+        dynamic: Option<Dynamic>,
+        owner: Option<Owner>,
+    ) -> Arc<SyntheticFs> {
+        Arc::new_cyclic(|me| SyntheticFs { items: RwLock::default(), dynamic, owner, name, me: me.clone() })
+    }
+
+    fn owner(&self, os: &Os, path: &str) -> Result<Option<Arc<Os>>> {
+        self.owner.map_or(Ok(None), |f| f(os, path))
     }
 
     pub fn put(&self, path: &str, item: Item) {
@@ -148,6 +163,9 @@ impl SyntheticFs {
 
 impl FileSystem for SyntheticFs {
     fn find(&self, os: &Os, path: &str) -> Result<Found> {
+        if let Some(owner) = self.owner(os, path)? {
+            return owner.proc_fs.find(&owner, path);
+        }
         Ok(match self.get(os, path)? {
             Item::Dir(_) => Found::Dir,
             Item::Link(target) => Found::Link(target),
@@ -157,10 +175,16 @@ impl FileSystem for SyntheticFs {
     }
 
     fn stat(&self, os: &Os, path: &str) -> Result<Stat> {
+        if let Some(owner) = self.owner(os, path)? {
+            return owner.proc_fs.stat(&owner, path);
+        }
         Ok(self.stat_of(os, path, &self.get(os, path)?))
     }
 
     fn open(&self, os: &Os, path: &str, flags: i32, _mode: u32) -> Result<Box<dyn FileObject>> {
+        if let Some(owner) = self.owner(os, path)? {
+            return owner.proc_fs.open(&owner, path, flags, 0);
+        }
         let item = match self.get(os, path) {
             Err(Errno::ENOENT) if flags & O_CREAT != 0 => return Err(Errno::EACCES),
             other => other?,

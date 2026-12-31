@@ -1,26 +1,31 @@
 #!/usr/bin/env node
 /**
  * Proves a pack of `demo-files.ts` as a visitor uses it: the first app of the list draws, its buttons take a tap, a swipe over
- * its middle changes the picture, and it lives through a mouse that moves over it, the wheel and two fingers. It says how long the start took and how much the browser loaded.
+ * its middle changes the picture, and it lives through a mouse that moves over it, the wheel and two fingers. A pack without the
+ * papers about its licenses fails. The check says how long the start took and how much the browser loaded.
  *
  *   node scripts/check-pack.ts FOLDER [chromium|firefox|webkit] [--browser PROGRAM] [--from URL] [--tap TEXT]... [--photos FOLDER]
  *
  * `--asked FILE` writes the names of the files that came after the first picture, for `--soon` of `demo-files.ts`.
+ * `--room MB` is a browser that gives no more than this memory.
  * With `--from` the files come from there, for example from the server of the live page, and only the list from FOLDER. Firefox on
  * Linux has WebGL only when it finds a display, so it needs `xvfb-run -a` on a computer without one.
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Engine, Session } from "../src/demo/engine.ts";
 import type { Parts } from "../src/demo/host/download.ts";
 import { type Kind, openLab } from "./lab.ts";
+import { faultsOf, visitOf } from "./wire.ts";
 
 /** A picture of an app has more colors than a screen with one color and a border. */
 const COLORS = 8;
 /** This part of all pixels changes at least when an app follows a finger, more than without one. */
 const CHANGED = 0.02;
+/** Nobody may publish the platform without these. */
+const PAPERS = ["licenses/platform.md", "licenses/core-sources.tar.gz"];
 /** How long an app may need until it shows a button, or a picture that no longer moves. */
 const PATIENCE = 20_000;
 
@@ -43,6 +48,7 @@ const { positionals, values } = parseArgs({
     tap: { type: "string", multiple: true, default: [] },
     photos: { type: "string" },
     asked: { type: "string" },
+    room: { type: "string" },
   },
 });
 const [folder, kind = "chromium"] = positionals;
@@ -50,7 +56,10 @@ const isKind = (word: string): word is Kind => ["chromium", "firefox", "webkit"]
 if (!folder || !isKind(kind)) throw new Error("usage: node scripts/check-pack.ts FOLDER [chromium|firefox|webkit]");
 
 const lab = await openLab({ folder, kind, program: values.browser });
-const { tab, parts } = lab;
+const { tab } = lab;
+const { program } = lab.parts;
+const maximum = values.room ? (Number(values.room) << 20) >> 16 : program.memory.maximum;
+const parts: Parts = { ...lab.parts, program: { ...program, memory: { ...program.memory, maximum } } };
 const [app] = parts.apps;
 if (!app) throw new Error("the pack has no app");
 
@@ -75,6 +84,13 @@ const check = (name: string, isRight: boolean, found: unknown) => {
   if (!isRight) wrong += 1;
   console.log(`${isRight ? "ok   " : "WRONG"} ${name}: ${found}`);
 };
+
+/** Whether a file of the pack is there with all its bytes, in the folder or on the server. */
+async function isWhole({ url, size }: { url: string; size: number }): Promise<boolean> {
+  if (!values.from) return statSync(join(folder as string, url), { throwIfNoEntry: false })?.size === size;
+  const answer = await fetch(new URL(url, values.from));
+  return answer.ok && (await answer.arrayBuffer()).byteLength === size;
+}
 
 let photos = 0;
 if (values.photos) mkdirSync(values.photos, { recursive: true });
@@ -164,6 +180,20 @@ const share = (part: number) => `${(part * 100).toFixed(1)}%`;
 
 try {
   console.log(`${kind} ${lab.browser.version()}`);
+  for (const name of PAPERS) {
+    const paper = parts.papers.find((part) => part.name === name);
+    check(name, paper !== undefined && (await isWhole(paper)), paper?.url ?? "not in the pack");
+  }
+  if (values.from) {
+    const faults = await faultsOf(visitOf(parts), new URL(values.from), "GET");
+    check(
+      "the server sends the files as they were packed",
+      faults.length === 0,
+      faults[0] ?? "twice, from storage and cache",
+    );
+  }
+  const bare = parts.apps.filter((each) => !each.license).map((each) => each.name);
+  check("each app has its license", bare.length === 0, bare.length === 0 ? `${parts.apps.length} apps` : bare);
   const took = await tab.evaluate(
     async ([list, apk, from]) => {
       const base = new URL(from ?? "/demo/", location.href);
