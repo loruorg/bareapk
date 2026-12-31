@@ -330,7 +330,7 @@ impl<'a> Marker<'a> {
             let word = unsafe { (p as *const u64).read_volatile() };
             for half in [word as u32, (word >> 32) as u32] {
                 if (HEAP_START..HEAP_LIMIT).contains(&half)
-                    && let Some(o) = self.heap.find_object(half)
+                    && let Some(o) = self.heap.find_by_half(half)
                 {
                     self.mark(o);
                 }

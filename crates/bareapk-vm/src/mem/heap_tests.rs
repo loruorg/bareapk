@@ -79,3 +79,16 @@ fn the_step_follows_the_time_that_collections_take() {
     heap.adapt(ms(10), ms(100));
     assert!(wants_after(LEAST_STEP), "a long pause leads to shorter ones");
 }
+
+/// Half of any address can look like a place in the middle of a large object.
+#[test]
+fn half_a_word_finds_a_large_object_only_at_its_start() {
+    let heap = heap();
+    let bump = Bump::default();
+    let large = heap.alloc(&bump, 1 << 20, Until::Full).unwrap();
+    let small = heap.alloc(&bump, 64, Until::Full).unwrap();
+    assert_eq!([0, 12].map(|n| heap.find_by_half(large + n)), [Some(large); 2]);
+    assert_eq!([4096, 500_000].map(|n| heap.find_by_half(large + n)), [None; 2]);
+    assert_eq!([4096, 500_000].map(|n| heap.find_object(large + n)), [Some(large); 2]);
+    assert_eq!(heap.find_by_half(small + 40), Some(small));
+}

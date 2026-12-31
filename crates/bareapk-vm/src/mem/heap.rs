@@ -697,6 +697,14 @@ impl Heap {
         }
     }
 
+    /// The object that a half of a word on a machine stack stands for. It can also be a half of an address outside of the heap,
+    /// and those are many. A small object that stays for it costs little. A large one can be hit in each run, and nobody would
+    /// get its memory back. So it counts only near its start: code that works further inside has the whole address.
+    pub fn find_by_half(&self, offset: u32) -> Option<u32> {
+        const NEAR: u32 = 256;
+        self.find_object(offset).filter(|start| !self.is_large(*start) || offset - start < NEAR)
+    }
+
     /// True if `offset` is the start of an object.
     #[inline]
     pub fn is_object(&self, offset: u32) -> bool {
