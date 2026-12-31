@@ -1,12 +1,14 @@
 //! A page in the browser: its size, its settings and the scripts that every document gets.
 
 use std::sync::Weak;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::calls;
 use super::page::{Core, Place, WORLD};
+use super::relay::DOOR;
 use crate::page::{Cache, Settings, Size};
 
 const AGENT: &str = include_str!("agent.js");
@@ -126,6 +128,21 @@ impl Core {
         let done = greeted(self.me.clone(), place.clone());
         place.ask("Runtime.evaluate", run(&format!("{AGENT};{zoom}"), world), move |_| done());
         self.host.later.run_at(Instant::now() + LONGEST, greeted(self.me.clone(), place.clone()));
+    }
+
+    /// Lets the browser learn the password of the relay before the first page. Otherwise a page whose first request is a
+    /// WebSocket has none.
+    pub(super) fn knock(&self, place: &Place) {
+        /// The relay is on this computer.
+        const PATIENCE: Duration = Duration::from_secs(2);
+        // Only scripts open a WebSocket.
+        if !self.state.lock().settings.runs_scripts || place.link.has_knocked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let script = format!("fetch('{DOOR}',{{mode:'no-cors',cache:'no-store'}}).then(()=>1,()=>0)");
+        let params = json!({ "expression": script, "awaitPromise": true, "silent": true });
+        // Without it the browser asks at its first request.
+        let _ = place.link.connection.call_within(PATIENCE, Some(&place.session), "Runtime.evaluate", params);
     }
 
     /// Registers the scripts that run before those of each new document.

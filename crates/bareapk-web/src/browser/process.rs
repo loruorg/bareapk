@@ -10,6 +10,10 @@ use parking_lot::Mutex;
 
 /// How long killed processes may take. One that waits for a disk ends only after the answer.
 const LAST: Duration = Duration::from_secs(2);
+/// A browser whose session was killed has lost its pipe and ends by itself. It never takes so long.
+const ALONE: Duration = Duration::from_secs(60);
+/// How long a new session waits for that.
+const TURN: Duration = Duration::from_secs(5);
 
 /// The processes of one browser.
 pub(super) struct Process {
@@ -25,7 +29,7 @@ impl Process {
     pub fn new(child: Child, folder: &Path) -> Self {
         let note = note_of(folder);
         // Without the note, the browser of an app that was killed still ends, but nobody waits for that.
-        let _ = std::fs::write(&note, child.id().to_string());
+        let _ = std::fs::write(&note, format!("{} {}", child.id(), std::process::id()));
         Self {
             group: Group::of(&child, folder),
             child: Mutex::new(child),
@@ -55,23 +59,38 @@ impl Process {
     }
 }
 
-/// Ends the browser in this folder if its app was killed and left it behind. `since` is when the session of the app started: a
-/// note from before that is about processes whose numbers belong to others now.
-pub fn end_leftover(folder: &Path, since: SystemTime) {
-    /// Some disks know the time of a file only so well.
-    const COARSE: Duration = Duration::from_secs(2);
-    let note = note_of(folder);
-    let written = std::fs::metadata(&note).and_then(|data| data.modified());
-    if !written.is_ok_and(|at| at + COARSE >= since) {
-        return;
-    }
-    let id = std::fs::read_to_string(&note).ok().and_then(|text| text.trim().parse().ok());
-    if let Some(group) = id.and_then(|id| Group::find(id, folder)) {
+/// Ends the browser in this folder if a session was killed and left it behind. `session` is the number of the process of the
+/// session, and `since` is when it started: a note from before that is about processes whose numbers belong to others now.
+pub fn end_leftover(folder: &Path, session: u32, since: SystemTime) {
+    let Some((browser, _)) = read_note(folder, since).filter(|(_, owner)| *owner == session) else { return };
+    if let Some(group) = Group::find(browser, folder) {
         group.kill();
         ends_by(Instant::now() + LAST, || group.is_alive());
     }
-    // The next session writes its own.
-    let _ = std::fs::remove_file(&note);
+    // A new session can have started its own browser meanwhile.
+    if read_note(folder, since).is_some_and(|(_, owner)| owner == session) {
+        let _ = std::fs::remove_file(note_of(folder));
+    }
+}
+
+/// Waits until the browser of an earlier session has let go of the folder. Two of them cannot share it.
+pub(super) fn wait_for_leftover(folder: &Path) {
+    let recent = SystemTime::now() - ALONE;
+    let other = read_note(folder, recent).filter(|(_, owner)| *owner != std::process::id());
+    if let Some(group) = other.and_then(|(browser, _)| Group::find(browser, folder)) {
+        ends_by(Instant::now() + TURN, || group.is_alive());
+    }
+}
+
+/// The numbers of the browser and of its session, if the note is not older than this.
+fn read_note(folder: &Path, since: SystemTime) -> Option<(u32, u32)> {
+    /// Some disks know the time of a file only so well.
+    const COARSE: Duration = Duration::from_secs(2);
+    let note = note_of(folder);
+    let written = std::fs::metadata(&note).ok()?.modified().ok()?;
+    let text = std::fs::read_to_string(&note).ok().filter(|_| written + COARSE >= since)?;
+    let (browser, session) = text.trim().split_once(' ')?;
+    Some((browser.parse().ok()?, session.parse().ok()?))
 }
 
 fn note_of(folder: &Path) -> PathBuf {
@@ -329,17 +348,35 @@ mod tests {
         let folder = root.path().join("browser");
         let start = SystemTime::now();
         let mut child = stubborn();
-        std::fs::write(note_of(&folder), child.id().to_string()).unwrap();
-        // The next session has not started a browser.
-        end_leftover(&folder, start + Duration::from_secs(60));
-        assert!(is_there(&child));
+        std::fs::write(note_of(&folder), format!("{} 77", child.id())).unwrap();
+        // The session has not started a browser, and the note is an old one.
+        end_leftover(&folder, 77, start + Duration::from_secs(60));
+        // Another session has started one.
+        end_leftover(&folder, 78, start);
+        assert!(is_there(&child) && note_of(&folder).exists());
         let waiter = std::thread::spawn(move || child.wait().map(|_| child).unwrap());
-        end_leftover(&folder, start);
+        end_leftover(&folder, 77, start);
         assert!(!is_there(&waiter.join().unwrap()) && !note_of(&folder).exists());
         // Nonsense names nobody.
-        for text in ["", "0", "1", "-5", "x"] {
+        for text in ["", "0 77", "1 77", "-5 77", "x 77", "77"] {
             std::fs::write(note_of(&folder), text).unwrap();
-            end_leftover(&folder, start);
+            end_leftover(&folder, 77, start);
         }
+    }
+
+    #[test]
+    fn a_new_session_waits_for_the_old_browser() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("browser");
+        // Nobody was there before.
+        wait_for_leftover(&folder);
+        let mut child = Command::new("sleep").arg("0.4").process_group(0).spawn().unwrap();
+        let start = Instant::now();
+        std::fs::write(note_of(&folder), format!("{} 1", child.id())).unwrap();
+        let waiter = std::thread::spawn(move || child.wait().unwrap());
+        wait_for_leftover(&folder);
+        let waited = start.elapsed();
+        waiter.join().unwrap();
+        assert!(waited > Duration::from_millis(300) && waited < TURN, "{waited:?}");
     }
 }
