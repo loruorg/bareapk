@@ -9,6 +9,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::Context;
 use super::activity::sleep;
 use super::enabled::Enabled;
+use crate::kept;
 use crate::session::Session;
 
 fn is_on(_: &(), env: &Env) -> bool {
@@ -48,8 +49,8 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 struct Slot(OnceLock<Enabled>);
 
 fn unlimited<R>(env: &Env, run: impl FnOnce(&Enabled) -> R) -> R {
-    let open = || Enabled::open(&crate::session::session(env), "unlimited.json");
-    run(env.vm().extension::<Slot>().0.get_or_init(open))
+    let file = || crate::session::session(env).options.profile.join("unlimited.json");
+    run(kept::slot(&env.vm().extension::<Slot>().0, file, Enabled::new))
 }
 
 /// If a person lets a package run in the background without limits.
@@ -90,21 +91,20 @@ pub(crate) fn theme_file(profile: &Path) -> PathBuf {
 
 /// The theme that the app has chosen for itself, now or in an earlier session.
 pub(crate) fn kept_theme(profile: &Path) -> Option<Theme> {
-    match std::fs::read_to_string(theme_file(profile)).unwrap_or_default().trim() {
-        "light" => Some(Theme::Light),
-        "dark" => Some(Theme::Dark),
+    match kept::bytes(&theme_file(profile)).trim_ascii() {
+        b"light" => Some(Theme::Light),
+        b"dark" => Some(Theme::Dark),
         _ => None,
     }
 }
 
 fn keep_theme(profile: &Path, theme: Option<Theme>) {
-    let file = theme_file(profile);
-    // A profile that cannot be written loses this only at its next start.
-    let _ = match theme {
-        Some(Theme::Light) => std::fs::write(file, "light"),
-        Some(Theme::Dark) => std::fs::write(file, "dark"),
-        None => std::fs::remove_file(file),
+    let text = match theme {
+        Some(Theme::Light) => "light",
+        Some(Theme::Dark) => "dark",
+        None => "",
     };
+    bareapk_os::save(theme_file(profile), text.into());
 }
 
 /// `UiModeManager.MODE_NIGHT_NO` and `MODE_NIGHT_YES`.

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use parking_lot::Mutex;
 
-use crate::session::Session;
+use crate::kept;
 
 pub(crate) struct Enabled {
     file: PathBuf,
@@ -13,11 +13,9 @@ pub(crate) struct Enabled {
 }
 
 impl Enabled {
-    pub fn open(session: &Session, file: &str) -> Self {
-        let file = session.options.profile.join(file);
-        let text = std::fs::read(&file).unwrap_or_default();
-        // A damaged file switches all of them off, which the person sees.
-        Self { file, names: Mutex::new(serde_json::from_slice(&text).unwrap_or_default()) }
+    /// `names` are those of the file. A damaged file switches all of them off, which the person sees.
+    pub fn new(file: PathBuf, names: Vec<String>) -> Self {
+        Self { file, names: Mutex::new(names) }
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -34,10 +32,7 @@ impl Enabled {
         if on {
             names.push(name.to_owned());
         }
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*names) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*names);
         true
     }
 }

@@ -10,6 +10,7 @@ use super::bound::{self, Bound};
 use super::enabled::Enabled;
 use super::package::{component_name, info};
 use crate::java;
+use crate::kept;
 use crate::session::{Session, session};
 
 pub(crate) const ACTION: &str = "android.service.quicksettings.action.QS_TILE";
@@ -61,12 +62,11 @@ type T = Arc<Tiles>;
 struct Slot(OnceLock<T>);
 
 pub(crate) fn tiles(env: &Env) -> T {
-    let make = || {
-        let session = session(env);
-        let added = Enabled::open(&session, FILE);
-        Arc::new(Tiles { session, added, state: Mutex::default(), host: OnceLock::new() })
+    let make = |file, names| {
+        let added = Enabled::new(file, names);
+        Arc::new(Tiles { session: session(env), added, state: Mutex::default(), host: OnceLock::new() })
     };
-    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+    kept::slot(&env.vm().extension::<Slot>().0, || session(env).options.profile.join(FILE), make).clone()
 }
 
 impl Tiles {

@@ -260,6 +260,7 @@ impl Session {
         }
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
+        bareapk_os::wait_for_saves(Duration::from_secs(5));
         for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
             let _ = std::fs::remove_file(file);
         }

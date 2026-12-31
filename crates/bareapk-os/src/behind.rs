@@ -67,6 +67,10 @@ pub fn save(file: impl Into<PathBuf>, text: Vec<u8>) {
 
 /// Returns when all files from [`save`] are there, or after `limit`. For the end of a session, and for whoever reads them again.
 pub fn wait_for_saves(limit: Duration) {
+    // The thread is only there while there is work.
+    if !SAVES.0.lock().has_thread {
+        return;
+    }
     // The work is empty and gives no error.
     let _ = SAVES.work(limit, Box::new(|| Ok(())));
 }
