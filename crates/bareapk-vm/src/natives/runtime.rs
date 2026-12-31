@@ -33,19 +33,18 @@ pub(super) fn register(reg: &mut Registry) {
     vm_runtime(reg);
     vm_debug(reg);
     dex_files(reg);
-    reg.class("java/lang/VMClassLoader")
-        .method(
-            "findLoadedClass",
-            "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;",
-            |env: &Env, loader: Ref, name: String| {
-                let descriptor = descriptor_of(&name.replace('.', "/"));
-                let class = match env.loader_of_object(loader)?.known(&descriptor) {
-                    None => of_platform(env, loader, &descriptor)?,
-                    known => known,
-                };
-                Ok(class.map(Class::object))
-            },
-        );
+    reg.class("java/lang/VMClassLoader").method(
+        "findLoadedClass",
+        "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;",
+        |env: &Env, loader: Ref, name: String| {
+            let descriptor = descriptor_of(&name.replace('.', "/"));
+            let class = match env.loader_of_object(loader)?.known(&descriptor) {
+                None => of_platform(env, loader, &descriptor)?,
+                known => known,
+            };
+            Ok(class.map(Class::object))
+        },
+    );
     reg.class("sun/misc/Version")
         .method("getJdkVersionInfo", "()V", |env: &Env| {
             for name in [

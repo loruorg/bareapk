@@ -908,7 +908,8 @@ mod tests {
 
     #[test]
     fn a_mark_at_the_start_is_no_text() {
-        let utf16 = |bytes: fn(u16) -> [u8; 2]| "\u{feff}<a>\u{e4}</a>".encode_utf16().flat_map(bytes).collect();
+        let utf16 =
+            |bytes: fn(u16) -> [u8; 2]| "\u{feff}<a>\u{e4}</a>".encode_utf16().flat_map(bytes).collect();
         let files: [(&str, Vec<u8>); 3] = [
             ("UTF-8", "\u{feff}<a>\u{e4}</a>".into()),
             ("UTF-16", utf16(u16::to_le_bytes)),

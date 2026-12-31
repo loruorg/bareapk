@@ -52,7 +52,9 @@ fn find(env: &Env, name: Ref) -> Result<Ref, Thrown> {
 pub(super) fn register(reg: &mut Registry) {
     reg.class("java/lang/VMClassLoader")
         // The Java code would open all of them when the first class loader looks for a class.
-        .method("getBootClassPathEntries", "()[Ljava/lang/String;", |env: &Env| env.new_string_array::<&str>(&[]))
+        .method("getBootClassPathEntries", "()[Ljava/lang/String;", |env: &Env| {
+            env.new_string_array::<&str>(&[])
+        })
         .replace("getResource", "(Ljava/lang/String;)Ljava/net/URL;", find)
         .replace("getResources", "(Ljava/lang/String;)Ljava/util/List;", |env: &Env, name: Ref| {
             let list = env.new_object("java/util/ArrayList", "()V", ())?;

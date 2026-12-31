@@ -37,10 +37,12 @@ pub(super) fn decode(table: &Table, b: &[u8], set: &mut u8) -> Step {
         [0x80..=0xff, ..] => Step::Malformed(1),
         [a, ref rest @ ..] if *set == WIDE => match rest {
             [] => Step::More,
-            [z @ 0x21..0x7f, ..] if (0x21..0x7f).contains(&a) => match table.decode(&[a | 0x80, z | 0x80], &mut 0) {
-                step @ Step::Units(_, _, 2) => step,
-                _ => Step::Unmappable(2),
-            },
+            [z @ 0x21..0x7f, ..] if (0x21..0x7f).contains(&a) => {
+                match table.decode(&[a | 0x80, z | 0x80], &mut 0) {
+                    step @ Step::Units(_, _, 2) => step,
+                    _ => Step::Unmappable(2),
+                }
+            }
             _ => Step::Malformed(1),
         },
         [c, ..] => {
