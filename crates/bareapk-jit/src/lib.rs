@@ -176,6 +176,10 @@ pub enum Keeper {}
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
 impl Keeper {
+    pub fn is_quiet(&self) -> bool {
+        match *self {}
+    }
+
     pub fn has_worked(&self) -> bool {
         match *self {}
     }

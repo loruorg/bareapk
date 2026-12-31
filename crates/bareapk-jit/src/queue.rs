@@ -49,6 +49,7 @@ pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
         state: Mutex::default(),
         changed: Condvar::new(),
         notes: AtomicU32::new(0),
+        notes_before: AtomicU32::new(0),
         made: Mutex::default(),
         worked: AtomicU32::new(0),
     });
@@ -86,8 +87,9 @@ struct Work {
     options: Options,
     state: Mutex<State>,
     changed: Condvar,
-    /// How often the interpreter has noted a method.
+    /// How often the interpreter has noted a method, and that number when somebody last asked if it is quiet.
     notes: AtomicU32,
+    notes_before: AtomicU32,
     /// The methods that got code, by their numbers.
     made: Mutex<BTreeMap<u32, &'static Method>>,
     /// The work for code that a file for the app can have.
@@ -249,6 +251,14 @@ pub struct Keeper {
 }
 
 impl Keeper {
+    /// True if the interpreter had little to do since the last question. This needs nothing of the runtime, which can sleep.
+    pub fn is_quiet(&self) -> bool {
+        /// The interpreter notes a method about each 3 us, so this is a hundredth of a second.
+        const FEW: u32 = 3000;
+        let now = self.work.notes.load(Relaxed);
+        now.wrapping_sub(self.work.notes_before.swap(now, Relaxed)) < FEW
+    }
+
     /// True if the compiler has worked so much that the answer of [`has_news`](Keeper::has_news) can be yes. This needs nothing of
     /// the runtime, which can sleep.
     pub fn has_worked(&self) -> bool {

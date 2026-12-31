@@ -260,9 +260,10 @@ if the app ends meanwhile. The maker writes under another name, reads the file a
 images stay. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
-An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
-its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
-these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
+An app gets an image too, in its profile (`image/app.rs`). When the app has been quiet for a second
+after its first picture, or after eight seconds, a session writes a plan: where its DEX files lie in the memory range, and
+which classes, strings and methods it has used. A process with low priority links these classes in a runtime with the start
+image, makes machine code for the methods, and writes the image. All its parts have
 fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
 come from the compiler's notes of the session (`Keeper::notes_of_start`).
 

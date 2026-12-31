@@ -12,10 +12,11 @@ use crate::{Failure, FailureKind, Result};
 
 /// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
 const AT_MOST: Duration = Duration::from_secs(8);
-/// What an app does right after its first picture also belongs to its start.
+/// What an app does after its first picture also belongs to its start, until it was quiet for this time.
 const SETTLED: Duration = Duration::from_secs(1);
-/// Times between later looks for code that the session had to compile. An app that loads something works long after its first
-/// picture.
+/// An app with an animation is never quiet, so the wait ends after so many of these times.
+const TIMES: usize = 8;
+/// Times between later looks for code that the session had to compile.
 const LATER: [Duration; 2] = [Duration::from_secs(9), Duration::from_secs(50)];
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
@@ -90,10 +91,17 @@ fn make_for_app(
     app: &Weak<bareapk_framework::App>,
     addresses: Addresses,
 ) -> std::result::Result<(), String> {
-    std::thread::sleep(SETTLED);
-    let Some(running) = app.upgrade() else { return Ok(()) };
-    let mut plan = running.runtime().plan_app_image();
-    drop(running);
+    let mut plan = None;
+    // The first answer is about everything before the picture.
+    app.upgrade().map(|running| running.runtime().is_quiet());
+    for time in 1..=TIMES {
+        std::thread::sleep(SETTLED);
+        let Some(running) = app.upgrade() else { return Ok(()) };
+        if running.runtime().is_quiet() || time == TIMES {
+            plan = running.runtime().plan_app_image();
+            break;
+        }
+    }
     for time in LATER {
         if plan.is_none() {
             std::thread::sleep(time);

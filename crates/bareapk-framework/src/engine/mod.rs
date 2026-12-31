@@ -210,6 +210,11 @@ impl Runtime {
         self.vm.used_classes()
     }
 
+    /// True if the app had little new to do since the last question, so that its start is over.
+    pub fn is_quiet(&self) -> bool {
+        self.keeper.as_ref().is_none_or(|k| k.is_quiet())
+    }
+
     /// What [`make_app_image`](crate::make_app_image) needs to prepare the next sessions of this app, and the file for its
     /// result. None if they would not start faster. This is for the time right after the start: an app that has an image does more
     /// later, see [`Runtime::plan_more_code`].
