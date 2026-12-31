@@ -26,6 +26,7 @@ mod pack;
 #[cfg(not(target_os = "unknown"))]
 #[cfg_attr(target_os = "wasi", path = "web/pages.rs")]
 mod pages;
+mod processors;
 #[cfg(not(target_os = "unknown"))]
 mod rest;
 #[cfg(not(target_os = "unknown"))]
@@ -63,6 +64,7 @@ pub use pages::{page_size, populate, populate_new};
 #[cfg(target_os = "unknown")]
 pub fn populate_new(_: &mut [u8]) {}
 
+pub use processors::processors;
 #[cfg(not(target_os = "unknown"))]
 pub use rest::Rest;
 #[cfg(not(target_os = "unknown"))]

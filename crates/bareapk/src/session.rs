@@ -189,14 +189,7 @@ fn obey<R: Read, W: Write + Send + 'static>(
         if body == Request::Stop {
             break;
         }
-        let ordered = matches!(
-            body,
-            Request::Pointer { .. }
-                | Request::Key { .. }
-                | Request::Text { .. }
-                | Request::Scroll { .. }
-                | Request::CapturedMouse { .. }
-        );
+        let is_input = body.is_input();
         let (engine, host, controller) = (Arc::clone(engine), Arc::clone(host), Arc::clone(controller));
         let work = move || {
             let answer = match body {
@@ -207,7 +200,7 @@ fn obey<R: Read, W: Write + Send + 'static>(
             };
             controller.answer(id, answer);
         };
-        if ordered {
+        if is_input {
             work();
         } else {
             thread::spawn(work);

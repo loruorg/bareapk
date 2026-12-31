@@ -4,15 +4,18 @@
 //! objects. A thread keeps a few free objects of each class, at most 1 KB, so most calls take no lock. The slab with the
 //! most recent change gets the next object, so slabs with few objects become empty and their pages go back.
 
+mod cache;
 mod classes;
 mod end;
 mod lock;
 mod pages;
 
 use std::alloc::{GlobalAlloc, Layout};
-use std::cell::{Cell, UnsafeCell};
+use std::cell::UnsafeCell;
 use std::ptr::null_mut;
 
+pub use cache::empty_thread_cache;
+use cache::{Kept, alloc_small, free_small, next_of};
 use classes::{CLASSES, COUNT, class_of};
 pub(crate) use end::ending;
 use end::last_memory;
@@ -48,41 +51,6 @@ unsafe impl Sync for Slabs {}
 
 static PAGES: Pages = Pages::new();
 static SLABS: [Slabs; COUNT] = [const { Slabs { lock: Lock::new(), first: UnsafeCell::new(0) } }; COUNT];
-
-/// Free objects of one class that a thread keeps. Each of them starts with the address of the next.
-#[derive(Clone, Copy)]
-struct Kept {
-    first: *mut u8,
-    count: u16,
-}
-
-struct Cache([Cell<Kept>; COUNT]);
-
-thread_local! {
-    static CACHE: Cache = const { Cache([const { Cell::new(Kept { first: null_mut(), count: 0 }) }; COUNT]) };
-}
-
-impl Drop for Cache {
-    fn drop(&mut self) {
-        self.empty();
-    }
-}
-
-impl Cache {
-    fn empty(&self) {
-        for (class, kept) in self.0.iter().enumerate() {
-            let all = kept.replace(Kept { first: null_mut(), count: 0 });
-            if all.count > 0 {
-                give(class, all.first, all.count);
-            }
-        }
-    }
-}
-
-/// The address of the next object in a list of free ones.
-unsafe fn next_of(p: *mut u8) -> *mut *mut u8 {
-    p.cast()
-}
 
 impl Slabs {
     /// # Safety
@@ -142,6 +110,11 @@ impl Slabs {
             Some(page)
         }
     }
+}
+
+/// How many objects of a class a thread may keep.
+fn keep(class: usize) -> u16 {
+    CLASSES[class].keep
 }
 
 /// Takes up to `want` objects from the slabs, as a list.
@@ -212,55 +185,6 @@ fn give(class: usize, first: *mut u8, count: u16) {
             }
             p = next;
         }
-    }
-}
-
-fn alloc_small(class: usize) -> *mut u8 {
-    let cached = CACHE.try_with(|cache| {
-        let slot = &cache.0[class];
-        let mut kept = slot.get();
-        if kept.count == 0 {
-            kept = take(class, CLASSES[class].keep.div_ceil(2));
-            if kept.count == 0 {
-                return null_mut();
-            }
-        }
-        let p = kept.first;
-        // SAFETY: the object is free and belongs to this thread.
-        kept.first = unsafe { *next_of(p) };
-        kept.count -= 1;
-        slot.set(kept);
-        p
-    });
-    // The thread is about to end.
-    cached.unwrap_or_else(|_| take(class, 1).first)
-}
-
-fn free_small(class: usize, p: *mut u8) {
-    let cached = CACHE.try_with(|cache| {
-        let slot = &cache.0[class];
-        let mut kept = slot.get();
-        // SAFETY: the caller has given the object up, and each object has room for an address.
-        unsafe { *next_of(p) = kept.first };
-        kept.first = p;
-        kept.count += 1;
-        if kept.count <= CLASSES[class].keep {
-            slot.set(kept);
-            return;
-        }
-        // The newest stay, because the processor still has them in its cache.
-        let stay = kept.count / 2;
-        let mut last = p;
-        for _ in 1..stay {
-            // SAFETY: the list has `count` objects.
-            last = unsafe { *next_of(last) };
-        }
-        slot.set(Kept { first: p, count: stay });
-        // SAFETY: as above.
-        give(class, unsafe { *next_of(last) }, kept.count - stay);
-    });
-    if cached.is_err() {
-        give(class, p, 1);
     }
 }
 
@@ -390,12 +314,6 @@ unsafe impl GlobalAlloc for Allocator {
             to
         }
     }
-}
-
-/// Gives the free objects that this thread keeps back to the heap. For threads that sleep for long.
-pub fn empty_thread_cache() {
-    // A thread that is about to end has done it already.
-    let _ = CACHE.try_with(Cache::empty);
 }
 
 /// Gives all free pages of the heap back to the system.

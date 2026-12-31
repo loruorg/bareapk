@@ -1,6 +1,7 @@
 //! Classes, methods and fields as the runtime sees them.
 
 pub(crate) mod at;
+pub(crate) mod boot;
 mod defaults;
 pub(crate) mod dexfile;
 pub(crate) mod init;
@@ -8,6 +9,7 @@ pub(crate) mod link;
 pub(crate) mod loader;
 pub(crate) mod lookup;
 pub(crate) mod mirror;
+pub(crate) mod parts;
 pub(crate) mod resolve;
 pub(crate) mod synth;
 pub(crate) mod unpacked;
@@ -787,7 +789,7 @@ impl Method {
     }
 
     pub(crate) fn code(&self) -> Option<bareapk_dex::Code<'static>> {
-        self.class().dex()?.code(self.code_off).ok()
+        self.class().file()?.code(self.code_off).ok()
     }
 
     /// The source line of a position in the code.

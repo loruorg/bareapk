@@ -1,46 +1,30 @@
-//! Memory for mappings in a browser. It comes from the allocator, and there are no permissions. A mapped file is a copy. What
-//! somebody writes to a shared one goes back to the file with `msync`, and at the end of the mapping. Two mappings of a file do
-//! not see each other's changes before that.
+//! Memory for mappings in a browser. It comes from the allocator, and there are no permissions. A private mapping of a file is a
+//! copy. One that is shared is the place where the file itself has its bytes, so two of them have the same address.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 use super::{Errno, Result, Table};
 use crate::abi::{GUEST_PAGE, PROT_WRITE};
+use crate::own_files::{self, Keeper};
 
 pub struct Host {
     pub native_code: bool,
-    /// What the allocator gave, by its start.
-    parts: BTreeMap<usize, Part>,
+    /// What the allocator gave: the length of each part by its start, and how much of it is unmapped.
+    parts: BTreeMap<usize, (usize, usize)>,
+    shared: Vec<Shared>,
 }
 
-struct Part {
+/// A shared mapping of a file.
+struct Shared {
+    start: usize,
     len: usize,
     /// How much of it is unmapped.
     gone: usize,
-    /// The file that gets what is written, its place there, and how much of the file is mapped.
-    file: Option<(Arc<File>, u64, usize)>,
-}
-
-impl Part {
-    /// Writes a range back to the file. `start` is the address of the part.
-    fn save(&self, start: usize, at: usize, len: usize) -> Result<()> {
-        let Some((file, offset, most)) = &self.file else { return Ok(()) };
-        let (from, end) = (at - start, (at + len - start).min(*most));
-        if from >= end {
-            return Ok(());
-        }
-        // SAFETY: the range lies in the part, which nobody has given back.
-        let mut bytes = unsafe { std::slice::from_raw_parts(at as *const u8, end - from) };
-        let mut to = offset + from as u64;
-        while !bytes.is_empty() {
-            let n = crate::fs::native::write_at(file, bytes, to)?;
-            (bytes, to) = (&bytes[n..], to + n as u64);
-        }
-        Ok(())
-    }
+    _keeper: Keeper,
 }
 
 fn layout(len: usize) -> Result<Layout> {
@@ -63,7 +47,7 @@ fn read_full(file: &File, mut to: &mut [u8], mut at: u64) -> Result<()> {
 
 impl Host {
     pub fn new(_end: usize) -> Host {
-        Host { native_code: false, parts: BTreeMap::new() }
+        Host { native_code: false, parts: BTreeMap::new(), shared: Vec::new() }
     }
 
     pub fn page_size(&self) -> usize {
@@ -82,16 +66,21 @@ impl Host {
         if at == 0 {
             return Err(Errno::ENOMEM);
         }
-        self.parts.insert(at, Part { len: layout.size(), gone: 0, file: None });
+        self.parts.insert(at, (layout.size(), 0));
         Ok(at)
     }
 
-    /// Notes where changes of a mapping go. The end of the file is the end of them.
-    fn keep_file(&mut self, at: usize, len: usize, file: &Arc<File>, offset: u64) -> Result<()> {
-        let left = file.metadata()?.len().saturating_sub(offset);
-        let most = usize::try_from(left).unwrap_or(usize::MAX).min(len);
-        self.parts.get_mut(&at).ok_or(Errno::ENODEV)?.file = Some((file.clone(), offset, most));
-        Ok(())
+    /// The place of a shared mapping. None when a copy is as good.
+    fn share(&mut self, len: usize, prot: i32, file: &File, offset: u64) -> Result<Option<usize>> {
+        let number = file.as_raw_fd() as u32;
+        let found = own_files::share(number, offset, len, prot & PROT_WRITE != 0).map_err(|e| match e {
+            own_files::Error::Invalid => Errno::EINVAL,
+            _ => Errno::ENOMEM,
+        })?;
+        Ok(found.map(|(at, keeper)| {
+            self.shared.push(Shared { start: at, len, gone: 0, _keeper: keeper });
+            at
+        }))
     }
 
     pub fn map_file(
@@ -103,13 +92,13 @@ impl Host {
         offset: u64,
         shared: bool,
     ) -> Result<usize> {
+        if shared && let Some(at) = self.share(len, prot, file, offset)? {
+            return Ok(at);
+        }
         let at = self.map_zero(hint, len, prot)?;
         // SAFETY: the part is new, and nobody else knows it.
         let to = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) };
         read_full(file, to, offset)?;
-        if shared && prot & PROT_WRITE != 0 {
-            self.keep_file(at, len, file, offset)?;
-        }
         Ok(at)
     }
 
@@ -134,33 +123,42 @@ impl Host {
         offset: u64,
         shared: bool,
     ) -> Result<()> {
+        // The place of a file that is shared cannot be chosen.
+        if shared && prot & PROT_WRITE != 0 {
+            return Err(Errno::ENODEV);
+        }
         self.map_zero_at(table, at, len, prot)?;
         // SAFETY: `map_zero_at` has checked that the range is mapped, and it belongs to the new mapping.
         let to = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) };
-        read_full(file, to, offset)?;
-        // Only a mapping that replaces a whole other one can keep its file.
-        if shared && prot & PROT_WRITE != 0 { self.keep_file(at, len, file, offset) } else { Ok(()) }
+        read_full(file, to, offset)
     }
 
     /// The part of the allocator that has all of a range.
-    fn part_of(&mut self, at: usize, len: usize) -> Option<(usize, &mut Part)> {
+    fn part_of(&mut self, at: usize, len: usize) -> Option<(usize, &mut (usize, usize))> {
         let (start, part) = self.parts.range_mut(..=at).next_back()?;
-        (at + len <= start + part.len).then_some((*start, part))
+        (at + len <= start + part.0).then_some((*start, part))
     }
 
     /// `table` no longer has the range. The allocator gets a part back when all of it is unmapped.
     pub fn unmap(&mut self, _table: &Table, at: usize, len: usize) -> Result<()> {
-        let Some((start, part)) = self.part_of(at, len) else { return Err(Errno::EINVAL) };
-        let saved = part.save(start, at, len);
-        part.gone += len;
-        if part.gone < part.len {
-            return saved;
+        let is_in = |s: &Shared| s.start <= at && at + len <= s.start + s.len;
+        if let Some(i) = self.shared.iter().position(is_in) {
+            self.shared[i].gone += len;
+            if self.shared[i].gone >= self.shared[i].len {
+                self.shared.swap_remove(i);
+            }
+            return Ok(());
         }
-        let layout = layout(part.len)?;
+        let Some((start, part)) = self.part_of(at, len) else { return Err(Errno::EINVAL) };
+        part.1 += len;
+        if part.1 < part.0 {
+            return Ok(());
+        }
+        let layout = layout(part.0)?;
         self.parts.remove(&start);
         // SAFETY: `map_zero` made it with this layout, and nothing of it is mapped any more.
         unsafe { dealloc(start as *mut u8, layout) };
-        saved
+        Ok(())
     }
 
     /// There are no permissions here.
@@ -178,8 +176,8 @@ impl Host {
 
     pub fn offer(&mut self, _at: usize, _len: usize) {}
 
-    pub fn sync(&self, at: usize, len: usize) -> Result<()> {
-        let found = self.parts.range(..=at).next_back().filter(|(start, part)| at + len <= **start + part.len);
-        found.map_or(Err(Errno::ENOMEM), |(start, part)| part.save(*start, at, len))
+    /// Nothing that is mapped here changes a file.
+    pub fn sync(&self, _at: usize, _len: usize) -> Result<()> {
+        Ok(())
     }
 }

@@ -1,5 +1,8 @@
 //! A browser gives a program no sockets. Each try to make one fails as on a phone without a network, so no value of
 //! [`Socket`] exists, and its methods are only there for the code that all systems share.
+//! Some of the names are only for callers that other systems have.
+
+#![allow(dead_code)]
 
 use std::io;
 use std::marker::PhantomData;
