@@ -32,7 +32,11 @@ fn listen(answer: &'static str) -> (u16, Receiver<String>) {
 fn ask(relay: &Relay, line: &str) -> TcpStream {
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port().unwrap())).unwrap();
     let login = &relay.shared.login;
-    write_all(&stream, format!("{line} HTTP/1.1\r\nHost: x\r\nProxy-Authorization: {login}\r\n\r\n").as_bytes()).unwrap();
+    write_all(
+        &stream,
+        format!("{line} HTTP/1.1\r\nHost: x\r\nProxy-Authorization: {login}\r\n\r\n").as_bytes(),
+    )
+    .unwrap();
     stream.set_read_timeout(Some(20 * SECOND)).unwrap();
     stream
 }
@@ -72,7 +76,8 @@ fn others_need_the_password() {
     let (port, told) = listen(OK);
     let relay = Relay::new(Way::Direct);
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port().unwrap())).unwrap();
-    let text = format!("POST http://127.0.0.1:{port}/ HTTP/1.1\r\nProxy-Authorization: Basic eDp5\r\n\r\nbody");
+    let text =
+        format!("POST http://127.0.0.1:{port}/ HTTP/1.1\r\nProxy-Authorization: Basic eDp5\r\n\r\nbody");
     write_all(&stream, text.as_bytes()).unwrap();
     assert!(all(stream).starts_with("HTTP/1.1 407 "));
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port().unwrap())).unwrap();
@@ -109,12 +114,18 @@ fn a_change_cuts_the_old_way() {
     let order = by_proxy.recv_timeout(20 * SECOND).unwrap();
     // `me:word`
     let login = "Proxy-Authorization: Basic bWU6d29yZA==";
-    assert_eq!(order, format!("CONNECT 127.0.0.1:{direct} HTTP/1.1\r\nHost: 127.0.0.1:{direct}\r\n{login}\r\n\r\n"));
+    assert_eq!(
+        order,
+        format!("CONNECT 127.0.0.1:{direct} HTTP/1.1\r\nHost: 127.0.0.1:{direct}\r\n{login}\r\n\r\n")
+    );
     write_all(&line, b"inside").unwrap();
     assert_eq!(by_proxy.recv_timeout(20 * SECOND).unwrap(), "inside");
     drop(ask(&relay, "GET http://far.test/page"));
     let page = by_proxy.recv_timeout(20 * SECOND).unwrap();
-    assert_eq!(page, format!("GET http://far.test/page HTTP/1.1\r\nHost: x\r\n{login}\r\nConnection: close\r\n\r\n"));
+    assert_eq!(
+        page,
+        format!("GET http://far.test/page HTTP/1.1\r\nHost: x\r\n{login}\r\nConnection: close\r\n\r\n")
+    );
     relay.change(Way::Off).unwrap();
     assert_eq!(all(line), "");
     assert!(all(ask(&relay, "CONNECT far.test:443")).starts_with("HTTP/1.1 502 "));
@@ -156,7 +167,10 @@ fn a_proxy_that_wants_another_name_is_no_way() {
     let (port, _told) = listen("HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"p\"\r\n\r\n");
     let relay = Relay::new(proxy(port));
     assert_eq!(all(ask(&relay, "GET http://far.test/")), "");
-    assert_eq!(relay.reason("http://far.test/", "net::ERR_EMPTY_RESPONSE"), Some("net::ERR_PROXY_CONNECTION_FAILED"));
+    assert_eq!(
+        relay.reason("http://far.test/", "net::ERR_EMPTY_RESPONSE"),
+        Some("net::ERR_PROXY_CONNECTION_FAILED")
+    );
     assert!(all(ask(&relay, "CONNECT far.test:443")).starts_with("HTTP/1.1 502 "));
 }
 

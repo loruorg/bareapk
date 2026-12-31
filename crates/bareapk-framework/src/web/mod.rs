@@ -103,7 +103,8 @@ fn way_out(session: &Session, network: &Network) -> (Option<String>, bool) {
 
 /// The network of the device has changed. Pages go only the new way after this. An error says that they have none.
 pub(crate) fn network_changed(vm: &Vm, network: &Network) -> Result<(), String> {
-    let Some(web) = vm.extension::<Slot>().0.get() else { return Ok(()) };
+    let slot = vm.extension::<Slot>();
+    let Some(web) = slot.0.get() else { return Ok(()) };
     let (proxy, is_offline) = way_out(&web.session, network);
     web.host.set_network(proxy, is_offline)
 }

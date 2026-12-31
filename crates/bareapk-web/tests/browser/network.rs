@@ -156,7 +156,12 @@ fn a_page_that_began_without_a_network_gets_one() {
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait(&format!("visible {url}"));
     assert_eq!(s.evaluate("document.body.innerText"), "\"ok\"");
-    assert!(s.host.set_network(Some("ftp://me:secret@far.test:1".into()), false).unwrap_err().contains("far.test"));
+    assert!(
+        s.host
+            .set_network(Some("ftp://me:secret@far.test:1".into()), false)
+            .unwrap_err()
+            .contains("far.test")
+    );
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait(&format!("error {url} Offline"));
 }

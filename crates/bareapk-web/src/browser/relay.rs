@@ -372,7 +372,8 @@ impl Shared {
             copy(&*from, &*to);
             to.end();
         })?;
-        let answered = if head.is_tunnel { Ok(true) } else { answer_once(&*server, browser, proxy.is_some()) };
+        let answered =
+            if head.is_tunnel { Ok(true) } else { answer_once(&*server, browser, proxy.is_some()) };
         match answered {
             Ok(true) => copy(&*server, &**browser),
             Ok(false) => self.note(&head.host, head.port, "net::ERR_PROXY_CONNECTION_FAILED"),
