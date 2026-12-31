@@ -207,12 +207,7 @@ impl ActivityManager {
         user: i32,
         flags: i32,
     ) -> Result<Ref, Thrown> {
-        /// `UserHandle.USER_ALL`.
-        const ALL: i32 = -1;
-        let across = "android.permission.INTERACT_ACROSS_USERS_FULL";
-        if user == ALL && !self.session.may(across) {
-            return Err(env.throw("java/lang/SecurityException", &format!("Permission Denial: it needs {across}")));
-        }
+        crate::services::policy::check_user(env, &self.session, user)?;
         broadcasts(env).register(env, receiver, filter, broadcasts::Wish { permission, flags })
     }
 

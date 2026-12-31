@@ -91,6 +91,17 @@ impl Permissions {
     }
 }
 
+/// Refuses an app that wants to hear of all people who use the device.
+pub(super) fn check_user(env: &Env, session: &Session, user: i32) -> Result<(), Thrown> {
+    /// `UserHandle.USER_ALL`.
+    const ALL: i32 = -1;
+    const NEEDED: &str = "android.permission.INTERACT_ACROSS_USERS_FULL";
+    if user != ALL || session.may(NEEDED) {
+        return Ok(());
+    }
+    Err(env.throw("java/lang/SecurityException", &format!("Permission Denial: it needs {NEEDED}")))
+}
+
 /// If all of some permissions go only to apps with the key of the app that defines them.
 pub(super) fn need_signature(env: &Env, session: &Session, names: &[String]) -> bool {
     /// `PermissionInfo.PROTECTION_MASK_BASE` with `PROTECTION_FLAG_PRIVILEGED`, and `PROTECTION_SIGNATURE`.
