@@ -99,8 +99,9 @@ public sealed partial class Runtime : IAsyncDisposable
         }
     }
 
-    private async Task<bool> CancelledAsync(string method, Dictionary<string, object?> arguments, CancellationToken cancellation) =>
-        (await AskAsync(method, arguments, cancellation)).GetProperty("cancelled").GetBoolean();
+    // The result has one field.
+    private async Task<bool> FlagAsync(string method, Dictionary<string, object?> arguments, CancellationToken cancellation) =>
+        (await AskAsync(method, arguments, cancellation)).EnumerateObject().First().Value.GetBoolean();
 
     internal async Task<JsonElement> AskAsync(string method, object parameters, CancellationToken cancellation, IProgress<SetupEvent>? progress = null)
     {

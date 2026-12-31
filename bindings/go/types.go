@@ -188,8 +188,14 @@ type SetupEvent struct {
 	Error *Error `json:"error"`
 }
 
-type cancellation struct {
-	Cancelled bool `json:"cancelled"`
+// flag is a result with one field that is true or false.
+type flag map[string]bool
+
+func (f flag) is() bool {
+	for _, value := range f {
+		return value
+	}
+	return false
 }
 
 type picture struct {

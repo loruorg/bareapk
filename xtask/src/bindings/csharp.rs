@@ -82,7 +82,7 @@ fn method(action: &Action) -> String {
         Output::Package => ("Task<AppPackage>", "ActAsync<AppPackage>"),
         Output::Platform => ("Task<PlatformStatus>", "ActAsync<PlatformStatus>"),
         Output::License => ("Task<License>", "ActAsync<License>"),
-        Output::Cancelled => ("Task<bool>", "CancelledAsync"),
+        Output::Flag(_) => ("Task<bool>", "FlagAsync"),
     };
     let _ = writeln!(text, "    /// <summary>{}</summary>", escape(&action.help));
     let mut head: Vec<String> = Vec::new();

@@ -76,7 +76,7 @@ is a pixel of the screen.
 
 ## Without an app
 
-Five more requests need no running app. The language packages have them as methods of the runtime, and `bareapk_call` does them in C.
+Six more requests need no running app. The language packages have them as methods of the runtime, and `bareapk_call` does them in C.
 
 | Method | Arguments | Result |
 |---|---|---|
@@ -85,10 +85,15 @@ Five more requests need no running app. The language packages have them as metho
 | `license` | | `id` and `text` of Google's license |
 | `setup` | `accept_license`, `abi` | the same as `platform`, at the end |
 | `cancel_setup` | | `cancelled`: whether there was a setup |
+| `forget` | `apk` | `forgotten`: whether there was something |
 
 `inspect` reads the file and starts nothing. With `icon_size` it also draws the icon from the resources: pictures, vector graphics and
 adaptive icons. The result is a PNG with that many pixels on each side, in Base64 in JSON. An icon that needs code of the app or its
 theme is left out. The action `icon` has every icon of a running app. `bareapk info app.apk --json --icon 192` prints the same.
+
+BareAPK keeps what it has made out of an APK, such as machine code, so that the next start is faster. When the user removes an app,
+call `forget` with the path that you started it with. The file can be gone already. The data of the app stays in its profiles. While
+the app runs, `forget` fails with `invalid_request`. Without `forget`, these files go when nobody has started the app for 30 days.
 
 ## Set up Android from your program
 

@@ -48,6 +48,7 @@ def test_what_needs_no_app(runtime: Runtime, apk: str) -> None:
     status = runtime.platform(abi="x86_64")
     assert (status.installed, status.reason, status.abis) == (False, "missing", [])
     assert runtime.cancel_setup() is False
+    assert runtime.forget("/no/such.apk") is False
     for call in (lambda: runtime.inspect(apk, icon_size=48), lambda: runtime.setup(False)):
         with pytest.raises(BareApkError) as error:
             call()

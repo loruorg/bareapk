@@ -64,8 +64,10 @@ func TestWhatNeedsNoApp(t *testing.T) {
 	}
 	cancelled, err := runtime.CancelSetup(ctx)
 	must(t, err)
-	if cancelled {
-		t.Fatal("there is no setup")
+	forgotten, err := runtime.Forget(ctx, "/no/such.apk")
+	must(t, err)
+	if cancelled || forgotten {
+		t.Fatal("there is no setup and no app")
 	}
 	_, inspected := runtime.Inspect(ctx, "/no/such.apk", &InspectOptions{IconSize: Ptr(48)})
 	_, refused := runtime.Setup(ctx, false, nil, nil)

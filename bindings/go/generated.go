@@ -500,7 +500,7 @@ func (r *Runtime) Setup(ctx context.Context, acceptLicense bool, options *SetupO
 // CancelSetup: Cancels a setup. The next one goes on with the download.
 func (r *Runtime) CancelSetup(ctx context.Context) (bool, error) {
 	arguments := map[string]any{}
-	var result cancellation
+	var result flag
 	err := r.call(ctx, "cancel_setup", arguments, nil, nil, &result)
-	return result.Cancelled, err
+	return result.is(), err
 }

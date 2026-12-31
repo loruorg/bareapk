@@ -88,8 +88,8 @@ bool bareapk_stop(bareapk_app *app);
 void bareapk_app_free(bareapk_app *app);
 
 /*
- * Does something that needs no app: "inspect", "platform", "license", "setup" or "cancel_setup". `arguments` is a JSON object
- * or NULL. bareapk_actions() lists the methods. Returns the result as JSON. Free it with bareapk_text_free().
+ * Does something that needs no app: "inspect", "platform", "license", "setup", "cancel_setup" or "forget". `arguments` is a
+ * JSON object or NULL. bareapk_actions() lists the methods. Returns the result as JSON. Free it with bareapk_text_free().
  *
  * `options` is a JSON object with "program", "data" and "image", as for bareapk_start(), or NULL.
  *

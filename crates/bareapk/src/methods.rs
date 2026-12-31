@@ -158,6 +158,18 @@ fn setup(runtime: &Runtime, value: Value, on_event: OnSetup) -> Result<Value> {
     to_json(runtime.platform_status(abi))
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Forget {
+    /// Path of the APK or archive that apps were started with. The file can be gone already.
+    apk: PathBuf,
+}
+
+fn forget(runtime: &Runtime, value: Value, _: OnSetup) -> Result<Value> {
+    let Forget { apk } = arguments(value)?;
+    Ok(json!({ "forgotten": runtime.forget(apk)? }))
+}
+
 fn cancel_setup(runtime: &Runtime, value: Value, _: OnSetup) -> Result<Value> {
     let Nothing {} = arguments(value)?;
     Ok(json!({ "cancelled": runtime.cancel_setup() }))
@@ -204,6 +216,14 @@ const METHODS: &[Method] = &[
         schema: schema::<Nothing>,
         run: cancel_setup,
     },
+    Method {
+        name: "forget",
+        description: "Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays.",
+        read_only: false,
+        has_events: false,
+        schema: schema::<Forget>,
+        run: forget,
+    },
 ];
 
 /// Starts a method with events in a thread of its own. `on_event` gets the events and the failure as [`SetupEvent::Failed`].
@@ -234,7 +254,7 @@ mod tests {
     #[test]
     fn no_method_is_lost() {
         let names: Vec<_> = all().iter().map(|method| method.name).collect();
-        assert_eq!(names, ["inspect", "platform", "license", "setup", "cancel_setup"]);
+        assert_eq!(names, ["inspect", "platform", "license", "setup", "cancel_setup", "forget"]);
         assert!(all().iter().all(|method| method.schema()["type"] == "object"));
     }
 
@@ -251,6 +271,7 @@ mod tests {
         assert_eq!(ask("cancel_setup", Value::Null).unwrap(), json!({ "cancelled": false }));
         assert_eq!(ask("platform", json!({ "abi": "mips" })).unwrap_err().kind, FailureKind::InvalidRequest);
         assert_eq!(ask("platform", json!({ "abi": "x86_64" })).unwrap()["reason"], "missing");
+        assert_eq!(ask("forget", json!({ "apk": "/no/such.apk" })).unwrap(), json!({ "forgotten": false }));
         assert_eq!(ask("none", Value::Null).unwrap_err().kind, FailureKind::NotFound);
         assert_eq!(
             ask("inspect", json!({ "apk": "/no/such.apk" })).unwrap_err().kind,

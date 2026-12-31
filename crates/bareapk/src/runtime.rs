@@ -58,6 +58,19 @@ impl Runtime {
         &self.program
     }
 
+    /// Folder for what sessions make out of the files of apps.
+    fn made_files(&self) -> PathBuf {
+        self.data.join("apps")
+    }
+
+    /// Removes what sessions have made out of an APK: unpacked code, machine code and images. The next start makes them again. Call it
+    /// when the user removes the app. The file itself can be gone already, and the profiles stay.
+    ///
+    /// Returns whether there was something. Fails while the app runs.
+    pub fn forget(&self, apk: impl AsRef<Path>) -> Result<bool> {
+        bareapk_framework::forget(&self.made_files(), apk.as_ref())
+    }
+
     /// Folder that holds one platform folder for each installed Android version.
     pub fn platforms_folder(&self) -> PathBuf {
         self.data.join("platforms")
@@ -287,7 +300,7 @@ impl AppBuilder {
         let mut options = self.options.clone();
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
-        options.made_files = Some(self.runtime.data.join("apps"));
+        options.made_files = Some(self.runtime.made_files());
         options.locale = options.locale.or_else(host::locale);
         options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {

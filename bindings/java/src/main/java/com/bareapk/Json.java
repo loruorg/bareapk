@@ -187,6 +187,11 @@ final class Json {
         return Boolean.TRUE.equals(field(value, name));
     }
 
+    /** The only field of an object. */
+    static boolean flag(Object value) {
+        return object(value).containsValue(true);
+    }
+
     static long number(Object value, String name) {
         return field(value, name) instanceof Number number ? number.longValue() : 0;
     }

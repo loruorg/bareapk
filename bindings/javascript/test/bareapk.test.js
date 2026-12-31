@@ -57,6 +57,7 @@ test("what needs no app", async () => {
   const status = await runtime.platform({ abi: "x86_64" });
   assert.deepEqual([status.installed, status.reason, status.abis], [false, "missing", []]);
   assert.equal((await runtime.cancelSetup()).cancelled, false);
+  assert.equal((await runtime.forget("/no/such.apk")).forgotten, false);
   const invalid = (error) => error instanceof BareApkError && error.kind === "invalid_request";
   await assert.rejects(runtime.inspect(apk, { iconSize: 48 }), invalid);
   await assert.rejects(runtime.setup(false), invalid);

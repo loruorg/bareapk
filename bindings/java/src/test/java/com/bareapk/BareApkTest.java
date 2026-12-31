@@ -81,6 +81,7 @@ class BareApkTest {
         assertEquals("missing", status.reason());
         assertEquals(false, status.installed());
         assertEquals(false, runtime.cancelSetup());
+        assertEquals(false, runtime.forget("/no/such.apk"));
         assertEquals("invalid_request", assertThrows(BareApkException.class, () -> runtime.inspect("/no/such.apk")).kind());
         assertEquals("invalid_request", assertThrows(BareApkException.class, () -> runtime.setup(false)).kind());
     }

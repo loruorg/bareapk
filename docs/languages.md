@@ -9,7 +9,7 @@ Python and JavaScript bring the program along. The others need it on the `PATH`.
 
 What [needs no app](control.md#without-an-app) is a method of the runtime, for example `runtime.inspect("notes.apk")` in Python. Ruby
 has `inspect_apk`, because each object of Ruby has an `inspect`. In Rust they are `AppPackage::inspect`, `Runtime::platform_status`,
-`platform_license`, `set_up` and `cancel_setup`.
+`platform_license`, `set_up`, `cancel_setup` and `forget`.
 
 ## Python
 

@@ -41,7 +41,8 @@ pub enum Output {
     Package,
     Platform,
     License,
-    Cancelled,
+    /// The only field of the result, which is true or false.
+    Flag(&'static str),
 }
 
 pub struct Action {
@@ -98,7 +99,8 @@ fn action(value: &Value) -> Result<Action, String> {
         "inspect" => Output::Package,
         "platform" | "setup" => Output::Platform,
         "license" => Output::License,
-        "cancel_setup" => Output::Cancelled,
+        "cancel_setup" => Output::Flag("cancelled"),
+        "forget" => Output::Flag("forgotten"),
         _ => Output::Nothing,
     };
     let arguments = arguments(&value["arguments"]).map_err(|error| format!("{name}: {error}"))?;

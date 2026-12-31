@@ -114,7 +114,7 @@ fn method(action: &Action, ask: &str) -> String {
         Output::Package => ("AppPackage", "return AppPackage.read(", ")"),
         Output::Platform => ("PlatformStatus", "return PlatformStatus.read(", ")"),
         Output::License => ("License", "return License.read(", ")"),
-        Output::Cancelled => ("boolean", "return Json.bool(", ", \"cancelled\")"),
+        Output::Flag(_) => ("boolean", "return Json.flag(", ")"),
     };
     let name = camel(&action.name);
     let head: Vec<String> = action

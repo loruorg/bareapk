@@ -52,6 +52,7 @@ class TestBareAPK < Minitest::Test
       status = runtime.platform(abi: "x86_64")
       assert_equal [false, "missing"], status.values_at(:installed, :reason)
       refute runtime.cancel_setup
+      refute runtime.forget("/no/such.apk")
       [-> { runtime.inspect_apk("/no/such.apk", icon_size: 48) }, -> { runtime.setup(false) }].each do |call|
         assert_equal "invalid_request", assert_raises(BareAPK::Error, &call).kind
       end

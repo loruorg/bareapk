@@ -71,6 +71,7 @@ public sealed class BareApkTests : IAsyncLifetime
         var status = await runtime.PlatformAsync(abi: "x86_64");
         Assert.Equal((false, "missing"), (status.Installed, status.Reason));
         Assert.False(await runtime.CancelSetupAsync());
+        Assert.False(await runtime.ForgetAsync("/no/such.apk"));
         var inspected = await Assert.ThrowsAsync<BareApkException>(() => runtime.InspectAsync("/no/such.apk", iconSize: 48));
         var refused = await Assert.ThrowsAsync<BareApkException>(() => runtime.SetupAsync(false));
         Assert.Equal(("invalid_request", "invalid_request"), (inspected.Kind, refused.Kind));

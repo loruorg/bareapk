@@ -81,14 +81,14 @@ fn method(action: &Action, receiver: &str, ask: &str) -> String {
             match action.output {
                 Output::Png => "picture",
                 Output::Clipboard => "clipboard",
-                Output::Cancelled => "cancellation",
+                Output::Flag(_) => "flag",
                 other => output(other),
             },
             action.name,
             match action.output {
                 Output::Png => ".PNG",
                 Output::Clipboard => ".Text",
-                Output::Cancelled => ".Cancelled",
+                Output::Flag(_) => ".is()",
                 _ => "",
             }
         ),
@@ -123,7 +123,7 @@ fn output(output: Output) -> &'static str {
         Output::Package => "AppPackage",
         Output::Platform => "PlatformStatus",
         Output::License => "License",
-        Output::Cancelled => "bool",
+        Output::Flag(_) => "bool",
     }
 }
 

@@ -16,5 +16,5 @@ A client that connects over HTTP uses `http://127.0.0.1:47400/mcp` while `bareap
 The tools are `start_app`, `list_apps`, `stop_app` and every [action](control.md). Each action takes the argument `app`, the id that
 `start_app` returned.
 
-`inspect`, `platform`, `license`, `setup` and `cancel_setup` need no app. `setup` answers when the download has begun, and the field
+`inspect`, `platform`, `license`, `setup`, `cancel_setup` and `forget` need no app. `setup` answers when the download has begun, and the field
 `setup` of `platform` tells how far it is.

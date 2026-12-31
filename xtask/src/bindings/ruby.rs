@@ -60,7 +60,7 @@ fn method(action: &Action, ask: &str) -> String {
     let body = match action.output {
         Output::Nothing => format!("{call}\n      nil"),
         Output::Clipboard => format!("{call}[:text]"),
-        Output::Cancelled => format!("{call}[:cancelled]"),
+        Output::Flag(name) => format!("{call}[:{name}]"),
         _ => call,
     };
     let arguments = head(&action.arguments) + block;

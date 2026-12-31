@@ -121,7 +121,7 @@ fn method(action: &Action, ask: &str) -> String {
         Output::Package => ("AppPackage", format!("return AppPackage._read({call})")),
         Output::Platform => ("PlatformStatus", format!("return PlatformStatus._read({call})")),
         Output::License => ("License", format!("return License._read({call})")),
-        Output::Cancelled => ("bool", format!("return bool({call}[\"cancelled\"])")),
+        Output::Flag(name) => ("bool", format!("return bool({call}[\"{name}\"])")),
     };
     let help = help("        ", &action.help, &given);
     format!("\n    def {}(self{head}) -> {output}:\n{help}        {body}\n", action.name)
