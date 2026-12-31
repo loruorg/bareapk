@@ -2,14 +2,14 @@
   "isOpen": true,
   "program": {
     "name": "program",
-    "url": "bareapk.cb4955347133.wasm",
-    "size": 24866319,
-    "wire": 5229575,
+    "url": "bareapk.355be4f414b2.wasm",
+    "size": 24867056,
+    "wire": 5228404,
     "memory": {
       "initial": 256,
       "maximum": 16384
     },
-    "digest": "cb49553471332fe3"
+    "digest": "355be4f414b2da40"
   },
   "files": [
     {

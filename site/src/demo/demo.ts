@@ -1,6 +1,6 @@
 import { peek, type Stage } from "../peel/stage";
 import { type App, type Engine, EngineError, type Progress, type Session } from "./engine";
-import { errorText, missingText, readyText } from "./texts";
+import { errorText, fileText, missingText, readyText } from "./texts";
 
 /** Part of the peel that the download takes off. The start takes the rest, and the first picture lets it fall. */
 const DOWNLOADED = 0.9;
@@ -52,11 +52,15 @@ export function mountDemo(
 ) {
   const { element, peel, still } = stage;
   const parts = find(root, element);
-  const papers = root.querySelector('[data-demo="papers"]');
+  /** The way for the visitor's own file. */
+  const extras = root.querySelectorAll('[data-demo="choose"], [data-demo="note"]');
+  const note = root.querySelector('[data-demo="note"]');
   let session: Session | undefined;
   let running: AbortController | undefined;
   let last: URL | File = own.url;
   let ran = false;
+  /** A file that came while another app was there. It starts when that one has ended. */
+  let next: File | undefined;
 
   const nameOf = (apk: URL | File) => (apk instanceof File ? apk.name : own.name);
 
@@ -69,8 +73,9 @@ export function mountDemo(
     parts.stop.hidden = !busy && !runs;
     parts.back.hidden = !runs;
     parts.own.hidden = busy || runs || state.kind === "missing";
-    // On a phone the button for the stop and the app then fit into one view.
-    papers?.toggleAttribute("hidden", busy || runs);
+    for (const part of extras) part.toggleAttribute("hidden", busy || runs || state.kind === "missing");
+    // The reason of an error needs the place.
+    if (state.kind === "error") note?.toggleAttribute("hidden", true);
     parts.install.hidden = !(state.kind === "error" && (state.error.kind === "needs" || state.error.kind === "memory"));
     parts.screen.tabIndex = runs ? 0 : -1;
     parts.say.textContent = text(state);
@@ -105,7 +110,7 @@ export function mountDemo(
         return "All of it is here. The app starts.";
       case "run":
         return last instanceof File
-          ? `${state.app.label} ${state.app.version} runs in this browser. Your file stays on this computer.`
+          ? `${state.app.label} ${state.app.version} runs in this browser, without a network. Your file stays here.`
           : "It runs in this browser. Press Free play and drag across the cube to turn a layer. Scramble and Solve are below it.";
       case "closed":
         return `${state.app} has closed itself.`;
@@ -137,7 +142,7 @@ export function mountDemo(
 
   const pause = () => session?.pause(document.hidden || element.dataset.away === "true");
 
-  const start = async (apk: URL | File) => {
+  const start = async (apk: URL | File): Promise<void> => {
     if (running) return;
     last = apk;
     const app = nameOf(apk);
@@ -181,20 +186,24 @@ export function mountDemo(
     pause();
     const end = await session.ended;
     session = undefined;
-    if (end.by === "page") return rest();
+    if (end.by === "page" || next) return rest();
     const name = parts.title.textContent ?? app;
     show(end.by === "app" ? { kind: "closed", app: name } : { kind: "error", error: end.error, app: name });
     parts.main.focus({ preventScroll: true });
   };
 
-  /** Back to the whole phone. */
-  const rest = () => {
+  /** Back to the whole phone, or on to the file that waits. */
+  const rest = (): Promise<void> | undefined => {
+    const file = next;
+    next = undefined;
+    if (file) return start(file);
     element.classList.remove("live", "wide", "other");
     parts.title.textContent = own.name;
     last = own.url;
     stage.bare(false);
     show({ kind: "ready", again: ran });
     parts.main.focus({ preventScroll: true });
+    return undefined;
   };
 
   /** On a small screen the phone is below the button. The button for the stop stays in the view when both fit. */
@@ -232,11 +241,13 @@ export function mountDemo(
   }
 
   takeFiles(root, element, parts.say, (file) => {
-    if (session) {
-      const open = session;
-      open.stop();
-      open.ended.then(() => start(file));
-    } else if (!running) start(file);
+    if (!session && !running) {
+      start(file);
+      return;
+    }
+    next = file;
+    if (session) session.stop();
+    else running?.abort();
   });
   document.addEventListener("visibilitychange", pause);
   new IntersectionObserver(([entry]) => {
@@ -271,7 +282,7 @@ function takeFiles(root: HTMLElement, element: HTMLElement, say: HTMLElement, op
     element.classList.toggle("over", now);
     if (now) {
       before = say.textContent;
-      say.textContent = "Let go, and it runs here. The file stays on this computer.";
+      say.textContent = fileText;
     } else if (before !== null) say.textContent = before;
   };
   document.addEventListener("dragover", (event) => {
