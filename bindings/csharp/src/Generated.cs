@@ -30,9 +30,21 @@ public sealed record StartOptions
     [JsonPropertyName("density")]
     public int? Density { get; init; }
 
+    /// <summary>Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.</summary>
+    [JsonPropertyName("fixed_screen")]
+    public bool? FixedScreen { get; init; }
+
+    /// <summary>Change between light and dark together with this computer. This needs a window.</summary>
+    [JsonPropertyName("follow_theme")]
+    public bool? FollowTheme { get; init; }
+
     /// <summary>Height of the screen in pixels.</summary>
     [JsonPropertyName("height")]
     public int? Height { get; init; }
+
+    /// <summary>Show the notifications of the app as notifications of this computer. This needs a window.</summary>
+    [JsonPropertyName("host_notifications")]
+    public bool? HostNotifications { get; init; }
 
     /// <summary>Language tag such as `de-DE`.</summary>
     [JsonPropertyName("locale")]
@@ -108,6 +120,12 @@ public sealed partial class App
     /// <summary>Takes a picture of the screen. Points for tap and swipe are pixels of this picture.</summary>
     public Task<byte[]> ScreenshotAsync(CancellationToken cancellation = default) =>
         PictureAsync("screenshot", new Dictionary<string, object?> { }, cancellation);
+
+    /// <summary>The icon of the app or of one of its shortcuts, as a picture.</summary>
+    /// <param name="shortcut">ID of a shortcut, for its icon. One without an icon has that of the app.</param>
+    /// <param name="size">Width and height in pixels, at most 1024.</param>
+    public Task<byte[]> IconAsync(string? shortcut = null, int? size = null, CancellationToken cancellation = default) =>
+        PictureAsync("icon", new Dictionary<string, object?> { ["shortcut"] = shortcut, ["size"] = size }, cancellation);
 
     /// <summary>All views on the screen with class, id, text, state and bounds. The top window comes last.</summary>
     public Task<IReadOnlyList<View>> ViewTreeAsync(CancellationToken cancellation = default) =>

@@ -46,8 +46,8 @@ const char *bareapk_error(void);
  * Starts an app and returns when it answers.
  *
  * `options` is a JSON object. "apk" is required. "profile", "width", "height", "density", "locale", "time_zone", "dark",
- * "proxy", "offline", "activity", "window" and "splits" are optional. "program", "data" and "image" say where the
- * `bareapk` program, the data folder and the platform folder are.
+ * "proxy", "offline", "activity", "window" and "splits" are optional, and bareapk_actions() has the others. "program", "data"
+ * and "image" say where the `bareapk` program, the data folder and the platform folder are.
  */
 bareapk_app *bareapk_start(const char *options);
 
@@ -59,6 +59,12 @@ char *bareapk_act(bareapk_app *app, const char *action, const char *arguments);
 
 /* The present picture as a PNG file. */
 bool bareapk_screenshot(bareapk_app *app, bareapk_bytes *png);
+
+/*
+ * The icon of the app as a PNG file, `size` pixels wide and high. `shortcut` is the ID of a shortcut whose icon you want, or
+ * NULL.
+ */
+bool bareapk_icon(bareapk_app *app, uint32_t size, const char *shortcut, bareapk_bytes *png);
 
 /*
  * The last picture that the app drew, when its number differs from `after`. It asks the app nothing, so it is fast enough

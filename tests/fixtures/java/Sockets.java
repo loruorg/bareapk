@@ -292,7 +292,7 @@ public class Sockets {
     static void answer(ServerSocket server, Socket s, AtomicInteger left) {
         try (s) {
             BufferedInputStream in = new BufferedInputStream(s.getInputStream());
-            for (String first; (first = line(in)) != null; ) {
+            for (String first; (first = request(in)) != null; ) {
                 int length = 0;
                 for (String h; !(h = line(in)).isEmpty(); ) {
                     if (h.toLowerCase(Locale.ROOT).startsWith("content-length:")) length = Integer.parseInt(h.substring(15).trim());
@@ -313,6 +313,15 @@ public class Sockets {
             }
         } catch (IOException e) {
             if (left.get() > 0) System.out.println("http " + e);
+        }
+    }
+
+    /** The first line of the next request. A client without use for the rest of an answer closes the connection at once. */
+    static String request(InputStream in) throws IOException {
+        try {
+            return line(in);
+        } catch (SocketException closed) {
+            return null;
         }
     }
 
