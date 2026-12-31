@@ -44,6 +44,8 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 static FAULTS: AtomicUsize = AtomicUsize::new(0);
+/// The instruction of the last one.
+static LAST_FAULT: AtomicUsize = AtomicUsize::new(0);
 
 /// Gives tables their pages, and brings pages back for code that uses them without a word to the runtime.
 fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
@@ -52,7 +54,10 @@ fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
     }
     match bareapk_mem::on_fault(fault.address) {
         None => return Action::Pass,
-        Some(Touch::Closed) => _ = FAULTS.fetch_add(1, Relaxed),
+        Some(Touch::Closed) => {
+            LAST_FAULT.store(fault.pc, Relaxed);
+            FAULTS.fetch_add(1, Relaxed);
+        }
         Some(Touch::Packed | Touch::Late | Touch::Done) => {}
     }
     Action::Resume
@@ -193,6 +198,12 @@ impl Vm {
     /// outside of managed state has no business there.
     pub fn sleep_faults() -> usize {
         FAULTS.load(Relaxed)
+    }
+
+    /// How far the instruction of the last such mistake lies behind this function, for `nm` or a debugger.
+    #[inline(never)]
+    pub fn last_sleep_fault() -> usize {
+        LAST_FAULT.load(Relaxed).wrapping_sub(Vm::last_sleep_fault as *const () as usize)
     }
 
     /// Ends the sleep, if there is one. Whoever wants to stop the world calls this first.
