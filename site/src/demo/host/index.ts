@@ -376,8 +376,10 @@ class Running implements Session {
     }
     // Those before the last one were caught.
     const panic = [...this.#errors.matchAll(/panicked at [^\n]*\n([^\n]+)/g)].at(-1)?.[1];
-    const [line = ""] = (end.type === "crash" ? end.text : "").split("\n");
-    this.#finish(new EngineError(/memory/i.test(line) ? "memory" : "crash", panic ?? (line || "the engine stopped")));
+    const text = end.type === "crash" ? end.text : "";
+    if (text) console.warn(text);
+    const reason = panic ?? (text.split("\n")[0] || "the engine stopped");
+    this.#finish(new EngineError(NO_ROOM.test(reason) ? "memory" : "crash", reason));
   }
 
   #followSize(): void {
@@ -417,6 +419,9 @@ function missing(): Missing[] {
   if (!("transferControlToOffscreen" in HTMLCanvasElement.prototype)) out.push("canvas");
   return out;
 }
+
+/** What browsers and the program say when there is no more memory. A wrong address also has the word in its text. */
+const NO_ROOM = /out of memory|allocat|enough memory/i;
 
 /** The last start on each canvas. A new one ends it, because a canvas shows one app. */
 const turns = new WeakMap<HTMLCanvasElement, AbortController>();
