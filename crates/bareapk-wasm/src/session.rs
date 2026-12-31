@@ -57,7 +57,10 @@ pub fn run() -> Result<(), String> {
     let page = Arc::new(Page { has_ended: AtomicBool::new(false), end: end.clone() });
     let start = || {
         let FromController::Start { options, .. } = next()? else {
-            return Err(Failure::new(FailureKind::InvalidRequest, "the first message must say what to start"));
+            return Err(Failure::new(
+                FailureKind::InvalidRequest,
+                "the first message must say what to start",
+            ));
         };
         bareapk_framework::start(*options, page.clone())
     };
@@ -97,14 +100,7 @@ fn obey(engine: &Arc<dyn Engine>) {
                 continue;
             }
         };
-        let is_input = matches!(
-            body,
-            Request::Pointer { .. }
-                | Request::Key { .. }
-                | Request::Text { .. }
-                | Request::Scroll { .. }
-                | Request::CapturedMouse { .. }
-        );
+        let is_input = body.is_input();
         let engine = engine.clone();
         let work = move || answer(id, engine.handle(body));
         if is_input {
