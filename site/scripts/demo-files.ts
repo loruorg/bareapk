@@ -4,7 +4,7 @@
  *   node scripts/demo-files.ts --program bareapk.wasm --file /image=FOLDER [--later PATTERN]... --app APK... --out FOLDER
  *
  * `--start /image` lets the program make the start image of that platform folder first. The image fits only this program.
- * `--later '/image/*.parts/*'` marks files that a browser loads only when the program asks for them.
+ * `--later '/image/some/*'` marks files that a browser loads only when the program asks for them, in place of the usual ones.
  * `--app some.apk,LICENSE` puts the license of an app beside it.
  * `--quick` is for tests: it packs in seconds, and the files are larger.
  * The folder `licenses` beside the platform goes into the list as `papers`, for links on the page.
@@ -35,12 +35,21 @@ import type { Part, Parts } from "../src/demo/host/download.ts";
 import { memoryLimits } from "../src/demo/host/memory.ts";
 import { digestOf } from "../src/demo/host/node/files.ts";
 
+/** Files of the platform that the engine reads only when an app needs them, for the folder under the name `/image`. */
+const LATER = [
+  // Code and pictures that the usual app does not use.
+  "/image/framework/*.dex.parts/*",
+  "/image/framework-res.apk.parts/**",
+  "/image/rest/*.dex",
+  "/image/fonts/NotoColorEmoji.ttf",
+];
+
 const { values } = parseArgs({
   options: {
     program: { type: "string" },
     file: { type: "string", multiple: true, default: [] },
     start: { type: "string" },
-    later: { type: "string", multiple: true, default: [] },
+    later: { type: "string", multiple: true, default: LATER },
     app: { type: "string", multiple: true, default: [] },
     out: { type: "string" },
     quick: { type: "boolean", default: false },
@@ -105,7 +114,7 @@ function startImage(platform: string, folder: string): [string, string][] {
 }
 
 /** What stands beside the platform folder that is made from sources. */
-const MADE = new Set(["platform", "rest", "licenses"]);
+const MADE = new Set(["platform", "licenses"]);
 
 /** The platform folder among the files of the pack. */
 function platformFolder(): string | undefined {
