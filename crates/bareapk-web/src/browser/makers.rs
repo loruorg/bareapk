@@ -43,7 +43,9 @@ const PATIENCE: Duration = Duration::from_secs(2);
 
 fn is_of_a_maker(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    DOMAINS.iter().any(|domain| host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+    DOMAINS
+        .iter()
+        .any(|domain| host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
 }
 
 /// Which of these servers pages have asked for.

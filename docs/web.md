@@ -64,5 +64,6 @@ These parts of a `WebView` do less than on a phone:
 
 - `pauseTimers`: the timers of a page go on. In a page that is not on the screen, they run once in a second.
 - `LOAD_CACHE_ELSE_NETWORK` and `LOAD_CACHE_ONLY`: the browser uses its cache only as the server allows it.
-- WebRTC: calls work only over a TURN server with TCP. Direct packets would go around the proxy of the app.
+- WebRTC: calls work only over a TURN server with TCP. Direct packets would go around the proxy of the app, and a page could read
+  the addresses of your computer.
 - `onReceivedClientCertRequest`: it is never called. A server that wants a certificate from the app gets none.

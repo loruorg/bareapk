@@ -556,7 +556,8 @@ impl Engine for Runtime {
                 })?;
                 if let Err(e) = self.on_main(move |env| network::tell_change(env, was_online)) {
                     // The change stands all the same.
-                    self.session.log_error("ConnectivityService", &format!("the app hears no news: {}", e.message));
+                    self.session
+                        .log_error("ConnectivityService", &format!("the app hears no news: {}", e.message));
                 }
                 Reply::Done
             }

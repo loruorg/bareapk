@@ -17,7 +17,8 @@ pub(super) fn prepare(folder: &Path) -> std::io::Result<()> {
     let old = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
     let mut all: Map<String, Value> = old.unwrap_or_default();
     let is_changed =
-        [allow_cookies(&mut all), answer_links(&mut all), connect_late(&mut all)].contains(&true);
+        [allow_cookies(&mut all), answer_links(&mut all), connect_late(&mut all), call_by_proxy(&mut all)]
+            .contains(&true);
     if !is_changed {
         return Ok(());
     }
@@ -71,6 +72,19 @@ fn connect_late(all: &mut Map<String, Value>) -> bool {
     true
 }
 
+/// Calls of pages send no packets around the proxy. They also must not tell a page the addresses of the computer.
+fn call_by_proxy(all: &mut Map<String, Value>) -> bool {
+    const NAME: &str = "ip_handling_policy";
+    let mut calls = all.get("webrtc").and_then(Value::as_object).cloned().unwrap_or_default();
+    let wanted = Value::from("disable_non_proxied_udp");
+    if calls.get(NAME) == Some(&wanted) {
+        return false;
+    }
+    calls.insert(NAME.into(), wanted);
+    all.insert("webrtc".into(), calls.into());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +104,7 @@ mod tests {
         assert_eq!(handlers[0]["url"], format!("{LINKS}%s"));
         assert_eq!(handlers.as_array().unwrap().len(), PROGRAMS.len());
         assert_eq!(read()["net"]["network_prediction_options"], 2);
+        assert_eq!(read()["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp");
         // The second time, there is nothing to write.
         std::fs::remove_file(&file).unwrap();
         prepare(folder.path()).unwrap();

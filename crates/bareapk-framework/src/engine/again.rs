@@ -9,8 +9,8 @@ use bareapk_control::{
     Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
     WindowSize,
 };
-use bareapk_shell::{Shell, User};
 use bareapk_os::NetworkPolicy;
+use bareapk_shell::{Shell, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 

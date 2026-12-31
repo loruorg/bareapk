@@ -16,7 +16,7 @@ use polling::Poller;
 
 use super::loopback::{Loopback, Stream};
 use super::makers::Wanted;
-use super::way::{Guard, REFUSED, Way, Words, authority};
+use super::way::{Guard, REFUSED, Way, Words};
 use crate::url::{host_and_port, is_loopback};
 
 /// The name that the browser says to the relay.
@@ -243,7 +243,8 @@ impl Relay {
             lines.has_ended = true;
             lines.open.values().for_each(|(_, line)| line.cut());
         }
-        if let Some(port) = *self.port.lock() {
+        let port = *self.port.lock();
+        if let Some(port) = port {
             // It looks at the end when somebody comes.
             let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
         }
@@ -312,7 +313,9 @@ impl Shared {
         if head.host.trim_matches(['[', ']']) == DOOR_HOST {
             return refuse(browser, "204 No Content", "");
         }
-        if let Some(device) = self.device.lock().clone().filter(|_| is_loopback(&head.host)) {
+        // A connection can be open for hours, so the lock must not be held for it.
+        let device = self.device.lock().clone().filter(|_| is_loopback(&head.host));
+        if let Some(device) = device {
             let Some(server) = device.connect(head.port) else {
                 return self.fail(browser, &head, REFUSED);
             };
@@ -332,7 +335,11 @@ impl Shared {
         };
         let server = match opened {
             Ok(server) => server,
-            Err(words) => return self.fail(browser, &head, words),
+            Err(words) => {
+                // A change must not wait for the browser, which still reads the answer.
+                drop(ticket);
+                return self.fail(browser, &head, words);
+            }
         };
         server.set_read_timeout(None)?;
         if !ticket.put(Line::Open { browser: browser.clone(), server: server.clone() }) {

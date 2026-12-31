@@ -668,7 +668,7 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         // Everything that does not go through a proxy.
         "--disable-quic",
         "--dns-prefetch-disable",
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
         // Without this rule, it would connect to the computer itself.
         "--proxy-bypass-list=<-loopback>",
         OFF,
