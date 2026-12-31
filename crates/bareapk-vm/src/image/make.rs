@@ -20,7 +20,7 @@ use super::{AGAIN, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, dotted, flag, mutf8_str};
-use crate::compiled::ahead::{Digest32, Part};
+use crate::compiled::ahead::{self, Digest32, Part};
 use crate::mem::check::holders;
 use crate::mem::collect::Extent;
 use crate::mem::mark::object_size;
@@ -250,8 +250,14 @@ pub fn make(
     }
     let key = key::of(options, &natives().into(), target).map_err(failed)?;
     let there = format::open(&key::image_in(folder, &key), &key);
-    let has_code = |i: &format::ImageFile| i.head.code.is_none() || key::code_in(folder, &key).exists();
-    if there.is_ok_and(|mut i| has_code(&i) && i.check_contents().is_ok()) {
+    // A session refuses an image without its code, so a damaged file of either kind makes both again.
+    let has_code = |i: &format::ImageFile| {
+        i.head.code.as_ref().is_none_or(|code| {
+            let name = Digest32 { digest: code.digest, length: code.length };
+            ahead::is_whole(Part::Platform, &key::code_in(folder, &key), &key, name)
+        })
+    };
+    if there.is_ok_and(|mut i| i.check_contents().is_ok() && has_code(&i)) {
         return Ok(None);
     }
     let mut maker = Maker::default();

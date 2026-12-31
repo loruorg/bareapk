@@ -212,16 +212,57 @@ fn broken_images_go_after_a_crash() {
     let next = start(&runtime, &apk);
     assert!(!next.info().unwrap().start_image);
     says(&next, "The last sessions have died early. This one starts without images");
-    let begin = Instant::now();
-    while std::fs::read_dir(&starts)
-        .unwrap()
-        .any(|f| f.unwrap().path().extension().is_some_and(|e| e == "image"))
-    {
-        assert!(begin.elapsed() < PATIENCE, "the broken start image is still there");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // The maker sees the damage, and its new image stays when the trial of this session is over.
+    wait_for_next(&next, NextStart::Faster);
+    std::thread::sleep(Duration::from_secs(10));
     next.stop().unwrap();
-    assert!(lives(&runtime, &apk));
-    wait_for_file(&starts, ".image");
-    assert!(lives(&runtime, &apk));
+    let last = start(&runtime, &apk);
+    assert!(last.info().unwrap().start_image);
+    last.stop().unwrap();
+}
+
+/// Waits until a session has left what makes the next start faster, or until it says that there is nothing to do.
+fn wait_for_next(app: &App, wanted: NextStart) {
+    let begin = Instant::now();
+    while app.info().unwrap().next_start == NextStart::Open {
+        assert!(begin.elapsed() < PATIENCE, "the session does not say if the next start is faster");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(app.info().unwrap().next_start, wanted);
+}
+
+/// The only file of a folder with this ending.
+fn file_with(folder: &Path, ending: &str) -> PathBuf {
+    let mut files = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path());
+    files.find(|f| f.extension().is_some_and(|e| e == ending)).unwrap()
+}
+
+#[test]
+fn files_that_a_session_refuses_are_made_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let Some((runtime, apk)) = prepare("hello", folder.path()) else { return };
+    let platform = folder.path().join("platform");
+    bareapk::prepare::after_setup(runtime.program(), &platform).unwrap();
+    let starts = platform.join("start");
+    let damages: [(&str, fn(&mut Vec<u8>)); 3] = [
+        ("image", |bytes| bytes[..64].fill(0)),
+        ("code", |bytes| bytes[..64].fill(0)),
+        // The disk was full, or the computer lost its power.
+        ("code", |bytes| bytes.truncate(bytes.len() / 2)),
+    ];
+    for (ending, damage) in damages {
+        let path = file_with(&starts, ending);
+        let mut bytes = std::fs::read(&path).unwrap();
+        damage(&mut bytes);
+        // A new file, because a session that ends now can still have the old one mapped.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let first = start(&runtime, &apk);
+        assert!(!first.info().unwrap().start_image, "a damaged {ending} file is in use");
+        wait_for_next(&first, NextStart::Faster);
+        first.stop().unwrap();
+        let second = start(&runtime, &apk);
+        assert!(second.info().unwrap().start_image, "the {ending} file was not made again");
+        second.stop().unwrap();
+    }
 }

@@ -314,6 +314,19 @@ impl Head {
     }
 }
 
+/// Whether a file with this name has all that its maker wrote. That reads the whole file, so a session does not ask.
+pub(crate) fn is_whole(part: Part, path: &Path, key: &[u8; 32], name: Digest32) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(head) = Head::read(part, &bytes) else { return false };
+    let Some((contents, signature)) = bytes.split_at_checked(head.contents) else { return false };
+    head.key == *key
+        && head.name == name
+        && bytes.len() as u64 == name.length
+        && Sha256::digest(&contents[HEAD..])[..] == name.digest
+        // macOS maps no code whose signature is wrong.
+        && (cfg!(not(target_vendor = "apple")) || signature == signature::sign(contents))
+}
+
 /// Maps a file with machine code to its place, which nobody has used before. `key` is what the code must have been made for, and
 /// `name` the file that an image belongs to, if there is one. `is_listed` says that a profiler wants to read it.
 pub(crate) fn map(

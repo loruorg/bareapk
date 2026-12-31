@@ -16,7 +16,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bareapk_mem::Rest;
 use bareapk_os::patiently;
@@ -140,6 +140,7 @@ struct Held {
     images: PathBuf,
     starts: PathBuf,
     uses: Uses,
+    begin: SystemTime,
     /// None when the trial is over.
     run: Mutex<Option<(PathBuf, File)>>,
 }
@@ -152,7 +153,7 @@ impl Trial {
         let (doubt, has_died) = judge(&folder).unwrap_or_default();
         if doubt.uses < Uses::All {
             // If another session holds a file now, a later one removes it.
-            let _ = remove(images, OF_APP);
+            let _ = remove(images, OF_APP, None);
         }
         // Whoever has no image yet does not die of it.
         let uses = if doubt.uses == Uses::All && !has_image(images) { Uses::Platform } else { doubt.uses };
@@ -167,7 +168,8 @@ impl Trial {
         };
         // A folder that cannot be written has no new image either.
         let run = hold(&folder, uses).ok();
-        let held = Held { folder, images: images.into(), starts: starts.into(), uses, run: Mutex::new(run) };
+        let (images, starts, begin) = (images.into(), starts.into(), SystemTime::now());
+        let held = Held { folder, images, starts, uses, begin, run: Mutex::new(run) };
         let held = Arc::new(held);
         let end = Rest::after(TRIAL, {
             let held = held.clone();
@@ -201,8 +203,9 @@ impl Held {
         }
         let next = doubt.after_life(self.uses);
         if next.uses == Uses::All && doubt.uses != Uses::All {
-            let is_gone = remove(&self.images, OF_APP).is_ok()
-                && (self.uses != Uses::Nothing || remove(&self.starts, OF_PLATFORM).is_ok());
+            let has_no_start = || remove(&self.starts, OF_PLATFORM, Some(self.begin)).is_ok();
+            let is_gone = remove(&self.images, OF_APP, None).is_ok()
+                && (self.uses != Uses::Nothing || has_no_start());
             if !is_gone {
                 return;
             }
@@ -290,13 +293,19 @@ fn has_image(images: &Path) -> bool {
     files.any(|p| p.extension().is_some_and(|e| e == "classes" || e == "new"))
 }
 
-fn remove(folder: &Path, ends: &[&str]) -> io::Result<()> {
+/// Removes files with these endings, but not those that somebody has made since a time.
+fn remove(folder: &Path, ends: &[&str], since: Option<SystemTime>) -> io::Result<()> {
+    // A date in the future is that of a clock that was wrong.
+    let is_new = |path: &Path| {
+        let date = path.metadata().and_then(|file| file.modified());
+        since.zip(date.ok()).is_some_and(|(since, date)| (since..=SystemTime::now()).contains(&date))
+    };
     let files = match fs::read_dir(folder) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         files => files?,
     };
     for path in files.flatten().map(|e| e.path()) {
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ends.contains(&e)) {
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ends.contains(&e)) && !is_new(&path) {
             match patiently(|| fs::remove_file(&path)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -409,6 +418,20 @@ mod tests {
         assert!(app.starts().join("1.image").exists());
         assert_eq!(app.live(), Uses::Nothing);
         assert!(!app.starts().join("1.image").exists() && app.starts().join("lock").exists());
+        assert_eq!(app.live(), Uses::All);
+    }
+
+    #[test]
+    fn a_start_image_from_this_session_stays() {
+        let app = App::new();
+        assert_eq!((app.die(), app.die()), (Uses::All, Uses::Platform));
+        let next = app.start();
+        assert_eq!(next.uses, Uses::Nothing);
+        // The maker has found the damage, and its new file has the same name.
+        let image = File::create(app.starts().join("1.image")).unwrap();
+        image.set_modified(next.held.begin + Duration::from_nanos(1)).unwrap();
+        next.held.live(true);
+        assert!(app.starts().join("1.image").exists());
         assert_eq!(app.live(), Uses::All);
     }
 
