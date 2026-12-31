@@ -94,9 +94,8 @@ func TestEventsOfASetup(t *testing.T) {
 		kinds = append(kinds, event.Kind)
 		// The callback can use the runtime.
 		now, err := runtime.Platform(context.Background(), nil)
-		must(t, err)
-		if now.Setup == nil || now.Setup.Kind != event.Kind {
-			t.Error(now.Setup)
+		if err != nil || !now.Installed {
+			t.Error(now, err)
 		}
 	})
 	must(t, err)

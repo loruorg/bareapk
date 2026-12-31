@@ -21,7 +21,9 @@ def apk(tmp_path: Path) -> str:
 def open_runtime(data: Path, image: Optional[Path]) -> Runtime:
     target = Path(os.environ.get("CARGO_TARGET_DIR", Path(__file__).parents[3] / "target"), "debug")
     session = str(target / f"bareapk-test-session{SUFFIX}")
-    return Runtime(program=target / f"bareapk{SUFFIX}", data=data, image=image, arguments=["--session-program", session])
+    return Runtime(
+        program=target / f"bareapk{SUFFIX}", data=data, image=image, arguments=["--session-program", session]
+    )
 
 
 @pytest.fixture
@@ -35,7 +37,9 @@ def runtime_with_platform(tmp_path: Path) -> Iterator[Runtime]:
     """Its data folder has a platform without files, which is enough for a setup that finds nothing to do."""
     folder = tmp_path / "platforms" / "android-34"
     folder.mkdir(parents=True)
-    (folder / "image.json").write_text('{"version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"]}')
+    (folder / "image.json").write_text(
+        '{"version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"]}'
+    )
     with open_runtime(tmp_path, None) as runtime:
         yield runtime
 

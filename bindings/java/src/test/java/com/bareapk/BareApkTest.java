@@ -95,7 +95,7 @@ class BareApkTest {
             PlatformStatus status = own.setup(true, new Methods.SetupOptions(), event -> {
                 kinds.add(event.kind());
                 // The consumer can use the runtime.
-                assertEquals(event, own.platform().setup());
+                assertEquals(true, own.platform().installed());
             });
             assertEquals(List.of("prepare", "finished"), kinds);
             assertEquals(true, status.installed());

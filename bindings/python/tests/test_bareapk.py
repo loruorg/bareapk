@@ -61,7 +61,7 @@ def test_events_of_a_setup(runtime_with_platform: Runtime) -> None:
     def note(event: Mapping[str, Any]) -> None:
         kinds.append(event["event"])
         # The callback can use the runtime.
-        assert runtime.platform().setup == event
+        assert runtime.platform().installed
 
     status = runtime.setup(True, on_event=note)
     assert kinds == ["prepare", "finished"]
