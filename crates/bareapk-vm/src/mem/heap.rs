@@ -683,7 +683,13 @@ impl Heap {
         if size > BLOCK {
             return None;
         }
-        if size > b.immortal.1 - b.immortal.0 {
+        // The part for an app has many blocks in a row, and no object may lie in two of them: whoever looks for the object at a
+        // place, such as that of a static field, goes back to the start of the block and not further.
+        let rest = BLOCK - b.immortal.0 % BLOCK;
+        if size > rest {
+            b.immortal.0 += rest;
+        }
+        if b.immortal.0 + size > b.immortal.1 {
             let block = self.clean_block(&mut b)?;
             self.set_state(block, BlockState::Immortal);
             b.immortal = (block, block + BLOCK);
