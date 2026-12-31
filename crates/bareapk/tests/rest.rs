@@ -1,19 +1,25 @@
 //! What an app costs while nobody uses it, and that nobody notices its rests. It needs the platform and the small apps of
 //! `cargo xtask app-fixtures`.
-#![cfg(target_os = "linux")]
 
 mod common;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bareapk::{App, LogLevel, MemoryPart};
-use common::{Session, begin, start, until};
+use bareapk::{App, LogLevel, MemoryPart, MemoryReport};
+use common::{PATIENCE, Session, begin, start, until};
 
 /// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
 /// without a start image. With one, an app has about half of the first.
 type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
+#[cfg(target_os = "linux")]
 const LIMITS: [Limit; 2] = [("changed", 9.0, |p| p.dirty), ("resident", 17.0, |p| p.resident)];
+/// Windows has one limit for the memory that all processes may use, also when they do not touch it.
+#[cfg(windows)]
+const LIMITS: [Limit; 2] = [("promised", 60.0, |p| p.promised), ("resident", 30.0, |p| p.resident)];
+/// The system decides what it counts as resident.
+#[cfg(not(any(target_os = "linux", windows)))]
+const LIMITS: [Limit; 1] = [("changed", 30.0, |p| p.dirty)];
 
 /// The report says that the app rests or sleeps before all of the work for it is done.
 const WORK: Duration = Duration::from_millis(500);
@@ -24,22 +30,33 @@ fn wait_for_rest(app: &App) {
     std::thread::sleep(WORK);
 }
 
-#[test]
-fn a_still_app_is_small() {
-    let Some(Session { app, _folder }) = start("hello", "id=open") else { return };
-    until("the runtime sleeps", || app.memory().unwrap().asleep);
-    std::thread::sleep(WORK);
-    let report = app.memory().unwrap();
+/// What is over its limit.
+fn too_much(report: &MemoryReport) -> Vec<String> {
     let mut over = Vec::new();
     for (name, limit, of) in LIMITS {
         let megabytes = report.parts.iter().map(of).sum::<u64>() as f64 / f64::from(1 << 20);
-        eprintln!("{megabytes:.1} MB {name}");
         if megabytes > limit {
             over.push(format!("{megabytes:.1} MB {name}, and {limit} are allowed"));
         }
     }
-    let largest: Vec<_> = report.parts.iter().take(12).collect();
-    assert!(over.is_empty(), "{over:?}: {largest:#?}");
+    over
+}
+
+#[test]
+fn a_still_app_is_small() {
+    let Some(Session { app, _folder }) = start("hello", "id=open") else { return };
+    let clock = Instant::now();
+    loop {
+        // It sleeps first, and then the pages of files go. On a busy computer there is time between the two.
+        let report = app.memory().unwrap();
+        let over = too_much(&report);
+        if report.asleep && over.is_empty() {
+            return;
+        }
+        let largest: Vec<_> = report.parts.iter().take(12).collect();
+        assert!(clock.elapsed() < PATIENCE, "asleep: {}, {over:?}: {largest:#?}", report.asleep);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

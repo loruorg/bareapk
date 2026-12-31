@@ -85,7 +85,8 @@ impl Env {
 
 impl Vm {
     /// Whether [`sleep`](Self::sleep) can do anything on this system.
-    pub const CAN_SLEEP: bool = cfg!(any(target_os = "linux", target_os = "android"));
+    pub const CAN_SLEEP: bool =
+        cfg!(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows));
 
     /// Packs the memory of the runtime until a thread wants to run managed code. `on_wake` runs on that thread, before it
     /// goes on. Returns the bytes before and after, or `None` when nothing was packed.
@@ -111,9 +112,16 @@ impl Vm {
             return None;
         }
         let cold = self.cold_or_new()?;
-        let mut parts = without(self.space().usable_parts(&cold.packed()), &self.sleep.lent.pages(self));
+        // Where a page of an image does not become that of the file again, the images stay as they are.
+        let (own, images) = if bareapk_mem::COMES_ALONE {
+            (self.space().usable_parts(&cold.packed()), Some(self.space().images()))
+        } else {
+            (self.parts_without_images(cold), None)
+        };
+        let mut parts = without(own, &self.sleep.lent.pages(self));
         parts.extend(self.natives().pages());
-        let contents = Contents { parts, mapped: &self.space().images(), dead: &self.heap().dead_parts() };
+        let mapped = images.as_ref().map_or(&[][..], |images| &images[..]);
+        let contents = Contents { parts, mapped, dead: &self.heap().dead_parts() };
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
         unsafe { cold.close(contents) }
@@ -158,17 +166,10 @@ impl Vm {
     pub fn pack_in_steps(&self) -> (usize, usize) {
         let mut sizes = (0, 0);
         let Some(cold) = self.cold_or_new() else { return sizes };
-        let page = bareapk_mem::page_size();
-        // Without the images, because their pages would come back when the threads go on. An app can map another one between two
-        // steps.
-        let own = || {
-            let images = self.space().images();
-            let ends = |(at, len, _): &(usize, usize, u64)| (*at, (at + len).next_multiple_of(page));
-            let mut images: Vec<_> = images.iter().flat_map(|image| image.parts.iter().map(ends)).collect();
-            images.sort_unstable();
-            without(self.space().usable_parts(&cold.packed()), &images)
-        };
-        for place in bareapk_mem::changed_places(&own()) {
+        if !bareapk_mem::COMES_ALONE {
+            return sizes;
+        }
+        for place in bareapk_mem::changed_places(&self.parts_without_images(cold)) {
             std::thread::sleep(PAUSE);
             let _turn = locked(&self.sleep.turn);
             if self.sleep.is_asleep() {
@@ -180,7 +181,7 @@ impl Vm {
                 && !self.has_helpers()
             {
                 // Only now the heap says which arrays are still there.
-                let parts = without(own(), &self.sleep.lent.pages(self));
+                let parts = without(self.parts_without_images(cold), &self.sleep.lent.pages(self));
                 let contents = Contents { parts, mapped: &[], dead: &[] };
                 // SAFETY: as in `pack`. The threads go on after this, and get their pages back from the handler.
                 if let Some((before, after)) = unsafe { cold.pack(&contents, place, || true) } {
@@ -189,6 +190,17 @@ impl Vm {
             }
         }
         sizes
+    }
+
+    /// The usable memory without the images, because their pages would come back when the threads go on. An app can map another
+    /// one at any time, so this is asked anew each time.
+    fn parts_without_images(&self, cold: &Cold) -> Vec<(usize, usize)> {
+        let page = bareapk_mem::page_size();
+        let images = self.space().images();
+        let ends = |(at, len, _): &(usize, usize, u64)| (*at, (at + len).next_multiple_of(page));
+        let mut images: Vec<_> = images.iter().flat_map(|image| image.parts.iter().map(ends)).collect();
+        images.sort_unstable();
+        without(self.space().usable_parts(&cold.packed()), &images)
     }
 
     fn cold_or_new(&self) -> Option<&Cold> {

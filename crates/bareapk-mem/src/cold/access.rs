@@ -106,12 +106,12 @@ pub(super) fn protect(start: usize, len: usize, access: Access) -> bool {
 /// # Safety
 /// These are whole private pages whose contents nobody needs.
 pub(super) unsafe fn shut(start: usize, len: usize, is_mapped: bool) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     if !is_mapped {
         // A new mapping joins its neighbours. Otherwise each piece that came back once would stay a mapping of its own.
         // SAFETY: the caller gives the range away.
         let p = unsafe {
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE;
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | libc::MAP_NORESERVE;
             libc::mmap(start as *mut _, len, libc::PROT_NONE, flags, -1, 0)
         };
         if p != libc::MAP_FAILED {
