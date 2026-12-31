@@ -242,6 +242,9 @@ bareapk run chat.apk --profile anna
 bareapk run chat.apk --profile ben
 ```
 
+Without a name, the profile is `default`. So give each copy a name when several run at once: `profile="copy-1"` in Python,
+`{ profile: "copy-1" }` in JavaScript.
+
 One session at a time uses a profile. While it runs, another start with this profile fails after 2 seconds with `invalid_request` and
 the text `this profile is in use by another session`. When the first session is ending already, the start waits up to 12 seconds until it
 has saved everything. After a crash or a kill the profile is free at once.

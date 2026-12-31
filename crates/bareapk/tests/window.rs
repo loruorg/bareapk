@@ -5,6 +5,7 @@ use std::{
     io::Write as _,
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    time::Duration,
 };
 
 use bareapk_control::{
@@ -231,6 +232,26 @@ fn come_to_the_front(desk: &dyn Desk, session: &mut Session, window: &dyn Window
     session.wait_for_states(if away == Away::Minimized { &[Shown, Minimized, Shown] } else { &[Shown] });
 }
 
+/// Other apps open and close their windows over one that starts. It must not hear that its own window was away: some apps end
+/// when they come back.
+fn start_in_a_crowd(desk: &dyn Desk) {
+    let Some(crowd) = desk.crowd() else { return };
+    for _ in 0..5 {
+        let profile = tempfile::tempdir().unwrap();
+        let Some(mut session) = Session::start(desk, profile.path(), None) else { return };
+        session.wait_for_states(&[WindowState::Shown]);
+        // Long enough for events that are on their way.
+        std::thread::sleep(Duration::from_millis(100));
+        session.wait_for_states(&[WindowState::Shown]);
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let Some(mut session) = Session::start(desk, profile.path(), None) else { return };
+    drop(crowd);
+    let window = wait_for("the window after all others", || desk.window("Test app"));
+    wait_for_color(desk, &*window, BUTTON, BUTTON_COLOR);
+    session.wait_for_states(&[WindowState::Shown]);
+}
+
 /// The name that a person has given to a copy of an app stays, and has one line.
 fn use_title(desk: &dyn Desk) {
     let profile = tempfile::tempdir().unwrap();
@@ -249,6 +270,7 @@ fn an_app_in_a_window() {
             Ok(desk) => {
                 use_app(&*desk);
                 use_title(&*desk);
+                start_in_a_crowd(&*desk);
             }
             Err(reason) => skipped("a desk", &reason),
         }

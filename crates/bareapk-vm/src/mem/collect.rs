@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
+use super::check::Place;
 use super::heap::{BlockState, Rubbish};
 use super::mark::Marker;
 use super::sys;
@@ -270,6 +271,9 @@ impl Vm {
     /// Marks what is alive without the help of an object of the heap. The classes of the image come first in the list, and
     /// their objects are in the image.
     pub(super) fn mark_roots(&self, m: &mut Marker<'_>, first_class: usize, env: &Env, others: &[&Env]) {
+        if self.checks_collections.load(Relaxed) {
+            m.places = others.iter().map(|t| Place::of(t)).collect();
+        }
         for class in &self.classes()[first_class..] {
             m.mark(class.object().offset());
         }
@@ -321,7 +325,7 @@ impl Vm {
         m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);
         m.drain();
         if self.checks_collections.load(Relaxed) {
-            self.check_marks(env, others);
+            self.check_marks(env, others, &m.places);
         }
         let alive = |r: Ref| heap.is_old(r.offset()) || heap.state(r.offset()) == BlockState::Immortal;
         self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });

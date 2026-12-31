@@ -15,6 +15,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
+use std::any::Any;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,11 @@ pub trait Desk {
 
     /// The window with a title, when it is on the screen.
     fn window(&self, title: &str) -> Option<Box<dyn Window + '_>>;
+
+    /// Lets windows of others open and close over everything until the answer is dropped. None where nobody has written that.
+    fn crowd(&self) -> Option<Box<dyn Any>> {
+        None
+    }
 
     /// What the window with the focus gives to another one that may come to the front. Only Wayland has it, and None is also the
     /// answer of a compositor that lets nobody get one here.
