@@ -42,6 +42,13 @@ Each operation fills the whole 1080 x 2400 screen on the Ryzen 9 7900X. The numb
 | Layer with an alpha value | 2.22 | 0.31 |
 | 60 lines of text | 1.47 | 0.41 |
 
+## Start of an app
+
+`bareapk run notes.apk --headless --timing` prints how long each part of a start takes, up to the first picture: the files of the
+app, the kernel of the session, the runtime, the `Application`, the first activity, and its first layout and drawing. For each part
+there is the time on the clock, the time of all processors and the number of page faults. Programs get the same numbers in `start` of
+`stats`.
+
 ## Java code of apps
 
 A program with an empty `main` ends 9.5 ms after its process started on an Apple M4 Max, and after 13.7 ms on a Ryzen 9

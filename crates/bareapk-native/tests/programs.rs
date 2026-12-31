@@ -274,54 +274,98 @@ programs!(arm32, Abi::Arm32, How::Usual);
 programs!(arm32_interpreted, Abi::Arm32, How::Interpreted);
 programs!(arm32_translated, Abi::Arm32, How::Translated);
 
-/// A second run takes its code from files, and a damaged file is no more than a missing one.
-fn kept(name: &str, exit: Exit) {
+/// Programs whose translations are kept, and how they end.
+fn kept_programs() -> [(&'static str, Exit); 5] {
+    let aborted = Exit::Signal { number: 6, report: "".into() };
+    let ended = Exit::Process(0);
+    [
+        ("threads", ended.clone()),
+        ("signals", aborted),
+        ("cxx", ended.clone()),
+        ("loader", ended.clone()),
+        ("bench", ended),
+    ]
+}
+
+const TRANSLATIONS: &str = "translations: ";
+
+/// One run for [`kept`], which says in the environment what to do.
+#[test]
+#[ignore = "a part of other tests"]
+fn one_run() {
+    let [abi, name, folder] = ["ABI", "NAME", "FOLDER"].map(|n| std::env::var(n).unwrap());
+    let abi = Abi::ALL.into_iter().find(|a| a.name() == abi).unwrap();
+    let (name, exit) = kept_programs().into_iter().find(|p| p.0 == name).unwrap();
+    if let Some(r) = run_with(abi, name, &[], How::Translated, Some(Path::new(&folder))) {
+        check(abi, name, &r, &exit);
+        println!("\n{TRANSLATIONS}{}", r.translations);
+    }
+}
+
+/// A second run takes its code from files, and a damaged file is no more than a missing one. Each run has a process of its
+/// own, as every session has.
+fn kept(abi: Abi, name: &str) {
     if !cfg!(target_arch = "x86_64") {
         return;
     }
-    let folder = std::env::temp_dir().join(format!("bareapk-code-{}-{name}", std::process::id()));
-    let next = || run_with(Abi::Arm64, name, &[], How::Translated, Some(&folder));
-    let Some(first) = next() else { return };
-    check(Abi::Arm64, name, &first, &exit);
+    let folder =
+        std::env::temp_dir().join(format!("bareapk-code-{}-{}-{name}", std::process::id(), abi.name()));
+    let next = || -> Option<usize> {
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["--exact", "one_run", "--ignored", "--nocapture"]);
+        let out = test.env("ABI", abi.name()).env("NAME", name).env("FOLDER", &folder).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        text.lines().find_map(|l| l.strip_prefix(TRANSLATIONS)?.parse().ok())
+    };
+    let Some(before) = next() else { return };
     let files = || std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path());
     assert!(files().count() > 1, "{:?}", files().collect::<Vec<_>>());
-    let second = next().unwrap();
-    check(Abi::Arm64, name, &second, &exit);
-    let (before, now) = (first.translations, second.translations);
-    eprintln!("{name}: {before} translations, then {now}");
+    let now = next().unwrap();
+    eprintln!("{} {name}: {before} translations, then {now}", abi.name());
     assert!(now * 10 < before, "{before} translations, then {now}");
     for file in files() {
         let bytes = std::fs::read(&file).unwrap();
         std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
     }
-    check(Abi::Arm64, name, &next().unwrap(), &exit);
+    next().unwrap();
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[test]
-fn kept_threads() {
-    kept("threads", Exit::Process(0));
+macro_rules! kept_tests {
+    ($module:ident, $abi:expr) => {
+        mod $module {
+            use super::*;
+
+            #[test]
+            fn threads() {
+                kept($abi, "threads");
+            }
+
+            #[test]
+            fn signals() {
+                kept($abi, "signals");
+            }
+
+            #[test]
+            fn cxx() {
+                kept($abi, "cxx");
+            }
+
+            #[test]
+            fn loader() {
+                kept($abi, "loader");
+            }
+
+            #[test]
+            fn bench() {
+                kept($abi, "bench");
+            }
+        }
+    };
 }
 
-#[test]
-fn kept_signals() {
-    kept("signals", Exit::Signal { number: 6, report: "".into() });
-}
-
-#[test]
-fn kept_cxx() {
-    kept("cxx", Exit::Process(0));
-}
-
-#[test]
-fn kept_loader() {
-    kept("loader", Exit::Process(0));
-}
-
-#[test]
-fn kept_bench() {
-    kept("bench", Exit::Process(0));
-}
+kept_tests!(kept_arm64, Abi::Arm64);
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]

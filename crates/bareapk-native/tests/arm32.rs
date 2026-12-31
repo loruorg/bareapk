@@ -598,6 +598,8 @@ fn flags_pass_from_piece_to_piece() {
     shared.translate_all();
     let mut engine = Engine::default();
     for before in 0..=MOST as u32 {
+        // A piece also ends where another one begins, so the ones from before must go.
+        shared.invalidate(memory.at as u64..(memory.at + CODE) as u64);
         // The carry alone, which is what `ne` accepts.
         let mut c = Cpu::default();
         (c.pc, c.nzcv) = ((end - 4 * before) as u64, 1 << 29);

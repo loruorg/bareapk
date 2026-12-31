@@ -431,3 +431,35 @@ fn numbers_change_their_type_and_count() {
         app.expect(10, 10, WHITE);
     });
 }
+
+#[test]
+fn a_part_of_a_texture_comes_from_a_buffer() {
+    const PIXEL_UNPACK_BUFFER: u32 = 0x88ec;
+    const UNPACK_ROW_LENGTH: u32 = 0xcf2;
+    const UNPACK_ALIGNMENT: u32 = 0xcf5;
+    everywhere(30, |app| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 4, 4, 0, RGBA, UNSIGNED_BYTE, &[9u8; 64]));
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(PIXEL_UNPACK_BUFFER, buffer));
+        gl!(app, glPixelStorei(UNPACK_ROW_LENGTH, 4));
+        gl!(app, glPixelStorei(UNPACK_ALIGNMENT, 1));
+        // The last row of the part ends where the buffer ends.
+        let bytes: Vec<u8> = (0..64).map(|i| i as u8 * 4).collect();
+        gl!(app, glBufferData(PIXEL_UNPACK_BUFFER, 64, &bytes[..], DYNAMIC_DRAW));
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 2, 0, 2, 4, RGBA, UNSIGNED_BYTE, 8));
+        gl!(app, glBindBuffer(PIXEL_UNPACK_BUFFER, 0));
+        gl!(app, glPixelStorei(UNPACK_ROW_LENGTH, 0));
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        let mut out = [0u8; 64];
+        gl!(app, glReadPixels(0, 0, 4, 4, RGBA, UNSIGNED_BYTE, &mut out));
+        app.check();
+        for y in 0..4 {
+            assert_eq!(out[y * 16..][..8], [9; 8], "row {y}");
+            assert_eq!(out[y * 16 + 8..][..8], bytes[y * 16 + 8..][..8], "row {y}");
+        }
+    });
+}

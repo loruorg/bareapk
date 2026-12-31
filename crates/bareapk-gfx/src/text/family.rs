@@ -205,6 +205,11 @@ impl FontFamily {
         self.locales.emoji_style() == EmojiStyle::Emoji
     }
 
+    /// The nearest style that a font of this family has. Opens no file.
+    pub fn closest_style(&self, style: FontStyle) -> Option<FontStyle> {
+        self.fonts.iter().map(|f| f.style).min_by_key(|own| own.distance(style))
+    }
+
     /// The font whose style is nearest.
     pub fn closest(&self, style: FontStyle) -> Option<Chosen> {
         let mut best: Option<(&FontEntry, u32)> = None;

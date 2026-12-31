@@ -10,7 +10,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 
 from ._driver import BareApkError
 from ._runtime import App, Runtime
-from ._types import Bounds, Info, LogLine, Notification, OpenPort, ShellResult, Stats, View
+from ._types import Bounds, Info, LogLine, Notification, OpenPort, ShellResult, Shortcut, Stats, View
 
 __all__ = [
     "App",
@@ -22,6 +22,7 @@ __all__ = [
     "OpenPort",
     "Runtime",
     "ShellResult",
+    "Shortcut",
     "Stats",
     "View",
 ]

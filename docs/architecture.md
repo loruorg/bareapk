@@ -442,6 +442,9 @@ same result, and tests compare them with single instructions and random programs
 
 - A block runs in the interpreter first. After 20 runs it is translated together with the blocks that it jumps to. All
   threads share the translations.
+- On x86-64 hosts, eight registers of the guest stay in the same registers of the host everywhere, and the code behind a
+  call belongs to the piece of code with the call. A call of the guest is a call of the host too, so the processor can
+  predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
 - On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `app/code` of the profile. The
@@ -530,6 +533,15 @@ process while an activity of another one waits, and when `pm install` or the app
 `engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
 shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
 gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
+
+`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile and share the
+process and the user of the app. `activity/loading.rs` makes the `Application` of such a package before its first part runs.
+`am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
+first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
+sends events and takes pictures.
+
+`timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
+does in its zygote, and what a start image can bring along.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.

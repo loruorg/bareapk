@@ -15,6 +15,7 @@ use bareapk_native::Abi;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
+use crate::services::package::Filters;
 
 /// An APK of the app: its name on the device and its file on the host.
 pub(crate) struct InstalledApk {
@@ -42,7 +43,8 @@ pub(crate) struct InstalledApp {
     pub granted: RwLock<BTreeSet<String>>,
     decisions: RwLock<Decisions>,
     /// Components that the app has switched on or off, as `PackageManager.COMPONENT_ENABLED_STATE_*`.
-    switches: RwLock<BTreeMap<String, i32>>,
+    switches: RwLock<Switches>,
+    pub filters: Filters,
     /// Milliseconds since 1970.
     pub installed_at: i64,
     /// The resources that Java code opens next. As long as they are here, it does not read them again.
@@ -86,9 +88,18 @@ impl Decisions {
     }
 }
 
-fn read_switches(profile: &Path) -> BTreeMap<String, i32> {
-    let text = std::fs::read(profile.join(SWITCHES)).unwrap_or_default();
-    serde_json::from_slice(&text).unwrap_or_default()
+/// Components that the app has switched. They stay so when it starts the next time.
+struct Switches {
+    file: PathBuf,
+    states: BTreeMap<String, i32>,
+}
+
+impl Switches {
+    fn read(profile: &Path) -> Self {
+        let file = profile.join(SWITCHES);
+        let text = std::fs::read(&file).unwrap_or_default();
+        Self { states: serde_json::from_slice(&text).unwrap_or_default(), file }
+    }
 }
 
 fn refused(error: impl std::fmt::Display) -> Failure {
@@ -109,15 +120,19 @@ fn folder_text(seed: &str) -> String {
     text + "=="
 }
 
-impl InstalledApp {
-    /// Reads and checks the files of an app, and chooses the parts for this device.
-    pub fn install(
-        files: &[PathBuf],
-        profile: &Path,
-        image: &Image,
-        config: &Config,
-        grant_all: bool,
-    ) -> Result<Self, Failure> {
+/// The parts of an app for this device. That is all that the kernel of the session needs, so the runtime can start while the
+/// rest of the app is read.
+pub(crate) struct Chosen {
+    parts: Vec<Part>,
+    pub package: String,
+    pub apks: Vec<InstalledApk>,
+    pub dir: String,
+    pub abi: Option<String>,
+}
+
+impl Chosen {
+    /// Opens the files of an app and chooses the parts for this device.
+    pub fn open(files: &[PathBuf], profile: &Path, image: &Image, config: &Config) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
         let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
         // The libraries for old 32-bit Arm processors run on newer ones.
@@ -151,6 +166,28 @@ impl InstalledApp {
                 });
             }
         };
+        let (package, version) = (parts[0].package.clone(), parts[0].version_code as u32);
+        let dir = format!(
+            "/data/app/~~{}/{package}-{}",
+            folder_text(&package),
+            folder_text(&format!("{package}/{version}"))
+        );
+        let apks = place(&parts, files, profile, &dir)?;
+        Ok(Self { parts, package, apks, dir, abi })
+    }
+}
+
+impl InstalledApp {
+    /// Reads and checks an app.
+    pub fn install(
+        chosen: Chosen,
+        files: &[PathBuf],
+        profile: &Path,
+        image: &Image,
+        config: &Config,
+        grant_all: bool,
+    ) -> Result<Self, Failure> {
+        let Chosen { parts, apks, dir, abi, .. } = chosen;
         let mut assets = AssetManager::new();
         let framework = ApkAssets::open(
             image.path("framework-res.apk"),
@@ -176,13 +213,6 @@ impl InstalledApp {
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
 
-        let dir = format!(
-            "/data/app/~~{}/{}-{}",
-            folder_text(&manifest.package),
-            manifest.package,
-            folder_text(&format!("{}/{}", manifest.package, manifest.version_code))
-        );
-        let apks = place(&parts, files, profile, &dir)?;
         let extract = manifest.application.extract_native_libs.unwrap_or(true);
         let unpacked = match &abi {
             Some(abi) => unpack(&parts, abi, extract, profile)?,
@@ -212,7 +242,8 @@ impl InstalledApp {
             libraries,
             granted: RwLock::new(granted),
             decisions: RwLock::new(decisions),
-            switches: RwLock::new(read_switches(profile)),
+            switches: RwLock::new(Switches::read(profile)),
+            filters: Filters::default(),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
             _resources: resources,
         })
@@ -253,7 +284,7 @@ impl InstalledApp {
 
     /// The state that the app gave a component, or 0 for the one of the manifest.
     pub fn switch(&self, class: &str) -> i32 {
-        self.switches.read().get(class).copied().unwrap_or(0)
+        self.switches.read().states.get(class).copied().unwrap_or(0)
     }
 
     pub fn is_enabled(&self, component: &Component) -> bool {
@@ -264,16 +295,16 @@ impl InstalledApp {
     }
 
     /// Switches a component. It stays so when the app starts the next time.
-    pub fn set_switch(&self, profile: &Path, class: String, state: i32) {
+    pub fn set_switch(&self, class: String, state: i32) {
         let mut all = self.switches.write();
         if state == 0 {
-            all.remove(&class);
+            all.states.remove(&class);
         } else {
-            all.insert(class, state);
+            all.states.insert(class, state);
         }
         // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*all) {
-            let _ = std::fs::write(profile.join(SWITCHES), text);
+        if let Ok(text) = serde_json::to_vec(&all.states) {
+            let _ = std::fs::write(&all.file, text);
         }
     }
 

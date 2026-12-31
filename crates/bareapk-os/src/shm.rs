@@ -203,6 +203,18 @@ impl FileObject for SharedMemory {
 }
 
 impl Os {
+    /// Memory like that of `/dev/ashmem` with contents that nobody can change.
+    pub fn ashmem_with(&self, name: &str, contents: &[u8]) -> Result<Fd> {
+        let object = SharedMemory::ashmem(self)?;
+        object.file.set_len(contents.len() as u64)?;
+        native::write_at(&object.file, contents, 0)?;
+        if let Some(info) = &object.ashmem {
+            *info.lock() =
+                Ashmem { name: format!("dev/ashmem/{name}"), size: contents.len() as u64, prot: PROT_READ };
+        }
+        self.install(OpenFile::new(self, Box::new(object), O_RDWR, "/dev/ashmem".into()), true)
+    }
+
     /// `memfd_create`.
     pub fn memfd_create(&self, name: &str, flags: i32) -> Result<Fd> {
         if flags & !(MFD_CLOEXEC | MFD_ALLOW_SEALING) != 0 || name.len() > 249 {

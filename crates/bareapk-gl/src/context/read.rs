@@ -54,8 +54,12 @@ impl Context {
     fn run_clear(&self, target: &Arc<Target>, clear: &Clear) {
         let nothing =
             clear.colors.iter().all(Option::is_none) && clear.depth.is_none() && clear.stencil.is_none();
-        if !nothing && !clear.area.is_empty() {
-            self.device.clear(target, clear);
+        if nothing || clear.area.is_empty() {
+            return;
+        }
+        match target.layers() {
+            1 => self.device.clear(target, clear),
+            layers => (0..layers).for_each(|layer| self.device.clear(&target.layer(layer), clear)),
         }
     }
 
@@ -136,9 +140,20 @@ impl Context {
                 fail(gl::INVALID_ENUM)
             };
         }
+        let fits = match o.ty {
+            gl::UNSIGNED_SHORT_5_6_5 => o.format == gl::RGB,
+            gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 => {
+                matches!(o.format, gl::RGBA | gl::BGRA_EXT)
+            }
+            _ => true,
+        };
         let source = self.read_picture()?;
         let class = source.internal.format.class();
-        if whole != matches!(class, Class::Int | Class::Uint) {
+        let float = matches!(o.ty, gl::FLOAT | gl::HALF_FLOAT) && self.version >= 30;
+        if !fits
+            || whole != matches!(class, Class::Int | Class::Uint)
+            || (float && !source.internal.is_float())
+        {
             return fail(gl::INVALID_OPERATION);
         }
         let s = self.state.pack;
@@ -241,11 +256,16 @@ impl Context {
         };
         let depth = mask & gl::DEPTH_BUFFER_BIT != 0 && same(&from.depth, &to.depth)?;
         let stencil = mask & gl::STENCIL_BUFFER_BIT != 0 && same(&from.stencil, &to.stencil)?;
-        for (a, b) in from.colors.iter().flatten().zip(to.colors.iter().flatten()) {
-            let one = Arc::ptr_eq(&a.texture, &b.texture) && (a.level, a.layer) == (b.level, b.layer);
-            if one && colors != 0 {
-                return fail(gl::INVALID_OPERATION);
-            }
+        let one = |a: &crate::device::Attachment, b: &crate::device::Attachment| {
+            Arc::ptr_eq(&a.texture, &b.texture) && (a.level, a.layer) == (b.level, b.layer)
+        };
+        let shared = |a: &Option<_>, b: &Option<_>| matches!((a, b), (Some(a), Some(b)) if one(a, b));
+        let mut pairs = from.colors.iter().flatten().zip(to.colors.iter().flatten());
+        if (colors != 0 && pairs.any(|(a, b)| one(a, b)))
+            || (depth && shared(&from.depth, &to.depth))
+            || (stencil && shared(&from.stencil, &to.stencil))
+        {
+            return fail(gl::INVALID_OPERATION);
         }
         if colors == 0 && !depth && !stencil {
             return Ok(());

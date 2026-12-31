@@ -115,6 +115,9 @@ pub struct SessionOptions {
     /// Activity to open instead of the main one, as a full class name.
     #[serde(default)]
     pub activity: Option<String>,
+    /// ID of a shortcut to open instead of the main activity. Without such a shortcut the main activity opens.
+    #[serde(default)]
+    pub shortcut: Option<String>,
     /// Show a window on the host. Without it the session is headless.
     #[serde(default)]
     pub window: bool,
@@ -151,6 +154,10 @@ pub struct SessionOptions {
     /// has the address. Only the `adb` keys of the current user may connect.
     #[serde(default)]
     pub adb_port: Option<u16>,
+    /// When somebody asked for the app, in microseconds since 1970. The time of the first picture counts from it. Without it
+    /// the time counts from the first step of the session.
+    #[serde(default)]
+    pub asked_at: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -173,6 +180,7 @@ impl SessionOptions {
             network: Network::default(),
             open_ports: OpenPorts::default(),
             activity: None,
+            shortcut: None,
             window: false,
             fixed_screen: false,
             follow_theme: false,
@@ -184,6 +192,7 @@ impl SessionOptions {
             shared_folder: None,
             trace_memory: false,
             adb_port: None,
+            asked_at: None,
         }
     }
 }

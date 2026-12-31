@@ -2,6 +2,7 @@
 
 use super::super::code::{TARGETS, Translation, reason};
 use super::super::inst::*;
+use super::super::notes::{self, Writer, can_fault};
 use super::super::region::{INNER, Region};
 use super::super::uses::Uses;
 use super::asm::{self, *};
@@ -82,13 +83,28 @@ pub fn translate(region: &Region, base: u64, leave: u64, able: Able) -> Translat
         .filter(|(b, _)| b.pc & INNER == 0)
         .map(|(b, l)| (b.pc, 4 * e.labels[l.0 as usize]))
         .collect();
+    let mut notes = Writer::new(region.entry);
+    for p in e.places.iter().filter(|p| can_fault(&region.code[p.index as usize])) {
+        let (at, pc) = (p.at, region.pcs[p.index as usize]);
+        notes.place(notes::Place { at, pc, kind: 0, set: borrowed_set(p.borrowed) });
+    }
     Translation {
         code: e.code.iter().flat_map(|w| w.to_le_bytes()).collect(),
         places: Default::default(),
         links: e.links,
         entries,
-        recovery: Recovery { places: e.places },
+        recovery: Recovery { notes: notes.finish() },
     }
+}
+
+/// The borrowed registers as the second number of a place, which is zero for most of them.
+fn borrowed_set(all: [u8; BORROWED]) -> u64 {
+    all.iter().rev().fold(0, |set, r| set << 8 | !*r as u64)
+}
+
+/// The registers in such a number.
+pub fn borrowed_of(set: u64) -> [u8; BORROWED] {
+    std::array::from_fn(|k| !(set >> (8 * k)) as u8)
 }
 
 impl Emit<'_> {
@@ -128,13 +144,13 @@ impl Emit<'_> {
     fn run(&mut self) {
         let region = self.region;
         self.blocks = region.blocks.iter().map(|_| self.label()).collect();
-        let heads: Vec<usize> = (0..region.blocks.len()).filter_map(|k| region.loop_of(k)).collect();
+        let heads = region.heads();
         for (k, b) in region.blocks.iter().enumerate() {
             let l = self.blocks[k];
             self.bind(l);
             self.held = [NOTHING; 2];
             self.block = k;
-            if heads.contains(&k) {
+            if heads[k] {
                 self.check_attention(b.pc);
             }
             for i in b.first..b.first + b.len {

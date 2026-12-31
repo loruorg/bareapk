@@ -1,14 +1,17 @@
 //! Compares the Rust side with the classes of the platform in `BAREAPK_IMAGE`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
-use bareapk_vm::{Attached, Options, Registry, Vm};
+use bareapk_os::{HostFolder, Mount};
+use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
-use crate::app::InstalledApp;
+use crate::app::{Chosen, InstalledApp};
 use crate::device::Device;
 use crate::image::Image;
+use crate::java;
 use crate::session::Session;
 
 struct Silent;
@@ -31,9 +34,20 @@ pub(crate) fn runtime() -> Option<Attached> {
     let folder = Image::open(&options.image).unwrap();
     let device = Device::new(&options, folder.api);
     let config = device.state().config(folder.api);
-    let app = InstalledApp::install(&options.apks, &profile, &folder, &config, true).unwrap();
-    let os = bareapk_vm::plain_os(image.as_ref(), Vec::new()).unwrap();
-    let session = Session::new(options, Arc::new(Silent), app, device, os.clone(), None);
+    let chosen = Chosen::open(&options.apks, &profile, &folder, &config).unwrap();
+    let app = InstalledApp::install(chosen, &options.apks, &profile, &folder, &config, true).unwrap();
+    let fonts = HostFolder::read_only(PathBuf::from(&image).join("fonts"));
+    let os = bareapk_vm::plain_os(image.as_ref(), vec![Mount::host("/system/fonts", fonts)]).unwrap();
+    let session = Session::new(
+        options,
+        Arc::new(Silent),
+        app,
+        Vec::new(),
+        device,
+        os.clone(),
+        None,
+        Arc::new(crate::timeline::Timeline::new(None)),
+    );
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     crate::register(&mut registry);
@@ -62,4 +76,58 @@ fn every_service_can_be_made() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the platform says about a typeface.
+#[derive(Debug, PartialEq)]
+struct Face {
+    style: i32,
+    weight: i32,
+    axes: Vec<i32>,
+}
+
+/// The typefaces in a map by name.
+fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, Face>, Thrown> {
+    let mut out = BTreeMap::new();
+    java::for_each_entry(env, map, |name, face| {
+        let axes: Ref = env.call_static(
+            "android/graphics/Typeface",
+            "nativeGetSupportedAxes",
+            "(J)[I",
+            (env.field::<i64>(face, "native_instance")?,),
+        )?;
+        let axes = if axes.is_null() { Vec::new() } else { env.read_array::<i32>(axes)?.to_vec() };
+        let number = |name: &str| env.call::<i32>(face, name, "()I", ());
+        out.insert(
+            env.string(name)?,
+            Face { style: number("getStyle")?, weight: number("getWeight")?, axes },
+        );
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// The list of typefaces that this crate gives to each app is the one that the platform's own code makes.
+#[test]
+fn typefaces_are_those_of_the_platform() {
+    let Some(env) = runtime() else { return };
+    let compare = || -> Result<_, Thrown> {
+        const FONTS: &str = "android/graphics/fonts/SystemFonts";
+        let types = "()Landroid/text/FontConfig;";
+        let config: Ref = env.call_static(FONTS, "getSystemPreinstalledFontConfig", types, ())?;
+        let types = "(Landroid/text/FontConfig;)Ljava/util/Map;";
+        let families: Ref = env.call_static(FONTS, "buildSystemFallback", types, (config,))?;
+        let types = "(Landroid/text/FontConfig;Ljava/util/Map;)Ljava/util/Map;";
+        let expected: Ref = env.call_static(FONTS, "buildSystemTypefaces", types, (config, families))?;
+
+        let memory = crate::natives::text::system_map(&env)?;
+        let buffer: Ref = env.call(memory, "mapReadOnly", "()Ljava/nio/ByteBuffer;", ())?;
+        let map = env.new_object("android/util/ArrayMap", "()V", ())?;
+        let types = "(Ljava/nio/ByteBuffer;Ljava/util/Map;)[J";
+        env.call_static::<Ref>("android/graphics/Typeface", "deserializeFontMap", types, (buffer, map))?;
+        Ok((faces(&env, expected)?, faces(&env, map)?))
+    };
+    let (expected, found) = compare().unwrap_or_else(|thrown| panic!("{}", env.describe(env.catch(thrown))));
+    assert!(expected.len() > 20, "{expected:?}");
+    assert_eq!(expected, found);
 }

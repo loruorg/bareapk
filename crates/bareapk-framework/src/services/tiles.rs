@@ -98,7 +98,7 @@ impl Tiles {
         if self.state.lock().shown.iter().any(|t| t.class == class) {
             return Ok(());
         }
-        let info = info::component(env, &self.session, component, info::get::META_DATA)?;
+        let info = info::component(env, &self.session.app, component, info::get::META_DATA)?;
         let packages: Ref = env.call(
             bound::application(env)?,
             "getPackageManager",

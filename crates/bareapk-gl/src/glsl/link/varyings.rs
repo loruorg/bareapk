@@ -7,7 +7,7 @@ use super::uniforms::same_type;
 use super::{Linked, Place, Wishes};
 use crate::glsl::Stage;
 use crate::glsl::builtin::Variable as Known;
-use crate::glsl::tree::{Interpolation, Sampling, Shader, Storage, Variable};
+use crate::glsl::tree::{Interpolation, Layout, Sampling, Shader, Storage, Variable};
 use crate::glsl::types::{Scalar, Type};
 use crate::limits;
 
@@ -124,6 +124,9 @@ pub(super) fn link(linked: &mut Linked, wishes: &Wishes) -> Result<(), String> {
     let last = linked.last_vertex_stage();
     for pair in stages.windows(2) {
         let captures = if Some(pair[0].stage) == last { &wishes.captured[..] } else { &[] };
+        if wishes.borders.contains(&pair[1].stage) {
+            match_exactly(&pair[0], &pair[1])?;
+        }
         let slots = link_pair(linked, &pair[0], &pair[1], captures)?;
         if pair[1].stage == Stage::Fragment {
             linked.varyings = slots;
@@ -160,6 +163,31 @@ pub(super) fn link_part(linked: &mut Linked, wishes: &Wishes) -> Result<(), Stri
         }
         let captured = capture(linked, shader, name)?;
         linked.captured.push(captured);
+    }
+    Ok(())
+}
+
+/// Checks two stages that were linked alone, so no linker has seen both.
+fn match_exactly(from: &Shader, to: &Shader) -> Result<(), String> {
+    let outputs: HashMap<String, &Variable> = own(from, Storage::Out).map(|(_, v)| (key(v), v)).collect();
+    let mut found = 0;
+    for (_, input) in own(to, Storage::In) {
+        let Some(output) = outputs.get(&key(input)) else {
+            return Err(format!("the program before does not write the input '{}'", input.name));
+        };
+        found += 1;
+        let (a, b) = (&input.layout, &output.layout);
+        let flat = |l: &Layout| l.interpolation == Interpolation::Flat;
+        let (own_type, other) = (input.ty.innermost().0, output.ty.innermost().0);
+        if a.precision != b.precision || !own_type.same_precision(other) {
+            return Err(format!("'{}' has another precision in the program before", input.name));
+        }
+        if to.stage == Stage::Fragment && flat(a) != flat(b) {
+            return Err(format!("'{}' is flat in one program only", input.name));
+        }
+    }
+    if found < outputs.len() {
+        return Err("a program writes an output that the next one does not read".into());
     }
     Ok(())
 }

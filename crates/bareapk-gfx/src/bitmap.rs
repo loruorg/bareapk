@@ -239,6 +239,19 @@ impl Bitmap {
         Some(Bitmap::in_memory(info, PixelBuf::new(size as usize)?, false))
     }
 
+    /// A bitmap whose pixels are made when somebody needs them. `make` gives them in exactly this form.
+    pub(crate) fn later(
+        info: ImageInfo,
+        make: impl Fn() -> Option<Bitmap> + Send + Sync + 'static,
+    ) -> Option<Bitmap> {
+        let size = info.stride() as u64 * info.height as u64;
+        if size > MAX_BYTES {
+            return None;
+        }
+        let resting = Some(Resting::Origin(Arc::new(make)));
+        Some(Bitmap::in_memory(info, PixelBuf { words: Box::default(), len: size as usize, resting }, false))
+    }
+
     /// A bitmap whose pixels have any colours, for a picture that is soon gone.
     pub(crate) fn scratch(info: ImageInfo) -> Option<Bitmap> {
         let size = info.stride() as u64 * info.height as u64;
