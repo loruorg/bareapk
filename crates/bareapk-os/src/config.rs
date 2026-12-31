@@ -206,7 +206,9 @@ impl OsConfig {
             std::fs::create_dir_all(profile.join("storage").join(dir))?;
         }
         c.temp_dir = profile.join("tmp");
-        let lib = format!("lib/{}", layout.abi);
+        // Libraries for the first Arm processors run on those of newer ones. No system has its own for them any more.
+        let system_abi = if layout.abi == "armeabi" { "armeabi-v7a" } else { &layout.abi };
+        let lib = format!("lib/{system_abi}");
         // Names on a device with 32-bit programs have no number.
         let (folder, linker) =
             if layout.abi.starts_with("armeabi") { ("lib", "linker") } else { ("lib64", "linker64") };
@@ -366,5 +368,33 @@ impl Os {
         let path = path.as_ref().to_str()?;
         let place = self.walk("", path, true).ok()?;
         place.fs.host_path(&place.rel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app for the first Arm processors finds the libraries of the system.
+    #[test]
+    fn every_arm_type_has_a_linker() {
+        let folder = tempfile::tempdir().unwrap();
+        let (image, profile) = (folder.path().join("image"), folder.path().join("profile"));
+        for abi in ["armeabi-v7a", "arm64-v8a"] {
+            let lib = image.join("lib").join(abi);
+            std::fs::create_dir_all(&lib).unwrap();
+            std::fs::write(lib.join(if abi == "arm64-v8a" { "linker64" } else { "linker" }), "").unwrap();
+        }
+        for (abi, linker, expected) in [
+            ("armeabi", "/system/bin/linker", "armeabi-v7a"),
+            ("armeabi-v7a", "/system/bin/linker", "armeabi-v7a"),
+            ("arm64-v8a", "/system/bin/linker64", "arm64-v8a"),
+        ] {
+            let layout =
+                AndroidLayout { image: image.clone(), profile: profile.clone(), abi: abi.into(), ..Default::default() };
+            let os = crate::Os::new(OsConfig::android(&layout).unwrap()).unwrap();
+            let file = os.host_path(linker).unwrap_or_default();
+            assert!(file.starts_with(image.join("lib").join(expected)), "{abi}: {}", file.display());
+        }
     }
 }
