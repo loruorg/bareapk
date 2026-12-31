@@ -14,7 +14,7 @@ use bareapk_control::{
 use bareapk_desk::{Away, Desk, Window};
 
 /// Where this test is known to pass. On the other systems it says that it did not run.
-const KNOWN: [&str; 1] = ["linux"];
+const KNOWN: [&str; 2] = ["linux", "windows"];
 /// Where a click hits the button of the test app, a point of the button that the pointer does not hide then, and one of the
 /// background.
 const CLICK: (i32, i32) = (100, 400);
