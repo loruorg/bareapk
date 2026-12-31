@@ -5,7 +5,9 @@ import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.LocaleManager;
+import android.app.NotificationManager;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -114,6 +116,11 @@ public class Screens extends Activity {
                 break;
             case "media":
                 media();
+                break;
+            case "readers":
+                NotificationManager notifications = getSystemService(NotificationManager.class);
+                log("readers " + Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners") + " "
+                        + notifications.isNotificationListenerAccessGranted(new ComponentName(this, Reader.class)));
                 break;
             case "accounts":
                 accounts();

@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
+use crate::services::switched;
 use crate::java;
 use crate::session::Session;
 
@@ -108,6 +109,11 @@ impl Settings {
     pub fn all(&self, table: &str) -> Vec<(String, String)> {
         let table = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n]);
         table.map(|t| t.lock().iter().map(|(n, v)| (n.clone(), v.clone())).collect()).unwrap_or_default()
+    }
+
+    pub fn get(&self, table: &str, name: &str) -> Option<String> {
+        let table = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n])?;
+        table.lock().get(name).cloned()
     }
 
     pub fn set(&self, table: &str, name: &str, value: Option<&str>) {
@@ -241,6 +247,9 @@ fn check_write(env: &Env, table: &str) -> Result<(), Thrown> {
 
 /// Tells those who watch a value that it is another one.
 pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
+    if table == "secure" {
+        switched::follow(env, name);
+    }
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)

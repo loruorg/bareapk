@@ -420,7 +420,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             listeners::is_granted(env, name)
         })
         .method("getEnabledNotificationListenerPackages", |m: &M, env: &Env| {
-            let on = listeners::listeners(env).has_any();
+            let on = listeners::listeners(env).has_any(env);
             java::list(env, on.then_some(()), |()| env.new_string(m.session.app.package()))
         })
         .method("requestBindListener", |_: &M, env: &Env| listeners::start(env))

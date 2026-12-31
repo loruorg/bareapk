@@ -45,6 +45,7 @@ mod storage_stats;
 mod sync;
 mod tag;
 pub(crate) mod tiles;
+mod switched;
 mod toast;
 pub(crate) mod traffic;
 mod user;
