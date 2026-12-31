@@ -10,8 +10,14 @@ use super::super::code::{Options, Translation};
 use super::super::cpu::{Cpu, FPSR_MASK};
 use super::super::notes::Reader;
 use super::super::region::Region;
-use super::asm::{STACK, frame, jump, slot, store};
+use super::asm::{self, STACK, frame, jump, slot, store};
 use super::emit::borrowed_of;
+use crate::abi::Abi;
+
+/// The entry for an address in the table of a thread.
+pub fn index(guest: Abi, pc: u64) -> usize {
+    asm::index(guest != Abi::Arm64, pc)
+}
 
 /// Kinds of translations of the same code.
 pub const KINDS: usize = 1;

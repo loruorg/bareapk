@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use bareapk_os::fault::Context;
 
 use super::super::cache::SLOTS;
-use super::super::code::{Options, Translation, reason};
+use super::super::code::{Options, TARGETS, Translation, reason};
 use super::super::cpu::{
     C, Cpu, FPCR_AH, FPCR_DN, FPCR_FZ, FPSR_DZC, FPSR_IOC, FPSR_IXC, FPSR_OFC, FPSR_UFC, N, V, Z,
 };
@@ -20,7 +20,13 @@ use super::Consts;
 use super::asm::{Asm, Cc, RAX, RCX, RDX, RSP, Rm};
 use super::emit::exit::{find_target, take_flags};
 use super::emit::{BIAS, Kind, Runtime as Addresses, exclusive, fixed, home, stack};
+use crate::abi::Abi;
 use crate::front::Rare;
+
+/// The entry for an address in the table of a thread, as [`find_target`] computes it.
+pub fn index(_: Abi, pc: u64) -> usize {
+    (pc >> 2) as usize % TARGETS
+}
 
 /// Kinds of translations of the same code. The second is for threads whose FPCR asks for the default NaN as the only result.
 pub const KINDS: usize = 2;

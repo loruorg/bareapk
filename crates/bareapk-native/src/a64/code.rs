@@ -90,9 +90,9 @@ impl Targets {
         self.0[0].pc = u64::MAX;
     }
 
-    /// The place of a guest address.
-    pub fn at(&mut self, pc: u64) -> &mut Target {
-        &mut self.0[(pc >> 2) as usize % TARGETS]
+    /// The place of a guest address, where translated code looks for it.
+    pub fn at(&mut self, guest: Abi, pc: u64) -> &mut Target {
+        &mut self.0[host::index(guest, pc)]
     }
 }
 
