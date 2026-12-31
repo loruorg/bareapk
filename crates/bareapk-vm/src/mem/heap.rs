@@ -831,6 +831,14 @@ impl Heap {
         [(HEAP_START, b.low), (b.high, APP_OBJECTS), (APP_OBJECTS, b.app_end)]
     }
 
+    /// A mark in the memory that new objects get next, where none may be. For tests.
+    pub(crate) fn early_mark(&self) -> Option<u32> {
+        let [(_, low), (high, _), _] = self.used_parts();
+        let next = (low..high.min(low + CHUNK)).chain(high.saturating_sub(CHUNK).max(low)..high);
+        let mut marked = next.step_by(512).filter(|at| self.found().marks.word(*at).load(Relaxed) != 0);
+        marked.next()
+    }
+
     /// Empties a table for a collection that looks at all objects.
     pub(crate) fn forget(&self, found: &Found) {
         // Lines and small objects of the image are never free, so they have no marks.
