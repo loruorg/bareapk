@@ -148,7 +148,12 @@ try {
   const rest = Number(values.rest);
   const wish = { parts: lab.parts, app: APP, width, height, rest, span: SPAN, touches: TOUCHES, point };
   const found = await lab.tab.evaluate(measure, wish);
-  if (values.photo) await lab.tab.screenshot({ path: values.photo });
+  if (values.photo) {
+    // WebKit without a window leaves the canvas out of its first photo.
+    await lab.tab.screenshot();
+    await lab.tab.waitForTimeout(200);
+    await lab.tab.screenshot({ path: values.photo });
+  }
   console.log(JSON.stringify({ browser: `${values.browser} ${lab.browser.version()}`, ...found }));
 } finally {
   await lab.close();
