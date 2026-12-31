@@ -384,8 +384,11 @@ impl Core {
         };
         match step {
             Step::Wait(until) => return Some(until),
-            Step::Ask => self.capture(&place),
-            Step::Sharpen => self.cast(&place),
+            Step::Ask => {
+                self.capture(&place);
+                return self.settle_picture();
+            }
+            Step::Start => self.cast(&place),
             Step::Nothing => {}
         }
         None

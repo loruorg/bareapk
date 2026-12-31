@@ -13,6 +13,10 @@ const STILL: Duration = Duration::from_millis(80);
 const FEW: u32 = 3;
 /// So often in a row one is asked for.
 const TRIES: u32 = 5;
+/// So long after a question one picture also comes by itself, if any do.
+const SIGN: Duration = Duration::from_millis(500);
+/// So often in a row the browser is told again to send pictures.
+const STARTS: u32 = 3;
 
 struct Wish {
     /// A picture has to be newer than this.
@@ -27,8 +31,8 @@ pub enum Step {
     Wait(Instant),
     /// Ask for a picture.
     Ask,
-    /// The page is still, so it gets sharp pictures again.
-    Sharpen,
+    /// Tell the browser again to send pictures: sharp ones, because the page is still, or because it has stopped to send them.
+    Start,
     Nothing,
 }
 
@@ -45,6 +49,7 @@ pub struct Flow {
     /// When one was asked for. The browser draws the page again for that, and so another one comes by itself.
     asked: Option<Instant>,
     tries: u32,
+    starts: u32,
 }
 
 impl Flow {
@@ -66,6 +71,7 @@ impl Flow {
     /// Counts a picture that came by itself. True if the page needs fast pictures from now on.
     pub fn came(&mut self, taken: Instant, now: Instant) -> bool {
         let was_asked_for = self.asked.take_if(|asked| *asked <= taken).is_some();
+        self.starts = 0;
         // Three can be on their way at the same time.
         self.pause = (now.saturating_duration_since(taken) * FEW).clamp(MOVEMENT, LONGEST);
         let gap = self.last.map(|last| taken.saturating_duration_since(last));
@@ -113,13 +119,23 @@ impl Flow {
             self.tries += 1;
             return Step::Ask;
         }
+        if let Some(asked) = self.asked {
+            if now < asked + SIGN {
+                return Step::Wait(asked + SIGN);
+            }
+            self.asked = None;
+            if self.starts < STARTS {
+                self.starts += 1;
+                return Step::Start;
+            }
+        }
         match self.last {
             Some(last) if self.is_fast => {
                 if now < last + self.pause {
                     return Step::Wait(last + self.pause);
                 }
                 *self = Flow { last: self.last, ..Flow::default() };
-                Step::Sharpen
+                Step::Start
             }
             _ => Step::Nothing,
         }
@@ -142,6 +158,7 @@ mod tests {
         assert_eq!(flow.want(at(0)), at(80));
         assert_eq!(flow.next(at(10)), Step::Wait(at(80)));
         assert_eq!(flow.next(at(80)), Step::Ask);
+        assert!(!flow.came(at(85), at(95)));
         flow.answered(at(80));
         assert_eq!(flow.next(at(100)), Step::Nothing);
         // One that came by itself is as good.
@@ -185,8 +202,26 @@ mod tests {
         flow.want(at(81));
         flow.came(at(96), at(106));
         assert_eq!(flow.next(at(106)), Step::Wait(at(216)));
-        assert_eq!(flow.next(at(216)), Step::Sharpen);
+        assert_eq!(flow.next(at(216)), Step::Start);
         assert!(!flow.is_fast());
+    }
+
+    #[test]
+    fn starts_again_when_nothing_comes_by_itself() {
+        let at = times();
+        let mut flow = Flow::default();
+        for round in 0..4 {
+            let start = round * 1000;
+            flow.want(at(start));
+            assert_eq!(flow.next(at(start + 80)), Step::Ask);
+            flow.answered(at(start + 80));
+            assert_eq!(flow.next(at(start + 100)), Step::Wait(at(start + 580)));
+            let expected = if round < 3 { Step::Start } else { Step::Nothing };
+            assert_eq!(flow.next(at(start + 580)), expected);
+        }
+        flow.want(at(5000));
+        flow.came(at(5010), at(5020));
+        assert_eq!(flow.next(at(5080)), Step::Nothing);
     }
 
     #[test]
