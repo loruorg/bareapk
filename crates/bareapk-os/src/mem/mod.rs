@@ -11,6 +11,8 @@
 #[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
 mod rest;
+#[cfg(any(test, target_os = "wasi"))]
+mod shared;
 #[cfg_attr(target_os = "wasi", path = "window_web.rs")]
 pub mod window;
 

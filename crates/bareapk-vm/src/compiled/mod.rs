@@ -44,6 +44,9 @@ use crate::class::{Class, Kind, Method};
 use crate::mem::space::{CODE_RUN, CODE_START, LEAVE};
 use crate::{Env, Vm};
 
+/// Without a compiler, the interpreter looks after so many calls and rounds of loops if there is one.
+pub(crate) const PERIOD: i32 = 1 << 12;
+
 /// Turns methods into machine code. Dropping it must end its threads, because the runtime goes away then.
 pub trait Compiler: Send + Sync + 'static {
     /// Makes code for a method, or for the rest of one from the loop at `loop_at` on. It can do so later, on a thread of
@@ -430,8 +433,7 @@ impl Env {
 
     fn compiler(&self) -> Option<&dyn Compiler> {
         let compiler = self.vm().compiler.get().map(|c| &**c);
-        // Without a compiler, look now and then if there is one.
-        self.fuel.set(compiler.map_or(1 << 12, |c| c.period()));
+        self.fuel.set(compiler.map_or(PERIOD, |c| c.period()));
         compiler
     }
 

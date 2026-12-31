@@ -4,6 +4,11 @@
 mod host;
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(target_os = "wasi")]
+mod web;
+
+#[cfg(target_os = "wasi")]
+pub use web::{Open, provide};
 
 use std::fmt;
 
@@ -38,7 +43,9 @@ pub fn open(rate: u32, fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
     return host::open(rate, fill);
     #[cfg(target_os = "linux")]
     return pulse::open(rate, fill);
-    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    #[cfg(target_os = "wasi")]
+    return web::open(rate, fill);
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux", target_os = "wasi")))]
     {
         let _ = (rate, fill);
         Err(NoDevice("this system is not supported".into()))

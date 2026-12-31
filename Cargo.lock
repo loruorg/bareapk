@@ -750,6 +750,7 @@ version = "0.1.0"
 dependencies = [
  "bareapk-control",
  "bareapk-framework",
+ "bareapk-media",
  "bareapk-mem",
  "bareapk-os",
  "bareapk-vm",
