@@ -34,6 +34,7 @@ import android.telephony.TelephonyManager;
 import android.util.Log;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.autofill.AutofillManager;
 import java.io.IOException;
 import java.util.List;
 
@@ -61,6 +62,7 @@ public final class Answers extends Activity {
                 + getSystemService(TelephonyManager.class).isEmergencyNumber("555"));
         soon("carrier", () -> getSystemService(CarrierConfigManager.class)
                 .getConfigForSubId(1, CarrierConfigManager.KEY_CARRIER_VOLTE_AVAILABLE_BOOL).size());
+        soon("autofill", () -> getSystemService(AutofillManager.class).getAutofillServiceComponentName());
         soon("options", this::options);
         soon("channel", this::channel);
         soon("sound", this::sound);
