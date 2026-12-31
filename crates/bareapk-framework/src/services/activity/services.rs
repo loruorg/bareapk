@@ -75,7 +75,8 @@ pub(crate) struct Services {
 struct Slot(OnceLock<Arc<Services>>);
 
 pub(crate) fn services(env: &Env) -> Arc<Services> {
-    let make = || Arc::new(Services { stack: super::stack(env), list: Mutex::default(), waiting: Mutex::default() });
+    let make =
+        || Arc::new(Services { stack: super::stack(env), list: Mutex::default(), waiting: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 

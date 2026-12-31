@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
-use super::work;
+use super::{browser, work};
 use crate::java;
 use crate::services::activity::open_url;
 use crate::services::bound;
@@ -24,11 +24,6 @@ enum Target {
     /// Files behind addresses.
     Keep(Vec<String>),
     Host(String),
-}
-
-/// If the host has a program for an address.
-fn is_for_host(address: &str) -> bool {
-    ["http:", "https:", "mailto:"].iter().any(|scheme| address.starts_with(scheme))
 }
 
 /// The first web address in a text.
@@ -73,7 +68,7 @@ fn activities(env: &Env, activity: Ref, intent: Ref) -> Result<Vec<(String, Targ
     java::for_each(env, found, |one| {
         let info: Ref = env.field(one, "activityInfo")?;
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
-        if class == CLASS {
+        if class == CLASS || class == browser::CLASS {
             return Ok(());
         }
         let types = "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;";
@@ -112,7 +107,7 @@ fn targets(env: &Env, activity: Ref, own: Ref, intent: Ref) -> Result<Vec<(Strin
         }
     }
     let data = java::string(env, env.field(intent, "mData")?)?;
-    if let Some(address) = data.filter(|d| is_for_host(d)) {
+    if let Some(address) = data.as_deref().and_then(browser::for_host) {
         out.push(("Open on this computer".into(), Target::Host(address)));
     }
     if let Some(text) = ui::text_extra(env, intent, "android.intent.extra.TEXT")? {
@@ -283,6 +278,5 @@ mod tests {
     fn finds_links() {
         assert_eq!(link_in("see https://bareapk.com now"), Some("https://bareapk.com"));
         assert_eq!(link_in("nothing here"), None);
-        assert!(is_for_host("mailto:a@b.c") && !is_for_host("content://a"));
     }
 }

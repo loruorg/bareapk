@@ -63,6 +63,7 @@ public class Screens extends Activity {
         try {
             log("packages " + Device.packages(this));
             log("permissions " + Device.permissions(this));
+            log("links " + Device.links(this));
         } catch (PackageManager.NameNotFoundException e) {
             log("not found " + e.getMessage());
         }

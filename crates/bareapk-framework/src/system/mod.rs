@@ -2,6 +2,7 @@
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
 mod admin;
+pub(crate) mod browser;
 mod calendar;
 mod contacts;
 mod files;
@@ -57,7 +58,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 12] = [
+static SCREENS: [Screen; 13] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -166,6 +167,15 @@ static SCREENS: [Screen; 12] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Browser",
+        label: "Browser",
+        theme: DIALOG,
+        icon: None,
+        open: browser::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -208,6 +218,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         | "android.intent.action.OPEN_DOCUMENT_TREE"
         | "android.intent.action.CREATE_DOCUMENT"
         | "android.intent.action.PICK"
+        | "android.intent.action.VIEW_DOWNLOADS"
         | "android.provider.action.PICK_IMAGES" => 0,
         "android.intent.action.CHOOSER"
         | "android.intent.action.SEND"
@@ -267,7 +278,11 @@ pub(crate) fn resolve(env: &Env, intent: Ref, is_answered: bool) -> Result<Optio
             }
             let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
             let about = subjects.find_map(|about| screen_about(&action, about));
-            about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref()))
+            match about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref())) {
+                // The app that a link belongs to opens it, and nobody is asked.
+                None if !is_answered && browser::address(env, intent)?.is_some() => Some(&SCREENS[12]),
+                screen => screen,
+            }
         }
     };
     screen.map(|s| info(env, s)).transpose()

@@ -13,8 +13,9 @@ use crate::permission::is_dangerous;
 use crate::services::power;
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 9] = [
+const OTHERS: [&str; 10] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
+    "android.intent.action.MANAGE_UNUSED_APPS",
     "android.intent.action.POWER_USAGE_SUMMARY",
     "android.app.role.action.REQUEST_ROLE",
     "android.app.action.SET_NEW_PASSWORD",

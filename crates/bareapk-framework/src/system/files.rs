@@ -15,6 +15,7 @@ use crate::services::provider::{
 
 const STORAGE: &str = "/storage/emulated/0";
 const STORAGE_NAME: &str = "Internal storage";
+const DOWNLOADS: &str = "content://com.android.externalstorage.documents/document/primary%3ADownload";
 /// The package of the file picker of phones.
 pub(super) const OF_PHONES: &str = "com.android.documentsui";
 
@@ -119,6 +120,9 @@ fn first_address(env: &Env, intent: Ref) -> Result<Option<Uri>, Thrown> {
     // `DocumentsContract.EXTRA_INITIAL_URI`.
     let extra = ui::object_extra(env, intent, "android.provider.extra.INITIAL_URI")?;
     let given = if extra.is_null() { env.field(intent, "mData")? } else { extra };
+    if java::text_field(env, intent, "mAction")?.is_some_and(|action| action.ends_with(".VIEW_DOWNLOADS")) {
+        return Ok(Some(Uri::parse(DOWNLOADS)));
+    }
     Ok(java::string(env, given)?.map(|text| Uri::parse(&text)))
 }
 
@@ -160,7 +164,7 @@ struct State {
 fn wish(env: &Env, intent: Ref) -> Result<Wish, Thrown> {
     let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
     let mime = java::text_field(env, intent, "mType")?;
-    if action.ends_with(".MAIN") || action.ends_with(".VIEW") {
+    if [".MAIN", ".VIEW", ".VIEW_DOWNLOADS"].iter().any(|end| action.ends_with(end)) {
         return Ok(Wish::Look);
     }
     if action.ends_with("OPEN_DOCUMENT_TREE") {

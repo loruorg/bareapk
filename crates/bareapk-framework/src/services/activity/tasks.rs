@@ -14,7 +14,7 @@ use crate::services::Context;
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
-use crate::system::permissions;
+use crate::system::{browser, permissions};
 
 /// Results of `startActivity`.
 const NOT_RESOLVED: i32 = -91;
@@ -129,22 +129,17 @@ pub(crate) fn open(
     let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
     let mime = java::text(env, mime.as_deref())?;
     let found: Ref = env.call(packages, "resolveIntent", text, (intent, mime, info::get::META_DATA, 0))?;
-    if !found.is_null() {
-        let activity: Ref = env.field(found, "activityInfo")?;
-        return stack(env).start(env, intent, activity, options);
+    if found.is_null() {
+        return Ok(NOT_RESOLVED);
     }
-    // No other app is there. An address goes to the host, which has a browser and other programs.
-    let action = java::text_field(env, intent, "mAction")?;
-    let data: Ref = env.field(intent, "mData")?;
-    let shows =
-        matches!(action.as_deref(), Some("android.intent.action.VIEW" | "android.intent.action.SENDTO"));
-    if shows && !data.is_null() {
-        let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
-        if let Some(url) = for_host(&env.string(url)?) {
-            return open_url(env, url).map(|()| SUCCESS);
-        }
+    let activity: Ref = env.field(found, "activityInfo")?;
+    // The host has the browser, so no screen of the app is above the one that opens it.
+    if java::text_field(env, activity, "name")?.as_deref() == Some(browser::CLASS)
+        && let Some(url) = browser::address(env, intent)?
+    {
+        return open_url(env, url).map(|()| SUCCESS);
     }
-    Ok(NOT_RESOLVED)
+    stack(env).start(env, intent, activity, options)
 }
 
 /// Starts the activities of an array of intents. The last one is in front, the others are what the back key leads to.
@@ -156,15 +151,6 @@ pub(crate) fn open_all(env: &Env, intents: Ref, result_to: Ref) -> Result<i32, T
         }
         Ok(result)
     })
-}
-
-/// The address that a program of the host can open, if there is one. The store of a phone has the same pages on the web.
-fn for_host(url: &str) -> Option<String> {
-    if let Some(page) = url.strip_prefix("market://") {
-        let page = page.strip_prefix("details").map_or(page.to_owned(), |rest| format!("apps/details{rest}"));
-        return Some(format!("https://play.google.com/store/{page}"));
-    }
-    ["http:", "https:", "mailto:"].iter().any(|scheme| url.starts_with(scheme)).then(|| url.to_owned())
 }
 
 pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -344,18 +330,4 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
             .build(env)?;
     crate::services::publish(env, service, INTERFACE)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn addresses_for_the_host() {
-        let store = "https://play.google.com/store/";
-        assert_eq!(for_host("market://details?id=a.b"), Some(format!("{store}apps/details?id=a.b")));
-        assert_eq!(for_host("market://search?q=a.b"), Some(format!("{store}search?q=a.b")));
-        assert_eq!(for_host("mailto:a@b.example").as_deref(), Some("mailto:a@b.example"));
-        assert_eq!(for_host("content://sms"), None);
-    }
 }
