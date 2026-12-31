@@ -32,11 +32,14 @@ fn a_large_heap_has_short_pauses() {
     };
     // The limits hold on a computer with nothing else to do. With much other work even the processor time of the collector can
     // be some times as long, but not in each of these runs.
-    let runs: Vec<Result<(), String>> = (0..4)
-        .map(|_| measure(&image))
-        .scan(false, |is_done, run| (!std::mem::replace(is_done, run.is_ok())).then_some(run))
-        .collect();
-    assert!(runs.last().is_some_and(Result::is_ok), "{runs:?}");
+    let mut run = measure(&image);
+    for _ in 0..3 {
+        if run.is_ok() {
+            break;
+        }
+        run = measure(&image);
+    }
+    run.unwrap();
 }
 
 /// Fails with a text when a pause was too long.
