@@ -16,10 +16,11 @@ bareapk setup
 
 | Option | Meaning |
 |---|---|
-| `--api API` | Android API level. Default: `34` |
+| `--api API` | Android API level. Without it, that of the installed platform, else 34 |
 | `--abi TYPE` | Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a |
 | `--package ZIP` | Use a package that you downloaded yourself |
 | `--accept-license` | Say that you have read Google's license and accept it |
+| `--json` | Print each step as a line of JSON, for a program that shows them |
 
 ## info
 
@@ -33,6 +34,7 @@ bareapk info APK...
 |---|---|
 | `APK` | An APK and its splits, or an archive with split APKs |
 | `--json` | Print JSON |
+| `--icon SIZE` | Put the icon into the JSON, as a PNG in Base64 with this width and height in pixels |
 
 ## run
 
@@ -61,6 +63,7 @@ bareapk run APK [SPLITS]...
 | `--open-ports WHO` | Who reaches the servers of the app: off, computer (programs on this computer, through 127.0.0.1) or network (all computers in the network). Default: `computer` |
 | `--activity ACTIVITY` | Activity to open in place of the main one |
 | `--shortcut ID` | ID of a shortcut to open instead of the main activity |
+| `--title TITLE` | Title of the window in place of the name of the app |
 | `--headless` | Show no window. The app is then silent |
 | `--sound` | Play the sound of an app without a window |
 | `--mute` | Play no sound |
@@ -119,6 +122,18 @@ Print the token that clients of the HTTP API need.
 ```sh
 bareapk token
 ```
+
+## prepare
+
+Make the first start of an app as fast as the later ones. It runs for some seconds without a window and a network.
+
+```sh
+bareapk prepare APK...
+```
+
+| Option | Meaning |
+|---|---|
+| `APK` | An APK and its splits, or an archive with split APKs. For a platform folder this makes its start image, as `setup` does |
 
 ## Options of every command
 
