@@ -1,11 +1,13 @@
 //! What a window of the host needs from the app beside input: its icon, and whether somebody sees it.
 
+use std::time::{Duration, Instant};
+
 use bareapk_control::{Failure, FailureKind, Payload, Reply};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Runtime;
 use crate::screen;
-use crate::services::{activity, shortcut, window};
+use crate::services::{activity, bound, shortcut, window};
 
 const LARGEST_ICON: u32 = 1024;
 
@@ -31,30 +33,42 @@ impl Runtime {
             let text = format!("an icon has 1 to {LARGEST_ICON} pixels on each side");
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         }
-        let package = self.session.app.package().to_owned();
-        let pixels = self.on_main(move |env| {
-            let own = id.map_or(Ok(Ref::NULL), |id| shortcut::icon(env, &id))?;
-            let icon = if own.is_null() { app_icon(env, &package)? } else { own };
-            draw(env, icon, size as i32)
-        })?;
+        let pixels = self.icon_pixels(size, id)?;
         let bytes = pixels.into_iter().flat_map(|p| {
             let [a, r, g, b] = p.to_be_bytes();
             [r, g, b, a]
         });
         Ok((Reply::Screenshot { width: size, height: size }, bytes.collect()))
     }
+
+    fn icon_pixels(&self, size: u32, id: Option<String>) -> Result<Vec<i32>, Failure> {
+        const PAUSE: Duration = Duration::from_millis(5);
+        let end = Instant::now() + super::PATIENCE;
+        loop {
+            let (package, id) = (self.session.app.package().to_owned(), id.clone());
+            let drawn = self.on_main(move |env| {
+                // Icons get their mask from the application. A request can come before there is one.
+                let app = bound::application(env)?;
+                if app.is_null() {
+                    return Ok(None);
+                }
+                let own = id.map_or(Ok(Ref::NULL), |id| shortcut::icon(env, &id))?;
+                let icon = if own.is_null() { app_icon(env, app, &package)? } else { own };
+                draw(env, icon, size as i32).map(Some)
+            })?;
+            if let Some(pixels) = drawn {
+                return Ok(pixels);
+            }
+            if Instant::now() >= end {
+                return Err(Failure::new(FailureKind::Timeout, "the app has not started yet"));
+            }
+            std::thread::sleep(PAUSE);
+        }
+    }
 }
 
-fn app_icon(env: &Env, package: &str) -> Result<Ref, Thrown> {
-    // The app has no `Application` yet when somebody asks directly after the start.
-    let thread: Ref = env.call_static(
-        "android/app/ActivityThread",
-        "currentActivityThread",
-        "()Landroid/app/ActivityThread;",
-        (),
-    )?;
-    let system: Ref = env.call(thread, "getSystemContext", "()Landroid/app/ContextImpl;", ())?;
-    let manager: Ref = env.call(system, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
+fn app_icon(env: &Env, app: Ref, package: &str) -> Result<Ref, Thrown> {
+    let manager: Ref = env.call(app, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
     let name = env.new_string(package)?;
     let text = "(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;";
     env.call(manager, "getApplicationIcon", text, (name,))
