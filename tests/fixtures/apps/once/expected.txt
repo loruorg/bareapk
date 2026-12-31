@@ -12,7 +12,6 @@ Once: text onCreate 2160x4800 840 411 phone
 Once: text onDestroy
 Once: text onCreate 1080x2400 420 411 phone
 > {"request":"key","action":"press","code":4}
-Once: sharp changed 1080x2400 420 411 phone
 Once: text onDestroy
 > {"request":"send","component":".Once"}
 Once: once onCreate 1080x2400 420 411 phone
