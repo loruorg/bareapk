@@ -97,7 +97,7 @@ impl Default for OsConfig {
                 folder("/linkerconfig", 0o755, 0, 0),
                 folder("/mnt", 0o755, 0, SYSTEM),
                 folder("/storage", 0o755, 0, 0),
-                folder("/storage/emulated", 0o755, 0, 0),
+                folder("/storage/emulated", 0o711, 0, 0),
                 folder("/storage/self", 0o755, 0, 0),
                 folder("/data", 0o771, SYSTEM, SYSTEM),
                 folder("/data/app", 0o771, SYSTEM, SYSTEM),

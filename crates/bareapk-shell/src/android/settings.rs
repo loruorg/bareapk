@@ -47,9 +47,39 @@ pub(super) fn settings(env: &mut Env, arguments: &[String]) -> Done {
 }
 
 /// Flags of the platform. Nobody has set one.
+/// `device_config put NAMESPACE NAME VALUE`, `get`, `delete` and `list`, for the values of `DeviceConfig`.
 pub(super) fn device_config(env: &mut Env, arguments: &[String]) -> Done {
-    if arguments.first().is_some_and(|a| a == "get") {
-        env.print("null\n")?;
+    const TABLE: &str = "config";
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let all = env.device.settings(TABLE);
+    let find = |name: &str| all.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone());
+    match words[..] {
+        ["get", space, name] => {
+            let value = find(&format!("{space}/{name}"));
+            env.print(format!("{}\n", value.as_deref().unwrap_or("null")))?;
+        }
+        ["put", space, name, value, ..] => {
+            env.device.set_setting(TABLE, &format!("{space}/{name}"), Some(value));
+        }
+        ["delete", space, name] => {
+            let name = format!("{space}/{name}");
+            let text = if find(&name).is_some() { "Successfully deleted" } else { "Failed to delete" };
+            env.device.set_setting(TABLE, &name, None);
+            env.print(format!("{text} {name}\n"))?;
+        }
+        ["list", ref space @ ..] => {
+            for (name, value) in &all {
+                let shown = match space.first() {
+                    Some(space) => name.strip_prefix(space).and_then(|rest| rest.strip_prefix('/')),
+                    None => Some(name.as_str()),
+                };
+                if let Some(name) = shown {
+                    env.print(format!("{name}={value}\n"))?;
+                }
+            }
+        }
+        // The others are about a server that changes values, which this device has not.
+        _ => {}
     }
     Ok(0)
 }

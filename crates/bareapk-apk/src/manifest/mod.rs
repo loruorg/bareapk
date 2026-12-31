@@ -21,7 +21,8 @@ const WHAT: &str = "manifest";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UsesPermission {
     pub name: String,
-    /// Newest platform that needs it.
+    /// The oldest and the newest platform that is asked.
+    pub min_sdk: Option<i32>,
     pub max_sdk: Option<i32>,
     /// `neverForLocation` and other flags.
     pub flags: i32,
@@ -42,6 +43,7 @@ impl UsesPermission {
         };
         Self {
             name,
+            min_sdk: sdk(a, attr::MIN_SDK_VERSION),
             max_sdk: a.int(attr::MAX_SDK_VERSION).filter(|sdk| *sdk != 0),
             flags: a.int(attr::USES_PERMISSION_FLAGS).unwrap_or(0),
             features: features(attr::REQUIRED_FEATURE, "required-feature"),
@@ -52,7 +54,8 @@ impl UsesPermission {
 
     /// If a device is asked for it.
     pub fn is_for(&self, sdk: i32, has_feature: impl Fn(&str) -> bool) -> bool {
-        self.max_sdk.is_none_or(|max| max >= sdk)
+        self.min_sdk.is_none_or(|min| min <= sdk)
+            && self.max_sdk.is_none_or(|max| max >= sdk)
             && self.features.iter().all(|name| has_feature(name))
             && !self.absent_features.iter().any(|name| has_feature(name))
     }

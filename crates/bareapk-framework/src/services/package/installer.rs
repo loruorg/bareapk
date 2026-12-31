@@ -234,6 +234,10 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
     if ![FULL, INHERIT].contains(&mode) {
         return Err(env.throw_argument(&format!("Invalid install mode: {mode}")));
     }
+    // `PackageManager.INSTALL_REASON_ROLLBACK`.
+    if env.field::<i32>(params, "installReason")? == 5 {
+        crate::services::needs::check(env, s, &["INSTALL_PACKAGES"])?;
+    }
     let drafts = drafts(env);
     let id = drafts.last.fetch_add(1, Ordering::Relaxed) + 1;
     // One of the last run can be there still.

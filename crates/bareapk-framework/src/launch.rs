@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
-use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
+use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
@@ -16,6 +16,7 @@ use crate::device::Device;
 use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
+use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 
@@ -153,6 +154,9 @@ fn kernel(
             Cause::Update | Cause::Restart => {}
         }
     }
+    // Apps cannot write there. It belongs to the command line.
+    let shell = MountSource::Memory { mode: 0o775, uid: 0, gid: SHELL_UID as u32 };
+    config.mounts.push(Mount { at: "/tmp".into(), source: shell });
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
         config.mounts.push(Mount::host(COMPUTER, HostFolder::shared(folder, uid)));

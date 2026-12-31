@@ -87,8 +87,17 @@ impl Permissions {
     }
 
     fn change(&self, env: &Env, package: String, name: String, granted: bool) -> Result<(), Thrown> {
-        check(env, &self.0, &[if granted { "GRANT_RUNTIME_PERMISSIONS" } else { "REVOKE_RUNTIME_PERMISSIONS" }])?;
-        self.app(env, &package)?.set_permission(name.clone(), granted);
+        let needed = if granted { "GRANT_RUNTIME_PERMISSIONS" } else { "REVOKE_RUNTIME_PERMISSIONS" };
+        check(env, &self.0, &[needed])?;
+        let app = self.app(env, &package)?;
+        if self.info(env, name.clone(), Ref::NULL, 0)?.is_null() {
+            return Err(env.throw_argument(&format!("Unknown permission: {name}")));
+        }
+        if !app.manifest.permissions.iter().any(|asked| asked.name == name) {
+            let text = format!("Package {package} has not requested permission {name}");
+            return Err(env.throw("java/lang/SecurityException", &text));
+        }
+        app.set_permission(name.clone(), granted);
         permission_changed(env, &package, &name)
     }
 

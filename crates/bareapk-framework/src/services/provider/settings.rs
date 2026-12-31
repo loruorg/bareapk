@@ -1,4 +1,4 @@
-//! The provider `settings`, which has three tables of names and values.
+//! The provider `settings`, which has three tables of names and values, and one for `DeviceConfig`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,9 +17,9 @@ use crate::session::Session;
 
 type Table = BTreeMap<String, String>;
 
-/// The three tables of settings. Values that nobody set are missing, and the reader has its own default.
+/// The tables of settings. Values that nobody set are missing, and the reader has its own default.
 pub(crate) struct Settings {
-    tables: [Mutex<Table>; 3],
+    tables: [Mutex<Table>; 4],
     /// What differs from the values of a new device, for the next session.
     changes: Mutex<Changes>,
     file: PathBuf,
@@ -33,7 +33,9 @@ const FILE: &str = "settings.json";
 /// The keyboard of a device that has no other one.
 pub(crate) const NO_KEYBOARD: &str = "com.bareapk.keyboard/.Service";
 
-const NAMES: [&str; 3] = ["system", "secure", "global"];
+const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
+/// The table of `DeviceConfig`. Its names are `namespace/name`.
+const CONFIG: &str = "config";
 
 impl Settings {
     fn new(session: &Session) -> Self {
@@ -87,6 +89,7 @@ impl Settings {
                     ("window_animation_scale", "1.0"),
                     ("zen_mode", "0"),
                 ]),
+                table(&[]),
             ],
         };
         for (name, address) in USUAL_SOUNDS {
@@ -142,39 +145,57 @@ impl Settings {
         extras: Ref,
     ) -> Result<Ref, Thrown> {
         let out = env.new_object("android/os/Bundle", "()V", ())?;
-        let (action, place) = method.split_once('_').unwrap_or((&method, ""));
+        let (action, place) = method.rsplit_once('_').unwrap_or((&method, ""));
         let Some(table) = NAMES.iter().position(|n| *n == place).map(|n| &self.tables[n]) else {
-            // Device configuration has no values, and a list says so with an empty map.
-            if action == "LIST" {
-                put_map(env, out, &BTreeMap::new())?;
-            }
+            env.vm().note_missing(&format!("settings provider, method {method}"));
             return Ok(out);
         };
         let name = name.unwrap_or_default();
-        if action == "PUT" || action == "DELETE" {
+        if ["PUT", "DELETE", "SET_ALL", "RESET"].contains(&action) {
             check_write(env, place)?;
         }
+        let extra = |name: &str| -> Result<Option<String>, Thrown> {
+            if extras.is_null() {
+                return Ok(None);
+            }
+            let types = "(Ljava/lang/String;)Ljava/lang/String;";
+            java::string(env, env.call(extras, "getString", types, (env.new_string(name)?,))?)
+        };
         match action {
             "GET" => {
                 let value = table.lock().get(&name).cloned();
                 put_text(env, out, "value", value.as_deref())?;
             }
             "PUT" => {
-                let key = env.new_string("value")?;
-                let value = if extras.is_null() {
-                    Ref::NULL
-                } else {
-                    env.call(extras, "getString", "(Ljava/lang/String;)Ljava/lang/String;", (key,))?
-                };
-                let value = value.non_null().map(|v| env.string(v)).transpose()?;
-                self.set(place, &name, value.as_deref());
+                self.set(place, &name, extra("value")?.as_deref());
                 changed(env, place, &name)?;
             }
             "DELETE" => {
+                let was_there = table.lock().contains_key(&name);
                 self.set(place, &name, None);
                 changed(env, place, &name)?;
+                put_int(env, out, "result_rows_deleted", was_there.into())?;
             }
-            "LIST" => put_map(env, out, &table.lock().clone())?,
+            "LIST" => {
+                let prefix = extra("_prefix")?.unwrap_or_default();
+                let mut all = table.lock().clone();
+                all.retain(|name, _| name.starts_with(&prefix));
+                put_map(env, out, &all)?;
+            }
+            "SET_ALL" => {
+                let prefix = extra("_prefix")?.unwrap_or_default();
+                let flags: Ref = env.call(
+                    extras,
+                    "getSerializable",
+                    "(Ljava/lang/String;)Ljava/io/Serializable;",
+                    (env.new_string("_flags")?,),
+                )?;
+                self.set_group(env, place, &prefix, read_map(env, flags)?)?;
+                // `Settings.SET_ALL_RESULT_SUCCESS`.
+                put_int(env, out, "config_set_all_return", 1)?;
+            }
+            // Only the values that somebody has set are here, and `DeviceConfig` marks none of them as its default.
+            "RESET" => {}
             _ => env.vm().note_missing(&format!("settings provider, method {method}")),
         }
         Ok(out)
@@ -182,6 +203,20 @@ impl Settings {
 }
 
 impl Settings {
+    /// Gives a table exactly these values among those whose names begin with `prefix`.
+    fn set_group(&self, env: &Env, table: &str, prefix: &str, new: Table) -> Result<(), Thrown> {
+        let old = self.all(table).into_iter().filter(|(name, _)| name.starts_with(prefix));
+        for (name, _) in old.filter(|(name, _)| !new.contains_key(name)) {
+            self.set(table, &name, None);
+            changed(env, table, &name)?;
+        }
+        for (name, value) in new {
+            self.set(table, &name, Some(&value));
+            changed(env, table, &name)?;
+        }
+        Ok(())
+    }
+
     /// The table that an address names, and perhaps the name of a value.
     fn target<'a>(env: &Env, uri: &'a Uri) -> Result<(&'static str, Option<&'a str>), Thrown> {
         let mut parts = uri.path.iter().map(String::as_str);
@@ -278,11 +313,19 @@ fn mime(env: &Env, uri: Ref) -> Result<String, Thrown> {
 fn check_write(env: &Env, table: &str) -> Result<(), Thrown> {
     const SECURE: &str = "android.permission.WRITE_SECURE_SETTINGS";
     const SYSTEM: &str = "android.permission.WRITE_SETTINGS";
+    const OF_CONFIG: &str = "android.permission.WRITE_DEVICE_CONFIG";
     let session = crate::session::session(env);
-    if session.may(SECURE) || table == "system" && session.may(SYSTEM) {
+    let may = match table {
+        CONFIG => session.may(OF_CONFIG),
+        "system" => session.may(SECURE) || session.may(SYSTEM),
+        _ => session.may(SECURE),
+    };
+    if may {
         return Ok(());
     }
-    let text = if table == "system" {
+    let text = if table == CONFIG {
+        format!("Permission denial to mutate flag, must have {OF_CONFIG}")
+    } else if table == "system" {
         format!("{} was not granted  this permission: {SYSTEM}.", session.app.package())
     } else {
         format!("Permission denial: writing to settings requires:{SECURE}")
@@ -299,6 +342,27 @@ pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> 
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
+}
+
+fn put_int(env: &Env, bundle: Ref, key: &str, value: i32) -> Result<(), Thrown> {
+    env.call(bundle, "putInt", "(Ljava/lang/String;I)V", (env.new_string(key)?, value))
+}
+
+/// The names and values of a `Map` of texts.
+fn read_map(env: &Env, map: Ref) -> Result<Table, Thrown> {
+    let mut out = Table::new();
+    if map.is_null() {
+        return Ok(out);
+    }
+    let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
+    let entries: Ref = env.call(entries, "toArray", "()[Ljava/lang/Object;", ())?;
+    for entry in env.elements::<Ref>(entries)?.iter() {
+        let part = |name: &str| java::string(env, env.call(entry, name, "()Ljava/lang/Object;", ())?);
+        if let (Some(name), Some(value)) = (part("getKey")?, part("getValue")?) {
+            out.insert(name, value);
+        }
+    }
+    Ok(out)
 }
 
 fn put_text(env: &Env, bundle: Ref, key: &str, value: Option<&str>) -> Result<(), Thrown> {

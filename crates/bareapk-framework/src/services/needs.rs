@@ -38,7 +38,7 @@ static TABLE: [Needs; 11] = [
     Needs {
         interface: "android/net/IConnectivityManager",
         who: "ConnectivityService: ",
-        methods: &[(
+        methods: &[(&["CONTROL_OEM_PAID_NETWORK_PREFERENCE"], &["setOemNetworkPreference"]), (
             &["ACCESS_NETWORK_STATE"],
             &[
                 "getActiveLinkProperties",
