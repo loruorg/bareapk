@@ -72,6 +72,8 @@ type Stats struct {
 	Frames        uint64 `json:"frames"`
 	JankyFrames   uint64 `json:"janky_frames"`
 	Threads       int    `json:"threads"`
+	// SoundGaps is how often the sound broke off and went on, because the app or this computer was late.
+	SoundGaps uint64 `json:"sound_gaps"`
 }
 
 // Notification is a notification of an app.

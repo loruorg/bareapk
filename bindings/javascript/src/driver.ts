@@ -1,6 +1,7 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { ADVICE } from "./program.js";
 import type { AppEvent, SetupEvent } from "./types.js";
 
 /** A request that failed. `kind` is for programs: `not_found`, `timeout`, `ended` and others. */
@@ -54,7 +55,8 @@ export class Driver {
     this.#process.stdin.on("error", () => {});
     this.#ended = new Promise((resolve) => {
       this.#process.on("error", (error) => {
-        this.#finish(new BareApkError("not_found", `cannot start bareapk: ${error.message}. See https://bareapk.com/docs`));
+        const why = "code" in error && error.code === "ENOENT" ? `${program} is not there. ${ADVICE}` : error.message;
+        this.#finish(new BareApkError("not_found", `cannot start bareapk: ${why}`));
         resolve();
       });
       this.#process.on("close", () => {

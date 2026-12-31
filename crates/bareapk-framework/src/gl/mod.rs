@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use bareapk_control::LogLevel;
 use bareapk_gl::auto::{Auto, PATIENCE, finish_opening};
 use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
@@ -92,14 +93,20 @@ impl Gl {
     fn log_frame(&self) {
         let faults = |c: &mut Context| [c.take_notes(), c.take_faults()].concat();
         self.log(self.egl.with_context(faults).unwrap_or_default());
+        let news = self.egl.with_context(|c| c.take_news()).unwrap_or_default();
+        self.write(LogLevel::Info, news);
     }
 
     fn log(&self, notes: Vec<String>) {
-        if notes.is_empty() {
+        self.write(LogLevel::Error, notes);
+    }
+
+    fn write(&self, level: LogLevel, lines: Vec<String>) {
+        if lines.is_empty() {
             return;
         }
         if let Some(session) = self.vm.upgrade().and_then(|vm| crate::session::of(&vm)) {
-            notes.iter().for_each(|n| session.log_error("OpenGL", n));
+            lines.into_iter().for_each(|line| session.log.write(0, level, "OpenGL".into(), line));
         }
     }
 }

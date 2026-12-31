@@ -9,8 +9,8 @@ use std::{
 };
 
 use bareapk_control::{
-    Channel, Event, ExitReason, Failure, FailureKind, FromController, FromSession, Receiver, Reply, Request,
-    Sender, SessionInfo, SessionOptions, ViewNode, WindowState,
+    Channel, Event, ExitReason, Failure, FailureKind, FromController, FromSession, LogLevel, Receiver, Reply,
+    Request, Sender, SessionInfo, SessionOptions, ViewNode, WindowState,
 };
 use bareapk_desk::{Away, Desk, Window};
 
@@ -71,12 +71,16 @@ struct Session {
 impl Session {
     /// None on a computer without the libraries that a window needs. The program names them.
     fn start(desk: &dyn Desk, profile: &Path, title: Option<&str>) -> Option<Self> {
+        Self::start_app(desk, "test.apk", profile, title)
+    }
+
+    fn start_app(desk: &dyn Desk, apk: &str, profile: &Path, title: Option<&str>) -> Option<Self> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bareapk-test-session"));
         desk.aim(&mut command);
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let streams = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
         let Channel { receiver, mut sender } = Channel::new(streams.0, streams.1);
-        let mut options = SessionOptions::new(profile, "test.apk", profile);
+        let mut options = SessionOptions::new(profile, apk, profile);
         (options.window, options.title) = (true, title.map(str::to_owned));
         sender.send(&FromController::Start { options: Box::new(options), frames: None }, &[]).unwrap();
         let mut out = Self { process: Running(child), sender, receiver, states: Vec::new() };
@@ -133,6 +137,14 @@ impl Session {
             Reply::Info(info) => info,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// All densities that the app has had, from its start on.
+    fn densities(&mut self) -> Vec<String> {
+        let Reply::Logs { lines } = self.ask(Request::Logs { level: LogLevel::Info, limit: 100 }) else {
+            panic!("no log")
+        };
+        lines.iter().filter_map(|line| line.message.strip_prefix("density ")).map(str::to_owned).collect()
     }
 
     /// The texts of the field and of the button.
@@ -263,6 +275,40 @@ fn use_title(desk: &dyn Desk) {
     assert!(desk.window("Test app").is_none() && desk.window("Notes of Ada").is_some());
 }
 
+/// Some apps end when they get another density, so an app starts with the right one. Later it changes only for an app that can
+/// take it. The window scales the picture of the others.
+fn use_scales(desk: &dyn Desk) {
+    for (apk, last) in [("test.apk", 160), ("keeps.apk", 320)] {
+        if !desk.set_scale(2) {
+            return;
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let Some(mut session) = Session::start_app(desk, apk, profile.path(), None) else { return };
+        let _witness = Witness(desk);
+        let window = wait_for("the window on a screen with small pixels", || desk.window("Test app"));
+        let size = wait_for_size(&mut session, &*window);
+        wait_for_color(desk, &*window, BUTTON, BUTTON_COLOR);
+        // The window has heard its scale by now.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(session.densities(), ["320"], "{apk} has started with a guess");
+
+        // Changes that follow each other quickly are one for the app.
+        for scale in [1, 2, 1] {
+            desk.set_scale(scale);
+        }
+        let info = wait_for("the screen of the app for large pixels", || {
+            let info = session.info();
+            ((info.width, info.density) == (size.width * last / 160, last)).then_some(info)
+        });
+        let ratio = info.density / 160;
+        wait_for_color(desk, &*window, (BUTTON.0 / ratio, BUTTON.1 / ratio), BUTTON_COLOR);
+        window.click(CLICK.0 / ratio as i32, CLICK.1 / ratio as i32);
+        wait_for("a tap on the scaled picture", || (session.texts()[1] == "Taps: 1").then_some(()));
+        let expected: &[&str] = if last == 160 { &["320", "160"] } else { &["320"] };
+        assert_eq!(session.densities(), expected, "{apk}");
+    }
+}
+
 #[test]
 fn an_app_in_a_window() {
     for desk in bareapk_desk::desks() {
@@ -271,6 +317,7 @@ fn an_app_in_a_window() {
                 use_app(&*desk);
                 use_title(&*desk);
                 start_in_a_crowd(&*desk);
+                use_scales(&*desk);
             }
             Err(reason) => skipped("a desk", &reason),
         }

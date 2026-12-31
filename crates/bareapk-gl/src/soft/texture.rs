@@ -1,7 +1,7 @@
 //! Pictures in the memory of the processor.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -40,8 +40,6 @@ pub struct SoftTexture {
     fresh: AtomicBool,
     /// The last [moment](NOW) when somebody used the pixels, or [`RESTED`].
     used: AtomicU32,
-    /// The same picture in another back end, which has the pixels from then on.
-    moved: OnceLock<Arc<dyn Texture>>,
 }
 
 /// The present moment, for all pictures. Whoever draws keeps it up to date with [`tick`].
@@ -93,7 +91,6 @@ impl SoftTexture {
             given_up: AtomicBool::new(true),
             fresh: AtomicBool::new(true),
             used: AtomicU32::new(NOW.load(Ordering::Relaxed)),
-            moved: OnceLock::new(),
         })
     }
 
@@ -186,9 +183,6 @@ impl SoftTexture {
     pub fn rest(&self) {
         // Somebody who has the lock uses the picture.
         let Some(mut pages) = self.pages.try_write() else { return };
-        if self.moved.get().is_some() {
-            return;
-        }
         if self.given_up.load(Ordering::Relaxed) {
             pages.clear();
             self.fresh.store(true, Ordering::Relaxed);
@@ -206,24 +200,6 @@ impl SoftTexture {
         self.used.store(RESTED, Ordering::Relaxed);
         self.rest();
         self.pages.read().len()
-    }
-
-    /// Whether another back end can take the picture. The samples of a pixel cannot be written there.
-    pub fn can_move(&self) -> bool {
-        self.description.samples <= 1 || self.given_up.load(Ordering::Relaxed)
-    }
-
-    /// Gives the pixels to a picture of another back end, which stands for this one from now on.
-    pub fn move_to(&self, new: Arc<dyn Texture>) {
-        let mut pages = self.open_pages();
-        if self.description.samples <= 1 && !self.given_up.load(Ordering::Relaxed) {
-            for (level, l) in self.levels.iter().enumerate() {
-                let region = Region { level: level as u32, at: [0; 3], size: [l.width, l.height, l.depth] };
-                new.write(region, &pages.bytes()[l.start..l.start + l.layer * l.depth as usize]);
-            }
-        }
-        *pages = Store::default();
-        let _ = self.moved.set(new);
     }
 
     /// The places of the rows in a part of a level.
@@ -331,10 +307,6 @@ impl Texture for SoftTexture {
 
     fn write(&self, region: Region, data: &[u8]) {
         let mut pages = self.write_pages();
-        if let Some(new) = self.moved.get() {
-            drop(pages);
-            return new.write(region, data);
-        }
         let bytes = pages.bytes_mut();
         let row = (region.size[0] as usize * self.texel()).max(1);
         if self.planes.is_some() {
@@ -351,36 +323,22 @@ impl Texture for SoftTexture {
         let mut out = Vec::new();
         if self.planes.is_some() {
             let mut pages = self.open_pages();
-            if let Some(new) = self.moved.get() {
-                drop(pages);
-                return new.read(region);
-            }
             // Only a picture with as many samples takes these bytes, so nobody else has to know their order.
             self.sample_rows(pages.bytes_mut(), &region, &mut |row| out.extend(&*row));
             return out;
         }
         let pages = self.read_pages();
-        if let Some(new) = self.moved.get() {
-            drop(pages);
-            return new.read(region);
-        }
         self.rows(&region).for_each(|r| out.extend(&pages.bytes()[r]));
         out
     }
 
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region) {
-        if let Some(new) = self.moved.get() {
-            return new.copy(to, from, at);
-        }
         // The other picture can be this one.
         let data = from.read(at);
         self.write(to, &data);
     }
 
     fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
-        if let Some(new) = self.moved.get() {
-            return new.look(opaque, see);
-        }
         let d = &self.description;
         let below = self.read(Region { level: 0, at: [0; 3], size: [d.width, d.height, 1] });
         let row = d.width as usize * 4;
@@ -398,10 +356,6 @@ impl Texture for SoftTexture {
             return;
         }
         let mut pages = self.write_pages();
-        if let Some(new) = self.moved.get() {
-            drop(pages);
-            return new.make_levels(first, last);
-        }
         let last = last.min(self.levels.len() as u32 - 1);
         (first + 1..=last).for_each(|level| self.halve(level, pages.bytes_mut()));
     }
@@ -409,14 +363,8 @@ impl Texture for SoftTexture {
 
 /// The picture of this back end behind a name for any.
 pub fn own(texture: &Arc<dyn Texture>) -> Option<&SoftTexture> {
-    let any: &dyn std::any::Any = moved(texture).unwrap_or(texture).as_ref();
-    any.downcast_ref()
-}
-
-/// The picture that stands for one of this back end after a move.
-pub fn moved(texture: &Arc<dyn Texture>) -> Option<&Arc<dyn Texture>> {
     let any: &dyn std::any::Any = texture.as_ref();
-    any.downcast_ref::<SoftTexture>()?.moved.get()
+    any.downcast_ref()
 }
 
 /// A copy of some levels of a picture that belongs to a card. Blocks become texels.

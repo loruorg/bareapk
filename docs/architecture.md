@@ -63,7 +63,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 ## Platform image
 
 The first platform is Android 14 (API 34), package `system-images;android-34;default`. Nothing in the runtime may assume
-that number: ask the image. The user downloads the package from Google and accepts its licence. This repository and its
+that number: ask the image. The user downloads the package from Google and accepts its license. This repository and its
 releases never contain platform files.
 
 ```
@@ -84,7 +84,7 @@ image/
   lib/x86_64/           the same, when that package was added
   lib/armeabi-v7a/      the same for 32-bit Arm, from Android 7, the last platform that has them
   etc/                  build.prop, permissions, sysconfig, compatconfig, public libraries, root certificates
-  licenses/NOTICE.txt   licences of the software in the package
+  licenses/NOTICE.txt   licenses of the software in the package
 ```
 
 The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
@@ -104,7 +104,7 @@ older folders do not have. A start with a smaller number, or without a file or f
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
-- The heap range starts at an offset that small integers, colours and resource IDs do not hit. But a half of an address
+- The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
@@ -432,8 +432,8 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most
   apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
   the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
-  counters follow when a draw needs them. There is no way back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the
-  card, for tests.
+  counters follow when a draw needs them. An app without a window comes back when it has rested for 30 s, because the
+  driver keeps 100 MB or more. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
@@ -471,8 +471,37 @@ A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare
   own, and so has each row when a mask changes the blur from row to row. The lists stay until the uniforms change or the
   session rests.
 - A program that only moves or scales a picture is drawn as that picture.
-- The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
+- The last program of an image filter gives its colors directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
+
+## Sound
+
+`AudioTrack`, players of files, `libaaudio` and `libOpenSLES` all give their sound to one mixer (`media/src/mixer`). Its thread
+runs while something plays. Without a loudspeaker the time runs on in the same way, and also while a sound server does not answer
+(`mixer/speaker.rs`).
+
+A late thread is a gap that everybody hears, so sound waits at two places, and each one keeps more when a thread was late:
+
+- Between the app and the mixer: beside its own buffer, an app may give 20 to 80 ms more while its track plays. The app does not
+  see this room, because `getBufferSizeInFrames` and the like tell only of its buffer.
+- Between the mixer and the loudspeaker: 20 to 80 ms in a queue without locks (`device/queue.rs`) on macOS and Windows, where the
+  system asks for the sound on a thread that must never wait. On Linux the sound server keeps 40 ms.
+
+A silence after which the sound goes on within 200 ms is a gap. `Stats::sound_gaps` counts them, and the first one has a line in
+the log of the app.
+
+The threads on this way run before others of the computer (`bareapk-os/src/priority`): the one of the loudspeaker, those that call
+the app for `libaaudio` and `libOpenSLES`, and each thread of the app that takes `THREAD_PRIORITY_AUDIO`. That is a class of
+service on macOS, the scheduler for multimedia on Windows, and a nice value on Linux, for which the service `rtkit` is asked when
+the program has no right to it. The host does not hear of other priorities.
+
+A session that nobody hears asks for nothing of this.
+
+No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
+code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
+
+`cargo xtask sound` counts the gaps in three tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
+which collects garbage all the time.
 
 ## Web pages
 
@@ -647,7 +676,10 @@ because macOS wants it so, and the app runs on other threads. The two sides neve
 - After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
 
 The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
-host. `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
+host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
+Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
+(`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+`EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 

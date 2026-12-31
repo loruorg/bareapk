@@ -1,0 +1,180 @@
+---
+/**
+ * A bare app in a window of the visitor's own system. `data-os` on the root element says which one that is.
+ * The window is 360 x 720 pixels, and `--k` scales it.
+ */
+interface Props {
+  name: string;
+  icon?: string | undefined;
+  /** Gives the window a button that works. Without it the buttons are only drawn. */
+  closable?: boolean;
+  class?: string;
+}
+const { name, icon, closable = false, class: extra } = Astro.props;
+const Close = closable ? "button" : "i";
+---
+
+<div class:list={["window", extra]}>
+  <div class="bar">
+    {icon && <img src={icon} width="20" height="20" alt="" draggable="false" />}
+    <span>{name}</span>
+    <div class="buttons" aria-hidden={closable ? undefined : "true"}>
+      <i class="min"><svg viewBox="0 0 10 10"><path d="M0 5h10"></path></svg></i>
+      <i class="max"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"></path></svg></i>
+      <Close class="close" {...closable ? { type: "button", "aria-label": `Close ${name}` } : {}}>
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"></path></svg>
+      </Close>
+    </div>
+  </div>
+  <div class="screen"><slot /></div>
+</div>
+
+<style is:global>
+  .window {
+    --chrome: light-dark(#fdf0ed, #1a4a3b);
+    --chrome-ink: light-dark(#0b3b2e, #ffe9ec);
+    display: grid;
+    grid-template-rows: 40px 680px;
+    width: 360px;
+    height: 720px;
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--chrome);
+    color: var(--chrome-ink);
+    box-shadow:
+      0 0 0 1px rgb(4 20 15 / 0.14),
+      0 22px 40px -18px rgb(4 20 15 / 0.5);
+    transform: scale(var(--k, 1));
+    transform-origin: 0 0;
+  }
+  .window > .bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 0 12px;
+    font: 650 14px/1.4 var(--text);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .window > .bar > img {
+    border-radius: 5px;
+  }
+  .window > .bar > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .window .buttons {
+    display: flex;
+    align-items: center;
+  }
+  .window .buttons > * {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+  }
+  .window .buttons svg {
+    width: 10px;
+    fill: none;
+    stroke: currentcolor;
+    stroke-width: 1.2;
+    overflow: visible;
+  }
+
+  /* Windows: square buttons that touch the edge. */
+  [data-os="windows"] .window {
+    border-radius: 9px;
+  }
+  [data-os="windows"] .window .buttons {
+    margin-right: -12px;
+  }
+  [data-os="windows"] .window .buttons > * {
+    width: 44px;
+    height: 40px;
+  }
+
+  /* macOS: three round buttons on the left, the name in the middle. */
+  [data-os="mac"] .window .buttons {
+    gap: 8px;
+    order: -1;
+  }
+  [data-os="mac"] .window .buttons > * {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--dot);
+    color: rgb(0 0 0 / 0.6);
+  }
+  [data-os="mac"] .window .buttons svg {
+    width: 6px;
+    stroke-width: 1.8;
+    opacity: 0;
+  }
+  [data-os="mac"] .window .buttons:hover svg {
+    opacity: 1;
+  }
+  [data-os="mac"] .window .close {
+    --dot: #ff5f57;
+    order: -1;
+  }
+  [data-os="mac"] .window .min {
+    --dot: #febc2e;
+  }
+  [data-os="mac"] .window .max {
+    --dot: #28c840;
+  }
+  [data-os="mac"] .window > .bar > span {
+    padding-right: 52px;
+    text-align: center;
+  }
+  [data-os="mac"] .window > .bar > img {
+    display: none;
+  }
+
+  /* Linux: round gray buttons on the right. */
+  [data-os="linux"] .window .buttons {
+    gap: 9px;
+  }
+  [data-os="linux"] .window .buttons > * {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: color-mix(in srgb, currentcolor 13%, transparent);
+  }
+  [data-os="linux"] .window .buttons svg {
+    width: 8px;
+    stroke-width: 1.6;
+  }
+
+  /* A small button takes a click beside it too. */
+  .window button.close {
+    position: relative;
+    cursor: pointer;
+  }
+  .window button.close::after {
+    content: "";
+    position: absolute;
+    inset: -14px;
+  }
+
+  .window > .screen {
+    position: relative;
+    overflow: hidden;
+    background: var(--app, var(--pith));
+  }
+  .window > .screen > :is(img, video) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top;
+    pointer-events: none;
+  }
+</style>

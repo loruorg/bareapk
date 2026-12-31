@@ -9,6 +9,7 @@ mod licenses;
 mod native_fixtures;
 mod no_c;
 mod profile;
+mod sound;
 mod start_classes;
 mod survey;
 mod version;
@@ -52,6 +53,11 @@ const COMMANDS: &[Command] = &[
         "profile",
         "Find the methods of the platform that apps use most, for code ahead of time: `profile FOLDER [JOBS]`.",
         profile::run,
+    ),
+    (
+        "sound",
+        "Listen to steady tones on Linux and count the gaps: `sound APK --program FILE`. Without an APK it prints its options.",
+        sound::run,
     ),
     (
         "start-classes",

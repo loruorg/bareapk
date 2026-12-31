@@ -18,13 +18,13 @@ use bareapk_gl::api;
 use bareapk_gl::api::Args;
 use bareapk_gl::api::Memory;
 #[cfg(feature = "draw")]
-use bareapk_gl::auto::Auto;
-#[cfg(feature = "draw")]
 use bareapk_gl::context::Context;
 
 #[cfg(feature = "draw")]
 #[allow(unused_imports)] // Each test uses a part of them.
 pub use here::{card, everywhere, everywhere as on_devices};
+#[cfg(feature = "draw")]
+use here::Mover;
 #[cfg(feature = "draw")]
 use page::Painter;
 use remote::Remote;
@@ -137,9 +137,9 @@ pub struct App {
     back: Back,
     pub name: String,
     pub size: (u32, u32),
-    /// A device that moves to another one, and the calls that need pixels before it does.
+    /// A device that moves to another one.
     #[cfg(feature = "draw")]
-    mover: Option<(Arc<Auto>, u32)>,
+    mover: Option<Mover>,
 }
 
 /// Calls a function: `gl!(app, glClear(COLOR_BUFFER_BIT))`.
@@ -266,13 +266,10 @@ impl App {
     pub fn call(&mut self, name: &str, args: &[u64]) -> u64 {
         let f = api::find(name).unwrap_or_else(|| panic!("no function {name}"));
         assert_eq!(f.args.len(), args.len(), "arguments of {name}");
-        if let Some((device, left)) = &mut self.mover
+        if let Some(mover) = &mut self.mover
             && ["glDraw", "glDispatch", "glRead", "glBlit"].iter().any(|n| name.starts_with(n))
         {
-            match left.checked_sub(1) {
-                Some(less) => *left = less,
-                None => _ = device.move_now(),
-            }
+            mover.call();
         }
         let context = match &mut self.back {
             Back::Here(context) => context,

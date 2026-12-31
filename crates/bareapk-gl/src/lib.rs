@@ -11,6 +11,7 @@
 //!
 //! Without the feature `draw` there is only `remote`, with the names and numbers that it needs.
 
+mod alive;
 pub mod api;
 #[cfg(feature = "draw")]
 pub mod auto;

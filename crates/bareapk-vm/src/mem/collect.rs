@@ -222,10 +222,13 @@ impl Vm {
             return None;
         }
         let (start, busy) = (Instant::now(), self.thread_time());
+        // The thread that makes the sound waits too.
+        let hurry = self.os().hurry();
         let stopped = self.stop_world(Some(env), world);
         env.set_saved_sp(sp);
         let result = work(&stopped.others);
         drop(stopped);
+        drop(hurry);
         env.ask(crate::thread::POLL_CLEAR);
         let pause = start.elapsed();
         let us = pause.as_micros() as u64;

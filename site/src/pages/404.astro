@@ -1,25 +1,53 @@
 ---
+import Stage from "../components/Stage.astro";
 import Base from "../layouts/Base.astro";
 ---
 
 <Base title="Page not found - BareAPK" description="This address has no page on bareapk.com.">
   <section>
-    <h1>No page here</h1>
-    <p>The address is wrong or the page has moved.</p>
-    <a class="button" href="/">Go to the start page</a>
+    <div class="words">
+      <h1>No page here</h1>
+      <p>The address is wrong or the page has moved.</p>
+      <a class="button" href="/">Go to the start page</a>
+    </div>
+    <Stage />
   </section>
 </Base>
 
 <style>
   section {
+    --k: 0.72;
     display: grid;
-    justify-items: start;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    padding: 1rem var(--gutter) 0;
+    overflow: clip;
+  }
+  .words {
+    display: grid;
     align-content: center;
+    justify-items: start;
     gap: 1.5rem;
-    min-height: 60vh;
-    padding: 3rem var(--gutter);
+    padding-bottom: 4rem;
   }
   h1 {
-    font-size: clamp(3rem, 8vw, 6rem);
+    font-size: clamp(2.75rem, 7vw, 6rem);
+  }
+  @media (max-width: 60rem) {
+    section {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .words {
+      padding: 2rem 0;
+    }
   }
 </style>
+
+<script>
+  import { mount } from "../peel/stage";
+
+  const element = document.querySelector<HTMLElement>("#stage");
+  if (element) {
+    const stage = await mount(element);
+    if (stage && !stage.still.matches) setTimeout(() => stage.peel.to(1, 2.4), 500);
+  }
+</script>

@@ -101,6 +101,14 @@ impl Egl {
         }
     }
 
+    /// Gives up the graphics card, too, if nothing is lost with it. This is for an app that has rested for long and that nobody
+    /// looks at. A card that works for a window has to stay.
+    pub fn leave_card(&self) {
+        if let Some(device) = self.running_device() {
+            device.leave();
+        }
+    }
+
     /// The end of the app. Its threads do not call anything of this any more.
     pub fn finish(&self) {
         if let Some(shelf) = &self.shelf {
@@ -317,8 +325,9 @@ impl Egl {
             }
             egl::VG_COLORSPACE => egl::VG_COLORSPACE_SRGB,
             egl::VG_ALPHA_FORMAT => egl::VG_ALPHA_FORMAT_NONPRE,
-            // Without the old picture, the content of a new one is not known.
-            egl::BUFFER_AGE_KHR => s.repeats_front().into(),
+            // Only who is about to draw may ask, because the answer is for the next picture.
+            egl::BUFFER_AGE_KHR if !current::draws_into(&s) => return Err(egl::BAD_SURFACE),
+            egl::BUFFER_AGE_KHR => s.age(),
             egl::GL_COLORSPACE_KHR => egl::GL_COLORSPACE_LINEAR_KHR,
             egl::TIMESTAMPS_ANDROID | egl::PROTECTED_CONTENT_EXT => 0,
             _ => return Err(egl::BAD_ATTRIBUTE),
@@ -337,6 +346,20 @@ impl Egl {
             _ => return Err(egl::BAD_ATTRIBUTE),
         }
         Ok(())
+    }
+
+    /// `eglSetDamageRegionKHR`: the app changes only a part of the next picture. The whole one is drawn and shown in any case, so
+    /// the part has no effect.
+    pub fn set_damage(&self, display: u64, surface: u64, count: i32) -> Done<()> {
+        self.check(display)?;
+        let s = self.surface(surface)?;
+        if count < 0 {
+            return Err(egl::BAD_PARAMETER);
+        }
+        if matches!(s.place, Place::Memory) || s.preserves() || !current::draws_into(&s) {
+            return Err(egl::BAD_MATCH);
+        }
+        if s.change_part() { Ok(()) } else { Err(egl::BAD_ACCESS) }
     }
 
     /// Finishes the frame and shows it.
@@ -363,5 +386,5 @@ const EXTENSIONS: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap 
     EGL_KHR_gl_renderbuffer_image EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_KHR_create_context \
     EGL_KHR_config_attribs EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
     EGL_KHR_swap_buffers_with_damage EGL_KHR_get_all_proc_addresses EGL_EXT_create_context_robustness \
-    EGL_EXT_buffer_age EGL_IMG_context_priority EGL_ANDROID_image_native_buffer \
+    EGL_EXT_buffer_age EGL_KHR_partial_update EGL_IMG_context_priority EGL_ANDROID_image_native_buffer \
     EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_ANDROID_recordable";

@@ -226,6 +226,17 @@ pub enum Request {
         /// Density in dots per inch.
         density: u32,
     },
+    /// The window of the host has this size and density now. The app gets both, and its activities are made again when they do not
+    /// take another density by themselves. But a game that would be made again keeps its density, and the window scales the
+    /// picture: many games end then.
+    FitWindow {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// Density in dots per inch.
+        density: u32,
+    },
     /// Changes the system theme.
     SetTheme {
         /// Light or dark.
@@ -512,6 +523,9 @@ pub struct Stats {
     /// Frames that came too late.
     pub janky_frames: u64,
     pub threads: u32,
+    /// How often the sound broke off and went on, because the app or this computer was late.
+    #[serde(default)]
+    pub sound_gaps: u64,
     /// The parts of the start until the first picture, in their order.
     #[serde(default)]
     pub start: Vec<StartPart>,
@@ -663,4 +677,23 @@ pub enum Reply {
         /// Standard output and error together.
         output: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_keeps_its_order() {
+        let text = || String::from("a");
+        let typing = [
+            Request::Keyboard { down: true, code: 29, meta: 0, text: Some(text()) },
+            Request::Compose { text: text() },
+            Request::Text { text: text() },
+            Request::Hover { at: None },
+            Request::Focus { focused: true },
+        ];
+        assert!(typing.iter().all(Request::is_input));
+        assert!(![Request::Info, Request::Redraw, Request::Stop].iter().any(Request::is_input));
+    }
 }

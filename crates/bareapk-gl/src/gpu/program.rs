@@ -95,7 +95,7 @@ impl Program for CardProgram {
 
 /// The program of this back end behind the interface.
 pub fn own(program: &Arc<dyn Program>) -> Option<&CardProgram> {
-    let any: &dyn std::any::Any = &**crate::soft::moved_program(program).unwrap_or(program);
+    let any: &dyn std::any::Any = &**program;
     any.downcast_ref()
 }
 

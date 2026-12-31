@@ -25,6 +25,28 @@ impl DefaultFramebuffer for Offscreen {
     }
 }
 
+/// Moves a device to another one in the middle of the work.
+pub(super) struct Mover {
+    device: Arc<Auto>,
+    /// The calls that need pixels before the first move.
+    after: u32,
+    /// It comes back after two of them, and goes again after two more.
+    returns: bool,
+    calls: u32,
+}
+
+impl Mover {
+    pub fn call(&mut self) {
+        let since = self.calls.checked_sub(self.after);
+        self.calls += 1;
+        match since {
+            Some(n) if self.returns && n % 4 == 2 => self.device.leave(),
+            Some(n) if !self.returns || n % 4 == 0 => _ = self.device.move_now(),
+            _ => {}
+        }
+    }
+}
+
 impl App {
     /// An app with a window of this size, with a depth and a stencil.
     pub fn new(device: Arc<dyn Device>, version: u32, width: u32, height: u32) -> Self {
@@ -61,12 +83,12 @@ impl App {
     }
 
     /// An app whose device changes in the middle of its work.
-    fn moving(to: Arc<dyn Device>, version: u32, after: u32) -> Self {
+    fn moving(to: Arc<dyn Device>, version: u32, after: u32, returns: bool) -> Self {
         let soft = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
         let device = Arc::new(Auto::new(soft, WORK, Arc::new(move || Some(to.clone()))));
         let mut app = Self::new(device.clone(), version, 64, 48);
         app.name = format!("{}, moved", app.name);
-        app.mover = Some((device, after));
+        app.mover = Some(Mover { device, after, returns, calls: 0 });
         app
     }
 
@@ -107,10 +129,10 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
         scene(&mut app);
         app.check();
     }
-    for after in [0, 1] {
+    for (after, returns) in [(0, false), (1, false), (0, true), (1, true)] {
         let to = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
-        let mut app = App::moving(Arc::new(to), version, after);
-        eprintln!("on {} after {after} calls", app.name);
+        let mut app = App::moving(Arc::new(to), version, after, returns);
+        eprintln!("on {} after {after} calls, comes back: {returns}", app.name);
         scene(&mut app);
         app.check();
     }
@@ -135,7 +157,7 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
             // The scenes share the card, so a wrong call of another one can show here.
             let errors = gpu.take_errors();
             assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
-            let mut app = App::moving(Arc::new(gpu.clone()), version, 1);
+            let mut app = App::moving(Arc::new(gpu.clone()), version, 1, false);
             eprintln!("on {} to {}", app.name, gpu.name());
             scene(&mut app);
             app.check();

@@ -441,8 +441,11 @@ fn find(name: &str) -> Option<EglFunction> {
         }
         // The buffer has the same name on both sides.
         "eglGetNativeClientBufferANDROID" => |_, t| Ok(t.argument(0)),
-        // A picture is shown as soon as it is there, and always whole.
-        "eglPresentationTimeANDROID" | "eglSetDamageRegionKHR" => |gl, _| done(gl, Ok(())),
+        "eglSetDamageRegionKHR" => {
+            |gl, t| done(gl, gl.egl.set_damage(t.argument(0), t.argument(1), t.argument(3) as i32))
+        }
+        // A picture is shown as soon as it is there.
+        "eglPresentationTimeANDROID" => |gl, _| done(gl, Ok(())),
         // `EGL_NO_NATIVE_FENCE_FD_ANDROID`
         "eglDupNativeFenceFDANDROID" => |_, _| Ok(-1i32 as u32 as u64),
         _ => return None,

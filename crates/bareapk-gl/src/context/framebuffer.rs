@@ -440,6 +440,14 @@ impl Context {
                 return Err(gl::FRAMEBUFFER_INCOMPLETE_ATTACHMENT);
             }
             take(&p)?;
+            // No card draws into one picture at two places.
+            let same = |a: &Attachment| {
+                Arc::ptr_eq(&a.texture, &p.attachment.texture)
+                    && (a.level, a.layer) == (p.attachment.level, p.attachment.layer)
+            };
+            if target.colors[..i].iter().flatten().any(same) {
+                return Err(gl::FRAMEBUFFER_UNSUPPORTED);
+            }
             target.colors[i] = Some(p.attachment);
         }
         if let Some(a) = &own.depth {
