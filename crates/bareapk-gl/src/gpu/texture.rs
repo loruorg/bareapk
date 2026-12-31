@@ -72,7 +72,7 @@ fn make(gpu: &Gpu, d: &Description) -> wgpu::Texture {
     let format = formats::texture(d.format, gpu.card.features);
     let mut usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
     usage |= wgpu::TextureUsages::TEXTURE_BINDING;
-    let blocks = matches!(d.format, Format::Compressed(_));
+    let blocks = d.format.compressed().is_some();
     let can = |u| gpu.allows(format, u);
     if (d.target || d.format.has_depth() || !blocks) && can(wgpu::TextureUsages::RENDER_ATTACHMENT) {
         // Levels are made and pictures are copied by drawing.
@@ -81,11 +81,13 @@ fn make(gpu: &Gpu, d: &Description) -> wgpu::Texture {
     if d.storage && can(wgpu::TextureUsages::STORAGE_BINDING) {
         usage |= wgpu::TextureUsages::STORAGE_BINDING;
     }
+    // The same bytes, with the curve of sRGB or without it.
     let other = [match d.format {
         Format::Rgba8 => wgpu::TextureFormat::Rgba8UnormSrgb,
-        _ => wgpu::TextureFormat::Rgba8Unorm,
+        format => formats::texture(format.linear(), gpu.card.features),
     }];
-    let views = matches!(d.format, Format::Rgba8 | Format::Srgba8) && !d.storage;
+    let views = d.format == Format::Rgba8 || d.format.is_srgb();
+    let views = views && !d.storage;
     let is_3d = d.kind == Kind::D3;
     gpu.card.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -275,12 +277,12 @@ impl CardTexture {
     /// Bytes from one row of a region to the next, without gaps, and the number of rows. Compressed formats have rows of
     /// blocks.
     pub fn rows(&self, size: [u32; 3]) -> (u32, u32) {
-        match self.description.format {
-            Format::Compressed(c) => {
+        match self.description.format.compressed() {
+            Some(c) => {
                 let (w, h, bytes) = c.block();
                 (size[0].div_ceil(w as u32) * bytes as u32, size[1].div_ceil(h as u32))
             }
-            f => (size[0] * f.bytes() as u32, size[1]),
+            None => (size[0] * self.description.format.bytes() as u32, size[1]),
         }
     }
 
@@ -297,7 +299,7 @@ impl CardTexture {
     /// The size of a region for a copy. Blocks are always whole.
     pub fn extent(&self, r: Region) -> wgpu::Extent3d {
         let [mut width, mut height, depth_or_array_layers] = r.size;
-        if let Format::Compressed(c) = self.description.format {
+        if let Some(c) = self.description.format.compressed() {
             let (w, h, _) = c.block();
             (width, height) = (width.next_multiple_of(w as u32), height.next_multiple_of(h as u32));
         }
