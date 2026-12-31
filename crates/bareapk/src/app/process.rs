@@ -56,11 +56,18 @@ struct State {
     reason: Option<ExitReason>,
     closed: bool,
     stderr: Vec<u8>,
+    /// All of `stderr` is there.
+    stderr_closed: bool,
 }
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until all of the error output is there. A program that the session has started can keep it open.
+    fn wait_for_errors(&self) {
+        drop(self.ended.wait_timeout_while(self.state(), STOP_TIME, |state| !state.stderr_closed));
     }
 }
 
@@ -105,10 +112,10 @@ impl Process {
         let browser = Leftover { folder, session: child.id(), since };
         let shared = Arc::new(Shared::default());
         shared.state().early = Some(Vec::new());
-        let collector = {
+        {
             let shared = Arc::clone(&shared);
-            thread::spawn(move || collect_errors(errors, &shared))
-        };
+            thread::spawn(move || collect_errors(errors, &shared));
+        }
         let Channel { receiver, sender } = Channel::new(output, input);
         let process = Self {
             id: child.id(),
@@ -122,6 +129,7 @@ impl Process {
         let order = FromController::Start { options: Box::new(options), frames: Some(frames_path) };
         if process.write(&order).is_err() {
             // Nobody reads, so nobody else says that it is over.
+            shared.wait_for_errors();
             finish(&shared, &process.child);
             return Err(process.end_failure());
         }
@@ -130,7 +138,7 @@ impl Process {
         let child = Arc::clone(&process.child);
         thread::spawn(move || {
             read(receiver, &shared, &ready);
-            let _ = collector.join();
+            shared.wait_for_errors();
             browser.end();
             finish(&shared, &child);
         });
@@ -374,6 +382,8 @@ fn collect_errors(mut errors: impl Read, shared: &Shared) {
         let extra = tail.len().saturating_sub(STDERR_TAIL);
         tail.drain(..extra);
     }
+    shared.state().stderr_closed = true;
+    shared.ended.notify_all();
 }
 
 #[cfg(all(test, unix))]
@@ -397,6 +407,7 @@ mod tests {
         assert!(end_of("kill -9 $$").contains("signal 9: another program has killed it"));
         assert!(end_of("kill -6 $$").ends_with("ended without a message, signal 6"));
         assert!(end_of("exit 7").ends_with("ended without a message, exit code 7"));
-        assert!(end_of("echo the reason >&2; exit 7").ends_with("the reason"));
+        // The error text can come later than the end of the other streams.
+        assert!(end_of("exec <&- >&-; sleep 0.2; echo the reason >&2; exit 7").ends_with("the reason"));
     }
 }
