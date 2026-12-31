@@ -48,7 +48,7 @@ fn glyph(data: &[u8], shared: &[&[u8]], axes: usize, weight: usize) -> Result<Ve
     let (count, body) = (u16_at(data, 0)?, usize::from(u16_at(data, 2)?));
     let mut from = body;
     if count & SHARED_POINTS != 0 {
-        from += points_len(&data[body..])?;
+        from += points_len(data.get(body..).ok_or("the changes of a glyph are cut off")?)?;
     }
     let (mut heads, mut deltas) = (Vec::<u8>::new(), bytes(data, body, from - body)?.to_vec());
     let (mut at, mut kept) = (4, 0u16);
