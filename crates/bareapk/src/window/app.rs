@@ -1,14 +1,14 @@
 //! The thread of the window: turns what the host says into orders for the app, and what the app says into the window.
 
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use bareapk_control::{
     Engine, EngineHost, Event, Failure, FailureKind, KeyAction, PointerAction, PointerShape, Reply, Request,
-    SessionInfo, SessionOptions, Theme, WindowState,
+    SessionInfo, SessionOptions, Theme, WindowSize, WindowState,
 };
 use winit::{
     application::ApplicationHandler,
@@ -48,6 +48,8 @@ const BACK: i32 = 4;
 const PATIENCE: Duration = Duration::from_millis(1500);
 /// The app hears of a new size when it has not changed for this time, because it can start again for each.
 const SETTLE: Duration = Duration::from_millis(80);
+/// A window that has a picture hears its scale within this time.
+const SCALE_COMES: Duration = Duration::from_millis(500);
 /// A pinch with the wheel ends after this time without a step.
 const PINCH_END: Duration = Duration::from_millis(250);
 /// The change of size for one step of the wheel.
@@ -78,7 +80,7 @@ pub struct App {
     notices: Option<Notices>,
     engine: Option<Arc<dyn Engine>>,
     info: Option<SessionInfo>,
-    /// Dots per inch of the app's screen, as the app was last told.
+    /// Dots per inch of a screen that does not follow the window.
     density: u32,
     /// When the window appears without a picture.
     appear: Option<Instant>,
@@ -103,6 +105,7 @@ impl App {
         let view = View {
             window: (0, 0),
             scale: 1.0,
+            hint: None,
             zoom: saved.zoom.unwrap_or(1.0),
             fixed: options.fixed_screen,
             screen: (options.display.width, options.display.height),
@@ -114,6 +117,7 @@ impl App {
             proxy,
             shared: Shared {
                 screen: Arc::new(Screen::new(view)),
+                is_known: Arc::new(OnceLock::new()),
                 beats: Arc::new(Beats::new()),
                 orders: Arc::new(Orders::default()),
             },
@@ -158,9 +162,9 @@ impl App {
             options.display.refresh_rate = (rate as f32 / 1000.0).clamp(30.0, FASTEST);
         }
         if !options.fixed_screen {
-            let view = self.shared.screen.view();
-            (options.display.width, options.display.height) = (size.width.max(1), size.height.max(1));
-            options.display.density = view.density();
+            let wish = self.view().wish_for(size.width, size.height);
+            (options.display.width, options.display.height) = (wish.width, wish.height);
+            options.display.density = wish.density;
             options.orientation = Default::default();
         }
         self.density = options.display.density;
@@ -171,6 +175,7 @@ impl App {
             screen: Arc::clone(&self.shared.screen),
             beats: Arc::clone(&self.shared.beats),
             window: self.proxy.clone(),
+            is_known: Arc::clone(&self.shared.is_known),
         };
         let (note, proxy) = (self.proxy.clone(), self.proxy.clone());
         let work = move || {
@@ -239,12 +244,19 @@ impl App {
         if place.is_none() && !self.saved.maximized {
             super::room::keep_on_screen(&window);
         }
+        let hint = scale_to_come(events, &window);
+        let (real, scale) = (window.inner_size(), window.scale_factor());
+        let know = |v: &mut View| {
+            (v.window, v.scale, v.hint) = ((real.width, real.height), scale, hint);
+        };
+        self.shared.screen.change(know);
+        // From here on the app can start.
+        let _ = self.shared.is_known.set(());
         self.shared.screen.open(&window)?;
+        self.shared.screen.change(know);
         self.notices = self.options.host_notifications.then(|| Notices::new(&window));
         self.window = Some(Arc::clone(&window));
         self.appear = Some(Instant::now() + PATIENCE);
-        let (real, scale) = (window.inner_size(), window.scale_factor());
-        self.shared.screen.change(|v| (v.window, v.scale) = ((real.width, real.height), scale));
         self.settle();
         self.order(Request::Redraw);
         Ok(())
@@ -274,16 +286,22 @@ impl App {
 
     fn settle(&mut self) {
         self.resize = None;
-        let view = self.view();
-        let (width, height) = view.window;
-        if !view.fixed && width > 0 && height > 0 {
-            self.set_screen(width, height);
+        if self.appear.is_none() && self.view().hint.is_some() {
+            self.shared.screen.change(|v| v.hint = None);
+        }
+        if let Some(wish) = self.view().wish() {
+            self.fit(wish);
         }
     }
 
-    fn set_screen(&mut self, width: u32, height: u32) {
-        self.density = self.view().density();
-        self.order(Request::Resize { width, height, density: self.density });
+    fn fit(&self, WindowSize { width, height, density }: WindowSize) {
+        self.order(Request::FitWindow { width, height, density });
+    }
+
+    /// Dots per inch of the app's screen.
+    fn density(&self) -> u32 {
+        let view = self.view();
+        if view.fixed { self.density } else { view.density() }
     }
 
     /// The app has another size than the window, because it wants to be held in another way.
@@ -299,7 +317,7 @@ impl App {
             let _ = window.request_inner_size(PhysicalSize::new(view.window.1, view.window.0));
         } else if !view.fixed {
             let (width, height) = view.insisting();
-            self.set_screen(width, height);
+            self.fit(view.wish_for(width, height));
         }
     }
 
@@ -333,6 +351,7 @@ impl App {
                 let _ = window.request_inner_size(PhysicalSize::new(size.height, size.width));
             }
             Shortcut::Scaling => {
+                self.density = self.density();
                 self.resized(|v| v.fixed = !v.fixed);
             }
             Shortcut::Zoom(steps) => {
@@ -347,7 +366,7 @@ impl App {
         if self.captured.is_on() {
             return self.order(self.captured.wheel(delta));
         }
-        let density = self.density;
+        let density = self.density();
         if self.modifiers.ctrl && !cfg!(target_os = "macos") {
             let steps = match delta {
                 MouseScrollDelta::LineDelta(_, y) => f64::from(y),
@@ -456,6 +475,9 @@ impl App {
             super::front::watch(window, &self.proxy);
             self.tell(WindowState::Shown);
         }
+        if self.view().hint.is_some() {
+            self.resize = Some(Instant::now() + SCALE_COMES);
+        }
         self.find_icon();
     }
 
@@ -517,6 +539,7 @@ impl App {
     fn finish(&mut self) {
         self.remember();
         // A session that waits for a window hears that none comes.
+        let _ = self.shared.is_known.set(());
         self.opened = None;
         self.shared.orders.close();
         self.shared.screen.close();
@@ -586,6 +609,22 @@ fn cursor(shape: PointerShape) -> CursorIcon {
     }
 }
 
+/// A window on Wayland says 1 until it is on a screen. The largest scale of all screens is the best guess: a picture with too
+/// many pixels still looks right, and most hosts have one scale.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn scale_to_come(events: &ActiveEventLoop, window: &Window) -> Option<f64> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let is_wayland = window.window_handle().is_ok_and(|w| matches!(w.as_raw(), RawWindowHandle::Wayland(_)));
+    let largest = events.available_monitors().map(|m| m.scale_factor()).fold(1.0, f64::max);
+    (is_wayland && window.scale_factor() == 1.0 && largest > 1.0).then_some(largest)
+}
+
+/// Windows on other systems know their scale from the start.
+#[cfg(any(target_os = "macos", windows))]
+fn scale_to_come(_: &ActiveEventLoop, _: &Window) -> Option<f64> {
+    None
+}
+
 /// Whether the title bar of a window at this place can be reached.
 fn is_on_a_monitor(events: &ActiveEventLoop, (x, y): (f64, f64)) -> bool {
     events.available_monitors().any(|m| {
@@ -608,6 +647,7 @@ impl ApplicationHandler<Note> for App {
                 format!("cannot open a window here: {error}. Use --headless to run the app without one");
             Failure::new(FailureKind::Unsupported, text)
         });
+        let _ = self.shared.is_known.set(());
         if let Some(tell) = &self.opened {
             // The session is gone when nobody listens, and says why by itself.
             let _ = tell.send(failed.clone());
@@ -656,7 +696,9 @@ impl ApplicationHandler<Note> for App {
                     self.resized(|v| v.window = (size.width, size.height));
                 }
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.resized(|v| v.scale = scale_factor),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.resized(|v| (v.scale, v.hint) = (scale_factor, None));
+            }
             // On X11 it only tells that others lie above, also for a window that appears below them. `front::watch` hears there
             // when the user minimizes it, and on Windows it gets no size.
             #[cfg(target_os = "macos")]
@@ -695,7 +737,7 @@ impl ApplicationHandler<Note> for App {
             WindowEvent::MouseInput { state, button, .. } => self.mouse(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::PinchGesture { delta, phase, .. } => {
-                let density = self.density;
+                let density = self.density();
                 self.give_input(|p, view, mut give| match phase {
                     TouchPhase::Started | TouchPhase::Moved => p.pinch(view, density, delta, &mut give),
                     TouchPhase::Ended | TouchPhase::Cancelled => p.end_pinch(density, &mut give),
@@ -738,7 +780,7 @@ impl ApplicationHandler<Note> for App {
         }
         if due(self.end_pinch) {
             self.end_pinch = None;
-            let density = self.density;
+            let density = self.density();
             self.give_input(|p, _, mut give| p.end_pinch(density, &mut give));
         }
     }

@@ -1,5 +1,6 @@
 //! A Wayland compositor without a screen. A window fills all of its output, as it does with a manager that tiles.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
@@ -55,6 +56,8 @@ pub struct Compositor {
     pointer: ZwlrVirtualPointerV1,
     keyboard: ZwpVirtualKeyboardV1,
     begin: Instant,
+    /// The compositor counts in logical pixels, and this module in those of the screen.
+    scale: Cell<u32>,
     _process: Running,
     folder: TempDir,
 }
@@ -120,7 +123,8 @@ impl Compositor {
         keys.write_all(KEYBOARD.as_bytes()).and_then(|()| keys.write_all(&[0])).map_err(|e| failed(&e))?;
         keyboard.keymap(KeymapFormat::XkbV1.into(), keys.as_fd(), KEYBOARD.len() as u32 + 1);
         connection.roundtrip().map_err(|e| failed(&e))?;
-        Ok(Box::new(Self { connection, pointer, keyboard, begin: Instant::now(), _process: process, folder }))
+        let (begin, scale) = (Instant::now(), Cell::new(1));
+        Ok(Box::new(Self { connection, pointer, keyboard, begin, scale, _process: process, folder }))
     }
 
     /// Milliseconds of a clock that only moves on.
@@ -199,6 +203,12 @@ impl Desk for Compositor {
         Some(Box::new(Shown { compositor: self, id: window["id"].as_u64()? }))
     }
 
+    fn set_scale(&self, scale: u32) -> bool {
+        self.order(&format!("output * scale {scale}"));
+        self.scale.set(scale);
+        true
+    }
+
     /// The compositor gives one to each program that it starts, as if the window with the focus had started it.
     fn activation_token(&self) -> Option<String> {
         let version = self.ask("get_version")?;
@@ -229,7 +239,8 @@ impl Shown<'_> {
         let window = find(&tree, &|part: &Value| part["id"] == self.id)?;
         let ([left, top, ..], [x, y, width, height]) =
             (sides(&window["rect"])?, sides(&window["window_rect"])?);
-        Some(([left + x, top + y, width, height], sides(&tree["rect"])?))
+        let pixels = |sides: [u32; 4]| sides.map(|side| side * self.compositor.scale.get());
+        Some((pixels([left + x, top + y, width, height]), pixels(sides(&tree["rect"])?)))
     }
 }
 

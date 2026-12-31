@@ -13,6 +13,10 @@ The screen of the app has the size of the window, so each pixel of the app is on
 of the window, the app gets a new layout, as on a tablet with free windows. An app that only works upright or sideways turns the
 window.
 
+Zoom and a screen with another scale need another density. A running app gets it only if all of its open activities can take
+it. Many cannot, and some games even end. Then the window scales the picture, and the app gets the new density at its next
+start.
+
 With `--size 1080x2400` or `--density 420` the screen keeps that size and the window scales the picture.
 
 The window has the name of the app. `--title "Notes of Ada"` gives it another one, which helps when you run an app twice with two

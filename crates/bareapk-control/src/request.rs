@@ -226,6 +226,17 @@ pub enum Request {
         /// Density in dots per inch.
         density: u32,
     },
+    /// The window of the host has this size and density now. The app gets them, but its density changes only when each of its
+    /// activities says that it takes such a change by itself. Otherwise a running app keeps its density, and the window scales
+    /// the picture: the density of a phone never changes, and some games end when it does.
+    FitWindow {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// Density in dots per inch.
+        density: u32,
+    },
     /// Changes the system theme.
     SetTheme {
         /// Light or dark.

@@ -551,6 +551,12 @@ impl Engine for Runtime {
                     state.display.density = density;
                 })?
             }
+            Request::FitWindow { width, height, density } => {
+                if width > 0 && height > 0 && density > 0 {
+                    self.on_main(move |env| activity::stack(env).fit_window(env, width, height, density))?;
+                }
+                Reply::Done
+            }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
             Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
             Request::SetNetwork { network } => {
