@@ -149,19 +149,30 @@ fn note_end(p: *mut u8, size: usize) {
 /// part ends the program there. So the program calls this while it has one thread, and the C library, which keeps what it has,
 /// asks the browser only when all of this is in use.
 pub fn reserve(bytes: usize) {
+    /// No free part of the memory before this call is as large.
     const LEAST: usize = 16 << 20;
-    let mut size = bytes;
-    while size >= LEAST {
-        let Ok(layout) = Layout::from_size_align(size, ALIGN) else { return };
+    /// What the library adds for its records is less.
+    const RECORDS: usize = 1 << 20;
+    let piece = |size| {
+        let layout = Layout::from_size_align(size, ALIGN).ok()?;
         // SAFETY: the size is not zero. The compiler must not leave out a piece that nobody uses.
-        let piece = std::hint::black_box(unsafe { System.alloc(layout) });
-        if !piece.is_null() {
-            START.store(piece as usize, Relaxed);
-            // SAFETY: the piece is from the call above.
-            unsafe { System.dealloc(piece, layout) };
-            return;
-        }
+        let p = std::hint::black_box(unsafe { System.alloc(layout) });
+        (!p.is_null()).then_some((p, layout))
+    };
+    // The program has grown its memory without the library. For a piece behind such a gap, the library asks twice, and when it
+    // gets only the first part, it ends the program. So the piece behind the gap is a small one. It lies at the end of the
+    // memory then, and the library makes that longer in one step or not at all.
+    let Some(first) = piece(LEAST) else { return };
+    let mut size = bytes.saturating_sub(LEAST + RECORDS);
+    let mut rest = None;
+    while size >= LEAST && rest.is_none() {
+        rest = piece(size);
         size /= 2;
+    }
+    START.store(first.0 as usize, Relaxed);
+    for (p, layout) in rest.into_iter().chain([first]) {
+        // SAFETY: the piece is from the call above, and goes back once.
+        unsafe { System.dealloc(p, layout) };
     }
 }
 
