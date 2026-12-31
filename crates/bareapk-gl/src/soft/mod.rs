@@ -33,8 +33,8 @@ pub use self::texture::copy_of;
 use crate::alive::Alive;
 use crate::device::tools::Tools;
 use crate::device::{
-    Attachment, Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory,
-    Program, Raster, Target, Texture,
+    Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory, Program,
+    Raster, Target, Texture,
 };
 use crate::glsl::Stage;
 use crate::glsl::link::Linked;
