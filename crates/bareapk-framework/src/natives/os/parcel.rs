@@ -134,11 +134,9 @@ impl State {
     }
 
     fn has_fds(&self, from: usize, to: usize) -> bool {
-        // An object counts when any part of it is in the range.
-        let start = from.saturating_sub(OBJECT - 1);
-        self.objects
-            .range(start..to.max(start))
-            .any(|(at, o)| matches!(o, Object::Fd(_)) && at + OBJECT <= to)
+        // An object counts when all of it is in the range.
+        let mut inside = self.objects.range(from..to.max(from));
+        inside.any(|(at, o)| matches!(o, Object::Fd(_)) && at + OBJECT <= to)
     }
 }
 
