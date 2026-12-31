@@ -133,7 +133,7 @@ impl Brush {
                 return;
             }
             if let (Some(c), Cov::Full | Cov::Const(255)) = (self.fill, cov) {
-                dst.fill(c);
+                blit::fill_row(dst, c);
                 return;
             }
             let replaces = matches!(self.mix, Mix::Mode(BlendMode::Src))
@@ -250,7 +250,7 @@ fn solid(dst: &mut [Px], c: Px, cov: Cov<'_>) {
     match cov {
         Cov::Full | Cov::Const(255) => {
             if c[3] == 255 {
-                dst.fill(c);
+                blit::fill_row(dst, c);
             } else if c[3] > 0 || c != [0; 4] {
                 blit::over_color(dst, c);
             }

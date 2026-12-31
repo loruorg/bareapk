@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "tests/desk", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,6 +31,7 @@ bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-web = { path = "crates/bareapk-web", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
+bareapk-desk = { path = "tests/desk" }
 
 aead = "0.6"
 aes = "0.9"
@@ -137,6 +138,8 @@ tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 wayland-client = "0.31.11"
+wayland-protocols-misc = "0.3.12"
+wayland-protocols-wlr = "0.3.12"
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "dx12", "vulkan", "naga-ir"] }
 windows-sys = "0.61.2"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }

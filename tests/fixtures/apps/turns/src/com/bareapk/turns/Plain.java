@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.content.res.Configuration;
 import android.os.Bundle;
 
-/** Is made again for each change. */
+/** Is made again for each change, except for a size at which it has the same resources. */
 public final class Plain extends Activity {
     private int count;
 

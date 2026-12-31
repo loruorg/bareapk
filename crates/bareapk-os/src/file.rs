@@ -258,7 +258,8 @@ impl OpenFile {
 
     pub(crate) fn seek(&self, offset: i64, whence: i32) -> Result<u64> {
         let size = || self.object.stat().map(|s| s.size);
-        if self.object.stat()?.is_dir() {
+        // Objects with a position are no directories. Players of music come here very often.
+        if !self.object.seekable() && self.object.stat()?.is_dir() {
             let mut pos = self.pos.lock();
             *pos = match whence {
                 SEEK_SET => u64::try_from(offset).map_err(|_| Errno::EINVAL)?,

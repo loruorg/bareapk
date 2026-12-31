@@ -18,6 +18,7 @@
 
 pub mod abi;
 mod actor;
+mod behind;
 mod child;
 mod clock;
 mod config;
@@ -81,6 +82,7 @@ pub struct Os {
     pub(crate) children: Arc<child::Children>,
     pub(crate) fds: fd::FdTable,
     pub(crate) locks: Arc<fd::LockTable>,
+    pub(crate) behind: behind::Behind,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
     pub(crate) clocks: clock::Clocks,
@@ -140,6 +142,7 @@ impl Os {
             children: Arc::default(),
             fds: fd::FdTable::default(),
             locks: Arc::default(),
+            behind: behind::Behind::default(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
             clocks: clock::Clocks::new(),

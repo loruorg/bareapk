@@ -15,7 +15,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, open_flags};
-use super::rows::{answer, failed, text_of, values_of};
+use super::rows::{answer, ask, failed, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::java;
 use crate::session::Session;
@@ -97,8 +97,7 @@ fn number(uri: &Uri) -> Option<i64> {
 
 impl State {
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
-        let result = self.base.lock().query(sql, values);
-        result.map_err(|e| failed(env, &e))
+        ask(env, &self.base, |base| base.query(sql, values)).map_err(|e| failed(env, &e))
     }
 
     fn set(&self, env: &Env, id: i64, status: i64, done: i64) -> Result<(), Thrown> {
@@ -269,8 +268,9 @@ impl Downloads {
             Ok(base)
         };
         // A damaged file loses only the list.
-        let base =
-            open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
+        let base = env
+            .blocking(|| open(&file.to_string_lossy()).or_else(|_| open(":memory:")))
+            .map_err(|e| failed(env, &e))?;
         let state =
             Arc::new(State { session: session.clone(), base: Mutex::new(base), running: Mutex::default() });
         // Those that the end of the last session cut off begin again.
@@ -344,14 +344,8 @@ impl Provider for Downloads {
             format!("INSERT INTO rows ({}) VALUES ({})", names.join(", "), vec!["?"; names.len()].join(", "));
         let mut all: Vec<Value> = known.iter().map(|(_, v)| v.clone()).collect();
         all.extend([Value::Int(status), Value::Int(now()), data, total]);
-        let id = {
-            let mut base = self.0.base.lock();
-            let done = base.query(&sql, &all);
-            let id = base.last_insert_rowid();
-            drop(base);
-            done.map_err(|e| failed(env, &e))?;
-            id
-        };
+        let result = ask(env, &self.0.base, |base| base.query(&sql, &all).map(|_| base.last_insert_rowid()));
+        let id = result.map_err(|e| failed(env, &e))?;
         for (_, value) in values.iter().filter(|(n, _)| n.starts_with("http_header_")) {
             let line = value.to_text().text().into_owned();
             if let Some((name, value)) = line.split_once(':') {

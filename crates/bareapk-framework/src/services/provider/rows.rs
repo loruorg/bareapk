@@ -78,6 +78,12 @@ pub(super) fn cursor(env: &Env, names: &[String], rows: Vec<Vec<Value>>) -> Resu
     Ok(cursor)
 }
 
+/// Works with a database while collections go on, because a write can wait for the disk for seconds. The lock is taken and given
+/// back in here: a thread that has it must not wait for a collection, and one that waits for it must not hold one up.
+pub(super) fn ask<R>(env: &Env, base: &Mutex<Connection>, f: impl FnOnce(&mut Connection) -> R) -> R {
+    env.blocking(|| f(&mut base.lock()))
+}
+
 /// The rows of a table or view as a `Cursor`. `condition` begins with ` WHERE`, and has that of the query.
 pub(super) fn answer(
     env: &Env,
@@ -98,13 +104,11 @@ pub(super) fn answer(
     if let Some(limit) = query.limit {
         sql += &format!(" LIMIT {limit} OFFSET {}", query.offset.unwrap_or(0));
     }
-    let result = {
-        let mut base = base.lock();
-        base.prepare(&sql).and_then(|mut statement| {
-            let rows = base.rows(&mut statement, values)?;
-            Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
-        })
-    };
+    let result = ask(env, base, |base| {
+        let mut statement = base.prepare(&sql)?;
+        let rows = base.rows(&mut statement, values)?;
+        Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
+    });
     let (names, rows) = result.map_err(|e| failed(env, &e))?;
     let cursor = cursor(env, &names, rows)?;
     if !query.honored.is_empty() {
@@ -155,14 +159,16 @@ pub(super) struct Store(Mutex<Connection>);
 
 impl Store {
     pub fn open(env: &Env, file: &Path, tables: &str) -> Result<Self, Thrown> {
-        let mut base = Connection::open(&file.to_string_lossy()).map_err(|e| failed(env, &e))?;
-        base.execute(tables).map_err(|e| failed(env, &e))?;
-        Ok(Self(Mutex::new(base)))
+        let opened = env.blocking(|| {
+            let mut base = Connection::open(&file.to_string_lossy())?;
+            base.execute(tables)?;
+            Ok(base)
+        });
+        opened.map(|base| Self(Mutex::new(base))).map_err(|e| failed(env, &e))
     }
 
     pub fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
-        let result = self.0.lock().query(sql, values);
-        result.map_err(|e| failed(env, &e))
+        ask(env, &self.0, |base| base.query(sql, values)).map_err(|e| failed(env, &e))
     }
 
     /// Answers a question to a table or view with a `Cursor`.
@@ -194,11 +200,8 @@ impl Store {
             format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(", "))
         };
         let values: Vec<Value> = row.iter().map(|(_, v)| v.clone()).collect();
-        let mut base = self.0.lock();
-        let result = base.query(&sql, &values);
-        let id = base.last_insert_rowid();
-        drop(base);
-        result.map(|_| id).map_err(|e| failed(env, &e))
+        let result = ask(env, &self.0, |base| base.query(&sql, &values).map(|_| base.last_insert_rowid()));
+        result.map_err(|e| failed(env, &e))
     }
 
     /// Changes a row with a number.
@@ -232,6 +235,15 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_collection_does_not_wait_for_a_database() {
+        let Some(env) = crate::tests::runtime() else { return };
+        crate::tests::others_go_on(&env, |env, slow| {
+            let base = Mutex::new(Connection::open(":memory:").unwrap());
+            ask(env, &base, |_| slow.wait());
+        });
+    }
 
     #[test]
     fn joins_conditions() {
