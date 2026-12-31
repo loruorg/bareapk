@@ -51,5 +51,5 @@ pub use peers::{Owned, Peer};
 pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Natives, Needs, Registry, Ret};
 pub use service::{Service, ServiceFn};
 pub use strings::Text;
-pub use thread::{Attached, Frozen};
+pub use thread::{Attached, Frozen, is_running, outside};
 pub use vm::{Options, StartError, StartImages, Vm, plain_os};

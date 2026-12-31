@@ -18,7 +18,7 @@ This file fixes the decisions that more than one crate depends on. Change it in 
 | guest | code of the app or of the platform image |
 | image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
 | session | one running app: APK, data folder, device settings. One session is one host process |
-| profile | the data folder of a session. Two sessions of one app with two profiles do not see each other |
+| profile | the data folder of a session, which locks it while it runs. Two sessions of one app with two profiles do not see each other |
 
 ## Requirements that shape the design
 
@@ -119,8 +119,8 @@ older folders do not have. A start with a smaller number, or without a file or f
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
-- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it, up
-  to 0.1 s after a collection (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
+- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it after a
+  collection, as long as finalizers end (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
   `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
 - A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
@@ -153,7 +153,7 @@ kernel gets an error in place of a fault, so whoever passes memory of a guest to
 nothing is packed meanwhile.
 
 An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
-(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
+(`Vm::pack_in_steps`). For each step the threads stand still for a moment, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
@@ -179,6 +179,12 @@ A window that rests has no pixels when they do not pack well. Its display list d
 A Java thread is a host thread. A thread is in one of two states. In `Managed` it may touch the heap and it polls for
 safepoints (method entry, loop back edge, allocation, return from a native). In `Native` it does not touch the heap, and
 the collector does not wait for it. Every blocking host call happens in `Native`.
+
+A disk that other programs keep busy answers after seconds. A thread that waits for it in `Managed` holds up a collection, and with
+it all threads. So code with an `Env` goes to files through `Env::disk`, and other code through `outside` or `save`. The lowest calls
+do not leave `Managed` by themselves: their caller can hold a lock, and would then wait for a collection that waits for the next
+one at this lock. In a build with debug assertions they panic instead (`waits.rs` in `bareapk-os`, `vfs.rs` in `bareapk-sql`).
+Take a lock inside of `disk` and give it back there.
 
 Heap access from Rust uses atomic loads and stores (`Relaxed` for plain fields, `Acquire`/`Release` or `SeqCst` for
 volatile ones), because Java programs race.
@@ -485,9 +491,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
-- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
-  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
-  to the end.
+- `FileDescriptor.sync` returns when the contents are on the disk. For the journal of the file system it waits a tenth of a
+  second at most, and that wait goes on behind the app (`behind.rs`). The main thread of an app waits there for its settings, and
+  Linux writes what other programs have changed first, which can take many seconds. Databases wait to the end.
 
 ## Guest machine code
 

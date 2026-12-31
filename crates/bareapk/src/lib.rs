@@ -26,6 +26,7 @@ mod app;
 pub mod engine;
 mod host;
 mod key;
+mod lock;
 mod package;
 mod picture;
 pub mod platform;

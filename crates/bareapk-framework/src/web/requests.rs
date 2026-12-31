@@ -280,7 +280,7 @@ fn file(env: &Env, view: Ref, address: &str, allows_files: bool) -> Result<Optio
             env.call(resources, "openRawResource", "(I)Ljava/io/InputStream;", (id,))
         })?
     } else if allows_files {
-        crate::files::read(env.vm().os(), &path).ok()
+        env.disk(|os| crate::files::read(os, &path)).ok()
     } else {
         None
     };

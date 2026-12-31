@@ -103,6 +103,10 @@ public class Screens extends Activity {
                 log("explain " + shouldShowRequestPermissionRationale("android.permission.CAMERA"));
                 requestPermissions(new String[] {"android.permission.CAMERA"}, 7);
                 break;
+            case "always":
+                log("option " + getPackageManager().getBackgroundPermissionOptionLabel());
+                requestPermissions(new String[] {"android.permission.ACCESS_BACKGROUND_LOCATION"}, 8);
+                break;
             case "open":
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("text/*")
                         .addCategory(Intent.CATEGORY_OPENABLE), 1);

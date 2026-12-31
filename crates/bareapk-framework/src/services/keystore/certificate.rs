@@ -5,6 +5,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::keys::{self, CURVE_25519, EC};
 use super::parameters::{Parameter, Parameters, tag};
 use super::{bytes, new_bytes};
+use crate::dates::date_of;
 
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
@@ -41,23 +42,9 @@ fn element(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// Year, month and day of a number of days since 1970, in the calendar of today.
-fn date(days: i64) -> (i64, i64, i64) {
-    // Counts from 1 March of the year 0, so that a leap day is the last day of its year.
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let of_era = days.rem_euclid(146_097);
-    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let shifted = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
-    (year + era * 400 + i64::from(month <= 2), month, day)
-}
-
 fn time(ms: i64) -> Vec<u8> {
     let seconds = ms.div_euclid(1000);
-    let (year, month, day) = date(seconds.div_euclid(86_400));
+    let (year, month, day) = date_of(seconds.div_euclid(86_400));
     let rest = seconds.rem_euclid(86_400);
     let tail = format!("{month:02}{day:02}{:02}{:02}{:02}Z", rest / 3600, rest / 60 % 60, rest % 60);
     // The short form has two digits for the years 1950 to 2049.
