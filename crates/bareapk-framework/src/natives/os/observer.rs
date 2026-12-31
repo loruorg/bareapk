@@ -21,9 +21,11 @@ fn observe(env: &Env, this: Ref, fd: i32) -> Result<(), Thrown> {
             let (watch, mask, size) = (word(0) as i32, word(4) as i32, word(12) as usize);
             let name = more.get(..size).unwrap_or_default();
             let name = &name[..name.iter().position(|b| *b == 0).unwrap_or(name.len())];
-            let name =
-                if name.is_empty() { Ref::NULL } else { env.new_string(&String::from_utf8_lossy(name))? };
-            env.call::<()>(this, "onEvent", "(IILjava/lang/String;)V", (watch, mask, name))?;
+            env.round(|| {
+                let name =
+                    if name.is_empty() { Ref::NULL } else { env.new_string(&String::from_utf8_lossy(name))? };
+                env.call::<()>(this, "onEvent", "(IILjava/lang/String;)V", (watch, mask, name))
+            })?;
             rest = more.get(size..).unwrap_or_default();
         }
     }
