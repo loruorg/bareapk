@@ -113,7 +113,16 @@ fn ask(app: &App, request: Request) -> Reply {
     loop {
         match app.handle(request.clone()) {
             Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            answer => return answer.unwrap_or_else(|e| panic!("{request:?}: {}", e.message)).0,
+            Ok((reply, _)) => return reply,
+            Err(e) => {
+                let (pause, time) = (Duration::from_micros(300), Duration::from_secs(2));
+                let mut seen: Vec<_> = app.runtime().sample_main(pause, time).unwrap().into_iter().collect();
+                seen.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+                for (stack, count) in seen.iter().take(25) {
+                    eprintln!("{count} times: {}", stack.join(" > "));
+                }
+                panic!("{request:?}: {}", e.message);
+            }
         }
     }
 }
