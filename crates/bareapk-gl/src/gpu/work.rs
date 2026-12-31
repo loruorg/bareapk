@@ -100,6 +100,8 @@ pub struct Pass {
     pub pass: wgpu::RenderPass<'static>,
     /// The target that it draws into.
     pub target: u64,
+    /// It has the depth or the stencil of the target.
+    is_deep: bool,
     pub set: Set,
     /// The address of the counter that counts now.
     counting: Option<usize>,
@@ -160,20 +162,23 @@ impl Work {
     }
 
     /// Opens a pass for a target, or goes on with the one that is open. `start` clears pictures first, and `counter` counts
-    /// what is drawn next.
+    /// what is drawn next. `is_deep` is for one with the depth and the stencil of the target.
     pub fn pass(
         &mut self,
         gpu: &Gpu,
         target: &Target,
         start: Option<&Start>,
         counter: Option<&Arc<dyn Counter>>,
+        is_deep: bool,
     ) -> Option<&mut Pass> {
         let asks = counter.is_some();
         let same = start.is_none()
-            && self.pass.as_ref().is_some_and(|p| p.target == target.number && (p.has_questions || !asks));
+            && self.pass.as_ref().is_some_and(|p| {
+                (p.target, p.is_deep) == (target.number, is_deep) && (p.has_questions || !asks)
+            });
         if !same {
             self.end_pass();
-            self.open(gpu, target, start.cloned().unwrap_or_default(), asks)?;
+            self.open(gpu, target, start.cloned().unwrap_or_default(), asks, is_deep)?;
         }
         let pass = self.pass.as_mut()?;
         let wanted = counter.map(|c| Arc::as_ptr(c).cast::<()>() as usize);
@@ -189,7 +194,7 @@ impl Work {
         Some(pass)
     }
 
-    fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool) -> Option<()> {
+    fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool, is_deep: bool) -> Option<()> {
         let batch = self.batch;
         let view = |a: &crate::device::Attachment| {
             let t = super::texture::own(&a.texture)?;
@@ -213,7 +218,7 @@ impl Work {
                 })
             })
             .collect();
-        let depth = target.depth.as_ref().or(target.stencil.as_ref());
+        let depth = target.deep().filter(|_| is_deep);
         let depth_view = depth.and_then(view);
         let format = depth.map(|a| a.texture.description().format);
         let depth_attachment = depth_view.as_ref().zip(format).map(|((view, _), format)| {
@@ -243,6 +248,7 @@ impl Work {
         self.pass = Some(Pass {
             pass,
             target: target.number,
+            is_deep,
             set: Set::default(),
             counting: None,
             has_questions: asks,

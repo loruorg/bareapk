@@ -483,9 +483,7 @@ impl Context {
             gl::TEXTURE_BLUE_TYPE => kind(2),
             gl::TEXTURE_ALPHA_TYPE => kind(3),
             gl::TEXTURE_DEPTH_TYPE => kind(4),
-            gl::TEXTURE_COMPRESSED => found.map_or(0, |l| {
-                matches!(l.internal.format, crate::pixels::format::Format::Compressed(_)).into()
-            }),
+            gl::TEXTURE_COMPRESSED => found.map_or(0, |l| l.internal.format.compressed().is_some().into()),
             gl::TEXTURE_BUFFER_DATA_STORE_BINDING => own.buffer.as_ref().map_or(0, |b| b.name as i32),
             gl::TEXTURE_BUFFER_OFFSET => own.buffer.as_ref().map_or(0, |b| b.offset as i32),
             gl::TEXTURE_BUFFER_SIZE => own.buffer.as_ref().map_or(0, |b| b.bytes() as i32),

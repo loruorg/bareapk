@@ -18,6 +18,7 @@ import { parseArgs } from "node:util";
 import type { Engine, Session } from "../src/demo/engine.ts";
 import type { Parts } from "../src/demo/host/download.ts";
 import { type Kind, openLab } from "./lab.ts";
+import { faultsOf, visitOf } from "./wire.ts";
 
 /** A picture of an app has more colors than a screen with one color and a border. */
 const COLORS = 8;
@@ -182,6 +183,14 @@ try {
   for (const name of PAPERS) {
     const paper = parts.papers.find((part) => part.name === name);
     check(name, paper !== undefined && (await isWhole(paper)), paper?.url ?? "not in the pack");
+  }
+  if (values.from) {
+    const faults = await faultsOf(visitOf(parts), new URL(values.from), "GET");
+    check(
+      "the server sends the files as they were packed",
+      faults.length === 0,
+      faults[0] ?? "twice, from storage and cache",
+    );
   }
   const bare = parts.apps.filter((each) => !each.license).map((each) => each.name);
   check("each app has its license", bare.length === 0, bare.length === 0 ? `${parts.apps.length} apps` : bare);

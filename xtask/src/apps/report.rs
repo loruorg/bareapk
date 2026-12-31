@@ -1,8 +1,11 @@
 //! What a run of the scripts prints.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::Value;
+
+use super::stops::Stops;
 
 /// What an app may use before the report names it.
 pub struct Limits {
@@ -89,25 +92,33 @@ pub fn missing(events: &[Value]) -> Vec<String> {
 /// A first picture takes longer than so many milliseconds only on a busy computer.
 const SLOW: u64 = 3000;
 
+/// How long the platform waits for the first drawing of a window, in milliseconds.
+const WINDOW: u64 = 1000;
+/// A stop of the computer in that time that can make a drawing late.
+const STOP: Duration = Duration::from_millis(300);
+
 /// The first exception in the log that a phone would not have.
-pub fn exception(events: &[Value], allowed: &[String]) -> Option<String> {
+pub fn exception(events: &[Value], allowed: &[String], stops: &Stops) -> Option<String> {
     let lines = events.iter().filter(|e| e["event"] == "log");
-    let mut texts = lines.filter_map(|e| Some((e["tag"].as_str()?, e["message"].as_str()?)));
-    // The platform waits in vain for the first drawing of a window. When the first picture of the app took that long too, the
-    // computer was busy, and the drawing came later.
+    let mut texts = lines.filter_map(|e| Some((e["tag"].as_str()?, e["message"].as_str()?, &e["time_ms"])));
+    // The platform waits in vain for the first drawing of a window. When the first picture of the app took that long too, or
+    // when the computer stood still just then, the drawing came later.
     let is_slow =
         |e: &Value| e["event"] == "first_frame" && e["after_ms"].as_u64().is_some_and(|ms| ms > SLOW);
     let is_busy = events.iter().any(is_slow);
-    let hangs = |tag: &str, message: &str| {
-        !is_busy && tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive")
+    let stood_still =
+        |time: &Value| time.as_u64().is_some_and(|ms| stops.between(ms.saturating_sub(WINDOW), ms) >= STOP);
+    let hangs = |tag: &str, message: &str, time: &Value| {
+        let is_late = tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive");
+        is_late && !is_busy && !stood_still(time)
     };
-    let found = texts.find(|(tag, message)| {
+    let found = texts.find(|(tag, message, time)| {
         // A long message has several parts, and the first one tells what it is.
         let is_trace = message.contains("\n\tat ") && !message.starts_with("\tat ");
-        let is_fault = is_trace || hangs(tag, message);
+        let is_fault = is_trace || hangs(tag, message, time);
         is_fault && !allowed.iter().any(|a| message.contains(a) || tag.contains(a))
     });
-    found.map(|(tag, message)| format!("the log has an exception: {tag}: {message}"))
+    found.map(|(tag, message, _)| format!("the log has an exception: {tag}: {message}"))
 }
 
 /// All events as text.
@@ -158,6 +169,7 @@ mod tests {
             line("App", "java.io.IOException: no\n\tat a.b"),
         ];
         assert_eq!(missing(&events), ["a.B.c()V"]);
+        let exception = |events: &[Value], allowed: &[String]| exception(events, allowed, &Stops::default());
         assert!(exception(&events, &[]).unwrap().contains("App: java.io.IOException"));
         assert_eq!(exception(&events, &["java.io.IOException: no".into()]), None);
         assert_eq!(exception(&[line("App", "\tat a.b\n\tat a.c")], &[]), None);
@@ -166,6 +178,18 @@ mod tests {
         assert!(exception(&[start(200), hangs.clone()], &[]).is_some());
         assert_eq!(exception(&[hangs, start(14_000)], &[]), None);
         assert!(log(&events).ends_with("warn  App: java.io.IOException: no\n\tat a.b\n"));
+    }
+
+    #[test]
+    fn a_window_is_late_when_the_computer_stands_still() {
+        let message = "Failed to receive transaction ready in 1000ms. Marking";
+        let late =
+            [json!({ "event": "log", "tag": "SurfaceSyncGroup", "message": message, "time_ms": 50_000 })];
+        let with = |stops: &[(u64, u64)]| exception(&late, &[], &Stops::of(stops));
+        assert_eq!(with(&[(49_800, 4000)]), None);
+        assert_eq!(with(&[(51_000, 1500)]), None);
+        assert!(with(&[]).is_some());
+        assert!(with(&[(30_000, 9000), (49_900, 100), (58_000, 7000)]).is_some());
     }
 
     #[test]

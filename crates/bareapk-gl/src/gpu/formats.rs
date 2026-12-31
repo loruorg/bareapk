@@ -53,6 +53,7 @@ pub fn texture(f: F, features: wgpu::Features) -> T {
         F::Depth32Stencil8 => T::Depth24PlusStencil8,
         F::Stencil8 => T::Stencil8,
         F::Compressed(c) => compressed(c, false),
+        F::CompressedSrgb(c) => compressed(c, true),
     }
 }
 

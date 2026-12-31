@@ -456,9 +456,12 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
     missing,
     size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
     async start(options) {
-      const { apk, canvas, onProgress } = options;
+      const { apk, canvas } = options;
       options.signal.throwIfAborted();
       const turn = new AbortController();
+      let isTold = false;
+      // Files can still arrive when the page has shown why nothing starts.
+      const onProgress: typeof options.onProgress = (progress) => isTold || options.onProgress(progress);
       const signal = AbortSignal.any([options.signal, turn.signal]);
       turns.get(canvas)?.abort(new DOMException("another app starts in its place", "AbortError"));
       turns.set(canvas, turn);
@@ -497,6 +500,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
           (error) => running.fail(error),
         );
       } catch (error) {
+        isTold = true;
         crew.end();
         sound.stop();
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
@@ -507,6 +511,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
       signal.addEventListener("abort", stop, { once: true });
       const end = await Promise.race([running.first, running.ended]);
       signal.removeEventListener("abort", stop);
+      isTold = signal.aborted || end !== undefined;
       signal.throwIfAborted();
       if (end)
         throw end.by === "error" ? end.error : new EngineError("crash", "the app ended before its first picture");
