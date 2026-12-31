@@ -40,7 +40,7 @@ const PAUSE: Duration = Duration::from_micros(200);
 const HUGE: usize = 1 << 30;
 
 impl Memory {
-    /// Packs the private memory of the guest, which takes some milliseconds for each MB. Returns the bytes before and after, or
+    /// Packs the private memory of the guest. Returns the bytes before and after, or
     /// None when there was nothing to win.
     pub fn pack(&self) -> Option<(usize, usize)> {
         let state = self.state.lock();
