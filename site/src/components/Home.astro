@@ -254,6 +254,13 @@ const schema = [
       --k: clamp(0.66, tan(atan2(100svh - 10rem - clamp(2.5rem, 5.55vw, 6.4rem), 748px)), 1.05);
     }
   }
+  @media (min-width: 60.01rem) and (max-width: 76rem) {
+    .hero {
+      --beside: 2rem;
+      grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
+      gap: 0 2rem;
+    }
+  }
   @media (min-width: 60.01rem) and (max-height: 50rem) {
     .pitch {
       padding-top: 3rem;
