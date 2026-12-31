@@ -11,10 +11,10 @@ Website and documentation: [bareapk.com](https://bareapk.com)
 ## Install
 
 ```sh
-npm install -g bareapk
+pip install bareapk
 ```
 
-`pip install bareapk` and `cargo install --locked bareapk` give you the same program. The [releases](https://github.com/loruorg/bareapk/releases)
+`cargo install --locked bareapk` gives you the same program. The [releases](https://github.com/loruorg/bareapk/releases)
 have it as a download for macOS, Windows and Linux, each for x86-64 and arm64.
 
 ## Open your first app
@@ -29,18 +29,16 @@ bareapk run com.sidhant.pipes_22.apk
 
 ## Use apps from a program
 
-```js
-import { Runtime } from "bareapk";
+```python
+from bareapk import Runtime
 
-const runtime = new Runtime();
-const app = await runtime.start("notes.apk");
-await app.tap("text=New note");
-await app.typeText("Buy guavas");
-const png = await app.screenshot();
-await runtime.close();
+with Runtime() as runtime, runtime.start("notes.apk") as app:
+    app.tap("text=New note")
+    app.type_text("Buy guavas")
+    open("notes.png", "wb").write(app.screenshot())
 ```
 
-[The other languages](https://bareapk.com/docs/languages) are Python, Rust, Go, Java, Kotlin, C#, Ruby and C. There is also an
+[The other languages](https://bareapk.com/docs/languages) are JavaScript, Rust, Go, Java, Kotlin, C#, Ruby and C. There is also an
 [HTTP API](https://bareapk.com/docs/http-api), an [MCP server](https://bareapk.com/docs/mcp) for AI clients, and a connection for
 [adb and Android Studio](https://bareapk.com/docs/adb).
 
