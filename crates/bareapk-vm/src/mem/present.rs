@@ -3,20 +3,11 @@
 use std::io;
 use std::path::PathBuf;
 
-use super::sys;
-
 /// True if this system tells which pages are there.
 pub const KNOWS: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
-/// The state of a page of a mapped file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page {
-    Absent,
-    /// All processes that map the file share it.
-    Shared,
-    /// This process has written to it.
-    Own,
-}
+/// The state of a page of a mapped file. None if the process does not have it, and else if it has written to it.
+pub type Page = Option<bool>;
 
 /// The file that this code is in: the program, or a library of another one.
 pub struct Program {
@@ -30,6 +21,8 @@ pub struct Program {
 pub fn pages(start: usize, len: usize) -> io::Result<Vec<Page>> {
     use std::io::{Read, Seek, SeekFrom};
 
+    use super::sys;
+
     // A word for each page. These bits are for everybody, and the place in the memory of the computer is not.
     const PRESENT: u64 = 1 << 63;
     const OF_FILE: u64 = 1 << 61;
@@ -38,11 +31,7 @@ pub fn pages(start: usize, len: usize) -> io::Result<Vec<Page>> {
     let mut file = std::fs::File::open("/proc/self/pagemap")?;
     file.seek(SeekFrom::Start((start / size * 8) as u64))?;
     file.read_exact(bytemuck::cast_slice_mut(&mut words))?;
-    let state = |word: u64| match (word & PRESENT != 0, word & OF_FILE != 0) {
-        (false, _) => Page::Absent,
-        (true, true) => Page::Shared,
-        (true, false) => Page::Own,
-    };
+    let state = |word: u64| (word & PRESENT != 0).then_some(word & OF_FILE == 0);
     Ok(words.into_iter().map(state).collect())
 }
 
@@ -128,6 +117,7 @@ pub unsafe fn bring_own(p: *mut u8, len: usize) {
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;
+    use crate::mem::sys;
 
     #[test]
     fn rows_of_the_table_of_mappings() {
@@ -154,12 +144,12 @@ mod tests {
         assert_ne!(p, libc::MAP_FAILED);
         let p = p.cast::<u8>();
         let state = || pages(p as usize, PAGES * size).unwrap();
-        assert!(state().iter().all(|s| *s == Page::Absent));
+        assert!(state().iter().all(Option::is_none));
         // SAFETY: the parts lie in the mapping, and this thread is its only user.
         unsafe {
             bring_own(p, size);
             bring(p.add(size), size);
-            assert_eq!(state()[..2], [Page::Own, Page::Shared]);
+            assert_eq!(state()[..2], [Some(true), Some(false)]);
             assert_eq!(std::slice::from_raw_parts(p, 4), b"\x7fELF");
             libc::munmap(p.cast(), PAGES * size);
         }
