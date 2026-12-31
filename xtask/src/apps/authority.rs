@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use md5::{Digest, Md5};
 use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
 use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
@@ -108,6 +109,16 @@ fn certificate(
     Ok(element(SEQUENCE, &[&body, &algorithm, &element(BIT_STRING, &[&[0], signature.as_bytes()])]))
 }
 
+/// A certificate as text, which is what the files of Android have. An app with a TLS library of its own reads nothing else.
+fn pem(certificate: &[u8]) -> String {
+    let mut text = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in STANDARD.encode(certificate).as_bytes().chunks(64) {
+        text.extend(line.iter().map(|b| *b as char));
+        text.push('\n');
+    }
+    text + "-----END CERTIFICATE-----\n"
+}
+
 impl Authority {
     pub fn new() -> Result<Self, String> {
         let key = new_key()?;
@@ -148,13 +159,14 @@ impl Authority {
             std::fs::remove_dir_all(to).map_err(fail(to))?;
         }
         link_all(from, to).map_err(fail(to))?;
+        let text = pem(&self.own);
         // Android finds a certificate by this number of the name of its owner.
         let sum = Md5::digest(name(NAME));
         let number = u32::from_le_bytes([sum[0], sum[1], sum[2], sum[3]]);
         for folder in [CERTIFICATES, FOR_PAGES].map(|name| to.join(name)) {
             let file = folder.join(format!("{number:08x}.0"));
             std::fs::create_dir_all(&folder)
-                .and_then(|()| std::fs::write(&file, &self.own))
+                .and_then(|()| std::fs::write(&file, &text))
                 .map_err(fail(&file))?;
         }
         Ok(())
@@ -199,7 +211,12 @@ mod tests {
         std::fs::write(from.join("image.json"), "{}").unwrap();
         authority.platform(&from, &to).unwrap();
         assert_eq!(std::fs::read(to.join("image.json")).unwrap(), b"{}");
-        assert_eq!(std::fs::read_dir(to.join(CERTIFICATES)).unwrap().count(), 1);
+        let made: Vec<_> = std::fs::read_dir(to.join(CERTIFICATES)).unwrap().map(|f| f.unwrap().path()).collect();
+        assert_eq!(made.len(), 1);
+        let text = std::fs::read_to_string(&made[0]).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!((lines[0], lines[lines.len() - 1]), ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"));
+        assert_eq!(STANDARD.decode(lines[1..lines.len() - 1].concat()).unwrap(), authority.own);
         assert_eq!(std::fs::read_dir(to.join(FOR_PAGES)).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(from.join(CERTIFICATES)).unwrap().count(), 0);
         std::fs::remove_dir_all(&folder).unwrap();
