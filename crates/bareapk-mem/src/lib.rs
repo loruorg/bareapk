@@ -46,6 +46,11 @@ pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};
 #[cfg(not(target_family = "wasm"))]
 pub use pages::{page_size, populate, populate_new};
+
+/// Nothing to do: a program of the web has all of its memory from the start.
+#[cfg(target_family = "wasm")]
+pub fn populate_new(_: &mut [u8]) {}
+
 #[cfg(not(target_family = "wasm"))]
 pub use rest::Rest;
 #[cfg(not(target_family = "wasm"))]

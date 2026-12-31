@@ -662,14 +662,31 @@ impl Method {
     /// table of the session.
     #[inline(always)]
     pub(crate) fn counter(&self) -> &'static AtomicU32 {
-        let at = if self.id < HEAP_START {
-            HEAT_START + (self.id - META_START) / METHOD_SIZE * 4
-        } else {
-            at::tables(self).counter_apart(self.id)
-        };
         // SAFETY: methods lie at least their size apart, so each has a word of its own, and the space makes the table usable
         // together with class data.
-        unsafe { &*at::address::<AtomicU32, _>(self, at) }
+        unsafe { &*self.counter_of(self.id) }
+    }
+
+    #[inline(always)]
+    fn counter_of(&self, id: u32) -> *const AtomicU32 {
+        let at = if id < HEAP_START {
+            HEAT_START + (id - META_START) / METHOD_SIZE * 4
+        } else {
+            at::tables(self).counter_apart(id)
+        };
+        at::address(self, at)
+    }
+
+    /// The counters of all methods of a class, in their order. This does not read the methods.
+    pub(crate) fn counters(methods: &'static [Method]) -> &'static [AtomicU32] {
+        let Some(first) = methods.first() else { return &[] };
+        // SAFETY: the number of a method is its place, and the methods of a class lie side by side, so their words do too.
+        unsafe { std::slice::from_raw_parts(first.counter_of(at::offset_of(first)), methods.len()) }
+    }
+
+    /// True if it runs bytecode, and neither native code nor Rust code that takes the place of the bytecode.
+    pub(crate) fn runs_bytecode(&self) -> bool {
+        self.code_off != 0 && !self.is_native() && self.native().is_none()
     }
 
     /// Notes that a subclass has another method in its place.

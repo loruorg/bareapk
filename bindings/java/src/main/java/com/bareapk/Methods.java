@@ -31,12 +31,12 @@ public abstract class Methods {
         }
     }
 
-    /** What an APK file is, without starting it: package, name, version, permissions and icon. */
+    /** What an APK file is, without starting it: package, name, version, permissions, signers and icon. */
     public AppPackage inspect(String apk) {
         return inspect(apk, new InspectOptions());
     }
 
-    /** What an APK file is, without starting it: package, name, version, permissions and icon. */
+    /** What an APK file is, without starting it: package, name, version, permissions, signers and icon. */
     public AppPackage inspect(String apk, InspectOptions options) {
         Map<String, Object> arguments = new LinkedHashMap<>();
         arguments.put("apk", apk);

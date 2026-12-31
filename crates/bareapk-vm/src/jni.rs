@@ -262,6 +262,11 @@ impl Env {
         }
     }
 
+    /// The method of a [number](Method::number), or None for a number of something else.
+    pub fn method_numbered(&self, number: u32) -> Option<&Method> {
+        self.method_at(self.base as u64 + u64::from(number))
+    }
+
     /// The field of a name that [`Field::address`] gave to C code, or None for a number that cannot be one.
     pub fn field_at(&self, address: u64) -> Option<&Field> {
         self.data_at(address)?;
