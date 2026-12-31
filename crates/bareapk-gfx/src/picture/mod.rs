@@ -14,6 +14,7 @@ mod isobmff;
 mod moving;
 mod pair;
 mod sample;
+#[cfg(feature = "heif")]
 mod sequence;
 mod target;
 mod yuv;

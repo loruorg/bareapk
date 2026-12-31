@@ -13,17 +13,21 @@ keywords = ["android", "framework", "binder", "services", "runtime"]
 categories = ["emulators"]
 
 [features]
-default = ["code", "discovery", "gl", "jit", "pages"]
+default = ["code", "discovery", "gl", "heif", "jit", "pages", "video"]
 # Machine code of apps: libraries and programs.
 code = ["dep:bareapk-native", "gl"]
 # Services on the local network.
 discovery = ["dep:mdns-sd"]
 # OpenGL ES. Its libraries for machine code are not a part of their own yet.
 gl = ["dep:bareapk-gl", "code"]
+# HEIF and AVIF pictures.
+heif = ["bareapk-gfx/heif"]
 # The compiler for Java code. The interpreter runs everything without it.
 jit = ["dep:bareapk-jit"]
 # Web pages.
 pages = ["dep:bareapk-web"]
+# Moving pictures: H.264, H.265, VP8, VP9 and AV1.
+video = ["bareapk-media/video"]
 
 [dependencies]
 bareapk-apk.workspace = true
