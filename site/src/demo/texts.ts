@@ -6,6 +6,9 @@ export const megabytes = (bytes: number) => {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)}\u00a0MB`;
 };
 
+export const readyText = (bytes: number) =>
+  `A real Android app, in this browser. ${megabytes(bytes)} to download before it starts, and nothing to install.`;
+
 const lacks: Record<Missing, string> = {
   webassembly: "WebAssembly",
   threads: "threads for WebAssembly",

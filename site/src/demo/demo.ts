@@ -1,6 +1,6 @@
 import { peek, type Stage } from "../peel/stage";
 import { type App, type Engine, EngineError, type Progress, type Session } from "./engine";
-import { errorText, megabytes, missingText } from "./texts";
+import { errorText, missingText, readyText } from "./texts";
 
 /** Part of the peel that the download takes off. The start takes the rest, and the first picture lets it fall. */
 const DOWNLOADED = 0.9;
@@ -96,7 +96,7 @@ export function mountDemo(
       case "ready":
         return state.again
           ? "Everything is here already, so nothing is downloaded again."
-          : `A real Android app, in this browser. ${megabytes(engine.size + own.size)} to download before it starts, and nothing to install.`;
+          : readyText(engine.size + own.size);
       case "missing":
         return state.text;
       case "download":
