@@ -13,10 +13,12 @@ mod es31;
 mod function;
 
 pub use args::{Args, Gl, Lent, Memory, Stop};
-#[cfg(feature = "draw")]
-use function::{Run, function};
+
+pub use crate::pixels::outside::Store;
 #[cfg(feature = "draw")]
 pub use function::{Function, find, functions};
+#[cfg(feature = "draw")]
+use function::{Run, function};
 
 /// Endings of functions that did the same in extensions before they were a part of the language.
 pub(crate) const ENDINGS: [&str; 6] = ["OES", "EXT", "KHR", "ANGLE", "NV", "ANDROID"];

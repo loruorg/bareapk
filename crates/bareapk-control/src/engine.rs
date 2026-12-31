@@ -29,6 +29,24 @@ pub struct WindowSize {
     pub density: u32,
 }
 
+/// A picture that the host has drawn by itself, because the calls of the app for OpenGL went there. All numbers are parts of the
+/// screen, from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnPicture {
+    /// The context that draws it.
+    pub context: u32,
+    /// The left edge.
+    pub left: f32,
+    /// The upper edge.
+    pub top: f32,
+    /// The part of the width.
+    pub width: f32,
+    /// The part of the height.
+    pub height: f32,
+    /// 1 for a picture that hides what is behind it.
+    pub opacity: f32,
+}
+
 /// What an engine needs from its surroundings.
 pub trait EngineHost: Send + Sync {
     /// Something happened. The call returns quickly.
@@ -61,6 +79,12 @@ pub trait EngineHost: Send + Sync {
     fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
         let _ = scene;
         false
+    }
+
+    /// Where the pictures of the host itself are, below the next picture that [`present`](Self::present) gets. That one lets
+    /// them through.
+    fn place_own(&self, pictures: &[OwnPicture]) {
+        let _ = pictures;
     }
 
     /// Counts a new picture whose pixels nobody wants, so that the engine need not put them together. False when somebody

@@ -434,7 +434,8 @@ impl Context {
 
     /// The address of a text that stays as long as the context.
     fn keep_text(&mut self, text: String) -> u64 {
-        let kept = self.texts.entry(text).or_insert_with_key(|t| CString::new(t.as_str()).unwrap_or_default());
+        let kept =
+            self.texts.entry(text).or_insert_with_key(|t| CString::new(t.as_str()).unwrap_or_default());
         kept.as_ptr() as u64
     }
 

@@ -19,7 +19,8 @@ impl Remote {
         egl.initialize(DISPLAY).expect("a display");
         let configs = egl.choose_config(DISPLAY, &[(0x3024, 8), (0x3021, 8), (0x3025, 24), (0x3026, 8)]);
         let config = configs.expect("configurations")[0];
-        let context = egl.create_context(DISPLAY, config, 0, &[(CONTEXT_CLIENT_VERSION, 2)]).expect("a context");
+        let context =
+            egl.create_context(DISPLAY, config, 0, &[(CONTEXT_CLIENT_VERSION, 2)]).expect("a context");
         // A surface in memory, which has the size of the window that the scenes expect.
         let surface = size.map_or(0, |(width, height)| {
             let wishes = [(0x3057, width as i32), (0x3056, height as i32)];

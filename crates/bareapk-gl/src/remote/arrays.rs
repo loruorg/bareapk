@@ -117,8 +117,7 @@ impl Arrays {
         }
         let step = if stride == 0 { each } else { stride };
         let (address, room) = (a.address(last), a.room(last));
-        self.now().clients[index] =
-            Some(Client { size, ty, normalized, integer, step, each, address, room });
+        self.now().clients[index] = Some(Client { size, ty, normalized, integer, step, each, address, room });
         Ok(false)
     }
 

@@ -10,8 +10,8 @@ use crate::device::{Kind, Region};
 use crate::gl;
 use crate::limits;
 use crate::pixels::convert::{self, Outside};
-pub use crate::pixels::outside::strides;
 use crate::pixels::format::{self, Base, Class, Compressed, Format, Internal};
+pub use crate::pixels::outside::strides;
 use crate::pixels::unpack;
 
 /// Checks the words for the pixels of the app.

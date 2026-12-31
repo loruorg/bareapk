@@ -210,10 +210,7 @@ fn messages_and_names_are_kept() {
     gl!(app, glEnable(DEBUG_OUTPUT));
     gl!(app, glEnable(0));
     gl!(app, glPushDebugGroup(APPLICATION, 7, -1, c"part"));
-    assert_eq!(
-        (app.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)),
-        (0x500, 2, 2)
-    );
+    assert_eq!((app.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)), (0x500, 2, 2));
     let (mut kinds, mut ids, mut lengths, mut text) = ([0u32; 4], [0u32; 4], [0i32; 4], [0u8; 64]);
     let count = gl!(app, glGetDebugMessageLog(4, 64, 0, &mut kinds, &mut ids, 0, &mut lengths, &mut text));
     assert_eq!((count, kinds[0], kinds[1], ids[1]), (2, 0x824c, PUSH_GROUP, 7));

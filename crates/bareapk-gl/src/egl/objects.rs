@@ -129,6 +129,13 @@ impl Egl {
         self.images.0.lock().remove(&image).map(drop).ok_or(egl::BAD_PARAMETER)
     }
 
+    /// Waits until the device has done all calls of this thread.
+    pub fn finish_calls(&self) {
+        if let Some(fence) = self.with_context(|c| c.device().fence()) {
+            fence.wait(1_000_000_000);
+        }
+    }
+
     /// `attributes` are those of the app, and `unknown` is the error for another kind.
     pub fn create_sync(&self, display: u64, kind: i32, attributes: &[(i32, i32)], unknown: i32) -> Done<u64> {
         self.check(display)?;

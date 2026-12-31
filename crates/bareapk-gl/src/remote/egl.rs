@@ -1,7 +1,7 @@
 //! EGL over a page that draws. Configurations, names and errors are the same as for a device in this program.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -46,6 +46,7 @@ pub struct Egl {
     users: Mutex<u32>,
     contexts: Mutex<HashMap<u64, Arc<Slot>>>,
     surfaces: Mutex<HashMap<u64, Arc<Surface>>>,
+    syncs: Mutex<HashSet<u64>>,
     next: AtomicU32,
 }
 
@@ -133,6 +134,7 @@ impl Egl {
             users: Mutex::default(),
             contexts: Mutex::default(),
             surfaces: Mutex::default(),
+            syncs: Mutex::default(),
             next: AtomicU32::new(1),
         }
     }
@@ -436,6 +438,62 @@ impl Egl {
     /// Waits until the page has done all calls of this thread.
     pub fn finish_calls(&self) {
         self.with_context(|c| c.stream.finish());
+    }
+
+    /// `attributes` are those of the app, and `unknown` is the error for another kind. All calls are done before this returns,
+    /// so nobody waits for the object later.
+    pub fn create_sync(&self, display: u64, kind: i32, attributes: &[(i32, i32)], unknown: i32) -> Done<u64> {
+        self.check(display)?;
+        if kind != egl::SYNC_FENCE {
+            return Err(unknown);
+        }
+        if !attributes.is_empty() {
+            return Err(egl::BAD_ATTRIBUTE);
+        }
+        self.with_context(|c| c.stream.finish()).ok_or(egl::BAD_MATCH)?;
+        let name = u64::from(self.next());
+        self.syncs.lock().insert(name);
+        Ok(name)
+    }
+
+    pub fn destroy_sync(&self, display: u64, sync: u64) -> Done<()> {
+        self.check(display)?;
+        if self.syncs.lock().remove(&sync) { Ok(()) } else { Err(egl::BAD_PARAMETER) }
+    }
+
+    fn check_sync(&self, display: u64, sync: u64) -> Done<()> {
+        self.check(display)?;
+        if self.syncs.lock().contains(&sync) { Ok(()) } else { Err(egl::BAD_PARAMETER) }
+    }
+
+    pub fn wait_on_card(&self, display: u64, sync: u64, flags: i32) -> Done<()> {
+        self.check_sync(display, sync)?;
+        if flags == 0 { Ok(()) } else { Err(egl::BAD_PARAMETER) }
+    }
+
+    pub fn wait_sync(&self, display: u64, sync: u64, _nanos: u64) -> Done<i32> {
+        self.check_sync(display, sync).map(|()| egl::CONDITION_SATISFIED)
+    }
+
+    pub fn sync_attribute(&self, display: u64, sync: u64, what: i32) -> Done<i32> {
+        self.check_sync(display, sync)?;
+        Ok(match what {
+            egl::SYNC_TYPE => egl::SYNC_FENCE,
+            egl::SYNC_CONDITION => egl::SYNC_PRIOR_COMMANDS_COMPLETE,
+            egl::SYNC_STATUS => egl::SIGNALED,
+            _ => return Err(egl::BAD_ATTRIBUTE),
+        })
+    }
+
+    /// Pictures of one context cannot go to another one.
+    pub fn create_image(&self, display: u64, _context: u64, _target: i32, _buffer: u64) -> Done<u64> {
+        self.check(display)?;
+        Err(egl::BAD_PARAMETER)
+    }
+
+    pub fn destroy_image(&self, display: u64, _image: u64) -> Done<()> {
+        self.check(display)?;
+        Err(egl::BAD_PARAMETER)
     }
 
     /// Works with the context of this thread.

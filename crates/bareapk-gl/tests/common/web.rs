@@ -41,3 +41,8 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
     scene(&mut app);
     app.check();
 }
+
+/// A scene that WebGL cannot have. The test says why.
+pub fn on_devices(_: u32, _: impl Fn(&mut App)) {
+    eprintln!("WebGL has no equal for this scene, so it does not run");
+}

@@ -4,14 +4,15 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::{Arc, OnceLock};
 
-use bareapk_gl::api::{self, Args, Function};
+use bareapk_gl::api::{self, Args, Function, Lent, Memory, Stop};
 use bareapk_gl::egl::{DISPLAY, Done, Stopped, constants as egl};
-use bareapk_native::{Exit, Loan, Thread, user};
+use bareapk_gl::gl::OUT_OF_MEMORY;
+use bareapk_native::{Exit, Loan, Process, Thread, user};
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
 use super::window::SurfaceWindow;
-use super::{AppMemory, Gl, of};
+use super::{Gl, JavaMemory, of};
 use crate::guest;
 
 type Answer = Result<u64, Exit>;
@@ -19,11 +20,55 @@ type EglFunction = fn(&Gl, &mut Thread) -> Answer;
 
 /// What guest code has addresses of.
 #[derive(Default)]
-pub(super) struct Tables {
+struct Tables {
     /// Functions that `eglGetProcAddress` has given, by their names.
     functions: Mutex<HashMap<String, u64>>,
     /// Texts with the zero that C wants.
     texts: Mutex<HashMap<&'static str, Loan>>,
+}
+
+/// Memory of the app for calls from machine code.
+struct GuestMemory {
+    /// Bytes of an address.
+    word: usize,
+    /// Gives memory to machine code that does not see all of this program.
+    lender: Option<Arc<Process>>,
+}
+
+struct Lease(Loan);
+
+impl Lent for Lease {
+    fn address(&self) -> u64 {
+        self.0.address()
+    }
+
+    fn read(&self) -> Option<Vec<u8>> {
+        self.0.read().ok()
+    }
+}
+
+impl Memory for GuestMemory {
+    fn read(&self, at: u64, len: usize) -> Option<&[u8]> {
+        JavaMemory.read(at, len)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Option<()> {
+        JavaMemory.write(at, bytes)
+    }
+
+    fn text(&self, at: u64) -> Option<Vec<u8>> {
+        JavaMemory.text(at)
+    }
+
+    fn word(&self) -> usize {
+        self.word
+    }
+
+    fn lend(&self, bytes: &[u8]) -> Result<Option<Box<dyn Lent>>, Stop> {
+        let Some(process) = &self.lender else { return Ok(None) };
+        let lent = process.lend(bytes.to_vec()).map_err(|_| Stop::Error(OUT_OF_MEMORY))?;
+        Ok(Some(Box::new(Lease(lent))))
+    }
 }
 
 /// No library of the platform has more functions of OpenGL.
@@ -84,7 +129,8 @@ fn call(gl: &Gl, function: &'static Function, t: &mut Thread) -> Result<(), Exit
         *value = read.map_err(|at| fault(function.name, format!("no arguments at {at:#x}")))?;
     }
     // An app with 64 bits sees all memory of this program.
-    let memory = AppMemory { word: t.abi().word() as usize, lender: (!is_wide).then(|| t.process().clone()) };
+    let memory =
+        GuestMemory { word: t.abi().word() as usize, lender: (!is_wide).then(|| t.process().clone()) };
     let args = Args::new(&values[..function.args.len()], &[], &memory);
     let result = gl.egl.call(function, &args);
     tell_app(gl, t)?;
@@ -192,7 +238,8 @@ fn create_window(gl: &Gl, t: &mut Thread, wide: bool) -> Answer {
         return Ok(0);
     };
     let wishes = attributes(t, 3, wide);
-    let window = Arc::new(SurfaceWindow::new(window.target.clone(), Some(window), &session));
+    let shown = SurfaceWindow::new(window.target.clone(), &session).with_size(move || window.size());
+    let window = Arc::new(shown);
     let made = gl.egl.create_window_surface(t.argument(0), t.argument(1) as i32, window, &wishes);
     Ok(gl.egl.answer(made))
 }
@@ -227,7 +274,9 @@ fn query_string(gl: &Gl, t: &mut Thread) -> Answer {
     if !known {
         return Ok(0);
     }
-    let mut texts = gl.guest.texts.lock();
+    let Some(vm) = gl.vm.upgrade() else { return Ok(0) };
+    let tables = vm.extension::<Tables>();
+    let mut texts = tables.texts.lock();
     let text = match texts.entry(text) {
         Entry::Occupied(known) => known.into_mut(),
         Entry::Vacant(place) => {
@@ -244,10 +293,11 @@ fn query_string(gl: &Gl, t: &mut Thread) -> Answer {
 fn address(gl: &Gl, t: &mut Thread) -> Answer {
     let Ok(name) = user::text(t.argument(0)) else { return Ok(0) };
     let name = String::from_utf8_lossy(&name).into_owned();
-    if let Some(known) = gl.guest.functions.lock().get(&name) {
+    let Some(vm) = gl.vm.upgrade() else { return Ok(0) };
+    let tables = vm.extension::<Tables>();
+    if let Some(known) = tables.functions.lock().get(&name) {
         return Ok(*known);
     }
-    let Some(vm) = gl.vm.upgrade() else { return Ok(0) };
     let own = of(&vm);
     let made = if let Some(f) = find(&name) {
         t.process().add_function(Box::new(move |t| {
@@ -262,7 +312,7 @@ fn address(gl: &Gl, t: &mut Thread) -> Answer {
         return Ok(0);
     };
     let Ok(made) = made else { return Ok(0) };
-    gl.guest.functions.lock().insert(name, made);
+    tables.functions.lock().insert(name, made);
     Ok(made)
 }
 

@@ -196,14 +196,18 @@ impl Inner {
                 assert_eq!(count as usize, room);
                 let from = self.call("glMapBufferRange", &[target, first, count, MAP_READ_BIT.into()], &[]);
                 // SAFETY: the buffer has this many bytes, and the caller has room for them.
-                unsafe { std::ptr::copy_nonoverlapping(from as usize as *const u8, at as usize as *mut u8, room) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(from as usize as *const u8, at as usize as *mut u8, room)
+                };
                 self.call("glUnmapBuffer", &[target], &[])
             }
             "textOf" => {
-                let text = if words.next() == 0 { "test".into() } else { self.context.extensions().join(" ") };
+                let text =
+                    if words.next() == 0 { "test".into() } else { self.context.extensions().join(" ") };
                 let room = words.next() as usize;
                 let (length, to) = (words.behind(), words.behind());
-                let (Behind::Address { at: length, .. }, Behind::Address { at: to, .. }) = (length, to) else {
+                let (Behind::Address { at: length, .. }, Behind::Address { at: to, .. }) = (length, to)
+                else {
                     panic!("room for the text")
                 };
                 let count = text.len().min(room);
@@ -257,7 +261,8 @@ impl Inner {
                         bytes.push(0);
                         // Numbers lie at a multiple of four.
                         let mut aligned = vec![0u32; bytes.len().div_ceil(4)];
-                        bytemuck::cast_slice_mut::<u32, u8>(&mut aligned)[..bytes.len()].copy_from_slice(&bytes);
+                        bytemuck::cast_slice_mut::<u32, u8>(&mut aligned)[..bytes.len()]
+                            .copy_from_slice(&bytes);
                         kept.push(aligned);
                         kept.last().map_or(0, |b| b.as_ptr() as u64)
                     }

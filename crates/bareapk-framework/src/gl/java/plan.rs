@@ -6,11 +6,12 @@
 use std::ffi::CString;
 use std::sync::Arc;
 
-use bareapk_gl::api::{self, Args, Function};
+use bareapk_gl::api::{Args, Memory};
 use bareapk_gl::egl::Stopped;
 use bareapk_vm::{Env, NativeCode, Ref, Thrown};
 
-use super::super::{Gl, JAVA_MEMORY};
+use super::super::calls::{self, Function};
+use super::super::{Gl, JavaMemory};
 use crate::natives::graphics::streams::BufferPart;
 use crate::raw::Words;
 
@@ -253,7 +254,7 @@ impl Plan {
         {
             self.keep(env, gl, buffer, values[0] as u32);
         }
-        let run = || gl.egl.call(self.function, &Args::new(&values[..count], &rooms[..count], &JAVA_MEMORY));
+        let run = || gl.egl.call(self.function, &Args::new(&values[..count], &rooms[..count], &JavaMemory));
         let done = if self.short { run() } else { env.blocking(run) };
         drop((texts, addresses));
         let value = match done {
@@ -277,7 +278,7 @@ impl Plan {
                 room.truncate(length.max(0) as usize);
                 env.new_string(&String::from_utf8_lossy(&room))?.offset().into()
             }
-            Out::Constant => match bareapk_gl::api::Memory::text(&JAVA_MEMORY, value) {
+            Out::Constant => match JavaMemory.text(value) {
                 Some(text) if value != 0 => env.new_string(&String::from_utf8_lossy(&text))?.offset().into(),
                 _ => 0,
             },
@@ -365,8 +366,8 @@ fn block_name(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Result<u64, Thrown> 
     let (text, text_room) = BufferPart::new(env, words.object())?.place();
     let values = [program, index, text_room as u64, length, text];
     let rooms = [usize::MAX, usize::MAX, usize::MAX, length_room, text_room];
-    if let Some(function) = api::find("glGetActiveUniformBlockName")
-        && let Err(Stopped::Fault { .. }) = gl.egl.call(function, &Args::new(&values, &rooms, &JAVA_MEMORY))
+    if let Some(function) = calls::find("glGetActiveUniformBlockName")
+        && let Err(Stopped::Fault { .. }) = gl.egl.call(function, &Args::new(&values, &rooms, &JavaMemory))
     {
         return Err(env.throw_argument("a buffer is too small"));
     }
@@ -378,10 +379,8 @@ fn mapped_buffer(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Result<u64, Throw
     let (target, what) = (words.int() as u64, words.int() as u64);
     let (mut address, mut length) = (0u64, 0i64);
     let ask = |name: &str, what: u64, to: u64| {
-        let function = api::find(name)?;
-        gl.egl
-            .call(function, &Args::new(&[target, what, to], &[usize::MAX, usize::MAX, 8], &JAVA_MEMORY))
-            .ok()
+        let function = calls::find(name)?;
+        gl.egl.call(function, &Args::new(&[target, what, to], &[usize::MAX, usize::MAX, 8], &JavaMemory)).ok()
     };
     ask("glGetBufferPointerv", what, &raw mut address as u64);
     ask("glGetBufferParameteri64v", u64::from(bareapk_gl::gl::BUFFER_MAP_LENGTH), &raw mut length as u64);
@@ -417,7 +416,7 @@ pub(super) fn find(name: &str, descriptor: &str, is_static: bool, gl: &Arc<Gl>) 
     let name = name.trim_start_matches('_');
     // These also get the number of elements behind the address, which the buffer itself knows.
     let (name, has_limit) = name.strip_suffix("Bounds").map_or((name, false), |n| (n, true));
-    let plan = Plan::new(api::find(name)?, descriptor, has_limit)?;
+    let plan = Plan::new(calls::find(name)?, descriptor, has_limit)?;
     Some(NativeCode::raw(move |env, _, words| plan.call(env, &gl, &mut Words::new(&words[skip..]))))
 }
 
@@ -426,7 +425,7 @@ mod tests {
     use super::*;
 
     fn steps(name: &str, descriptor: &str) -> Vec<Step> {
-        Plan::new(api::find(name).unwrap(), descriptor, false).unwrap().steps
+        Plan::new(calls::find(name).unwrap(), descriptor, false).unwrap().steps
     }
 
     #[test]
@@ -443,7 +442,7 @@ mod tests {
             steps("glGetUniformIndices", "(I[Ljava/lang/String;Ljava/nio/IntBuffer;)V"),
             [Int, Texts, Buffer]
         );
-        let f = api::find("glVertexPointer").unwrap();
+        let f = calls::find("glVertexPointer").unwrap();
         let plan = Plan::new(f, "(IIILjava/nio/Buffer;I)V", true).unwrap();
         assert_eq!(plan.steps, [Int, Int, Int, Buffer, Unused]);
         assert!(plan.keeps && Plan::new(f, "(II)V", false).is_none());

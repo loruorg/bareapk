@@ -18,8 +18,10 @@ default = ["code", "discovery", "gl", "heif", "jit", "pages", "video"]
 code = ["dep:bareapk-native", "gl"]
 # Services on the local network.
 discovery = ["dep:mdns-sd"]
-# OpenGL ES. Its libraries for machine code are not a part of their own yet.
-gl = ["dep:bareapk-gl", "code"]
+# OpenGL ES, drawn in this program.
+gl = ["dep:bareapk-gl", "bareapk-gl/draw"]
+# OpenGL ES for a host that draws by itself, such as a web page. It counts only without `gl`.
+gl-remote = ["dep:bareapk-gl"]
 # HEIF and AVIF pictures.
 heif = ["bareapk-gfx/heif"]
 # The compiler for Java code. The interpreter runs everything without it.

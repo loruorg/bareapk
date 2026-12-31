@@ -24,12 +24,12 @@ use bareapk_gl::context::Context;
 
 #[cfg(feature = "draw")]
 #[allow(unused_imports)] // Each test uses a part of them.
-pub use here::{card, everywhere};
+pub use here::{card, everywhere, everywhere as on_devices};
 #[cfg(feature = "draw")]
 use page::Painter;
 use remote::Remote;
 #[cfg(not(feature = "draw"))]
-pub use web::everywhere;
+pub use web::{everywhere, on_devices};
 
 /// All memory of the test.
 struct Everything;

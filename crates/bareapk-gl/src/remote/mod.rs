@@ -17,5 +17,3 @@ pub use context::Context;
 pub use egl::{Egl, Frame, Window};
 pub use functions::{Function, find};
 pub use stream::{HEAD, Page};
-
-pub use crate::pixels::outside::Store;

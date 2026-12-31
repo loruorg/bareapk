@@ -16,7 +16,8 @@ pub(crate) struct ContextWish {
 impl ContextWish {
     pub fn new(attributes: &[(i32, i32)]) -> Done<Self> {
         let (mut major, mut minor) = (1, 0);
-        let mut wish = Self { client_version: 1, debug: false, robust: false, reset: egl::NO_RESET_NOTIFICATION };
+        let mut wish =
+            Self { client_version: 1, debug: false, robust: false, reset: egl::NO_RESET_NOTIFICATION };
         for (what, value) in attributes {
             match *what {
                 egl::CONTEXT_MAJOR_VERSION => major = *value,
@@ -92,7 +93,9 @@ pub(crate) fn text(
 ) -> Done<&'static str> {
     // Without a display, only the extensions of the client can be asked for.
     if display == 0 && what == egl::EXTENSIONS {
-        return Ok("EGL_EXT_client_extensions EGL_KHR_platform_android EGL_KHR_client_get_all_proc_addresses");
+        return Ok(
+            "EGL_EXT_client_extensions EGL_KHR_platform_android EGL_KHR_client_get_all_proc_addresses",
+        );
     }
     check()?;
     Ok(match what {

@@ -241,8 +241,7 @@ impl Egl {
         let config = config::find(config).ok_or(egl::BAD_CONFIG)?;
         wishes::check_window(attributes)?;
         // A window has one surface at a time.
-        let same =
-            |s: &Arc<Surface>| matches!(&s.place, Place::Window(w) if w.number() == window.number());
+        let same = |s: &Arc<Surface>| matches!(&s.place, Place::Window(w) if w.number() == window.number());
         if self.surfaces.lock().values().any(same) {
             return Err(egl::BAD_ALLOC);
         }

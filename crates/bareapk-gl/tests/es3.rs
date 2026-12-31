@@ -3,7 +3,7 @@
 mod common;
 
 use common::words::*;
-use common::{App, BLACK, BLUE, GREEN, RED as R, WHITE, everywhere};
+use common::{App, BLACK, BLUE, GREEN, RED as R, WHITE, everywhere, on_devices};
 
 const HEAD: &str = "#version 300 es\nprecision highp float; precision highp int;\n";
 const SQUARE: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
@@ -312,7 +312,8 @@ fn a_compute_shader_fills_a_buffer() {
 fn outputs_of_vertices_go_to_a_buffer() {
     const FEEDBACK: u32 = 0x8c8e;
     const DISCARD: u32 = 0x8c89;
-    everywhere(30, |app| {
+    // WebGL tells the answer of a query only after the frame.
+    on_devices(30, |app| {
         let program = gl!(app, glCreateProgram()) as u32;
         let vertex = "#version 300 es\nin vec2 at; out vec3 twice; flat out int number; void main() {\n\
             twice = vec3(at * 2.0, gl_VertexID); number = gl_VertexID * 10 + gl_InstanceID; gl_Position = vec4(at, 0, 1); }";

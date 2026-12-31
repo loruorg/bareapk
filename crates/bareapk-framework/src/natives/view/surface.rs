@@ -108,7 +108,7 @@ pub(crate) fn layer_of(env: &Env, control: Ref) -> Result<Arc<Layer>, Thrown> {
 pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
-    screen: Arc<Screen>,
+    pub(crate) screen: Arc<Screen>,
     /// How many `nativeRelease` calls are still to come. A locked canvas counts too.
     holders: Arc<AtomicUsize>,
 }
@@ -302,7 +302,7 @@ impl Target {
         ((last.width, last.height) == (width, height) && Arc::strong_count(&last) <= 2).then_some(last)
     }
 
-    fn count(&self) {
+    pub(crate) fn count(&self) {
         self.layer.state.lock().frames += 1;
         if let Some(quiet) = self.screen.quiet.get() {
             quiet.frame();
