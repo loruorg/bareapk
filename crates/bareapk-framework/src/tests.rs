@@ -14,6 +14,7 @@ use crate::app::{Chosen, InstalledApp};
 use crate::device::Device;
 use crate::image::Image;
 use crate::java;
+use crate::made::Made;
 use crate::session::Session;
 
 struct Silent;
@@ -36,8 +37,9 @@ pub(crate) fn runtime() -> Option<Attached> {
     let folder = Image::open(&options.image).unwrap();
     let device = Device::new(&options, folder.api);
     let config = device.state().config(folder.api);
-    let chosen = Chosen::open(&options.apks, &profile, &folder, &config).unwrap();
-    let app = InstalledApp::install(chosen, &options.apks, &profile, &folder, &config, true).unwrap();
+    let made = Made::in_profile(&profile);
+    let chosen = Chosen::open(&options.apks, &made.path, &folder, &config).unwrap();
+    let app = InstalledApp::install(chosen, &options.apks, &profile, made, &folder, &config, true).unwrap();
     let fonts = HostFolder::read_only(PathBuf::from(&image).join("fonts"));
     let os = bareapk_vm::plain_os(image.as_ref(), vec![Mount::host("/system/fonts", fonts)]).unwrap();
     let session = Session::new(
