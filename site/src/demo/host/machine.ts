@@ -165,7 +165,7 @@ export class Machine {
         return;
       case "grow":
         // One message can stand for several threads, and some of them have found a worker by now.
-        while (this.#end && Atomics.load(this.#words, word.waiting) > this.#free()) this.#grow();
+        while (this.#end && this.#free() < 0) this.#grow();
         return;
       case "load":
         void this.#load(message.file);
@@ -179,10 +179,10 @@ export class Machine {
     }
   }
 
-  /** Workers that can take a thread, with those that are still on their way. */
+  /** Workers that nobody needs, with those that are still on their way. Below zero, so many are missing. */
   #free(): number {
     const begins = this.#hands.length - Atomics.load(this.#words, word.begun);
-    return Atomics.load(this.#words, word.idle) + begins;
+    return Atomics.load(this.#words, word.free) + begins;
   }
 
   async #load(index: number): Promise<void> {
