@@ -117,8 +117,14 @@ impl Runtime {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
             Err(_) => {
-                self.session.log_error("ActivityManager", &format!("ANR in {}\n{}", self.session.process, self.threads()));
-                Err(Failure::new(FailureKind::Timeout, "the main thread of the app does not answer, its log says why"))
+                self.session.log_error(
+                    "ActivityManager",
+                    &format!("ANR in {}\n{}", self.session.process, self.threads()),
+                );
+                Err(Failure::new(
+                    FailureKind::Timeout,
+                    "the main thread of the app does not answer, its log says why",
+                ))
             }
         }
     }
