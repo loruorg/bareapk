@@ -191,14 +191,27 @@ fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_write(file, bytes, at)
 }
 
+/// Other systems have only a position that all threads with the file share, so one of them works at a time.
 #[cfg(not(any(unix, windows)))]
-fn read_at(_: &std::fs::File, _: u64, _: &mut [u8]) -> io::Result<usize> {
-    Err(ErrorKind::Unsupported.into())
+fn with_position<T>(
+    mut file: &std::fs::File,
+    at: u64,
+    work: impl FnOnce(&mut &std::fs::File) -> io::Result<T>,
+) -> io::Result<T> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    io::Seek::seek(&mut file, io::SeekFrom::Start(at))?;
+    work(&mut file)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn write_at(_: &std::fs::File, _: u64, _: &[u8]) -> io::Result<usize> {
-    Err(ErrorKind::Unsupported.into())
+fn read_at(file: &std::fs::File, at: u64, buffer: &mut [u8]) -> io::Result<usize> {
+    with_position(file, at, |file| io::Read::read(file, buffer))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> io::Result<usize> {
+    with_position(file, at, |file| io::Write::write(file, bytes))
 }
 
 /// Numbers without a pattern, for salts, `random()` and `randomblob`. They keep no secrets.
