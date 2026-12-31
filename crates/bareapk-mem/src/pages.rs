@@ -156,3 +156,20 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
         unsafe { std::ptr::write_bytes(p, 0, len) };
     }
 }
+
+/// Makes bytes zero that belong to the caller. Whole pages between them take no memory until somebody writes to them.
+pub fn empty(bytes: &mut [u8]) {
+    let (start, page) = (bytes.as_ptr() as usize, page_size());
+    let from = (start.next_multiple_of(page) - start).min(bytes.len());
+    let len = (bytes.len() - from) / page * page;
+    bytes[..from].fill(0);
+    bytes[from + len..].fill(0);
+    let pages = &mut bytes[from..from + len];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the pages are whole and borrowed, and an allocator has its memory from private mappings.
+    unsafe {
+        discard(pages.as_mut_ptr(), len);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pages.fill(0);
+}

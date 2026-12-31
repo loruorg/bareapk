@@ -55,7 +55,7 @@ struct Inner {
     /// In order. Those that are open again stay in the list until somebody can free their bytes, which a handler for faults
     /// cannot do.
     pieces: Vec<Piece>,
-    /// Room to unpack a piece. Its pages stay unused until somebody wakes up.
+    /// Room to unpack a piece.
     room: Option<Rooms>,
 }
 
@@ -375,6 +375,9 @@ impl Inner {
         }
         self.pieces.append(&mut new);
         self.pieces.sort_unstable_by_key(|piece| piece.start);
+        // The room for the faults is ready, but takes no memory while nobody wakes up.
+        crate::pages::empty(&mut rooms.pages);
+        rooms.words.empty();
         self.room = Some(rooms);
         Some((before, after))
     }
