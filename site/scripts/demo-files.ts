@@ -1,15 +1,16 @@
 /**
  * Packs the files of the demo: each one with a hash in its name and compressed, and the list that the engine reads.
  *
- *   node scripts/demo-files.ts --program bareapk.wasm --file /image=FOLDER [--later /image/more]... --app APK... --out FOLDER
+ *   node scripts/demo-files.ts --program bareapk.wasm --file /image=FOLDER [--later PATTERN]... --app APK... --out FOLDER
  *
+ * `--later '/image/*.parts/*'` marks files that a browser loads only when the program asks for them.
  * The files go to `--out`, and the list to `src/demo/parts.json`. The names never repeat with other bytes, so a server may tell
  * browsers to keep them for ever. All files except the apps are Brotli, so the server must send `Content-Encoding: br` for them.
  */
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { basename, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { brotliCompressSync, constants } from "node:zlib";
 import type { Part, Parts } from "../src/demo/host/download.ts";
@@ -64,7 +65,7 @@ function filesOf(pair: string): [string, string][] {
     .map((file) => [`${name}/${relative(path, file).split(sep).join("/")}`, file]);
 }
 
-const isLater = (name: string) => values.later.some((start) => name === start || name.startsWith(`${start}/`));
+const isLater = (name: string) => values.later.some((pattern) => matchesGlob(name, pattern));
 const bytes = readFileSync(program);
 const list: Parts = {
   program: { name: "program", ...put("bareapk.wasm", bytes, true), memory: memoryLimits(bytes) },
