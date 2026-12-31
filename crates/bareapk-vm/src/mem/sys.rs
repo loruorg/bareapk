@@ -372,6 +372,12 @@ pub fn stack_pointer() -> usize {
     sp
 }
 
+/// For systems whose stack nobody can see. Here the stack pointer says enough.
+#[inline(always)]
+pub fn is_too_deep(_depth: impl FnOnce() -> u32) -> bool {
+    false
+}
+
 /// Gives memory that the program has freed back to the system. The allocators of some systems keep it for the next time.
 pub fn give_back() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

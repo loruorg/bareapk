@@ -120,5 +120,13 @@ pub fn stack_pointer() -> usize {
     black_box(&raw mut here) as usize
 }
 
+/// The stack of WebAssembly itself is not in the memory of the program, and has a fixed size in a worker. So this counts how
+/// often host code and the loop of the interpreter have called each other. Behind the end, the browser stops the program.
+#[inline(always)]
+pub fn is_too_deep(depth: impl FnOnce() -> u32) -> bool {
+    const MOST: u32 = 200;
+    depth() >= MOST
+}
+
 /// A browser never takes memory back.
 pub fn give_back() {}

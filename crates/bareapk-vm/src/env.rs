@@ -165,7 +165,14 @@ impl Env {
     #[inline(always)]
     pub(crate) fn has_host_stack(&self) -> bool {
         let here = 0u8;
-        (&raw const here) as usize > self.floor.get()
+        (&raw const here) as usize > self.floor.get() && !sys::is_too_deep(|| self.depth())
+    }
+
+    /// How often host code and the loop of the interpreter have called each other on this stack.
+    #[inline(always)]
+    pub(crate) fn depth(&self) -> u32 {
+        // SAFETY: a region is on the stack of this thread as long as it is in the list.
+        unsafe { self.region.get().as_ref() }.map_or(0, |r| r.depth)
     }
 
     /// Sets what machine code compares its stack pointer with. Another thread can want this one to stop at any time: it sets
