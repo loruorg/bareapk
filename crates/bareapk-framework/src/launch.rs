@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ready, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
@@ -216,7 +216,13 @@ pub(crate) fn start(
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
     let made = Made::of(&options);
-    bareapk_vm::bring_program_ahead(&app_images(&made.path));
+    // A profiler wants to read the machine code, and then the runtime has to map it in another way.
+    let ready = (settings.start_image && !settings.lists_code)
+        .then(|| {
+            let images = crate::start::images(&options.image);
+            Ready::begin(images, options.image.clone(), app_images(&made.path))
+        })
+        .flatten();
     // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
     let natives = std::thread::Builder::new().name("natives".into()).spawn(registry).ok();
     std::fs::create_dir_all(&options.profile)
@@ -244,6 +250,7 @@ pub(crate) fn start(
         image: options.image.clone(),
         app_folder: made.path.clone(),
         os: os.clone(),
+        ready,
         natives,
         settings,
         timeline: timeline.clone(),
@@ -292,6 +299,7 @@ type Ready = (Arc<Vm>, Option<Keeper>);
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
+    ready: Option<Ready>,
     /// None if there is no thread for them.
     natives: Option<JoinHandle<Registry>>,
     /// Files that the runtime makes out of the app.
@@ -304,7 +312,7 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, os, natives, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, os, ready, natives, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
@@ -316,7 +324,7 @@ fn main_thread(start: Start) {
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(registry);
     timeline.end(Part::Natives);
-    let env = match Vm::start(options, natives) {
+    let env = match Vm::start_ready(options, natives, ready) {
         Ok(env) => env,
         Err(error) => {
             // The caller waits for this answer, so it is there.

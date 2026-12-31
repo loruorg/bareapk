@@ -305,6 +305,9 @@ Each page of a mapped file costs the thread that needs it first a fault, and a s
 images, the DEX files and the program. On Linux a session that has all images writes a list of the pages that it has
 (`image/pages.rs`), and in the next start another thread brings these into the memory of the process. Pages that the
 session wrote to get their private copy in the same way. The list also has a part for all apps, beside the start image.
+The list names the start image, too. So a thread maps it, the DEX files of the platform and their machine code while the
+session still opens the files of the app, and brings their pages (`image/ready.rs`). The runtime takes this memory when the
+image is the one that it wants, and else maps its own.
 Other systems do not tell which pages a process has. There the thread brings the images as a whole.
 
 ## Natives
