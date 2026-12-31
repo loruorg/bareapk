@@ -351,7 +351,7 @@ mod tests {
         let tone: Vec<f32> = (0..3000u16).map(|n| 0.5 * (f32::from(n) * 0.1).sin()).collect();
         let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig::default());
         encoder.push_pcm_f32(&tone, 1, 44_100).unwrap();
-        encoder.flush();
+        encoder.finish();
         let bytes: Vec<u8> = std::iter::from_fn(|| encoder.next_packet().ok()).flatten().collect();
         let mut file = crate::container::open(std::sync::Arc::new(bytes)).unwrap();
         let mut decoder = make(Codec::Mp3, &[], 44_100, 1).unwrap();
