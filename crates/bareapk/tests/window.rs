@@ -13,8 +13,10 @@ use bareapk_control::{
 };
 use bareapk_desk::{Desk, Window};
 
-/// A point on the button of the test app, and one on its background.
-const BUTTON: (u32, u32) = (100, 400);
+/// Where a click hits the button of the test app, a point of the button that the pointer does not hide then, and one of the
+/// background.
+const CLICK: (i32, i32) = (100, 400);
+const BUTTON: (u32, u32) = (300, 380);
 const GROUND: (u32, u32) = (20, 20);
 /// Each tap adds one to the blue part of the button.
 const BUTTON_COLOR: [u8; 3] = [11, 59, 46];
@@ -136,7 +138,7 @@ fn use_app(desk: &dyn Desk) {
         assert_eq!((info.width, info.density), (411, 160));
     }
 
-    window.click(BUTTON.0 as i32, BUTTON.1 as i32);
+    window.click(CLICK.0, CLICK.1);
     wait_for("the tap", || (session.texts()[1] == "Taps: 1").then_some(()));
     let [red, green, blue] = BUTTON_COLOR;
     wait_for_color(desk, window, BUTTON, [red, green, blue + 1]);
