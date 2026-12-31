@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request};
@@ -46,11 +47,15 @@ pub struct App {
     pub providers: Vec<(String, Vec<String>)>,
     /// Permissions that it asks for, and if it has them.
     pub permissions: Vec<(String, bool)>,
+    /// Class names of its tests, with the packages that they are for.
+    pub tests: Vec<(String, String)>,
 }
 
 /// An activity that exists, the highest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivityState {
+    /// Name of its package.
+    pub package: String,
     /// Full class name.
     pub class: String,
     /// `RESUMED`, `PAUSED`, `STOPPED` and so on.
@@ -99,6 +104,36 @@ pub enum Content {
     },
 }
 
+/// Tests that a person wants to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tests {
+    /// Name of the package that has them.
+    pub package: String,
+    /// Full name of their class.
+    pub class: String,
+    /// Names and values for them.
+    pub arguments: Vec<(String, String)>,
+}
+
+/// What tests say while they run. Values have their names in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Report {
+    /// One step.
+    Status {
+        /// What happened, as the tests count it.
+        code: i32,
+        /// Names and texts.
+        values: Vec<(String, String)>,
+    },
+    /// The last word.
+    Finished {
+        /// -1 for tests that came to their end.
+        code: i32,
+        /// Names and texts.
+        values: Vec<(String, String)>,
+    },
+}
+
 /// The device around a shell.
 pub trait Device: Send + Sync {
     /// Its kernel, with files, properties and clocks.
@@ -109,6 +144,11 @@ pub trait Device: Send + Sync {
 
     /// The app that runs.
     fn app(&self) -> App;
+
+    /// The app that runs, followed by the packages that were installed beside it.
+    fn packages(&self) -> Vec<App> {
+        vec![self.app()]
+    }
 
     /// The activities that exist, the highest first.
     fn activities(&self) -> Vec<ActivityState>;
@@ -159,6 +199,11 @@ pub trait Device: Send + Sync {
     /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
     fn content(&self, question: Content) -> Result<Vec<Row>, String>;
 
+    /// What the app says about its open databases, with the connections of each.
+    fn databases(&self) -> String {
+        String::new()
+    }
+
     /// Ends the app and deletes its data.
     fn clear_data(&self) -> Result<(), String>;
 
@@ -167,5 +212,17 @@ pub trait Device: Send + Sync {
     fn install(&self, files: &[String], downgrade: bool) -> Result<(), String> {
         let _ = (files, downgrade);
         Err("INSTALL_FAILED_INTERNAL_ERROR: an app cannot install others here".into())
+    }
+
+    /// Removes a package that was installed beside the app, with its data.
+    fn uninstall(&self, package: &str) -> Result<(), String> {
+        let _ = package;
+        Err("not installed for 0".into())
+    }
+
+    /// Starts the app again with tests. They say what they do until their last word, and then the app starts as before.
+    fn instrument(&self, tests: Tests) -> Result<Receiver<Report>, String> {
+        let _ = tests;
+        Err("an app cannot start tests here".into())
     }
 }

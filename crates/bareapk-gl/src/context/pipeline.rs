@@ -40,7 +40,8 @@ fn code(bound: &Bound<ShaderOrProgram>) -> Option<Arc<Executable>> {
     bound.object.as_ref()?.program()?.0.lock().active.clone()
 }
 
-/// Two programs can have uniforms with the same name and other values. A letter before the name keeps them apart.
+/// Two programs can have uniforms with the same name and other values. A letter before the name keeps them apart. The
+/// locations belong to the programs, which the app talks to.
 fn renamed(shader: &Shader, stage: Stage) -> Shader {
     let mut own = shader.clone();
     for v in &mut own.variables {
@@ -50,6 +51,7 @@ fn renamed(shader: &Shader, stage: Stage) -> Shader {
                 *block = prefix(stage, block).into();
             } else {
                 v.name = prefix(stage, &v.name).into();
+                v.layout.location = None;
             }
         }
     }
@@ -210,7 +212,9 @@ impl Context {
                 let shaders = parts
                     .iter()
                     .filter_map(|(stage, e)| e.linked.shader(*stage).map(|s| Arc::new(renamed(s, *stage))));
-                let mut wishes = Wishes::default();
+                let other = |two: &&[(Stage, Arc<Executable>)]| !Arc::ptr_eq(&two[0].1, &two[1].1);
+                let borders = parts.windows(2).filter(other).map(|two| two[1].0).collect();
+                let mut wishes = Wishes { borders, ..Wishes::default() };
                 let mut together = false;
                 for (stage, e) in &parts {
                     if *stage == Stage::Vertex {

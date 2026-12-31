@@ -97,7 +97,7 @@ pub(crate) fn is_online(os: &Os) -> bool {
 
 struct Connectivity;
 
-fn network(env: &Env) -> Result<Ref, Thrown> {
+pub(crate) fn network(env: &Env) -> Result<Ref, Thrown> {
     env.new_object("android/net/Network", "(I)V", (NETWORK,))
 }
 

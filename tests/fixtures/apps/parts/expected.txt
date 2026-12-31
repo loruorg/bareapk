@@ -24,6 +24,7 @@ Parts: service onUnbind
 Parts: stopped true
 Parts: service onDestroy
 Parts: battery 100 of 100
+Parts: memory true true true
 Parts: own receiver plain ordered false
 Parts: declared receiver plain ordered false
 Parts: own receiver ordered ordered true

@@ -12,6 +12,8 @@ use super::strings::Strings;
 
 /// What `nativeNext` gives for a damaged file. Java code throws the exception.
 const BAD_DOCUMENT: i32 = 0x8000_0001_u32 as i32;
+/// `XmlBlock.ERROR_NULL_DOCUMENT`.
+const NULL_DOCUMENT: i32 = i32::MIN + 8;
 
 /// The Rust side of an `XmlBlock`.
 pub(super) struct Block {
@@ -74,9 +76,13 @@ fn index(value: Option<u32>) -> i32 {
     value.map_or(-1, |v| v as i32)
 }
 
-fn attribute_position(_: &Env, state: Peer<State>, namespace: Option<String>, name: String) -> i32 {
-    let found = state.0.lock().find_attribute(namespace.as_deref(), &name);
-    found.map_or(-1, |n| n as i32)
+/// Asks a parser. The platform closes it at the end of the document, and code that reads on gets a number for that.
+fn ask(state: Option<Peer<State>>, question: impl FnOnce(&Parser) -> i32) -> i32 {
+    state.map_or(NULL_DOCUMENT, |state| question(&state.0.lock()))
+}
+
+fn attribute_position(_: &Env, state: Option<Peer<State>>, namespace: Option<String>, name: String) -> i32 {
+    ask(state, |parser| parser.find_attribute(namespace.as_deref(), &name).map_or(-1, |n| n as i32))
 }
 
 /// The text of the source for an attribute without a namespace.
@@ -84,8 +90,7 @@ fn raw_text(parser: &Parser, position: Option<usize>) -> i32 {
     index(position.and_then(|n| parser.attribute(n)).and_then(|a| a.raw))
 }
 
-fn style(_: &Env, state: Peer<State>) -> i32 {
-    let parser = state.0.lock();
+fn style(parser: &Parser) -> i32 {
     match parser.style_position().and_then(|n| parser.attribute(n)).map(|a| a.value) {
         Some(Value { kind: kind::REFERENCE | kind::ATTRIBUTE, data }) => data as i32,
         _ => 0,
@@ -93,46 +98,42 @@ fn style(_: &Env, state: Peer<State>) -> i32 {
 }
 
 pub(super) fn register(reg: &mut Registry) {
-    type S = Peer<State>;
+    type S = Option<Peer<State>>;
     reg.class("android/content/res/XmlBlock")
         .method("nativeCreate", "([BII)J", create)
         .method("nativeDestroy", "(J)V", destroy)
         .method("nativeGetStringBlock", "(J)J", strings)
         .method("nativeCreateParseState", "(JI)J", create_state)
-        .method("nativeDestroyParseState", "(J)V", |_: &Env, state: S| state.free())
+        .method("nativeDestroyParseState", "(J)V", |_: &Env, state: Peer<State>| state.free())
         .method("nativeNext", "(J)I", next)
-        .method("nativeGetNamespace", "(J)I", |_: &Env, s: S| index(s.0.lock().namespace_index()))
-        .method("nativeGetName", "(J)I", |_: &Env, s: S| index(s.0.lock().name_index()))
-        .method("nativeGetText", "(J)I", |_: &Env, s: S| index(s.0.lock().text_index()))
-        .method("nativeGetLineNumber", "(J)I", |_: &Env, s: S| index(s.0.lock().line()))
-        .method("nativeGetSourceResId", "(J)I", |_: &Env, s: S| s.0.lock().source as i32)
-        .method("nativeGetAttributeCount", "(J)I", |_: &Env, s: S| s.0.lock().attribute_count() as i32)
+        .method("nativeGetNamespace", "(J)I", |_: &Env, s: S| ask(s, |p| index(p.namespace_index())))
+        .method("nativeGetName", "(J)I", |_: &Env, s: S| ask(s, |p| index(p.name_index())))
+        .method("nativeGetText", "(J)I", |_: &Env, s: S| ask(s, |p| index(p.text_index())))
+        .method("nativeGetLineNumber", "(J)I", |_: &Env, s: S| ask(s, |p| index(p.line())))
+        .method("nativeGetSourceResId", "(J)I", |_: &Env, s: S| ask(s, |p| p.source as i32))
+        .method("nativeGetAttributeCount", "(J)I", |_: &Env, s: S| ask(s, |p| p.attribute_count() as i32))
         .method("nativeGetAttributeNamespace", "(JI)I", |_: &Env, s: S, n: i32| {
-            index(s.0.lock().attribute(n as usize).and_then(|a| a.namespace))
+            ask(s, |p| index(p.attribute(n as usize).and_then(|a| a.namespace)))
         })
         .method("nativeGetAttributeName", "(JI)I", |_: &Env, s: S, n: i32| {
-            index(s.0.lock().attribute(n as usize).and_then(|a| a.name))
+            ask(s, |p| index(p.attribute(n as usize).and_then(|a| a.name)))
         })
         .method("nativeGetAttributeResource", "(JI)I", |_: &Env, s: S, n: i32| {
-            s.0.lock().attribute_id(n as usize) as i32
+            ask(s, |p| p.attribute_id(n as usize) as i32)
         })
         .method("nativeGetAttributeDataType", "(JI)I", |_: &Env, s: S, n: i32| {
-            s.0.lock().attribute(n as usize).map_or(0, |a| a.value.kind.into())
+            ask(s, |p| p.attribute(n as usize).map_or(0, |a| a.value.kind.into()))
         })
         .method("nativeGetAttributeData", "(JI)I", |_: &Env, s: S, n: i32| {
-            s.0.lock().attribute(n as usize).map_or(0, |a| a.value.data as i32)
+            ask(s, |p| p.attribute(n as usize).map_or(0, |a| a.value.data as i32))
         })
         .method("nativeGetAttributeStringValue", "(JI)I", |_: &Env, s: S, n: i32| {
-            raw_text(&s.0.lock(), Some(n as usize))
+            ask(s, |p| raw_text(p, Some(n as usize)))
         })
         .method("nativeGetAttributeIndex", "(JLjava/lang/String;Ljava/lang/String;)I", attribute_position)
-        .method("nativeGetIdAttribute", "(J)I", |_: &Env, s: S| {
-            let parser = s.0.lock();
-            raw_text(&parser, parser.id_position())
-        })
+        .method("nativeGetIdAttribute", "(J)I", |_: &Env, s: S| ask(s, |p| raw_text(p, p.id_position())))
         .method("nativeGetClassAttribute", "(J)I", |_: &Env, s: S| {
-            let parser = s.0.lock();
-            raw_text(&parser, parser.class_position())
+            ask(s, |p| raw_text(p, p.class_position()))
         })
-        .method("nativeGetStyleAttribute", "(J)I", style);
+        .method("nativeGetStyleAttribute", "(J)I", |_: &Env, s: S| ask(s, style));
 }

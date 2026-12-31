@@ -3,7 +3,7 @@
 use std::{
     io::{Read, Write},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -195,20 +195,41 @@ fn answer<W: Write>(engine: &dyn Engine, host: &ToController<W>, id: u64, body: 
     host.send(&FromSession::Answer { id, body }, &payload);
 }
 
+/// The engine that runs in this process, for whoever hears its events.
+#[derive(Clone, Default)]
+pub struct Running(Arc<OnceLock<Weak<dyn Engine>>>);
+
+impl Running {
+    /// Runs `work` on another thread, because the one that tells an event may be the one that has to answer.
+    pub fn later(&self, work: impl FnOnce(&dyn Engine) + Send + 'static) {
+        let own = self.0.clone();
+        // The first events can come before the start is over.
+        let run = move || {
+            if let Some(engine) = own.wait().upgrade() {
+                work(&*engine);
+            }
+        };
+        if let Err(error) = thread::Builder::new().name("answer".into()).spawn(run) {
+            eprintln!("nobody answers the app: {error}");
+        }
+    }
+}
+
 /// The surroundings of an engine in this process: one function gets the events.
 struct Here<F> {
     tell: F,
+    running: Running,
     ended: AtomicBool,
     end: mpsc::Sender<ExitReason>,
 }
 
-impl<F: Fn(Event) + Send + Sync> EngineHost for Here<F> {
+impl<F: Fn(Event, &Running) + Send + Sync> EngineHost for Here<F> {
     fn event(&self, event: Event) {
         let reason = if let Event::Ended(reason) = &event { Some(reason.clone()) } else { None };
         if self.ended.fetch_or(reason.is_some(), Ordering::AcqRel) {
             return;
         }
-        (self.tell)(event);
+        (self.tell)(event, &self.running);
         if let Some(reason) = reason {
             let _ = self.end.send(reason);
         }
@@ -222,19 +243,22 @@ impl<F: Fn(Event) + Send + Sync> EngineHost for Here<F> {
     }
 }
 
-/// Runs an app in this process, without a controller, until it ends. The function gets each event.
+/// Runs an app in this process, without a controller, until it ends. The function gets each event, with the engine to ask.
 ///
 /// A session with a window has to run on the main thread. A process can have one session.
 pub fn run_here(
     options: SessionOptions,
     start: StartEngine,
-    events: impl Fn(Event) + Send + Sync + 'static,
+    events: impl Fn(Event, &Running) + Send + Sync + 'static,
 ) -> Result<ExitReason, Failure> {
     let (end, ended) = mpsc::channel();
     let (tell, reason) = mpsc::channel();
-    let host = Arc::new(Here { tell: events, ended: AtomicBool::new(false), end });
+    let running = Running::default();
+    let host = Arc::new(Here { tell: events, running: running.clone(), ended: AtomicBool::new(false), end });
     let run = move |options, host, opened: Opened| {
         let engine = start(options, host)?;
+        // Nobody else sets it.
+        let _ = running.0.set(Arc::downgrade(&engine));
         if let Err(failure) = opened(&engine) {
             let _ = engine.handle(Request::Stop);
             return Err(failure);

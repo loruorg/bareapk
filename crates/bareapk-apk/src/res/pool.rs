@@ -119,13 +119,23 @@ impl StringPool {
         })
     }
 
-    /// The index of a text.
-    pub fn find(&self, text: &str) -> Option<u32> {
-        let wanted: Vec<u8> = if self.is_utf8() {
+    /// A text in the form that this pool has, for [`is`](Self::is).
+    pub(super) fn encode(&self, text: &str) -> Vec<u8> {
+        if self.is_utf8() {
             encode_modified(text)
         } else {
             text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-        };
+        }
+    }
+
+    /// If the pool has this encoded text at a place.
+    pub(super) fn is(&self, index: u32, encoded: &[u8]) -> bool {
+        self.raw(index) == Some(encoded)
+    }
+
+    /// The index of a text.
+    pub fn find(&self, text: &str) -> Option<u32> {
+        let wanted = self.encode(text);
         if self.flags & FLAG_SORTED != 0 && !self.is_utf8() {
             let units = |raw: &[u8]| -> Vec<u16> {
                 raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect()

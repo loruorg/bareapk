@@ -59,6 +59,11 @@ pub(crate) mod header {
 /// The version of SQLite whose features this crate has.
 pub(crate) const LIBRARY_VERSION: u32 = 3_039_002;
 const TITLE: &[u8; 16] = b"SQLite format 3\0";
+/// The most pages that a file gets, unless `PRAGMA max_page_count` says another number, and the highest such number.
+const MOST_PAGES: u32 = 0x3fff_ffff;
+const LIMIT_OF_PAGES: u32 = u32::MAX - 1;
+/// The size of a new file with the index of a log.
+const INDEX_FILE: usize = 32 << 10;
 /// SQLite keeps this place for locks, so its page has no content.
 const LOCK_BYTE: u64 = 0x4000_0000;
 
@@ -110,6 +115,8 @@ pub(crate) struct Pager {
     /// The page size that `VACUUM` gives the file.
     pub new_page_size: Option<usize>,
     count: u32,
+    /// `PRAGMA max_page_count`.
+    max_pages: u32,
     savepoints: Vec<Savepoint>,
     access: Access,
     /// The last frame of the log that this transaction sees.
@@ -191,6 +198,7 @@ impl Pager {
             cache_setting: -2000,
             new_page_size: None,
             count: 0,
+            max_pages: MOST_PAGES,
             savepoints: Vec::new(),
             access: Access::None,
             wal_last: None,
@@ -238,6 +246,27 @@ impl Pager {
 
     fn side_file(&self, end: &str) -> String {
         format!("{}{end}", self.path)
+    }
+
+    /// Makes the file in which other programs share the index of the log. The index of this one is in memory, and zeros say
+    /// that the next program has to make it from the log.
+    fn make_index_file(&self) {
+        if !self.read_only
+            && let Ok(file) = self.vfs.open(&self.side_file("-shm"), OpenMode::Create)
+        {
+            // Nothing depends on it here, so a full disk is no reason to stop.
+            let _ = file.write(0, &[0; INDEX_FILE]);
+        }
+    }
+
+    /// The most pages that the file may have.
+    pub fn max_pages(&self) -> u32 {
+        self.max_pages.max(self.count)
+    }
+
+    /// Sets the most pages, but never less than there are.
+    pub fn set_max_pages(&mut self, count: i64) {
+        self.max_pages = u32::try_from(count).unwrap_or(LIMIT_OF_PAGES).clamp(1, LIMIT_OF_PAGES);
     }
 
     fn wait<R>(&mut self, mut ready: impl FnMut(&mut Pager, &mut Inner) -> Result<Option<R>>) -> Result<R> {
@@ -293,6 +322,7 @@ impl Pager {
                     if let Some(wal) = wal {
                         inner.wal = Some(Wal::open(wal, self.page_size)?);
                         inner.version += 1;
+                        self.make_index_file();
                     }
                 }
             }
@@ -549,7 +579,7 @@ impl Pager {
 
     /// Adds an empty page at the end.
     pub fn extend(&mut self, number: u32) -> Result<()> {
-        if number == u32::MAX {
+        if number > self.max_pages {
             return Err(Error::new(code::FULL, "database or disk is full"));
         }
         self.count = number;
@@ -874,6 +904,7 @@ impl Pager {
                 file.sync()?;
                 inner.version += 1;
                 own.vfs.delete(&path)?;
+                own.vfs.delete(&own.side_file("-shm"))?;
                 Ok(Some(()))
             })?;
             self.mode = mode;
@@ -1000,6 +1031,7 @@ impl Drop for Pager {
         {
             drop(wal);
             let _ = self.vfs.delete(&self.side_file("-wal"));
+            let _ = self.vfs.delete(&self.side_file("-shm"));
         }
     }
 }

@@ -35,7 +35,8 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root` |
 | `adb forward` | to TCP ports and Unix sockets of the app |
 | `adb reverse` | a port of the app leads to your computer, for example to a development server |
-| `adb install`, `install-multiple` | another version of the running app |
+| `adb install`, `install-multiple` | another version of the running app, or other apps beside it |
+| `adb uninstall` | an app that came with `adb install` beside the first one |
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
@@ -58,3 +59,22 @@ method early. Guest code needs another debugger.
 `adb install` ends the app and starts the new version with the same data. The new version needs the same package name and
 signature as the app that you started. An older version needs `-d`, unless the app is debuggable. The new version runs until the
 session ends. The next `bareapk run` starts the file that you name.
+
+An APK with another package name comes beside the app and stays in the profile until `adb uninstall`. `adb shell am start -n` opens it.
+All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
+others. Start an app with its own `bareapk run` when it does not need the others.
+
+## Tests
+
+Install the package with the tests beside the app, and run them:
+
+```sh
+adb install app-debug-androidTest.apk
+adb shell pm list instrumentation
+adb shell am instrument -w com.example.notes.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value for
+programs that read them. The app starts again with the tests in its process. When they are done, it starts as before.
+
+Tools that bring their own tests, and control the app from outside with `UiAutomation`, can run too.

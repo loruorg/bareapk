@@ -1,11 +1,12 @@
 //! The asset manager: finds the value of a resource for the present configuration in a list of APKs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::apk_assets::{ApkAssets, Asset, AssetKind, Shared};
 use super::config::{Config, change};
 use super::dynamic::DynamicRefs;
+use super::hash::IdMap;
 use super::pool::StringPool;
 use super::table::{Content, Fitting, Package, RawBag, Variant};
 use super::value::{Value, kind};
@@ -24,10 +25,10 @@ pub struct AssetManager {
     groups: Vec<Group>,
     /// Group for each package number.
     by_package: Vec<u8>,
-    bags: HashMap<u32, Arc<Bag>>,
+    bags: IdMap<Arc<Bag>>,
     /// The style and its parents that a bag was made from.
-    parents: HashMap<u32, Arc<[u32]>>,
-    resolved: HashMap<u32, Selected>,
+    parents: IdMap<Arc<[u32]>>,
+    resolved: IdMap<Selected>,
 }
 
 /// All packages with one number: an app and its split APKs.
@@ -240,7 +241,7 @@ impl AssetManager {
             } else if other_density {
                 spec.variants().filter(|v| v.config.matches(&wanted)).for_each(&mut consider);
             } else if let Some(fitting) = member.fitting.get(usize::from(type_index)) {
-                fitting.iter().filter_map(|v| spec.variant(usize::from(*v))).for_each(&mut consider);
+                fitting.iter().filter_map(|place| spec.at(place)).for_each(&mut consider);
             }
         }
         let (member, variant, at) = best?;

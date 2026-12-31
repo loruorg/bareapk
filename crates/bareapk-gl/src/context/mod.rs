@@ -3,6 +3,7 @@
 mod buffer;
 mod compute;
 pub(crate) mod convert;
+pub mod debug;
 pub(crate) mod draw;
 mod feedback;
 mod framebuffer;
@@ -60,11 +61,14 @@ pub struct Shared {
     pub(crate) programs: Mutex<Names<ShaderOrProgram>>,
     pub(crate) samplers: Mutex<Names<sampler::SamplerObject>>,
     pub(crate) syncs: Mutex<Names<sync::Sync>>,
+    pub(crate) advanced: device::advanced::Advanced,
+    pub(crate) labels: Mutex<debug::Labels>,
 }
 
 impl Shared {
     /// Gives up the code of shaders and packs buffers. All of it comes back when an app needs it.
     pub fn rest(&self) {
+        self.advanced.rest();
         for buffer in self.buffers.lock().objects() {
             // An app can write into mapped bytes at any time.
             let info = buffer.info.lock();
@@ -119,6 +123,7 @@ pub struct Context {
     pub(crate) es1: Option<Box<crate::es1::Fixed>>,
     /// Pictures from outside.
     pub images: Arc<Images>,
+    pub(crate) messages: debug::Messages,
     /// Texts about calls that went wrong, for the log.
     notes: Vec<String>,
 }
@@ -141,6 +146,7 @@ impl Context {
             strings: strings::Strings::default(),
             es1: (version < 20).then(Box::default),
             images: Arc::default(),
+            messages: debug::Messages::default(),
             notes: Vec::new(),
         }
     }

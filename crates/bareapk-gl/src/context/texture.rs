@@ -12,7 +12,7 @@ use crate::api::{Gl, Stop};
 use crate::device::{self, Channel, Filter, Kind, Wrap};
 use crate::gl;
 use crate::limits;
-use crate::pixels::format::{Class, Internal};
+use crate::pixels::format::{Base, Class, Internal};
 
 /// One level of a texture, or of one side of a cube.
 #[derive(Clone, Debug)]
@@ -38,6 +38,8 @@ pub struct Content {
     pub read_stencil: bool,
     pub automatic_levels: bool,
     pub image_format: u32,
+    /// All pixels have their samples at the same places.
+    pub fixed_places: bool,
     /// The part for `glDrawTex...` of version 1.1.
     pub crop: [i32; 4],
     /// The texels of a texture that is a buffer.
@@ -57,6 +59,24 @@ pub struct BufferPart {
     pub size: Option<u64>,
     /// The version of the bytes that are in the picture.
     pub version: u64,
+}
+
+impl BufferPart {
+    /// Bytes of one texel in the buffer. Three numbers there are four in the picture.
+    pub fn texel(&self) -> usize {
+        let texel = self.internal.format.bytes();
+        if self.internal.base == Base::Rgb { texel / 4 * 3 } else { texel }
+    }
+
+    pub fn texels(&self) -> u32 {
+        (self.bytes() / self.texel().max(1) as u64).min(limits::TEXTURE_BUFFER_SIZE as u64) as u32
+    }
+
+    /// Bytes of the part.
+    pub fn bytes(&self) -> u64 {
+        let room = (self.buffer.data.read().len() as u64).saturating_sub(self.offset);
+        self.size.unwrap_or(room).min(room)
+    }
 }
 
 pub struct Texture {
@@ -97,6 +117,7 @@ impl Texture {
             read_stencil: false,
             automatic_levels: false,
             image_format: gl::IMAGE_FORMAT_COMPATIBILITY_BY_SIZE,
+            fixed_places: true,
             crop: [0; 4],
             buffer: None,
             revision: 0,
@@ -215,6 +236,7 @@ impl Content {
     }
 
     /// The first level and the number of levels that a sampler reads. None when the texture is not complete.
+    /// Levels behind them that do not fit are left out when the sampler does not use them.
     pub fn complete(&self, kind: Kind, state: &device::SamplerState) -> Option<(u32, u32)> {
         let faces = if kind == Kind::Cube { 6 } else { 1 };
         let (base, last) = self.window();
@@ -243,20 +265,15 @@ impl Content {
         if depth && !nearest && first.internal.name != gl::DEPTH_COMPONENT16 {
             return None;
         }
-        if state.levels.is_none() {
-            return Some((base, 1));
-        }
         let chain = Self::full_chain(first.size, kind);
         let count = chain.min(last - base + 1);
         for i in 1..count {
             let half = |v: u32| (v >> i).max(1);
             let depth = if kind == Kind::D3 { half(first.size[2]) } else { first.size[2] };
             let wanted = [half(first.size[0]), half(first.size[1]), depth];
-            for face in 0..faces {
-                let own = self.level(face, base + i)?;
-                if own.size != wanted || own.internal != first.internal {
-                    return None;
-                }
+            let fits = |l: &Level| l.size == wanted && l.internal == first.internal;
+            if !(0..faces).all(|face| self.level(face, base + i).is_some_and(fits)) {
+                return state.levels.is_none().then_some((base, i));
             }
         }
         Some((base, count))
@@ -416,7 +433,7 @@ impl Context {
                 })
             }
             gl::TEXTURE_BORDER_COLOR if version >= 31 => {
-                Ok(own.sampling.state.border.map(|b| Setting::Float(f32::from_bits(b))).to_vec())
+                Ok(own.sampling.state.border.map(Setting::Bits).to_vec())
             }
             gl::GENERATE_MIPMAP if version < 20 => word(own.automatic_levels.into()),
             gl::TEXTURE_CROP_RECT_OES if version < 20 => Ok(own.crop.map(Setting::Int).to_vec()),
@@ -428,14 +445,22 @@ impl Context {
     pub(crate) fn texture_level_parameter(&mut self, target: u32, level: i32, what: u32) -> Gl<i32> {
         let level = super::positive(level)?;
         let (texture, face) = self.texture_and_face(target)?;
+        let many = texture.shape().multisample;
         let own = texture.content.lock();
-        let found = own.level(face, level);
+        let buffer = own.buffer.as_ref().map(|b| Level {
+            internal: b.internal,
+            size: [b.texels(), 1, 1],
+            samples: 1,
+            data: None,
+        });
+        let found = own.level(face, level).or(buffer.as_ref());
         let bits = |i: usize| found.map_or(0, |l| i32::from(l.internal.bits[i]));
         let class = found.map(|l| l.internal.format.class());
         let kind = |i: usize| match class {
             _ if bits(i) == 0 => gl::NONE as i32,
             Some(Class::Int) => gl::INT as i32,
             Some(Class::Uint) => gl::UNSIGNED_INT as i32,
+            Some(_) if found.is_some_and(|l| l.internal.is_float()) => gl::FLOAT as i32,
             Some(_) => gl::UNSIGNED_NORMALIZED as i32,
             None => gl::NONE as i32,
         };
@@ -443,8 +468,8 @@ impl Context {
             gl::TEXTURE_WIDTH => found.map_or(0, |l| l.size[0] as i32),
             gl::TEXTURE_HEIGHT => found.map_or(0, |l| l.size[1] as i32),
             gl::TEXTURE_DEPTH => found.map_or(0, |l| l.size[2] as i32),
-            gl::TEXTURE_SAMPLES => found.map_or(0, |l| if l.samples > 1 { l.samples as i32 } else { 0 }),
-            gl::TEXTURE_FIXED_SAMPLE_LOCATIONS => 1,
+            gl::TEXTURE_SAMPLES => found.filter(|_| many).map_or(0, |l| l.samples as i32),
+            gl::TEXTURE_FIXED_SAMPLE_LOCATIONS => own.fixed_places.into(),
             gl::TEXTURE_INTERNAL_FORMAT => found.map_or(gl::RGBA as i32, |l| l.internal.name as i32),
             gl::TEXTURE_RED_SIZE => bits(0),
             gl::TEXTURE_GREEN_SIZE => bits(1),
@@ -463,7 +488,7 @@ impl Context {
             }),
             gl::TEXTURE_BUFFER_DATA_STORE_BINDING => own.buffer.as_ref().map_or(0, |b| b.name as i32),
             gl::TEXTURE_BUFFER_OFFSET => own.buffer.as_ref().map_or(0, |b| b.offset as i32),
-            gl::TEXTURE_BUFFER_SIZE => own.buffer.as_ref().map_or(0, |b| b.size.unwrap_or(0) as i32),
+            gl::TEXTURE_BUFFER_SIZE => own.buffer.as_ref().map_or(0, |b| b.bytes() as i32),
             _ => return fail(gl::INVALID_ENUM),
         })
     }

@@ -106,7 +106,8 @@ fn channel(pixel: u32, shift: u32) -> f32 {
 /// One channel of a pixel between its four neighbours.
 #[inline(always)]
 fn between(four: &[[u32; N]; 4], i: usize, shift: u32, x: &Lanes, y: &Lanes) -> f32 {
-    let [a, b, c, d] = [0, 1, 2, 3].map(|k: usize| channel(four[k][i], shift));
+    let (a, b) = (channel(four[0][i], shift), channel(four[1][i], shift));
+    let (c, d) = (channel(four[2][i], shift), channel(four[3][i], shift));
     let top = a + (b - a) * x.0[i];
     let bottom = c + (d - c) * x.0[i];
     (top + (bottom - top) * y.0[i]) * ONE_BYTE

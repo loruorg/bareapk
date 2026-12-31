@@ -134,6 +134,8 @@ fn run_of_chars(
     p: P,
     _measured: Option<Peer<MeasuredPeer>>,
 ) -> Result<(), Thrown> {
+    // Text that was measured before comes by paragraphs, and names an environment that goes beyond the last one.
+    let around_count = around_count.min(env.elements::<u16>(text)?.len() as i32 - around);
     let text = chars(env, text, around, around_count)?;
     draw_run(env, c, text, start - around, count, (x, y), rtl, &p)
 }

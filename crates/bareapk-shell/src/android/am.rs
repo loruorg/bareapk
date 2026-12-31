@@ -42,19 +42,26 @@ fn short(package: &str, class: &str) -> String {
     format!("{package}/{name}")
 }
 
-/// Reads an intent and checks that it is for the app.
+/// Reads an intent and finds the package that it is for.
 fn read(env: &Env, kind: IntentKind, arguments: &[String]) -> Result<Call, String> {
     intent::read(kind, arguments, &OWN).map(|mut call| {
-        let app = env.device.app();
-        let foreign = call.package.as_ref().is_some_and(|p| *p != app.package);
-        if foreign {
-            // An intent for another package reaches nobody.
-            call.intent.component = Some(format!("{}/", call.package.clone().unwrap_or_default()));
-        } else if call.intent.component.is_none()
-            && call.intent.categories.iter().any(|c| c.ends_with(".LAUNCHER"))
-            && kind == IntentKind::Activity
-        {
-            call.intent.component = app.main_activity;
+        let mut packages = env.device.packages().into_iter();
+        let Some(app) = packages.next() else { return call };
+        let is_launch =
+            kind == IntentKind::Activity && call.intent.categories.iter().any(|c| c.ends_with(".LAUNCHER"));
+        match call.package.clone().filter(|p| *p != app.package) {
+            None if is_launch && call.intent.component.is_none() => call.intent.component = app.main_activity,
+            None => {}
+            Some(name) => {
+                let other = packages.find(|p| p.package == name);
+                let class = match (call.intent.component.take(), other) {
+                    (Some(class), Some(_)) => class,
+                    (None, Some(other)) if is_launch => other.main_activity.unwrap_or_default(),
+                    // An intent for a package that is not there reaches nobody.
+                    _ => String::new(),
+                };
+                call.intent.component = Some(format!("{name}/{class}"));
+            }
         }
         call
     })
@@ -62,7 +69,7 @@ fn read(env: &Env, kind: IntentKind, arguments: &[String]) -> Result<Call, Strin
 
 pub(super) fn am(env: &mut Env, arguments: &[String]) -> Done {
     let Some((command, rest)) = arguments.split_first() else {
-        return env.fail(255, "Activity manager (activity) commands:\n  start, start-service, stopservice, broadcast, force-stop, kill");
+        return env.fail(255, "Activity manager (activity) commands:\n  start, start-service, stopservice, broadcast, instrument, force-stop, kill");
     };
     match command.as_str() {
         "start" | "start-activity" => start(env, rest),
@@ -110,8 +117,7 @@ pub(super) fn am(env: &mut Env, arguments: &[String]) -> Done {
             env.print("All broadcast queues are idle!\n")?;
             Ok(0)
         }
-        "instrument" => env
-            .fail(255, "am: this device cannot install the APK of a test, so there is nothing to instrument"),
+        "instrument" => super::instrument::run(env, rest),
         "is-user-stopped" => env.print("false\n").map(|()| 0),
         "send-trim-memory"
         | "set-debug-app"
@@ -166,7 +172,7 @@ fn start(env: &mut Env, arguments: &[String]) -> Done {
     while begin.elapsed() < Duration::from_secs(10) {
         env.check()?;
         let now = env.device.activities();
-        top = now.first().filter(|a| a.state == "RESUMED").map(|a| a.class.clone());
+        top = now.first().filter(|a| a.state == "RESUMED").map(|a| short(&a.package, &a.class));
         if top.is_some() && (now != before || begin.elapsed() > Duration::from_millis(300)) {
             break;
         }
@@ -182,7 +188,7 @@ fn start(env: &mut Env, arguments: &[String]) -> Done {
     let state = if before.is_empty() { "COLD" } else { "HOT" };
     env.print(format!(
         "Status: ok\nLaunchState: {state}\nActivity: {}\nTotalTime: {time}\nWaitTime: {time}\nComplete\n",
-        short(&app.package, &class)
+        class
     ))?;
     Ok(0)
 }

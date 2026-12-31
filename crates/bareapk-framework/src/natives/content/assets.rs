@@ -15,6 +15,8 @@ use super::xml::Block;
 struct Stream {
     data: Bytes,
     at: Mutex<usize>,
+    /// The file belongs to the platform.
+    is_system: bool,
 }
 
 type A = Peer<Assets>;
@@ -22,6 +24,11 @@ type A = Peer<Assets>;
 /// All bytes of an open asset, wherever its reader is now.
 pub(crate) fn bytes_of(env: &Env, stream: i64) -> Option<Bytes> {
     Peer::<Stream>::from_raw(env, stream).map(|s| s.data.clone())
+}
+
+/// If an open asset comes from the resources of the platform, whose files are known to be good.
+pub(crate) fn is_system(env: &Env, stream: i64) -> bool {
+    Peer::<Stream>::from_raw(env, stream).is_some_and(|s| s.is_system)
 }
 
 /// Finds a file. `java_cookie` 0 searches all APKs.
@@ -53,14 +60,14 @@ fn find(
     env.blocking(search).map_err(|error| io_error(env, &error, name))
 }
 
-fn stream(env: &Env, asset: Asset) -> Peer<Stream> {
-    Peer::new(env, Stream { data: asset.data, at: Mutex::new(0) })
+fn stream(env: &Env, asset: Asset, apk: &ApkAssets) -> Peer<Stream> {
+    Peer::new(env, Stream { data: asset.data, at: Mutex::new(0), is_system: apk.usage().system })
 }
 
 fn open_asset(env: &Env, assets: A, name: String, _mode: i32) -> Result<Peer<Stream>, Thrown> {
-    let (_, asset, _) =
+    let (_, asset, apk) =
         find(env, &assets, 0, &format!("assets/{name}")).map_err(|t| rename(env, t, &name))?;
-    Ok(stream(env, asset))
+    Ok(stream(env, asset, &apk))
 }
 
 /// Apps see the name that they asked for, without the folder in the APK.
@@ -76,7 +83,7 @@ fn rename(env: &Env, thrown: Thrown, name: &str) -> Thrown {
 }
 
 fn open_file(env: &Env, assets: A, cookie: i32, name: String, _mode: i32) -> Result<Peer<Stream>, Thrown> {
-    find(env, &assets, cookie, &name).map(|(_, asset, _)| stream(env, asset))
+    find(env, &assets, cookie, &name).map(|(_, asset, apk)| stream(env, asset, &apk))
 }
 
 /// Opens the APK itself and tells where in it the file is.

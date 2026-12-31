@@ -3,6 +3,7 @@
 use super::{Parsed, Parser};
 use crate::glsl::Stage;
 use crate::glsl::tree::{Direction, Interpolation, Layout, Packing, Primitive, Sampling, Storage};
+use crate::glsl::types::Precision;
 use crate::limits;
 
 /// All words before a type.
@@ -10,7 +11,7 @@ use crate::limits;
 pub(super) struct Qualifiers {
     pub storage: Option<Storage>,
     pub layout: Layout,
-    pub precision: bool,
+    pub precision: Precision,
     pub interpolation: bool,
     pub row_major: Option<bool>,
     /// `inout`, or the direction of a parameter.
@@ -125,7 +126,7 @@ impl Parser {
                 "in" if v300 => set(&mut q.storage, Storage::In),
                 "out" if v300 => set(&mut q.storage, Storage::Out),
                 "highp" | "mediump" | "lowp" => {
-                    if std::mem::replace(&mut q.precision, true) {
+                    if std::mem::replace(&mut q.precision, Precision::from_word(&word)) != Precision::None {
                         Err("two precisions")
                     } else {
                         Ok(())
@@ -159,7 +160,7 @@ impl Parser {
                     q.layout.invariant = true;
                     Ok(())
                 }
-                "precise" if self.version >= 310 => Ok(()),
+                "precise" if self.has_precise() => Ok(()),
                 "coherent" | "volatile" if self.version >= 310 => {
                     q.layout.coherent = true;
                     Ok(())
@@ -357,6 +358,13 @@ impl Parser {
                     return self.fail("the size of a patch is zero or too large");
                 }
                 self.tessellation.vertices = Some(v);
+            }
+            (Stage::Fragment, name, None)
+                if name.starts_with("blend_support_")
+                    && self.version < 320
+                    && !self.scope().has("GL_KHR_blend_equation_advanced") =>
+            {
+                return self.fail("advanced blending needs the extension GL_KHR_blend_equation_advanced");
             }
             (Stage::Fragment, "blend_support_all_equations", None) => self.blends = (1 << BLENDS.len()) - 1,
             (Stage::Fragment, name, None) if name.starts_with("blend_support_") => {
