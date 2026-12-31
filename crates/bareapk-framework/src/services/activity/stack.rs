@@ -24,7 +24,7 @@ use crate::services::package::info;
 use crate::services::{shortcut, window};
 use crate::session::Session;
 use home::is_home;
-pub(super) use infos::TASK;
+pub(super) use infos::{TASK, describe_task};
 
 const PROCESS_STATE_TOP: i32 = 2;
 /// Milliseconds after which a phone no longer waits until a new activity rests.

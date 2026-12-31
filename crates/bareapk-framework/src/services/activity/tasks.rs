@@ -333,7 +333,9 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 },
             )
             // These change nothing on a device with one app and without a list of recent tasks.
-            .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})
+            .method("setTaskDescription", |_: &C, env: &Env, _token: Ref, look: Ref| {
+                super::stack::describe_task(env, look);
+            })
             .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
             .method("reportActivityFullyDrawn", |_: &C, _: &Env, _: Ref| {})
             .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
