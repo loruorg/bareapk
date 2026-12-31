@@ -22,16 +22,20 @@ fn an_app_answers_from_its_start_on() {
     session.app.wait_for("desc=Count 1", Duration::from_secs(5)).unwrap();
 }
 
-/// The thread that draws turns the circle without a word from the app, so it has to keep the time itself.
+/// The thread that draws turns the circle without a word from the app, so it has to keep the time itself. When the app draws too, both
+/// need only one picture for each beat of the screen.
 #[test]
 fn a_loading_circle_turns_with_the_screen() {
     let Some(session) = begin("waits") else { return };
     let frames = || session.app.stats().unwrap().frames;
     until("the circle turns", || frames() > 10);
-    let (start, before) = (Instant::now(), frames());
-    std::thread::sleep(Duration::from_secs(1));
-    let rate = (frames() - before) as f64 / start.elapsed().as_secs_f64();
-    assert!(rate < 90.0, "{rate:.0} pictures in a second, and the screen shows 60");
+    for who in ["the circle", "the circle and the app"] {
+        let (start, before) = (Instant::now(), frames());
+        std::thread::sleep(Duration::from_secs(2));
+        let rate = (frames() - before) as f64 / start.elapsed().as_secs_f64();
+        assert!(rate < 75.0, "{who}: {rate:.0} pictures in a second, and the screen shows 60");
+        session.app.tap(360.0, 640.0).unwrap();
+    }
 }
 
 #[test]
