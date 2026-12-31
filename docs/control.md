@@ -24,7 +24,7 @@ A selector describes a view:
 | `checked=false` | a switch or box that is off |
 | `Save` | the text or the content description |
 
-When several views fit, the first one of the top window counts. Views without a size are never found.
+When several views fit, the first one of the top window counts. Views that nobody can see are never found, such as those on a page beside the screen.
 
 `tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there, and then until it stands still, for example
 while a menu opens. A view that never does is taken where it is after a second. `find` looks once and returns a list.

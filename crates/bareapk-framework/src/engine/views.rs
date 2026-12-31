@@ -105,6 +105,8 @@ fn view(env: &Env, object: Ref, depth: usize, paints: &mut bool) -> Result<ViewN
     const INFO: &str = "Landroid/view/accessibility/AccessibilityNodeInfo;";
     let text = "()Landroid/view/accessibility/AccessibilityNodeProvider;";
     let provider: Ref = env.call(object, "getAccessibilityNodeProvider", text, ())?;
+    // A provider can describe a page beside the screen as if it were on it. The view itself knows better.
+    let is_seen: bool = env.call(object, "isVisibleToUser", "()Z", ())?;
     let mut node = if provider.is_null() {
         for surface in ["android/view/SurfaceView", "android/view/TextureView"] {
             *paints |= env.class_of(object).is_subclass_of(env.find_class(surface)?);
@@ -112,8 +114,12 @@ fn view(env: &Env, object: Ref, depth: usize, paints: &mut bool) -> Result<ViewN
         let info: Ref = env.call(object, "createAccessibilityNodeInfo", &format!("(){INFO}"), ())?;
         node(env, info)?
     } else {
-        virtual_node(env, provider, HOST, None, depth)?.unwrap_or_default()
+        let limits = (!is_seen).then(Bounds::default);
+        virtual_node(env, provider, HOST, limits, depth)?.unwrap_or_default()
     };
+    if !is_seen {
+        node.bounds = Bounds::default();
+    }
     node.id = resource_name(env, object)?;
     let group = env.find_class("android/view/ViewGroup")?;
     if depth < MOST_DEPTH && env.class_of(object).is_subclass_of(group) {
