@@ -419,7 +419,7 @@ impl Context {
             gl::MULTISAMPLE_LINE_WIDTH_RANGE => Ok(Values::Float(vec![1.0, limits::LINE_WIDTH])),
             gl::MULTISAMPLE_LINE_WIDTH_GRANULARITY => Ok(Values::Float(vec![1.0])),
             gl::RESET_NOTIFICATION_STRATEGY => one(gl::NO_RESET_NOTIFICATION),
-            gl::PRIMITIVE_BOUNDING_BOX => Ok(Values::Float(vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0])),
+            gl::PRIMITIVE_BOUNDING_BOX => Ok(Values::Float(self.state.bounding_box.to_vec())),
             _ => return Ok(None),
         }?))
     }
