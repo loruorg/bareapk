@@ -11,9 +11,8 @@ use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
-use super::heap::{Bits, BlockState};
+use super::heap::BlockState;
 use super::mark::Marker;
-use super::space::BITS_LEN;
 use super::sys;
 use bareapk_dex::Live;
 use bareapk_os::abi::CLOCK_THREAD_CPUTIME_ID;
@@ -192,17 +191,7 @@ impl Vm {
 
     /// Marks what is alive without the help of an object of the heap. The classes of the image come first in the list, and
     /// their objects are in the image.
-    fn mark_roots(&self, m: &mut Marker<'_>, first_class: usize, env: &Env, others: &[&Env]) {
-        self.mark_shared_roots(m, first_class);
-        m.from_threads = self.checks_collections.load(Relaxed).then(Vec::new);
-        if !self.maker.as_ref().is_some_and(|m| m.ignores_stack.load(Relaxed)) {
-            m.scan_thread(env);
-        }
-        others.iter().for_each(|t| m.scan_thread(t));
-    }
-
-    /// The same without what only the threads know.
-    fn mark_shared_roots(&self, m: &mut Marker<'_>, first_class: usize) {
+    pub(super) fn mark_roots(&self, m: &mut Marker<'_>, first_class: usize, env: &Env, others: &[&Env]) {
         for class in &self.classes()[first_class..] {
             m.mark(class.object().offset());
         }
@@ -214,6 +203,10 @@ impl Vm {
         if let Some(maker) = &self.maker {
             maker.objects(self).into_iter().for_each(|o| m.mark(o));
         }
+        if !self.maker.as_ref().is_some_and(|m| m.ignores_stack.load(Relaxed)) {
+            m.scan_thread(env);
+        }
+        others.iter().for_each(|t| m.scan_thread(t));
     }
 
     fn collect_stopped(&self, env: &Env, others: &[&Env], extent: Extent) -> usize {
@@ -250,7 +243,7 @@ impl Vm {
         m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);
         m.drain();
         if self.checks_collections.load(Relaxed) {
-            self.check_marks(&m.from_threads.take().unwrap_or_default());
+            self.check_marks(env, others);
         }
         let alive = |r: Ref| heap.is_old(r.offset()) || heap.state(r.offset()) == BlockState::Immortal;
         self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });
@@ -259,55 +252,6 @@ impl Vm {
         env.bump.reset();
         others.iter().for_each(|t| t.bump.reset());
         heap.sweep(full)
-    }
-
-    /// For tests: looks at all objects after each collection, and panics if one that code can reach has no mark.
-    pub fn check_collections(&self) {
-        self.checks_collections.store(true, Relaxed);
-    }
-
-    /// `from_threads` are the objects that the collection has found on the stacks. Nobody can look there a second time: a
-    /// thread that comes back from the system writes the answer into its stack, also while the world stands still, and old
-    /// or random bytes in it can look like a reference to a dead object.
-    fn check_marks(&self, from_threads: &[u32]) {
-        // Pages that nobody touches cost nothing.
-        let mut table = vec![0u64; BITS_LEN as usize / 8];
-        let marks = Bits::at(table.as_mut_ptr());
-        let mut m = Marker::for_check(self, &marks);
-        m.scan_image();
-        self.mark_shared_roots(&mut m, self.ahead_classes.load(Relaxed));
-        from_threads.iter().for_each(|o| m.mark(*o));
-        m.drain();
-        let mut lost = Vec::new();
-        self.heap().each_object(|o| {
-            let is_marked = self.heap().is_old(o) || self.heap().state(o) == BlockState::Immortal;
-            if !is_marked && marks.get(o) {
-                lost.push(o);
-            }
-        });
-        if !lost.is_empty() {
-            let all: Vec<String> =
-                lost.iter().take(5).map(|o| self.describe_lost(*o, &marks, from_threads)).collect();
-            panic!("a collection has lost {}: {}", lost.len(), all.join("; "));
-        }
-    }
-
-    /// Who leads to an object that a collection has lost.
-    fn describe_lost(&self, o: u32, marks: &Bits, from_threads: &[u32]) -> String {
-        let mut table = vec![0u64; BITS_LEN as usize / 8];
-        let own = Bits::at(table.as_mut_ptr());
-        let mut m = Marker::for_check(self, &own);
-        let mut ways = Vec::new();
-        if from_threads.contains(&o) {
-            ways.push("a thread".to_owned());
-        }
-        self.heap().each_object(|p| {
-            if marks.get(p) && m.leads_to(o, |m| m.scan_one(p)) {
-                let age = if self.heap().is_old(p) { "a marked" } else { "a lost" };
-                ways.push(format!("{age} {} at {p:#x}", self.class_at(p).name()));
-            }
-        });
-        format!("a {} at {o:#x}, from {}", self.class_at(o).name(), ways.join(" and "))
     }
 
     pub(crate) fn gc_count(&self) -> u64 {

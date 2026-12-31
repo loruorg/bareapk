@@ -110,9 +110,8 @@ impl Env {
 
     /// Looks up a field by its name and descriptor.
     pub fn find_field(&self, class: &Class, name: &str, descriptor: &str, is_static: bool) -> Option<&Field> {
-        self.keep_class(class).find_field_by(&|f| {
-            f.is_static() == is_static && f.name() == name && f.descriptor() == descriptor.as_bytes()
-        })
+        let fits = |f: &Field| f.is_static() == is_static && f.descriptor() == descriptor.as_bytes();
+        self.keep_class(class).find_field_named(name, &fits)
     }
 
     /// Calls a method with raw words, `this` first. With `exact` the code is that of the method itself, else the class of

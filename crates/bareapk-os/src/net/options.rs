@@ -100,6 +100,14 @@ impl Options {
         *self.set.lock() = other.set.lock().clone();
     }
 
+    /// True if a close does not wait for anything: `SO_LINGER` with a time of zero.
+    pub fn cuts_off(&self) -> bool {
+        self.set
+            .lock()
+            .get(&(SOL_SOCKET, SO_LINGER))
+            .is_some_and(|v| int(v) != 0 && v.get(4..8) == Some(&[0; 4][..]))
+    }
+
     pub fn timeout(&self, name: i32) -> Option<Duration> {
         let set = self.set.lock();
         let v = set.get(&(SOL_SOCKET, name))?;

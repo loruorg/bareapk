@@ -18,6 +18,8 @@ pub(super) mod kind {
     pub const THREAD_START: u8 = 6;
     pub const THREAD_END: u8 = 7;
     pub const CLASS_PREPARE: u8 = 8;
+    /// Classes stay as long as the runtime, so nobody hears of one. But `jdb` asks for it, and ends without the answer.
+    pub const CLASS_UNLOAD: u8 = 9;
     pub const VM_START: u8 = 90;
     pub const VM_END: u8 = 99;
 }

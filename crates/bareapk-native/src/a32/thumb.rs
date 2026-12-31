@@ -127,7 +127,7 @@ fn short(raw: u32, pc: u32, s: bool) -> (Option<u8>, Op) {
             mem(c & 1 != 0, unit, d, n, Offset::Imm(bits(raw, 10, 6) as i32 * scale))
         }
         18 | 19 => mem(bit(raw, 11), Unit::Word, low(raw, 8), 13, Offset::Imm(imm8 as i32 * 4)),
-        20 => Op::Const { rd: low(raw, 8), v: (here & !3).wrapping_add(imm8 * 4) },
+        20 => Op::Address { rd: low(raw, 8), v: (here & !3).wrapping_add(imm8 * 4) },
         21 => Op::Data { op: Alu::Add, s: false, rd: low(raw, 8), rn: 13, b: imm(imm8 * 4) },
         22 | 23 => return various(raw, pc),
         24 | 25 => {
@@ -356,8 +356,8 @@ fn binary(raw: u32, pc: u32) -> Op {
     let sum = |op: Alu| Op::Data { op, s: false, rd, rn, b: Operand::Imm(imm12, None) };
     let here = pc.wrapping_add(3) & !3;
     match bits(raw, 24, 20) {
-        0 if rn == 15 => Op::Const { rd, v: here.wrapping_add(imm12) },
-        10 if rn == 15 => Op::Const { rd, v: here.wrapping_sub(imm12) },
+        0 if rn == 15 => Op::Address { rd, v: here.wrapping_add(imm12) },
+        10 if rn == 15 => Op::Address { rd, v: here.wrapping_sub(imm12) },
         0 => sum(Alu::Add),
         10 => sum(Alu::Sub),
         4 => Op::Const { rd, v: imm16 },

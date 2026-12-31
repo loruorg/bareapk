@@ -156,6 +156,11 @@ pub enum Op {
         rd: u8,
         v: u32,
     },
+    /// Puts an address near the instruction into a register.
+    Address {
+        rd: u8,
+        v: u32,
+    },
     MoveTop {
         rd: u8,
         imm: u16,
