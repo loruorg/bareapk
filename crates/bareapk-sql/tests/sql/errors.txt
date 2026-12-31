@@ -337,3 +337,18 @@ cte circular
 WITH a AS (SELECT * FROM b), b AS (SELECT * FROM a) SELECT * FROM a;
 ----
 ERROR circular reference: a
+====
+aggregate name after on
+CREATE TABLE q(f); CREATE TABLE i(id); SELECT max(i.id) AS z FROM q JOIN i ON z = 2;
+----
+ERROR misuse of aggregate: max()
+====
+name of a result in another
+CREATE TABLE q(f); CREATE TABLE i(id); SELECT i.id AS x, x + 1 AS y FROM q JOIN i ON y = 2;
+----
+ERROR no such column: x
+====
+name of a result in a table
+CREATE TABLE q(f); CREATE TABLE i(id); SELECT i.id AS x FROM i JOIN (SELECT x FROM q) AS s ON s.x = i.id;
+----
+ERROR no such column: x
