@@ -124,7 +124,7 @@ impl AltStack {
     }
 }
 
-const fn bit(signal: i32) -> u64 {
+pub(crate) const fn bit(signal: i32) -> u64 {
     1 << (signal - 1)
 }
 

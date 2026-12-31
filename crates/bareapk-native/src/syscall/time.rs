@@ -7,13 +7,13 @@ use bareapk_os::{Errno, NANOS, Result};
 use super::files::{here, not_here};
 use super::{Answer, Args, ok, x86_64};
 use crate::thread::Thread;
-use crate::user;
+use crate::{signal, user};
 
-fn pair(nanos: i64) -> [i64; 2] {
+pub(super) fn pair(nanos: i64) -> [i64; 2] {
     [nanos.div_euclid(NANOS), nanos.rem_euclid(NANOS)]
 }
 
-fn nanos(t: &Thread, at: u64) -> Result<i64> {
+pub(super) fn nanos(t: &Thread, at: u64) -> Result<i64> {
     let [sec, nsec]: [i64; 2] = t.longs(at)?;
     if sec < 0 || !(0..NANOS).contains(&nsec) {
         return Err(Errno::EINVAL);
@@ -41,13 +41,25 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 } else {
                     (plain_clock(a[0] as i32), a[1] & 1 != 0, a[2], a[3])
                 };
-                match os.clock_nanosleep(clock, absolute, nanos(t, request)?) {
-                    Ok(()) => Ok(0u64.into()),
-                    Err((e, rest)) => {
-                        if e == Errno::EINTR && !absolute && left != 0 {
-                            t.put_longs(left, pair(rest))?;
+                let mut time = nanos(t, request)?;
+                // A signal that is blocked or ignored wakes the thread, but it ends no sleep.
+                let goes_on = || {
+                    signal::waiting(t).is_none() && t.process().exit_code().is_none() && !os.has_ended()
+                };
+                loop {
+                    match os.clock_nanosleep(clock, absolute, time) {
+                        Ok(()) => return Ok(0u64.into()),
+                        Err((Errno::EINTR, rest)) if goes_on() => {
+                            if !absolute {
+                                time = rest;
+                            }
                         }
-                        Err(e)
+                        Err((e, rest)) => {
+                            if e == Errno::EINTR && !absolute && left != 0 {
+                                t.put_longs(left, pair(rest))?;
+                            }
+                            return Err(e);
+                        }
                     }
                 }
             }
