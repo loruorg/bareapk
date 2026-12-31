@@ -260,7 +260,8 @@ class Running implements Session {
       this.#finish("app");
       return;
     }
-    const [, panic] = /panicked at [^\n]*\n([^\n]+)/.exec(this.#errors) ?? [];
+    // Those before the last one were caught.
+    const panic = [...this.#errors.matchAll(/panicked at [^\n]*\n([^\n]+)/g)].at(-1)?.[1];
     const [line = ""] = (end.type === "crash" ? end.text : "").split("\n");
     this.#finish(new EngineError(/memory/i.test(line) ? "memory" : "crash", panic ?? (line || "the engine stopped")));
   }
