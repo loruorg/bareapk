@@ -1,5 +1,6 @@
 //! The programs of the device. Each one is a function with the environment and the arguments.
 
+mod dd;
 mod files;
 mod find;
 mod grep;
@@ -37,7 +38,7 @@ const TABLE: &[(&str, Command)] = &[
     ("cp", files::cp),
     ("cut", text::cut),
     ("date", system::date),
-    ("dd", files::dd),
+    ("dd", dd::dd),
     ("df", system::df),
     ("diff", files::diff),
     ("dirname", text::dirname),
