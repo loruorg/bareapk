@@ -134,7 +134,7 @@ impl HostFs {
         if !self.is_shared() || from == to || from.to_lowercase() != to.to_lowercase() {
             return Ok(false);
         }
-        let ino = |path: &str| Ok(self.locate(path)?.1.map(|stat| stat.ino));
+        let ino = |path: &str| Ok::<_, Errno>(self.locate(path)?.1.map(|stat| stat.ino));
         Ok(ino(from)? == ino(to)?)
     }
 

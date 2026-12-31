@@ -9,6 +9,7 @@ mod empty;
 mod media;
 mod messages;
 mod rows;
+mod single;
 pub(crate) mod settings;
 mod uri;
 
@@ -496,11 +497,15 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         calendar::AUTHORITY => {
             publish(env, authority, Box::new(calendar::Shown(calendar::calendar(env, session)?)))?
         }
+        _ if single::kind(authority).is_some() => {
+            let Some(single) = single::Single::new(env, session, authority)? else { return Ok(None) };
+            publish(env, authority, Box::new(single))?
+        }
         _ if messages::AUTHORITIES.contains(&authority) => {
             publish(env, authority, Box::new(messages::Telephony(messages::messages(env)?)))?
         }
         _ if empty::has(authority) => {
-            publish(env, authority, Box::new(empty::Empty { has_calls: authority == empty::CALLS }))?
+            publish(env, authority, Box::new(empty::Empty))?
         }
         _ => return Ok(None),
     };
@@ -515,7 +520,8 @@ pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thr
     let known =
         ["settings", DOCUMENTS, "downloads", "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
             .contains(&authority)
-            || messages::AUTHORITIES.contains(&authority);
+            || messages::AUTHORITIES.contains(&authority)
+            || single::kind(authority).is_some();
     if !known && !empty::has(authority) {
         return Ok(None);
     }

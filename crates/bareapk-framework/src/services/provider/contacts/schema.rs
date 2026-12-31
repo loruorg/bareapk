@@ -268,3 +268,93 @@ CREATE TRIGGER IF NOT EXISTS group_gone AFTER DELETE ON groups BEGIN
   DELETE FROM data WHERE mimetype = 'vnd.android.cursor.item/group_membership' AND data1 = old._id;
 END;
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base(before: &str) -> bareapk_sql::Connection {
+        let mut base = bareapk_sql::Connection::open(":memory:").unwrap();
+        base.execute(before).unwrap();
+        UPGRADES.iter().for_each(|(_, change)| base.execute(change).unwrap());
+        base.execute(TABLES).unwrap();
+        base
+    }
+
+    fn ask(base: &mut bareapk_sql::Connection, sql: &str) -> Vec<Vec<String>> {
+        let rows = base.query(sql, &[]).unwrap_or_else(|e| panic!("{}: {sql}", e.message));
+        rows.iter().map(|r| r.iter().map(|v| v.to_text().text().into_owned()).collect()).collect()
+    }
+
+    #[test]
+    fn views_have_their_columns() {
+        let mut base = base("");
+        const PERSON: &str = "display_name, display_name_alt, sort_key, phonetic_name_style, starred, pinned, photo_uri, \
+                              in_visible_group, in_default_directory, is_user_profile, name_raw_contact_id, lookup, \
+                              contact_status_res_package, contact_chat_capability, contact_last_updated_timestamp";
+        const ROW: &str = "data_id, group_sourceid, carrier_presence, preferred_phone_account_id, data_version, \
+                           account_type_and_data_set, backup_id, data_sync4";
+        for (view, columns) in [
+            ("contacts", PERSON.to_owned()),
+            ("strequents", format!("{PERSON}, times_used")),
+            ("found_people", format!("{PERSON}, snippet")),
+            ("all_data", format!("{PERSON}, group_sourceid, mode, chat_capability, status_icon, last_time_used")),
+            ("entities", format!("{ROW}, raw_contact_is_user_profile, deleted")),
+            ("person_entities", format!("{PERSON}, {ROW}, sync4, status_label, times_used")),
+            ("all_raws", "display_name_source, aggregation_mode, sync4, times_contacted, contact_id".into()),
+            ("phone_lookup", "_id, contact_id, data_id, number, normalized_number, label".into()),
+            ("sip_lookup", "_id, data1, number, type".into()),
+            ("all_groups", "account_type_and_data_set, favorites".into()),
+            ("counted_groups", "title, summ_count, summ_phones, group_count_per_account".into()),
+            ("all_settings", "ungrouped_visible, any_unsynced".into()),
+            ("all_joins", "type, raw_contact_id1".into()),
+            ("status_updates", "presence_data_id, mode, status_ts".into()),
+            ("suggestions", "suggest_text_1, suggest_intent_data".into()),
+        ] {
+            assert!(ask(&mut base, &format!("SELECT {columns} FROM {view}")).is_empty());
+        }
+        assert_eq!(ask(&mut base, "SELECT status FROM provider_status"), [["2"]]);
+        assert_eq!(ask(&mut base, "SELECT count(*) FROM directories"), [["2"]]);
+    }
+
+    #[test]
+    fn rows_go_with_their_owner() {
+        let mut base = base("");
+        base.execute(
+            "INSERT INTO people (_id, name_raw_contact_id, photo_id, lookup) VALUES (7, 3, 9, '0r3');
+             INSERT INTO raw_contacts (_id, contact_id, display_name, account_type, data_set) VALUES (3, 7, 'Ada', 'a', 'b');
+             INSERT INTO groups (_id, sourceid, title) VALUES (4, 's', 'Club');
+             INSERT INTO data (_id, raw_contact_id, mimetype, data1) VALUES
+               (1, 3, 'vnd.android.cursor.item/group_membership', '4'), (2, 3, 'vnd.android.cursor.item/phone_v2', '030 1');
+             INSERT INTO statuses (data_id, status) VALUES (2, 'away');",
+        )
+        .unwrap();
+        let sql = "SELECT display_name, group_sourceid, account_type_and_data_set, status FROM all_data ORDER BY _id";
+        assert_eq!(ask(&mut base, sql), [["Ada", "s", "a/b", ""], ["Ada", "", "a/b", "away"]]);
+        assert_eq!(
+            ask(&mut base, "SELECT photo_uri FROM contacts"),
+            [["content://com.android.contacts/contacts/7/photo"]]
+        );
+        assert_eq!(ask(&mut base, "SELECT title, summ_count FROM counted_groups"), [["Club", "1"]]);
+        base.execute("DELETE FROM groups").unwrap();
+        assert_eq!(ask(&mut base, "SELECT _id FROM data"), [["2"]]);
+        base.execute("DELETE FROM raw_contacts").unwrap();
+        assert_eq!(ask(&mut base, "SELECT count(*) FROM data UNION ALL SELECT count(*) FROM statuses"), [["0"], ["0"]]);
+    }
+
+    #[test]
+    fn an_older_file_keeps_its_people() {
+        let mut base = base(
+            "CREATE TABLE raw_contacts (_id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id INTEGER, account_name TEXT,
+               account_type TEXT, data_set TEXT, sourceid TEXT, version INTEGER NOT NULL DEFAULT 1, dirty INTEGER DEFAULT 1,
+               deleted INTEGER NOT NULL DEFAULT 0, raw_contact_is_read_only INTEGER DEFAULT 0, aggregation_mode INTEGER
+               DEFAULT 0, starred INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, custom_ringtone TEXT, send_to_voicemail
+               INTEGER DEFAULT 0, sync1 TEXT, sync2 TEXT, sync3 TEXT, sync4 TEXT, changed INTEGER DEFAULT 0);
+             INSERT INTO raw_contacts (_id, contact_id, deleted) VALUES (1, 1, 0), (2, 2, 1);
+             CREATE VIEW contacts AS SELECT _id FROM raw_contacts;",
+        );
+        assert_eq!(ask(&mut base, "SELECT _id FROM people"), [["1"]]);
+        assert_eq!(ask(&mut base, "SELECT _id FROM raw_contacts WHERE display_name_source IS NULL"), [["1"], ["2"]]);
+        assert_eq!(ask(&mut base, "SELECT count(*) FROM contacts"), [["0"]]);
+    }
+}

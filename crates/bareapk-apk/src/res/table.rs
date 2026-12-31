@@ -520,11 +520,6 @@ impl<'a> Variant<'a> {
         })
     }
 
-    /// The numbers of all entries of this configuration.
-    pub fn numbers(self) -> impl Iterator<Item = u16> {
-        self.places().map(|(number, _)| number)
-    }
-
     fn key_at(&self, at: usize) -> Option<u32> {
         let flags = le::u16(self.data, at + 2)?;
         if flags & ENTRY_COMPACT != 0 {
