@@ -17,6 +17,9 @@ impl Vm {
     }
 
     pub(super) fn check_marks(&self, env: &Env, others: &[&Env]) {
+        if let Some(o) = self.heap().early_mark() {
+            panic!("a new object at {o:#x} would count as old");
+        }
         if self.lost_objects(env, others, false).is_empty() {
             return;
         }

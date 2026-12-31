@@ -307,6 +307,15 @@ fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
     println!("Android API  {} or newer, made for {}", app.min_sdk, app.target_sdk);
     println!("Processors   {}", if app.abis.is_empty() { "all".to_owned() } else { app.abis.join(", ") });
     println!("Activity     {}", app.main_activity.as_deref().unwrap_or("none"));
+    for signer in &app.signers {
+        println!("Signed by    {signer}");
+    }
+    for older in &app.lineage {
+        println!("Before       {older}");
+    }
+    if let Some(error) = &app.signature_error {
+        println!("Signature    not valid: {error}");
+    }
     for permission in &app.permissions {
         println!("Permission   {permission}");
     }

@@ -326,7 +326,7 @@ public sealed partial class App
 
 public sealed partial class Runtime
 {
-    /// <summary>What an APK file is, without starting it: package, name, version, permissions and icon.</summary>
+    /// <summary>What an APK file is, without starting it: package, name, version, permissions, signers and icon.</summary>
     /// <param name="apk">Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).</param>
     /// <param name="iconSize">Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.</param>
     /// <param name="splits">Split APKs of the same app.</param>

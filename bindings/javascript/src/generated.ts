@@ -346,7 +346,7 @@ export abstract class Actions {
 export abstract class Methods {
   protected abstract ask<T>(method: string, args: object, onEvent?: (event: SetupEvent) => void): Promise<T>;
 
-  /** What an APK file is, without starting it: package, name, version, permissions and icon. */
+  /** What an APK file is, without starting it: package, name, version, permissions, signers and icon. */
   inspect(apk: string, options: {
     /** Width and height of the icon in pixels, at most 1024. Without it the answer has no icon. */
     iconSize?: number;

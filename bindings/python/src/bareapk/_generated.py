@@ -294,7 +294,7 @@ class Methods:
         raise NotImplementedError
 
     def inspect(self, apk: str, *, icon_size: Optional[int] = None, splits: Optional[Sequence[str]] = None) -> AppPackage:
-        """What an APK file is, without starting it: package, name, version, permissions and icon.
+        """What an APK file is, without starting it: package, name, version, permissions, signers and icon.
 
         ``apk``: Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
         ``icon_size``: Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.
