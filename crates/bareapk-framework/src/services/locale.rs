@@ -31,8 +31,7 @@ fn set(session: &Arc<Session>, env: &Env, _package: Ref, _user: i32, locales: Re
     if tags == session.device.state().app_locales {
         return Ok(());
     }
-    // A profile that cannot be written loses this only at its next start.
-    let _ = std::fs::write(file(&session.options.profile), &tags);
+    bareapk_os::save(file(&session.options.profile), tags.clone().into());
     let Some(main) = crate::natives::os::looper::main(env.vm()) else { return Ok(()) };
     main.post(|env| super::activity::stack(env).change_device(env, move |state| state.app_locales = tags));
     Ok(())

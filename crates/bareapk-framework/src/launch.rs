@@ -17,6 +17,7 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
+use crate::processor;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 
@@ -39,12 +40,18 @@ fn read_properties(path: &Path) -> Vec<(String, String)> {
     lines.filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect()
 }
 
-/// The properties of the platform, and what this device says about itself.
-pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
+/// The properties of the platform, and what this device says about itself. `own` is the processor type of the app.
+pub(crate) fn properties(
+    options: &SessionOptions,
+    image: &Image,
+    device: &Device,
+    own: Option<&str>,
+) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
+    let abis = processor::own_first(&image.abis, own);
     let list = |wide: Option<bool>| {
-        let abis = image.abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
+        let abis = abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
         let mut names: Vec<_> =
             abis.filter(|abi| wide.is_none_or(|w| w == abi.is_wide())).map(|abi| abi.name()).collect();
         // Every device with the newer 32-bit type also runs libraries for the older one.
@@ -85,7 +92,7 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("fw.revocable_fd", "true"),
         ("ro.debuggable", "0"),
         ("ro.secure", "1"),
-        ("ro.product.cpu.abi", image.abis.first().map_or("", String::as_str)),
+        ("ro.product.cpu.abi", abis.first().map_or("", String::as_str)),
         ("ro.product.cpu.abilist", &list(None)),
         ("ro.product.cpu.abilist64", &list(Some(true))),
         ("ro.product.cpu.abilist32", &list(Some(false))),
@@ -145,7 +152,7 @@ fn kernel(
     };
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
-    config.properties = properties(options, image, device);
+    config.properties = properties(options, image, device, app.abi.as_deref());
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
         match &begin.cause {
@@ -240,8 +247,8 @@ pub(crate) fn start(
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
-    let app_locales =
-        std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
+    let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
+    let app_locales = String::from_utf8(app_locales).unwrap_or_default();
     let app_theme = crate::services::power::kept_theme(&options.profile);
     device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
@@ -375,6 +382,7 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
+    processor::name_own_first(env, session)?;
     if let Some(window) = session.host.window() {
         session.device.change(|state| {
             (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));

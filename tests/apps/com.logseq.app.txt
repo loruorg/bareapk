@@ -2,6 +2,8 @@
 apk com.logseq.app_90.apk
 sha256 9cb9834d1da46447dc69f9517fb9cbcad06d5f67852c0a217274d40f862d7be1
 
+# Two pages with links, for the graph.
+> shell mkdir -p /sdcard/Computer/pages; echo '- Next to the [[Front yard]]' > '/sdcard/Computer/pages/Rose garden.md'; echo '- Has a [[Bench]] and the [[Rose garden]]' > '/sdcard/Computer/pages/Front yard.md'
 > start
 > wait_for {"selector":"text~=Choose a folder","timeout_ms":30000}
 > wait {"ms":1500}
@@ -30,6 +32,11 @@ sha256 9cb9834d1da46447dc69f9517fb9cbcad06d5f67852c0a217274d40f862d7be1
 > tap_at {"x":62,"y":62}
 > tap text~=Graph view
 > wait_for text~=Forces
+> tap text=Nodes
+> wait_for text=3 pages
+> tap text=Forces
+> wait_for text=3 links
+> wait {"ms":2000}
 > picture net
 > stop
 

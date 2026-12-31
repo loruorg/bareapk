@@ -1,0 +1,51 @@
+# A diary that asks for an entry each day.
+apk xyz.hub13.remindiary_105009992.apk
+sha256 8c105b8168f44fff9d9632c474dadbd221c310dfcbe58442c53aefe6ab79232e
+
+> start
+> type_text {"selector":"class=EditText","text":"The tulips are here."}
+> tap text~=Take Me to Memories
+> wait_for text~=Write yesterday
+> picture question
+> tap text=CANCEL
+> wait_for text~=Nothing from previous years
+> picture memories
+
+> tap text=Settings
+> wait_for text=Total entries: 1
+> picture settings
+> scroll_to text=Appearance
+> picture appearance
+
+> tap text=Write
+> wait_for text~=The tulips are here
+# The day before.
+> tap text=󰅁
+> wait_for text~=Wed 30 Dec
+> picture yesterday
+> tap text=󰅂
+> wait_for text~=The tulips are here
+
+> rotate landscape
+> wait_for text~=The tulips are here
+> wait {"ms":600}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=The tulips are here
+> wait {"ms":600}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=The tulips are here
+> wait {"ms":600}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=The tulips are here
+> wait {"ms":600}
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+
+> stop
+> start
+> wait_for text~=The tulips are here
