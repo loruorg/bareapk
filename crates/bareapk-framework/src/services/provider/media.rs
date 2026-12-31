@@ -357,7 +357,8 @@ impl Media {
         // The file can come later.
         let Ok(stat) = env.disk(|os| os.stat(&path)) else { return Ok(()) };
         let asked = [(path.as_str(), row[1].to_int(), stat.mtime.sec)];
-        let facts = env.disk(|os| facts::read_all(os, &asked)).pop().unwrap_or_default();
+        let os = env.vm().os().clone();
+        let facts = env.blocking(|| facts::read_all(&os, &asked)).pop().unwrap_or_default();
         let file = Found { path: path.clone(), size: stat.size, changed: stat.mtime.sec };
         self.refresh(env, id, &file, facts)
     }
@@ -726,7 +727,7 @@ impl Provider for Media {
         }
         let path = self.path_of(env, uri)?.ok_or_else(missing)?;
         if uri.path.last().is_some_and(|part| part == "albumart") {
-            let cover = env.disk(|os| facts::cover(os, &path)).ok_or_else(missing)?;
+            let cover = env.blocking(|| facts::cover(env.vm().os(), &path)).ok_or_else(missing)?;
             return env.disk(|os| files::unnamed(os, &cover)).map_err(|_| missing());
         }
         if !mode.contains('w')
@@ -736,7 +737,7 @@ impl Provider for Media {
                 let text = "Caller must hold ACCESS_MEDIA_LOCATION permission to access original";
                 return Err(env.throw("java/lang/UnsupportedOperationException", text));
             }
-            return env.disk(|os| hidden::open(os, &path, is_film)).map_err(|_| missing());
+            return env.blocking(|| hidden::open(env.vm().os(), &path, is_film)).map_err(|_| missing());
         }
         env.disk(|os| os.open(&path, open_flags(mode), 0o660)).map_err(|_| missing())
     }
