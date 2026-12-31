@@ -243,7 +243,7 @@ impl Env {
             && let Some(element) = self.class_of_static(place.object).element()
         {
             // The new value comes last. The array can be one of a class below that of the handle.
-            let new = Ref::from_offset(rest.last().copied().unwrap_or(0));
+            let new = Ref::from_offset(rest.last().copied().unwrap_or(0) as u32);
             if !new.is_null() && !self.is_instance(new, element) {
                 return Err(self.throw_store(new.offset(), place.object.offset()));
             }
