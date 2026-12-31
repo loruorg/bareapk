@@ -47,6 +47,8 @@ pub(crate) struct Lent {
 
 /// The threads have this time to stop. A runtime that works does not sleep.
 const LIMIT: Duration = Duration::from_millis(5);
+/// The time between two steps of [`Vm::pack_in_steps`], which is longer than one picture takes.
+const PAUSE: Duration = Duration::from_millis(20);
 /// With more arrays than this, those that are gone leave the list.
 const MANY: usize = 1024;
 
@@ -108,11 +110,7 @@ impl Vm {
         if self.has_helpers() {
             return None;
         }
-        let cold = self.sleep.cold.get_or_init(|| {
-            fault::watch_packed_memory();
-            Cold::new()
-        });
-        let cold = cold.as_ref()?;
+        let cold = self.cold_or_new()?;
         let mut parts = without(self.space().usable_parts(&cold.packed()), &self.sleep.lent.pages(self));
         parts.extend(self.natives().pages());
         let contents = Contents { parts, mapped: &self.space().images(), dead: &self.heap().dead_parts() };
@@ -153,6 +151,50 @@ impl Vm {
     pub(crate) fn stay_awake(&self) -> Awake {
         self.sleep.helpers.fetch_add(1, Relaxed);
         Awake(self.sleep.helpers.clone())
+    }
+
+    /// Packs memory of a runtime that never sleeps, because its app works all the time. The threads stand still for a millisecond
+    /// again and again, and what they use comes back at once. Returns the bytes before and after.
+    pub fn pack_in_steps(&self) -> (usize, usize) {
+        let mut sizes = (0, 0);
+        let Some(cold) = self.cold_or_new() else { return sizes };
+        // Pages of the start image would come back when the threads go on.
+        let mut images: Vec<_> = self.space().images().iter().flat_map(|image| image.parts.clone()).collect();
+        images.sort_unstable();
+        let page = bareapk_mem::page_size();
+        let images: Vec<_> =
+            images.into_iter().map(|(at, len, _)| (at, (at + len).next_multiple_of(page))).collect();
+        let parts = || {
+            let own = without(self.space().usable_parts(&cold.packed()), &images);
+            without(own, &self.sleep.lent.pages(self))
+        };
+        for place in bareapk_mem::changed_places(&parts()) {
+            std::thread::sleep(PAUSE);
+            let _turn = locked(&self.sleep.turn);
+            if self.sleep.is_asleep() {
+                break;
+            }
+            if let Ok(_turn) = self.gc_turn.try_lock()
+                && let Ok(world) = self.threads.world.try_lock()
+                && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
+                && !self.has_helpers()
+            {
+                let contents = Contents { parts: parts(), mapped: &[], dead: &[] };
+                // SAFETY: as in `pack`. The threads go on after this, and get their pages back from the handler.
+                if let Some((before, after)) = unsafe { cold.pack(&contents, place, || true) } {
+                    sizes = (sizes.0 + before, sizes.1 + after);
+                }
+            }
+        }
+        sizes
+    }
+
+    fn cold_or_new(&self) -> Option<&Cold> {
+        let new = || {
+            fault::watch_packed_memory();
+            Cold::new()
+        };
+        self.sleep.cold.get_or_init(new).as_ref()
     }
 
     fn cold(&self) -> Option<&Cold> {

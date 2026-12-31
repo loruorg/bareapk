@@ -207,6 +207,8 @@ struct Lullaby {
 
 /// How often a runtime has slept.
 static SLEEPS: AtomicUsize = AtomicUsize::new(0);
+/// Bytes that were packed without a sleep.
+static PACKED: AtomicUsize = AtomicUsize::new(0);
 
 impl Lullaby {
     fn start(vm: &Arc<Vm>) -> Lullaby {
@@ -222,6 +224,10 @@ impl Lullaby {
                 if let Some((before, after)) = vm.sleep(woken) {
                     assert!(after < before);
                 }
+                // An app that never stops is packed while it works.
+                let (before, after) = vm.pack_in_steps();
+                assert!(after <= before);
+                PACKED.fetch_add(before - after, Relaxed);
                 pause = (start.elapsed() * 3).max(Duration::from_millis(5));
             }
         };
@@ -474,14 +480,14 @@ fn noted() {
 fn drowsy() {
     check("drowsy", &Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
     let (sleeps, faults) = (SLEEPS.load(Relaxed), Vm::sleep_faults());
-    eprintln!("{sleeps} times asleep");
+    eprintln!("{sleeps} times asleep, {} MB packed while the programs ran", PACKED.load(Relaxed) >> 20);
     // `addr2line` finds the code: the number is a distance in this program.
     let place = Vm::last_sleep_fault();
     assert_eq!(
         faults, 0,
         "code outside of managed state has used memory, {place:#x} behind `last_sleep_fault`"
     );
-    assert!(sleeps > 100 || places().is_none());
+    assert!(sleeps > 100 && PACKED.load(Relaxed) > 0 || places().is_none());
 }
 
 /// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.

@@ -11,7 +11,6 @@ mod tests;
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU32, Ordering::*, fence};
-use std::time::Duration;
 
 use crate::map;
 use crate::pages::page_size;
@@ -31,9 +30,6 @@ const WORTH_MORE: usize = 64 << 10;
 /// the packer itself must be worth it.
 const SOME: usize = 16;
 const WORTH_SOME: usize = 16 << 10;
-/// The system can be in the middle of a call. Then another try comes a moment later.
-const TRIES: usize = 20;
-const PAUSE: Duration = Duration::from_micros(200);
 
 /// Nothing is packed.
 const OPEN: u32 = 0;
@@ -180,44 +176,29 @@ impl Cold {
         })
     }
 
-    /// Packs what is open and changed while others go on. Their next use of a piece brings it back. Nothing is packed while
-    /// `is_free` says no: then the system works with some of the memory. Whoever wants to give it to the system notes that
-    /// where `is_free` sees it, then sets a [`fence`], and calls [`bring_back`].
+    /// Packs what is open and changed between two addresses from [`changed_places`], while others go on. Their next use of a
+    /// piece brings it back. Returns the bytes before and after, or None when `is_free` says no: then the system works with
+    /// some of the memory. Whoever wants to give it to the system notes that where `is_free` sees it, then sets a [`fence`], and
+    /// calls [`bring_back`].
     ///
     /// # Safety
     /// As for [`close`](Self::close), but others can use the memory.
-    pub unsafe fn pack(&self, contents: Contents<'_>, is_free: impl Fn() -> bool) -> Option<(usize, usize)> {
-        // The bases of the pieces with changed pages.
-        let mut places: Vec<usize> = Vec::new();
-        map::own_pages(&contents.parts, |_, at| {
-            let base = at / PIECE * PIECE;
-            if places.last() != Some(&base) {
-                places.push(base);
+    pub unsafe fn pack(
+        &self,
+        contents: &Contents<'_>,
+        limits: (usize, usize),
+        is_free: impl FnOnce() -> bool,
+    ) -> Option<(usize, usize)> {
+        self.0.change(|state, inner| {
+            fence(SeqCst);
+            if state == CLOSED || !is_free() {
+                return (state, None);
             }
-        })?;
-        places.sort_unstable();
-        self.0.change(|state, inner| (state, inner.set_parts(&contents)));
-        let mut sizes = (0, 0);
-        for some in places.chunks(SOME) {
-            let limits = (some[0], some[some.len() - 1] + PIECE);
-            for _ in 0..TRIES {
-                let result = self.0.change(|state, inner| {
-                    fence(SeqCst);
-                    if state == CLOSED || !is_free() {
-                        return (state, Err(()));
-                    }
-                    // SAFETY: passed on to the caller. Whoever uses the memory meanwhile gets a fault and waits.
-                    let sizes = unsafe { inner.pack(&contents, limits, WORTH_SOME) };
-                    (inner.present_state(), Ok(sizes.unwrap_or_default()))
-                });
-                if let Ok((before, after)) = result {
-                    sizes = (sizes.0 + before, sizes.1 + after);
-                    break;
-                }
-                std::thread::sleep(PAUSE);
-            }
-        }
-        (sizes.0 > 0).then_some(sizes)
+            inner.set_parts(contents);
+            // SAFETY: passed on to the caller. Whoever uses the memory meanwhile gets a fault and waits.
+            let sizes = unsafe { inner.pack(contents, limits, WORTH_SOME) };
+            (inner.present_state(), Some(sizes.unwrap_or_default()))
+        })
     }
 
     /// Forgets a range before its owner changes how it can be used. Its contents are as before.
@@ -320,6 +301,23 @@ impl Drop for Cold {
 fn taken() -> impl Iterator<Item = &'static Place> {
     let taken = TAKEN.load(Acquire);
     ALL.iter().enumerate().filter(move |(i, _)| taken >> i & 1 != 0).map(|(_, place)| place)
+}
+
+/// Where the changed pages of some parts lie, as start and end, in steps for [`Cold::pack`].
+pub fn changed_places(parts: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut bases: Vec<usize> = Vec::new();
+    let is_listed = map::own_pages(parts, |_, at| {
+        let base = at / PIECE * PIECE;
+        if bases.last() != Some(&base) {
+            bases.push(base);
+        }
+    });
+    if is_listed.is_none() {
+        return Vec::new();
+    }
+    bases.sort_unstable();
+    bases.dedup();
+    bases.chunks(SOME).map(|some| (some[0], some[some.len() - 1] + PIECE)).collect()
 }
 
 /// Brings the pieces back that have some of these bytes, whoever has packed them.

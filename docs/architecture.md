@@ -142,10 +142,12 @@ places between objects count as zeros. The world stays stopped, and the first th
 others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
 again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds gets a second,
 tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
-(`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. So
-this also works in an app that never stops, after 32, 64, 128 seconds and so on. A call
-of the kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and
+(`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of the
+kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and
 nothing is packed meanwhile.
+
+An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
+(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first

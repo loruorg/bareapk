@@ -244,8 +244,11 @@ fn threads_go_on_while_it_is_packed() {
         let mut packed = 0;
         for round in 0..300 {
             let contents = all(vec![(p, LEN)]);
-            // SAFETY: the one thread that gives the memory to the system says so.
-            packed += usize::from(unsafe { cold.pack(contents, || uses.load(SeqCst) == 0) }.is_some());
+            for place in changed_places(&contents.parts) {
+                // SAFETY: the one thread that gives the memory to the system says so.
+                let sizes = unsafe { cold.pack(&contents, place, || uses.load(SeqCst) == 0) };
+                packed += sizes.map_or(0, |(before, after)| before - after);
+            }
             match round % 5 {
                 0 => cold.forget(),
                 2 => _ = cold.squeeze(),
@@ -255,7 +258,7 @@ fn threads_go_on_while_it_is_packed() {
             std::thread::sleep(std::time::Duration::from_micros(500));
         }
         is_over.store(true, Relaxed);
-        assert!(packed > 20, "{packed}");
+        assert!(packed > 10 * LEN, "{packed} bytes");
     });
 }
 
@@ -264,7 +267,7 @@ fn what_its_owner_takes_is_no_part_any_more() {
     let (p, cold) = (area() as usize, Cold::new().unwrap());
     let before = sum(p as *const u8);
     // SAFETY: nobody else knows the memory.
-    unsafe { cold.pack(all(vec![(p, LEN)]), || true) }.unwrap();
+    unsafe { cold.pack(&all(vec![(p, LEN)]), (0, usize::MAX), || true) }.unwrap();
     assert_eq!(on_fault(p), Some(Touch::Packed));
     assert_eq!(on_fault(p), Some(Touch::Done));
     let count = cold.packed().len();

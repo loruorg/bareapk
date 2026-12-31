@@ -2,6 +2,7 @@
 //! guest does not notice, and its threads go on meanwhile.
 
 use std::sync::atomic::{AtomicUsize, Ordering::*, fence};
+use std::time::Duration;
 
 use bareapk_mem::{Cold, Contents};
 
@@ -32,6 +33,9 @@ impl Drop for Use {
     }
 }
 
+/// The host can be in the middle of a call. Then another try comes a moment later.
+const TRIES: usize = 20;
+const PAUSE: Duration = Duration::from_micros(200);
 /// An area of this size is a reservation, and to look for its pages would take long.
 const HUGE: usize = 1 << 30;
 
@@ -71,11 +75,18 @@ impl Memory {
         });
         let cold = cold.as_ref()?;
         let contents = Contents { parts, mapped: &[], dead: &[] };
-        // SAFETY: the parts are private and belong to the guest, and no mapping changes while this thread has the lock. Calls
-        // of the host with memory of the guest have a `Use`.
-        let sizes = unsafe { cold.pack(contents, || USES.load(SeqCst) == 0) };
+        let mut sizes = (0, 0);
+        for place in bareapk_mem::changed_places(&contents.parts) {
+            // SAFETY: the parts are private and belong to the guest, and no mapping changes while this thread has the lock.
+            // Calls of the host with memory of the guest have a `Use`.
+            let mut pack = || unsafe { cold.pack(&contents, place, || USES.load(SeqCst) == 0) };
+            let wait = |_: &usize| std::thread::sleep(PAUSE);
+            if let Some((before, after)) = pack().or_else(|| (1..TRIES).inspect(wait).find_map(|_| pack())) {
+                sizes = (sizes.0 + before, sizes.1 + after);
+            }
+        }
         cold.squeeze();
-        sizes
+        (sizes.0 > 0).then_some(sizes)
     }
 
     /// Frees the packed bytes of memory that is back. For a guest that works again.
