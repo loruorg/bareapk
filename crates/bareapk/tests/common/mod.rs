@@ -15,6 +15,14 @@ pub struct Session {
 
 /// Starts one of the small apps and waits for this view. None without a platform.
 pub fn start(name: &str, view: &str) -> Option<Session> {
+    let session = begin(name)?;
+    session.app.wait_for(view, PATIENCE).unwrap();
+    session.app.wait_for_idle(Duration::from_millis(300), PATIENCE).unwrap();
+    Some(session)
+}
+
+/// Starts one of the small apps and waits for nothing. None without a platform.
+pub fn begin(name: &str) -> Option<Session> {
     let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return None;
@@ -29,9 +37,6 @@ pub fn start(name: &str, view: &str) -> Option<Session> {
         .with_image(image)
         .with_program(env!("CARGO_BIN_EXE_bareapk"));
     let app = runtime.app(apk).screen(720, 1280, 320).network(Network::Off).start().unwrap();
-    // An app that has just started answers with an error.
-    until("the app shows its views", || app.find(view).is_ok_and(|found| found.is_some()));
-    app.wait_for_idle(Duration::from_millis(300), PATIENCE).unwrap();
     Some(Session { app, _folder: folder })
 }
 

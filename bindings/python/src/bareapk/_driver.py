@@ -20,11 +20,18 @@ class BareApkError(Exception):
         self.kind = kind
 
 
+PROGRAM = "bareapk.exe" if sys.platform == "win32" else "bareapk"
+
+
+def own_program() -> Optional[str]:
+    """The program in this package. A package without one is for a platform that has no wheel."""
+    program = Path(__file__).with_name("bin") / PROGRAM
+    return str(program) if program.is_file() else None
+
+
 def find_program() -> str:
     """The program in this package, else the one on the PATH."""
-    name = "bareapk.exe" if sys.platform == "win32" else "bareapk"
-    bundled = Path(__file__).with_name("bin") / name
-    program = str(bundled) if bundled.is_file() else shutil.which(name)
+    program = own_program() or shutil.which(PROGRAM)
     if program is None:
         raise BareApkError("not_found", "there is no `bareapk` program. Install it from https://bareapk.com/docs")
     return program

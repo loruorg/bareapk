@@ -382,6 +382,7 @@ dependencies = [
  "bareapk-gl",
  "bareapk-image",
  "bareapk-mem",
+ "bareapk-web",
  "base64 0.22.1",
  "bytemuck",
  "clap",
@@ -655,6 +656,7 @@ dependencies = [
 name = "bareapk-os"
 version = "0.1.0"
 dependencies = [
+ "bareapk-mem",
  "libc",
  "parking_lot",
  "polling",

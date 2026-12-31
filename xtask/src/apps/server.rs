@@ -78,6 +78,31 @@ impl Server {
     }
 }
 
+/// A connection whose first bytes were read already.
+struct Again {
+    head: std::io::Cursor<Vec<u8>>,
+    stream: TcpStream,
+}
+
+impl Read for Again {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        match self.head.read(buffer)? {
+            0 => self.stream.read(buffer),
+            count => Ok(count),
+        }
+    }
+}
+
+impl Write for Again {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// Reads lines up to an empty one, byte by byte, because what follows belongs to somebody else.
 fn head(input: &mut impl Read) -> std::io::Result<Vec<String>> {
     let mut text = Vec::new();
@@ -90,10 +115,14 @@ fn head(input: &mut impl Read) -> std::io::Result<Vec<String>> {
 }
 
 impl World {
-    /// Takes the wish of a client: `CONNECT host:port`.
+    /// Takes the wish of a client: `CONNECT host:port`, or a request with a whole `http` address, as browsers send it to a proxy.
     fn connect(&self, mut client: TcpStream) -> std::io::Result<()> {
         client.set_read_timeout(Some(Duration::from_secs(20)))?;
         let lines = head(&mut client)?;
+        if lines.first().is_some_and(|line| line.contains(" http://")) {
+            let head = std::io::Cursor::new((lines.join("\r\n") + "\r\n").into_bytes());
+            return self.serve("", "http", Again { head, stream: client });
+        }
         let target =
             lines.first().and_then(|l| l.strip_prefix("CONNECT ")?.split(' ').next()).unwrap_or_default();
         let (host, port) = target.rsplit_once(':').unwrap_or((target, ""));
@@ -163,7 +192,11 @@ impl World {
             let mut body = vec![0; length];
             stream.read_exact(&mut body)?;
             let mut words = first.split_whitespace();
-            let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+            let (method, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+            let (host, path) = match target.strip_prefix("http://") {
+                Some(rest) => rest.split_at(rest.find('/').unwrap_or(rest.len())),
+                None => (host, target),
+            };
             let entry = format!("{method} {scheme}://{host}{path} {}", String::from_utf8_lossy(&body));
             self.note(entry.trim_end().to_owned());
             if let Some(key) = socket_key
@@ -191,6 +224,9 @@ impl World {
     }
 
     fn answer(&self, host: &str, method: &str, path: &str) -> Vec<u8> {
+        if !self.pages.iter().any(|p| p.host == host) {
+            return b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".to_vec();
+        }
         let Some(page) = self.page(host, method, path) else {
             return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
         };
@@ -283,6 +319,16 @@ mod tests {
         let out = ask(HOST, "GET /a?page=2&size=5 HTTP/1.1\r\n\r\nGET /a?page=22 HTTP/1.1\r\n\r\n");
         assert!(out.contains("\r\n\r\nthreeHTTP") && out.ends_with("\r\n\r\none"), "{out}");
         assert!(ask("moon.example", "").starts_with("HTTP/1.1 502"));
+        let browser = |url: &str| {
+            let mut client = TcpStream::connect(server.address).unwrap();
+            client.write_all(format!("GET {url} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut out = String::new();
+            let _ = client.read_to_string(&mut out);
+            out
+        };
+        assert!(browser("http://server.test/a").ends_with("\r\n\r\none"));
+        assert!(browser("http://moon.example/a").starts_with("HTTP/1.1 502"));
         // The example of RFC 6455.
         let key = "GET /talk HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
         let out = ask(HOST, key);
