@@ -114,7 +114,10 @@ function secret(): string | undefined {
   const folders = values.file.map((pair) => resolve(pair.slice(pair.indexOf("=") + 1)));
   const platform = folders.find((path) => existsSync(join(path, "image.json")));
   if (!platform) return "it has no platform folder";
-  const { sources, packages } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<string, unknown>;
+  const { sources, packages } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
   const isMade = Array.isArray(sources) && sources.length > 0 && !(Array.isArray(packages) && packages.length > 0);
   if (!isMade) return `${platform} is not made from open sources`;
   const root = dirname(realpathSync(platform));
