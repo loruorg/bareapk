@@ -17,6 +17,8 @@ bareapk-mem.workspace = true
 bytemuck.workspace = true
 naga.workspace = true
 parking_lot.workspace = true
+postcard.workspace = true
+serde = { workspace = true, features = ["rc"] }
 wgpu.workspace = true
 
 [target.'cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))'.dependencies]

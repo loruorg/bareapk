@@ -134,6 +134,12 @@ impl Surface {
         self.state.lock().preserve
     }
 
+    /// The next picture starts with the last one that was shown.
+    pub fn repeats_front(&self) -> bool {
+        let own = self.state.lock();
+        own.preserve && own.front.is_some()
+    }
+
     pub fn set_interval(&self, interval: i32) {
         self.state.lock().interval = interval.clamp(0, 1);
     }

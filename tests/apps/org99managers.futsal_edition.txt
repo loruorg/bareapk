@@ -1,6 +1,8 @@
 # A football club for five players.
 apk org99managers.futsal_edition_25.apk
 sha256 a1eb3e0a7d03999ea02196bf49aa9087c5776ffe13ceda67c008326c0fecbf4d
+# Android says this about every game whose engine starts for more than a second.
+allow SurfaceSyncGroup
 
 > start
 > pixel {"at":"700 465 #dccedf","ms":60000}

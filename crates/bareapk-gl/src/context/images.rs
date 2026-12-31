@@ -367,12 +367,7 @@ impl Context {
         } else {
             a.bytes(at, picture * d)?
         };
-        if self.device.keeps(c, kind) {
-            return Ok(data.to_vec());
-        }
-        let opaque = i.base == Base::Rgb;
-        let pictures = data.chunks_exact(picture.max(1));
-        Ok(pictures.flat_map(|p| unpack::unpack(c, w, h, p, i.srgb, opaque)).collect())
+        Ok(if self.device.keeps(c, kind) { data.to_vec() } else { unpacked((i, c), size, data) })
     }
 
     #[allow(clippy::too_many_arguments)] // They are those of OpenGL.
@@ -690,65 +685,128 @@ impl Context {
 
     /// `glCopyImageSubData`: copies texels as they are.
     pub(crate) fn copy_image(&mut self, a: &Args<'_>) -> Gl<()> {
-        let from = self.image_of(a.u(0), a.u(1), a.i(2))?;
-        let to = self.image_of(a.u(6), a.u(7), a.i(8))?;
+        let from = self.side_of_copy(a.u(0), a.u(1), a.i(2))?;
+        let to = self.side_of_copy(a.u(6), a.u(7), a.i(8))?;
         let place = |i: usize| -> Gl<[u32; 3]> {
             Ok([positive(a.i(i))?, positive(a.i(i + 1))?, positive(a.i(i + 2))?])
         };
         let (source, target, size) = (place(3)?, place(9)?, place(12)?);
-        let inside = |at: [u32; 3], whole: [u32; 3]| (0..3).all(|i| at[i] + size[i] <= whole[i]);
-        if !inside(source, from.1) || !inside(target, to.1) {
-            return fail(gl::INVALID_VALUE);
-        }
-        let (a_, b) = (from.0.description(), to.0.description());
-        if a_.format.bytes() != b.format.bytes() || a_.samples != b.samples {
+        let (from_block, to_block) = (from.block(), to.block());
+        if from_block.2 != to_block.2 || from.store.description().samples != to.store.description().samples {
             return fail(gl::INVALID_OPERATION);
+        }
+        // One texel of the plain side is one block of the other one.
+        let [columns, rows, layers] =
+            [size[0].div_ceil(from_block.0), size[1].div_ceil(from_block.1), size[2]];
+        let edge = |i: usize, len: u32| {
+            if to_block.0 > 1 { len.min(to.size[i].saturating_sub(target[i])) } else { len }
+        };
+        let new = [edge(0, columns * to_block.0), edge(1, rows * to_block.1), layers];
+        if !from.has(source, size) || !to.has(target, new) {
+            return fail(gl::INVALID_VALUE);
         }
         if size.contains(&0) {
             return Ok(());
         }
-        let (at, to_region) =
-            (Region { level: from.2, at: source, size }, Region { level: to.2, at: target, size });
-        if a_.format == b.format {
-            to.0.copy(to_region, &from.0, at);
-        } else {
-            to.0.write(to_region, &from.0.read(at));
+        let at = Region { level: from.level, at: source, size };
+        let region = Region { level: to.level, at: target, size: new };
+        let (old_format, new_format) = (from.store.description().format, to.store.description().format);
+        let is_packed = |side: &SideOfCopy| matches!(side.internal.format, Format::Compressed(_));
+        match to.internal.format {
+            _ if is_packed(&from) == is_packed(&to) && old_format == new_format => {
+                to.store.copy(region, &from.store, at);
+            }
+            // The blocks of the source are gone when the device cannot use them.
+            _ if is_packed(&from) && !matches!(old_format, Format::Compressed(_)) => {
+                // Two names of one kind of block differ only in the curve of the colors.
+                if from.internal.format != to.internal.format {
+                    self.tell(
+                        "glCopyImageSubData needs the blocks of a texture that is not kept in blocks".into(),
+                    );
+                    return fail(gl::INVALID_OPERATION);
+                }
+                to.store.write(region, &from.store.read(at));
+            }
+            Format::Compressed(c) if !matches!(new_format, Format::Compressed(_)) => {
+                to.store.write(region, &unpacked((to.internal, c), new, &from.store.read(at)));
+            }
+            _ => to.store.write(region, &from.store.read(at)),
         }
         Ok(())
     }
 
-    /// The picture, the size and the level of a texture or renderbuffer for `glCopyImageSubData`.
-    fn image_of(
-        &mut self,
-        name: u32,
-        target: u32,
-        level: i32,
-    ) -> Gl<(Arc<dyn crate::device::Texture>, [u32; 3], u32)> {
+    /// A texture or a renderbuffer for `glCopyImageSubData`.
+    fn side_of_copy(&mut self, name: u32, target: u32, level: i32) -> Gl<SideOfCopy> {
         let level = positive(level)?;
+        let missing = Stop::Error(gl::INVALID_VALUE);
         if target == gl::RENDERBUFFER {
-            let found = self.shared.renderbuffers.lock().get(name);
-            let store = found.and_then(|r| r.store()).ok_or(Stop::Error(gl::INVALID_VALUE))?;
-            let d = store.description();
-            let size = [d.width, d.height, 1];
-            return if level == 0 { Ok((store, size, 0)) } else { fail(gl::INVALID_VALUE) };
+            let found = self.shared.renderbuffers.lock().get(name).ok_or(missing)?;
+            let own = found.0.lock();
+            let own = own.as_ref().filter(|_| level == 0).ok_or(Stop::Error(gl::INVALID_VALUE))?;
+            let size = [own.width, own.height, 1];
+            return Ok(SideOfCopy { store: own.store.clone(), internal: own.internal, size, level });
         }
         if target == gl::TEXTURE_BUFFER || target == gl::TEXTURE_EXTERNAL_OES {
             return fail(gl::INVALID_ENUM);
         }
         self.target_index(target)?;
-        let texture = self.shared.textures.lock().get(name).ok_or(Stop::Error(gl::INVALID_VALUE))?;
+        let texture = self.shared.textures.lock().get(name).ok_or(missing)?;
         if texture.target() != target {
             return fail(gl::INVALID_ENUM);
         }
-        let size =
-            texture.content.lock().level(0, level).map(|l| l.size).ok_or(Stop::Error(gl::INVALID_VALUE))?;
+        let (mut size, internal) = {
+            let own = texture.content.lock();
+            let level = own.level(0, level).ok_or(Stop::Error(gl::INVALID_VALUE))?;
+            (level.size, level.internal)
+        };
+        if texture.shape().kind == Kind::Cube {
+            size[2] = 6;
+        }
         let store = self.prepare(&texture).ok_or(Stop::Error(gl::INVALID_OPERATION))?;
-        let depth = if texture.shape().kind == Kind::Cube { 6 } else { size[2] };
-        Ok((store, [size[0], size[1], depth], level))
+        Ok(SideOfCopy { store, internal, size, level })
     }
 
     /// The form in which a texture keeps its texels.
     pub(super) fn stored(&self, i: &Internal, kind: Kind) -> Format {
         stored_format(i, &*self.device, kind)
     }
+}
+
+/// The source or the target of `glCopyImageSubData`.
+struct SideOfCopy {
+    store: Arc<dyn crate::device::Texture>,
+    internal: Internal,
+    size: [u32; 3],
+    level: u32,
+}
+
+impl SideOfCopy {
+    /// The width, the height and the bytes of what is copied as one: a texel, or a block.
+    fn block(&self) -> (u32, u32, usize) {
+        match self.internal.format {
+            Format::Compressed(c) => {
+                let (width, height, bytes) = c.block();
+                (width as u32, height as u32, bytes)
+            }
+            format => (1, 1, format.bytes()),
+        }
+    }
+
+    /// Whether a part lies in the picture and has whole blocks. The last ones can end behind its edge.
+    fn has(&self, at: [u32; 3], size: [u32; 3]) -> bool {
+        let (width, height, _) = self.block();
+        [width, height, 1].into_iter().enumerate().all(|(i, block)| {
+            let end = at[i].saturating_add(size[i]);
+            let is_whole = size[i].is_multiple_of(block) || end == self.size[i];
+            at[i].is_multiple_of(block) && is_whole && end <= self.size[i]
+        })
+    }
+}
+
+/// The texels of pictures in blocks, one behind the other.
+fn unpacked((i, c): (Internal, Compressed), size: [u32; 3], blocks: &[u8]) -> Vec<u8> {
+    let [width, height, _] = size.map(|v| v as usize);
+    let pictures = blocks.chunks_exact(c.size(width, height).max(1));
+    let opaque = i.base == Base::Rgb;
+    pictures.flat_map(|p| unpack::unpack(c, width, height, p, i.srgb, opaque)).collect()
 }

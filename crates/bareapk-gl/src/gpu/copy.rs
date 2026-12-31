@@ -197,11 +197,21 @@ impl Gpu {
         to.used.store(batch, Ordering::Relaxed);
         from.used.store(batch, Ordering::Relaxed);
         let all = wgpu::TextureAspect::All;
-        work.encoder(self).copy_texture_to_texture(
-            from.place(at, all),
-            to.place(region, all),
-            to.extent(region),
-        );
+        let is_3d = |t: &CardTexture| t.description.kind == Kind::D3;
+        // Drivers copy only the first slice between a picture with a depth and one with layers.
+        let parts = if is_3d(to) == is_3d(from) { 1 } else { region.size[2] };
+        for i in 0..parts {
+            let part = |r: Region| Region {
+                at: [r.at[0], r.at[1], r.at[2] + i],
+                size: [r.size[0], r.size[1], r.size[2] / parts],
+                ..r
+            };
+            work.encoder(self).copy_texture_to_texture(
+                from.place(part(at), all),
+                to.place(part(region), all),
+                to.extent(part(region)),
+            );
+        }
     }
 
     pub fn make_levels(&self, t: &CardTexture, first: u32, last: u32) {

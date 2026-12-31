@@ -44,6 +44,9 @@ fn whole_values(c: &mut Context, a: &Args<'_>, scalar: Scalar) -> Gl<u64> {
 
 pub const FUNCTIONS: &[Function] = &[
     function("glEGLImageTargetTexture2D", "il", 'v', |c, a| done(c.image_target(a.u(0), a.address(1)))),
+    function("glEGLImageTargetRenderbufferStorage", "il", 'v', |c, a| {
+        done(c.image_target_renderbuffer(a.u(0), a.address(1)))
+    }),
     function("glReadBuffer", "i", 'v', |c, a| {
         c.since(30)?;
         done(c.read_buffer(a.u(0)))

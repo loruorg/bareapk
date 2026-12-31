@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::buffer::Bound;
 use super::draw::Lists;
 use super::program::Executable;
+use super::stand_in::StandIn;
 use super::texture::ImageUnit;
 use super::{Context, fail, positive};
 use crate::api::{Gl, Stop};
@@ -101,6 +102,7 @@ impl Context {
             self.bring_back(&c.buffer);
             c.texture.write(c.region, &c.buffer.read().bytes()[IMAGE_HEAD as usize..]);
         }
+        lists.stand_ins.iter().for_each(StandIn::finish);
         if e.linked.images.iter().all(|i| i.readonly) {
             return;
         }
