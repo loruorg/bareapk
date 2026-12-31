@@ -8,12 +8,11 @@
  * its data in the memory of the program, and they are gone at its end.
  */
 
-import { writeSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Machine } from "../machine.ts";
 import { filesOf } from "./files.ts";
-import { type Frame, framesOf, toBytes } from "./frames.ts";
+import { framesOf, toBytes } from "./frames.ts";
 import { hand } from "./hand.ts";
 
 const PROGRAM = "bareapk.wasm";
@@ -32,11 +31,6 @@ function isStart(message: unknown): message is Start {
   return "image" in options && typeof options.image === "string" && "apks" in options && Array.isArray(options.apks);
 }
 
-function send(frame: Frame): void {
-  const bytes = toBytes(frame);
-  for (let at = 0; at < bytes.length; ) at += writeSync(1, bytes, at);
-}
-
 async function begin({ options }: Start): Promise<Machine> {
   const bytes = await readFile(join(options.image, PROGRAM));
   const apks = options.apks.map((path, i) => ({ path, name: `/app/${i}.apk` }));
@@ -51,9 +45,9 @@ async function begin({ options }: Start): Promise<Machine> {
     },
     {
       hand,
-      tell: (text, payload) => send({ text, payload }),
+      tell: (text, payload) => process.stdout.write(toBytes({ text, payload })),
       // The controller reads messages from the other stream.
-      output: (_, text) => writeSync(2, text),
+      output: (_, text) => process.stderr.write(text),
     },
   );
   const inside = {
@@ -73,9 +67,13 @@ const start: unknown = first.done ? undefined : JSON.parse(first.value.text);
 if (!isStart(start)) throw new Error("the first message must say what to start");
 const machine = await begin(start);
 
+// A controller that is gone needs no answers.
+process.stdout.on("error", () => machine.stop());
 void machine.ended.then((end) => {
-  if (end.type === "crash") writeSync(2, `${end.text}\n`);
-  process.exit(end.type === "exit" ? end.code : end.type === "stopped" ? 0 : 134);
+  if (end.type === "crash") process.stderr.write(`${end.text}\n`);
+  const code = end.type === "exit" ? end.code : end.type === "stopped" ? 0 : 134;
+  // The last messages are still on their way through the pipes.
+  process.stdout.end(() => process.stderr.end(() => process.exit(code)));
 });
 for await (const { text } of frames) machine.send(JSON.parse(text));
 machine.stop();

@@ -7,6 +7,6 @@ import type { FromThread } from "../shared.ts";
 export const hand: Surroundings["hand"] = (hear, fail) => {
   const worker = new Worker(new URL("./worker.ts", import.meta.url));
   worker.on("message", (message: FromThread) => hear(message));
-  worker.on("error", (error) => fail(error instanceof Error ? error.message : String(error)));
-  return { start: (kit) => worker.postMessage({ kit, gl: undefined }), end: () => worker.terminate() };
+  worker.on("error", (error) => fail(String(error)));
+  return { start: (kit) => worker.postMessage(kit), end: () => worker.terminate() };
 };
