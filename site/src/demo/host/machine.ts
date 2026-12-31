@@ -4,7 +4,6 @@ import type { GlMessage } from "./gl/shared.ts";
 import { memoryLimits } from "./memory.ts";
 import { RingWriter } from "./ring.ts";
 import { type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
-import { enqueue, MAIN } from "./threads.ts";
 
 /** Messages wait here until the program takes them. It must be a power of two. */
 const RING = 1 << 20;
@@ -105,7 +104,6 @@ export class Machine {
       this.#end = resolve;
     });
     for (let i = 0; i < (options.workers ?? 8); i++) this.#grow();
-    enqueue(this.#words, MAIN, 0);
   }
 
   get workers(): number {
