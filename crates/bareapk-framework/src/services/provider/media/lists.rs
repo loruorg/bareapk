@@ -76,7 +76,7 @@ impl Media {
         let rows = self.sql(env, "SELECT _id FROM files WHERE _data = ?", &[Value::from(path)])?;
         let Some(list) = rows.first().map(|row| row[0].to_int()) else { return Ok(()) };
         // A list that cannot be read has no songs.
-        let text = files::read(env.vm().os(), path).unwrap_or_default();
+        let text = env.disk(|os| files::read(os, path)).unwrap_or_default();
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         let mut songs = Vec::new();
         for song in songs_in(&String::from_utf8_lossy(&text), folder) {
@@ -103,12 +103,11 @@ impl Media {
                 there.push(*id);
             }
         }
-        let os = env.vm().os();
         let failed = |e: bareapk_os::Errno| env.throw_state(&format!("cannot write {path}: {}", e.message()));
-        files::write(os, &path, text.as_bytes()).map_err(failed)?;
+        env.disk(|os| files::write(os, &path, text.as_bytes())).map_err(failed)?;
         self.put_songs(env, list, &there)?;
         // The row is in line with the file, so that nobody reads it again.
-        let stat = os.stat(&path).map_err(failed)?;
+        let stat = env.disk(|os| os.stat(&path)).map_err(failed)?;
         let values = [Value::Int(stat.size), Value::Int(stat.mtime.sec), Value::Int(list)];
         let sql = format!(
             "UPDATE files SET _size = ?, date_modified = ?, _modifier = {}, generation_modified = {} WHERE _id = ?",

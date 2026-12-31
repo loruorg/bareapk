@@ -163,6 +163,7 @@ pub struct Process {
     stubs: u64,
     pub(crate) signals: Signals,
     pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
+    pub(crate) timers: crate::syscall::timers::Timers,
     /// A guest thread that only makes others. Whoever needs one borrows it.
     maker: Mutex<Option<Thread>>,
     /// The context of the main thread, until that thread asks for it.
@@ -354,6 +355,7 @@ impl Process {
             next: Mutex::new(None),
             frozen: Default::default(),
             missing: Mutex::default(),
+            timers: Default::default(),
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
             abort_message: Mutex::new(None),

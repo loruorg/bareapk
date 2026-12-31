@@ -1,14 +1,18 @@
 use std::{path::Path, sync::Arc};
 
 use bareapk_apk::{
-    bundle::Bundle,
+    bundle::{Bundle, Part},
     manifest::{Manifest, attr},
     res::{ApkAssets, AssetManager, Config, Usage},
 };
 use bareapk_control::{Failure, FailureKind};
-use serde::Serialize;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Serialize, Serializer};
 
-use crate::Result;
+use crate::{Result, drawable, picture};
+
+/// The largest icon, in pixels on each side.
+const LARGEST_ICON: u32 = 1024;
 
 /// What an APK file is, without starting it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -32,11 +36,28 @@ pub struct AppPackage {
     pub permissions: Vec<String>,
     /// Activity that opens first.
     pub main_activity: Option<String>,
+    /// Its icon as a PNG file, in Base64 in JSON. It is only there when [`inspect`](Self::inspect) was asked for it, and when
+    /// the resources are enough to draw it. A running app draws each icon: [`App::icon`](crate::App::icon).
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "as_base64")]
+    pub icon: Option<Vec<u8>>,
+}
+
+fn as_base64<S: Serializer>(icon: &Option<Vec<u8>>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    icon.as_ref().map(|png| STANDARD.encode(png)).serialize(serializer)
 }
 
 impl AppPackage {
     /// Reads an APK and its splits, or an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
     pub fn read(files: &[impl AsRef<Path>]) -> Result<Self> {
+        Self::inspect(files, None)
+    }
+
+    /// The same, with the icon in this size: its width and height in pixels, at most 1024.
+    pub fn inspect(files: &[impl AsRef<Path>], icon_size: Option<u32>) -> Result<Self> {
+        if icon_size.is_some_and(|size| !(1..=LARGEST_ICON).contains(&size)) {
+            let text = format!("an icon has 1 to {LARGEST_ICON} pixels on each side");
+            return Err(Failure::new(FailureKind::InvalidRequest, text));
+        }
         let name = files.first().map_or("no file".into(), |file| file.as_ref().display().to_string());
         let failed =
             |error| Failure::new(FailureKind::InvalidRequest, format!("cannot read `{name}`: {error}"));
@@ -57,7 +78,9 @@ impl AppPackage {
         abis.sort_unstable();
         abis.dedup();
         let label = manifest.application.attributes.text(attr::LABEL).map(|label| label.to_string());
+        let icon = manifest.application.attributes.resource(attr::ICON);
         Ok(Self {
+            icon: icon_size.and_then(|size| draw_icon(&bundle, base, icon, size)),
             label: label.filter(|label| !label.is_empty()).unwrap_or_else(|| manifest.package.clone()),
             version_name: manifest.version_name.unwrap_or_default(),
             version_code: manifest.version_code,
@@ -73,6 +96,20 @@ impl AppPackage {
             package: manifest.package,
         })
     }
+}
+
+/// The icon from the resources of all APKs, because a split has the pictures for its density.
+fn draw_icon(bundle: &Bundle, base: &Part, id: u32, size: u32) -> Option<Vec<u8>> {
+    let splits = bundle.parts.iter().filter(|part| part.split.is_some());
+    let apks = std::iter::once(base).chain(splits);
+    let read = |part: &Part| ApkAssets::from_archive(part.archive.clone(), None, Usage::default());
+    let mut assets = AssetManager::new();
+    assets.set_apks(apks.map(|part| read(part).map(Arc::new)).collect::<std::result::Result<_, _>>().ok()?);
+    let mut config = Config::default();
+    config.sdk = 34;
+    config.set_locale("en-US");
+    assets.set_config(config);
+    picture::png(size, size, &drawable::icon(&mut assets, id, size)?).ok()
 }
 
 /// Folders below `lib/`.

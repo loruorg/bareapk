@@ -22,6 +22,9 @@ use crate::class::{Class, Method, flag};
 use crate::object::Ref;
 use crate::{Env, Vm};
 
+/// So much native memory more than an app needs is worth no complete collection.
+pub(super) const NATIVE_ROOM: usize = 16 << 20;
+
 /// How much a collection looks at.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Extent {
@@ -107,7 +110,6 @@ impl Vm {
     }
 
     fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {
-        let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
         let done = self.pause(env, sp, seen, |others| self.collect_stopped(env, others, extent));
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
@@ -189,10 +191,9 @@ impl Vm {
     /// With more native memory than this, it is time for a complete collection. The objects that it belongs to are small, so the
     /// heap alone does not show it, and a collection of new objects never frees one that was alive at the last collection.
     pub(super) fn native_limit(&self) -> usize {
-        const LEAST: usize = 16 << 20;
         let now = self.native_bytes();
         let least = self.heap().least_native.fetch_min(now, Relaxed).min(now);
-        least + least / 2 + LEAST
+        least + least / 2 + NATIVE_ROOM
     }
 
     /// Waits until no other collection works.
@@ -306,10 +307,12 @@ impl Vm {
     fn finish(&self, mut m: Marker<'_>, env: &Env, others: &[&Env], full: bool) -> Rubbish {
         let heap = self.heap();
         self.old_classes.store(self.classes().len(), Relaxed);
-        m.drain_parallel(self.gc_workers);
+        // Dead references go to their queues in the order in which they were found, and an image must be the same each time.
+        let workers = if self.maker.is_some() { 1 } else { self.gc_workers };
+        m.drain_parallel(workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK]);
         m.keep_finalizable();
-        m.drain_parallel(self.gc_workers);
+        m.drain_parallel(workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);
         m.drain();
         if self.checks_collections.load(Relaxed) {

@@ -102,7 +102,8 @@ impl Contacts {
         );
         for row in self.store.sql(env, &unused, &[])? {
             // The file can be gone already.
-            let _ = std::fs::remove_file(self.photos.join(row[0].to_int().to_string()));
+            let file = self.photos.join(row[0].to_int().to_string());
+            let _ = env.blocking(|| std::fs::remove_file(file));
             self.store.sql(env, "DELETE FROM photo_files WHERE _id = ?", &row)?;
         }
         Ok(())
@@ -173,7 +174,7 @@ impl Contacts {
                 env.blocking(|| std::fs::read(file)).map_err(|_| missing(format!("No display photo at {uri}")))?
             }
         };
-        files::unnamed(env.vm().os(), &bytes).map_err(|_| missing(format!("No room for {uri}")))
+        env.disk(|os| files::unnamed(os, &bytes)).map_err(|_| missing(format!("No room for {uri}")))
     }
 
     /// Makes a picture that somebody has written the one of a raw contact.

@@ -46,7 +46,7 @@ fn from_file(
     });
     env.call::<()>(file, "close", "()V", ())?;
     // The copy in the profile is the one that is used.
-    let _ = files::remove_all(os, &to);
+    let _ = env.disk(|os| files::remove_all(os, &to));
     Ok(checked)
 }
 

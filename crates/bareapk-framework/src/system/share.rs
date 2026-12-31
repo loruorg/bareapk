@@ -159,7 +159,7 @@ fn keep(env: &Env, files: &[String]) -> Result<Vec<String>, Thrown> {
     let context = bound::application(env)?;
     let resolver = ui::resolver(env, context)?;
     // A folder that exists is fine.
-    let _ = env.vm().os().mkdirat(bareapk_os::abi::AT_FDCWD, DOWNLOADS, 0o770);
+    let _ = env.disk(|os| os.mkdirat(bareapk_os::abi::AT_FDCWD, DOWNLOADS, 0o770));
     let mut names = Vec::new();
     for address in files {
         let text = env.new_string(address)?;

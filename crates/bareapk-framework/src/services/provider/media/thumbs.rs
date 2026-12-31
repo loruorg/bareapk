@@ -80,7 +80,7 @@ impl Media {
 
     fn erase_thumbnail(&self, env: &Env, id: i64, path: &str) -> Result<(), Thrown> {
         // The file can be gone already.
-        let _ = env.vm().os().unlinkat(AT_FDCWD, path.as_bytes(), 0);
+        let _ = env.disk(|os| os.unlinkat(AT_FDCWD, path.as_bytes(), 0));
         self.sql(env, &format!("DELETE FROM {TABLE} WHERE _id = ?"), &[Value::Int(id)]).map(drop)
     }
 

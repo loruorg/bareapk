@@ -103,7 +103,7 @@ impl Media {
         let mut full = STORAGE.to_owned();
         for part in folder.strip_prefix(STORAGE).unwrap_or_default().split('/').filter(|p| !p.is_empty()) {
             full = format!("{full}/{part}");
-            let _ = env.vm().os().mkdirat(AT_FDCWD, &full, 0o770);
+            let _ = env.disk(|os| os.mkdirat(AT_FDCWD, &full, 0o770));
         }
     }
 
@@ -216,7 +216,7 @@ impl Media {
             if folder == old_folder && name == old_name {
                 row.path.clone()
             } else {
-                format!("{folder}/{}", free_name(env.vm().os(), &folder, &name))
+                format!("{folder}/{}", env.disk(|os| free_name(os, &folder, &name)))
             }
         };
         // Another path without a type can have an ending that says it.
@@ -240,9 +240,8 @@ impl Media {
     }
 
     fn move_file(&self, env: &Env, row: &Chosen, to: &str) -> Result<(), Thrown> {
-        let os = env.vm().os();
         Self::make_folders(env, to.rsplit_once('/').map_or("", |(folder, _)| folder));
-        match os.rename(&row.path, to) {
+        match env.disk(|os| os.rename(&row.path, to)) {
             // The app can have announced a file that is not there yet.
             Ok(()) | Err(Errno::ENOENT) => {}
             Err(e) => {
@@ -398,7 +397,7 @@ impl Media {
         let rows = self.chosen(env, uri, query)?;
         for row in &rows {
             // The row of a file that is gone already goes too.
-            let _ = env.vm().os().unlinkat(AT_FDCWD, row.path.as_bytes(), 0);
+            let _ = env.disk(|os| os.unlinkat(AT_FDCWD, row.path.as_bytes(), 0));
             for sql in ["DELETE FROM files WHERE _id = ?", "DELETE FROM members WHERE playlist_id = ?"] {
                 self.sql(env, sql, &[Value::Int(row.id)])?;
             }

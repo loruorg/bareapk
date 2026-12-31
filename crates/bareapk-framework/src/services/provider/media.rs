@@ -350,11 +350,10 @@ impl Media {
         let rows = self.sql(env, "SELECT _data, media_type FROM files WHERE _id = ?", &[Value::Int(id)])?;
         let Some(row) = rows.first() else { return Ok(()) };
         let path = row[0].to_text().text().into_owned();
-        let os = env.vm().os();
         // The file can come later.
-        let Ok(stat) = os.stat(&path) else { return Ok(()) };
+        let Ok(stat) = env.disk(|os| os.stat(&path)) else { return Ok(()) };
         let asked = [(path.as_str(), row[1].to_int(), stat.mtime.sec)];
-        let facts = env.blocking(|| facts::read_all(os, &asked)).pop().unwrap_or_default();
+        let facts = env.disk(|os| facts::read_all(os, &asked)).pop().unwrap_or_default();
         let file = Found { path: path.clone(), size: stat.size, changed: stat.mtime.sec };
         self.refresh(env, id, &file, facts)
     }
@@ -498,7 +497,7 @@ impl Media {
         if let Some(row) = rows.first() {
             return Ok(Some(row[0].to_int()));
         }
-        let Ok(stat) = env.vm().os().stat(path) else { return Ok(None) };
+        let Ok(stat) = env.disk(|os| os.stat(path)) else { return Ok(None) };
         let file = Found { path: path.to_owned(), size: stat.size, changed: stat.mtime.sec };
         let mime = mime_of(env, path)?;
         let asked = [(path, schema::media_type(&mime), file.changed)];
@@ -718,15 +717,13 @@ impl Provider for Media {
         if let ["audio", "albumart", id] = uri.parts().get(1..).unwrap_or_default() {
             let album: i64 = id.parse().map_err(|_| missing())?;
             let cover = self.album_cover(env, album)?.ok_or_else(missing)?;
-            return files::unnamed(env.vm().os(), &cover).map_err(|_| missing());
+            return env.disk(|os| files::unnamed(os, &cover)).map_err(|_| missing());
         }
         let path = self.path_of(env, uri)?.ok_or_else(missing)?;
         if uri.path.last().is_some_and(|part| part == "albumart") {
-            let os = env.vm().os().clone();
-            let cover = env.blocking(|| facts::cover(&os, &path)).ok_or_else(missing)?;
-            return files::unnamed(&os, &cover).map_err(|_| missing());
+            let cover = env.disk(|os| facts::cover(os, &path)).ok_or_else(missing)?;
+            return env.disk(|os| files::unnamed(os, &cover)).map_err(|_| missing());
         }
-        let os = env.vm().os();
         if !mode.contains('w')
             && let Some(is_film) = self.hides_place(env, uri)?
         {
@@ -734,9 +731,9 @@ impl Provider for Media {
                 let text = "Caller must hold ACCESS_MEDIA_LOCATION permission to access original";
                 return Err(env.throw("java/lang/UnsupportedOperationException", text));
             }
-            return env.blocking(|| hidden::open(os, &path, is_film)).map_err(|_| missing());
+            return env.disk(|os| hidden::open(os, &path, is_film)).map_err(|_| missing());
         }
-        os.open(&path, open_flags(mode), 0o660).map_err(|_| missing())
+        env.disk(|os| os.open(&path, open_flags(mode), 0o660)).map_err(|_| missing())
     }
 
     /// Pictures for sounds, albums and films.
@@ -758,7 +755,8 @@ impl Provider for Media {
             _ => return Ok(None),
         };
         let missing = || env.throw("java/io/FileNotFoundException", &format!("No picture for {uri}"));
-        files::unnamed(env.vm().os(), &picture.ok_or_else(missing)?).map(Some).map_err(|_| missing())
+        let picture = picture.ok_or_else(missing)?;
+        env.disk(|os| files::unnamed(os, &picture)).map(Some).map_err(|_| missing())
     }
 
     fn call(&self, env: &Env, method: &str, argument: Option<String>, extras: Ref) -> Result<Ref, Thrown> {
