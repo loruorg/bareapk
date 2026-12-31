@@ -19,6 +19,12 @@ The app has the light or dark theme and the language of your system. `--dark`, `
 
 BareAPK keeps the place, the size and the zoom of the window for each profile.
 
+## Libraries on Linux
+
+A window needs X11 or Wayland, and the library `libxkbcommon`. With X11 it also needs `libxkbcommon-x11`, `libXcursor` and
+`libXi`. Most desktops have them. If one is missing, `bareapk run` ends and names the packages to install. With `--headless` an
+app needs none of them.
+
 ## Mouse, trackpad and touch screen
 
 | You do | The app gets |

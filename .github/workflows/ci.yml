@@ -43,6 +43,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      # For the test that opens a window.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libxkbcommon-x11-0 xvfb
       - run: cargo test --workspace --all-features --no-fail-fast
 
   portable:
