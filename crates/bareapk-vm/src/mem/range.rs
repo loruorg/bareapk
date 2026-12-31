@@ -6,6 +6,9 @@
 use std::fs::File;
 use std::io;
 
+use super::layout::{CODE_RUN, GUARD, GUESTS_START, RESERVED};
+#[cfg(target_vendor = "apple")]
+use super::layout::CODE_END;
 use super::sys;
 
 /// What a session may do with a mapped file. It never changes the file.
@@ -37,7 +40,59 @@ fn invalid(text: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
 }
 
+/// For a program that runs in a browser: takes the memory of the runtime, which has a fixed place there. Call it first, before
+/// the program allocates much. Elsewhere it does nothing.
+pub fn prepare() -> io::Result<()> {
+    Ok(())
+}
+
 impl Range {
+    /// The window of a guest with addresses of 32 bits, whose ends are for the runtime.
+    pub fn with_window() -> io::Result<Range> {
+        let range = Range::ends_of_window(GUESTS_START as usize)
+            .map_err(|e| io::Error::other(format!("a second runtime with 32-bit code: {e}")))?;
+        #[cfg(target_vendor = "apple")]
+        // SAFETY: the part belongs to the runtime, and nobody uses it yet.
+        if !unsafe { sys::replace_with_code(range.base().add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize) }
+        {
+            return Err(io::Error::other("another thread took the addresses for code"));
+        }
+        Ok(range)
+    }
+
+    /// The whole range, with a part that can hold code of this process.
+    pub fn whole() -> io::Result<Range> {
+        #[cfg(target_vendor = "apple")]
+        {
+            // The system gives such memory only when it is new, and not at a fixed place. So the range gets a hole, and the memory
+            // for code goes there. Another thread can take the hole first, and then a new range has to be made.
+            const TRIES: usize = 16;
+            let len = (CODE_END - CODE_RUN) as usize;
+            for _ in 0..TRIES {
+                let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
+                // SAFETY: the hole lies in the range that was reserved in the line above, and nobody uses it yet.
+                if unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), len) } {
+                    // SAFETY: the reservation is new, and the hole in it is full again.
+                    return Ok(unsafe { Range::from_reservation(base, RESERVED + GUARD) });
+                }
+                // SAFETY: as above. What another thread has put into the hole stays.
+                unsafe {
+                    sys::release(base, CODE_RUN as usize);
+                    sys::release(base.add(CODE_END as usize), RESERVED + GUARD - CODE_END as usize);
+                }
+            }
+            Err(io::Error::other("other threads took the addresses for code"))
+        }
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        {
+            let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
+            // SAFETY: the reservation is new, and nobody else has it.
+            Ok(unsafe { Range::from_reservation(base, RESERVED + GUARD) })
+        }
+        #[cfg(windows)]
+        Range::new(RESERVED + GUARD, RESERVED)
+    }
+
     /// Takes over a reservation that starts at `base`, made by [`sys::reserve_aligned`] or cut out of one.
     ///
     /// # Safety
