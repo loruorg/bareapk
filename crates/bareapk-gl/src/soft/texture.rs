@@ -1,7 +1,8 @@
 //! Pictures in the memory of the processor.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::Instant;
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -35,8 +36,26 @@ pub struct SoftTexture {
     pages: RwLock<Store>,
     /// The app does not need the pixels, and nobody has written new ones.
     given_up: AtomicBool,
+    /// The last [`moment`] when somebody used the pixels, or [`RESTED`].
+    used: AtomicU32,
     /// The same picture in another back end, which has the pixels from then on.
     moved: OnceLock<Arc<dyn Texture>>,
+}
+
+/// The present moment, for all pictures. Whoever draws keeps it up to date with [`tick`].
+static NOW: AtomicU32 = AtomicU32::new(0);
+/// Moments in a second.
+const MOMENTS: u128 = 2;
+/// Moments without a use after which a picture gets small.
+const IDLE: u32 = 4;
+/// The picture is small, or it stays as it is.
+const RESTED: u32 = u32::MAX;
+
+/// Starts the next moment when it is time for it. Then it says true.
+pub fn tick() -> bool {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let now = (START.elapsed().as_millis() * MOMENTS / 1000) as u32;
+    NOW.swap(now, Ordering::Relaxed) != now
 }
 
 /// The largest picture, in bytes. More than this is a fault of the app.
@@ -70,6 +89,7 @@ impl SoftTexture {
             planes,
             pages,
             given_up: AtomicBool::new(true),
+            used: AtomicU32::new(NOW.load(Ordering::Relaxed)),
             moved: OnceLock::new(),
         })
     }
@@ -124,7 +144,12 @@ impl SoftTexture {
         }
     }
 
+    fn note_use(&self) {
+        self.used.store(NOW.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
     pub fn read_pages(&self) -> RwLockReadGuard<'_, Store> {
+        self.note_use();
         let pages = self.pages.read();
         if pages.is_open() {
             return pages;
@@ -134,6 +159,7 @@ impl SoftTexture {
     }
 
     pub fn write_pages(&self) -> RwLockWriteGuard<'_, Store> {
+        self.note_use();
         self.given_up.store(false, Ordering::Relaxed);
         self.open_pages()
     }
@@ -160,6 +186,17 @@ impl SoftTexture {
         } else {
             pages.pack();
         }
+    }
+
+    /// Frees memory when nobody has used the picture for some time, while others are drawn. Gives the bytes that it looked at.
+    pub fn rest_if_idle(&self) -> usize {
+        let (used, now) = (self.used.load(Ordering::Relaxed), NOW.load(Ordering::Relaxed));
+        if used == RESTED || now.wrapping_sub(used) < IDLE {
+            return 0;
+        }
+        self.used.store(RESTED, Ordering::Relaxed);
+        self.rest();
+        self.pages.read().len()
     }
 
     /// Whether another back end can take the picture. The samples of a pixel cannot be written there.
@@ -455,6 +492,19 @@ mod tests {
                 assert!((f32::from(*own) - f32::from_le_bytes(*float) * 255.0).abs() < 0.51);
             }
         }
+    }
+
+    #[test]
+    fn pictures_that_nobody_uses_get_small() {
+        let t = picture(Format::Rgba8, 256, 64);
+        let whole = Region { level: 0, at: [0; 3], size: [256, 64, 1] };
+        let texels = [7, 8, 9, 255].repeat(256 * 64);
+        t.write(whole, &texels);
+        assert_eq!(t.rest_if_idle(), 0);
+        t.used.fetch_sub(IDLE, Ordering::Relaxed);
+        assert!(t.rest_if_idle() > 0 && !t.pages.read().is_open());
+        assert_eq!(t.rest_if_idle(), 0);
+        assert!(t.read(whole) == texels && t.pages.read().is_open());
     }
 
     #[test]

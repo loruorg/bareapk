@@ -28,7 +28,7 @@ pub use self::passed::Passed;
 use self::pool::Pool;
 pub use self::shader::Compile;
 use self::shader::Shader;
-use self::texture::{SoftTexture, own};
+use self::texture::{SoftTexture, own, tick};
 pub use self::texture::{copy_of, moved as moved_texture};
 use crate::device::tools::Tools;
 use crate::device::{
@@ -327,7 +327,19 @@ impl Device for Soft {
         Arc::new(Done)
     }
 
-    fn flush(&self) {}
+    fn flush(&self) {
+        /// Bytes for one moment, so that no frame waits long.
+        const MOST: usize = 1 << 22;
+        if tick() {
+            let mut seen = 0;
+            for picture in self.pictures() {
+                seen += picture.rest_if_idle();
+                if seen > MOST {
+                    break;
+                }
+            }
+        }
+    }
 
     fn finish(&self) {}
 
