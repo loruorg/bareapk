@@ -30,7 +30,7 @@
   --code: light-dark(var(--pith), #0d3a2d);
   --mark-line: light-dark(#ffd3da, #1d5a47);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --gutter: clamp(1.25rem, 5vw, 5rem);
+  --gutter: max(clamp(1.25rem, 5vw, 5rem), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   --display: "Funnel Display", system-ui, sans-serif;
   --text: "Funnel Sans", system-ui, sans-serif;
   --mono: "Commit Mono", ui-monospace, monospace;
@@ -53,6 +53,7 @@ html {
   color: var(--ink);
   font: 400 1.125rem / 1.55 var(--text);
   -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
   overflow-x: clip;
   scrollbar-color: var(--ink) var(--ground);
   caret-color: var(--ink);
@@ -90,6 +91,17 @@ button {
   color: inherit;
   cursor: pointer;
 }
+a,
+button,
+summary {
+  touch-action: manipulation;
+}
+button,
+summary,
+.button {
+  user-select: none;
+  -webkit-user-select: none;
+}
 img,
 svg {
   display: block;
@@ -120,7 +132,7 @@ pre {
 .button:active {
   transform: scale(0.97);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .button:hover {
     transform: translateY(-2px);
   }
@@ -275,6 +287,10 @@ pre {
   --astro-code-token-function: light-dark(#0f5d8c, #a9d8f5);
   --astro-code-token-punctuation: light-dark(#35584c, #cfe0d9);
   --astro-code-token-link: light-dark(#0f5d8c, #a9d8f5);
+}
+.plain:active,
+nav a:active {
+  opacity: 0.6;
 }
 .plain {
   min-height: 2.75rem;

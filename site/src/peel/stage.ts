@@ -26,6 +26,8 @@ export interface Stage {
   bare(off: boolean): void;
   /** The visitor can pull the phone off. In the demo the bytes do it. */
   open: boolean;
+  /** A click on a phone that is not `open`. */
+  tap: (() => void) | undefined;
   /** The first look and the scroll take the phone off by themselves, until the visitor decides. */
   alone: boolean;
 }
@@ -94,6 +96,7 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
     peel,
     still,
     open: true,
+    tap: undefined,
     alone: true,
     bare(off) {
       if (!still.matches) peel.to(off ? 1 : 0);
@@ -126,7 +129,7 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
 export function peek(stage: Stage) {
   if (stage.still.matches) return;
   setTimeout(() => {
-    if (stage.alone && stage.peel.goal === 0) stage.peel.to(PEEK, 1.7);
+    if (stage.peel.goal === 0) stage.peel.to(PEEK, 1.7);
   }, 450);
 }
 
@@ -148,14 +151,25 @@ function pull(stage: Stage, canvas: HTMLCanvasElement) {
     "touchstart",
     (event) => {
       const [finger, second] = event.touches;
+      if (peel.done && (event.target as Element).closest(".window")) return;
       if (finger && !second && under(finger) === "peel") event.preventDefault();
     },
     { passive: false },
   );
   element.addEventListener("pointerdown", (down) => {
     if (down.button !== 0 || (down.target as Element).closest("button, a")) return;
+    // The app under a peel that is off gets its own clicks.
+    if (peel.done && (down.target as Element).closest(".window")) return;
     const what = under(down);
-    if (!what || (what === "phone" && !stage.open)) return;
+    if (!what) return;
+    if (what === "phone" && !stage.open) {
+      const click = (up: PointerEvent) => {
+        if (Math.hypot(up.clientX - down.clientX, up.clientY - down.clientY) < 8) stage.tap?.();
+      };
+      element.addEventListener("pointerup", click, { once: true });
+      element.addEventListener("pointercancel", () => element.removeEventListener("pointerup", click), { once: true });
+      return;
+    }
     down.preventDefault();
     element.setPointerCapture(down.pointerId);
     element.classList.add("grabbing");

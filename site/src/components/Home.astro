@@ -1,0 +1,286 @@
+---
+import { Code } from "astro:components";
+import mp4 from "../assets/shots/cube.mp4?url";
+import webm from "../assets/shots/cube.webm?url";
+import still from "../assets/shots/cube.webp";
+import results from "../data/apps.json";
+import { summary } from "../data/compatibility";
+import { cube } from "../data/cube";
+import { icon } from "../data/shots";
+import { site } from "../data/site";
+import type { Mode } from "../demo/mode";
+import Base from "../layouts/Base.astro";
+import Demo from "./Demo.astro";
+import Desk from "./Desk.astro";
+import Script from "./Script.astro";
+import Stage from "./Stage.astro";
+import Wall from "./Wall.astro";
+
+interface Props {
+  mode: Mode;
+}
+const { mode } = Astro.props;
+
+const install = `npm install -g bareapk
+bareapk setup
+bareapk run app.apk`;
+
+const schema = [
+  {
+    "@type": "SoftwareApplication",
+    "@id": `${site.url}/#app`,
+    name: site.name,
+    url: site.url,
+    description: site.description,
+    softwareVersion: site.version,
+    applicationCategory: "DeveloperApplication",
+    operatingSystem: "macOS, Windows, Linux",
+    license: "https://www.apache.org/licenses/LICENSE-2.0",
+    downloadUrl: `${site.repo}/releases`,
+    sameAs: [site.repo],
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    publisher: { "@id": `${site.url}/#org` },
+  },
+];
+---
+
+<Base title="BareAPK: Android apps, without the phone" description={site.short} schema={schema}>
+  <section class="hero">
+    <h1>Android apps, without the phone</h1>
+    <div class="pitch">
+      <p>
+        BareAPK opens an APK as a normal program on macOS, Windows and Linux. There is no emulator, no virtual machine and
+        no phone to boot.
+      </p>
+      {mode !== "recording" && <Demo standIn={mode === "stand-in"} />}
+      <p class="about" id="film">
+        In the window is a recording of <a href={cube.source}>{cube.name} {cube.version}</a>, an open source puzzle, running
+        in BareAPK on Linux.
+      </p>
+      <div class="controls" id="controls" hidden>
+        <button class="plain" type="button" id="toggle">Take the phone off</button>
+        <button class="plain" type="button" id="pause">Pause the recording</button>
+      </div>
+    </div>
+    <Stage name={cube.name} icon={icon(cube.id).src}>
+      <video id="recording" poster={still.src} width="720" height="1360" muted loop playsinline preload="none" aria-label={`Recording: somebody turns, scrambles and solves a cube in ${cube.name}`}>
+        <source src={webm} type="video/webm; codecs=av01.0.05M.08" />
+        <source src={mp4} type="video/mp4" />
+      </video>
+      {mode !== "recording" && (
+        <div class="live">
+          <div class="under" data-demo="under" aria-hidden="true"></div>
+          <canvas data-demo="screen" tabindex="-1" aria-label={`${cube.name}, running in this browser`}></canvas>
+        </div>
+      )}
+      <Fragment slot="side">
+        <h2>Install it</h2>
+        <div class="code"><Code code={install} lang="sh" theme="css-variables" /></div>
+        <a class="button" href="/docs/install">All ways to install</a>
+      </Fragment>
+    </Stage>
+  </section>
+
+  <section class="how">
+    <h2>One app is one process</h2>
+    <div class="columns">
+      <p>
+        An emulator starts a computer inside your computer, boots Android on it, and then opens your app. BareAPK starts the
+        app. The Android framework runs unchanged on a runtime written in Rust, and everything below the framework is Rust
+        too: system services, drawing, text, sound, files and network.
+      </p>
+      <p>
+        Each app has its own process and its own data folder, so ten apps are ten programs. When one stops, the others keep
+        running. App libraries built for arm64 run directly on arm64 computers and are translated on x86-64. On a{" "}
+        {results.numbers.machine}, half of the tested apps show their first picture within {results.numbers.later_ms} ms.
+      </p>
+    </div>
+    <Desk />
+  </section>
+
+  <section class="use">
+    <div class="columns">
+      <h2>Use an app from code</h2>
+      <p>
+        Find a view by its text, tap it, type, and take a screenshot. The same functions are in{" "}
+        <a href="/docs/languages">nine languages</a>, in an <a href="/docs/http-api">HTTP API</a> and in an{" "}
+        <a href="/docs/mcp">MCP server</a> for AI clients. Android Studio connects through <a href="/docs/adb">adb</a>.
+      </p>
+    </div>
+    <Script />
+  </section>
+
+  <section class="works">
+    <div class="columns">
+      <h2>What works today</h2>
+      <div class="words">
+        <p>
+          {summary} Apps that need Google Play services or Play Integrity do not work. The version is {site.version}, and its
+          commands and interfaces can still change.
+        </p>
+        <a class="button" href="/compatibility">See the tested apps</a>
+      </div>
+    </div>
+    <Wall />
+  </section>
+</Base>
+
+<style>
+  .hero {
+    --k: 0.92;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+    gap: 0 clamp(2rem, 6vw, 6.5rem);
+    padding: 0 var(--gutter);
+    overflow: clip;
+  }
+  h1 {
+    grid-column: 1 / -1;
+    font-size: clamp(2.5rem, 5.55vw, 6.4rem);
+    line-height: 1;
+  }
+  .pitch {
+    display: grid;
+    align-content: start;
+    justify-items: start;
+    gap: 1.5rem;
+    padding-top: 4.25rem;
+  }
+  .pitch p {
+    font-size: clamp(1.15rem, 1.5vw, 1.35rem);
+    line-height: 1.45;
+  }
+  .pitch .about {
+    font-size: 1.0625rem;
+    line-height: 1.5;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 2rem;
+  }
+  .controls[hidden],
+  .about[hidden] {
+    display: none;
+  }
+  /* The place of an app that runs. Both canvases keep their size, because the app follows it. */
+  .live {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+  }
+  .live > * {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .live .under {
+    overflow: hidden;
+    background: #000;
+    pointer-events: none;
+  }
+  .live canvas {
+    touch-action: none;
+  }
+  .live canvas:focus-visible {
+    outline-offset: -3px;
+    border-radius: 0;
+  }
+  :global(.stage.live) .live {
+    visibility: visible;
+  }
+  /* A file of the visitor has no picture before it runs. */
+  :global(.stage.other) video {
+    visibility: hidden;
+  }
+  :global(.stage.other .bar > img) {
+    display: none;
+  }
+  :global(.stage.over .slot) {
+    outline: 4px dashed var(--ink);
+    outline-offset: 1.5rem;
+    border-radius: 1.5rem;
+  }
+  .hero h2 {
+    margin-bottom: 1rem;
+    font-size: 1.75rem;
+  }
+  .hero .code {
+    max-width: 21rem;
+    margin-bottom: 1.25rem;
+  }
+  section:not(.hero) {
+    padding: clamp(5rem, 10vw, 8.5rem) var(--gutter);
+  }
+  .how {
+    background: var(--ground-2);
+    color: var(--ink-2);
+    overflow: clip;
+  }
+  .how .columns {
+    margin: 2.5rem 0 4.5rem;
+  }
+  section:not(.hero) h2 {
+    max-width: 14ch;
+    font-size: clamp(2.4rem, 5.4vw, 4.5rem);
+  }
+  .columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 1.75rem 4rem;
+    font-size: 1.25rem;
+  }
+  .columns p {
+    max-width: 52ch;
+  }
+  .use {
+    padding-bottom: 0 !important;
+  }
+  .words {
+    display: grid;
+    justify-items: start;
+    gap: 1.75rem;
+  }
+  .works .columns {
+    margin-bottom: 4rem;
+  }
+  .works {
+    padding-bottom: 3rem !important;
+    overflow: clip;
+  }
+  /* The whole phone fits into the first view. */
+  @media (min-width: 60.01rem) and (max-height: 57rem) {
+    .hero {
+      --k: 0.86;
+    }
+  }
+  @media (min-width: 60.01rem) and (max-height: 52rem) {
+    .hero {
+      --k: 0.76;
+    }
+    .pitch {
+      padding-top: 3rem;
+    }
+  }
+  @media (max-width: 60rem) {
+    .hero {
+      --k: 0.8;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .pitch {
+      gap: 0.9rem;
+      padding-top: 1.4rem;
+    }
+    .controls {
+      gap: 0 1.1rem;
+      font-size: 1rem;
+    }
+  }
+  @media (max-width: 22rem) {
+    .hero {
+      --k: 0.7;
+    }
+  }
+</style>
