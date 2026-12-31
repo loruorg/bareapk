@@ -305,10 +305,12 @@ impl Vm {
     fn finish(&self, mut m: Marker<'_>, env: &Env, others: &[&Env], full: bool) -> Rubbish {
         let heap = self.heap();
         self.old_classes.store(self.classes().len(), Relaxed);
-        m.drain_parallel(self.gc_workers);
+        // Dead references go to their queues in the order in which they were found, and an image must be the same each time.
+        let workers = if self.maker.is_some() { 1 } else { self.gc_workers };
+        m.drain_parallel(workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK]);
         m.keep_finalizable();
-        m.drain_parallel(self.gc_workers);
+        m.drain_parallel(workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);
         m.drain();
         if self.checks_collections.load(Relaxed) {
