@@ -31,11 +31,25 @@ pub trait Desk {
     /// The window with a title, when it is on the screen.
     fn window(&self, title: &str) -> Option<Box<dyn Window + '_>>;
 
+    /// What the window with the focus gives to another one that may come to the front. Only Wayland has it.
+    fn activation_token(&self) -> Option<String> {
+        None
+    }
+
     /// All that the screen shows.
     fn screen(&self) -> Option<Picture>;
 
     /// How far each channel of a color on the screen can be from the one that a program has drawn.
     fn tolerance(&self) -> u8;
+}
+
+/// How a window went out of sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Away {
+    Minimized,
+    /// Another window covers it and has the keys.
+    Covered,
+    OtherWorkspace,
 }
 
 /// The window of another program. All places and sizes are pixels of its inside, without the frame.
@@ -53,6 +67,12 @@ pub trait Window {
 
     fn resize(&self, width: u32, height: u32);
 
+    /// Puts the window out of sight in the way that this desk has.
+    fn put_away(&self) -> Away;
+
+    /// Whether it lies above all others and gets the keys.
+    fn is_in_front(&self) -> bool;
+
     /// Does what the button in the title bar does.
     fn close(&self);
 }
@@ -67,7 +87,7 @@ pub fn desks() -> Vec<Opened> {
 
 #[cfg(target_os = "linux")]
 fn open() -> Vec<Opened> {
-    vec![x11::Server::start(), wayland::Compositor::start()]
+    vec![x11::Server::start(None), x11::Server::start(Some("openbox")), wayland::Compositor::start()]
 }
 
 #[cfg(windows)]

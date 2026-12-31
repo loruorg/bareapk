@@ -1,3 +1,4 @@
+use super::sweep::free_pages;
 use super::*;
 
 fn heap() -> Heap {
@@ -35,14 +36,14 @@ fn free_memory_goes_back_and_living_objects_stay() {
         heap.found().marks.set(*at);
         heap.found().mark_lines(*at, 1024);
     }
-    let live = heap.sweep(true);
+    let live = heap.sweep(heap.close(true));
     assert_eq!(live, kept.len() * 1024);
     // Without new marks, a collection of new objects frees what came since then and nothing else.
     for _ in 0..1000 {
         heap.alloc(&bump, 1024, Until::Full).unwrap();
     }
     bump.reset();
-    assert_eq!(heap.sweep(false), live);
+    assert_eq!(heap.sweep(heap.close(false)), live);
     heap.trim(|_, _| ());
     for (at, value) in &kept {
         // SAFETY: the object is alive.
@@ -56,6 +57,84 @@ fn free_memory_goes_back_and_living_objects_stay() {
         // SAFETY: as above.
         assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
     }
+}
+
+/// Living objects everywhere leave holes, which have together more room than the heap may give.
+#[test]
+fn holes_have_the_limit_of_the_heap() {
+    let heap = heap();
+    let bump = Bump::default();
+    let mut all = Vec::new();
+    while let Some(at) = heap.alloc(&bump, 1024, Until::Full) {
+        all.push(at);
+    }
+    assert!((60 << 20..=64 << 20).contains(&(all.len() * 1024)), "{}", all.len());
+    bump.reset();
+    for at in all.iter().step_by(2) {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    heap.sweep(heap.close(true));
+    heap.set_max(40 << 20);
+    let fill = |until| std::iter::from_fn(|| heap.alloc(&bump, 1024, until)).count() * 1024;
+    let more = fill(Until::Full);
+    assert!((7 << 20..=8 << 20).contains(&more), "{more}");
+    assert!((40 << 20..=(40 << 20) + BLOCK as usize).contains(&heap.used()), "{}", heap.used());
+    let room = fill(Until::Reserve);
+    assert!(room >= RESERVE - 2 * BLOCK as usize, "{room}");
+}
+
+/// Objects of a little more than a chunk, and then small ones where they were.
+#[test]
+fn large_objects_waste_no_addresses() {
+    let heap = heap();
+    let bump = Bump::default();
+    let len = CHUNK + LARGE_UNIT;
+    let top = heap.lock().high;
+    let mut all: Vec<u32> = std::iter::from_fn(|| heap.alloc(&bump, len, Until::Full)).collect();
+    assert_eq!(all.len(), 63);
+    assert!(top - heap.lock().high <= 63 * len + CHUNK, "{}", top - heap.lock().high);
+    all.sort_unstable();
+    assert!(all.windows(2).all(|w| w[0] + len == w[1]) && all[62] + len == top);
+    for at in &all {
+        // SAFETY: the object is new and has this size.
+        unsafe { std::ptr::write_bytes(heap.space.at(*at), 0xff, len as usize) };
+    }
+    heap.sweep(heap.close(true));
+    assert_eq!((heap.used(), heap.lock().large.free.len()), (0, 1));
+    // As if the large ones had got all addresses once.
+    let high = heap.lock().high;
+    heap.lock().low = high;
+    for _ in 0..8 << 10 {
+        let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+        // SAFETY: as above.
+        assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+        assert!(at >= high && heap.is_object(at) && !heap.is_large(at));
+    }
+    assert_eq!(heap.lock().high, high + (8 << 20));
+}
+
+/// Threads go on while the sweep looks at what is alive.
+#[test]
+fn the_limit_counts_what_no_sweep_has_seen() {
+    let heap = heap();
+    let bump = Bump::default();
+    let mut all = Vec::new();
+    while all.len() < 40 << 10 {
+        all.push(heap.alloc(&bump, 1024, Until::Full).unwrap());
+    }
+    bump.reset();
+    for at in &all {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    let rubbish = heap.close(true);
+    let fill = |until| std::iter::from_fn(|| heap.alloc(&bump, 1024, until)).count() * 1024;
+    let more = fill(Until::Full);
+    assert!((23 << 20..=24 << 20).contains(&more), "{more}");
+    assert_eq!(heap.sweep(rubbish), 40 << 20);
+    assert_eq!(heap.used(), (40 << 20) + more);
+    assert!(fill(Until::Reserve) >= RESERVE - 2 * BLOCK as usize);
 }
 
 #[test]

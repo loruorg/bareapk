@@ -1,0 +1,4 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/piece">
+    <target android:name="blue" android:animation="@animator/fade"/>
+    <target android:name="right" android:animation="@animator/slide"/>
+</animated-vector>

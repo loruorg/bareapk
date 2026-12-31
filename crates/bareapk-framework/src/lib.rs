@@ -15,6 +15,7 @@ mod instrument;
 mod java;
 mod launch;
 mod linker;
+mod made;
 mod mix;
 mod natives;
 mod permission;

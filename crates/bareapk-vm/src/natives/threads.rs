@@ -76,8 +76,14 @@ pub(super) fn register(reg: &mut Registry) {
             let first = env.load_at::<Ref>(this, next, SeqCst).is_null();
             if first {
                 env.store_at(this, next, this, SeqCst);
+                env.vm().finalizers.note_dead();
             }
             first
+        })
+        // The thread for finalizers calls this once for each object.
+        .replace("clear", "()V", |env: &Env, this: Ref| {
+            env.store_at(this, env.vm().known().zombie, Ref::NULL, SeqCst);
+            env.vm().finalizers.note_done(env);
         });
     reg.class("libcore/util/NativeAllocationRegistry").method("applyFreeFunction", "(JJ)V", apply_free);
 }
@@ -269,6 +275,13 @@ impl Env {
         let init = self.method(known.thread, "<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/String;IZ)V")?;
         self.invoke::<()>(init, thread, (group, name, 5, daemon))?;
         self.store_at(thread, known.thread_peer, i64::from(self.tid()), SeqCst);
-        Ok(())
+        self.is_guest.set(true);
+        self.join_group(group, thread)
+    }
+
+    /// What `Thread.start` does for a thread that Java code starts. Lists of all threads come from the groups.
+    pub(super) fn join_group(&self, group: Ref, thread: Ref) -> Result<(), Thrown> {
+        let add = self.method(self.vm().known().thread_group, "add", "(Ljava/lang/Thread;)V")?;
+        self.invoke(add, group, (thread,))
     }
 }

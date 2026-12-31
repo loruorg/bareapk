@@ -20,6 +20,7 @@ pub(crate) fn run(env: &Env) -> Result<(), Thrown> {
     let name = env.new_string("main")?;
     env.invoke::<()>(init, thread, (group, name, 5, false))?;
     env.store_at(thread, known.thread_peer, i64::from(env.tid()), Relaxed);
+    env.join_group(group, thread)?;
     for class in ["java/lang/System", "java/lang/ref/FinalizerReference", "libcore/util/EmptyArray"] {
         env.initialize(env.find_class_static(class)?)?;
     }

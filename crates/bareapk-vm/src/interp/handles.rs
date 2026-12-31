@@ -37,7 +37,7 @@ pub(crate) struct Shape {
 impl Shape {
     fn text(&self) -> String {
         let params: Vec<String> = self.params.iter().map(|p| p.name()).collect();
-        format!("({}){}", params.join(","), self.result.name())
+        format!("({}){}", params.join(", "), self.result.name())
     }
 }
 
@@ -79,7 +79,7 @@ fn join(params: &[&'static Class], values: &[u64]) -> Vec<u32> {
 
 impl Env {
     pub(super) fn throw_wrong_type(&self, want: &str, found: &str) -> Thrown {
-        self.throw("java/lang/invoke/WrongMethodTypeException", &format!("expected {want} but found {found}"))
+        self.throw("java/lang/invoke/WrongMethodTypeException", &format!("Expected {want} but was {found}"))
     }
 
     /// The types of a prototype in code of `from`.
@@ -231,9 +231,23 @@ impl Env {
                 self.initialize(method().class_static())?;
                 self.invoke_raw(method(), &words())
             }
-            kind::DIRECT | kind::SUPER => {
+            // These make their object themselves, so there is no receiver.
+            kind::DIRECT if method().class().is_string() && method().is_constructor() => {
+                self.invoke_raw(self.string_factory(method())?, &words())
+            }
+            kind::DIRECT => {
                 non_null()?;
                 self.invoke_raw(method(), &words())
+            }
+            kind::SUPER => {
+                non_null()?;
+                // The class that `super` belongs to is the type of the receiver.
+                let found = self.select_super(shape.params[0], method())?;
+                if found.is_abstract() {
+                    let text = format!("cannot invoke the abstract method {}", found.full_name());
+                    return Err(self.throw("java/lang/IllegalAccessException", &text));
+                }
+                self.invoke_raw(found, &words())
             }
             kind::VIRTUAL | kind::INTERFACE => {
                 non_null()?;

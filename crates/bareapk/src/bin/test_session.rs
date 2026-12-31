@@ -9,8 +9,8 @@ use std::{
 };
 
 use bareapk::{
-    Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NotificationInfo, PointerAction,
-    Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
+    Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NextStart, NotificationInfo,
+    PointerAction, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
 };
 use bareapk_control::{Engine, EngineHost, FrameView};
 
@@ -168,6 +168,7 @@ impl Engine for TestApp {
                     open_ports: vec![],
                     start_image: false,
                     app_image: false,
+                    next_start: NextStart::Open,
                 })
             }
             Request::Stats => Reply::Stats(Stats {

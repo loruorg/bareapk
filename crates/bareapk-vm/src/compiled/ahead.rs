@@ -33,7 +33,9 @@ use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
 use crate::hash::Map;
-use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE, Source};
+use crate::mem::space::{
+    CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE, Source, Space,
+};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
@@ -312,9 +314,51 @@ impl Head {
     }
 }
 
+/// Maps a file with machine code to its place, which nobody has used before. `key` is what the code must have been made for, and
+/// `name` the file that an image belongs to, if there is one. `is_listed` says that a profiler wants to read it.
+pub(crate) fn map(
+    space: &Space,
+    part: Part,
+    path: &Path,
+    key: &[u8; 32],
+    name: Option<Digest32>,
+    is_listed: bool,
+) -> Result<Ahead, Refused> {
+    let mut file = File::open(path)?;
+    let mut bytes = [0; HEAD];
+    file.read_exact(&mut bytes)?;
+    let head = Head::read(part, &bytes)?;
+    if head.key != *key || name.is_some_and(|n| n != head.name) {
+        return Err(Refused::Other);
+    }
+    if file.metadata()?.len() != head.name.length {
+        return Err(Refused::Damaged);
+    }
+    let to = space.at(part.code().start);
+    let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
+    let signature = head.name.length as usize - head.contents;
+    // SAFETY: this part of the range is for this file, and the caller says that it is free.
+    if unsafe { sys::map_code(to, head.contents, &file, signature, is_listed)? } {
+        space.note_mapped(to, head.contents);
+    }
+    space.note_area(part.code().start, head.contents as u32, part.source());
+    if cells > 0 {
+        // SAFETY: the same for the cells of the file.
+        unsafe { sys::commit(space.at(part.cells().start), cells)? };
+        space.note_area(part.cells().start, cells as u32, Source::Memory);
+        space.note_change();
+    }
+    // SAFETY: the head was checked, so the table lies in the file. `Unit` is made of words that can have any value.
+    let units = unsafe { std::slice::from_raw_parts(to.add(HEAD).cast::<Unit>(), head.units) };
+    // SAFETY: the same for the notes.
+    let notes = unsafe { std::slice::from_raw_parts(to.add(head.notes.0).cast(), head.notes.1 / 4) };
+    Ok(Ahead { units, notes })
+}
+
 impl Vm {
-    /// Maps a file with machine code to its place. `key` is what the code must have been made for, and `name` the file that a
-    /// start image belongs to, if there is one. Methods do not use the code before they get their entries.
+    /// Maps a file with machine code to its place. The first one for each part counts. `key` is what the code must have been
+    /// made for, and `name` the file that an image belongs to, if there is one. Methods do not use the code before they get
+    /// their entries.
     pub fn map_ahead(
         &self,
         part: Part,
@@ -322,45 +366,11 @@ impl Vm {
         key: &[u8; 32],
         name: Option<Digest32>,
     ) -> Result<(), Refused> {
-        let mut file = File::open(path)?;
-        let mut bytes = [0; HEAD];
-        file.read_exact(&mut bytes)?;
-        let head = Head::read(part, &bytes)?;
-        if head.key != *key || name.is_some_and(|n| n != head.name) {
-            return Err(Refused::Other);
+        if self.ahead[part as usize].get().is_none() {
+            let ahead = map(self.space(), part, path, key, name, self.listing.is_some())?;
+            let _ = self.ahead[part as usize].set(ahead);
         }
-        if file.metadata()?.len() != head.name.length {
-            return Err(Refused::Damaged);
-        }
-        let mut failed = None;
-        self.ahead[part as usize].get_or_init(|| {
-            let to = self.space().at(part.code().start);
-            let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
-            // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
-            let work = || unsafe {
-                let signature = head.name.length as usize - head.contents;
-                if sys::map_code(to, head.contents, &file, signature, self.listing.is_some())? {
-                    self.space().note_mapped(to, head.contents);
-                }
-                self.space().note_area(part.code().start, head.contents as u32, part.source());
-                if cells > 0 {
-                    sys::commit(self.space().at(part.cells().start), cells)?;
-                    self.space().note_area(part.cells().start, cells as u32, Source::Memory);
-                    self.space().note_change();
-                }
-                Ok::<_, std::io::Error>(())
-            };
-            if let Err(e) = work() {
-                failed = Some(e);
-                return Ahead { units: &[], notes: &[] };
-            }
-            // SAFETY: the head was checked, so the table lies in the file. `Unit` is made of words that can have any value.
-            let units = unsafe { std::slice::from_raw_parts(to.add(HEAD).cast::<Unit>(), head.units) };
-            // SAFETY: the same for the notes.
-            let notes = unsafe { std::slice::from_raw_parts(to.add(head.notes.0).cast(), head.notes.1 / 4) };
-            Ahead { units, notes }
-        });
-        failed.map_or(Ok(()), |e| Err(e.into()))
+        Ok(())
     }
 
     /// Lets the methods of the mapped file use its code. A start image has methods that do so already. Code that was made for
