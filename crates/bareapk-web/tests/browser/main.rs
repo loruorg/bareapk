@@ -387,7 +387,10 @@ fn an_error_leaves_the_next_page_alone() {
     for n in 0..10 {
         s.page.load(Load::Url { url: format!("https://gone.test/{n}"), headers: Vec::new() });
         s.wait(&format!("error https://gone.test/{n}"));
-        s.page.load(Load::Url { url: format!("data:text/html,<title>t{n}</title><p id=x>{n}"), headers: Vec::new() });
+        s.page.load(Load::Url {
+            url: format!("data:text/html,<title>t{n}</title><p id=x>{n}"),
+            headers: Vec::new(),
+        });
         s.wait("finished data:text/html");
         assert_eq!(s.evaluate("x.textContent"), format!("\"{n}\""));
     }
