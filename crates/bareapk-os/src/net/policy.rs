@@ -71,6 +71,8 @@ pub(crate) struct PolicyState {
     policy: RwLock<NetworkPolicy>,
     /// The kernel gives no internet socket to an app without the permission for the network.
     pub forbidden: AtomicBool,
+    /// Held while something leaves the session, so that a change waits for it and nothing follows the change.
+    pub gate: RwLock<()>,
     invented: Mutex<Invented>,
 }
 
@@ -120,9 +122,18 @@ impl Os {
         self.net.policy.policy.read().clone()
     }
 
-    /// Changes the network of the session. Open connections stay.
+    /// Changes the network of the session. Open connections end with `ECONNABORTED`, as on a phone. When this returns, nothing
+    /// goes the old way any more.
     pub fn set_network_policy(&self, policy: NetworkPolicy) {
-        *self.net.policy.policy.write() = policy;
+        let _nobody = self.net.policy.gate.write();
+        {
+            let mut own = self.net.policy.policy.write();
+            if *own == policy {
+                return;
+            }
+            *own = policy;
+        }
+        self.net.outsides.cut();
     }
 
     /// Refuses internet sockets from now on, or allows them again.
@@ -194,8 +205,12 @@ impl Os {
 
 const CONNECT_TIME: Duration = Duration::from_secs(60);
 
-/// Connects through a proxy. It blocks, so it runs on a thread of its own.
-pub(crate) fn connect_through(proxy: &Proxy, target: &Target) -> Result<TcpStream> {
+/// Connects through a proxy, if that is still wanted when the proxy is there. It blocks, so it runs on a thread of its own.
+pub(crate) fn connect_through(
+    proxy: &Proxy,
+    target: &Target,
+    is_wanted: &dyn Fn() -> bool,
+) -> Result<TcpStream> {
     let refused = Errno::ECONNREFUSED;
     let mut last = Errno::EHOSTUNREACH;
     let mut stream = None;
@@ -208,7 +223,7 @@ pub(crate) fn connect_through(proxy: &Proxy, target: &Target) -> Result<TcpStrea
             Err(e) => last = e.into(),
         }
     }
-    let mut s = stream.ok_or(last)?;
+    let mut s = stream.filter(|_| is_wanted()).ok_or(last)?;
     s.set_read_timeout(Some(CONNECT_TIME))?;
     s.set_nodelay(true)?;
     match proxy.kind {

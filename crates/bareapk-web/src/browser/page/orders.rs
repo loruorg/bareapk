@@ -307,7 +307,11 @@ impl Page for Core {
 
     fn tree(&self, reply: Reply<Vec<Node>>) {
         let density = self.state.lock().size.density.max(0.1);
+        let me = self.me.clone();
         self.ask_agent("bareapk.tree()".into(), move |root| {
+            if let Some(me) = me.upgrade().filter(|_| !root.is_null()) {
+                me.state.lock().told = Some(Instant::now());
+            }
             reply(if root.is_null() { Vec::new() } else { vec![events::node(&root, density)] });
         });
     }
@@ -416,7 +420,11 @@ impl Page for Core {
         if self.is_closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let place = self.state.lock().place.take();
+        let place = {
+            let mut state = self.state.lock();
+            state.forget_waiting();
+            state.place.take()
+        };
         *self.picture.lock() = Picture::None;
         if let (Some(place), Some(me)) = (place, self.me.upgrade()) {
             self.host.run(move |_| me.leave(&place));

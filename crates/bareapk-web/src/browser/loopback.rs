@@ -1,39 +1,39 @@
 //! The network inside of the device. Apps have servers of their own there, and a browser of the computer has another
-//! `localhost`. So the browser sends everything for this name to one port of the embedder, which knows the way.
+//! `localhost`. The browser sends everything to `relay.rs`, and that gives what is for this name to the embedder.
 
+use std::io;
 use std::sync::Arc;
 
 use super::Host;
-use crate::url::{host_and_port, is_loopback, scheme};
+use crate::url::{host_and_port, is_loopback};
 
 /// The way to the ports of the device.
 pub trait Loopback: Send + Sync {
-    /// A port of this computer. What arrives there is for the port of the device that the `Host` line of the request names.
-    /// None if there is no such way.
-    fn relay(&self) -> Option<u16>;
+    /// Opens a connection to a port of the device. None if nothing listens there.
+    fn connect(&self, port: u16) -> Option<Arc<dyn Stream>>;
 
-    /// Whether something in the device listens on a port. After `is_secure`, the next connection without a `Host` line that
-    /// can be read is for this port.
-    fn is_open(&self, port: u16, is_secure: bool) -> bool;
+    /// Whether something in the device listens on a port.
+    fn is_open(&self, port: u16) -> bool;
 }
 
-/// Rules for the names that mean the device itself.
-pub(super) fn rules(relay: u16) -> impl Iterator<Item = String> {
-    ["localhost", "*.localhost", "127.0.0.1", "[::1]"]
-        .into_iter()
-        .map(move |name| format!("MAP {name} 127.0.0.1:{relay}"))
+/// A connection. Two threads use it at the same time, one for each direction.
+pub trait Stream: Send + Sync {
+    /// Waits for bytes. 0 at the end.
+    fn read(&self, into: &mut [u8]) -> io::Result<usize>;
+    fn write(&self, data: &[u8]) -> io::Result<usize>;
+    /// Ends both directions, also for a thread that waits in [`read`](Self::read).
+    fn end(&self);
 }
 
 impl Host {
-    /// Lets pages reach the ports of the device. It counts when the browser starts the next time.
+    /// Lets pages reach the ports of the device.
     pub fn set_loopback(&self, way: Arc<dyn Loopback>) {
-        *self.loopback.lock() = Some(way);
+        self.relay.set_device(way);
     }
 
     /// Whether nothing listens at an address of the device itself.
     pub(super) fn is_refused(&self, url: &str) -> bool {
-        let Some(way) = self.loopback.lock().clone() else { return false };
-        let is_secure = matches!(scheme(url).as_deref(), Some("https" | "wss"));
-        host_and_port(url).is_some_and(|(host, port)| is_loopback(host) && !way.is_open(port, is_secure))
+        let Some(way) = self.relay.device() else { return false };
+        host_and_port(url).is_some_and(|(host, port)| is_loopback(host) && !way.is_open(port))
     }
 }

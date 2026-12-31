@@ -75,6 +75,21 @@ is a pixel of the screen.
 
 `bareapk actions` prints the JSON schema of each one.
 
+## The network
+
+`set_network` changes the network of an app that runs:
+
+| Arguments | The app |
+|---|---|
+| `online`: true | uses the network of your computer |
+| `online`: true, `proxy`: `socks5://user:password@host:1080` or `http://...` | uses the proxy for every connection |
+| `online`: false | is offline |
+
+A change cuts all open connections, as a phone does that leaves its Wi-Fi: sockets of the app fail with `ECONNABORTED`, and
+downloads and WebSockets of web pages end. Pages stay open. Connections inside of the app, such as those to its own server on
+`localhost`, go on. When the answer has come, nothing uses the old network any more. After an error, web pages have no network until
+the next `set_network`.
+
 ## Without an app
 
 Six more requests need no running app. The language packages have them as methods of the runtime, and `bareapk_call` does them in C.
