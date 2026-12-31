@@ -93,12 +93,36 @@ pub struct Space {
     pub(crate) fixed: OnceLock<Fixed>,
     /// Mapped files that nobody writes to: start and length.
     mapped: Mutex<Vec<(usize, usize)>>,
+    /// Images with a lock that tells makers to leave them.
+    held: Mutex<Vec<File>>,
+    /// Parts whose pages can come from another thread, and how many of them are in its hands.
+    areas: Mutex<(Vec<Area>, usize)>,
     /// The parts of start images.
     images: Mutex<Vec<Mapped>>,
     /// Counts what changes the list of usable parts.
     changes: AtomicU32,
     /// That list, and the count when it was made. To ask the system for it takes longer than to pack a small app.
     usable: Mutex<(u32, Vec<(usize, usize)>)>,
+}
+
+/// A part of the range that has pages before somebody asks for them.
+#[derive(Clone, Copy, Debug)]
+pub struct Area {
+    pub start: u32,
+    pub length: u32,
+    pub of: Source,
+}
+
+/// Where the pages come from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// The start image or its machine code.
+    StartImage,
+    /// The same of an app.
+    AppImage,
+    Dex,
+    /// They are zeros, in a table of which each start uses the same places.
+    Memory,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -174,10 +198,15 @@ impl Space {
             fixed: OnceLock::new(),
             shared,
             mapped: Mutex::default(),
+            held: Mutex::default(),
+            areas: Mutex::default(),
             images: Mutex::new(image.map(|i| mapped(base, i)).into_iter().collect()),
             changes: AtomicU32::new(1),
             usable: Mutex::default(),
         };
+        sections.iter().for_each(|s| space.note_area(s.place, s.length, Source::StartImage));
+        // Cards, marks and the like.
+        space.note_area(HEAP_LIMIT, FILES_START - HEAP_LIMIT, Source::Memory);
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
         }
@@ -243,6 +272,31 @@ impl Space {
         Ok(())
     }
 
+    /// Notes a part for [`new_areas`](Self::new_areas).
+    pub fn note_area(&self, start: u32, length: u32, of: Source) {
+        let area = Area { start, length, of };
+        self.areas.lock().unwrap_or_else(|e| e.into_inner()).0.push(area);
+    }
+
+    /// The parts that came since the last call.
+    pub fn new_areas(&self) -> Vec<Area> {
+        let mut noted = self.areas.lock().unwrap_or_else(|e| e.into_inner());
+        let (areas, known) = &mut *noted;
+        areas[std::mem::replace(known, areas.len())..].to_vec()
+    }
+
+    /// All parts.
+    pub fn areas(&self) -> Vec<Area> {
+        self.areas.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+    }
+
+    /// Keeps makers from removing the file of an image as long as this session uses it.
+    pub fn hold(&self, file: File) {
+        // A session works without the name of the file too, so nobody has to hear of an error.
+        let _ = file.try_lock_shared();
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+    }
+
     /// Makes room for the counters of methods in class data between the files.
     pub fn add_counters(&self, start: u32, len: u32) -> io::Result<()> {
         let counters = self.add_zeros((len / METHOD_SIZE * 4 + 4) as usize)?;
@@ -301,8 +355,9 @@ impl Space {
         unsafe { std::slice::from_raw_parts(self.at(from), (to - from) as usize) }
     }
 
-    /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
-    pub fn usable_parts(&self) -> Vec<(usize, usize)> {
+    /// Start and length of the memory that the runtime writes to, without code and without the memory of guests, in order.
+    /// `packed` are pieces of it that nobody can use at the moment.
+    pub fn usable_parts(&self, packed: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
         let changes = self.changes.load(Acquire);
         let mut usable = self.usable.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,6 +367,16 @@ impl Space {
             let mut parts = bareapk_mem::writable_parts(self.at(META_START) as usize, len);
             let (end, cells) = (self.at(end) as usize, self.at(CELLS_START) as usize);
             parts.retain(|(start, _)| *start < end || *start >= cells);
+            parts.extend(packed.iter().filter(|(start, _)| {
+                (self.at(META_START) as usize..self.at(CELLS_END) as usize).contains(start)
+            }));
+            parts.sort_unstable();
+            // A piece that came back is a mapping of its own.
+            parts.dedup_by(|next, last| {
+                let is_next = last.0 + last.1 == next.0;
+                last.1 += if is_next { next.1 } else { 0 };
+                is_next
+            });
             *usable = (changes, parts);
         }
         usable.1.clone()
@@ -409,6 +474,7 @@ impl Space {
         self.range.map_file(place as usize, file, offset - skip as u64, skip + len, Access::Read)?;
         self.note_change();
         self.note_mapped(self.at(place), skip + len);
+        self.note_area(place, (skip + len) as u32, Source::Dex);
         // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
         Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
     }

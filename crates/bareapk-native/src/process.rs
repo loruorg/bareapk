@@ -740,7 +740,8 @@ impl Process {
                 *self.tagging.write() = [range.start, range.end];
             }
         }
-        if let Some(keeper) = &self.keeper {
+        // The program that starts an app is made anew for each session, and has almost no code.
+        if let Some(keeper) = self.keeper.as_ref().filter(|_| path != self.abi.program()) {
             keeper.open(&self.engine, &self.os.fstat(fd)?, offset, range, is_c_library);
         }
         Ok(())

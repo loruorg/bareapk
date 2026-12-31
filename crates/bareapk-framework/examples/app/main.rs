@@ -234,10 +234,14 @@ fn main() -> ExitCode {
     println!("classes of the image of the app: {}", engine.runtime().app_classes_used());
     if link {
         let start = Instant::now();
-        let made = engine.runtime().plan_app_image().map(|(plan, to)| {
+        let runtime = engine.runtime();
+        let made = runtime.plan_app_image().or_else(|| runtime.plan_more_code()).map(|(plan, to)| {
             bareapk_framework::make_app_image(image.as_ref(), &plan, &to, engine.runtime().addresses())
         });
         println!("image for the next session: {made:?} in {:?}", start.elapsed());
+        if made.is_none() {
+            println!("list of pages: {:?}", engine.runtime().keep_pages());
+        }
     }
     // Threads of the app end with the process.
     std::process::exit(0)

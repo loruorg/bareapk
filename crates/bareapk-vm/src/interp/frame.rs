@@ -91,6 +91,48 @@ impl Frame {
     }
 }
 
+/// True for a call whose arguments are a range of registers. The others name each register.
+#[inline(always)]
+fn is_range(inst: u16) -> bool {
+    inst as u8 >= 0x74
+}
+
+/// How many words a call instruction passes. `inst` is its first unit.
+#[inline(always)]
+pub(super) fn given_args(inst: u16) -> usize {
+    usize::from(if is_range(inst) { inst >> 8 } else { inst >> 12 })
+}
+
+/// Copies the arguments of a call out of the registers of the caller. `list` is the third unit of the instruction.
+///
+/// # Safety
+/// The instruction passes `ins` words, its registers are in the frame at `regs`, and as many words are free at `args`.
+#[inline(always)]
+pub(super) unsafe fn copy_args(regs: *const u32, args: *mut u32, ins: usize, inst: u16, list: u16) {
+    // SAFETY: the caller says so.
+    unsafe {
+        if is_range(inst) {
+            return std::ptr::copy_nonoverlapping(regs.add(list.into()), args, ins);
+        }
+        let copy = |i: usize, r: u16| *args.add(i) = *regs.add((r & 0xf).into());
+        if ins > 0 {
+            copy(0, list);
+            if ins > 1 {
+                copy(1, list >> 4);
+                if ins > 2 {
+                    copy(2, list >> 8);
+                    if ins > 3 {
+                        copy(3, list >> 12);
+                        if ins > 4 {
+                            copy(4, inst >> 8);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Runs the activation `entry` until it returns or throws. The result is raw, and an exception stays pending.
 pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
     let mut out = 0;

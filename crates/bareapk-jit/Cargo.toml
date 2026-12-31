@@ -21,6 +21,7 @@ bareapk-vm.workspace = true
 cranelift-codegen.workspace = true
 cranelift-frontend.workspace = true
 cranelift-native.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 bytemuck.workspace = true

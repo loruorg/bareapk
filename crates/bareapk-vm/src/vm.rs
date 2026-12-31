@@ -233,6 +233,8 @@ pub struct Vm {
     pub(crate) old_classes: AtomicUsize,
     /// See [`Vm::check_collections`].
     pub(crate) checks_collections: AtomicBool,
+    /// The interpreter marks what it runs, because no image of the app has code for that yet.
+    pub(crate) marks_runs: AtomicBool,
     /// How many the table of the session has.
     loaders: Mutex<usize>,
     boot: OnceLock<&'static Loader>,
@@ -265,6 +267,8 @@ pub struct Vm {
     extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
     /// What went wrong before exceptions could be made.
     pub(crate) early_error: Mutex<Option<String>>,
+    /// What a thread throws when there is no memory for an error of its own.
+    pub(crate) last_error: OnceLock<Global>,
     /// When the runtime started.
     pub(crate) started: Instant,
     /// The order matters: natives and files go after the heap that names them.
@@ -309,7 +313,7 @@ impl Drop for Vm {
     fn drop(&mut self) {
         self.heap.activity.stop();
         // What lies in packed pages is dropped, too.
-        self.unpack();
+        self.bring_all_back();
     }
 }
 
@@ -386,6 +390,7 @@ impl Vm {
             ahead_classes: AtomicUsize::new(0),
             old_classes: AtomicUsize::new(0),
             checks_collections: AtomicBool::new(false),
+            marks_runs: AtomicBool::new(options.app_images.is_some() && key.is_some()),
             loaders: Mutex::default(),
             boot: OnceLock::new(),
             class_class: OnceLock::new(),
@@ -412,6 +417,7 @@ impl Vm {
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),
             early_error: Mutex::default(),
+            last_error: OnceLock::new(),
             started: Instant::now(),
             heap,
             keep: Keep::default(),
@@ -436,6 +442,7 @@ impl Vm {
             let mapped = vm.map_ahead(Part::Platform, &code.path, &code.key, Some(code.name));
             mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
         }
+        vm.read_ahead();
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
         vm.list_ahead(Part::Platform);
         Ok(env)
@@ -600,6 +607,11 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn space(&self) -> &Space {
         &self.space
+    }
+
+    /// The range for a thread that can live longer than the runtime.
+    pub(crate) fn share_space(&self) -> Arc<Space> {
+        self.space.clone()
     }
 
     #[inline(always)]

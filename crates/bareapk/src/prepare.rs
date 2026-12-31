@@ -12,8 +12,12 @@ use crate::{Failure, FailureKind, Result};
 
 /// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
 const AT_MOST: Duration = Duration::from_secs(8);
-/// What an app does right after its first picture also belongs to its start.
+/// What an app does after its first picture also belongs to its start, until it was quiet for this time.
 const SETTLED: Duration = Duration::from_secs(1);
+/// An app with an animation is never quiet, so the wait ends after so many of these times.
+const TIMES: usize = 8;
+/// Times between later looks for code that the session had to compile.
+const LATER: [Duration; 2] = [Duration::from_secs(9), Duration::from_secs(50)];
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
@@ -67,7 +71,6 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
         let (has_start_image, addresses) = (runtime.has_start_image(), runtime.addresses());
         drop(runtime);
         let made = if has_start_image {
-            std::thread::sleep(SETTLED);
             make_for_app(&platform, &app, addresses)
         } else {
             make(&platform, None, addresses)
@@ -82,15 +85,47 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
     }
 }
 
-/// Makes the image of an app that still runs.
+/// Writes the list of the pages that this start has needed. A start that goes on with a new image needs other ones, so this is
+/// for one that has its image, or that gets none.
+fn keep_pages(app: &bareapk_framework::App) {
+    if let Err(error) = app.runtime().keep_pages() {
+        eprintln!("the next start will not be faster: no list of pages: {error}");
+    }
+}
+
+/// Makes the image of an app that still runs, once in a session at most.
 fn make_for_app(
     platform: &Path,
     app: &Weak<bareapk_framework::App>,
     addresses: Addresses,
 ) -> std::result::Result<(), String> {
-    let Some(app) = app.upgrade() else { return Ok(()) };
-    let Some((plan, to)) = app.runtime().plan_app_image() else { return Ok(()) };
-    drop(app);
+    let mut plan = None;
+    // The first answer is about everything before the picture.
+    if let Some(running) = app.upgrade() {
+        running.runtime().is_quiet();
+    }
+    for time in 1..=TIMES {
+        std::thread::sleep(SETTLED);
+        let Some(running) = app.upgrade() else { return Ok(()) };
+        if time == 1 && running.runtime().has_app_image() {
+            keep_pages(&running);
+        }
+        if running.runtime().is_quiet() || time == TIMES {
+            plan = running.runtime().plan_app_image();
+            if plan.is_none() {
+                keep_pages(&running);
+            }
+            break;
+        }
+    }
+    for time in LATER {
+        if plan.is_none() {
+            std::thread::sleep(time);
+            let Some(running) = app.upgrade() else { return Ok(()) };
+            plan = running.runtime().plan_more_code();
+        }
+    }
+    let Some((plan, to)) = plan else { return Ok(()) };
     let file = to.with_extension("plan");
     let write = || {
         std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;

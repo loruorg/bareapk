@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use bareapk_dex::access;
 
+use super::defaults::Signatures;
 use super::{Class, Draft, Field, Implements, Method, link, mutf8_str};
 use crate::hash;
 use crate::object::{Ref, Value};
@@ -42,8 +43,9 @@ fn member(m: &Method) -> &Member {
     &attached(m.class_static()).members[m.index as usize]
 }
 
-pub(super) fn field_name(f: &Field) -> Cow<'_, str> {
-    attached(f.class()).fields[f.index as usize].0.into()
+/// Rust code gives fields plain names, whose bytes are the same in modified UTF-8.
+pub(super) fn field_name(f: &Field) -> &str {
+    attached(f.class()).fields[f.index as usize].0
 }
 
 pub(super) fn field_type(f: &Field) -> &[u8] {
@@ -240,10 +242,14 @@ fn finish_parts(
             };
             origin.access & keep | access::FINAL
         };
-        let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
-        let (params, ret) = m.types();
-        let shorty = vm.keep_slice(&shorty_of(&params, ret));
-        let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name(), descriptor));
+        let (letters, hash) = match m {
+            Member::Of(origin) => (origin.letters(), origin.hash),
+            Member::Own(own) => {
+                let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
+                (vm.keep_slice(&shorty_of(&own.params, own.ret)), hash::method(own.name, descriptor))
+            }
+        };
+        let mut method = link::new_method(letters, flags, i as u32, hash);
         method.access |= super::mflag::REPLACED;
         let known = last.filter(|(same, _)| std::ptr::eq(*same, code)).map(|(_, at)| at);
         let Some(at) = known.or_else(|| vm.space().add_native(code)) else {
@@ -293,25 +299,22 @@ impl Env {
         if loader.known(&descriptor).is_some() {
             return Err(self.throw("java/lang/LinkageError", &format!("{} exists already", spec.name)));
         }
-        let mut wanted = Vec::new();
+        let mut wanted = Signatures::with_room(MANY);
         for (name, types) in overrides {
             let found = superclass.find_method(name, types);
             let found = found.filter(|m| !m.is_static() && m.access & (access::FINAL | access::PRIVATE) == 0);
-            wanted.push(found.ok_or_else(|| {
+            wanted.add(found.ok_or_else(|| {
                 let text = format!("{} has no method {name}{types} to replace", superclass.name());
                 self.throw("java/lang/NoSuchMethodError", &text)
             })?);
         }
-        for m in abstract_methods(superclass, &interfaces) {
-            if !wanted.iter().any(|w: &&Method| w.same_signature(m)) {
-                wanted.push(m);
-            }
-        }
+        abstract_methods(superclass, &interfaces).for_each(|m| wanted.add(m));
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
         let Some(init) = superclass.find_own_method("<init>", "()V") else {
             let text = format!("{} has no constructor without parameters", superclass.name());
             return Err(self.throw("java/lang/NoSuchMethodError", &text));
         };
+        let wanted = wanted.into_methods();
         let mut members = vec![Member::own(b"<init>", vec![], b"V")];
         let mut codes = vec![self.vm().keep(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)))];
         codes.resize(1 + wanted.len(), self.vm().keep(dispatched(dispatch)));
@@ -322,6 +325,9 @@ impl Env {
 
 /// A static method of a runtime-made class: its name, its parameter types, its result and its code.
 pub(crate) type StaticMethod = (&'static str, Vec<&'static str>, &'static str, NativeCode);
+
+/// A usual size of a service of the system, for tables that can hold more.
+const MANY: usize = 256;
 
 /// The field of a class made with [`Env::make_kind`] that names the Rust value of an object.
 pub(crate) const PEER: &str = "peer";
@@ -354,21 +360,15 @@ impl Env {
             members.push(Member::own(name.as_bytes(), params, ret.as_bytes()));
             codes.push(self.vm().keep(code));
         }
-        let mut wanted: Vec<&'static Method> = Vec::new();
+        let mut wanted = Signatures::with_room(MANY);
         let inherited = (0..superclass.vtable_len).map(|s| superclass.vtable_method(s));
-        for m in inherited.filter(|m| m.is_abstract() || m.access & access::FINAL == 0 && replaces(m)) {
-            if !wanted.iter().any(|w| w.same_signature(m)) {
-                wanted.push(m);
-            }
-        }
+        let inherited = inherited.filter(|m| m.is_abstract() || m.access & access::FINAL == 0 && replaces(m));
+        inherited.for_each(|m| wanted.add(m));
         // Methods of interfaces that have code of their own already are replaced too, if somebody wants to.
         let with_code = every_interface(&interfaces).flat_map(Class::virtual_methods);
         let with_code = with_code.filter(|m| !m.is_abstract() && replaces(m));
-        for m in abstract_methods(superclass, &interfaces).into_iter().chain(with_code) {
-            if !wanted.iter().any(|w| w.same_signature(m)) {
-                wanted.push(m);
-            }
-        }
+        abstract_methods(superclass, &interfaces).chain(with_code).for_each(|m| wanted.add(m));
+        let wanted = wanted.into_methods();
         codes.resize(members.len() + wanted.len(), self.vm().keep(dispatched(dispatch)));
         members.extend(wanted.into_iter().map(Member::Of));
         let fields = vec![(PEER, "J")];
@@ -399,17 +399,15 @@ fn every_interface(interfaces: &[&'static Class]) -> impl Iterator<Item = &'stat
     interfaces.iter().flat_map(|i| i.rows().iter().map(Implements::interface).chain(std::iter::once(*i)))
 }
 
-/// The methods of the interfaces that need code, each signature once.
-fn abstract_methods(superclass: &'static Class, interfaces: &[&'static Class]) -> Vec<&'static Method> {
-    let mut found: Vec<&'static Method> = Vec::new();
-    for m in every_interface(interfaces).flat_map(Class::virtual_methods) {
-        let inherited = superclass
-            .slots_with(m.hash)
-            .map(|s| superclass.vtable_method(s))
-            .any(|s| !s.is_abstract() && s.access & access::PUBLIC != 0 && s.same_signature(m));
-        if m.is_abstract() && !inherited && !found.iter().any(|f| f.same_signature(m)) {
-            found.push(m);
-        }
-    }
-    found
+/// The methods of the interfaces that need code. Those of several interfaces can be alike.
+fn abstract_methods(
+    superclass: &'static Class,
+    interfaces: &[&'static Class],
+) -> impl Iterator<Item = &'static Method> {
+    let has_code = |m: &Method| {
+        let mut inherited = superclass.slots_with(m.hash).map(|s| superclass.vtable_method(s));
+        inherited.any(|s| !s.is_abstract() && s.access & access::PUBLIC != 0 && s.same_signature(m))
+    };
+    let all = every_interface(interfaces).flat_map(Class::virtual_methods);
+    all.filter(move |m| m.is_abstract() && !has_code(m))
 }

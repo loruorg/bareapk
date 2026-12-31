@@ -278,9 +278,10 @@ impl<'a> Dex<'a> {
         let mut r = Reader::new(self.data, off, "string data");
         let len = r.uleb()?;
         let rest = self.data.get(r.pos()..).ok_or_else(|| r.truncated())?;
-        // Most strings are short and ASCII, so the end is `len` bytes away.
+        // Each unit takes a byte or more, and only the last byte is zero. So a zero after `len` bytes is the end, and the
+        // units are ASCII. Most strings are like that.
         let end = match rest.get(len as usize) {
-            Some(0) if rest[..len as usize].is_ascii() && !rest[..len as usize].contains(&0) => len as usize,
+            Some(0) => len as usize,
             _ => rest.iter().position(|b| *b == 0).ok_or_else(|| r.truncated())?,
         };
         Ok(DexStr::new(&rest[..end], len))

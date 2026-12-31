@@ -103,7 +103,9 @@ older folders do not have. A start with a smaller number, or without a file or f
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
-- The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+- The heap range starts at an offset that small integers, colours and resource IDs do not hit. But a half of an address
+  outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
+  code that works further inside must hold the whole address (`Heap::find_by_half`).
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
   the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
   writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
@@ -114,6 +116,7 @@ older folders do not have. A start with a smaller number, or without a file or f
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
 ## Memory of the process
@@ -133,17 +136,22 @@ their players. An app that never stops takes the pages of files out of its memor
 and then every 64 seconds.
 
 At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
-collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
-(`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free places between
-objects count as zeros. After a wake-up the system notes which pages are written, so the next sleep packs only those again. The world stays stopped, so the first thread that wants to run managed code brings all pages back before
-it goes on. The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it
-sleeps again after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first of these times comes again.
-The thread of Java that watches finalizers does not wake it. Two rules make it safe:
+collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed in pieces of 64 KB, and
+the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
+places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
+others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
+again stays packed. The next sleep packs only the pieces that came back.
 
-- Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
-  `drowsy` fails.
+The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
+after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
+of these times comes again. The thread of Java that watches finalizers does not wake it. Three rules make it safe:
+
+- Code in `Env::blocking` does not use memory of the runtime. If it does while the runtime sleeps, the fault brings the piece
+  back, and the test `drowsy` fails.
 - The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
   `Env::lend`, and the pages of such arrays stay as they are.
+- A system call gets an error in place of a fault. So `Env::text`, `Array::as_slice` and `Env::lend` bring packed memory back
+  before they return. Other code that gives an address of the heap to the system calls `Vm::bring_back`.
 
 A session that is paused is packed after a second, too.
 
@@ -182,7 +190,8 @@ volatile ones), because Java programs race.
 6. Code of the platform is made ahead of time, into a file that all sessions map and none of them writes to. It belongs to
    one computer: its key has the processor, the program and the platform. `crates/bareapk-jit/src/platform.txt` lists the
    methods, and `cargo xtask profile` makes this list from the runs of many apps. The image of an app has such a file too,
-   with the methods that its last sessions ran.
+   with all methods that its first session ran and those that later ones had to compile. Methods that run often get the
+   second code there, and all others the first code, because an app runs most of its methods only while it starts.
 7. Before a method is compiled, the compiler looks up what its code names, as far as the class loader knows the classes
    already. Nothing is loaded for that. What stays unknown is looked up when the code gets there.
 
@@ -240,11 +249,10 @@ through the page cache.
 - When an initializer calls another native, nothing of it may stay. The maker starts again without that class and without
   those that needed it, until no initializer does so. A session starts those classes when it needs them.
 - `ahead_again` is for natives that make objects of the host, such as fonts. The image has a list of these calls. A session
-  repeats them first, so the numbers in Java fields are right.
+  repeats them first and asks for the same numbers, so the Java fields are right. Calls for objects that the maker has freed
+  are not in the list. These natives do as little as possible then: a pattern compiles when somebody uses it.
 - Objects of the image are never freed. The collector follows their references as those of all others.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
-- A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
-  they have not started.
 - Steps (`image/steps.rs`) follow after the initializers: calls that each session makes before the main method of its app,
   such as those of the first process of a phone. They obey the same rules. A session does the steps that its image does not
   have.
@@ -255,15 +263,20 @@ The files are in the folder `start` of the platform, one for each version of a p
 that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
 natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
 Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
-if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
-images stay. The log and `info` of a session say if it has the image.
+if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The three newest
+images stay, and older ones as long as a session uses them. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
-An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
-its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
-these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
+An app gets an image too, in its profile (`image/app.rs`). When the app has been quiet for a second
+after its first picture, or after eight seconds, a session writes a plan: where its DEX files lie in the memory range, and
+which classes, strings and methods it has used. A process with low priority links these classes in a runtime with the start
+image, makes machine code for the methods, and writes the image. All its parts have
 fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
 come from the compiler's notes of the session (`Keeper::notes_of_start`).
+
+A session with an image writes a plan again when it needed many other classes. It also looks after ten seconds and after a
+minute how much the compiler had to do. If a new file with that code pays for its work within 20 sessions, it writes a plan
+(`Keeper::has_news`). So an app that uses the same code each time gets no other image after the second one.
 
 The next session with the same files at the same places maps it. When the class loader of the app defines its first class, the
 session looks if that loader finds the same classes as the maker: first in the platform, then in the files of the app. Then it
@@ -274,6 +287,12 @@ gets all classes at once. Else it links them one by one, as without an image.
   does not have.
 - A string that sessions have already before the app starts gets no fixed place. A literal exists only once in a session.
 - Classes lie away from their methods and fields. A session writes to each class that it starts, and to few methods.
+
+Each page of a mapped file costs the thread that needs it first a fault, and a start needs thousands of them: of the
+images, the DEX files and the program. On Linux a session that has all images writes a list of the pages that it has
+(`image/pages.rs`), and in the next start another thread brings these into the memory of the process. Pages that the
+session wrote to get their private copy in the same way. The list also has a part for all apps, beside the start image.
+Other systems do not tell which pages a process has. There the thread brings the images as a whole.
 
 ## Natives
 
@@ -392,7 +411,13 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
-  frame and changes nothing about the rules of the page.
+  frame and changes nothing about the rules of the page. In that time the browser throws input away, and it would run other
+  scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
+- A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
+  program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
+  an address and give it to the embedder.
+- `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
+  there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.

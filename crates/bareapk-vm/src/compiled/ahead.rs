@@ -33,12 +33,12 @@ use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
 use crate::hash::Map;
-use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE};
+use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE, Source};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -63,6 +63,13 @@ impl Part {
         self.code().contains(&offset)
     }
 
+    fn source(self) -> Source {
+        match self {
+            Part::Platform => Source::StartImage,
+            Part::App => Source::AppImage,
+        }
+    }
+
     /// The words in which the code remembers something.
     pub fn cells(self) -> std::ops::Range<u32> {
         match self {
@@ -78,6 +85,11 @@ impl Part {
 
     fn room(self) -> usize {
         self.code().len()
+    }
+
+    /// The bytes of code after which a file gets no more. Behind that, there is room for the tables and one large method.
+    pub fn most_code(self) -> usize {
+        self.room() / 2
     }
 }
 
@@ -125,8 +137,8 @@ pub struct Piece {
     pub probes: Vec<Probe>,
     /// Where the code counts, or zero.
     pub counter: u32,
-    /// What the code builds on, by the numbers of the classes.
-    pub seen: Vec<(Calls, Vec<u32>)>,
+    /// What the code builds on, by the numbers of the classes. None if no earlier code of the method has run often.
+    pub seen: Option<Vec<(Calls, Vec<u32>)>>,
     /// The app's classes that the code names, by their numbers.
     pub names: Vec<u32>,
 }
@@ -160,9 +172,9 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
         places.push((inlined, calls, probes, names));
     }
     let notes = tables.len();
-    for p in pieces.iter().filter(|p| !p.seen.is_empty()) {
-        words(&mut tables, &[p.method.id, p.seen.len() as u32]);
-        for (path, classes) in &p.seen {
+    for (method, seen) in pieces.iter().filter_map(|p| Some((p.method, p.seen.as_ref()?))) {
+        words(&mut tables, &[method.id, seen.len() as u32]);
+        for (path, classes) in seen {
             words(&mut tables, &[path.len() as u32]);
             path.iter().for_each(|(method, pc)| words(&mut tables, &[*method, *pc]));
             words(&mut tables, &[classes.len() as u32]);
@@ -330,8 +342,10 @@ impl Vm {
                 if sys::map_code(to, head.contents, &file, signature, self.listing.is_some())? {
                     self.space().note_mapped(to, head.contents);
                 }
+                self.space().note_area(part.code().start, head.contents as u32, part.source());
                 if cells > 0 {
                     sys::commit(self.space().at(part.cells().start), cells)?;
+                    self.space().note_area(part.cells().start, cells as u32, Source::Memory);
                     self.space().note_change();
                 }
                 Ok::<_, std::io::Error>(())
@@ -388,7 +402,7 @@ impl Vm {
             .collect()
     }
 
-    /// What the code of a mapped file builds on, by the numbers of the methods.
+    /// What the code of a mapped file builds on, by the numbers of the methods. It has all methods that ran often.
     pub fn seen_ahead(&self, part: Part) -> Vec<(u32, Vec<Seen>)> {
         let mut words = self.ahead[part as usize].get().map_or(&[][..], |a| a.notes).iter().copied();
         let mut out = Vec::new();

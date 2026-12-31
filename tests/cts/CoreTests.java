@@ -86,6 +86,25 @@ public class CoreTests {
         return String.valueOf(text).replace('\t', ' ').split("\n", 2)[0];
     }
 
+    /** The texts of an error and of each cause behind it, and the places of the last cause. */
+    static String[] whole(Throwable error) {
+        StringBuilder text = new StringBuilder(oneLine(error));
+        Throwable last = error;
+        // A cause can have itself behind it.
+        for (int i = 0; i < 8 && last.getCause() != null; i++) {
+            last = last.getCause();
+            text.append(" / ").append(oneLine(last));
+        }
+        StringBuilder places = new StringBuilder();
+        for (StackTraceElement e : last.getStackTrace()) {
+            if (places.length() > 600) {
+                break;
+            }
+            places.append(e).append(" < ");
+        }
+        return new String[] {text.toString(), places.toString()};
+    }
+
     static void run(String name) throws Exception {
         Class<?> c = find(name);
         Class<?> base = find("org.junit.runner.Runner");
@@ -102,15 +121,9 @@ public class CoreTests {
         for (Object failure : failures) {
             Class<?> f = failure.getClass();
             Throwable why = (Throwable) f.getMethod("getException").invoke(failure);
-            StringBuilder places = new StringBuilder();
-            for (StackTraceElement e : why.getStackTrace()) {
-                if (places.length() > 600) {
-                    break;
-                }
-                places.append(e).append(" < ");
-            }
-            System.out.println("FAIL\t" + oneLine(f.getMethod("getTestHeader").invoke(failure)) + "\t" + oneLine(why)
-                    + "\t" + places);
+            String[] whole = whole(why);
+            System.out.println("FAIL\t" + oneLine(f.getMethod("getTestHeader").invoke(failure)) + "\t" + whole[0]
+                    + "\t" + whole[1]);
         }
         System.out.println("CLASS\t" + name + "\t" + result.getClass().getMethod("getRunCount").invoke(result) + "\t"
                 + result.getClass().getMethod("getIgnoreCount").invoke(result) + "\t" + failures.size());
