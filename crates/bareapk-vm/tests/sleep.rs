@@ -32,13 +32,17 @@ fn a_watcher_waits_for_another_thread() {
                 wait.recv().unwrap();
             });
         });
+        // A runtime with little to pack stays awake.
+        env.new_array_from(&(0..200_000).collect::<Vec<i32>>()).unwrap();
         env.blocking(|| {
             is_ready.recv().unwrap();
             // The daemons of Java have work after the start, and a busy computer can keep a thread from stopping in time.
+            let start = Instant::now();
             while vm.sleep(|| {}).is_none() || {
                 std::thread::sleep(PAUSE);
                 !vm.is_packed()
             } {
+                assert!(start.elapsed() < 3 * PATIENCE, "{name}: it does not fall asleep");
                 std::thread::sleep(PAUSE);
             }
             go.send(()).unwrap();

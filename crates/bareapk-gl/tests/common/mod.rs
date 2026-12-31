@@ -429,7 +429,11 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
             let errors = gpu.take_errors();
             assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
         }
-        None => eprintln!("no graphics card, so the scene does not run on one"),
+        None => {
+            let named = std::env::var("BAREAPK_GL");
+            assert!(named.is_err(), "there is no graphics card for BAREAPK_GL={named:?}");
+            eprintln!("no graphics card, so the scene does not run on one");
+        }
     }
 }
 

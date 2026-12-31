@@ -1,0 +1,17 @@
+# Only Java.
+apk eu.quelltext.gita_6.apk
+sha256 1dc68f1ff0bff92408dc8b472c2afafec2f45cabb269a0a10cb4222d34b8d8cb
+
+> start
+> info
+< "package":"eu.quelltext.gita"
+> wait_for {"selector":"text=Path of Selfless Service","timeout_ms":30000}
+> picture one
+> tap text=Path of Selfless Service
+> wait_for {"selector":"text~=Arjuna said: O Janardana","timeout_ms":30000}
+> picture two
+> stop
+> start
+> tap {"selector":"text=Path of Selfless Service","timeout_ms":30000}
+> wait_for {"selector":"text~=Arjuna said: O Janardana","timeout_ms":30000}
+> picture again

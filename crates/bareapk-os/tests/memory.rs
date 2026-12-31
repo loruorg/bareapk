@@ -215,3 +215,51 @@ fn shared_memory_lies_where_small_guests_reach() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_that_rests_is_packed() {
+    let s = session();
+    const LEN: usize = 1024 * PAGE;
+    let value = |i: usize| if i / PAGE % 3 == 0 { 0 } else { (i / 5) as u8 };
+    let fd = s.open(&format!("{APP}/packed"), O_CREAT | O_RDWR, 0o600).unwrap();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let at = s.mmap(0, LEN, RW, ANON, -1, 0).unwrap();
+        let is_as_before = |from: usize, to: usize| {
+            let same = |(i, b): (usize, &mut u8)| *b == value(from + i);
+            assert!(bytes(at + from, to - from).iter_mut().enumerate().all(same), "{from} to {to}");
+        };
+        bytes(at, LEN).iter_mut().enumerate().for_each(|(i, b)| *b = value(i));
+        // Neither a name nor a page that can only be read in the middle is a problem.
+        s.memory().set_name(at, LEN / 2 + PAGE, "[anon:test]");
+        s.mprotect(at + 100 * PAGE, PAGE, PROT_READ).unwrap();
+        let (before, after) = s.memory().pack().unwrap();
+        assert!(before > LEN / 2 && after < before / 4, "{before} bytes became {after}");
+        is_as_before(0, LEN);
+        // The host can write it to a file, and read the file into it.
+        bytes(at, 1)[0] = value(0);
+        s.memory().pack().unwrap();
+        assert_eq!(s.write(fd, bytes(at, LEN)), Ok(LEN));
+        s.memory().pack().unwrap();
+        assert_eq!(s.pread(fd, bytes(at + LEN / 2, PAGE * 40), 0), Ok(PAGE * 40));
+        assert!(bytes(at + LEN / 2, PAGE * 40).iter().enumerate().all(|(i, b)| *b == value(i)));
+        assert_eq!(s.pread(fd, bytes(at + LEN / 2, PAGE * 40), (LEN / 2) as i64), Ok(PAGE * 40));
+        is_as_before(0, LEN);
+        // Changes of the mapping meet packed pages.
+        s.memory().pack().unwrap();
+        s.madvise(at + 200 * PAGE, 3 * PAGE, MADV_DONTNEED).unwrap();
+        assert!(bytes(at + 200 * PAGE, 3 * PAGE).iter().all(|b| *b == 0));
+        s.munmap(at + 300 * PAGE, 5 * PAGE).unwrap();
+        assert_eq!(bareapk_os::fault::probe(at + 300 * PAGE, 1, false), Err(Errno::EFAULT));
+        s.mprotect(at + 400 * PAGE, PAGE, PROT_READ).unwrap();
+        assert_eq!(bareapk_os::fault::probe(at + 400 * PAGE, 1, true), Err(Errno::EFAULT));
+        assert_eq!(s.mmap(at + 500 * PAGE, PAGE, RW, ANON | MAP_FIXED, -1, 0), Ok(at + 500 * PAGE));
+        assert_eq!(bytes(at + 500 * PAGE, 1)[0], 0);
+        for (from, to) in [(0, 200), (203, 300), (305, 500), (501, 1024)] {
+            is_as_before(from * PAGE, to * PAGE);
+        }
+        s.memory().forget_packed();
+        s.munmap(at, LEN).unwrap();
+    }
+}

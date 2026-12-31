@@ -20,7 +20,7 @@ pub(crate) use shell::{ask_provider, cursor_rows};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::sync_channel;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, MemoryPart, MemoryReport,
@@ -97,6 +97,24 @@ impl Runtime {
         bareapk_jit::profile::noted(&self.vm)
     }
 
+    /// The main thread of the app. A request can come right after the start, when there is none yet, so this waits for it.
+    fn main_thread(&self) -> Result<Arc<looper::Looper>, Failure> {
+        const PAUSE: Duration = Duration::from_millis(2);
+        let end = Instant::now() + PATIENCE;
+        loop {
+            if let Some(main) = looper::main(&self.vm) {
+                return Ok(main);
+            }
+            if self.session.has_ended() {
+                return Err(Failure::new(FailureKind::Ended, "the session has ended"));
+            }
+            if Instant::now() >= end {
+                return Err(Failure::new(FailureKind::Timeout, "the main thread of the app has not started"));
+            }
+            std::thread::sleep(PAUSE);
+        }
+    }
+
     /// Runs code on the main thread of the app and waits for its result.
     pub(crate) fn on_main<R: Send + 'static>(
         &self,
@@ -105,9 +123,7 @@ impl Runtime {
         if self.frozen.lock().is_some() {
             return Err(Failure::new(FailureKind::InvalidRequest, PAUSED));
         }
-        let main = looper::main(&self.vm);
-        let main =
-            main.ok_or_else(|| Failure::new(FailureKind::Unsupported, "the app has not started yet"))?;
+        let main = self.main_thread()?;
         let (tell, told) = sync_channel(1);
         main.post(move |env| {
             let result = work(env).map_err(|thrown| env.describe(env.catch(thrown)));

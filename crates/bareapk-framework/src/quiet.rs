@@ -27,6 +27,11 @@ const NAP: Duration = Duration::from_millis(250);
 const LAST_NAP: u32 = 8;
 /// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
 const LONG_NAP: Duration = Duration::from_secs(5);
+/// What an app does not use for so long after the first sleep is packed more tightly, and the memory of its own code is packed,
+/// too. That takes too much time for each sleep.
+const LONG_REST: Duration = Duration::from_secs(30);
+/// An app that never stops has worked for long after so many checks.
+const LONG_WORK: u32 = 32;
 
 pub(crate) struct Quiet {
     frames: Frames,
@@ -39,6 +44,8 @@ pub(crate) struct Quiet {
     /// The runtime sleeps again.
     nap: Rest,
     naps: Naps,
+    /// Packs more tightly.
+    long: Rest,
     /// How often the session has rested, and how often it only gave pages of files back.
     pub rests: AtomicU32,
     pub releases: AtomicU32,
@@ -115,6 +122,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         busy: AtomicU32::new(0),
         nap: Rest::after(NAP, run(sleep)),
         naps: Naps::default(),
+        long: Rest::after(LONG_REST, run(pack_tightly)),
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
@@ -147,12 +155,20 @@ fn check(vm: &Arc<Vm>) {
     let Some(quiet) = screen.quiet.get() else { return };
     if !quiet.frames.check() {
         quiet.naps.0.store(0, Relaxed);
+        quiet.long.put_off();
         quiet.check.used_a_little(DELAY);
         vm.forget_sleep();
+        vm.os().memory().forget_packed();
         let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
         // Windows can only take all pages of a process at once, and that is too slow for one that works.
         if !cfg!(windows) && (matches!(busy, 3 | 5 | 8 | 16 | 32) || busy.is_multiple_of(64)) {
             release_files(vm);
+        }
+        // Most memory is from its start. What it still uses comes back at once.
+        if busy >= LONG_WORK && busy.is_power_of_two() {
+            vm.squeeze();
+            vm.pack_in_steps();
+            vm.os().memory().pack();
         }
         return;
     }
@@ -184,7 +200,16 @@ fn release_files(vm: &Arc<Vm>) {
         quiet.releases.fetch_add(1, Relaxed);
     }
     bareapk_mem::release_files();
+    release_libraries(vm);
     vm.release_image();
+}
+
+/// The same for the libraries of the app.
+fn release_libraries(vm: &Vm) {
+    vm.os().memory().with_read_only_files(|parts| {
+        // SAFETY: the app cannot write to these pages, and it cannot change that before this returns.
+        unsafe { bareapk_mem::release_unchanged(parts) }
+    });
 }
 
 fn give_up(vm: &Arc<Vm>) {
@@ -237,7 +262,9 @@ fn sleep(vm: &Arc<Vm>) {
     };
     let tries = quiet.naps.0.load(Relaxed);
     if vm.sleep(again.clone()).is_some() {
+        quiet.long.used_a_little(LONG_REST);
         bareapk_mem::release_pages();
+        release_libraries(vm);
         return;
     }
     if tries == 0 && Vm::CAN_SLEEP {
@@ -247,6 +274,12 @@ fn sleep(vm: &Arc<Vm>) {
         // A thread was busy, or there is nothing to win. Some more tries tell.
         again();
     }
+}
+
+/// For what the app does not use in a long rest.
+fn pack_tightly(vm: &Arc<Vm>) {
+    vm.squeeze();
+    vm.os().memory().pack();
 }
 
 #[cfg(test)]
