@@ -67,6 +67,8 @@ export interface Stats {
   frames: number;
   jankyFrames: number;
   threads: number;
+  /** How often the sound broke off and went on, because the app or this computer was late. */
+  soundGaps: number;
 }
 
 /** A notification of an app. */

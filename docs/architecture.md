@@ -499,7 +499,7 @@ A session that nobody hears asks for nothing of this.
 No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
 code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
 
-`cargo xtask sound` counts the gaps in three tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
+`cargo xtask sound` counts the gaps in four tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
 which collects garbage all the time.
 
 ## Web pages

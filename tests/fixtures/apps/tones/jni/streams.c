@@ -48,9 +48,12 @@ static void write_stream(void) {
     LOG("flush %d", AAudioStream_requestFlush(s));
     AAudioStream_requestStart(s);
     LOG("again %d", AAudioStream_write(s, sound, 4410, 10 * SECOND));
+    LOG("short patience %d", AAudioStream_write(s, sound, 8820, SECOND / 1000));
+    int some = AAudioStream_write(s, sound, 8820, 0);
+    LOG("no patience %d", some >= 0 && some < 8820);
     LOG("stop %d", AAudioStream_requestStop(s));
     while (AAudioStream_getState(s) == AAUDIO_STREAM_STATE_STOPPING) AAudioStream_waitForStateChange(s, AAUDIO_STREAM_STATE_STOPPING, &next, SECOND);
-    LOG("%s wrote %lld", state(s), (long long)AAudioStream_getFramesWritten(s));
+    LOG("%s wrote %lld", state(s), (long long)AAudioStream_getFramesWritten(s) - some);
     LOG("close %d", AAudioStream_close(s));
     free(sound);
 }
