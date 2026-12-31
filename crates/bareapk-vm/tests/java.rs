@@ -88,7 +88,10 @@ struct Over(Option<Arc<Vm>>);
 
 impl Drop for Over {
     fn drop(&mut self) {
-        self.0.take().into_iter().for_each(|vm| vm.end_threads().unwrap());
+        // After a panic nobody knows what state it is in.
+        if let Some(vm) = self.0.take().filter(|_| !std::thread::panicking()) {
+            vm.end_threads().unwrap();
+        }
     }
 }
 
