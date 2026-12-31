@@ -162,7 +162,10 @@ jobs:
             code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$name/$version")
             case $code in
               200) echo "$name $version is there" ;;
-              404) npm publish --access public "./$1" ;;
+              404)
+                if [ "$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$name")" = 200 ]; then
+                  npm publish --access public "./$1"
+                else echo "::notice::npm does not have the package $name"; fi ;;
               *) echo "::error::npm answers $code for $name"; return 1 ;;
             esac
           }
