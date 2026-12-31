@@ -136,7 +136,8 @@ fn layers(app: &mut App, end: &str) -> Vec<u8> {
             let paint = app.uniform(program, "paint");
             gl!(app, glUniform4f(paint, color[0], color[1], color[2], color[3]));
             let at = app.attribute(program, "at");
-            app.floats(at, 3, &[x, y, z, right, y + lean, z, x + lean, top, z, right + lean, top, z]);
+            let corners = [x, y, z, right, y + lean, z, x + lean, top, z, right + lean, top, z];
+            app.floats(at, 3, &corners);
             gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
             gl!(app, glDepthFunc(LESS));
         };

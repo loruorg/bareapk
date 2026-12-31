@@ -345,7 +345,7 @@ impl App {
         gl!(self, glGetAttribLocation(program, name.as_c_str())) as i32
     }
 
-    /// Gives an attribute numbers from the memory of the app.
+    /// Gives an attribute numbers from the memory of the app. A draw reads them, so the list has to live until then.
     pub fn floats(&mut self, location: i32, size: i32, list: &[f32]) {
         gl!(self, glEnableVertexAttribArray(location));
         gl!(self, glVertexAttribPointer(location, size, FLOAT, false, 0, list));
