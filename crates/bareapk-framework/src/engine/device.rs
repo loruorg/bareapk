@@ -103,7 +103,7 @@ fn check_permissions(own: &Runtime, base: &Part, new: &Manifest) -> Result<(), S
     let others: Vec<_> =
         own.session.packages().into_iter().filter(|other| other.package() != new.package).collect();
     let is_foreign = |other: &InstalledApp| match (&other.signature, &signature) {
-        (Some(other), Some(own)) => !is_from_same(other, own),
+        (Some(other), Some(own)) => !own.may_replace(other),
         _ => false,
     };
     let owner = |name: &str, list: fn(&Manifest) -> &[Permission]| {
