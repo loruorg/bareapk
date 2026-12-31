@@ -1,0 +1,61 @@
+# Shows and loads apps of a store.
+apk com.aurora.store_76.apk
+sha256 fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11
+allow java.net.ConnectException
+
+> start
+> wait_for text=Welcome
+> tap text=Next
+> wait_for text=Installer permission
+> picture permissions
+> tap text=Finish
+> wait_for text=Anonymous
+> picture login
+
+# Settings of an app that has no account yet.
+> tap desc=Settings
+> tap text=Customization
+> tap text=Theme & nth=2
+> wait {"ms":500}
+> picture theme
+> tap text=Dark
+> wait_for text=Dark
+> picture dark
+> press_key back
+> tap text=Networking
+> tap text=Proxy URL
+> wait_for class=EditText
+> tap class=EditText
+> type_text {"text":"http://127.0.0.1:8118"}
+> wait_for text=http://127.0.0.1:8118
+> picture proxy
+> tap text=Set
+> wait_for text=Restart Aurora Store
+> picture restart
+> tap text=Restart
+
+# The app has started itself again, with the theme. Its proxy is not there, so nobody can log in.
+> wait_for {"selector":"text=Anonymous","timeout_ms":15000}
+> stop
+> start
+> wait_for text=Anonymous
+> picture again
+> tap desc=Settings
+> tap text=Customization
+> wait_for text=Dark
+> press_key back
+> press_key back
+> tap text=Anonymous
+> wait_for {"selector":"text~=Failed to connect to","timeout_ms":10000}
+> picture nobody
+
+> rotate landscape
+> wait_for text=Google
+> picture landscape
+> rotate portrait
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Anonymous
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Anonymous
+> picture large

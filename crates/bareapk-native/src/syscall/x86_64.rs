@@ -12,6 +12,7 @@ pub const ARCH_PRCTL: u32 = 1003;
 pub const TIME: u32 = 1004;
 pub const PAUSE: u32 = 1005;
 pub const FORK: u32 = 1006;
+pub const VFORK: u32 = 1007;
 
 /// `O_DIRECT`, `O_LARGEFILE`, `O_DIRECTORY` and `O_NOFOLLOW` have other values than on Arm.
 fn open_flags(v: u64) -> u64 {
@@ -73,7 +74,8 @@ pub fn generic(number: u32, a: Args) -> (u32, Args) {
         44..=55 => same([206, 207, 211, 212, 210, 200, 201, 204, 205, 199, 208, 209][number as usize - 44]),
         // The place for the number of the child and the thread register have changed places.
         56 => (220, [a[0], a[1], a[2], a[4], a[3], a[5]]),
-        57 | 58 => same(FORK),
+        57 => same(FORK),
+        58 => same(VFORK),
         59 => same(221),
         60 => same(93),
         61 => same(260),

@@ -22,13 +22,16 @@ const CLONE_CHILD_CLEARTID: u64 = 0x200000;
 const CLONE_CHILD_SETTID: u64 = 0x1000000;
 
 /// Stack of the host for a guest thread. Java code that the thread calls uses it too.
-const HOST_STACK: usize = 8 << 20;
+pub(crate) const HOST_STACK: usize = 8 << 20;
 
 fn clone(t: &mut Thread, a: Args) -> Result<Answer> {
     let (flags, stack, parent_tid, tls, child_tid) = (a[0], a[1], a[2], a[3], a[4]);
-    if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
-        t.process().note_missing("fork");
-        return Err(Errno::EAGAIN);
+    if flags & CLONE_THREAD == 0 {
+        t.fork(flags, stack, [parent_tid, child_tid], tls)?;
+        return Ok(0u64.into());
+    }
+    if flags & CLONE_VM == 0 {
+        return Err(Errno::EINVAL);
     }
     let process = t.process().clone();
     let task = match &t.adopt {
@@ -60,9 +63,12 @@ fn clone(t: &mut Thread, a: Args) -> Result<Answer> {
         _ => {
             let name = format!("guest {tid}");
             let start = std::thread::Builder::new().name(name).stack_size(HOST_STACK);
-            start
-                .spawn(move || bareapk_mem::with_named_stack(|| run_to_end(child)))
-                .map_err(|_| Errno::EAGAIN)?;
+            let made = t.process().count_thread();
+            let run = move || {
+                bareapk_mem::with_named_stack(|| run_to_end(child));
+                drop(made);
+            };
+            start.spawn(run).map_err(|_| Errno::EAGAIN)?;
         }
     }
     Ok(tid.into())
@@ -94,7 +100,7 @@ pub fn leave_robust_list(t: &mut Thread) {
         if word & 0x3fff_ffff == tid {
             user::write(lock, word & WAITERS | OWNER_DIED)?;
             if word & WAITERS != 0 {
-                t.os().futex_wake(t.host(lock) as usize, 1, u32::MAX)?;
+                t.process().os().futex_wake(t.host(lock) as usize, 1, u32::MAX)?;
             }
         }
         Ok(())
@@ -126,7 +132,8 @@ pub fn leave_robust_list(t: &mut Thread) {
 }
 
 fn futex(t: &Thread, a: Args) -> Result<Answer> {
-    let os = t.os();
+    // Who waits for a word shares the memory.
+    let os = t.process().os();
     let addr = t.host(a[0]) as usize;
     let operation = a[1] as i32;
     let (value, value2, bits) = (a[2] as u32, a[3], a[5] as u32);
@@ -222,7 +229,10 @@ pub(super) fn leave_handler(t: &mut Thread, full: bool) -> Result<Answer> {
     if signal::end_handler(t, full).is_ok() {
         return Ok(Answer::Done);
     }
-    t.process().exit(128 + signal::SIGSEGV);
+    if t.fork.is_none() {
+        let _ = t.process().died_of.set(signal::SIGSEGV);
+        t.process().exit(128 + signal::SIGSEGV);
+    }
     let info = Info { signal: signal::SIGSEGV, ..Info::default() };
     let report = signal::report(t, &info).into();
     Ok(Answer::Exit(Exit::Signal { number: signal::SIGSEGV, report }))
@@ -239,6 +249,10 @@ fn kill(t: &Thread, tid: i32, signal: i32) -> Result<Answer> {
 fn post(t: &Thread, tid: i32, info: Info) -> Result<Answer> {
     valid(info.signal)?;
     let id = t.os().identity();
+    if t.fork.is_some() && (tid == 0 || tid == t.tid()) {
+        signal::send(&t.link, info);
+        return Ok(0u64.into());
+    }
     let threads = t.process().threads.lock();
     let link = if tid == 0 {
         // The first thread takes a signal for the whole process, unless this one is as good.
@@ -258,11 +272,15 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
     let mut run = || -> Result<Answer> {
         match number {
             93 => {
-                t.finish();
+                if t.fork.is_none() {
+                    t.finish();
+                }
                 Ok(Answer::Exit(Exit::Thread(i(0))))
             }
             94 => {
-                t.process().exit(i(0) & 0xff);
+                if t.fork.is_none() {
+                    t.process().exit(i(0) & 0xff);
+                }
                 Ok(Answer::Exit(Exit::Process(i(0) & 0xff)))
             }
             96 => {
@@ -285,7 +303,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             129 => {
                 let pid = i(0);
                 if pid > 0 && pid != os.getpid() {
-                    return Err(Errno::ESRCH);
+                    return ok(valid(i(1)).and_then(|signal| os.signal_child(pid, signal)));
                 }
                 kill(t, 0, i(1))
             }
@@ -387,9 +405,10 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             139 => leave_handler(t, true),
             178 => Ok(t.tid().into()),
             220 => clone(t, a),
-            x86_64::FORK => {
-                t.process().note_missing("fork");
-                Err(Errno::EAGAIN)
+            x86_64::FORK | x86_64::VFORK => {
+                let flags = if number == x86_64::VFORK { CLONE_VM } else { 0 };
+                t.fork(flags, 0, [0; 2], 0)?;
+                Ok(0u64.into())
             }
             x86_64::PAUSE => {
                 while signal::waiting(t).is_none() && t.process().exit_code().is_none() {

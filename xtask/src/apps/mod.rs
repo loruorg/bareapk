@@ -4,7 +4,9 @@
 
 mod authority;
 mod driver;
+mod fragments;
 mod ftp;
+mod mail;
 mod make;
 mod player;
 mod report;
@@ -125,7 +127,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     // Scripts with servers need it.
     let authority = Authority::new()?;
     let platform = out.join("platform");
-    if scripts.iter().any(|(_, s)| !s.pages.is_empty()) {
+    if scripts.iter().any(|(_, s)| s.has_server()) {
         authority.platform(&options.image, &platform)?;
     }
     let work = Work { options: &options, program: &program, out: &out, authority, platform };
@@ -254,7 +256,8 @@ impl Work<'_> {
         let mut pages = script.pages.clone();
         pages.iter_mut().for_each(|page| page.content = Content::Bytes(page.content.filled(fill)));
         // Without servers a script gets no network at all, so it means the same on each computer.
-        let server = (!pages.is_empty()).then(|| Server::start(pages, &self.authority)).transpose()?;
+        let start = || Server::start(pages, script.mailbox.clone(), &self.authority);
+        let server = script.has_server().then(start).transpose()?;
         for file in &script.files {
             let path = shared.join(&file.name);
             let parent = path.parent().unwrap_or(&shared);

@@ -310,33 +310,43 @@ impl Os {
     /// a mount has at this path.
     pub fn add_file(&self, path: &str, contents: Vec<u8>, mode: u32) -> Result<()> {
         self.root_fs.put(path.trim_start_matches('/'), Some(contents), None, mode)?;
-        self.uncover(path);
+        if self.is_covered(path) {
+            self.show(path, self.root_fs.clone());
+        }
         Ok(())
     }
 
     /// The same for a file whose contents are made when a program opens it first or asks for its size. The files that a mount
-    /// has at this path cannot be read any more by their guest path when that happens.
+    /// has at this path cannot be read any more by their guest path when that happens. Processes that this one starts find
+    /// those files again.
     pub fn add_late_file(
         &self,
         path: &str,
         make: impl FnOnce() -> Vec<u8> + Send + 'static,
         mode: u32,
     ) -> Result<()> {
-        self.root_fs.put_late(path.trim_start_matches('/'), Box::new(make), mode)?;
-        self.uncover(path);
+        let is_covered = self.is_covered(path);
+        let fs = if is_covered { &self.own_fs } else { &self.root_fs };
+        fs.put_late(path.trim_start_matches('/'), Box::new(make), mode)?;
+        if is_covered {
+            self.show(path, fs.clone());
+        }
         Ok(())
     }
 
-    /// Lets a file of the root be seen where a mount lies over it.
-    fn uncover(&self, path: &str) {
-        let covered = |m: &MountPoint| !m.at.is_empty() && path.starts_with(&format!("{}/", m.at));
-        if self.mounts.list().iter().any(|m| covered(m) || m.at == path) {
-            self.mounts.add(MountPoint {
-                at: path.to_owned(),
-                fs: self.root_fs.clone(),
-                root: path.trim_start_matches('/').to_owned(),
-            });
-        }
+    /// True when a mount lies over this path of the root.
+    fn is_covered(&self, path: &str) -> bool {
+        let covers = |m: &MountPoint| !m.at.is_empty() && path.starts_with(&format!("{}/", m.at));
+        self.mounts.list().iter().any(|m| covers(m) || m.at == path)
+    }
+
+    /// Lets one file be seen where a mount lies over it.
+    fn show(&self, path: &str, fs: std::sync::Arc<MemoryFs>) {
+        self.mounts.add(MountPoint {
+            at: path.to_owned(),
+            fs,
+            root: path.trim_start_matches('/').to_owned(),
+        });
     }
 
     /// The host file behind a guest path, for programs of the host that need one. `None` for files without one.

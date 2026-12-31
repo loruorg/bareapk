@@ -7,15 +7,17 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::bound::{self, Bound};
-use super::enabled::Enabled;
 use super::notification;
 use super::package::component_name;
+use super::switched::Switched;
 use crate::callback::callback;
 use crate::java;
 use crate::session::{Session, session};
 
 const ACTION: &str = "android.service.notification.NotificationListenerService";
-const FILE: &str = "listeners.json";
+/// Names the services that a person has allowed.
+pub(super) const SETTING: &str = "enabled_notification_listeners";
+const SWITCHED: Switched = Switched(SETTING);
 const RANKING: &str = "android/service/notification/NotificationListenerService$Ranking";
 /// `NotificationListenerService.REASON_APP_CANCEL`, and `NotificationManager.IMPORTANCE_DEFAULT`.
 const REASON_APP: i32 = 8;
@@ -30,7 +32,6 @@ struct Running {
 
 pub(crate) struct Listeners {
     session: Arc<Session>,
-    enabled: Enabled,
     running: Mutex<Vec<Running>>,
 }
 
@@ -40,20 +41,21 @@ type L = Arc<Listeners>;
 struct Slot(OnceLock<L>);
 
 pub(crate) fn listeners(env: &Env) -> L {
-    let make = || {
-        let session = session(env);
-        Arc::new(Listeners { enabled: Enabled::open(&session, FILE), session, running: Mutex::default() })
-    };
+    let make = || Arc::new(Listeners { session: session(env), running: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
 /// Starts the services that were on when the device was last used.
 pub(crate) fn start(env: &Env) -> Result<(), Thrown> {
-    if !Enabled::exists(&session(env), FILE) {
-        return Ok(());
-    }
-    let all = listeners(env);
-    all.enabled.all().iter().try_for_each(|class| all.connect(env, class))
+    if SWITCHED.all(env).is_empty() { Ok(()) } else { follow(env) }
+}
+
+/// Starts and ends services as the setting says.
+pub(super) fn follow(env: &Env) -> Result<(), Thrown> {
+    let (all, wanted) = (listeners(env), SWITCHED.all(env));
+    let gone: Vec<Running> = all.running.lock().extract_if(.., |r| !wanted.contains(&r.class)).collect();
+    gone.into_iter().filter_map(|r| r.bound).try_for_each(|bound| bound.end(env))?;
+    wanted.iter().try_for_each(|class| all.connect(env, class))
 }
 
 /// An array with a `Ranking` for each notification, as `NotificationRankingUpdate`.
@@ -85,25 +87,16 @@ impl Listeners {
         bound::components(&self.session, ACTION)
     }
 
-    pub fn is_on(&self, class: &str) -> bool {
-        self.enabled.has(class)
+    pub fn is_on(&self, env: &Env, class: &str) -> bool {
+        SWITCHED.has(env, class)
     }
 
-    pub fn has_any(&self) -> bool {
-        !self.enabled.all().is_empty()
+    pub fn has_any(&self, env: &Env) -> bool {
+        !SWITCHED.all(env).is_empty()
     }
 
-    pub fn switch(self: &Arc<Self>, env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
-        self.enabled.set(class, on);
-        if on {
-            return self.connect(env, class);
-        }
-        let gone = {
-            let mut running = self.running.lock();
-            let at = running.iter().position(|r| r.class == class);
-            at.map(|at| running.remove(at))
-        };
-        gone.and_then(|r| r.bound).map_or(Ok(()), |bound| bound.end(env))
+    pub fn switch(&self, env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
+        SWITCHED.set(env, class, on)
     }
 
     fn connect(self: &Arc<Self>, env: &Env, class: &str) -> Result<(), Thrown> {
@@ -163,5 +156,5 @@ pub(crate) fn tell(env: &Env, notification: Ref, is_gone: bool) -> Result<(), Th
 /// If a person lets a service, named by its `ComponentName`, read the notifications.
 pub(crate) fn is_granted(env: &Env, name: Ref) -> Result<bool, Thrown> {
     let class = component_name(env, name)?.map(|(_, class)| class).unwrap_or_default();
-    Ok(listeners(env).is_on(&class))
+    Ok(listeners(env).is_on(env, &class))
 }

@@ -3,8 +3,10 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
-use bareapk_os::{Fd, Os};
+use bareapk_os::abi::O_CLOEXEC;
+use bareapk_os::{Errno, Fd, Os};
 use parking_lot::{Condvar, Mutex};
 
 /// Why a command ends early.
@@ -26,6 +28,11 @@ pub(crate) type Done = Result<i32, Stop>;
 
 trait Source: Send + Sync {
     fn read(&self, buffer: &mut [u8]) -> io::Result<usize>;
+
+    /// The file of the device behind it.
+    fn file(&self) -> Option<&GuestFile> {
+        None
+    }
 }
 
 trait Sink: Send + Sync {
@@ -34,6 +41,11 @@ trait Sink: Send + Sync {
     /// If it is known already that nobody reads any more.
     fn is_closed(&self) -> bool {
         false
+    }
+
+    /// The file of the device behind it.
+    fn file(&self) -> Option<&GuestFile> {
+        None
     }
 }
 
@@ -133,6 +145,10 @@ impl Source for GuestFile {
     fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         self.os.read(self.fd, buffer).map_err(failure)
     }
+
+    fn file(&self) -> Option<&GuestFile> {
+        Some(self)
+    }
 }
 
 impl Sink for GuestFile {
@@ -143,6 +159,46 @@ impl Sink for GuestFile {
         }
         Ok(())
     }
+
+    fn file(&self) -> Option<&GuestFile> {
+        Some(self)
+    }
+}
+
+/// A stream of a command as an open file, for a program that knows only files.
+pub(crate) struct Lent {
+    os: Arc<Os>,
+    fd: Fd,
+    /// Passes on what the program writes.
+    copy: Option<JoinHandle<()>>,
+}
+
+impl Lent {
+    pub fn fd(&self) -> Fd {
+        self.fd
+    }
+
+    /// Closes the file and waits until everything has arrived.
+    pub fn close(mut self) {
+        let copy = self.copy.take();
+        drop(self);
+        if let Some(copy) = copy {
+            // A panic of the thread has left its own message.
+            let _ = copy.join();
+        }
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        // An error of closing has nobody to hear it.
+        let _ = self.os.close(self.fd);
+    }
+}
+
+fn copier(work: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, Errno> {
+    let thread = std::thread::Builder::new().name("pipe".into()).stack_size(256 << 10);
+    thread.spawn(work).map_err(|_| Errno::EAGAIN)
 }
 
 /// The room of a pipe, as on Linux.
@@ -245,6 +301,27 @@ impl Input {
         self.0.read(buffer)
     }
 
+    /// The input as an open file. What the program leaves of an input that is no file is lost.
+    pub fn lend(&self, os: &Arc<Os>) -> Result<Lent, Errno> {
+        if let Some(file) = self.0.file() {
+            return Ok(Lent { fd: os.share_file(&file.os, file.fd)?, os: os.clone(), copy: None });
+        }
+        let (read, write) = os.pipe2(O_CLOEXEC)?;
+        let lent = Lent { os: os.clone(), fd: read, copy: None };
+        let to = Output::file(os, write);
+        let from = self.clone();
+        // Nobody waits for the thread, because the input can go on after the program.
+        copier(move || {
+            let mut buffer = vec![0; 32 << 10];
+            while let Ok(count @ 1..) = from.read(&mut buffer) {
+                if to.write(&buffer[..count]).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(lent)
+    }
+
     /// Everything until the end.
     pub fn all(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
@@ -291,6 +368,26 @@ impl Output {
 
     pub fn write(&self, data: &[u8]) -> Result<(), Stop> {
         self.0.write(data).map_err(|_| Stop::Closed)
+    }
+
+    /// The output as an open file.
+    pub fn lend(&self, os: &Arc<Os>) -> Result<Lent, Errno> {
+        if let Some(file) = self.0.file() {
+            return Ok(Lent { fd: os.share_file(&file.os, file.fd)?, os: os.clone(), copy: None });
+        }
+        let (read, write) = os.pipe2(O_CLOEXEC)?;
+        let mut lent = Lent { os: os.clone(), fd: write, copy: None };
+        let from = Input::file(os, read);
+        let to = self.clone();
+        lent.copy = Some(copier(move || {
+            let mut buffer = vec![0; 32 << 10];
+            while let Ok(count @ 1..) = from.read(&mut buffer) {
+                if to.write(&buffer[..count]).is_err() {
+                    break;
+                }
+            }
+        })?);
+        Ok(lent)
     }
 
     /// For commands that wait for something to write: gives an error when nobody reads any more.

@@ -492,6 +492,21 @@ same result, and tests compare them with single instructions and random programs
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
 
+### Programs beside the app
+
+An app can start programs: with `ProcessBuilder`, with commands of the shell, or in C with `fork` and `execve`. Each one is a
+Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, `bareapk-native/src/program.rs`).
+
+- It has a kernel, a memory map and threads of its own, and shares the files, the network and the properties with the app.
+  When it has ended, its memory goes back, and its parent gets the code from `wait4`.
+- The shell and its commands are no machine code. `/system/bin/sh` and the others run as threads of the host, also when a
+  program of the app starts them.
+- `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
+  what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
+  that goes on for more than 10 seconds without a program is ended. The log names it.
+- A program has the libraries of the image. Functions of libraries that the host makes for the app, such as `libandroid.so`,
+  only report the call there.
+
 ### Other processors than arm64
 
 There is one set of engines, and it runs instructions of arm64. For 32-bit Arm and x86-64, a front end (`front`, `a32`,
