@@ -1,3 +1,4 @@
+use super::sweep::free_pages;
 use super::*;
 
 fn heap() -> Heap {
@@ -35,14 +36,14 @@ fn free_memory_goes_back_and_living_objects_stay() {
         heap.found().marks.set(*at);
         heap.found().mark_lines(*at, 1024);
     }
-    let live = heap.sweep(true);
+    let live = heap.sweep(heap.close(true));
     assert_eq!(live, kept.len() * 1024);
     // Without new marks, a collection of new objects frees what came since then and nothing else.
     for _ in 0..1000 {
         heap.alloc(&bump, 1024, Until::Full).unwrap();
     }
     bump.reset();
-    assert_eq!(heap.sweep(false), live);
+    assert_eq!(heap.sweep(heap.close(false)), live);
     heap.trim(|_, _| ());
     for (at, value) in &kept {
         // SAFETY: the object is alive.

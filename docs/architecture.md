@@ -109,7 +109,8 @@ older folders do not have. A start with a smaller number, or without a file or f
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
   the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
   writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
-  is new and alive, not on the size of the heap.
+  is new and alive, not on the size of the heap. The app goes on before the free memory between the objects is known: no thread
+  gets a part of an old block until the collector has looked at it (`mem/heap/sweep.rs`), and takes new blocks meanwhile.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   Only an app that has no memory left stands still for a complete collection.
