@@ -137,7 +137,7 @@ fn the_browser_of_a_killed_session_ends_with_it() {
     let group = browser.id();
     // The session of the test has no pages, so the test writes what it would write.
     std::fs::create_dir_all(profile.join("web")).unwrap();
-    std::fs::write(profile.join("web/browser.pid"), group.to_string()).unwrap();
+    std::fs::write(profile.join("web/browser.pid"), format!("{group} {}", app.process_id())).unwrap();
     assert!(is_alive(group));
     // Somebody has to ask how it ended, before the system forgets it.
     let waiter = std::thread::spawn(move || browser.wait().unwrap());

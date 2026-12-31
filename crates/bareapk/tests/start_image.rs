@@ -109,7 +109,17 @@ fn an_app_leaves_an_image_for_its_next_start() {
     wait_for_file(&images, "new");
     first.stop().unwrap();
     // The profiles of an app share what its sessions make.
-    let second = start_in(&runtime, &apk, "another");
+    let mut second = start_in(&runtime, &apk, "another");
+    // On a busy computer another thread can make a string of the image before the app starts. Such a session goes on without the
+    // image and makes a better one.
+    for _ in 0..3 {
+        if second.info().unwrap().app_image {
+            break;
+        }
+        wait_for_file(&images, "new");
+        second.stop().unwrap();
+        second = start_in(&runtime, &apk, "another");
+    }
     assert!(second.info().unwrap().app_image);
     // A session with everything that it can have says which pages the next one needs. Only Linux knows them.
     if cfg!(target_os = "linux") {

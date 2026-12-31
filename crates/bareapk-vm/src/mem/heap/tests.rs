@@ -114,6 +114,76 @@ fn large_objects_waste_no_addresses() {
     assert_eq!(heap.lock().high, high + (8 << 20));
 }
 
+/// Small objects can get the place of a large one. With the mark of that, a new object would count as old, and what only it leads
+/// to would be lost.
+#[test]
+fn dead_large_objects_leave_no_marks() {
+    const SIZE: u32 = LARGE;
+    let heap = heap();
+    let bump = Bump::default();
+    let large: Vec<u32> =
+        (0..CHUNK * 4 / SIZE).map(|_| heap.alloc(&bump, SIZE, Until::Full).unwrap()).collect();
+    for at in &large {
+        heap.found().marks.set(*at);
+    }
+    heap.sweep(heap.close(true));
+    // As if the large ones had got all addresses once, except for some in front of them.
+    let high = heap.lock().high;
+    heap.lock().low = high - CHUNK / 2;
+    // A collection beside the app finds that they are dead.
+    heap.forget(heap.next_found());
+    heap.turn_found();
+    heap.sweep(heap.close(true));
+    // The first chunk leaves free addresses where large objects were, and the second one covers them while the next collection
+    // works.
+    let fill =
+        || (0..CHUNK / 1024).map(|_| heap.alloc(&bump, 1024, Until::Full).unwrap()).collect::<Vec<_>>();
+    let first = fill();
+    heap.forget(heap.next_found());
+    let new = fill();
+    heap.turn_found();
+    let places = first.iter().chain(&new).filter(|at| large.contains(at)).count();
+    assert!(places as u32 > CHUNK / SIZE, "{places}");
+    let old: Vec<_> = new.iter().filter(|at| heap.is_old(**at)).collect();
+    assert!(old.is_empty(), "{old:x?}");
+}
+
+/// The free memory between small and large objects can be packed together with the last small ones. When it is handed out, that
+/// must not come back over the new objects.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn packed_memory_is_handed_out() {
+    let heap = heap();
+    let bump = Bump::default();
+    let large: Vec<u32> = (0..4).map(|_| heap.alloc(&bump, CHUNK, Until::Full).unwrap()).collect();
+    let end = large.iter().max().unwrap() + CHUNK;
+    heap.sweep(heap.close(true));
+    // The free part begins in the middle of what is packed together.
+    let low = heap.lock().high - CHUNK / 2 - BLOCK;
+    heap.lock().low = low;
+    let fill = |first: u32| {
+        let make = |i| {
+            let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+            // SAFETY: the object is new and has 1024 bytes.
+            unsafe { heap.space.at(at).cast::<[u32; 256]>().write([first + i; 256]) };
+            (at, first + i)
+        };
+        (0..CHUNK / 1024).map(make).collect::<Vec<_>>()
+    };
+    let mut all = fill(1);
+    bareapk_os::fault::watch_packed_memory();
+    let cold = bareapk_mem::Cold::new().unwrap();
+    let parts = vec![(heap.space.at(low) as usize, (end - low) as usize)];
+    // SAFETY: nobody uses the memory until it is open, and then the handler gets each fault.
+    unsafe { cold.close(bareapk_mem::Contents { parts, mapped: &[], dead: &[] }) }.unwrap();
+    cold.open();
+    all.append(&mut fill(1 << 20));
+    for (at, value) in all {
+        // SAFETY: the object is alive.
+        assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [value; 256], "{at:#x}");
+    }
+}
+
 /// A note for a static field must lead to its class, wherever that lies.
 #[test]
 fn objects_of_an_app_are_found_from_their_end() {

@@ -2,6 +2,7 @@
 
 mod book;
 mod ending;
+mod network;
 mod servers;
 
 use std::sync::Arc;
@@ -562,6 +563,32 @@ fn a_page_with_a_late_size_has_pictures() {
     while !has_colour(s.page.picture()) {
         assert!(Instant::now() < end, "no picture came");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn has_text(parts: &[Node], text: &str) -> bool {
+    parts.iter().any(|part| part.text == text || has_text(&part.children, text))
+}
+
+/// The parts of a page come faster than its picture. A controller that has read them must not get an older picture.
+#[test]
+fn a_picture_is_as_new_as_the_parts() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<body style='margin:0'><p id=p>none</p>");
+    for (n, colour) in [0xffff_0000_u32, 0xff00_ff00, 0xff00_00ff].into_iter().cycle().take(30).enumerate() {
+        let css = colour & 0xff_ffff;
+        s.evaluate(&format!("p.textContent = 'n{n}'; document.body.style.background = '#{css:06x}'; 0"));
+        let (tell, told) = sync_channel(1);
+        s.page.tree(Box::new(move |t| drop(tell.send(t))));
+        let (parts, wanted) = (told.recv_timeout(PATIENCE).unwrap(), format!("n{n}"));
+        assert!(has_text(&parts, &wanted), "{wanted} is not in {parts:?}");
+        s.host.wait_for_pictures(PATIENCE);
+        assert!(!s.host.wait_for_pictures(PATIENCE), "{n}: once is enough");
+        let Picture::Pixels { bitmap, .. } = s.page.picture() else { panic!("{n}: no picture") };
+        let seen = bitmap.pixel(700, 1100).unwrap().to_argb();
+        // Pictures of a page that moves are packed with a loss.
+        let apart = (0..4).map(|i| (seen >> (i * 8) & 0xff).abs_diff(colour >> (i * 8) & 0xff)).max();
+        assert!(apart < Some(24), "{n}: {seen:x} and not {colour:x}");
     }
 }
 

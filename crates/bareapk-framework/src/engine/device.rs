@@ -10,7 +10,7 @@ use bareapk_apk::bundle::{Bundle, Part};
 use bareapk_apk::manifest::Manifest;
 use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
-use bareapk_apk::sign::{self, Signature};
+use bareapk_apk::sign;
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_os::{Errno, Os};
 use bareapk_shell::{
@@ -29,14 +29,6 @@ use crate::session::{Other, Prepared, Update};
 /// Folder in the profile with the files of updates.
 const UPDATES: &str = "updates";
 
-/// If a new version comes from those who made the present one. A key that was changed names the keys before it.
-fn is_from_same(old: &Signature, new: &Signature) -> bool {
-    let keys = |s: &Signature| -> Vec<_> { s.signers.iter().filter_map(|c| c.first().cloned()).collect() };
-    let (before, now) = (keys(old), keys(new));
-    let all_in = |some: &[_], all: &[_]| some.iter().all(|k| all.contains(k));
-    (all_in(&before, &now) && all_in(&now, &before)) || (!before.is_empty() && all_in(&before, &new.lineage))
-}
-
 /// If a version may take the place of the app. An error is the reason of the package manager against it.
 fn check(own: &Runtime, base: &Part, downgrade: bool) -> Result<(), String> {
     let (app, api) = (&own.session.app, own.session.device.api);
@@ -53,8 +45,8 @@ fn check(own: &Runtime, base: &Part, downgrade: bool) -> Result<(), String> {
             base.version_code
         ));
     }
-    let fits = match (&app.signature, sign::signers(&base.archive, api)) {
-        (Some(old), Ok(new)) => is_from_same(old, &new),
+    let fits = match (&app.signature, sign::verify(&base.archive, api)) {
+        (Some(old), Ok(new)) => new.may_replace(old),
         (Some(_), Err(e)) => {
             return Err(format!("INSTALL_PARSE_FAILED_NO_CERTIFICATES: {e}"));
         }

@@ -7,9 +7,10 @@ mod der;
 mod jar;
 
 use bytes::Bytes;
+use sha2::{Digest, Sha256};
 
-use crate::Result;
 use crate::zip::Archive;
+use crate::{Error, Result};
 use block::Block;
 
 const V2: u32 = 0x7109_871a;
@@ -48,6 +49,49 @@ pub struct Signature {
     pub lineage: Vec<Bytes>,
 }
 
+impl Signature {
+    /// The present certificate of each signer.
+    pub fn present(&self) -> impl Iterator<Item = &Bytes> {
+        self.signers.iter().filter_map(|chain| chain.first())
+    }
+
+    /// The certificates that signed the app before the present ones, oldest first.
+    pub fn older(&self) -> impl Iterator<Item = &Bytes> {
+        self.lineage.iter().filter(|der| !self.present().any(|present| present == *der))
+    }
+
+    /// Whether both are from the same signers.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let all_in = |some: &Self, all: &Self| some.present().all(|der| all.present().any(|own| own == der));
+        all_in(self, other) && all_in(other, self)
+    }
+
+    /// Whether an APK with this signature may take the place of one with the `old` signature. A key that was changed names the keys
+    /// before it.
+    pub fn may_replace(&self, old: &Self) -> bool {
+        let mut before = old.present().peekable();
+        self.is_same(old) || before.peek().is_some() && before.all(|der| self.lineage.contains(der))
+    }
+}
+
+/// The SHA-256 of a certificate, as tools write it: hexadecimal and in lower case.
+pub fn fingerprint(certificate: &[u8]) -> String {
+    Sha256::digest(certificate).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Checks all APKs of an app, the base first, as [`verify`] does. The splits must come from the signers of the base.
+pub fn verify_all<'a>(archives: impl IntoIterator<Item = &'a Archive>, sdk: u32) -> Result<Signature> {
+    let mut archives = archives.into_iter();
+    let base = archives.next().ok_or_else(|| Error::signature("APK", "there is no APK"))?;
+    let base = verify(base, sdk)?;
+    for split in archives {
+        if !verify(split, sdk)?.is_same(&base) {
+            return Err(Error::signature("split", "it is from other signers than the base APK"));
+        }
+    }
+    Ok(base)
+}
+
 /// Checks the signature of an APK as a platform with this API level does, and that nothing was changed since.
 pub fn verify(archive: &Archive, sdk: u32) -> Result<Signature> {
     check(archive, sdk, true)
@@ -78,7 +122,7 @@ fn check(archive: &Archive, sdk: u32, contents: bool) -> Result<Signature> {
         }
         if block.has(V2) {
             if sdk >= SDK_V3 && block.expects_v3() {
-                return Err(crate::Error::signature("v2", "the APK had a v3 signature that is gone"));
+                return Err(Error::signature("v2", "the APK had a v3 signature that is gone"));
             }
             return block.verify(V2, "v2", None, contents).map(|c| done(SignatureScheme::V2, c));
         }

@@ -1,7 +1,7 @@
 //! The certificates of servers. The browser tells one only after it has decided to trust it, so that of another server is read
 //! here, for the decision of the embedder.
 
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,9 +12,10 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme};
 use serde_json::json;
 
+use super::Host;
 use super::page::{Core, Place};
 use crate::page::Event;
-use crate::url::{host_and_port, origin, scheme};
+use crate::url::{host_and_port, is_loopback, origin, scheme};
 
 impl Core {
     /// Tells what the server of a new document has shown.
@@ -35,11 +36,18 @@ impl Core {
 
 const PATIENCE: Duration = Duration::from_secs(4);
 
-/// Asks the server of an address for its certificate. It waits, and sends nothing but the start of a connection.
-pub(super) fn read(url: &str) -> Option<Vec<u8>> {
+/// Asks the server of an address for its certificate, on the way that pages have. It waits, and sends nothing but the start of a
+/// connection.
+pub(super) fn read(owner: &Host, url: &str) -> Option<Vec<u8>> {
     let (host, port) = host_and_port(url)?;
-    let host = host.trim_matches(['[', ']']);
-    let name = ServerName::try_from(host.to_owned()).ok()?;
+    if owner.relay.device().is_some() && is_loopback(host) {
+        return None;
+    }
+    owner.relay.with(host, port, |stream| shown_by(host, stream)).flatten()
+}
+
+fn shown_by(host: &str, mut stream: &TcpStream) -> Option<Vec<u8>> {
+    let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned()).ok()?;
     let config = ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
         .with_safe_default_protocol_versions()
         .ok()?
@@ -47,9 +55,6 @@ pub(super) fn read(url: &str) -> Option<Vec<u8>> {
         .with_custom_certificate_verifier(Arc::new(Reader))
         .with_no_client_auth();
     let mut connection = ClientConnection::new(Arc::new(config), name).ok()?;
-    // A name can have addresses that do not answer.
-    let mut addresses = (host, port).to_socket_addrs().ok()?;
-    let mut stream = addresses.find_map(|a| TcpStream::connect_timeout(&a, PATIENCE).ok())?;
     stream.set_read_timeout(Some(PATIENCE)).ok()?;
     stream.set_write_timeout(Some(PATIENCE)).ok()?;
     while connection.peer_certificates().is_none() {
