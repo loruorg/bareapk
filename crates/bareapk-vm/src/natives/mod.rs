@@ -12,7 +12,7 @@ mod files;
 pub(crate) mod icu;
 mod invoke;
 mod lang;
-mod loaders;
+pub(crate) mod loaders;
 mod net;
 mod nio;
 mod paths;

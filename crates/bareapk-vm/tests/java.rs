@@ -125,12 +125,15 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
     let lullaby = mode.is_drowsy.then(|| Lullaby::start(env.vm()));
     let result = loader(&env).and_then(|l| call_main(&env, l, name));
-    if let Err(t) = result {
-        let e = env.catch(t);
-        return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
+    let failed = result.err().map(|t| env.describe(env.catch(t)));
+    if failed.is_none() {
+        env.vm().wait_for_threads(&env);
     }
-    env.vm().wait_for_threads(&env);
+    // Their threads end only when this one does not stand in the way.
     env.blocking(|| drop((harrier, lullaby)));
+    if let Some(error) = failed {
+        return Err(format!("{}\nuncaught {error}", out.text()));
+    }
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
     }

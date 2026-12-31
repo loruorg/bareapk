@@ -69,7 +69,27 @@ impl Vm {
     /// Collects garbage while the app stands still. `seen` is the number of collections that the caller knows of: if there was
     /// another one in the meantime, nothing happens.
     pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
-        let _turn = self.take_turn(env);
+        let turn = self.take_turn(env);
+        self.collect_in_turn(env, extent, seen);
+        drop(turn);
+        self.tell_queues(env);
+    }
+
+    /// For a thread that got no memory. It asks `alloc` again when it is alone with the heap: a collection of another thread
+    /// can have helped, or was the wrong one. None if even a complete collection does not give enough.
+    pub(crate) fn make_room(&self, env: &Env, alloc: impl Fn() -> Option<u32>) -> Option<u32> {
+        let turn = self.take_turn(env);
+        let after = |extent| {
+            self.collect_in_turn(env, extent, None);
+            alloc()
+        };
+        let found = alloc().or_else(|| after(Extent::Full)).or_else(|| after(Extent::WithSoft));
+        drop(turn);
+        self.tell_queues(env);
+        found
+    }
+
+    fn collect_in_turn(&self, env: &Env, extent: Extent, seen: Option<u64>) {
         let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
         let done = self.pause(env, seen, |others| self.collect_stopped(env, others, extent));
         let Some((rubbish, pause, between)) = done else { return };
@@ -78,7 +98,6 @@ impl Vm {
         if extent == Extent::Young && self.heap().wants_full() {
             self.heap().activity.ask_for_full();
         }
-        self.tell_queues(env);
     }
 
     /// Looks at all objects while the app goes on, and stops it only twice for a short time.

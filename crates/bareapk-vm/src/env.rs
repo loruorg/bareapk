@@ -282,17 +282,12 @@ impl Env {
     #[cold]
     #[inline(never)]
     fn alloc_after_collection(&self, size: u32) -> Option<u32> {
-        let heap = self.vm.heap();
-        if self.is_full.get() {
-            return heap.alloc(&self.bump, size, Until::Reserve);
+        let until = if self.is_full.get() { Until::Reserve } else { Until::Full };
+        let alloc = || self.vm.heap().alloc(&self.bump, size, until);
+        if until == Until::Full {
+            self.vm.collect(self, Extent::Young, Some(self.vm.gc_count()));
         }
-        for extent in [Extent::Young, Extent::Full, Extent::WithSoft] {
-            self.vm.collect(self, extent, Some(self.vm.gc_count()));
-            if let Some(p) = heap.alloc(&self.bump, size, Until::Full) {
-                return Some(p);
-            }
-        }
-        None
+        alloc().or_else(|| self.vm.make_room(self, alloc))
     }
 
     /// Makes an object without a call of a constructor. All fields are zero.
