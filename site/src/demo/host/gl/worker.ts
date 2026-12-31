@@ -3,7 +3,7 @@
  * its messages only at the end of a frame. In between it waits for the next block in shared memory.
  */
 
-import { Painter } from "./painter.ts";
+import { NoWebGl, Painter } from "./painter.ts";
 import type { FromPainter, ToPainter } from "./shared.ts";
 
 let painter: Painter | undefined;
@@ -21,7 +21,8 @@ function draw(block: number): void {
     }
   } catch (error) {
     painter = undefined;
-    tell({ type: "failed", text: error instanceof Error ? error.message : String(error) });
+    if (error instanceof NoWebGl) tell({ type: "missing" });
+    else tell({ type: "failed", text: error instanceof Error ? error.message : String(error) });
   }
 }
 

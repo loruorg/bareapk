@@ -32,7 +32,7 @@ const card = ["--ignore-gpu-blocklist", "--use-angle=vulkan", "--enable-features
 if (files.length === 0) throw new Error("usage: node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ... [SCENE ...]");
 
 const folder = mkdtempSync(join(tmpdir(), "bareapk-gl-"));
-writeFileSync(join(folder, "parts.json"), JSON.stringify({ files: [], apps: [] }));
+writeFileSync(join(folder, "parts.json"), JSON.stringify({ files: [], apps: [], papers: [] }));
 const lab = await openLab({
   folder,
   kind,
@@ -78,14 +78,13 @@ try {
             text += new TextDecoder().decode(bytes);
           },
           gl(message) {
-            if (message.type === "missing") failure = "this browser has no WebGL 2 in a worker";
-            else surfaces?.hear(message);
+            if (message.type !== "missing") surfaces?.hear(message);
           },
         },
       );
       const under = document.getElementById("under") as HTMLElement;
       surfaces = page.openGl(under, machine.kit.memory, (why) => {
-        failure = why;
+        failure = why.type === "missing" ? "this browser has no WebGL 2 in a worker" : why.text;
         machine.stop();
       });
       const end = await machine.ended;

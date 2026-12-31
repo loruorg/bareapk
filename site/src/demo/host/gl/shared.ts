@@ -24,5 +24,8 @@ export type ToPainter =
   | { type: "start"; canvas: OffscreenCanvas; memory: WebAssembly.Memory }
   | { type: "port"; port: MessagePort };
 
+/** Why nothing more comes from a context: the browser has no WebGL 2 for a worker, or something broke. */
+export type Failed = { type: "missing" } | { type: "failed"; text: string };
+
 /** From the worker of a context to the page. */
-export type FromPainter = { type: "ended" } | { type: "failed"; text: string };
+export type FromPainter = { type: "ended" } | Failed;

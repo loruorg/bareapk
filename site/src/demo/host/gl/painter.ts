@@ -5,6 +5,9 @@ import { Call } from "./call.ts";
 import { State } from "./state.ts";
 import { head } from "./shared.ts";
 
+/** The browser has no WebGL 2 for this worker. */
+export class NoWebGl extends Error {}
+
 /** What a block has left behind. */
 type After = "open" | "shown" | "ended";
 
@@ -96,7 +99,8 @@ export class Painter {
       antialias: samples > 1,
       powerPreference: "high-performance",
     });
-    if (!gl) return 0;
+    // The page ends the app, so the app gets no answer. It would tell of a crash.
+    if (!gl) throw new NoWebGl();
     this.#state = new State(gl);
     this.#run = this.#names.map((line) => handlers(this.#state as State, line));
     return 1;
