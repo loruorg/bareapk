@@ -35,11 +35,11 @@ pub(crate) fn write(file: &Path, content: &impl Serialize) {
 
 /// What a slot has. The first caller makes it from a file, and reads that before it takes the slot: a thread of the app that
 /// waits for a slot holds a collection up.
-pub(crate) fn slot<'a, F: Default + DeserializeOwned, T>(
-    slot: &'a OnceLock<T>,
+pub(crate) fn slot<F: Default + DeserializeOwned, T>(
+    slot: &OnceLock<T>,
     file: impl FnOnce() -> PathBuf,
     make: impl FnOnce(PathBuf, F) -> T,
-) -> &'a T {
+) -> &T {
     if let Some(known) = slot.get() {
         return known;
     }
