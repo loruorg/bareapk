@@ -25,16 +25,12 @@ fn address(_: &Guest, t: &mut Thread) -> Answer {
     Ok(known.then(|| t.process().host_function(LIBRARY, &name)).flatten().unwrap_or(0))
 }
 
-/// The answer of the loader when no driver is there.
-fn fail(_: &Guest, _: &mut Thread) -> Answer {
-    Ok(INITIALIZATION_FAILED)
-}
-
-fn create(g: &Guest, t: &mut Thread) -> Answer {
+/// The answer of the loader when no driver is there. Some engines give up at the list of extensions, so each question counts.
+fn fail(g: &Guest, _: &mut Thread) -> Answer {
     if let Some(session) = g.vm().and_then(|vm| session::of(&vm)) {
         drawing::note_vulkan(&session);
     }
-    fail(g, t)
+    Ok(INITIALIZATION_FAILED)
 }
 
 fn version(_: &Guest, t: &mut Thread) -> Answer {
@@ -46,7 +42,7 @@ pub(super) fn register(library: Library) -> Library {
     library.functions(&[
         ("vkGetInstanceProcAddr", address),
         ("vkGetDeviceProcAddr", |_, _| Ok(0)),
-        ("vkCreateInstance", create),
+        ("vkCreateInstance", fail),
         ("vkEnumerateInstanceExtensionProperties", fail),
         ("vkEnumerateInstanceLayerProperties", fail),
         ("vkEnumerateInstanceVersion", version),
