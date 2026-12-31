@@ -1,7 +1,8 @@
 //! JSON lines over standard input and output. The packages for other languages talk to this.
 //!
 //! A request is `{"id": 1, "method": "start", "params": {…}}`, an answer `{"id": 1, "result": …}` or
-//! `{"id": 1, "error": {"kind": "not_found", "message": "…"}}`. Events of apps come as `{"app": "1", "event": {…}}`.
+//! `{"id": 1, "error": {"kind": "not_found", "message": "…"}}`. Events of apps come as `{"app": "1", "event": {…}}`, and those
+//! of a long request before its answer as `{"request": 1, "event": {…}}`.
 
 use std::{
     io::{BufRead, Write},
@@ -15,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::sessions::Sessions;
-use crate::{Result, actions};
+use crate::{Result, actions, methods};
 
 #[derive(Deserialize)]
 struct Message {
@@ -66,7 +67,7 @@ pub fn serve_driver<W: Write + Send + 'static>(
             Ok(message) => {
                 let driver = Arc::clone(&driver);
                 thread::spawn(move || {
-                    let answer = match answer(&driver, &message.method, message.params) {
+                    let answer = match answer(&driver, message.id, &message.method, message.params) {
                         Ok(result) => json!({ "id": message.id, "result": result }),
                         Err(failure) => json!({ "id": message.id, "error": failure }),
                     };
@@ -79,12 +80,14 @@ pub fn serve_driver<W: Write + Send + 'static>(
             }
         }
     }
+    driver.sessions.runtime().end_setups();
     driver.sessions.stop_all();
     Ok(())
 }
 
 fn answer<W: Write + Send + 'static>(
     driver: &Arc<Driver<W>>,
+    id: u64,
     method: &str,
     parameters: Value,
 ) -> Result<Value> {
@@ -111,6 +114,9 @@ fn answer<W: Write + Send + 'static>(
             let output = actions::run(&driver.sessions.get(&app)?, &action, arguments)?;
             Ok(output.png.map_or(output.json, |png| json!({ "png": STANDARD.encode(png) })))
         }
-        _ => Err(Failure::new(FailureKind::NotFound, format!("there is no method `{method}`"))),
+        _ => methods::find(method)?.run(driver.sessions.runtime(), parameters, &mut |event| {
+            driver.send(&json!({ "request": id, "event": event }));
+            true
+        }),
     }
 }

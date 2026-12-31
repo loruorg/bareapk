@@ -36,7 +36,7 @@ fn start(env: &Env, _this: Ref, fd: i32, paths: Ref, mask: i32, watches: Ref) ->
     let numbers = env.elements::<i32>(watches)?;
     for (at, path) in env.elements::<Ref>(paths)?.iter().enumerate().filter(|(at, _)| *at < numbers.len()) {
         let path = if path.is_null() { String::new() } else { env.string(path)? };
-        numbers.set(at, env.vm().os().inotify_add_watch(fd, &path, mask as u32).unwrap_or(-1));
+        numbers.set(at, env.disk(|os| os.inotify_add_watch(fd, &path, mask as u32)).unwrap_or(-1));
     }
     Ok(())
 }

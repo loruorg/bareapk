@@ -75,7 +75,7 @@ type WaitForOptions struct {
 // WaitForIdleOptions are the optional arguments of [App.WaitForIdle].
 type WaitForIdleOptions struct {
 	// How long the app has to be quiet.
-	QuietMs *int `json:"quiet_ms,omitempty"`
+	QuietMs   *int `json:"quiet_ms,omitempty"`
 	TimeoutMs *int `json:"timeout_ms,omitempty"`
 }
 
@@ -118,16 +118,16 @@ type TypeTextOptions struct {
 // SendIntentOptions are the optional arguments of [App.SendIntent].
 type SendIntentOptions struct {
 	// For example `android.intent.action.VIEW`.
-	Action string `json:"action,omitempty"`
+	Action     string   `json:"action,omitempty"`
 	Categories []string `json:"categories,omitempty"`
 	// Class name of the receiver, full or as `.Name`.
 	Component string `json:"component,omitempty"`
 	// Address of the data.
-	Data string `json:"data,omitempty"`
+	Data   string         `json:"data,omitempty"`
 	Extras map[string]any `json:"extras,omitempty"`
-	Flags *int `json:"flags,omitempty"`
+	Flags  *int           `json:"flags,omitempty"`
 	// One of activity, service, broadcast.
-	Kind string `json:"kind,omitempty"`
+	Kind     string `json:"kind,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
 }
 
@@ -174,13 +174,33 @@ type AnswerInstallOptions struct {
 type LogsOptions struct {
 	// Least important level. One of verbose, debug, info, warn, error, fatal.
 	Level string `json:"level,omitempty"`
-	Limit *int `json:"limit,omitempty"`
+	Limit *int   `json:"limit,omitempty"`
 }
 
 // ShowWindowOptions are the optional arguments of [App.ShowWindow].
 type ShowWindowOptions struct {
 	// XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
 	ActivationToken string `json:"activation_token,omitempty"`
+}
+
+// InspectOptions are the optional arguments of [Runtime.Inspect].
+type InspectOptions struct {
+	// Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.
+	IconSize *int `json:"icon_size,omitempty"`
+	// Split APKs of the same app.
+	Splits []string `json:"splits,omitempty"`
+}
+
+// PlatformOptions are the optional arguments of [Runtime.Platform].
+type PlatformOptions struct {
+	// Ask also for the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.
+	Abi string `json:"abi,omitempty"`
+}
+
+// SetupOptions are the optional arguments of [Runtime.Setup].
+type SetupOptions struct {
+	// Get also the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.
+	Abi string `json:"abi,omitempty"`
 }
 
 // Info: Package, version, visible activity, screen size and state of the app.
@@ -445,4 +465,52 @@ func (app *App) Resume(ctx context.Context) error {
 func (app *App) ShowWindow(ctx context.Context, options *ShowWindowOptions) error {
 	arguments := map[string]any{}
 	return app.act(ctx, "show_window", arguments, options, nil)
+}
+
+// Inspect: What an APK file is, without starting it: package, name, version, permissions and icon.
+func (r *Runtime) Inspect(ctx context.Context, apk string, options *InspectOptions) (AppPackage, error) {
+	arguments := map[string]any{"apk": apk}
+	var result AppPackage
+	err := r.call(ctx, "inspect", arguments, options, nil, &result)
+	return result, err
+}
+
+// Platform: Whether the Android platform files are installed. Apps need them, and `setup` gets them.
+func (r *Runtime) Platform(ctx context.Context, options *PlatformOptions) (PlatformStatus, error) {
+	arguments := map[string]any{}
+	var result PlatformStatus
+	err := r.call(ctx, "platform", arguments, options, nil, &result)
+	return result, err
+}
+
+// License: Google's license for the platform files. The user has to accept it before `setup`.
+func (r *Runtime) License(ctx context.Context) (License, error) {
+	arguments := map[string]any{}
+	var result License
+	err := r.call(ctx, "license", arguments, nil, nil, &result)
+	return result, err
+}
+
+// Setup: Gets the platform files from Google, or what is missing of them. The download has about 700 MB.
+func (r *Runtime) Setup(ctx context.Context, acceptLicense bool, options *SetupOptions, onEvent func(SetupEvent)) (PlatformStatus, error) {
+	arguments := map[string]any{"accept_license": acceptLicense}
+	var result PlatformStatus
+	err := r.call(ctx, "setup", arguments, options, onEvent, &result)
+	return result, err
+}
+
+// CancelSetup: Cancels a setup. The next one goes on with the download.
+func (r *Runtime) CancelSetup(ctx context.Context) (bool, error) {
+	arguments := map[string]any{}
+	var result flag
+	err := r.call(ctx, "cancel_setup", arguments, nil, nil, &result)
+	return result.is(), err
+}
+
+// Forget: Removes what BareAPK keeps of an APK to start it faster. The data of the app in its profiles stays.
+func (r *Runtime) Forget(ctx context.Context, apk string) (bool, error) {
+	arguments := map[string]any{"apk": apk}
+	var result flag
+	err := r.call(ctx, "forget", arguments, nil, nil, &result)
+	return result.is(), err
 }

@@ -230,14 +230,16 @@ fn set_file(env: &Env, this: Ref, descriptor: Ref) -> Result<(), Thrown> {
         return Err(env.throw("java/lang/IllegalArgumentException", ""));
     }
     let fd: Fd = env.field(descriptor, "descriptor")?;
-    wish(env, this, |env, w| {
-        if w.format.is_none() {
-            return Err(wrong_state(env));
-        }
+    // The disk can take long, so the file is not touched while the recorder is locked.
+    wish(env, this, |env, w| if w.format.is_none() { Err(wrong_state(env)) } else { Ok(()) })?;
+    let file = env.blocking(|| {
         let os = env.vm().os();
         // An older recording can be longer than this one.
-        let file = os.ftruncate(fd, 0).ok().and_then(|()| File::copy_of(os, fd));
-        w.file = Some(file.ok_or_else(|| env.throw("java/io/IOException", "setOutputFile failed."))?);
+        os.ftruncate(fd, 0).ok().and_then(|()| File::copy_of(os, fd))
+    });
+    let file = file.ok_or_else(|| env.throw("java/io/IOException", "setOutputFile failed."))?;
+    wish(env, this, |_, w| {
+        w.file = Some(file);
         Ok(())
     })
 }
@@ -341,7 +343,13 @@ fn prepare(env: &Env, this: Ref) -> Result<(), Thrown> {
     if !is_ready || s.work.is_some() || s.shared.is_some() {
         return Err(wrong_state(env));
     }
-    let work = env.blocking(|| build(env.vm(), &mut s.wishes)).map_err(|e| {
+    // Nobody may wait for the lock while the disk does its work.
+    let mut wishes = std::mem::take(&mut s.wishes);
+    drop(s);
+    let work = env.blocking(|| build(env.vm(), &mut wishes));
+    let mut s = r.state.lock();
+    s.wishes = wishes;
+    let work = work.map_err(|e| {
         crate::session::session(env).log_error("MediaRecorder", &e.to_string());
         env.throw("java/io/IOException", "prepare failed.")
     })?;
@@ -369,21 +377,24 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
 }
 
 /// Ends a recording. True when there is a file.
-fn finish(env: &Env, s: &mut State) -> bool {
-    s.end();
-    s.work = None;
-    s.wishes = Wishes::default();
-    let thread = s.thread.take();
-    env.blocking(|| thread.is_some_and(|t| t.join().unwrap_or(false)))
+fn finish(env: &Env, r: &Recorder) -> bool {
+    let (work, wishes, thread) = {
+        let mut s = r.state.lock();
+        s.end();
+        (s.work.take(), std::mem::take(&mut s.wishes), s.thread.take())
+    };
+    env.blocking(|| {
+        drop((work, wishes));
+        thread.is_some_and(|t| t.join().unwrap_or(false))
+    })
 }
 
 fn stop(env: &Env, this: Ref) -> Result<(), Thrown> {
     let r = recorder(env, this)?;
-    let mut s = r.state.lock();
-    if s.shared.is_none() {
+    if r.state.lock().shared.is_none() {
         return Err(wrong_state(env));
     }
-    if finish(env, &mut s) { Ok(()) } else { Err(env.throw(RUNTIME, "stop failed.")) }
+    if finish(env, &r) { Ok(()) } else { Err(env.throw(RUNTIME, "stop failed.")) }
 }
 
 /// Goes from one phase to the other, and does nothing when it is there already.
@@ -406,7 +417,7 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
     let raw = env.field::<i64>(this, CONTEXT)?;
     if let Some(r) = Peer::<Recorder>::from_raw(env, raw) {
         env.set_field(this, CONTEXT, 0i64)?;
-        finish(env, &mut r.state.lock());
+        finish(env, &r);
         r.free();
     }
     Ok(())
@@ -476,7 +487,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("resume", "()V", |env: &Env, this: Ref| turn(env, this, Phase::Running))
         .method("native_reset", "()V", |env: &Env, this: Ref| {
             let r = recorder(env, this)?;
-            finish(env, &mut r.state.lock());
+            finish(env, &r);
             Ok::<_, Thrown>(())
         })
         .method("getMaxAmplitude", "()I", |env: &Env, this: Ref| {

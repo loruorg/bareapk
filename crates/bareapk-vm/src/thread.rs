@@ -502,6 +502,12 @@ impl Env {
         out.expect("`leave` calls its argument")
     }
 
+    /// The way to the files of the app. Each of them can be on a disk that answers after seconds, see
+    /// [`watch_waits`](bareapk_os::watch_waits). Take locks inside of `f` only, and give them back there.
+    pub fn disk<R>(&self, f: impl FnOnce(&bareapk_os::Os) -> R) -> R {
+        self.blocking(|| f(self.vm().os()))
+    }
+
     /// The opposite of [`blocking`](Self::blocking): code inside of it that must touch the heap again.
     pub fn managed<R>(&self, f: impl FnOnce() -> R) -> R {
         if self.state.load(Relaxed) == MANAGED {
@@ -663,6 +669,35 @@ impl Vm {
 thread_local! {
     /// Which runtimes this host thread is attached to. It is no shared state: each entry names its runtime.
     static CURRENT: std::cell::RefCell<Vec<(u64, *mut Env)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The runtime whose code the calling thread runs now.
+fn running<R>(f: impl FnOnce(&Env) -> R) -> Option<R> {
+    let find = |all: &std::cell::RefCell<Vec<(u64, *mut Env)>>| {
+        // SAFETY: the guard removes the entry on this same thread before the `Env` goes away.
+        let is_running = |env: &&(u64, *mut Env)| unsafe { (*env.1).state.load(Relaxed) == MANAGED };
+        all.borrow().iter().rev().find(is_running).map(|e| e.1)
+    };
+    // SAFETY: as above.
+    CURRENT.try_with(find).ok().flatten().map(|env| f(unsafe { &*env }))
+}
+
+/// If the calling thread runs code of an app, so that a collection has to stop it.
+pub fn is_running() -> bool {
+    running(|_| ()).is_some()
+}
+
+/// [`Env::blocking`] for code that has no [`Env`]. On a thread that runs no code of an app it only calls `f`.
+///
+/// The caller must not hold a lock that such threads wait for, or none of them goes on.
+pub fn outside<R>(f: impl FnOnce() -> R) -> R {
+    let mut f = Some(f);
+    let done = running(|env| f.take().map(|f| env.blocking(f))).flatten();
+    match (done, f) {
+        (Some(done), _) => done,
+        (None, Some(f)) => f(),
+        (None, None) => unreachable!("`blocking` gives a result"),
+    }
 }
 
 /// A host thread that belongs to a runtime. It gives the [`Env`] of the thread.

@@ -188,6 +188,11 @@ impl Sessions {
         Self { runtime, state: Mutex::default() }
     }
 
+    /// The runtime of the apps.
+    pub(super) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     /// The running apps. Those that have ended are forgotten.
     fn state(&self) -> MutexGuard<'_, State> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

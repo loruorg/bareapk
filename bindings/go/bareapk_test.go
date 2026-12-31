@@ -8,12 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
 // The tests use the built-in test app. Build it with `cargo build -p bareapk --all-features`.
-func start(t *testing.T) (context.Context, *App) {
-	t.Helper()
+func programs(folder string) *Options {
 	suffix := ""
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
@@ -23,17 +23,22 @@ func start(t *testing.T) (context.Context, *App) {
 		target = filepath.Join("..", "..", "target")
 	}
 	target = filepath.Join(target, "debug")
+	return &Options{
+		Program:   filepath.Join(target, "bareapk"+suffix),
+		Data:      folder,
+		Image:     folder,
+		Arguments: []string{"--session-program", filepath.Join(target, "bareapk-test-session"+suffix)},
+	}
+}
+
+func start(t *testing.T) (context.Context, *App) {
+	t.Helper()
 	folder := t.TempDir()
 	apk := filepath.Join(folder, "test.apk")
 	if err := os.WriteFile(apk, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := Open(&Options{
-		Program:   filepath.Join(target, "bareapk"+suffix),
-		Data:      folder,
-		Image:     folder,
-		Arguments: []string{"--session-program", filepath.Join(target, "bareapk-test-session"+suffix)},
-	})
+	opened, err := Open(programs(folder))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +52,58 @@ func start(t *testing.T) (context.Context, *App) {
 		t.Fatal(err)
 	}
 	return context.Background(), app
+}
+
+func TestWhatNeedsNoApp(t *testing.T) {
+	ctx, app := start(t)
+	runtime := app.runtime
+	status, err := runtime.Platform(ctx, &PlatformOptions{Abi: "x86_64"})
+	must(t, err)
+	if status.Installed || status.Reason != "missing" {
+		t.Fatal(status)
+	}
+	cancelled, err := runtime.CancelSetup(ctx)
+	must(t, err)
+	forgotten, err := runtime.Forget(ctx, "/no/such.apk")
+	must(t, err)
+	if cancelled || forgotten {
+		t.Fatal("there is no setup and no app")
+	}
+	_, inspected := runtime.Inspect(ctx, "/no/such.apk", &InspectOptions{IconSize: Ptr(48)})
+	_, refused := runtime.Setup(ctx, false, nil, nil)
+	for _, err := range []error{inspected, refused} {
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Kind != "invalid_request" {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestEventsOfASetup(t *testing.T) {
+	// A platform without files is enough for a setup that finds nothing to do.
+	data := t.TempDir()
+	place := filepath.Join(data, "platforms", "android-34")
+	must(t, os.MkdirAll(place, 0o700))
+	info := `{"version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"]}`
+	must(t, os.WriteFile(filepath.Join(place, "image.json"), []byte(info), 0o600))
+	options := programs(data)
+	options.Image = ""
+	runtime, err := Open(options)
+	must(t, err)
+	defer runtime.Close()
+	var kinds []string
+	status, err := runtime.Setup(context.Background(), true, nil, func(event SetupEvent) {
+		kinds = append(kinds, event.Kind)
+		// The callback can use the runtime.
+		now, err := runtime.Platform(context.Background(), nil)
+		if err != nil || !now.Installed {
+			t.Error(now, err)
+		}
+	})
+	must(t, err)
+	if !slices.Equal(kinds, []string{"prepare", "finished"}) || !status.Installed || status.API != 34 || *status.DownloadSize != 0 {
+		t.Fatal(kinds, status)
+	}
 }
 
 func must(t *testing.T, err error) {

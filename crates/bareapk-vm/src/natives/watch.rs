@@ -47,7 +47,7 @@ pub(super) fn register(reg: &mut Registry) {
         });
     reg.class("java/util/prefs/FileSystemPreferences")
         .method("chmod", "(Ljava/lang/String;I)I", |env: &Env, path: String, mode: i32| {
-            env.vm().os().chmod(&path, mode as u32).map_or_else(Errno::raw, |()| 0)
+            env.disk(|os| os.chmod(&path, mode as u32)).map_or_else(Errno::raw, |()| 0)
         })
         // Gives the descriptor and the error.
         .method(

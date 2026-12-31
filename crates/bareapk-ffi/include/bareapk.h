@@ -87,7 +87,20 @@ bool bareapk_stop(bareapk_app *app);
 /* Ends the app when it still runs, and frees the handle. */
 void bareapk_app_free(bareapk_app *app);
 
-/* All actions with the JSON schemas of their arguments, as JSON. Free it with bareapk_text_free(). */
+/*
+ * Does something that needs no app: "inspect", "platform", "license", "setup", "cancel_setup" or "forget". `arguments` is a
+ * JSON object or NULL. bareapk_actions() lists the methods. Returns the result as JSON. Free it with bareapk_text_free().
+ *
+ * `options` is a JSON object with "program", "data" and "image", as for bareapk_start(), or NULL.
+ *
+ * "setup" takes minutes and calls `on_event` on this thread with its steps, such as {"event": "download", "done": 1, "total": 2}.
+ * The text is valid until the function returns. When it returns false, the setup is cancelled. `on_event` can be NULL. `data` is
+ * for your own use.
+ */
+char *bareapk_call(const char *options, const char *method, const char *arguments,
+                   bool (*on_event)(const char *event, void *data), void *data);
+
+/* All actions and methods with the JSON schemas of their arguments, as JSON. Free it with bareapk_text_free(). */
 char *bareapk_actions(void);
 
 void bareapk_text_free(char *text);
