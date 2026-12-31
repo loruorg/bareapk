@@ -133,6 +133,7 @@ pub(super) struct State {
     pub scroll: (i32, i32),
     flow: Flow,
     late: Late,
+    streams: Streams,
     /// Questions for a picture that have no answer yet, and when the last one was asked.
     captures: u32,
     captured: Option<Instant>,
@@ -144,6 +145,28 @@ pub(super) struct State {
     pub told: Option<Instant>,
     /// Who waits for a picture that is newer than this.
     behind: Vec<(Instant, Sender<()>)>,
+}
+
+/// The streams of pictures that a page has had. A picture of the last one can come after the next one has begun: an unsharp one
+/// over a sharp one, for example.
+#[derive(Default)]
+struct Streams {
+    newest: i64,
+    /// The last one before the present one, and when that began.
+    before: Option<(i64, Instant)>,
+}
+
+impl Streams {
+    fn starts(&mut self, now: Instant) {
+        self.before = Some((self.newest, now));
+    }
+
+    fn is_old(&mut self, number: i64, now: Instant) -> bool {
+        /// Longer than a picture is on its way. A browser could also give each stream the same number.
+        const LATEST: Duration = Duration::from_secs(2);
+        self.newest = self.newest.max(number);
+        self.before.is_some_and(|(last, start)| number <= last && now < start + LATEST)
+    }
 }
 
 impl State {
@@ -258,7 +281,7 @@ impl Core {
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
             (state.flow, state.late) = (Flow::default(), Late::default());
-            (state.answered, state.sure) = (None, None);
+            (state.answered, state.sure, state.streams) = (None, None, Streams::default());
         }
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -306,7 +329,8 @@ impl Core {
     /// Lets the browser send pictures, or stops them.
     pub(super) fn cast(&self, place: &Place) {
         let (is_on, is_fast) = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            state.streams.starts(Instant::now());
             (state.is_visible && state.size.width > 0, state.flow.is_fast())
         };
         place.send("Page.stopScreencast", json!({}));
@@ -387,9 +411,10 @@ impl Core {
                 state.answered = Some(now);
                 (place, false, is_newest, is_awaited)
             } else {
+                let is_late = number.is_some_and(|number| state.streams.is_old(number, now));
                 // One from before the answer can be older than it, whatever its time says.
-                let is_newest = is_newest && state.answered.is_none_or(|at| taken > at);
-                let turns = number.is_some() && state.flow.came(taken, now);
+                let is_newest = is_newest && !is_late && state.answered.is_none_or(|at| taken > at);
+                let turns = number.is_some() && !is_late && state.flow.came(taken, now);
                 (place, turns, is_newest, false)
             }
         };
