@@ -40,6 +40,7 @@ fn expected(abi: Abi, name: &str) -> &'static str {
         ("arm32", _) => text!("arm32"),
         ("basic", _) => text!("basic"),
         ("bench", _) => text!("bench"),
+        ("children", _) => text!("children"),
         ("crypto", _) => text!("crypto"),
         ("cxx", Abi::Arm32) => text!("cxx.armeabi-v7a"),
         ("cxx", _) => text!("cxx"),
@@ -92,7 +93,8 @@ fn run_with(abi: Abi, name: &str, arguments: &[&str], how: How, code: Option<&Pa
         abi: abi.name().into(),
     };
     let mut config = OsConfig::android(&layout).unwrap();
-    config.mounts.push(Mount::host("/data/local/tmp", HostFolder::read_only(folder)));
+    let folder = HostFolder { file_mode: 0o755, ..HostFolder::read_only(folder) };
+    config.mounts.push(Mount::host("/data/local/tmp", folder));
     let os = Os::new(config).unwrap();
     // Descriptors 0, 1 and 2.
     os.open("/dev/null", O_RDONLY, 0).unwrap();
@@ -227,6 +229,11 @@ fn loader() {
 }
 
 #[test]
+fn children() {
+    compare("children", Exit::Process(0));
+}
+
+#[test]
 fn bench() {
     compare("bench", Exit::Process(0));
 }
@@ -269,6 +276,11 @@ macro_rules! programs {
             #[test]
             fn loader() {
                 compare_as($abi, "loader", Exit::Process(0), $how);
+            }
+
+            #[test]
+            fn children() {
+                compare_as($abi, "children", Exit::Process(0), $how);
             }
 
             #[test]

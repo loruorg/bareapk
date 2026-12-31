@@ -3,7 +3,7 @@ Programs: out b c err err code 3
 Programs: both FILES|err
 Programs: piped HELLO|THERE code 0
 Programs: waits false alive true
-Programs: killed 137
+Programs: killed 143
 Programs: su: Cannot run program "su": error=2, No such file or directory
 Programs: file 6 NullInputStream
 Programs: sdk 34

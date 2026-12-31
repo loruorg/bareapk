@@ -1,5 +1,6 @@
 //! Calls with paths, and the state of files.
 
+use bareapk_os::abi::{AT_EMPTY_PATH, AT_FDCWD};
 use bareapk_os::{Errno, Os, Result, Stat, StatFs, Time};
 
 use super::{Answer, Args, ok};
@@ -26,6 +27,19 @@ fn stat_bytes_x86(s: &Stat) -> [u8; 144] {
         put(80 + 16 * i, &t.nsec.to_le_bytes());
     }
     b
+}
+
+/// The path that a folder and a text name, for a call that needs it as one text.
+pub(super) fn path_at(t: &Thread, folder: i32, at: u64, flags: i32) -> Result<String> {
+    let path = String::from_utf8_lossy(&user::text(at)?).into_owned();
+    if path.starts_with('/') || folder == AT_FDCWD && !path.is_empty() {
+        return Ok(path);
+    }
+    if path.is_empty() && flags & AT_EMPTY_PATH == 0 {
+        return Err(Errno::ENOENT);
+    }
+    let folder = t.os().file(folder)?.path();
+    Ok(if path.is_empty() { folder } else { format!("{folder}/{path}") })
 }
 
 fn write_stat(abi: Abi, at: u64, s: &Stat) -> Result<()> {

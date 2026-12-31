@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
 
-use bareapk_os::Os;
+use bareapk_os::{Errno, Os};
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -24,6 +24,7 @@ use crate::cpu::Cpu;
 use crate::hostlib::HostLibrary;
 use crate::loan::Loan;
 use crate::process::{NativeError, Process, Start, gate};
+use crate::program::Program;
 use crate::thread::{Exit, Thread};
 use crate::user;
 use call::Writer;
@@ -263,6 +264,8 @@ impl Default for Setup {
 pub struct Jni {
     rt: Arc<Runtime>,
     os: Arc<Os>,
+    /// For programs that the app starts.
+    start: Start,
     setup: Mutex<Option<Setup>>,
     process: OnceLock<Result<Arc<Process>, String>>,
     libraries: library::Libraries,
@@ -282,10 +285,16 @@ impl Jni {
         Jni {
             rt,
             os: vm.os().clone(),
+            start: setup.start.clone(),
             setup: Mutex::new(Some(setup)),
             process: OnceLock::new(),
             libraries: library::Libraries::default(),
         }
+    }
+
+    /// Starts a program as a process of its own and gives its number, also when the app has no machine code itself.
+    pub fn start_program(&self, program: Program) -> Result<i32, Errno> {
+        crate::program::start(&self.os, &self.start, program)
     }
 
     /// The guest process, if a library of the app was loaded.

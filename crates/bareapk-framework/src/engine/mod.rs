@@ -9,6 +9,7 @@ mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
+pub(crate) mod programs;
 pub(crate) mod samples;
 pub(crate) mod shell;
 mod views;

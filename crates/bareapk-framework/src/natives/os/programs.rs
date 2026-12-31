@@ -1,41 +1,15 @@
-//! `Runtime.exec` and `ProcessBuilder`: programs that the app starts. They are those of the shell of the device and run on
-//! threads of this process, with pipes to the app.
+//! `Runtime.exec` and `ProcessBuilder`: programs that the app starts, with pipes to the app.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use bareapk_os::abi::O_CLOEXEC;
+use bareapk_native::program::{Call, Program};
+use bareapk_os::abi::{O_CLOEXEC, O_RDONLY};
 use bareapk_os::{Errno, Fd, Os};
-use bareapk_shell::{Stopper, Streams};
 use bareapk_vm::{Env, Ref, Registry, Thrown};
-use parking_lot::{Condvar, Mutex};
+
+use crate::engine::programs;
 
 const CLASS: &str = "java/lang/UNIXProcess";
-/// Exit code of a program that was killed: 128 and `SIGKILL`.
-const KILLED: i32 = 137;
-
-struct Program {
-    stopper: Stopper,
-    code: Mutex<Option<i32>>,
-    ended: Condvar,
-}
-
-impl Program {
-    /// Only the first exit code counts.
-    fn end(&self, code: i32) {
-        self.code.lock().get_or_insert(code);
-        self.ended.notify_all();
-    }
-}
-
-#[derive(Default)]
-struct Programs {
-    running: HashMap<i32, Arc<Program>>,
-    last: i32,
-}
-
-#[derive(Default)]
-struct Slot(Mutex<Programs>);
+const SIGTERM: i32 = 15;
+const SHELL: &str = "/system/bin/sh";
 
 /// Texts with a zero behind each.
 fn texts(env: &Env, bytes: Ref) -> Result<Vec<String>, Thrown> {
@@ -50,13 +24,60 @@ fn texts(env: &Env, bytes: Ref) -> Result<Vec<String>, Thrown> {
     Ok(bytes.split(|b| *b == 0).map(|t| String::from_utf8_lossy(t).into_owned()).collect())
 }
 
-/// The end of the program and that of the app for one stream. A stream that the app gave itself has only the first.
-fn stream(os: &Os, given: Fd, is_input: bool) -> Result<(Fd, Option<Fd>), Errno> {
-    if given >= 0 {
-        return Ok((os.dup(given)?, None));
+/// The streams of a new program: its own ends, which close when they go away, and those of the app.
+struct Pipes<'a> {
+    os: &'a Os,
+    own: Vec<Fd>,
+    /// None for a file that the app gave itself.
+    app: Vec<Option<Fd>>,
+}
+
+impl Pipes<'_> {
+    fn add(&mut self, given: Fd, is_input: bool) -> Result<(), Errno> {
+        if given >= 0 {
+            self.own.push(self.os.dup(given)?);
+            self.app.push(None);
+            return Ok(());
+        }
+        let (read, write) = self.os.pipe2(O_CLOEXEC)?;
+        let (own, app) = if is_input { (read, write) } else { (write, read) };
+        self.own.push(own);
+        self.app.push(Some(app));
+        Ok(())
     }
-    let (read, write) = os.pipe2(O_CLOEXEC)?;
-    Ok(if is_input { (read, Some(write)) } else { (write, Some(read)) })
+
+    fn give_up(self) {
+        self.app.iter().flatten().for_each(|fd| drop(self.os.close(*fd)));
+    }
+}
+
+impl Drop for Pipes<'_> {
+    fn drop(&mut self) {
+        // An error of closing has nobody to hear it.
+        self.own.iter().for_each(|fd| drop(self.os.close(*fd)));
+    }
+}
+
+/// True for a file with machine code.
+fn is_machine_code(os: &Os, path: &str) -> bool {
+    let mut head = [0; 4];
+    let Ok(fd) = os.open(path, O_RDONLY | O_CLOEXEC, 0) else { return false };
+    let read = os.read(fd, &mut head);
+    let _ = os.close(fd);
+    read == Ok(4) && head == *b"\x7fELF"
+}
+
+/// Starts a program. A text without a first line that names its interpreter is one for the shell.
+fn run(env: &Env, mut program: Program) -> Result<i32, Errno> {
+    let result = programs::start(env.vm(), program.clone());
+    let path = &program.call.path;
+    let from = if path.starts_with('/') { String::new() } else { format!("{}/", program.folder) };
+    if result != Err(Errno::ENOEXEC) || is_machine_code(env.vm().os(), &format!("{from}{path}")) {
+        return result;
+    }
+    let script = std::mem::replace(&mut program.call.path, SHELL.to_owned());
+    drop(program.call.arguments.splice(..1, [SHELL.to_owned(), script]));
+    programs::start(env.vm(), program)
 }
 
 #[allow(clippy::too_many_arguments)] // The method has them.
@@ -73,86 +94,62 @@ fn start(
     same_error: bool,
 ) -> Result<i32, Thrown> {
     let fail = |e: Errno| env.throw_io(&format!("error={}, {}", e.raw(), e.message()));
-    let program = texts(env, program)?.into_iter().next().unwrap_or_default();
-    let mut words = vec![program.clone()];
-    words.extend(texts(env, arguments)?);
-    let shell = crate::engine::shell::of_app(env.vm()).ok_or_else(|| fail(Errno::ENOENT))?;
-    if !shell.has(&program) {
-        return Err(fail(Errno::ENOENT));
-    }
-    let has_values = !values.is_null();
-    let values: Vec<(String, String)> = texts(env, values)?
-        .into_iter()
-        .filter_map(|v| v.split_once('=').map(|(n, v)| (n.to_owned(), v.to_owned())))
-        .filter(|_| has_values)
-        .collect();
-    let folder = texts(env, folder)?.into_iter().next();
-    if let Some(folder) = &folder
-        && !env.vm().os().stat(folder).is_ok_and(|s| s.is_dir())
-    {
-        return Err(fail(Errno::ENOENT));
-    }
-    let fds = env.elements::<i32>(fds)?;
     let os = env.vm().os().clone();
-    let mut own = Vec::new();
-    for i in 0..3 {
-        if i == 2 && same_error {
-            fds.set(i, -1);
-            own.push(os.dup(own[1]).map_err(fail)?);
-            continue;
-        }
-        let (inner, outer) = stream(&os, fds.get(i), i == 0).map_err(fail)?;
-        // Java makes a stream for each number that it finds, and closes it when the program ends. A file that it gave itself
-        // is not for that.
-        fds.set(i, outer.unwrap_or(-1));
-        own.push(inner);
+    let name = texts(env, program)?.into_iter().next().unwrap_or_default();
+    let mut words = vec![name.clone()];
+    words.extend(texts(env, arguments)?);
+    let environment = if values.is_null() {
+        env.vm().variables()
+    } else {
+        let pair = |v: String| v.split_once('=').map(|(n, v)| (n.to_owned(), v.to_owned()));
+        texts(env, values)?.into_iter().filter_map(pair).collect()
+    };
+    let folder = texts(env, folder)?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| String::from_utf8_lossy(&os.getcwd()).into_owned());
+    if !os.stat(&folder).is_ok_and(|s| s.is_dir()) {
+        return Err(fail(Errno::ENOENT));
     }
-    let streams = Streams::of_files(&os, own[0], own[1], own[2]);
-    let slot = env.vm().extension::<Slot>();
-    let running =
-        Arc::new(Program { stopper: streams.stopper(), code: Mutex::default(), ended: Condvar::new() });
-    let pid = {
-        let mut all = slot.0.lock();
-        all.last += 1;
-        let pid = os.getpid() + all.last;
-        all.running.insert(pid, running.clone());
-        pid
+    // A name with a slash counts from the folder of the program.
+    let path = if name.contains('/') {
+        name
+    } else {
+        let shell = crate::engine::shell::of_app(env.vm()).ok_or_else(|| fail(Errno::ENOENT))?;
+        shell.find(&name).ok_or_else(|| fail(Errno::ENOENT))?
     };
-    let run = move || {
-        let code = shell.exec(&words, folder.as_deref(), &values, streams);
-        for fd in own {
-            // The app reads the end of the stream now. An error of closing has nobody to hear it.
-            let _ = os.close(fd);
+    let fds = env.elements::<i32>(fds)?;
+    let mut pipes = Pipes { os: &os, own: Vec::new(), app: Vec::new() };
+    let streams = if same_error { 2 } else { 3 };
+    let made = (0..streams).try_for_each(|i| pipes.add(fds.get(i), i == 0));
+    let mut files = pipes.own.clone();
+    if same_error {
+        files.extend(files.last().copied());
+    }
+    let call = Call { path, arguments: words, environment };
+    let started = made.and_then(|()| run(env, Program { call, folder, files, user: None }));
+    let pid = match started {
+        Ok(pid) => pid,
+        Err(e) => {
+            pipes.give_up();
+            return Err(fail(e));
         }
-        running.end(code);
     };
-    let thread = std::thread::Builder::new().name(program).stack_size(4 << 20);
-    thread.spawn(run).map_err(|_| fail(Errno::EAGAIN))?;
+    // Java makes a stream for each number that it finds, and closes it when the program ends. A file that it gave itself is
+    // not for that.
+    for i in 0..3 {
+        fds.set(i, pipes.app.get(i).copied().flatten().unwrap_or(-1));
+    }
     Ok(pid)
 }
 
 fn wait(env: &Env, _this: Ref, pid: i32) -> i32 {
-    let slot = env.vm().extension::<Slot>();
-    let Some(program) = slot.0.lock().running.get(&pid).cloned() else { return -1 };
-    let code = env.blocking(|| {
-        let mut code = program.code.lock();
-        loop {
-            match *code {
-                Some(code) => return code,
-                None => program.ended.wait(&mut code),
-            }
-        }
-    });
-    slot.0.lock().running.remove(&pid);
-    code
+    env.blocking(|| programs::wait(env.vm().os(), pid))
 }
 
 fn stop(env: &Env, pid: i32) {
-    if let Some(program) = env.vm().extension::<Slot>().0.lock().running.get(&pid) {
-        program.stopper.stop();
-        // A program that waits for input ends when the app closes the stream, which it does now.
-        program.end(KILLED);
-    }
+    // A program that has ended already does not mind.
+    let _ = env.vm().os().signal_child(pid, SIGTERM);
 }
 
 pub(super) fn register(reg: &mut Registry) {

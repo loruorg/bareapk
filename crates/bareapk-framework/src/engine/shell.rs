@@ -5,13 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Os};
-use bareapk_shell::{ActivityState, App, Content, Device, Row, Shell, Streams, User};
+use bareapk_shell::{ActivityState, App, Content, Device, Executable, Row, Shell, Stopper, Streams, User};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Runtime;
+use super::programs::{self, SIGKILL};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
@@ -337,6 +339,16 @@ impl Device for Runtime {
 
     fn clear_logs(&self) {
         self.session.log.clear();
+    }
+
+    fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
+        let Executable { path, arguments, environment, folder, files, user } = program;
+        let call = Call { path, arguments, environment };
+        let program = Program { call, folder, files: files.to_vec(), user };
+        let pid = programs::start(&self.vm, program)?;
+        let os = self.vm.os().clone();
+        let _hooked = stopper.then(move || drop(os.signal_child(pid, SIGKILL)));
+        Ok(programs::wait(self.vm.os(), pid))
     }
 
     fn log_stacks(&self) {

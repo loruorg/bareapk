@@ -503,12 +503,11 @@ pub(super) fn timeout(env: &mut Env, arguments: &[String]) -> Done {
     let (tell, told) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|scope| {
         let watch = scope.spawn(move || {
-            use std::sync::atomic::Ordering::Relaxed;
             let end = std::time::Instant::now().checked_add(time);
             loop {
                 let over = end.is_some_and(|end| std::time::Instant::now() >= end);
-                if over || outer.load(Relaxed) {
-                    stop.store(true, Relaxed);
+                if over || outer.is_stopped() {
+                    stop.stop();
                     return over;
                 }
                 match told.recv_timeout(Duration::from_millis(20)) {

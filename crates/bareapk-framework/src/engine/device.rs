@@ -12,8 +12,10 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_os::Os;
-use bareapk_shell::{ActivityState, App as AppInfo, Content, Device, Report, Row, Tests as Asked};
+use bareapk_os::{Errno, Os};
+use bareapk_shell::{
+    ActivityState, App as AppInfo, Content, Device, Executable, Report, Row, Stopper, Tests as Asked,
+};
 
 use super::Runtime;
 use super::again::App;
@@ -145,6 +147,10 @@ impl App {
 }
 
 impl Device for App {
+    fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
+        Device::execute(&self.runtime(), program, stopper)
+    }
+
     fn log_stacks(&self) {
         Device::log_stacks(&self.runtime());
     }

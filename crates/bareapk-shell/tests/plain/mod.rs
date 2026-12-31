@@ -10,8 +10,8 @@ use std::time::Duration;
 use bareapk_control::{
     Failure, FailureKind, LogLevel, LogLine, Orientation, Payload, Reply, Request, SessionInfo, ViewNode,
 };
-use bareapk_os::{HostFolder, Mount, Os, OsConfig};
-use bareapk_shell::{ActivityState, App, Content, Device, Report, Row, Tests};
+use bareapk_os::{Errno, HostFolder, Mount, Os, OsConfig};
+use bareapk_shell::{ActivityState, App, Content, Device, Executable, Report, Row, Stopper, Tests};
 use parking_lot::Mutex;
 
 /// The name and the text of a file.
@@ -72,6 +72,16 @@ impl Plain {
 
 impl Device for Plain {
     fn log_stacks(&self) {}
+
+    fn execute(&self, program: Executable, _: &Stopper) -> Result<i32, Errno> {
+        // Shows that the streams and the names have arrived.
+        let mut input = [0; 64];
+        let count = self.os.read(program.files[0], &mut input)?;
+        let shown = format!("{} {:?} {}", program.path, program.arguments, program.folder);
+        self.os.write(program.files[1], shown.as_bytes())?;
+        self.os.write(program.files[2], &input[..count])?;
+        Ok(5)
+    }
 
     fn os(&self) -> Arc<Os> {
         self.os.clone()
