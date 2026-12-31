@@ -20,4 +20,6 @@ Answers: ready
 < "code":0
 > {"request":"set_location","latitude":52.5,"longitude":13.4,"altitude":35.0,"accuracy":5.0}
 Answers: near true
+Answers: no test IllegalArgumentException gps provider is not a test provider
 Answers: near false
+Answers: last 53.0 true

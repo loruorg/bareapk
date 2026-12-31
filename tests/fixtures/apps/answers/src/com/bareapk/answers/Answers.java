@@ -17,6 +17,7 @@ import android.location.Address;
 import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationManager;
+import android.location.provider.ProviderProperties;
 import android.media.AudioManager;
 import android.media.MediaRoute2Info;
 import android.media.MediaRouter2;
@@ -138,7 +139,16 @@ public final class Answers extends Activity {
                 boolean entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, false);
                 say("near " + entering);
                 if (entering) {
-                    getSystemService(LocationManager.class).setTestProviderLocation("gps", at(53));
+                    LocationManager locations = getSystemService(LocationManager.class);
+                    soon("no test", () -> {
+                        locations.setTestProviderLocation("gps", at(53));
+                        return "";
+                    });
+                    locations.addTestProvider("gps", new ProviderProperties.Builder().build());
+                    locations.setTestProviderLocation("gps", at(53));
+                } else {
+                    Location last = getSystemService(LocationManager.class).getLastKnownLocation("gps");
+                    say("last " + last.getLatitude() + " " + last.isMock());
                 }
             }
         }, new IntentFilter(near.getAction()), RECEIVER_NOT_EXPORTED);

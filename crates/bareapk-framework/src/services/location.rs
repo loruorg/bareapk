@@ -121,6 +121,8 @@ struct State {
     readers: Vec<Arc<Global>>,
     receiver_runs: bool,
     fences: Vec<fences::Fence>,
+    /// Providers whose positions come from an app that tests with them.
+    tested: Vec<String>,
 }
 
 impl State {
@@ -210,6 +212,22 @@ impl Locations {
         self.session.device.state().position
     }
 
+    fn is_tested(&self, provider: &str) -> bool {
+        self.state.lock().tested.iter().any(|t| t == provider)
+    }
+
+    /// An app says where the device is.
+    fn test(&self, env: &Env, provider: &str, location: Ref) -> Result<(), Thrown> {
+        check_mock(env)?;
+        if !self.is_tested(provider) {
+            return Err(env.throw_argument(&format!("{provider} provider is not a test provider")));
+        }
+        let position = read(env, location)?;
+        self.session.device.change(|s| s.position = Some(position));
+        alarm::after(env, 0, changed);
+        Ok(())
+    }
+
     /// Whether the app may know the exact place. Throws when it may know none.
     fn check_permission(&self, env: &Env) -> Result<(), Thrown> {
         if self.session.may(FINE) || self.session.may(COARSE) {
@@ -254,6 +272,7 @@ impl Locations {
         env.call::<()>(out, "setVerticalAccuracyMeters", "(F)V", (at.accuracy * 1.5,))?;
         env.call::<()>(out, "setTime", "(J)V", (fix.time,))?;
         env.call::<()>(out, "setElapsedRealtimeNanos", "(J)V", (fix.since_start,))?;
+        env.call::<()>(out, "setMock", "(Z)V", (self.is_tested(provider),))?;
         Ok(out)
     }
 
@@ -539,15 +558,21 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("removeGeofence", |l: &L, env: &Env, intent: Ref| l.remove_fences(env, intent, |_| true))
         // The receiver has no memory that a command could empty.
         .method("sendExtraCommand", |_: &L, _: &Env| {})
-        .method("addTestProvider", |_: &L, env: &Env| check_mock(env))
-        .method("removeTestProvider", |_: &L, env: &Env| check_mock(env))
-        .method("setTestProviderEnabled", |_: &L, env: &Env| check_mock(env))
-        .method("setTestProviderLocation", |l: &L, env: &Env, _provider: String, location: Ref| {
+        .method("addTestProvider", |l: &L, env: &Env, name: String| {
             check_mock(env)?;
-            let position = read(env, location)?;
-            l.session.device.change(|s| s.position = Some(position));
-            alarm::after(env, 0, changed);
+            if !l.is_tested(&name) {
+                l.state.lock().tested.push(name);
+            }
             Ok::<_, Thrown>(())
+        })
+        .method("removeTestProvider", |l: &L, env: &Env, name: String| {
+            check_mock(env)?;
+            l.state.lock().tested.retain(|t| *t != name);
+            Ok::<_, Thrown>(())
+        })
+        .method("setTestProviderEnabled", |_: &L, env: &Env| check_mock(env))
+        .method("setTestProviderLocation", |l: &L, env: &Env, name: String, location: Ref| {
+            l.test(env, &name, location)
         })
         .method("geocoderIsPresent", |_: &L, _: &Env| false)
         .method(
