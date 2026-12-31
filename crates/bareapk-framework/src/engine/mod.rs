@@ -180,7 +180,7 @@ impl Runtime {
         let _ = told.recv_timeout(FAREWELL);
     }
 
-    fn change_device(&self, change: impl FnOnce(&mut State) + Send + 'static) -> Result<Reply, Failure> {
+    pub(super) fn change_device(&self, change: impl FnOnce(&mut State) + Send + 'static) -> Result<Reply, Failure> {
         self.on_main(move |env| activity::stack(env).change_device(env, change))?;
         Ok(Reply::Done)
     }
