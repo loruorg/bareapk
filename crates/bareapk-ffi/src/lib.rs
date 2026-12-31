@@ -167,12 +167,15 @@ pub unsafe extern "C" fn bareapk_act(
     .unwrap_or(ptr::null_mut())
 }
 
-/// See `bareapk.h`.
+/// Puts the PNG file that an action makes into `png`.
 ///
 /// # Safety
 /// `app` is a live handle or null. `png` is null or can be written.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn bareapk_screenshot(app: *const Handle, png: *mut Bytes) -> bool {
+unsafe fn act_for_png(
+    app: *const Handle,
+    png: *mut Bytes,
+    make: impl FnOnce(&App) -> Result<Vec<u8>>,
+) -> bool {
     run(|| {
         // SAFETY: the caller promises it.
         let app = unsafe { handle(app) }?;
@@ -180,10 +183,41 @@ pub unsafe extern "C" fn bareapk_screenshot(app: *const Handle, png: *mut Bytes)
             return Err(invalid("`png` is NULL"));
         }
         // SAFETY: it is not null, and the caller promises that it can be written.
-        unsafe { png.write(give_bytes(app.app.screenshot()?)) };
+        unsafe { png.write(give_bytes(make(&app.app)?)) };
         Ok(())
     })
     .is_some()
+}
+
+/// See `bareapk.h`.
+///
+/// # Safety
+/// `app` is a live handle or null. `png` is null or can be written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareapk_screenshot(app: *const Handle, png: *mut Bytes) -> bool {
+    // SAFETY: the caller promises it.
+    unsafe { act_for_png(app, png, App::screenshot) }
+}
+
+/// See `bareapk.h`.
+///
+/// # Safety
+/// `app` is a live handle or null. `shortcut` is null or points to text that ends with a zero byte. `png` is null or can be
+/// written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareapk_icon(
+    app: *const Handle,
+    size: u32,
+    shortcut: *const c_char,
+    png: *mut Bytes,
+) -> bool {
+    let make = |app: &App| {
+        // SAFETY: the caller promises it.
+        let id = unsafe { (!shortcut.is_null()).then(|| read(shortcut, "shortcut")) };
+        app.icon(size, id.transpose()?.map(str::to_owned))
+    };
+    // SAFETY: the caller promises it.
+    unsafe { act_for_png(app, png, make) }
 }
 
 /// See `bareapk.h`.
