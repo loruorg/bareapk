@@ -280,6 +280,44 @@ fn depth_blending_and_culling() {
 }
 
 #[test]
+fn a_clear_counts_before_the_first_test() {
+    // A graphics card has no memory for the depth and the stencil until a draw looks at them.
+    everywhere(20, |app| {
+        let p = app.program(PLAIN, COLORED);
+        let (at, color) = (app.attribute(p, "at"), app.attribute(p, "color"));
+        let layer = |app: &mut common::App, z: f32, c: [f32; 4]| {
+            let list: Vec<f32> = SQUARE.chunks(2).flat_map(|v| [v[0], v[1], z]).collect();
+            app.floats(at, 3, &list);
+            gl!(app, glDisableVertexAttribArray(color));
+            gl!(app, glVertexAttrib4f(color, c[0], c[1], c[2], c[3]));
+            gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+        };
+        gl!(app, glClearDepthf(1.0f32));
+        gl!(app, glClearStencil(9));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glClearDepthf(0.5f32));
+        gl!(app, glClear(DEPTH_BUFFER_BIT));
+        gl!(app, glClearStencil(3));
+        gl!(app, glClear(STENCIL_BUFFER_BIT));
+        // This one is in the same pass as the next, but looks at nothing.
+        layer(app, 0.9, [1.0, 0.0, 0.0, 1.0]);
+        gl!(app, glEnable(DEPTH_TEST));
+        layer(app, 0.5, [0.0, 1.0, 0.0, 1.0]);
+        app.expect(20, 20, R);
+        layer(app, -0.5, [0.0, 0.0, 1.0, 1.0]);
+        app.expect(20, 20, BLUE);
+        gl!(app, glDisable(DEPTH_TEST));
+        gl!(app, glEnable(STENCIL_TEST));
+        gl!(app, glStencilFunc(EQUAL, 9, 255));
+        layer(app, 0.0, [1.0, 0.0, 0.0, 1.0]);
+        app.expect(20, 20, BLUE);
+        gl!(app, glStencilFunc(EQUAL, 3, 255));
+        layer(app, 0.0, [0.0, 1.0, 0.0, 1.0]);
+        app.expect(20, 20, GREEN);
+    });
+}
+
+#[test]
 fn the_stencil_keeps_pixels() {
     everywhere(20, |app| {
         let p = app.program(PLAIN, COLORED);
