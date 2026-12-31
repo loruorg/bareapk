@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "browser")]
 use serde_json::{Value, json};
 
 use crate::url;
@@ -112,6 +113,7 @@ impl Cookie {
     }
 
     /// In the form of the DevTools protocol.
+    #[cfg(feature = "browser")]
     fn for_browser(&self) -> Value {
         let domain = if self.is_host_only { self.domain.clone() } else { format!(".{}", self.domain) };
         let mut out = json!({ "name": self.name, "value": self.value, "path": self.path, "domain": domain,
@@ -125,6 +127,7 @@ impl Cookie {
         out
     }
 
+    #[cfg(feature = "browser")]
     fn from_browser(value: &Value) -> Option<Cookie> {
         let text = |name: &str| value[name].as_str().map(str::to_owned);
         let is = |name: &str| value[name].as_bool().unwrap_or_default();
@@ -220,10 +223,12 @@ impl Jar {
         std::fs::write(file, serde_json::to_vec(&kept).map_err(std::io::Error::other)?)
     }
 
+    #[cfg(feature = "browser")]
     pub(crate) fn for_browser(&self) -> Vec<Value> {
         self.cookies.lock().iter().filter(|c| c.is_alive()).map(Cookie::for_browser).collect()
     }
 
+    #[cfg(feature = "browser")]
     pub(crate) fn replace_from_browser(&self, all: &Value) {
         let Some(all) = all.as_array() else { return };
         *self.cookies.lock() = all.iter().filter_map(Cookie::from_browser).collect();

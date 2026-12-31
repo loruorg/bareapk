@@ -328,7 +328,7 @@ impl HostFs {
             };
             #[cfg(unix)]
             let ino = std::os::unix::fs::DirEntryExt::ino(&e);
-            #[cfg(windows)]
+            #[cfg(not(unix))]
             let ino = 1;
             all.push(DirEntry { name, ino, kind: (kind >> 12) as u8 });
         }

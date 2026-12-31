@@ -8,8 +8,10 @@
 
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
 mod rest;
+#[cfg_attr(target_os = "wasi", path = "window_web.rs")]
 pub mod window;
 
 use std::collections::BTreeMap;

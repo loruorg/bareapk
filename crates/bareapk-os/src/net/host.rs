@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
-use polling::{Event, Events, Poller};
-use socket2::Socket;
 
+use super::sockets::{Event, Events, Poller, Socket};
 use crate::Os;
 use crate::abi::*;
 use crate::errno::{Errno, Result};
