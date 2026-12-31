@@ -4,12 +4,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 use super::changed::changed;
+use super::check::Place;
 use super::heap::{Bits, Found, Heap};
 use super::space::{CARD_SHIFT, CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use crate::class::flag;
-use crate::interp::frame::{CALLED, ENTRY, Frame};
+use crate::interp::frame::{CALLED, ENTRY, Frame, MACHINE};
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
-use crate::thread::NATIVE;
 use crate::{Env, Vm};
 
 const CHUNK: usize = 512;
@@ -47,8 +47,10 @@ pub(super) struct Marker<'a> {
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
     clear_soft: bool,
-    /// Leaves out the stacks of threads that run code of the host now.
-    skips_hosts: bool,
+    /// If there is a number, only the stack of this thread counts.
+    only_host: Option<u32>,
+    /// Where the other threads stood when their stacks were read, for a check.
+    pub places: Vec<Place>,
     /// Small objects of the start image lie in front of this place. They live as long as the runtime.
     first: u32,
 }
@@ -87,14 +89,15 @@ impl<'a> Marker<'a> {
             found: Vec::new(),
             code: None,
             clear_soft,
-            skips_hosts: false,
+            only_host: None,
+            places: Vec::new(),
             first,
         }
     }
 
     /// One that puts its marks into another table and changes nothing else.
-    pub fn for_check(vm: &'a Vm, marks: &'a Bits, skips_hosts: bool) -> Self {
-        Marker { marks, purpose: Purpose::Check, skips_hosts, ..Marker::new(vm, false) }
+    pub fn for_check(vm: &'a Vm, marks: &'a Bits, only_host: Option<u32>) -> Self {
+        Marker { marks, purpose: Purpose::Check, only_host, ..Marker::new(vm, false) }
     }
 
     /// One that works beside the app and fills the other table.
@@ -314,7 +317,7 @@ impl<'a> Marker<'a> {
     /// Looks for references on the stacks of a stopped thread.
     pub fn scan_thread(&mut self, env: &Env) {
         self.scan_records(env);
-        if !self.skips_hosts || env.state.load(Relaxed) != NATIVE {
+        if self.only_host.is_none_or(|own| own == env.tid()) {
             self.scan_host_stack(env);
         }
     }
@@ -330,8 +333,9 @@ impl<'a> Marker<'a> {
         while let Some(f) = unsafe { frame.as_ref() } {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
-            // class. Without any, the younger one has its own copies.
-            called = !f.is_anchor() && f.flags.get() & ENTRY == 0;
+            // class. Without any, the younger one has its own copies. Machine code can come from host code too, and an
+            // activation that has called it says so itself.
+            called = !f.is_anchor() && f.flags.get() & (ENTRY | MACHINE) == 0;
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);

@@ -11,34 +11,54 @@ use crate::interp::call::pretty;
 use crate::object::{ARRAY_LENGTH, array_data};
 use crate::{Env, Vm};
 
+/// Where a thread is. It stays the same while the world stands still.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Place {
+    thread: u32,
+    /// The youngest record, and the free memory.
+    record: usize,
+    free: [u32; 2],
+}
+
+impl Place {
+    pub fn of(env: &Env) -> Place {
+        let free = [env.bump.cur.get(), env.bump.end.get()];
+        Place { thread: env.tid(), record: env.frame.get() as usize, free }
+    }
+}
+
 impl Vm {
     /// Lets each collection end with the look. It panics if an object is lost.
     pub fn check_collections(&self) {
         self.checks_collections.store(true, Relaxed);
     }
 
-    pub(super) fn check_marks(&self, env: &Env, others: &[&Env]) {
+    pub(super) fn check_marks(&self, env: &Env, others: &[&Env], places: &[Place]) {
+        for (t, before) in others.iter().zip(places) {
+            let (now, state) = (Place::of(t), t.state.load(Relaxed));
+            assert!(now == *before, "a thread went on during a collection, state {state}: {before:x?}, {now:x?}");
+        }
         if let Some(o) = self.heap().early_mark() {
             panic!("a new object at {o:#x} would count as old");
         }
-        if self.lost_objects(env, others, false).is_empty() {
+        if self.lost_objects(env, others, None).is_empty() {
             return;
         }
         // A thread that runs code of the host goes on during a collection. What it has written to its stack since then can look
         // like the place of a dead object.
-        if let Some(o) = self.lost_objects(env, others, true).first() {
+        if let Some(o) = self.lost_objects(env, others, Some(env.tid())).first() {
             let name = self.class_at(*o).name();
             let (root, holders) = (self.root_of(env, others, *o), holders(env, *o));
             panic!("a collection has lost a {name} at {o:#x}: {holders}, found from {root}");
         }
     }
 
-    /// Objects without a mark that something refers to, with the stacks of threads that run code of the host or without.
-    fn lost_objects(&self, env: &Env, others: &[&Env], skips_hosts: bool) -> Vec<u32> {
+    /// Objects without a mark that something refers to, with the host stacks of all threads or only of one.
+    fn lost_objects(&self, env: &Env, others: &[&Env], only_host: Option<u32>) -> Vec<u32> {
         // Pages that nobody touches cost nothing.
         let mut table = vec![0u64; BITS_LEN as usize / 8];
         let marks = Bits::at(table.as_mut_ptr());
-        let mut m = Marker::for_check(self, &marks, skips_hosts);
+        let mut m = Marker::for_check(self, &marks, only_host);
         m.scan_image();
         self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
         m.drain();
@@ -77,7 +97,7 @@ impl Vm {
         let leads = |root: &Root<'_>| {
             let mut table = vec![0u64; BITS_LEN as usize / 8];
             let marks = Bits::at(table.as_mut_ptr());
-            let mut m = Marker::for_check(self, &marks, false);
+            let mut m = Marker::for_check(self, &marks, None);
             root.1(&mut m);
             m.drain();
             marks.get(object)
