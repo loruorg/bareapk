@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::INTERFACE;
+use super::rows::{Condition, answer, failed, text_of, values_of};
+use super::{INTERFACE, Query, Uri};
 use crate::java;
 use crate::session::Session;
 
@@ -54,6 +56,7 @@ impl Settings {
                     ("screen_off_timeout", "2147483647"),
                     ("show_password", "1"),
                     ("sound_effects_enabled", "1"),
+                    ("vibrate_when_ringing", "0"),
                 ]),
                 table(&[
                     ("accessibility_enabled", "0"),
@@ -137,6 +140,9 @@ impl Settings {
             return Ok(out);
         };
         let name = name.unwrap_or_default();
+        if action == "PUT" || action == "DELETE" {
+            check_write(env, place)?;
+        }
         match action {
             "GET" => {
                 let value = table.lock().get(&name).cloned();
@@ -162,6 +168,75 @@ impl Settings {
         }
         Ok(out)
     }
+}
+
+impl Settings {
+    /// The table that an address names, and perhaps the name of a value.
+    fn target<'a>(env: &Env, uri: &'a Uri) -> Result<(&'static str, Option<&'a str>), Thrown> {
+        let mut parts = uri.path.iter().map(String::as_str);
+        let table = parts.next().unwrap_or_default();
+        let known = NAMES.iter().find(|n| **n == table);
+        let known = known.ok_or_else(|| env.throw_argument(&format!("Bad root path: {table}")))?;
+        Ok((*known, parts.next()))
+    }
+
+    /// Answers a question to a table with a `Cursor`.
+    fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
+        const TABLE: &str = "CREATE TABLE settings (_id INTEGER PRIMARY KEY, name TEXT, value TEXT)";
+        let (uri, query) = (Uri::read(env, uri)?, Query::read(env, columns, bundle)?);
+        let (table, name) = Self::target(env, &uri)?;
+        let fill = || -> bareapk_sql::Result<Connection> {
+            let mut base = Connection::open(":memory:")?;
+            base.execute(TABLE)?;
+            for (name, value) in self.all(table) {
+                let row = [Value::from(name.as_str()), Value::from(value.as_str())];
+                base.query("INSERT INTO settings (name, value) VALUES (?, ?)", &row)?;
+            }
+            Ok(base)
+        };
+        let base = Mutex::new(fill().map_err(|e| failed(env, &e))?);
+        let own = match name {
+            Some(name) => Condition::new("name = ?", vec![Value::from(name)]),
+            None => Condition::default(),
+        };
+        let (condition, values) = own.with(&query);
+        answer(env, &base, "settings", &condition, &values, &query)
+    }
+
+    /// Sets the value that `ContentValues` have, and gives its address.
+    fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
+        let uri = Uri::read(env, uri)?;
+        let (table, _) = Self::target(env, &uri)?;
+        check_write(env, table)?;
+        let values = values_of(env, values)?;
+        let Some(name) = text_of(&values, "name").filter(|n| !n.is_empty()) else { return Ok(Ref::NULL) };
+        self.set(table, &name, text_of(&values, "value").as_deref());
+        changed(env, table, &name)?;
+        Uri::object(env, &format!("content://settings/{table}/{name}"))
+    }
+}
+
+fn mime(env: &Env, uri: Ref) -> Result<String, Thrown> {
+    let uri = Uri::read(env, uri)?;
+    let (table, name) = Settings::target(env, &uri)?;
+    let kind = if name.is_some() { "item" } else { "dir" };
+    Ok(format!("vnd.android.cursor.{kind}/{table}"))
+}
+
+/// Each app may read all settings, and hears why it may not change one.
+fn check_write(env: &Env, table: &str) -> Result<(), Thrown> {
+    const SECURE: &str = "android.permission.WRITE_SECURE_SETTINGS";
+    const SYSTEM: &str = "android.permission.WRITE_SETTINGS";
+    let session = crate::session::session(env);
+    if session.may(SECURE) || table == "system" && session.may(SYSTEM) {
+        return Ok(());
+    }
+    let text = if table == "system" {
+        format!("{} was not granted  this permission: {SYSTEM}.", session.app.package())
+    } else {
+        format!("Permission denial: writing to settings requires:{SECURE}")
+    };
+    Err(env.throw("java/lang/SecurityException", &text))
 }
 
 /// Tells those who watch a value that it is another one.
@@ -218,6 +293,13 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     };
     let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
         .method("call", call)
+        .method("query", |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref, columns: Ref, bundle: Ref| {
+            s.query(env, source, uri, columns, bundle)
+        })
+        .method("insert", |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref, values: Ref| {
+            s.insert(env, source, uri, values)
+        })
+        .method("getType", |_: &Arc<Settings>, env: &Env, _: Ref, uri: Ref| mime(env, uri))
         .method("openFile", no_file)
         .method("openAssetFile", no_file)
         .method("openTypedAssetFile", no_file)

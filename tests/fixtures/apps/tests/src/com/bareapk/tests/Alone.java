@@ -27,6 +27,8 @@ public class Alone extends Instrumentation {
     @Override
     public void onStart() {
         super.onStart();
+        // This thread runs beside the one that makes the application.
+        waitForIdleSync();
         Log.i("Tests", "alone in " + getTargetContext().getPackageName());
         UiAutomation automation = getUiAutomation();
         AccessibilityServiceInfo info = automation.getServiceInfo();

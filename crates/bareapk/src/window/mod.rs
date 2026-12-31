@@ -7,6 +7,7 @@
 mod app;
 mod awake;
 mod beat;
+mod captured;
 mod clipboard;
 mod drops;
 mod icon;

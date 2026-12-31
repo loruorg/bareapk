@@ -309,8 +309,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .service(accessibility(env))
         .method("addClient", |a: &A, env: &Env, client: Ref| {
             a.state.lock().listeners.push(Arc::new(env.global(client)));
-            // The state is in the low half, and the kinds of events that somebody wants are in the high one.
-            i64::from(a.flags()) | if a.flags() == 0 { 0 } else { -1i64 << 32 }
+            // The state is in the high half, and the kinds of events that somebody wants are in the low one. A service says
+            // later which ones it takes, so these are all.
+            i64::from(a.flags()) << 32 | i64::from(u32::MAX)
         })
         .method("removeClient", |a: &A, env: &Env, client: Ref| {
             a.state.lock().listeners.retain(|l| l.get(env) != client);
