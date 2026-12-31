@@ -1,0 +1,64 @@
+# A calendar: days, weeks, months and an agenda, with own events.
+apk ws.xsoh.etar_59.apk
+sha256 afb086407eca4d9a093763b6563fae2e40323605c87c15b31b9cdf473a052a3f
+# It ends its own work when a new one takes its place, and writes that down with an exception.
+allow androidx.work.impl.WorkerStoppedException
+allow has unresolved theme attributes
+allow Failed to inflate ColorStateList
+
+> start
+> tap desc=New event
+> wait_for id=title
+> type_text {"selector":"id=title","text":"Tulips"}
+> type_text {"selector":"id=location","text":"Garden"}
+> tap id=action_done
+> wait_for desc=New event
+> picture week
+
+> tap desc=Navigate up
+> tap text=Month
+> wait_for text=December 2026
+> picture month
+> tap desc=Navigate up
+> tap text=Day
+> wait_for_idle
+> picture day
+> tap desc=Navigate up
+> tap text=Agenda
+> tap text~=Tulips
+> wait_for text~=Garden
+> picture event
+
+> tap id=info_action_edit
+> wait_for id=title
+> clear id=title
+> type_text {"selector":"id=title","text":"Violets"}
+> tap id=action_done
+> wait_for text~=Violets
+> gone text~=Tulips
+> picture changed
+
+> rotate landscape
+> wait_for text~=Violets
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=Violets
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=Violets
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=Violets
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+
+> stop
+> start
+> wait_for text~=Violets
+> tap text~=Violets
+> tap id=info_action_delete
+> tap text=OK
+> gone text~=Violets
+> picture deleted

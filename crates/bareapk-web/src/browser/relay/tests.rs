@@ -148,6 +148,29 @@ fn makers_of_browsers_wait_for_a_page() {
     drop(line);
 }
 
+/// The threads of a connection end with it, also when the server still waits for more.
+#[test]
+fn a_connection_leaves_no_thread() {
+    let (port, told) = listen("hello");
+    let relay = Relay::new(Way::Direct);
+    let lines: Vec<_> = (0..20)
+        .map(|_| {
+            let line = ask(&relay, &format!("CONNECT 127.0.0.1:{port}"));
+            write_all(&line, b"one").unwrap();
+            told.recv_timeout(20 * SECOND).unwrap();
+            line
+        })
+        .collect();
+    assert_eq!(relay.shared.lines.lock().open.len(), 20);
+    // The browser goes, and the server says nothing to that.
+    drop(lines);
+    let end = Instant::now() + 20 * SECOND;
+    while !relay.shared.lines.lock().open.is_empty() {
+        assert!(Instant::now() < end, "{} connections are still there", relay.shared.lines.lock().open.len());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A proxy that takes the connection and then says nothing holds up nobody.
 #[test]
 fn a_change_does_not_wait_for_a_silent_proxy() {
