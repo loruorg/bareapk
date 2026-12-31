@@ -1,0 +1,33 @@
+# Record word pronunciations and contribute them to Wikimedia Commons and Wikidata.
+apk wiki.asaf.wikisayit_2000302.apk
+sha256 cecad6750e1cc063422fa98be9561e4fe1d7da2757c94f9a5182a3dc40a3f669
+# All other screens need an account of Wikimedia, so this script ends at the sign-in.
+
+> start
+> wait_for text=Wiki-Say-It!
+> picture start
+> tap text=I don't have an account yet
+> wait {"ms":1000}
+> picture account
+> tap text=Sign in with your Wikimedia account
+> wait {"ms":1500}
+> picture sign
+
+> rotate landscape
+> wait_for text=Sign in with your Wikimedia account
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Sign in with your Wikimedia account
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Sign in with your Wikimedia account
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Sign in with your Wikimedia account
+> picture large
+
+> stop
+> start
+> wait_for text=Sign in with your Wikimedia account
