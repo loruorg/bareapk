@@ -359,8 +359,7 @@ impl Env {
         }
         let mut wanted = Distinct::default();
         let inherited = (0..superclass.vtable_len).map(|s| superclass.vtable_method(s));
-        let inherited =
-            inherited.filter(|m| m.is_abstract() || m.access & access::FINAL == 0 && replaces(m));
+        let inherited = inherited.filter(|m| m.is_abstract() || m.access & access::FINAL == 0 && replaces(m));
         inherited.for_each(|m| wanted.add(m));
         // Methods of interfaces that have code of their own already are replaced too, if somebody wants to.
         let with_code = every_interface(&interfaces).flat_map(Class::virtual_methods);

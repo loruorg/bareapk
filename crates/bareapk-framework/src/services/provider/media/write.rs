@@ -153,9 +153,8 @@ impl Media {
         }
         let os = env.vm().os();
         let to = format!("{folder}/{}", free_name(os, &folder, &name));
-        os.rename(&row.path, &to).map_err(|e| {
-            env.throw_state(&format!("Failed to move {} to {to}: {}", row.path, e.message()))
-        })?;
+        os.rename(&row.path, &to)
+            .map_err(|e| env.throw_state(&format!("Failed to move {} to {to}: {}", row.path, e.message())))?;
         self.sql(env, "DELETE FROM files WHERE _data = ?", &[Value::from(to.as_str())])?;
         let columns = place::columns(&to);
         let names: Vec<String> = columns.iter().map(|(name, _)| format!("{name} = ?")).collect();

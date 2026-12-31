@@ -221,7 +221,8 @@ impl InstalledApp {
         };
         let libraries = libraries(&manifest, image)?;
         let granted = manifest.permissions.iter().map(|p| p.name.clone());
-        let mut granted: BTreeSet<String> = granted.filter(|name| permission::is_given(name, grant_all)).collect();
+        let mut granted: BTreeSet<String> =
+            granted.filter(|name| permission::is_given(name, grant_all)).collect();
         let decisions = Decisions::read(profile);
         for (name, decision) in &decisions.answers {
             if decision.granted {

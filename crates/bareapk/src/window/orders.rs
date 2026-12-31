@@ -104,7 +104,10 @@ mod tests {
         }
         orders.close();
         let got: Vec<_> = std::iter::from_fn(|| orders.next()).collect();
-        assert_eq!(got, [Request::CapturedMouse { dx: 3.0, dy: 2.0, buttons: 0, scroll: 1.0 }, mouse(4.0, 1, 0.0)]);
+        assert_eq!(
+            got,
+            [Request::CapturedMouse { dx: 3.0, dy: 2.0, buttons: 0, scroll: 1.0 }, mouse(4.0, 1, 0.0)]
+        );
     }
 
     #[test]

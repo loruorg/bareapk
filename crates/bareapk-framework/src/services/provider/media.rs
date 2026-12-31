@@ -227,8 +227,9 @@ impl Media {
 
     fn refresh(&self, env: &Env, id: i64, file: &Found, facts: Facts) -> Result<(), Thrown> {
         let next = schema::NEXT;
-        let sql =
-            format!("UPDATE files SET _size = ?, date_modified = ?, generation_modified = {next} WHERE _id = ?");
+        let sql = format!(
+            "UPDATE files SET _size = ?, date_modified = ?, generation_modified = {next} WHERE _id = ?"
+        );
         let values = [Value::Int(file.size), Value::Int(file.changed), Value::Int(id)];
         self.sql(env, &sql, &values)?;
         self.describe(env, id, facts)

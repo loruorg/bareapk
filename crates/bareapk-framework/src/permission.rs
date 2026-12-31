@@ -142,7 +142,8 @@ const SWITCHED: [&str; 12] = [
 
 /// The name without the part that all permissions of the platform have.
 fn short(name: &str) -> Option<&str> {
-    name.strip_prefix("android.permission.").or_else(|| name.strip_prefix("com.android.voicemail.permission."))
+    name.strip_prefix("android.permission.")
+        .or_else(|| name.strip_prefix("com.android.voicemail.permission."))
 }
 
 /// If a person must grant it while the app runs.
@@ -168,7 +169,9 @@ mod tests {
     #[test]
     fn the_system_keeps_its_own() {
         let given = |name: &str| is_given(&format!("android.permission.{name}"), false);
-        assert!(["INTERNET", "FOREGROUND_SERVICE_LOCATION", "WRITE_SETTINGS", "VIBRATE"].into_iter().all(given));
+        assert!(
+            ["INTERNET", "FOREGROUND_SERVICE_LOCATION", "WRITE_SETTINGS", "VIBRATE"].into_iter().all(given)
+        );
         assert!(!["CAMERA", "WRITE_SECURE_SETTINGS", "READ_LOGS", "INSTALL_PACKAGES"].into_iter().any(given));
         assert!(is_given("android.permission.CAMERA", true));
         assert!(!is_given("android.permission.READ_LOGS", true));

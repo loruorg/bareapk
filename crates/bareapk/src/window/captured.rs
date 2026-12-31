@@ -54,12 +54,7 @@ impl Captured {
     }
 
     fn order(&self, (dx, dy): (f64, f64), scroll: f64) -> Request {
-        Request::CapturedMouse {
-            dx: dx as f32,
-            dy: dy as f32,
-            buttons: self.buttons,
-            scroll: scroll as f32,
-        }
+        Request::CapturedMouse { dx: dx as f32, dy: dy as f32, buttons: self.buttons, scroll: scroll as f32 }
     }
 
     pub fn moved(&self, by: (f64, f64)) -> Option<Request> {

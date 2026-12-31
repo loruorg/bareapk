@@ -129,7 +129,10 @@ mod tests {
         assert_eq!(tell((0.0, 0.0), 1, 0.0, 2), [(DOWN, 0, 1, 2), (BUTTON_PRESS, 1, 1, 2)]);
         assert_eq!(tell((1.0, 0.0), 3, 0.0, 3), [(MOVE, 0, 3, 2), (BUTTON_PRESS, 2, 3, 2)]);
         assert_eq!(tell((0.0, 0.0), 2, 0.0, 4), [(BUTTON_RELEASE, 1, 2, 2)]);
-        assert_eq!(tell((0.0, 0.0), 0, 1.0, 5), [(BUTTON_RELEASE, 2, 0, 2), (UP, 0, 0, 2), (SCROLL, 0, 0, 2)]);
+        assert_eq!(
+            tell((0.0, 0.0), 0, 1.0, 5),
+            [(BUTTON_RELEASE, 2, 0, 2), (UP, 0, 0, 2), (SCROLL, 0, 0, 2)]
+        );
         assert_eq!(tell((0.0, 0.0), 8, 0.0, 6), [(BUTTON_PRESS, 8, 8, 2)]);
         assert_eq!(tell((0.0, 0.0), 8, 0.0, 7), []);
     }

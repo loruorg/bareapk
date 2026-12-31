@@ -55,8 +55,8 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
     let product =
         |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
     // The parts of the fingerprint are those that the other names say.
-    let [id, count, release, tags] =
-        ["id", "version.incremental", "version.release", "tags"].map(|name| product(&format!("ro.build.{name}")));
+    let [id, count, release, tags] = ["id", "version.incremental", "version.release", "tags"]
+        .map(|name| product(&format!("ro.build.{name}")));
     let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{tags}");
     let description = format!("bareapk-user {release} {id} {count} {tags}");
     let first_api = device.api.to_string();

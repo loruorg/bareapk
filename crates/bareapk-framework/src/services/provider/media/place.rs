@@ -20,8 +20,13 @@ pub(super) struct Rules {
     by_type: bool,
 }
 
-const IMAGES: Rules =
-    Rules { kind: "image", mime: "image/jpeg", folders: &["DCIM", "Pictures"], usual: "Pictures", by_type: false };
+const IMAGES: Rules = Rules {
+    kind: "image",
+    mime: "image/jpeg",
+    folders: &["DCIM", "Pictures"],
+    usual: "Pictures",
+    by_type: false,
+};
 const VIDEO: Rules = Rules {
     kind: "video",
     mime: "video/mp4",
@@ -113,7 +118,10 @@ mod tests {
         let all = columns(&format!("{STORAGE}/Download/a/b.txt"));
         let of = |name: &str| all.iter().find(|(n, _)| *n == name).unwrap().1.clone();
         assert_eq!(of("relative_path"), Value::from("Download/a/"));
-        assert_eq!((of("bucket_display_name"), of("_display_name")), (Value::from("a"), Value::from("b.txt")));
+        assert_eq!(
+            (of("bucket_display_name"), of("_display_name")),
+            (Value::from("a"), Value::from("b.txt"))
+        );
         assert_eq!(of("is_download"), Value::Int(1));
         assert_eq!(columns(&format!("{STORAGE}/b.txt"))[2].1, Value::from("/"));
     }
