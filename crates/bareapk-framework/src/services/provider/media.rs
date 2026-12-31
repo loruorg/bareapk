@@ -19,7 +19,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, mime_of, open_flags};
-use super::rows::{answer, ask, cursor, failed, values_of};
+use super::rows::{answer, ask, cursor, failed, make_tables, open_base, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
 use crate::launch::COMPUTER;
@@ -147,7 +147,7 @@ impl Media {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
         let file = session.options.profile.join("media.db");
         let open = |path: &str| -> bareapk_sql::Result<Connection> {
-            let mut base = Connection::open(path)?;
+            let mut base = open_base(path)?;
             let mut number =
                 |sql: &str| -> bareapk_sql::Result<i64> { Ok(base.query(sql, &[])?[0][0].to_int()) };
             let layout = number("PRAGMA user_version")?;
@@ -159,7 +159,7 @@ impl Media {
                 }
                 base.execute(&format!("PRAGMA user_version = {}", schema::LAYOUT))?;
             }
-            base.execute(schema::TABLES)?;
+            make_tables(&mut base, schema::TABLES)?;
             Ok(base)
         };
         // A damaged file loses only the numbers of the rows.
