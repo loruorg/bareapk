@@ -1,4 +1,4 @@
-//! `timer_create` and its relatives: timers of a process that send a signal.
+//! `timer_create` and its relatives, and `setitimer`: timers of a process that send a signal.
 //!
 //! One thread of the host serves all timers of a process, and it is only there while one of them runs.
 
@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use bareapk_os::{Errno, Os, Result};
+use bareapk_os::{Errno, NANOS, Os, Result};
 use parking_lot::{Condvar, Mutex};
 
 use super::files::{here, not_here};
@@ -21,9 +21,15 @@ use crate::user;
 /// Most timers of a process. The limit of Linux is that of its waiting signals.
 const MOST: usize = 4096;
 const SIGALRM: i32 = 14;
+/// `CLOCK_MONOTONIC`, which `setitimer` counts with.
+const CLOCK: i32 = 1;
 /// `si_code` of a signal from a timer.
 const SI_TIMER: i32 = -2;
 const TIMER_ABSTIME: u64 = 1;
+/// The number of the timer from `setitimer`, which each process has once.
+const REAL: i32 = -1;
+/// `si_code` of its signal.
+const SI_KERNEL: i32 = 0x80;
 
 /// Whom a timer tells, as `sigev_notify` says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,10 +82,16 @@ impl Timers {
         if state.all.len() == MOST {
             return Err(Errno::EAGAIN);
         }
-        let number = (0..).zip(state.all.keys()).find(|(n, known)| n != *known).map(|(n, _)| n);
-        let number = number.unwrap_or(state.all.len() as i32);
+        let known = state.all.range(0..).map(|(n, _)| *n);
+        let number = (0..).zip(known.map(Some).chain([None])).find(|(n, known)| Some(*n) != *known);
+        let number = number.map_or(0, |(n, _)| n);
         state.all.insert(number, timer);
         Ok(number)
+    }
+
+    fn put(&self, number: i32, timer: Timer) {
+        self.0.state.lock().all.insert(number, timer);
+        self.0.changed.notify_all();
     }
 
     /// Runs `f` with a timer, and lets the thread look at it.
@@ -174,6 +186,9 @@ impl Timer {
     }
 
     fn info(&self, number: i32) -> Info {
+        if number == REAL {
+            return Info { signal: self.signal, code: SI_KERNEL, ..Info::default() };
+        }
         Info { signal: self.signal, code: SI_TIMER, address: u64::from(number as u32), value: self.value }
     }
 
@@ -195,6 +210,11 @@ fn send(process: &Process, tell: Tell, info: Info, more: i32) -> Option<i32> {
             Tell::Process => threads.values().cloned().collect(),
         }
     };
+    if info.code == SI_KERNEL {
+        // One that waits already stands for all.
+        process.signal(info);
+        return None;
+    }
     let with = |missed: i32| info.address | u64::from(missed as u32) << 32;
     for link in &links {
         let is_here = link.pending.load(Ordering::Acquire) & signal::bit(info.signal) != 0;
@@ -285,9 +305,53 @@ fn put(t: &Thread, at: u64, [interval, left]: [i64; 2]) -> Result<Answer> {
     ok(t.put_longs(at, [a, b, c, d]))
 }
 
+/// Seconds and microseconds of an `itimerval`, as nanoseconds.
+fn micros(t: &Thread, at: u64) -> Result<i64> {
+    let [sec, usec]: [i64; 2] = t.longs(at)?;
+    if sec < 0 || !(0..1_000_000).contains(&usec) {
+        return Err(Errno::EINVAL);
+    }
+    Ok(sec.saturating_mul(NANOS).saturating_add(usec * 1000))
+}
+
+/// `getitimer`, and `setitimer` with a new value.
+fn real(t: &Thread, kind: u64, new: Option<u64>, old: u64) -> Result<Answer> {
+    if kind != 0 {
+        if matches!(kind, 1 | 2) {
+            t.process().note_missing(format!("setitimer for processor time (kind {kind})"));
+        }
+        return Err(Errno::EINVAL);
+    }
+    let new = match new.filter(|at| *at != 0) {
+        Some(at) => Some([micros(t, at)?, micros(t, at + 2 * t.abi().word())?]),
+        None => new.map(|_| [0; 2]),
+    };
+    let timers = &t.process().timers;
+    let left = timers.with(REAL as u64, |timer| timer.left(t.os()));
+    let left = left.map_or(Ok([0; 2]), |left| left)?;
+    if let Some([interval, value]) = new {
+        let next = (value != 0).then_some(t.os().clock_gettime(CLOCK)?.saturating_add(value));
+        let timer =
+            Timer { clock: CLOCK, tell: Tell::Process, signal: SIGALRM, value: 0, next, interval, missed: 0 };
+        timers.put(REAL, timer);
+        if value != 0 {
+            timers.serve(t.process())?;
+        }
+    }
+    if old == 0 {
+        return Ok(0u64.into());
+    }
+    let ([a, b], [c, d]) = (pair(left[0]), pair(left[1]));
+    ok(t.put_longs(old, [a, b / 1000, c, ((d + 999) / 1000).min(999_999)]))
+}
+
 pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
     let run = || -> Result<Answer> {
         match number {
+            // The timer of `setitimer` has no number that a program may use.
+            108..=111 if (a[0] as i32) < 0 => Err(Errno::EINVAL),
+            102 => real(t, a[0], None, a[1]),
+            103 => real(t, a[0], Some(a[1]), a[2]),
             107 => create(t, a),
             108 => {
                 let left = t.process().timers.with(a[0], |timer| timer.left(t.os()))??;
