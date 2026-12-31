@@ -33,6 +33,23 @@ impl Drop for Running {
     }
 }
 
+/// Leaves a picture of the screen in `target/tmp` when the test fails.
+struct Witness<'a>(&'a dyn Desk);
+
+impl Drop for Witness<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("window-{}.png", self.0.name()));
+        let saved = self.0.screen().ok_or_else(|| "there is no picture of it".to_owned());
+        match saved.and_then(|screen| screen.save(&path)) {
+            Ok(()) => eprintln!("the screen is in {}", path.display()),
+            Err(error) => eprintln!("the screen is not known: {error}"),
+        }
+    }
+}
+
 /// Also shown when the test is good, as the output of a good test is not.
 fn skipped(what: &str, why: &dyn Display) {
     let _ = writeln!(std::io::stderr(), "skipped the window on {what}: {why}");
@@ -127,6 +144,7 @@ fn wait_for_size(session: &mut Session, window: &dyn Window) -> SessionInfo {
 fn use_app(desk: &dyn Desk) {
     let profile = tempfile::tempdir().unwrap();
     let Some(mut session) = Session::start(desk, profile.path()) else { return };
+    let _witness = Witness(desk);
     let window = wait_for("the window", || desk.window("Test app"));
     let window = &*window;
 
