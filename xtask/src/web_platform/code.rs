@@ -34,7 +34,7 @@ const HELPERS: &str = "helpers.zip";
 const STUBS: [&str; 3] =
     ["module-info", "java/lang/invoke/LambdaMetafactory", "java/lang/invoke/SerializedLambda"];
 
-fn files(folder: &Path, end: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub fn files(folder: &Path, end: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let mut entries =
         std::fs::read_dir(folder)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();

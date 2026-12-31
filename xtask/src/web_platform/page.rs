@@ -19,7 +19,7 @@ const FILES: [(&str, &str, &[&Repository]); 10] = [
     ("`framework/*.dex`", "the core classes `java.*`, `javax.*`, `jdk.*` and `sun.*`", &[&LIBCORE]),
     (
         "`framework/resources.jar`",
-        "settings of the core classes, changed: without the provider BouncyCastle, which is not here",
+        "settings of the core classes, changed: without the provider BouncyCastle, which is not here, and with another key store",
         &[&LIBCORE],
     ),
     ("`etc/build.prop`", "names and numbers, written for this demo", &[]),

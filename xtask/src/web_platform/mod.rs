@@ -27,6 +27,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// The place on a device that stack traces name for the classes.
 const JAR: &str = "/system/framework/framework.jar";
 
+/// Libraries that old apps name in their manifest. Such an app can be installed, and a class that is not here is missing by its
+/// name.
+const LIBRARIES: [&str; 4] =
+    ["android.test.base", "android.test.mock", "android.test.runner", "org.apache.http.legacy"];
+
 /// The beginnings of the names of classes that an app can need at any moment, although it did not while somebody watched it: the
 /// steps of its life, the report of its crash, and the colors of the system bars.
 const ALWAYS: [&str; 3] = [
@@ -100,13 +105,22 @@ fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
         let count = rest::make(&tools, &classes, &chosen, &work, &platform.join("rest"))?;
         println!("{count} files with all other classes");
     }
-    let code = first.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?;
+    let mut late = Vec::new();
+    if platform.join("rest").exists() {
+        code::files(&platform.join("rest"), ".dex", &mut late)?;
+    }
+    let read = |files: &[PathBuf]| files.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>();
+    let code = reach::Code { first: read(&first)?, late: read(&late)? };
     folder::make(&tools, &Archive::open(&jar_file)?, &code, &from, &work, &platform)?;
     let write = |name: &str, value: &serde_json::Value| {
         folder::write(&platform.join(name), format!("{value:#}\n").as_bytes())
     };
     write("framework/boot.json", &dex_names(&first).into())?;
-    write("framework/libraries.json", &json!([]))?;
+    let library = |name: &&str| {
+        let jar = format!("/system/framework/{name}.jar");
+        json!({ "name": name, "jar": jar, "files": [] })
+    };
+    write("framework/libraries.json", &LIBRARIES.iter().map(library).collect::<Vec<_>>().into())?;
     let mut parts = Vec::new();
     for entry in std::fs::read_dir(&platform)? {
         parts.extend(entry?.file_name().into_string());
