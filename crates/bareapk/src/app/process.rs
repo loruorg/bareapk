@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -32,7 +32,7 @@ type Answer = (Result<Reply>, Payload);
 /// The child process of an app and the threads that read from it.
 #[derive(Debug)]
 pub(super) struct Process {
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
     id: u32,
     sender: Mutex<Option<Sender<ChildStdin>>>,
     shared: Arc<Shared>,
@@ -112,7 +112,7 @@ impl Process {
         let Channel { receiver, sender } = Channel::new(output, input);
         let process = Self {
             id: child.id(),
-            child: Mutex::new(child),
+            child: Arc::new(Mutex::new(child)),
             sender: Mutex::new(Some(sender)),
             shared: Arc::clone(&shared),
             next: AtomicU64::new(1),
@@ -120,18 +120,19 @@ impl Process {
             frames_path: frames_path.clone(),
         };
         let order = FromController::Start { options: Box::new(options), frames: Some(frames_path) };
-        if let Err(failure) = process.write(&order) {
+        if process.write(&order).is_err() {
             // Nobody reads, so nobody else says that it is over.
-            finish(&shared);
-            return Err(failure);
+            finish(&shared, &process.child);
+            return Err(process.end_failure());
         }
 
         let (ready, started) = mpsc::channel();
+        let child = Arc::clone(&process.child);
         thread::spawn(move || {
             read(receiver, &shared, &ready);
             let _ = collector.join();
             browser.end();
-            finish(&shared);
+            finish(&shared, &child);
         });
         match started.recv() {
             Ok(Ok(())) => {}
@@ -241,15 +242,10 @@ impl Process {
 
     /// Waits for the end of the process and kills it when it takes too long.
     fn reap(&self, time: Duration) {
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        let end = Instant::now() + time;
-        while matches!(child.try_wait(), Ok(None)) {
-            if Instant::now() >= end {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
+        if exit_status(&self.child, time).is_none() {
+            let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = child.kill();
+            let _ = child.wait();
         }
         // The thread that reads also ends what the session has left behind.
         self.wait_within(STOP_TIME);
@@ -320,12 +316,46 @@ fn publish(shared: &Shared, event: Event) {
     state.listeners.retain(|listener| listener.send(event.clone()).is_ok());
 }
 
-/// The stream has closed. Without a last word of the session, its error output says why.
-fn finish(shared: &Shared) {
+/// Waits for the end of a process. `None` when it takes longer. Others can ask at the same time.
+fn exit_status(child: &Mutex<Child>, time: Duration) -> Option<ExitStatus> {
+    let end = Instant::now() + time;
+    loop {
+        let now = child.lock().unwrap_or_else(PoisonError::into_inner).try_wait();
+        match now {
+            Ok(Some(status)) => return Some(status),
+            _ if Instant::now() >= end => return None,
+            _ => thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// What the system tells about a session that ended without a last word.
+fn silent_end(status: Option<ExitStatus>) -> String {
+    const TEXT: &str = "the session process ended without a message";
+    let Some(status) = status else { return TEXT.to_owned() };
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        const KILLED: i32 = 9;
+        let why = if signal == KILLED {
+            ": another program has killed it, or the computer had no memory left"
+        } else {
+            ""
+        };
+        return format!("{TEXT}, signal {signal}{why}");
+    }
+    match status.code() {
+        // Windows gives large numbers for faults, which everybody writes this way.
+        Some(code) if cfg!(windows) => format!("{TEXT}, exit code {code:#x}"),
+        Some(code) => format!("{TEXT}, exit code {code}"),
+        None => TEXT.to_owned(),
+    }
+}
+
+/// The stream has closed. Without a last word of the session, its error output or the system says why.
+fn finish(shared: &Shared, child: &Mutex<Child>) {
     if shared.state().reason.is_none() {
         let trace = String::from_utf8_lossy(&shared.state().stderr).trim().to_owned();
-        let trace =
-            if trace.is_empty() { "the session process ended without a message".to_owned() } else { trace };
+        let trace = if trace.is_empty() { silent_end(exit_status(child, LAST_WORD)) } else { trace };
         publish(shared, Event::Ended(ExitReason::Crashed { trace }));
     }
     let mut state = shared.state();
@@ -343,5 +373,30 @@ fn collect_errors(mut errors: impl Read, shared: &Shared) {
         tail.extend_from_slice(&part[..count]);
         let extra = tail.len().saturating_sub(STDERR_TAIL);
         tail.drain(..extra);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// How a session looks from outside whose program is this script.
+    fn end_of(script: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("session");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SessionOptions::new("/no/image", "/no/app.apk", folder.path().join("profile"));
+        Process::start(&program, options).unwrap_err().message
+    }
+
+    #[test]
+    fn a_silent_end_tells_its_signal_or_code() {
+        assert!(end_of("kill -9 $$").contains("signal 9: another program has killed it"));
+        assert!(end_of("kill -6 $$").ends_with("ended without a message, signal 6"));
+        assert!(end_of("exit 7").ends_with("ended without a message, exit code 7"));
+        assert!(end_of("echo the reason >&2; exit 7").ends_with("the reason"));
     }
 }
