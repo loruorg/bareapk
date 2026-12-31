@@ -10,7 +10,7 @@ use super::places::{self, Document};
 use super::{ui, work};
 use crate::java;
 use crate::services::provider::{
-    DOCUMENTS, Uri, create_document, document_id, document_path, fits_mime, mime_of,
+    DOCUMENTS, Uri, create_document, document_id, document_path, fits_mime, grant, mime_of,
 };
 
 const STORAGE: &str = "/storage/emulated/0";
@@ -339,6 +339,7 @@ impl State {
         env.call::<Ref>(data, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", (uri,))?;
         // The rights to read and to write, for good, and for a tree also for all that is in it.
         let flags = 1 | 2 | 0x40 | if tree { 0x80 } else { 0 };
+        grant(env, &java::string(env, uri)?.unwrap_or_default());
         env.call::<Ref>(data, "addFlags", "(I)Landroid/content/Intent;", (flags,))?;
         ui::finish(env, self.screen.get(env), data)
     }

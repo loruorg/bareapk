@@ -20,7 +20,6 @@ use bareapk_os::Fd;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
 
-use crate::app::InstalledApp;
 use crate::java;
 use crate::session::Session;
 pub(crate) use documents::{
@@ -60,8 +59,10 @@ fn covers(granted: &str, asked: &str) -> bool {
     asked.strip_prefix(granted).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn is_granted(env: &Env, uri: &Uri) -> bool {
-    env.vm().extension::<Granted>().0.lock().iter().any(|granted| covers(granted, &uri.text))
+/// If a person gave the app this address or one above it, now or in an earlier run.
+pub(crate) fn is_granted(env: &Env, address: &str) -> bool {
+    env.vm().extension::<Granted>().0.lock().iter().any(|granted| covers(granted, address))
+        || crate::services::grants::kept(env, |granted| covers(granted, address))
 }
 
 const INTERFACE: &str = "android/content/IContentProvider";
@@ -258,7 +259,7 @@ impl Transport {
         let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
         let may = is_from_shell()
             || crate::session::session(env).app.has_permission(needed)
-            || !writes && is_granted(env, uri);
+            || !writes && is_granted(env, &uri.text);
         if may {
             return Ok(());
         }
@@ -490,15 +491,6 @@ pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thr
     env.set_field(app, "uid", 1000)?;
     env.set_field(info, "applicationInfo", app)?;
     Ok(Some(info))
-}
-
-/// If the device has the provider of an address.
-pub(crate) fn has(env: &Env, session: &Session, address: &str) -> Result<bool, Thrown> {
-    let uri = Uri::parse(address);
-    let own = |app: &Arc<InstalledApp>| {
-        app.manifest.providers.iter().any(|p| p.authorities.contains(&uri.authority))
-    };
-    Ok(session.packages().iter().any(own) || system_info(env, &uri.authority)?.is_some())
 }
 
 /// `ContentProviderHolder` for an authority, or null when no provider has it.

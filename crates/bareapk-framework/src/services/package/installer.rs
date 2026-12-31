@@ -30,8 +30,9 @@ const INCOMPATIBLE: i32 = 7;
 const ANSWERED: i32 = -1;
 /// `PackageInstaller.EXTRA_*` begin with this.
 const EXTRA: &str = "android.content.pm.extra.";
-/// `PackageInstaller.SessionParams.MODE_FULL_INSTALL`.
+/// `PackageInstaller.SessionParams.MODE_*`.
 const FULL: i32 = 1;
+const INHERIT: i32 = 2;
 
 /// A session of the installer.
 struct Draft {
@@ -39,6 +40,10 @@ struct Draft {
     /// What the app says that it installs.
     package: Option<String>,
     mode: i32,
+    /// `PackageInstaller.SessionParams` as the app gave them.
+    params: Arc<Global>,
+    /// In milliseconds since 1970.
+    since: i64,
     /// `IIntentSender` that hears how it ends.
     status: Option<Arc<Global>>,
     /// The files, once they are checked.
@@ -227,6 +232,10 @@ pub(crate) fn refuse(env: &Env, id: i32) -> Result<(), Thrown> {
 }
 
 fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
+    let mode = env.field(params, "mode")?;
+    if ![FULL, INHERIT].contains(&mode) {
+        return Err(env.throw_argument(&format!("Invalid install mode: {mode}")));
+    }
     let drafts = drafts(env);
     let id = drafts.last.fetch_add(1, Ordering::Relaxed) + 1;
     // One of the last run can be there still.
@@ -237,8 +246,9 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
         let _ = env.vm().os().mkdirat(AT_FDCWD, &path, 0o700);
     }
     let package = java::text_field(env, params, "appPackageName")?;
-    let mode = env.field(params, "mode")?;
-    drafts.list.lock().push(Draft { id, package, mode, status: None, prepared: None });
+    let params = Arc::new(env.global(java::copy(env, params)?));
+    let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
+    drafts.list.lock().push(Draft { id, package, mode, params, since, status: None, prepared: None });
     Ok(id)
 }
 
@@ -300,17 +310,52 @@ fn info(env: &Env, session: &Session, id: i32) -> Result<Ref, Thrown> {
     let found = {
         let drafts = drafts(env);
         let list = drafts.list.lock();
-        list.iter().find(|d| d.id == id).map(|d| (d.package.clone(), d.mode, d.status.is_some()))
+        let is_committed = |d: &Draft| d.status.is_some();
+        list.iter().find(|d| d.id == id).map(|d| (d.params.clone(), d.since, is_committed(d)))
     };
-    let Some((package, mode, is_committed)) = found else { return Ok(Ref::NULL) };
+    let Some((params, since, is_committed)) = found else { return Ok(Ref::NULL) };
+    let params = params.get(env);
     let out = env.new_object("android/content/pm/PackageInstaller$SessionInfo", "()V", ())?;
+    // Both classes have these.
+    for name in [
+        "autoRevokePermissionsMode",
+        "installFlags",
+        "installLocation",
+        "installReason",
+        "installScenario",
+        "mode",
+        "originatingUid",
+        "packageSource",
+        "requireUserAction",
+        "rollbackDataPolicy",
+    ] {
+        java::set_known(env, out, name, env.field::<i32>(params, name)?)?;
+    }
+    for name in
+        ["appIcon", "appLabel", "appPackageName", "originatingUri", "referrerUri", "whitelistedRestrictedPermissions"]
+    {
+        java::set_known(env, out, name, env.field::<Ref>(params, name)?)?;
+    }
+    for name in ["isMultiPackage", "isStaged"] {
+        java::set_known(env, out, name, env.field::<bool>(params, name)?)?;
+    }
+    env.set_field(out, "sizeBytes", env.field::<i64>(params, "sizeBytes")?)?;
     env.set_field(out, "sessionId", id)?;
-    env.set_field(out, "mode", mode)?;
+    env.set_field(out, "parentSessionId", -1)?;
+    java::set_known(env, out, "installerUid", env.vm().os().getuid() as i32)?;
+    for name in ["createdMillis", "updatedMillis"] {
+        java::set_known(env, out, name, since)?;
+    }
     env.set_field(out, "active", true)?;
     java::set_known(env, out, "isCommitted", is_committed)?;
     java::set_text(env, out, "installerPackageName", Some(session.app.package()))?;
-    java::set_text(env, out, "appPackageName", package.as_deref())?;
     Ok(out)
+}
+
+/// The app gives a session another icon or name.
+fn describe(env: &Env, id: i32, field: &str, value: Ref) -> Result<(), Thrown> {
+    let params = drafts(env).list.lock().iter().find(|d| d.id == id).map(|d| d.params.clone());
+    params.map_or(Ok(()), |params| env.set_field(params.get(env), field, value))
 }
 
 fn infos(s: &I, env: &Env) -> Result<Ref, Thrown> {
@@ -330,8 +375,8 @@ pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
         .method("getMySessions", infos)
         .method("getStagedSessions", |_: &I, env: &Env| java::empty_slice(env))
         .method("abandonSession", |s: &I, env: &Env, id: i32| remove(env, s, id))
-        .method("updateSessionAppIcon", |_: &I, _: &Env| {})
-        .method("updateSessionAppLabel", |_: &I, _: &Env| {})
+        .method("updateSessionAppIcon", |_: &I, env: &Env, id: i32, icon: Ref| describe(env, id, "appIcon", icon))
+        .method("updateSessionAppLabel", |_: &I, env: &Env, id: i32, label: Ref| describe(env, id, "appLabel", label))
         .method("registerCallback", |_: &I, _: &Env| {})
         .method("unregisterCallback", |_: &I, _: &Env| {})
         .build(env)?;

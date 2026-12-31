@@ -213,14 +213,11 @@ impl ActivityManager {
         broadcasts(env).register(env, receiver, filter, broadcasts::Wish { permission, flags })
     }
 
-    /// If somebody may use an address. The app may use its own ones and those that the providers of the system have.
+    /// If a user has the right to an address because somebody gave it. That an address is the app's own does not count.
     fn check_address(&self, env: &Env, address: Ref, _pid: i32, uid: i32) -> Result<i32, Thrown> {
         let text = java::string(env, address)?.unwrap_or_default();
-        Ok(if uid == 0 || uid == 1000 || provider::has(env, &self.session, &text)? {
-            GRANTED
-        } else {
-            DENIED
-        })
+        let own = env.vm().os().getuid() as i32;
+        Ok(if uid == 0 || uid == own && provider::is_granted(env, &text) { GRANTED } else { DENIED })
     }
 
     fn check_addresses(&self, env: &Env, all: Ref, pid: i32, uid: i32) -> Result<Ref, Thrown> {
