@@ -635,4 +635,27 @@ public abstract class Actions {
         Map<String, Object> arguments = new LinkedHashMap<>();
         act("resume", arguments);
     }
+
+    /** Optional arguments of {@code showWindow}. */
+    public static final class ShowWindowOptions {
+        final Map<String, Object> values = new LinkedHashMap<>();
+
+        /** XDG activation token of the window that the user works with. Wayland needs it, the other systems do not. */
+        public ShowWindowOptions activationToken(String activationToken) {
+            values.put("activation_token", activationToken);
+            return this;
+        }
+    }
+
+    /** Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front. */
+    public void showWindow() {
+        showWindow(new ShowWindowOptions());
+    }
+
+    /** Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front. */
+    public void showWindow(ShowWindowOptions options) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.putAll(options.values);
+        act("show_window", arguments);
+    }
 }

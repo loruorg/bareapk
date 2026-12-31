@@ -3,6 +3,8 @@
 use std::iter::once;
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::thread::sleep;
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -15,15 +17,20 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, HWND_TOPMOST, IsWindowVisible, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetForegroundWindow, GetSystemMetrics,
+    GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, PostMessageW, SC_MINIMIZE, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 
-use crate::{Desk, Picture, Window};
+use crate::{Away, Desk, Picture, Window};
 
 /// In `wparam` of a mouse message: the left button is down.
 const LEFT_IS_DOWN: usize = 1;
+/// How long a key is down. Windows makes the letter only when the program has seen the key, and it has to come before the key
+/// goes up.
+const PRESS: Duration = Duration::from_millis(60);
 /// In `lparam` of a key message: the key was down before, and now goes up.
 const GOES_UP: isize = 0xc000_0000;
 
@@ -44,7 +51,40 @@ impl Desktop {
         }
         // SAFETY: the handle is open, and nobody uses it after this.
         unsafe { CloseDesktop(desktop) };
+        if !shows_windows() {
+            return Err("a page of the system covers the desktop".to_owned());
+        }
         Ok(Box::new(Self))
+    }
+}
+
+/// Whether a window can be seen. The first pages after an installation of Windows lie above everything.
+fn shows_windows() -> bool {
+    let class: Vec<u16> = "BUTTON".encode_utf16().chain(once(0)).collect();
+    let look = WS_POPUP | WS_VISIBLE;
+    let above = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    // SAFETY: the name of the class ends with a zero, and the window is used only until its end.
+    unsafe {
+        let middle = POINT { x: GetSystemMetrics(SM_CXSCREEN) / 2, y: GetSystemMetrics(SM_CYSCREEN) / 2 };
+        let (x, y) = (middle.x - 20, middle.y - 20);
+        let (nobody, no_data) = (null_mut(), null());
+        let own = CreateWindowExW(
+            above,
+            class.as_ptr(),
+            null(),
+            look,
+            x,
+            y,
+            40,
+            40,
+            nobody,
+            null_mut(),
+            null_mut(),
+            no_data,
+        );
+        let highest = WindowFromPoint(middle);
+        DestroyWindow(own);
+        !own.is_null() && highest == own
     }
 }
 
@@ -132,7 +172,9 @@ impl Shown {
         let place = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) };
         let once = 1 | (place as isize) << 16;
         self.post(WM_KEYDOWN, key.into(), once);
+        sleep(PRESS);
         self.post(WM_KEYUP, key.into(), once | GOES_UP);
+        sleep(PRESS);
     }
 }
 
@@ -175,6 +217,16 @@ impl Window for Shown {
         // The corner of the screen has room for all of it.
         // SAFETY: it takes only values.
         unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, SWP_NOACTIVATE) };
+    }
+
+    fn put_away(&self) -> Away {
+        self.post(WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        Away::Minimized
+    }
+
+    fn is_in_front(&self) -> bool {
+        // SAFETY: they take only values, and a handle that is not valid gives an answer too.
+        unsafe { GetForegroundWindow() == self.0 && IsIconic(self.0) == 0 }
     }
 
     fn close(&self) {
