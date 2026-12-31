@@ -2,7 +2,8 @@
 import Home from "../../components/Home.astro";
 
 // Only the development server has this page.
-export const getStaticPaths = () => (import.meta.env.DEV ? [{ params: { name: "demo" } }] : []);
+export const getStaticPaths = () =>
+  import.meta.env.DEV ? [{ params: { name: "demo" } }, { params: { name: "engine" } }] : [];
 ---
 
-<Home mode="stand-in" />
+<Home mode={Astro.params.name === "demo" ? "stand-in" : "engine"} />

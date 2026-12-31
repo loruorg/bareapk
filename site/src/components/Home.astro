@@ -2,6 +2,7 @@
 import mp4 from "../assets/shots/cube.mp4?url";
 import webm from "../assets/shots/cube.webm?url";
 import still from "../assets/shots/cube.webp";
+import menu from "../assets/shots/menu.webp";
 import results from "../data/apps.json";
 import { summary } from "../data/compatibility";
 import { cube } from "../data/cube";
@@ -59,7 +60,7 @@ const schema = [
       </div>
     </div>
     <Stage name={cube.name} icon={icon(cube.id).src}>
-      <video id="recording" poster={still.src} width="720" height="1360" muted loop playsinline preload="none" aria-label={`Recording: somebody turns, scrambles and solves a cube in ${cube.name}`}>
+      <video id="recording" poster={(mode === "engine" ? menu : still).src} width="720" height="1360" muted loop playsinline preload="none" aria-label={`Recording: somebody turns, scrambles and solves a cube in ${cube.name}`}>
         <source src={webm} type="video/webm; codecs=av01.0.05M.08" />
         <source src={mp4} type="video/mp4" />
       </video>
@@ -244,16 +245,13 @@ const schema = [
     padding-bottom: 3rem !important;
     overflow: clip;
   }
-  /* The whole phone fits into the first view. */
-  @media (min-width: 60.01rem) and (max-height: 57rem) {
+  /* The whole phone fits into the first view: what the header, the headline and the space around the phone leave of the height. */
+  @media (min-width: 60.01rem) {
     .hero {
-      --k: 0.86;
+      --k: clamp(0.66, tan(atan2(100svh - 10rem - clamp(2.5rem, 5.55vw, 6.4rem), 748px)), 1.05);
     }
   }
-  @media (min-width: 60.01rem) and (max-height: 52rem) {
-    .hero {
-      --k: 0.76;
-    }
+  @media (min-width: 60.01rem) and (max-height: 50rem) {
     .pitch {
       padding-top: 3rem;
     }
