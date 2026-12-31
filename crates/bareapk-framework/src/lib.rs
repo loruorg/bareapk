@@ -42,6 +42,7 @@ pub use bareapk_os::wait_for_saves;
 pub use engine::again::App;
 pub use engine::{Runtime, Settings};
 pub use image::{FORMAT as IMAGE_FORMAT, RULES as IMAGE_RULES};
+pub use made::forget;
 pub use start::{Addresses, USES_START_IMAGE, make_app_image, make_start_image, survey_start_image};
 
 /// Adds the natives of the framework to a runtime that has not started yet.

@@ -15,7 +15,7 @@ use bareapk_control::{
     FromController, FromSession, Payload, Receiver, Reply, Request, Sender, SessionOptions,
 };
 
-use crate::window;
+use crate::{lock::Lock, window};
 
 /// Starts an engine. `bareapk_framework::start` is the real one.
 pub type StartEngine = fn(SessionOptions, Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure>;
@@ -101,18 +101,22 @@ where
         end,
     });
     let session = Session { receiver, controller: Arc::clone(&controller), ended };
-    let window = options.window;
-    let result = match bad_frames {
+    let ready = match bad_frames {
         Some(error) => {
             Err(Failure::new(FailureKind::InvalidRequest, format!("cannot open the screen file: {error}")))
         }
-        None if window => {
+        // Before anything else looks into the profile.
+        None => Lock::take(&options.profile).map(Lock::keep),
+    };
+    let result = ready.and_then(|()| {
+        if options.window {
             let run =
                 Box::new(move |options, host, opened: Opened| session.run(options, host, start, opened));
             window::run(*options, controller.clone(), run)
+        } else {
+            session.run(*options, controller.clone(), start, Box::new(|_| Ok(())))
         }
-        None => session.run(*options, controller.clone(), start, Box::new(|_| Ok(()))),
-    };
+    });
     if let Err(failure) = &result
         && !controller.ready.load(Ordering::Acquire)
     {
@@ -264,6 +268,8 @@ pub fn run_here(
     start: StartEngine,
     events: impl Fn(Event, &Running) + Send + Sync + 'static,
 ) -> Result<ExitReason, Failure> {
+    // A start that fails gives the profile back, because the caller can start the app again in another process.
+    let lock = Lock::take(&options.profile)?;
     let (end, ended) = mpsc::channel();
     let (tell, reason) = mpsc::channel();
     let running = Running::default();
@@ -285,5 +291,6 @@ pub fn run_here(
     } else {
         run(options, host, Box::new(|_| Ok(())))?;
     }
+    lock.keep();
     Ok(reason.try_recv().unwrap_or(ExitReason::Stopped))
 }

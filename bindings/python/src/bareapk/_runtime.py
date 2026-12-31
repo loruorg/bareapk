@@ -5,7 +5,7 @@ import os
 from typing import Any, Iterator, List, Mapping, Optional, Union
 
 from ._driver import Driver, find_program
-from ._generated import Actions, start_options
+from ._generated import Actions, Methods, OnEvent, start_options
 
 
 class App(Actions):
@@ -43,7 +43,7 @@ class App(Actions):
             self.stop()
 
 
-class Runtime:
+class Runtime(Methods):
     """Starts apps. Leaving its ``with`` block stops all of them."""
 
     def __init__(
@@ -70,6 +70,10 @@ class Runtime:
         """Starts an app and returns when it answers. The options are those of ``start_options``."""
         path = os.path.abspath(os.fspath(apk))
         return App(self._driver, self._driver.ask("start", start_options(path, **options))["id"])
+
+    def _ask(self, method: str, arguments: Mapping[str, Any], on_event: Optional[OnEvent] = None) -> Any:
+        given = {name: value for name, value in arguments.items() if value is not None}
+        return self._driver.ask(method, given, on_event)
 
     def close(self) -> None:
         """Stops all apps."""
