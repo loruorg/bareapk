@@ -380,6 +380,30 @@ fn calls_after_a_tap_have_their_answers() {
     }
 }
 
+/// An app hears of an error and goes on at once, before the page with the words of the error is there.
+#[test]
+fn an_error_leaves_the_next_page_alone() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for n in 0..10 {
+        s.page.load(Load::Url { url: format!("https://gone.test/{n}"), headers: Vec::new() });
+        s.wait(&format!("error https://gone.test/{n}"));
+        s.page.load(Load::Url { url: format!("data:text/html,<title>t{n}</title><p id=x>{n}"), headers: Vec::new() });
+        s.wait("finished data:text/html");
+        assert_eq!(s.evaluate("x.textContent"), format!("\"{n}\""));
+    }
+}
+
+/// A page that has just come takes no gesture yet.
+#[test]
+fn a_new_page_can_be_zoomed() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for _ in 0..5 {
+        s.show("<meta name=viewport content='width=device-width'><p>zoom");
+        s.page.zoom_by(2.0, None);
+        s.until("Math.round(visualViewport.scale * 10)", "20");
+    }
+}
+
 /// The browser knows no addresses of content providers.
 #[test]
 fn a_provider_can_give_a_page() {

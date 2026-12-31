@@ -77,6 +77,8 @@ pub(super) struct State {
     /// The name by which scripts of the embedder reach `objects.js`.
     pub key: String,
     pub trips: Trips,
+    /// The name of the last load of a document that the browser has begun. Older browsers do not tell it.
+    pub started: Option<String>,
     /// A document from memory that is on its way.
     pub arriving: Option<Document>,
     /// Documents from memory, by their entry in the history.

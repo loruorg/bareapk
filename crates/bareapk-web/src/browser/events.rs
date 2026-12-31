@@ -307,6 +307,9 @@ impl Core {
                 drop(state);
                 self.go_on();
             }
+            "Page.frameStartedNavigating" if is_main && text("navigationType") == "differentDocument" => {
+                self.state.lock().started = Some(text("loaderId").to_owned());
+            }
             "Page.frameNavigated" => self.navigated(&place, &value["frame"]),
             "Page.navigatedWithinDocument" if is_main => {
                 let url = text("url").to_owned();
@@ -401,8 +404,10 @@ impl Core {
             if let Some(trip) = state.trips.arrived(failed_url.unwrap_or(&url)) {
                 state.arriving = trip.document;
             }
-            // The embedder may have ordered another document already.
-            if state.trips.is_empty() {
+            // The embedder may have ordered another document already, and the browser may be on its way to that.
+            let is_last = state.trips.is_empty()
+                && state.started.as_deref().is_none_or(|started| Some(started) == frame["loaderId"].as_str());
+            if is_last {
                 state.pending = None;
             }
             state.asked_by_proxy.clear();
@@ -423,7 +428,9 @@ impl Core {
             let started = Event::Started { url: url.clone() };
             let then =
                 if state.is_error { vec![visited] } else { vec![started, visited, Event::Progress(30)] };
-            (then, state.is_error.then(|| std::mem::take(&mut state.error)))
+            let why = state.is_error.then(|| std::mem::take(&mut state.error));
+            // Words for this page would come into the next one.
+            (then, why.filter(|_| is_last))
         };
         self.hold(then);
         self.greet_document(place);

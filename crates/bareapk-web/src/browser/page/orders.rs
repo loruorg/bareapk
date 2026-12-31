@@ -11,6 +11,8 @@ use super::super::{events, requests};
 use super::{Core, State};
 use crate::page::*;
 
+const SCALE: &str = "visualViewport.scale";
+
 impl Core {
     /// Loads the pictures that the settings allow only now. Apps let the words of a page come first in this way.
     fn load_kept_back(&self) {
@@ -184,7 +186,21 @@ impl Page for Core {
             let (x, y) = around.unwrap_or((size.width as f32 / 2.0, size.height as f32 / 2.0));
             let params = json!({ "x": x / density, "y": y / density, "scaleFactor": factor,
                 "relativeSpeed": 8000, "gestureSourceType": "touch" });
-            place.send("Input.synthesizePinchGesture", params);
+            let (weak, place) = (me.me.clone(), place.clone());
+            me.ask_agent(SCALE.into(), move |before| {
+                let next = place.clone();
+                place.ask("Input.synthesizePinchGesture", params, move |_| {
+                    let Some(me) = weak.upgrade() else { return };
+                    me.ask_agent(SCALE.into(), move |after| {
+                        let (Some(before), Some(after)) = (before.as_f64(), after.as_f64()) else { return };
+                        // A page that has just come takes no gesture yet.
+                        if (after - before).abs() < 0.001 {
+                            let scale = json!({ "pageScaleFactor": before * f64::from(factor) });
+                            next.send("Emulation.setPageScaleFactor", scale);
+                        }
+                    });
+                });
+            });
         });
     }
 

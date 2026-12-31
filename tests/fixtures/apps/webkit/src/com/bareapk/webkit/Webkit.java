@@ -573,7 +573,7 @@ public final class Webkit extends Activity {
     private void server() {
         java.net.ServerSocket server;
         try {
-            server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("localhost"));
+            server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress());
         } catch (java.io.IOException e) {
             say("no server " + e);
             next();
