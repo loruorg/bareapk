@@ -1,22 +1,22 @@
 ---
 import { Code } from "astro:components";
+import mp4 from "../assets/shots/cube.mp4?url";
+import webm from "../assets/shots/cube.webm?url";
+import still from "../assets/shots/cube.webp";
+import Desk from "../components/Desk.astro";
+import Script from "../components/Script.astro";
 import Stage from "../components/Stage.astro";
+import Wall from "../components/Wall.astro";
+import results from "../data/apps.json";
 import { summary } from "../data/compatibility";
+import { cube } from "../data/cube";
+import { icon } from "../data/shots";
 import { site } from "../data/site";
 import Base from "../layouts/Base.astro";
 
 const install = `npm install -g bareapk
 bareapk setup
 bareapk run app.apk`;
-
-const script = `import { Runtime } from "bareapk";
-
-const runtime = new Runtime();
-const app = await runtime.start("notes.apk");
-await app.tap("text=New note");
-await app.typeText("Buy guavas");
-const png = await app.screenshot();
-await runtime.close();`;
 
 const schema = [
   {
@@ -45,10 +45,26 @@ const schema = [
         BareAPK opens an APK as a normal program on macOS, Windows and Linux. There is no emulator, no virtual machine and
         no phone to boot.
       </p>
-      <div class="code"><Code code={install} lang="sh" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} /></div>
-      <a class="button" href="/docs/install">Install it</a>
+      <p class="about">
+        In the window is a recording of <a href={cube.source}>{cube.name} {cube.version}</a>, an open source puzzle, running
+        in BareAPK on Linux.
+      </p>
+      <div class="controls" hidden>
+        <button class="plain" type="button" id="toggle">Take the phone off</button>
+        <button class="plain" type="button" id="pause">Pause the recording</button>
+      </div>
     </div>
-    <Stage />
+    <Stage name={cube.name} icon={icon(cube.id).src}>
+      <video id="recording" poster={still.src} width="720" height="1360" muted loop playsinline preload="none" aria-label={`Recording: somebody turns, scrambles and solves a cube in ${cube.name}`}>
+        <source src={webm} type="video/webm; codecs=av01.0.05M.08" />
+        <source src={mp4} type="video/mp4" />
+      </video>
+      <Fragment slot="side">
+        <h2>Install it</h2>
+        <div class="code"><Code code={install} lang="sh" theme="css-variables" /></div>
+        <a class="button" href="/docs/install">All ways to install</a>
+      </Fragment>
+    </Stage>
   </section>
 
   <section class="how">
@@ -61,41 +77,47 @@ const schema = [
       </p>
       <p>
         Each app has its own process and its own data folder, so ten apps are ten programs. When one stops, the others keep
-        running. App libraries built for arm64 run directly on arm64 computers and are translated on x86-64.
+        running. App libraries built for arm64 run directly on arm64 computers and are translated on x86-64. On a{" "}
+        {results.numbers.machine}, half of the tested apps show their first picture within {results.numbers.later_ms} ms.
       </p>
     </div>
+    <Desk />
   </section>
 
   <section class="use">
     <div class="columns">
-      <div class="words">
-        <h2>Use an app from code</h2>
-        <p>
-          Find a view by its text, tap it, type, and take a screenshot. The same functions are in{" "}
-          <a href="/docs/languages">nine languages</a>, in an <a href="/docs/http-api">HTTP API</a> and in an{" "}
-          <a href="/docs/mcp">MCP server</a> for AI clients. Android Studio connects through <a href="/docs/adb">adb</a>.
-        </p>
-      </div>
-      <div class="code"><Code code={script} lang="js" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} /></div>
+      <h2>Use an app from code</h2>
+      <p>
+        Find a view by its text, tap it, type, and take a screenshot. The same functions are in{" "}
+        <a href="/docs/languages">nine languages</a>, in an <a href="/docs/http-api">HTTP API</a> and in an{" "}
+        <a href="/docs/mcp">MCP server</a> for AI clients. Android Studio connects through <a href="/docs/adb">adb</a>.
+      </p>
     </div>
+    <Script />
   </section>
 
   <section class="works">
-    <h2>What works today</h2>
-    <p>
-      {summary} Apps that need Google Play services or Play Integrity do not work. The version is {site.version}, and its commands and
-      interfaces can still change.
-    </p>
-    <a class="button" href="/compatibility">See the tested apps</a>
+    <div class="columns">
+      <h2>What works today</h2>
+      <div class="words">
+        <p>
+          {summary} Apps that need Google Play services or Play Integrity do not work. The version is {site.version}, and its
+          commands and interfaces can still change.
+        </p>
+        <a class="button" href="/compatibility">See the tested apps</a>
+      </div>
+    </div>
+    <Wall />
   </section>
 </Base>
 
 <style>
   .hero {
+    --k: 0.92;
     position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 25rem) minmax(0, 1fr);
-    gap: 0 2rem;
+    grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+    gap: 0 clamp(2rem, 6vw, 6.5rem);
     padding: 0 var(--gutter);
     overflow: clip;
   }
@@ -106,33 +128,46 @@ const schema = [
   }
   .pitch {
     display: grid;
-    align-content: center;
+    align-content: start;
     justify-items: start;
-    gap: 1.6rem;
-    padding-bottom: 3rem;
+    gap: 1.5rem;
+    padding-top: 4.25rem;
   }
   .pitch p {
-    max-width: 30ch;
     font-size: clamp(1.15rem, 1.5vw, 1.35rem);
     line-height: 1.45;
   }
-  .code {
-    max-width: 100%;
+  .pitch .about {
+    font-size: 1.0625rem;
+    line-height: 1.5;
   }
-  .code :global(pre) {
-    overflow-x: auto;
-    padding: 1.25rem 1.4rem;
-    border-radius: 1.1rem;
-    background: var(--code) !important;
-    font-size: 1rem;
-    line-height: 1.7;
+  .controls {
+    display: grid;
+    justify-items: start;
+  }
+  .controls[hidden] {
+    display: none;
+  }
+  .hero h2 {
+    margin-bottom: 1rem;
+    font-size: 1.75rem;
+  }
+  .hero .code {
+    max-width: 21rem;
+    margin-bottom: 1.25rem;
+  }
+  section:not(.hero) {
+    padding: clamp(5rem, 10vw, 8.5rem) var(--gutter);
   }
   .how {
-    padding: clamp(5rem, 11vw, 9rem) var(--gutter);
     background: var(--ground-2);
     color: var(--ink-2);
+    overflow: clip;
   }
-  h2 {
+  .how .columns {
+    margin: 2.5rem 0 4.5rem;
+  }
+  section:not(.hero) h2 {
     max-width: 14ch;
     font-size: clamp(2.4rem, 5.4vw, 4.5rem);
   }
@@ -140,39 +175,47 @@ const schema = [
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
     gap: 1.75rem 4rem;
-    max-width: 68rem;
     font-size: 1.25rem;
   }
-  .how .columns {
-    margin-top: 2.5rem;
+  .columns p {
+    max-width: 52ch;
   }
   .use {
-    padding: clamp(5rem, 11vw, 9rem) var(--gutter) 0;
-  }
-  .use .columns {
-    align-items: center;
-    max-width: none;
-    gap: 2.5rem 5rem;
+    padding-bottom: 0 !important;
   }
   .words {
     display: grid;
-    gap: 1.75rem;
-  }
-  .words p,
-  .works p {
-    max-width: 46ch;
-  }
-  .works {
-    display: grid;
     justify-items: start;
     gap: 1.75rem;
-    padding: clamp(5rem, 11vw, 9rem) var(--gutter) 3rem;
-    font-size: 1.25rem;
+  }
+  .works .columns {
+    margin-bottom: 4rem;
+  }
+  .works {
+    padding-bottom: 3rem !important;
+    overflow: clip;
+  }
+  /* The whole phone fits into the first view. */
+  @media (min-width: 60.01rem) and (max-height: 57rem) {
+    .hero {
+      --k: 0.86;
+    }
+  }
+  @media (min-width: 60.01rem) and (max-height: 52rem) {
+    .hero {
+      --k: 0.76;
+    }
+    .pitch {
+      padding-top: 3rem;
+    }
   }
   @media (max-width: 60rem) {
     .hero {
+      --k: 0.8;
       grid-template-columns: minmax(0, 1fr);
-      gap: 2rem;
+    }
+    .pitch {
+      padding-top: 1.75rem;
     }
   }
 </style>

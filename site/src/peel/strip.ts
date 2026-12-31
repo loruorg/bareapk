@@ -4,7 +4,7 @@ export const BANDS = 6;
 /** The first and the last turn are wedges, so one more turn than bands. */
 export const TURNS = BANDS + 1;
 /** Part of a turn in which the knife is on the front. In the rest it goes back behind the phone. */
-const FRONT = 0.82;
+const FRONT = 0.78;
 
 export interface Knife {
   /** Number of the band that is cut, from 0. */
@@ -31,6 +31,8 @@ export interface Colors {
   inner: string;
   /** Shade of the inner side. */
   juice: string;
+  /** Shade of the outer side. */
+  shade: string;
 }
 
 export interface Strip {
@@ -40,6 +42,11 @@ export interface Strip {
   inner: HTMLCanvasElement;
   outerShade: HTMLCanvasElement;
   innerShade: HTMLCanvasElement;
+  /** Color of the cut. */
+  flesh: string;
+  /** Colors of the two shades. */
+  shade: string;
+  juice: string;
   /** Pixels of these pictures for one CSS pixel. */
   scale: number;
 }
@@ -59,7 +66,8 @@ async function picture(skin: SVGSVGElement, colors: Colors, width: number, heigh
   copy.setAttribute("width", String(width));
   copy.setAttribute("height", String(height));
   const { body, screen, a, b, c, glyph } = colors;
-  for (const [name, value] of Object.entries({ body, screen, a, b, c, glyph })) copy.style.setProperty(`--${name}`, value);
+  for (const [name, value] of Object.entries({ body, screen, a, b, c, glyph }))
+    copy.style.setProperty(`--${name}`, value);
   const image = new Image();
   image.src = `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
   await image.decode();
@@ -99,13 +107,33 @@ export async function cut(
     return layer.canvas;
   };
   const inner = flat(colors.inner);
-  const outerShade = flat("#04140f");
+  const outerShade = flat(colors.shade);
   const innerShade = flat(colors.juice);
-  // The flesh shows at both cut edges.
+  // Each turn lies under the one above it: a soft shadow at its upper edge, and the flesh at the lower cut.
+  const shadow = outer.context.createLinearGradient(0, 0, 0, outer.canvas.height * 0.3);
+  shadow.addColorStop(0, "#000");
+  shadow.addColorStop(1, "#0000");
+  outer.context.globalCompositeOperation = "source-over";
+  const soft = make(outer.canvas.width, outer.canvas.height);
+  soft.context.fillStyle = shadow;
+  soft.context.fillRect(0, 0, soft.canvas.width, soft.canvas.height);
+  soft.context.globalCompositeOperation = "source-in";
+  soft.context.drawImage(outerShade, 0, 0);
+  outer.context.globalAlpha = 0.42;
+  outer.context.drawImage(soft.canvas, 0, 0);
+  outer.context.globalAlpha = 1;
   outer.context.globalCompositeOperation = "source-atop";
-  outer.context.fillStyle = colors.inner;
-  const rim = 2.5 * scale;
-  outer.context.fillRect(0, 0, outer.canvas.width, rim);
-  outer.context.fillRect(0, outer.canvas.height - rim, outer.canvas.width, rim);
-  return { phone: phone.canvas, outer: outer.canvas, inner, outerShade, innerShade, scale };
+  outer.context.fillStyle = colors.juice;
+  outer.context.fillRect(0, outer.canvas.height - 1.8 * scale, outer.canvas.width, 1.8 * scale);
+  return {
+    phone: phone.canvas,
+    outer: outer.canvas,
+    inner,
+    outerShade,
+    innerShade,
+    flesh: colors.inner,
+    shade: colors.shade,
+    juice: colors.juice,
+    scale,
+  };
 }

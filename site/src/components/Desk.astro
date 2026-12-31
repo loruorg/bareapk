@@ -1,0 +1,111 @@
+---
+import { desk } from "../data/shots";
+import AppWindow from "./AppWindow.astro";
+
+const count = desk.length;
+---
+
+<div class="desk" id="desk">
+  <div class="area">
+    {
+      desk.map(({ name, icon, picture, film }, index) => (
+        <div class="spot" style={`--i: ${index}; --row: ${Math.floor(index / 5)}; --place: ${index % 5}; --drop: ${[0, 3, 1, 4, 0.5][index % 5]}`}>
+          <AppWindow name={name} icon={icon.src} closable>
+            {film ? (
+              <video poster={picture.src} width={picture.width} height={picture.height} muted loop playsinline preload="none" aria-label={`Recording of ${name} in BareAPK`}>
+                <source src={film.webm} type="video/webm; codecs=av01.0.04M.08" />
+                <source src={film.mp4} type="video/mp4" />
+              </video>
+            ) : (
+              <img src={picture.src} width={picture.width} height={picture.height} loading="lazy" decoding="async" draggable="false" alt={`${name} in BareAPK`} />
+            )}
+          </AppWindow>
+        </div>
+      ))
+    }
+  </div>
+  <div class="count" hidden>
+    <p role="status">{count} windows, {count} programs. Close one, and the others go on.</p>
+    <button class="button again" type="button" hidden>Open them again</button>
+    <button class="plain pause" type="button">Pause the recordings</button>
+  </div>
+</div>
+
+<style>
+  .area {
+    --k: 0.56;
+    --step: calc((100% - 360px * var(--k)) / 9);
+    position: relative;
+    height: calc(720px * var(--k) + 9rem);
+  }
+  .spot {
+    position: absolute;
+    left: calc(var(--i) * var(--step));
+    top: calc(var(--drop) * 2.25rem);
+    width: calc(360px * var(--k));
+    height: calc(720px * var(--k));
+    touch-action: pan-y;
+  }
+  :global(.live) .spot {
+    cursor: grab;
+  }
+  :global(.live) .spot:active {
+    cursor: grabbing;
+  }
+  .spot:global(.closed) {
+    visibility: hidden;
+    opacity: 0;
+    scale: 0.96;
+    transition:
+      opacity 0.12s ease-out,
+      scale 0.12s ease-out,
+      visibility 0s 0.12s;
+  }
+  .count {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 2rem;
+    min-height: 3.25rem;
+    margin-top: 2rem;
+    font-size: 1.25rem;
+    font-weight: 650;
+  }
+  .count[hidden],
+  .count [hidden] {
+    display: none;
+  }
+  .count .plain {
+    margin-left: auto;
+    font-size: 1.125rem;
+  }
+  .count .button {
+    background: var(--ink-2);
+    color: var(--ground-2);
+  }
+  @media (max-width: 60rem) {
+    .area {
+      --k: 0.44;
+      height: calc(720px * var(--k) * 2 + 3.5rem);
+      --step: calc((100% - 360px * var(--k)) / 4);
+    }
+    .spot {
+      left: calc(var(--place) * var(--step));
+      top: calc(var(--row) * (720px * var(--k) + 0.75rem) + var(--drop) * 0.6rem);
+    }
+  }
+  @media (max-width: 40rem) {
+    .count .plain {
+      margin-left: 0;
+    }
+    .area {
+      --k: 0.36;
+    }
+  }
+</style>
+
+<script>
+  import { mountDesk } from "../desk";
+  const element = document.querySelector<HTMLElement>("#desk");
+  if (element) mountDesk(element);
+</script>

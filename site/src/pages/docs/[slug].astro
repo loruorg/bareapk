@@ -1,6 +1,7 @@
 ---
 import { type CollectionEntry, render } from "astro:content";
 import { docs } from "../../data/pages";
+import { site } from "../../data/site";
 import Base from "../../layouts/Base.astro";
 
 export async function getStaticPaths() {
@@ -13,59 +14,294 @@ interface Props {
   pages: CollectionEntry<"docs">[];
 }
 const { page, pages } = Astro.props;
-const { Content } = await render(page);
+const { Content, headings } = await render(page);
+const parts = headings.filter(({ depth }) => depth === 2);
+const at = pages.findIndex(({ id }) => id === page.id);
+const near = [pages[at - 1], pages[at + 1]];
 ---
 
 <Base title={`${page.data.title} - BareAPK docs`} description={page.data.description} reading markdown={`/docs/${page.id}.md`}>
   <div class="docs">
-    <nav aria-label="Documentation">
-      {pages.map(({ id, data }) => <a href={`/docs/${id}`} aria-current={id === page.id ? "page" : undefined}>{data.title}</a>)}
-    </nav>
+    <div class="menu">
+      <form role="search" hidden>
+        <input type="search" name="q" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" role="combobox" aria-expanded="false" aria-controls="found" aria-autocomplete="list" />
+        <kbd aria-hidden="true">/</kbd>
+        <div id="found" role="listbox" aria-label="Results" hidden></div>
+        <p role="status"></p>
+      </form>
+      <details class="pages" open>
+        <summary>All pages</summary>
+        <nav aria-label="Documentation">
+          {pages.map(({ id, data }) => <a href={`/docs/${id}`} aria-current={id === page.id ? "page" : undefined}>{data.title}</a>)}
+        </nav>
+      </details>
+    </div>
     <article class="text">
       <h1>{page.data.title}</h1>
       <Content />
+      <footer>
+        {near.map((other, index) => other && (
+          <a href={`/docs/${other.id}`} rel={index ? "next" : "prev"} class={index ? "next" : "before"}>
+            <span>{index ? "Next" : "Back"}</span>
+            {other.data.title}
+          </a>
+        ))}
+        <a class="source" href={`${site.repo}/edit/main/docs/${page.id}.md`}>Correct this page</a>
+      </footer>
     </article>
+    {parts.length > 1 && (
+      <nav class="parts" aria-label="On this page">
+        {parts.map(({ slug, text }) => <a href={`#${slug}`}>{text}</a>)}
+      </nav>
+    )}
   </div>
 </Base>
 
 <style>
   .docs {
     display: grid;
-    grid-template-columns: 13rem minmax(0, 46rem);
-    gap: 3rem 5rem;
+    grid-template-columns: 14rem minmax(0, 46rem) minmax(0, 12rem);
+    justify-content: space-between;
+    gap: 2.5rem 4rem;
     padding: 2rem var(--gutter) 5rem;
   }
-  nav {
+  .menu,
+  .parts {
     position: sticky;
-    top: 2rem;
+    top: 1.5rem;
+    align-self: start;
+    max-height: calc(100dvh - 3rem);
+  }
+  .menu {
+    z-index: 2;
+  }
+  form {
+    position: relative;
+    margin-bottom: 1.25rem;
+  }
+  input {
+    width: 100%;
+    height: 2.9rem;
+    padding: 0 2.5rem 0 1rem;
+    border: 0;
+    border-radius: 0.9rem;
+    background: var(--code);
+    color: inherit;
+    font: inherit;
+    font-size: 1.0625rem;
+    appearance: none;
+  }
+  input::placeholder {
+    color: inherit;
+    opacity: 0.78;
+  }
+  input::-webkit-search-cancel-button {
+    display: none;
+  }
+  input:focus-visible {
+    outline-offset: 0;
+    border-radius: 0.9rem;
+  }
+  kbd {
+    position: absolute;
+    top: 0.72rem;
+    right: 0.9rem;
+    font: 500 0.95rem/1.45rem var(--mono);
+    pointer-events: none;
+  }
+  input:focus + kbd {
+    display: none;
+  }
+  #found {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    left: 0;
+    width: min(32rem, calc(100vw - 2 * var(--gutter)));
+    max-height: min(32rem, 70dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.5rem;
+    border-radius: 1rem;
+    background: var(--ink);
+    color: var(--ground);
+    box-shadow: 0 24px 48px -18px rgb(4 20 15 / 0.55);
+  }
+  #found[hidden] {
+    display: none;
+  }
+  #found :global(a) {
     display: grid;
-    align-content: start;
-    height: max-content;
+    gap: 0.15rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 0.65rem;
+    text-decoration: none;
+    line-height: 1.35;
+  }
+  #found :global(a span) {
+    overflow: hidden;
+    font-size: 1rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #found :global(a[aria-selected="true"]),
+  #found :global(a:hover) {
+    background: var(--ground);
+    color: var(--ink);
+  }
+  form p:not(:empty) {
+    margin-top: 0.6rem;
+    font-size: 1rem;
+  }
+  summary {
+    display: none;
+  }
+  .pages nav {
+    display: grid;
     margin-left: -0.9rem;
   }
-  nav a {
-    padding: 0.45rem 0.9rem;
+  .pages nav a {
+    padding: 0.42rem 0.9rem;
     border-radius: 0.8rem;
     font-weight: 600;
     text-decoration: none;
   }
-  nav a:hover {
+  .pages nav a:hover {
     text-decoration: underline;
     text-decoration-thickness: 2px;
   }
-  nav a[aria-current] {
+  .pages nav a[aria-current] {
     background: var(--ink);
     color: var(--ground);
+  }
+  .parts {
+    display: grid;
+    gap: 0.1rem;
+    overflow-y: auto;
+    padding-top: 0.6rem;
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+  .parts a {
+    padding: 0.35rem 0;
+    text-decoration-color: transparent;
+  }
+  .parts a:hover,
+  .parts a.now {
+    text-decoration-color: currentcolor;
+  }
+  .parts a.now {
+    font-weight: 650;
+  }
+  article footer {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.5rem;
+    margin-top: 4.5rem;
+  }
+  article footer a {
+    font: 700 1.35rem/1.2 var(--display);
+    text-decoration: none;
+  }
+  article footer span {
+    display: block;
+    margin-bottom: 0.3rem;
+    font: 500 1rem/1.4 var(--text);
+  }
+  article footer a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+  }
+  article footer .next {
+    grid-column: 2;
+    text-align: right;
+  }
+  article footer .source {
+    grid-column: 1 / -1;
+    margin-top: 1rem;
+    font: 500 1rem/1.4 var(--text);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+  }
+  @media (max-width: 80rem) {
+    .docs {
+      grid-template-columns: 14rem minmax(0, 46rem);
+      justify-content: start;
+    }
+    .parts {
+      display: none;
+    }
   }
   @media (max-width: 56rem) {
     .docs {
       grid-template-columns: minmax(0, 1fr);
+      padding-top: 1rem;
     }
-    nav {
-      position: static;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.25rem;
+    .menu {
+      position: relative;
+      top: 0;
+      max-height: none;
+    }
+    kbd {
+      display: none;
+    }
+    summary {
+      display: list-item;
+      width: max-content;
+      min-height: 2.75rem;
+      font-weight: 650;
+      line-height: 2.75rem;
+      cursor: pointer;
     }
   }
 </style>
+
+<script>
+  import { mountSearch } from "../../search";
+
+  const form = document.querySelector<HTMLFormElement>(".menu form");
+  if (form) mountSearch(form);
+
+  // A phone shows the text first. Without this script the list of pages is open.
+  const pages = document.querySelector<HTMLDetailsElement>(".pages");
+  const narrow = matchMedia("(max-width: 56rem)");
+  const fold = () => {
+    if (pages) pages.open = !narrow.matches;
+  };
+  narrow.addEventListener("change", fold);
+  fold();
+
+  for (const pre of document.querySelectorAll<HTMLElement>("article pre")) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "copy";
+    button.textContent = "Copy";
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(pre.querySelector("code")?.innerText ?? "");
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Not copied";
+      }
+      setTimeout(() => {
+        button.textContent = "Copy";
+      }, 1600);
+    });
+    const box = document.createElement("div");
+    box.className = "copyable";
+    pre.replaceWith(box);
+    box.append(pre, button);
+  }
+
+  const links = new Map(
+    [...document.querySelectorAll<HTMLAnchorElement>(".parts a")].map((link) => [link.hash.slice(1), link]),
+  );
+  if (links.size) {
+    const titles = [...links.keys()].map((id) => document.getElementById(id)).filter((title) => title !== null);
+    const mark = () => {
+      const now = titles.findLast((title) => title.getBoundingClientRect().top < innerHeight * 0.3) ?? titles[0];
+      for (const [id, link] of links) link.classList.toggle("now", id === now?.id);
+    };
+    addEventListener("scroll", mark, { passive: true });
+    mark();
+  }
+</script>

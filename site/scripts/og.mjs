@@ -5,14 +5,21 @@ import { chromium } from "playwright-core";
 
 const base = process.argv[2] ?? "http://localhost:44351";
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, reducedMotion: "reduce" });
+const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: "light" });
 await page.goto(base);
 await page.addStyleTag({
-  content: `header, figcaption, .how, .use, .works, footer, .pitch p, .pitch .code, .pitch .button, astro-dev-toolbar { display: none !important }
-    .hero { height: 630px; padding: 0 4.5rem !important; grid-template-columns: 1.1fr 1fr !important }
-    h1 { font-size: 88px !important } .peel { --w: 14.2rem !important; translate: 1rem 0 }`,
+  content: `header, .side > *, .pitch, section:not(.hero), footer, astro-dev-toolbar { display: none !important }
+    .hero { --k: 0.76 !important; height: 630px; padding: 0 4rem !important; grid-template-columns: 34rem 1fr !important; gap: 0 !important }
+    h1 { grid-column: 1 !important; align-self: center; padding-bottom: 2rem; font-size: 100px !important }
+    .stage { grid-column: 2; grid-row: 1; align-self: end; padding-bottom: 1.5rem !important }`,
 });
-await page.waitForTimeout(300);
+await page.waitForSelector(".stage.ready");
+await page.waitForTimeout(2500);
+await page.mouse.move(900, 300);
+await page
+  .click("#toggle", { force: true })
+  .catch(() => page.evaluate(() => document.querySelector("#toggle").click()));
+await page.waitForTimeout(Number(process.argv[3] ?? 1150));
 await page.screenshot({ path: "public/og.png" });
 await page.setViewportSize({ width: 180, height: 180 });
 await page.setContent(

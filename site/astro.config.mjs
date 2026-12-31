@@ -16,6 +16,6 @@ export default defineConfig({
   build: { format: "file", inlineStylesheets: "always" },
   markdown: {
     remarkPlugins: [docLinks],
-    shikiConfig: { themes: { light: "github-light", dark: "github-dark" }, defaultColor: false },
+    shikiConfig: { theme: "css-variables" },
   },
 });

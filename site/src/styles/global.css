@@ -28,6 +28,7 @@
   --ground-2: light-dark(var(--skin), var(--flesh));
   --ink-2: light-dark(#ffb8c6, var(--skin));
   --code: light-dark(var(--pith), #0d3a2d);
+  --mark-line: light-dark(#ffd3da, #1d5a47);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --gutter: clamp(1.25rem, 5vw, 5rem);
   --display: "Funnel Display", system-ui, sans-serif;
@@ -121,6 +122,13 @@ pre {
     transform: translateY(-2px);
   }
 }
+.code pre {
+  overflow-x: auto;
+  padding: 1.25rem 1.4rem;
+  border-radius: 1.1rem;
+  font-size: 1rem;
+  line-height: 1.7;
+}
 .text h1 {
   margin-bottom: 1.75rem;
   font-size: clamp(2.5rem, 5vw, 3.75rem);
@@ -169,12 +177,12 @@ pre {
     td {
       padding-right: 0;
     }
+    td + td {
+      padding-top: 0.15rem;
+    }
     td:first-child {
       padding-bottom: 0;
       font-weight: 700;
-    }
-    td + td {
-      padding-top: 0.15rem;
     }
   }
 }
@@ -184,18 +192,54 @@ pre {
     white-space: nowrap;
   }
 }
-.text :not(pre) > code {
-  font-weight: 550;
-  overflow-wrap: break-word;
+.text :is(h2, h3) {
+  scroll-margin-top: 1.5rem;
 }
 .text pre {
   overflow-x: auto;
   padding: 1.25rem 1.4rem;
   border-radius: 1.1rem;
-  background: var(--code) !important;
   font-size: 0.95rem;
   line-height: 1.6;
   tab-size: 4;
+}
+.copyable {
+  position: relative;
+  margin-bottom: 1.15rem;
+}
+.text .copyable pre {
+  margin: 0;
+}
+.copy {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0 0.8rem;
+  border: 0;
+  border-radius: 0.7rem;
+  background: var(--ink);
+  color: var(--ground);
+  font-size: 0.95rem;
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.copy:focus-visible,
+.copyable:hover .copy {
+  opacity: 1;
+}
+@media (hover: none) {
+  .copy {
+    position: static;
+    display: block;
+    margin: 0.4rem 0 0 auto;
+    opacity: 1;
+  }
+}
+.text :not(pre) > code {
+  font-weight: 550;
+  overflow-wrap: break-word;
 }
 .skip {
   position: absolute;
@@ -215,7 +259,27 @@ pre {
     animation-duration: 0.01ms;
   }
 }
-.astro-code,
-.astro-code span {
-  color: light-dark(var(--shiki-light), var(--shiki-dark));
+/* Code in the colors of the site. */
+.astro-code {
+  --astro-code-foreground: light-dark(#0b3b2e, #ffe9ec);
+  --astro-code-background: var(--code);
+  --astro-code-token-constant: light-dark(#a3123a, #ffb3c1);
+  --astro-code-token-string: light-dark(#a3123a, #ff9fb2);
+  --astro-code-token-string-expression: light-dark(#a3123a, #ff9fb2);
+  --astro-code-token-comment: light-dark(#4d6b61, #9dbcb0);
+  --astro-code-token-keyword: light-dark(#17604a, #8fd4b6);
+  --astro-code-token-parameter: light-dark(#0b3b2e, #ffe9ec);
+  --astro-code-token-function: light-dark(#0f5d8c, #a9d8f5);
+  --astro-code-token-punctuation: light-dark(#35584c, #cfe0d9);
+  --astro-code-token-link: light-dark(#0f5d8c, #a9d8f5);
+}
+.plain {
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 650;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
 }
