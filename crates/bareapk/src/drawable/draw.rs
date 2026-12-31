@@ -180,9 +180,7 @@ fn adaptive(layers: [Option<&Drawable>; 2], painter: &mut Painter, bounds: &Rect
         local: place,
     };
     let paint = Paint { shader: Some(Arc::new(shader)), anti_alias: true, ..Paint::default() };
-    painter.draw_path(
-        &mask.transformed(&place.concat(&Matrix::scale(width / 100.0, height / 100.0))),
-        &paint,
-    );
+    painter
+        .draw_path(&mask.transformed(&place.concat(&Matrix::scale(width / 100.0, height / 100.0))), &paint);
     Some(())
 }

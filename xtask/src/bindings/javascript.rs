@@ -51,42 +51,42 @@ pub fn generate(api: &Api) -> String {
 
 /// A method of an app or of the runtime. `ask` sends its request.
 fn method(action: &Action, ask: &str) -> String {
-        let output = match action.output {
-            Output::Nothing => "void",
-            Output::Png => "Uint8Array",
-            Output::Info => "Info",
-            Output::Stats => "Stats",
-            Output::View => "View",
-            Output::Views => "View[]",
-            Output::Notifications => "Notification[]",
-            Output::Shortcuts => "Shortcut[]",
-            Output::LogLines => "LogLine[]",
-            Output::Clipboard => "{ text: string | null }",
-            Output::Shell => "ShellResult",
-            Output::Package => "AppPackage",
-            Output::Platform => "PlatformStatus",
-            Output::License => "License",
-            Output::Cancelled => "{ cancelled: boolean }",
-        };
-        let mut parameters: Vec<String> = action
-            .required()
-            .map(|argument| format!("{}: {}", camel(&argument.name), kind(&argument.kind)))
-            .collect();
-        let mut names: Vec<String> = action.required().map(|argument| camel(&argument.name)).collect();
-        if action.optional().next().is_some() {
-            parameters.push(format!("options: {{\n{}  }} = {{}}", fields(action.optional(), "    ")));
-            names.push("...options".into());
-        }
-        let mut body = if names.is_empty() { "{}".into() } else { format!("{{ {} }}", names.join(", ")) };
-        if action.has_events {
-            parameters.push("onEvent?: (event: SetupEvent) => void".into());
-            body += ", onEvent";
-        }
-        format!(
-            "\n  /** {} */\n  {}({}): Promise<{output}> {{\n    return this.{ask}(\"{}\", {body});\n  }}\n",
-            action.help,
-            camel(&action.name),
-            parameters.join(", "),
-            action.name
-        )
+    let output = match action.output {
+        Output::Nothing => "void",
+        Output::Png => "Uint8Array",
+        Output::Info => "Info",
+        Output::Stats => "Stats",
+        Output::View => "View",
+        Output::Views => "View[]",
+        Output::Notifications => "Notification[]",
+        Output::Shortcuts => "Shortcut[]",
+        Output::LogLines => "LogLine[]",
+        Output::Clipboard => "{ text: string | null }",
+        Output::Shell => "ShellResult",
+        Output::Package => "AppPackage",
+        Output::Platform => "PlatformStatus",
+        Output::License => "License",
+        Output::Cancelled => "{ cancelled: boolean }",
+    };
+    let mut parameters: Vec<String> = action
+        .required()
+        .map(|argument| format!("{}: {}", camel(&argument.name), kind(&argument.kind)))
+        .collect();
+    let mut names: Vec<String> = action.required().map(|argument| camel(&argument.name)).collect();
+    if action.optional().next().is_some() {
+        parameters.push(format!("options: {{\n{}  }} = {{}}", fields(action.optional(), "    ")));
+        names.push("...options".into());
+    }
+    let mut body = if names.is_empty() { "{}".into() } else { format!("{{ {} }}", names.join(", ")) };
+    if action.has_events {
+        parameters.push("onEvent?: (event: SetupEvent) => void".into());
+        body += ", onEvent";
+    }
+    format!(
+        "\n  /** {} */\n  {}({}): Promise<{output}> {{\n    return this.{ask}(\"{}\", {body});\n  }}\n",
+        action.help,
+        camel(&action.name),
+        parameters.join(", "),
+        action.name
+    )
 }

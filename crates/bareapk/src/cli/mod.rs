@@ -11,8 +11,7 @@ use std::{
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
     Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine,
-    prepare, server, session,
-    setup::Setup,
+    prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};

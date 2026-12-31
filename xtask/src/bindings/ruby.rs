@@ -31,7 +31,8 @@ pub fn generate(api: &Api) -> String {
     for action in &api.actions {
         text += &method(action, "act");
     }
-    text = text.trim_end().to_owned() + "\n  end\n\n  # One method for each thing that needs no app.\n  module Methods\n";
+    text = text.trim_end().to_owned()
+        + "\n  end\n\n  # One method for each thing that needs no app.\n  module Methods\n";
     for action in &api.methods {
         text += &method(action, "ask");
     }
@@ -40,33 +41,32 @@ pub fn generate(api: &Api) -> String {
 
 /// A method of an app or of the runtime. `ask` sends its request.
 fn method(action: &Action, ask: &str) -> String {
-        let mut text = String::new();
-        let _ = writeln!(text, "    # {}", action.help);
-        for argument in &action.arguments {
-            let _ =
-                writeln!(text, "    # @param {} [{}] {}", argument.name, kind(&argument.kind), argument.help);
-        }
-        let map: Vec<String> =
-            action.arguments.iter().map(|argument| format!("{0}: {0}", argument.name)).collect();
-        if action.has_events {
-            text += "    # @yield [Hash] each event, with its kind in `:event`\n";
-        }
-        let block = if action.has_events { ", &on_event" } else { "" };
-        let call = if map.is_empty() {
-            format!("{ask}(\"{}\"{block})", action.name)
-        } else {
-            format!("{ask}(\"{}\", {}{block})", action.name, map.join(", "))
-        };
-        let body = match action.output {
-            Output::Nothing => format!("{call}\n      nil"),
-            Output::Clipboard => format!("{call}[:text]"),
-            Output::Cancelled => format!("{call}[:cancelled]"),
-            _ => call,
-        };
-        let arguments = head(&action.arguments) + block;
-        let arguments = if arguments.is_empty() { arguments } else { format!("({arguments})") };
-        // Every object of Ruby has a method `inspect`, which prints it.
-        let name = if action.name == "inspect" { "inspect_apk" } else { &action.name };
-        let _ = writeln!(text, "    def {name}{arguments}\n      {body}\n    end\n");
-        text
+    let mut text = String::new();
+    let _ = writeln!(text, "    # {}", action.help);
+    for argument in &action.arguments {
+        let _ = writeln!(text, "    # @param {} [{}] {}", argument.name, kind(&argument.kind), argument.help);
+    }
+    let map: Vec<String> =
+        action.arguments.iter().map(|argument| format!("{0}: {0}", argument.name)).collect();
+    if action.has_events {
+        text += "    # @yield [Hash] each event, with its kind in `:event`\n";
+    }
+    let block = if action.has_events { ", &on_event" } else { "" };
+    let call = if map.is_empty() {
+        format!("{ask}(\"{}\"{block})", action.name)
+    } else {
+        format!("{ask}(\"{}\", {}{block})", action.name, map.join(", "))
+    };
+    let body = match action.output {
+        Output::Nothing => format!("{call}\n      nil"),
+        Output::Clipboard => format!("{call}[:text]"),
+        Output::Cancelled => format!("{call}[:cancelled]"),
+        _ => call,
+    };
+    let arguments = head(&action.arguments) + block;
+    let arguments = if arguments.is_empty() { arguments } else { format!("({arguments})") };
+    // Every object of Ruby has a method `inspect`, which prints it.
+    let name = if action.name == "inspect" { "inspect_apk" } else { &action.name };
+    let _ = writeln!(text, "    def {name}{arguments}\n      {body}\n    end\n");
+    text
 }

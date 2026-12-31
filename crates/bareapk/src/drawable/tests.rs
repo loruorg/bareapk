@@ -51,9 +51,7 @@ fn draw(element: &Element) -> Option<impl Fn(u32, u32) -> u32 + use<>> {
 
 #[test]
 fn a_vector_with_a_group_and_a_clip() {
-    let square = |argb| {
-        element("path", vec![path("M0,0h20v20h-20z"), color(attr::FILL_COLOR, argb)], vec![])
-    };
+    let square = |argb| element("path", vec![path("M0,0h20v20h-20z"), color(attr::FILL_COLOR, argb)], vec![]);
     let group = element(
         "group",
         vec![number(attr::TRANSLATE_X, 40.0), number(attr::SCALE_Y, 2.0)],
@@ -84,7 +82,8 @@ fn an_adaptive_icon_has_a_mask() {
 
 #[test]
 fn layers_go_to_their_places() {
-    let color = |argb| element("shape", vec![], vec![element("solid", vec![color(attr::COLOR, argb)], vec![])]);
+    let color =
+        |argb| element("shape", vec![], vec![element("solid", vec![color(attr::COLOR, argb)], vec![])]);
     let item = element(
         "item",
         vec![
@@ -99,7 +98,10 @@ fn layers_go_to_their_places() {
     let at = draw(&list).unwrap();
     assert_eq!((at(0, 0), at(71, 71)), (0xff00_0000, 0xff00_0000));
     assert_eq!((at(26, 56), at(45, 65)), (0xffff_ffff, 0xffff_ffff));
-    assert_eq!((at(25, 60), at(46, 60), at(36, 66), at(36, 55)), (0xff00_0000, 0xff00_0000, 0xff00_0000, 0xff00_0000));
+    assert_eq!(
+        (at(25, 60), at(46, 60), at(36, 66), at(36, 55)),
+        (0xff00_0000, 0xff00_0000, 0xff00_0000, 0xff00_0000)
+    );
 }
 
 #[test]
@@ -109,7 +111,13 @@ fn an_oval_with_a_gradient() {
     let at = draw(&shape).unwrap();
     assert_eq!(at(0, 0), 0);
     let gray = |x| at(x, 36) & 0xff;
-    assert!(gray(2) < 20 && (118..138).contains(&gray(36)) && gray(69) > 235, "{} {} {}", gray(2), gray(36), gray(69));
+    assert!(
+        gray(2) < 20 && (118..138).contains(&gray(36)) && gray(69) > 235,
+        "{} {} {}",
+        gray(2),
+        gray(36),
+        gray(69)
+    );
 }
 
 #[test]

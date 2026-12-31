@@ -162,7 +162,8 @@ fn cancelled() -> Failure {
 
 impl Work {
     fn begin(data: &Path) -> Arc<Self> {
-        let work = Self { data: data.to_owned(), is_cancelled: AtomicBool::new(false), last: Mutex::default() };
+        let work =
+            Self { data: data.to_owned(), is_cancelled: AtomicBool::new(false), last: Mutex::default() };
         let work = Arc::new(work);
         let mut works = hold(&WORKS);
         works.failed.retain(|(folder, _)| folder != data);
@@ -205,8 +206,13 @@ fn flaw(platform: &Platform) -> Option<(SetupReason, String)> {
         let text = format!("the platform files in {folder} are from an older BareAPK");
         return Some((SetupReason::Outdated, text));
     }
-    let gone: Vec<&str> =
-        platform.info.parts.iter().map(String::as_str).filter(|part| !platform.folder.join(part).exists()).collect();
+    let gone: Vec<&str> = platform
+        .info
+        .parts
+        .iter()
+        .map(String::as_str)
+        .filter(|part| !platform.folder.join(part).exists())
+        .collect();
     (!gone.is_empty()).then(|| {
         let text = format!("the platform files in {folder} are incomplete, without {}", gone.join(", "));
         (SetupReason::Incomplete, text)
@@ -327,15 +333,18 @@ impl Runtime {
         on_event: OnSetup,
     ) -> Result<Platform> {
         if let Some(platform) = self.given_platform() {
-            let folder = platform.map_or("the folder".to_owned(), |platform| platform.folder.display().to_string());
-            let text = format!("a setup does not change {folder}, because it was given as the platform folder");
+            let folder =
+                platform.map_or("the folder".to_owned(), |platform| platform.folder.display().to_string());
+            let text =
+                format!("a setup does not change {folder}, because it was given as the platform folder");
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         }
         let work = Work::begin(self.data_folder());
         let mut last = Instant::now();
         let mut report = |event: SetupEvent| {
             let before = hold(&work.last).replace(event.clone());
-            let is_wanted = !event.follows_soon(before.as_ref()) || last.elapsed() >= OFTEN && before != Some(event.clone());
+            let is_wanted = !event.follows_soon(before.as_ref())
+                || last.elapsed() >= OFTEN && before != Some(event.clone());
             if is_wanted {
                 last = Instant::now();
             }
@@ -397,12 +406,14 @@ impl Runtime {
             let mut progress = |event: Event| forward(event, before, total, report);
             let http = Http::new().map_err(failure)?;
             let accepted = package.license().accept();
-            let file = bareapk_image::download(&http, package, &accepted, &folder, &mut progress).map_err(failure)?;
+            let file = bareapk_image::download(&http, package, &accepted, &folder, &mut progress)
+                .map_err(failure)?;
             let base = installed.take().filter(|_| !(plan.whole && package.abi == Abi::Arm64V8a));
             installed = Some(match base {
                 None => self.build(std::slice::from_ref(&file), &mut progress)?,
                 Some(Platform { folder, .. }) => {
-                    let info = bareapk_image::add_abi(&file, package.abi, &folder, &mut progress).map_err(failure)?;
+                    let info = bareapk_image::add_abi(&file, package.abi, &folder, &mut progress)
+                        .map_err(failure)?;
                     Platform { folder, info }
                 }
             });
@@ -510,7 +521,10 @@ mod tests {
         let runtime = runtime(folder.path());
         let place = install(&runtime, 34, bareapk_image::RULES, r#"["arm64-v8a"]"#);
         let status = runtime.platform_status(None);
-        assert_eq!((status.installed, status.api, status.reason, status.download_size), (true, 34, None, Some(0)));
+        assert_eq!(
+            (status.installed, status.api, status.reason, status.download_size),
+            (true, 34, None, Some(0))
+        );
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(
             json,
@@ -571,7 +585,9 @@ mod tests {
     fn a_count_is_not_told_too_often() {
         let download = |done| SetupEvent::Download { done, total: 9 };
         assert!(!download(1).follows_soon(None) && !download(1).follows_soon(Some(&SetupEvent::Waiting)));
-        assert!(download(2).follows_soon(Some(&download(1))) && !download(9).follows_soon(Some(&download(8))));
+        assert!(
+            download(2).follows_soon(Some(&download(1))) && !download(9).follows_soon(Some(&download(8)))
+        );
         assert!(!SetupEvent::Prepare.follows_soon(Some(&SetupEvent::Prepare)));
     }
 

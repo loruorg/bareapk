@@ -226,7 +226,8 @@ fn the_driver_sends_the_events_of_a_request() {
     let (input, mut requests) = std::io::pipe().unwrap();
     let (answers, output) = std::io::pipe().unwrap();
     let driver = std::thread::spawn(move || server::serve_driver(sessions, BufReader::new(input), output));
-    let mut answers = BufReader::new(answers).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut answers =
+        BufReader::new(answers).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
     let mut ask = |request: Value| writeln!(requests, "{request}").unwrap();
     ask(json!({ "id": 7, "method": "setup", "params": { "accept_license": true } }));
     assert_eq!(answers.next().unwrap(), json!({ "request": 7, "event": { "event": "prepare" } }));

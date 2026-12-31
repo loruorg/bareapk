@@ -64,61 +64,61 @@ pub fn generate(api: &Api) -> String {
 
 /// A method of `App` or of `Runtime`. Both classes have the same methods that send a request.
 fn method(action: &Action) -> String {
-        let mut text = String::new();
-        let (output, call) = match action.output {
-            Output::Nothing => ("Task", "ActAsync"),
-            Output::Png => ("Task<byte[]>", "PictureAsync"),
-            Output::Info => ("Task<Info>", "ActAsync<Info>"),
-            Output::Stats => ("Task<Stats>", "ActAsync<Stats>"),
-            Output::View => ("Task<View>", "ActAsync<View>"),
-            Output::Views => ("Task<IReadOnlyList<View>>", "ActAsync<IReadOnlyList<View>>"),
-            Output::Notifications => {
-                ("Task<IReadOnlyList<Notification>>", "ActAsync<IReadOnlyList<Notification>>")
-            }
-            Output::Shortcuts => ("Task<IReadOnlyList<Shortcut>>", "ActAsync<IReadOnlyList<Shortcut>>"),
-            Output::LogLines => ("Task<IReadOnlyList<LogLine>>", "ActAsync<IReadOnlyList<LogLine>>"),
-            Output::Clipboard => ("Task<string?>", "TextAsync"),
-            Output::Shell => ("Task<ShellResult>", "ActAsync<ShellResult>"),
-            Output::Package => ("Task<AppPackage>", "ActAsync<AppPackage>"),
-            Output::Platform => ("Task<PlatformStatus>", "ActAsync<PlatformStatus>"),
-            Output::License => ("Task<License>", "ActAsync<License>"),
-            Output::Cancelled => ("Task<bool>", "CancelledAsync"),
-        };
-        let _ = writeln!(text, "    /// <summary>{}</summary>", escape(&action.help));
-        let mut head: Vec<String> = Vec::new();
-        for argument in &action.arguments {
-            let help = help(argument);
-            if !help.is_empty() {
-                let _ = writeln!(
-                    text,
-                    "    /// <param name=\"{}\">{help}</param>",
-                    local(&argument.name).trim_start_matches('@')
-                );
-            }
-            let end = if argument.required { "" } else { "? " };
-            let default = if argument.required { "" } else { " = null" };
-            let space = if argument.required { " " } else { "" };
-            head.push(format!("{}{end}{space}{}{default}", kind(&argument.kind), local(&argument.name)));
+    let mut text = String::new();
+    let (output, call) = match action.output {
+        Output::Nothing => ("Task", "ActAsync"),
+        Output::Png => ("Task<byte[]>", "PictureAsync"),
+        Output::Info => ("Task<Info>", "ActAsync<Info>"),
+        Output::Stats => ("Task<Stats>", "ActAsync<Stats>"),
+        Output::View => ("Task<View>", "ActAsync<View>"),
+        Output::Views => ("Task<IReadOnlyList<View>>", "ActAsync<IReadOnlyList<View>>"),
+        Output::Notifications => {
+            ("Task<IReadOnlyList<Notification>>", "ActAsync<IReadOnlyList<Notification>>")
         }
-        let mut last = "cancellation";
-        if action.has_events {
-            text += "    /// <param name=\"progress\">Gets each event.</param>\n";
-            head.push("IProgress<SetupEvent>? progress = null".into());
-            last = "cancellation, progress";
+        Output::Shortcuts => ("Task<IReadOnlyList<Shortcut>>", "ActAsync<IReadOnlyList<Shortcut>>"),
+        Output::LogLines => ("Task<IReadOnlyList<LogLine>>", "ActAsync<IReadOnlyList<LogLine>>"),
+        Output::Clipboard => ("Task<string?>", "TextAsync"),
+        Output::Shell => ("Task<ShellResult>", "ActAsync<ShellResult>"),
+        Output::Package => ("Task<AppPackage>", "ActAsync<AppPackage>"),
+        Output::Platform => ("Task<PlatformStatus>", "ActAsync<PlatformStatus>"),
+        Output::License => ("Task<License>", "ActAsync<License>"),
+        Output::Cancelled => ("Task<bool>", "CancelledAsync"),
+    };
+    let _ = writeln!(text, "    /// <summary>{}</summary>", escape(&action.help));
+    let mut head: Vec<String> = Vec::new();
+    for argument in &action.arguments {
+        let help = help(argument);
+        if !help.is_empty() {
+            let _ = writeln!(
+                text,
+                "    /// <param name=\"{}\">{help}</param>",
+                local(&argument.name).trim_start_matches('@')
+            );
         }
-        head.push("CancellationToken cancellation = default".into());
-        let map: String = action
-            .arguments
-            .iter()
-            .map(|argument| format!(" [\"{}\"] = {},", argument.name, local(&argument.name)))
-            .collect();
-        let _ = writeln!(
-            text,
-            "    public {output} {}Async({}) =>\n        {call}(\"{}\", new Dictionary<string, object?> {{{} }}, {last});\n",
-            pascal(&action.name),
-            head.join(", "),
-            action.name,
-            map.trim_end_matches(',')
-        );
-        text
+        let end = if argument.required { "" } else { "? " };
+        let default = if argument.required { "" } else { " = null" };
+        let space = if argument.required { " " } else { "" };
+        head.push(format!("{}{end}{space}{}{default}", kind(&argument.kind), local(&argument.name)));
+    }
+    let mut last = "cancellation";
+    if action.has_events {
+        text += "    /// <param name=\"progress\">Gets each event.</param>\n";
+        head.push("IProgress<SetupEvent>? progress = null".into());
+        last = "cancellation, progress";
+    }
+    head.push("CancellationToken cancellation = default".into());
+    let map: String = action
+        .arguments
+        .iter()
+        .map(|argument| format!(" [\"{}\"] = {},", argument.name, local(&argument.name)))
+        .collect();
+    let _ = writeln!(
+        text,
+        "    public {output} {}Async({}) =>\n        {call}(\"{}\", new Dictionary<string, object?> {{{} }}, {last});\n",
+        pascal(&action.name),
+        head.join(", "),
+        action.name,
+        map.trim_end_matches(',')
+    );
+    text
 }

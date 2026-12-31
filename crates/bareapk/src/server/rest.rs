@@ -103,17 +103,11 @@ async fn act(
 }
 
 /// Something without an app. One that takes long answers with its events, and ends when the client goes away.
-async fn run_method(
-    State(shared): App,
-    Path(name): Path<String>,
-    bytes: Bytes,
-) -> Result<Response, Problem> {
+async fn run_method(State(shared): App, Path(name): Path<String>, bytes: Bytes) -> Result<Response, Problem> {
     let method = methods::find(&name)?;
     let arguments = if bytes.is_empty() { Value::Null } else { body(&bytes)? };
     if !method.has_events {
-        let answer = blocking(move || {
-            method.run(shared.sessions.runtime(), arguments, &mut |_| true)
-        });
+        let answer = blocking(move || method.run(shared.sessions.runtime(), arguments, &mut |_| true));
         return Ok(Json(answer.await?).into_response());
     }
     let (sender, mut receiver) = tokio::sync::mpsc::channel(64);

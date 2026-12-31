@@ -243,12 +243,18 @@ mod tests {
         let (_folder, runtime) = runtime();
         let ask = |name: &str, arguments| find(name)?.run(&runtime, arguments, &mut |_| true);
         let refused = ask("setup", json!({ "accept_license": false })).unwrap_err();
-        assert!(refused.kind == FailureKind::InvalidRequest && refused.message.contains("`license`"), "{refused}");
+        assert!(
+            refused.kind == FailureKind::InvalidRequest && refused.message.contains("`license`"),
+            "{refused}"
+        );
         assert_eq!(ask("setup", json!({})).unwrap_err().kind, FailureKind::InvalidRequest);
         assert_eq!(ask("cancel_setup", Value::Null).unwrap(), json!({ "cancelled": false }));
         assert_eq!(ask("platform", json!({ "abi": "mips" })).unwrap_err().kind, FailureKind::InvalidRequest);
         assert_eq!(ask("platform", json!({ "abi": "x86_64" })).unwrap()["reason"], "missing");
         assert_eq!(ask("none", Value::Null).unwrap_err().kind, FailureKind::NotFound);
-        assert_eq!(ask("inspect", json!({ "apk": "/no/such.apk" })).unwrap_err().kind, FailureKind::InvalidRequest);
+        assert_eq!(
+            ask("inspect", json!({ "apk": "/no/such.apk" })).unwrap_err().kind,
+            FailureKind::InvalidRequest
+        );
     }
 }

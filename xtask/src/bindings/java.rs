@@ -97,68 +97,72 @@ pub fn methods(api: &Api) -> String {
 
 /// A method of an app or of the runtime. `ask` sends its request.
 fn method(action: &Action, ask: &str) -> String {
-        let mut text = String::new();
-        let class = super::model::pascal(&action.name) + "Options";
-        let (output, before, after) = match action.output {
-            Output::Nothing => ("void", "", ""),
-            Output::Png => ("byte[]", "return (byte[]) ", ""),
-            Output::Info => ("Info", "return Info.read(", ")"),
-            Output::Stats => ("Stats", "return Stats.read(", ")"),
-            Output::View => ("View", "return View.read(", ")"),
-            Output::Views => ("List<View>", "return Json.list(", ", View::read)"),
-            Output::Notifications => ("List<Notification>", "return Json.list(", ", Notification::read)"),
-            Output::Shortcuts => ("List<Shortcut>", "return Json.list(", ", Shortcut::read)"),
-            Output::LogLines => ("List<LogLine>", "return Json.list(", ", LogLine::read)"),
-            Output::Clipboard => ("String", "return Json.text(", ", \"text\")"),
-            Output::Shell => ("ShellResult", "return ShellResult.read(", ")"),
-            Output::Package => ("AppPackage", "return AppPackage.read(", ")"),
-            Output::Platform => ("PlatformStatus", "return PlatformStatus.read(", ")"),
-            Output::License => ("License", "return License.read(", ")"),
-            Output::Cancelled => ("boolean", "return Json.bool(", ", \"cancelled\")"),
-        };
-        let name = camel(&action.name);
-        let head: Vec<String> = action
-            .required()
-            .map(|argument| format!("{} {}", kind(&argument.kind, false), camel(&argument.name)))
-            .collect();
-        let names: Vec<String> = action.required().map(|argument| camel(&argument.name)).collect();
-        let puts: String = action
-            .required()
-            .map(|argument| format!("        arguments.put(\"{}\", {});\n", argument.name, value(argument)))
-            .collect();
-        let has_options = action.optional().next().is_some();
-        if has_options {
-            text += &builder(
-                &class,
-                &format!("Optional arguments of {{@code {name}}}."),
-                action.optional(),
-                "",
-                "    ",
-            );
-            let _ = write!(
-                text,
-                "\n    /** {} */\n    public {output} {name}({}) {{\n        {}{name}({});\n    }}\n",
-                action.help,
-                head.join(", "),
-                if output == "void" { "" } else { "return " },
-                [names, vec![format!("new {class}()")], if action.has_events { vec!["null".into()] } else { vec![] }]
-                    .concat()
-                    .join(", ")
-            );
-        }
-        let mut head = if has_options { [head, vec![format!("{class} options")]].concat() } else { head };
-        let mut events = "";
-        if action.has_events {
-            head.push("Consumer<SetupEvent> onEvent".into());
-            events = ", onEvent";
-        }
-        let all = if has_options { "        arguments.putAll(options.values);\n" } else { "" };
+    let mut text = String::new();
+    let class = super::model::pascal(&action.name) + "Options";
+    let (output, before, after) = match action.output {
+        Output::Nothing => ("void", "", ""),
+        Output::Png => ("byte[]", "return (byte[]) ", ""),
+        Output::Info => ("Info", "return Info.read(", ")"),
+        Output::Stats => ("Stats", "return Stats.read(", ")"),
+        Output::View => ("View", "return View.read(", ")"),
+        Output::Views => ("List<View>", "return Json.list(", ", View::read)"),
+        Output::Notifications => ("List<Notification>", "return Json.list(", ", Notification::read)"),
+        Output::Shortcuts => ("List<Shortcut>", "return Json.list(", ", Shortcut::read)"),
+        Output::LogLines => ("List<LogLine>", "return Json.list(", ", LogLine::read)"),
+        Output::Clipboard => ("String", "return Json.text(", ", \"text\")"),
+        Output::Shell => ("ShellResult", "return ShellResult.read(", ")"),
+        Output::Package => ("AppPackage", "return AppPackage.read(", ")"),
+        Output::Platform => ("PlatformStatus", "return PlatformStatus.read(", ")"),
+        Output::License => ("License", "return License.read(", ")"),
+        Output::Cancelled => ("boolean", "return Json.bool(", ", \"cancelled\")"),
+    };
+    let name = camel(&action.name);
+    let head: Vec<String> = action
+        .required()
+        .map(|argument| format!("{} {}", kind(&argument.kind, false), camel(&argument.name)))
+        .collect();
+    let names: Vec<String> = action.required().map(|argument| camel(&argument.name)).collect();
+    let puts: String = action
+        .required()
+        .map(|argument| format!("        arguments.put(\"{}\", {});\n", argument.name, value(argument)))
+        .collect();
+    let has_options = action.optional().next().is_some();
+    if has_options {
+        text += &builder(
+            &class,
+            &format!("Optional arguments of {{@code {name}}}."),
+            action.optional(),
+            "",
+            "    ",
+        );
         let _ = write!(
             text,
-            "\n    /** {} */\n    public {output} {name}({}) {{\n        Map<String, Object> arguments = new LinkedHashMap<>();\n{puts}{all}        {before}{ask}(\"{}\", arguments{events}){after};\n    }}\n",
+            "\n    /** {} */\n    public {output} {name}({}) {{\n        {}{name}({});\n    }}\n",
             action.help,
             head.join(", "),
-            action.name
+            if output == "void" { "" } else { "return " },
+            [
+                names,
+                vec![format!("new {class}()")],
+                if action.has_events { vec!["null".into()] } else { vec![] }
+            ]
+            .concat()
+            .join(", ")
         );
-        text
+    }
+    let mut head = if has_options { [head, vec![format!("{class} options")]].concat() } else { head };
+    let mut events = "";
+    if action.has_events {
+        head.push("Consumer<SetupEvent> onEvent".into());
+        events = ", onEvent";
+    }
+    let all = if has_options { "        arguments.putAll(options.values);\n" } else { "" };
+    let _ = write!(
+        text,
+        "\n    /** {} */\n    public {output} {name}({}) {{\n        Map<String, Object> arguments = new LinkedHashMap<>();\n{puts}{all}        {before}{ask}(\"{}\", arguments{events}){after};\n    }}\n",
+        action.help,
+        head.join(", "),
+        action.name
+    );
+    text
 }

@@ -88,43 +88,41 @@ pub fn generate(api: &Api) -> String {
 
 /// A method of an app or of the runtime. `ask` sends its request.
 fn method(action: &Action, ask: &str) -> String {
-        let (mut head, map) = arguments(action.arguments.iter());
-        let mut given = action.arguments.clone();
-        let mut call = format!("self.{ask}(\"{}\", {{{map}}})", action.name);
-        if action.has_events {
-            if action.optional().next().is_none() {
-                head += ", *";
-            }
-            head += ", on_event: Optional[OnEvent] = None";
-            call = call.trim_end_matches(')').to_owned() + ", on_event)";
-            given.push(Argument {
-                name: "on_event".into(),
-                kind: Type::Map,
-                required: false,
-                help: "Gets each event, with its kind in ``event``, on the thread that called this.".into(),
-            });
+    let (mut head, map) = arguments(action.arguments.iter());
+    let mut given = action.arguments.clone();
+    let mut call = format!("self.{ask}(\"{}\", {{{map}}})", action.name);
+    if action.has_events {
+        if action.optional().next().is_none() {
+            head += ", *";
         }
-        let (output, body) = match action.output {
-            Output::Nothing => ("None", call),
-            Output::Png => ("bytes", format!("return bytes({call})")),
-            Output::Info => ("Info", format!("return Info._read({call})")),
-            Output::Stats => ("Stats", format!("return Stats._read({call})")),
-            Output::View => ("View", format!("return View._read({call})")),
-            Output::Views => ("List[View]", format!("return [View._read(item) for item in {call}]")),
-            Output::Notifications => {
-                ("List[Notification]", format!("return [Notification._read(item) for item in {call}]"))
-            }
-            Output::Shortcuts => {
-                ("List[Shortcut]", format!("return [Shortcut._read(item) for item in {call}]"))
-            }
-            Output::LogLines => ("List[LogLine]", format!("return [LogLine._read(item) for item in {call}]")),
-            Output::Clipboard => ("Optional[str]", format!("return cast(Optional[str], {call}[\"text\"])")),
-            Output::Shell => ("ShellResult", format!("return ShellResult._read({call})")),
-            Output::Package => ("AppPackage", format!("return AppPackage._read({call})")),
-            Output::Platform => ("PlatformStatus", format!("return PlatformStatus._read({call})")),
-            Output::License => ("License", format!("return License._read({call})")),
-            Output::Cancelled => ("bool", format!("return bool({call}[\"cancelled\"])")),
-        };
-        let help = help("        ", &action.help, &given);
-        format!("\n    def {}(self{head}) -> {output}:\n{help}        {body}\n", action.name)
+        head += ", on_event: Optional[OnEvent] = None";
+        call = call.trim_end_matches(')').to_owned() + ", on_event)";
+        given.push(Argument {
+            name: "on_event".into(),
+            kind: Type::Map,
+            required: false,
+            help: "Gets each event, with its kind in ``event``, on the thread that called this.".into(),
+        });
+    }
+    let (output, body) = match action.output {
+        Output::Nothing => ("None", call),
+        Output::Png => ("bytes", format!("return bytes({call})")),
+        Output::Info => ("Info", format!("return Info._read({call})")),
+        Output::Stats => ("Stats", format!("return Stats._read({call})")),
+        Output::View => ("View", format!("return View._read({call})")),
+        Output::Views => ("List[View]", format!("return [View._read(item) for item in {call}]")),
+        Output::Notifications => {
+            ("List[Notification]", format!("return [Notification._read(item) for item in {call}]"))
+        }
+        Output::Shortcuts => ("List[Shortcut]", format!("return [Shortcut._read(item) for item in {call}]")),
+        Output::LogLines => ("List[LogLine]", format!("return [LogLine._read(item) for item in {call}]")),
+        Output::Clipboard => ("Optional[str]", format!("return cast(Optional[str], {call}[\"text\"])")),
+        Output::Shell => ("ShellResult", format!("return ShellResult._read({call})")),
+        Output::Package => ("AppPackage", format!("return AppPackage._read({call})")),
+        Output::Platform => ("PlatformStatus", format!("return PlatformStatus._read({call})")),
+        Output::License => ("License", format!("return License._read({call})")),
+        Output::Cancelled => ("bool", format!("return bool({call}[\"cancelled\"])")),
+    };
+    let help = help("        ", &action.help, &given);
+    format!("\n    def {}(self{head}) -> {output}:\n{help}        {body}\n", action.name)
 }

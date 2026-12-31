@@ -107,7 +107,8 @@ impl<'a> Resources<'a> {
                     .any(|id| attributes.int(*id).is_some_and(|mode| mode >= 0));
                 let drawable = self.load(attributes.resource(attr::SRC)).filter(|_| !tiled)?;
                 let Drawable::Bitmap { bitmap, size, .. } = drawable else { return None };
-                let gravity = attributes.int(attr::GRAVITY).map_or(Gravity::FILL, |bits| Gravity(bits as u32));
+                let gravity =
+                    attributes.int(attr::GRAVITY).map_or(Gravity::FILL, |bits| Gravity(bits as u32));
                 let alpha = attributes.float(attr::ALPHA).unwrap_or(1.0);
                 Some(Drawable::Bitmap { bitmap, size, gravity, tint: self.tint(attributes)?, alpha })
             }
@@ -134,7 +135,8 @@ impl<'a> Resources<'a> {
                 Some(Drawable::Layers(layers.collect::<Option<_>>()?))
             }
             "ripple" => {
-                let shown = element.children("item").filter(|item| item.attributes.resource(attr::ID) != MASK);
+                let shown =
+                    element.children("item").filter(|item| item.attributes.resource(attr::ID) != MASK);
                 Some(Drawable::Layers(shown.map(|item| self.layer(item)).collect::<Option<_>>()?))
             }
             "selector" => {
