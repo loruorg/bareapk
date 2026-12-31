@@ -98,6 +98,10 @@ public sealed record StartOptions
     [JsonPropertyName("time_zone")]
     public string? TimeZone { get; init; }
 
+    /// <summary>Title of the window in place of the name of the app. This needs a window.</summary>
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
     /// <summary>Width of the screen in pixels.</summary>
     [JsonPropertyName("width")]
     public int? Width { get; init; }
