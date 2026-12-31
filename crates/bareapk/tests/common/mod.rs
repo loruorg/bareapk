@@ -14,7 +14,6 @@ pub struct Session {
 }
 
 /// Starts one of the small apps and waits for this view. None without a platform.
-#[allow(dead_code)]
 pub fn start(name: &str, view: &str) -> Option<Session> {
     let session = begin(name)?;
     session.app.wait_for(view, PATIENCE).unwrap();
@@ -23,7 +22,6 @@ pub fn start(name: &str, view: &str) -> Option<Session> {
 }
 
 /// Starts one of the small apps and waits for nothing. None without a platform.
-#[allow(dead_code)]
 pub fn begin(name: &str) -> Option<Session> {
     begin_with(&apk(name)?, 320)
 }

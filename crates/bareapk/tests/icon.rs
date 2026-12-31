@@ -1,6 +1,8 @@
 //! The icon that `bareapk info` draws from the resources is the one that the running app draws. It needs the platform and the
 //! small apps of `cargo xtask app-fixtures`.
 
+// This test needs another density than the others.
+#[allow(dead_code)]
 mod common;
 
 use std::{io::Cursor, time::Duration};
