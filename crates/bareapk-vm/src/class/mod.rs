@@ -788,13 +788,25 @@ impl Method {
         if self.hash != other.hash || self.letters() != other.letters() {
             return false;
         }
-        if let (Some(a), Some(b)) = (self.class().file(), other.class().file())
+        let (this, that) = (self.named(), other.named());
+        if let (Some(a), Some(b)) = (this.class().file(), that.class().file())
             && std::ptr::eq(a, b)
-            && let (Ok(x), Ok(y)) = (a.dex.method(self.index), b.dex.method(other.index))
+            && let (Ok(x), Ok(y)) = (a.dex.method(this.index), b.dex.method(that.index))
         {
             return x.name == y.name && x.proto == y.proto;
         }
-        self.name_bytes() == other.name_bytes() && self.types() == other.types()
+        this.name_bytes() == that.name_bytes() && this.types() == that.types()
+    }
+
+    /// The method that has the name and the types: the original for a method of a runtime-made class.
+    fn named(&self) -> &Method {
+        let mut named = self;
+        while named.class().file().is_none()
+            && let Some(origin) = synth::origin(named)
+        {
+            named = origin;
+        }
+        named
     }
 }
 
