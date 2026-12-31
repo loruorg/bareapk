@@ -9,6 +9,7 @@ use bareapk_os::abi::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDONLY, O_WRONLY};
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value};
 use parking_lot::Mutex;
 
+use super::{news, uninstall};
 use crate::callback::callback;
 use crate::files;
 use crate::java;
@@ -30,15 +31,18 @@ const INCOMPATIBLE: i32 = 7;
 const ANSWERED: i32 = -1;
 /// `PackageInstaller.EXTRA_*` begin with this.
 const EXTRA: &str = "android.content.pm.extra.";
-/// `PackageInstaller.SessionParams.MODE_FULL_INSTALL`.
+/// `PackageInstaller.SessionParams.MODE_*`.
 const FULL: i32 = 1;
+const INHERIT: i32 = 2;
 
 /// A session of the installer.
 struct Draft {
     id: i32,
-    /// What the app says that it installs.
-    package: Option<String>,
     mode: i32,
+    /// `PackageInstaller.SessionParams` as the app gave them.
+    params: Arc<Global>,
+    /// In milliseconds since 1970.
+    since: i64,
     /// `IIntentSender` that hears how it ends.
     status: Option<Arc<Global>>,
     /// The files, once they are checked.
@@ -100,14 +104,19 @@ fn tell(
     message: &str,
     screen: Option<Ref>,
 ) -> Result<(), Thrown> {
-    let to = drafts(env).list.lock().iter().find(|d| d.id == id).and_then(|d| d.status.clone());
-    let Some(to) = to else { return Ok(()) };
+    let found =
+        drafts(env).list.lock().iter().find(|d| d.id == id).map(|d| (d.status.clone(), d.prepared.clone()));
+    let Some((Some(to), prepared)) = found else { return Ok(()) };
+    let package = match prepared {
+        Some(Prepared::Other(other)) => other.package,
+        _ => session.app.package().to_owned(),
+    };
     let intent = env.new_object("android/content/Intent", "()V", ())?;
     for (name, value) in [("SESSION_ID", id), ("STATUS", status)] {
         let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
         env.call::<Ref>(intent, "putExtra", types, (env.new_string(&format!("{EXTRA}{name}"))?, value))?;
     }
-    for (name, value) in [("STATUS_MESSAGE", message), ("PACKAGE_NAME", session.app.package())] {
+    for (name, value) in [("STATUS_MESSAGE", message), ("PACKAGE_NAME", package.as_str())] {
         let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         let pair = (env.new_string(&format!("{EXTRA}{name}"))?, env.new_string(value)?);
         env.call::<Ref>(intent, "putExtra", types, pair)?;
@@ -140,8 +149,26 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
     };
     match checked {
         Ok(prepared) => {
+            let other = match &prepared {
+                Prepared::Other(other) if session.may(SILENT) => Some(other.clone()),
+                _ => None,
+            };
             if let Some(draft) = drafts(env).list.lock().iter_mut().find(|d| d.id == id) {
                 draft.prepared = Some(prepared);
+            }
+            if let Some(other) = other {
+                let replaces = session.package(&other.package).is_some();
+                let done = env.blocking(|| install_silently(env, &other));
+                if done.is_ok() {
+                    news::added(env, &other.package, replaces)?;
+                }
+                let (status, text) = match &done {
+                    Ok(()) => (SUCCESS, "INSTALL_SUCCEEDED"),
+                    Err(reason) => (status_of(reason), reason.as_str()),
+                };
+                tell(env, session, id, status, text, None)?;
+                remove(env, session, id);
+                return Ok(());
             }
             let screen = crate::system::install_intent(env, id)?;
             tell(env, session, id, PENDING_USER_ACTION, "", Some(screen))
@@ -152,6 +179,15 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
             Ok(())
         }
     }
+}
+
+/// Tests with the rights of the shell install without a question.
+const SILENT: &str = "android.permission.INSTALL_PACKAGES";
+
+fn install_silently(env: &Env, other: &Other) -> Result<(), String> {
+    let own = crate::engine::shell::engine(env.vm());
+    let own = own.ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session is not ready")?;
+    crate::engine::device::install_here(&own, other, false)
 }
 
 /// What waits for the answer of a person.
@@ -199,6 +235,14 @@ pub(crate) fn refuse(env: &Env, id: i32) -> Result<(), Thrown> {
 }
 
 fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
+    let mode = env.field(params, "mode")?;
+    if ![FULL, INHERIT].contains(&mode) {
+        return Err(env.throw_argument(&format!("Invalid install mode: {mode}")));
+    }
+    // `PackageManager.INSTALL_REASON_ROLLBACK`.
+    if env.field::<i32>(params, "installReason")? == 5 {
+        crate::services::needs::check(env, s, &["INSTALL_PACKAGES"])?;
+    }
     let drafts = drafts(env);
     let id = drafts.last.fetch_add(1, Ordering::Relaxed) + 1;
     // One of the last run can be there still.
@@ -210,9 +254,9 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
             let _ = os.mkdirat(AT_FDCWD, &path, 0o700);
         }
     });
-    let package = java::text_field(env, params, "appPackageName")?;
-    let mode = env.field(params, "mode")?;
-    drafts.list.lock().push(Draft { id, package, mode, status: None, prepared: None });
+    let params = Arc::new(env.global(java::copy(env, params)?));
+    let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
+    drafts.list.lock().push(Draft { id, mode, params, since, status: None, prepared: None });
     Ok(id)
 }
 
@@ -274,17 +318,57 @@ fn info(env: &Env, session: &Session, id: i32) -> Result<Ref, Thrown> {
     let found = {
         let drafts = drafts(env);
         let list = drafts.list.lock();
-        list.iter().find(|d| d.id == id).map(|d| (d.package.clone(), d.mode, d.status.is_some()))
+        let is_committed = |d: &Draft| d.status.is_some();
+        list.iter().find(|d| d.id == id).map(|d| (d.params.clone(), d.since, is_committed(d)))
     };
-    let Some((package, mode, is_committed)) = found else { return Ok(Ref::NULL) };
+    let Some((params, since, is_committed)) = found else { return Ok(Ref::NULL) };
+    let params = params.get(env);
     let out = env.new_object("android/content/pm/PackageInstaller$SessionInfo", "()V", ())?;
+    // Both classes have these.
+    for name in [
+        "autoRevokePermissionsMode",
+        "installFlags",
+        "installLocation",
+        "installReason",
+        "installScenario",
+        "mode",
+        "originatingUid",
+        "packageSource",
+        "requireUserAction",
+        "rollbackDataPolicy",
+    ] {
+        java::set_known(env, out, name, env.field::<i32>(params, name)?)?;
+    }
+    for name in [
+        "appIcon",
+        "appLabel",
+        "appPackageName",
+        "originatingUri",
+        "referrerUri",
+        "whitelistedRestrictedPermissions",
+    ] {
+        java::set_known(env, out, name, env.field::<Ref>(params, name)?)?;
+    }
+    for name in ["isMultiPackage", "isStaged"] {
+        java::set_known(env, out, name, env.field::<bool>(params, name)?)?;
+    }
+    env.set_field(out, "sizeBytes", env.field::<i64>(params, "sizeBytes")?)?;
     env.set_field(out, "sessionId", id)?;
-    env.set_field(out, "mode", mode)?;
+    env.set_field(out, "parentSessionId", -1)?;
+    java::set_known(env, out, "installerUid", env.vm().os().getuid() as i32)?;
+    for name in ["createdMillis", "updatedMillis"] {
+        java::set_known(env, out, name, since)?;
+    }
     env.set_field(out, "active", true)?;
     java::set_known(env, out, "isCommitted", is_committed)?;
     java::set_text(env, out, "installerPackageName", Some(session.app.package()))?;
-    java::set_text(env, out, "appPackageName", package.as_deref())?;
     Ok(out)
+}
+
+/// The app gives a session another icon or name.
+fn describe(env: &Env, id: i32, field: &str, value: Ref) -> Result<(), Thrown> {
+    let params = drafts(env).list.lock().iter().find(|d| d.id == id).map(|d| d.params.clone());
+    params.map_or(Ok(()), |params| env.set_field(params.get(env), field, value))
 }
 
 fn infos(s: &I, env: &Env) -> Result<Ref, Thrown> {
@@ -304,8 +388,16 @@ pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
         .method("getMySessions", infos)
         .method("getStagedSessions", |_: &I, env: &Env| java::empty_slice(env))
         .method("abandonSession", |s: &I, env: &Env, id: i32| remove(env, s, id))
-        .method("updateSessionAppIcon", |_: &I, _: &Env| {})
-        .method("updateSessionAppLabel", |_: &I, _: &Env| {})
+        .method("updateSessionAppIcon", |_: &I, env: &Env, id: i32, icon: Ref| {
+            describe(env, id, "appIcon", icon)
+        })
+        .method("updateSessionAppLabel", |_: &I, env: &Env, id: i32, label: Ref| {
+            describe(env, id, "appLabel", label)
+        })
+        .method("uninstall", uninstall::start)
+        .method("uninstallExistingPackage", |s: &I, env: &Env, target: Ref, caller: Ref, sender: Ref| {
+            uninstall::start(s, env, target, caller, 0, sender)
+        })
         .method("registerCallback", |_: &I, _: &Env| {})
         .method("unregisterCallback", |_: &I, _: &Env| {})
         .build(env)?;

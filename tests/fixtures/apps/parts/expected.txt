@@ -13,6 +13,9 @@ Parts: steps onResume 3
 Parts: services missing
 Parts: types audio/x-wav image/png mp3
 Parts: charsets true true
+Parts: far onCreate com.bareapk.parts
+Parts: far far/one1 far/one2
+Parts: far soon true
 Parts: waits true
 Parts: started .Counter
 Parts: bound true
@@ -37,7 +40,7 @@ Parts: pending true false true com.bareapk.parts
 Parts: canceled
 Parts: declared receiver pending ordered false
 Parts: alarm true
-Parts: clip copied true
+Parts: clip copied true true
 Parts: preferences 2 ü<&>
 Parts: file true
 Parts: permission false

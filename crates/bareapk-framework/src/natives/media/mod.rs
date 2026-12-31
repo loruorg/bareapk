@@ -7,6 +7,7 @@ mod dynamics;
 mod effect;
 mod events;
 pub(crate) mod extractor;
+pub(crate) mod film;
 pub(crate) mod format;
 mod image_reader;
 mod image_writer;

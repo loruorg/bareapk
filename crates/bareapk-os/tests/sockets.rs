@@ -30,6 +30,17 @@ fn error(os: &Os, fd: Fd) -> i32 {
 }
 
 #[test]
+fn an_app_without_the_permission_has_no_internet() {
+    let s = session();
+    s.forbid_internet(true);
+    assert_eq!(s.socket(AF_INET, SOCK_STREAM, 0), Err(Errno::EPERM));
+    assert_eq!(s.resolve("bareapk.com", AF_UNSPEC), Err(Lookup::NoData));
+    assert!(s.socket(AF_UNIX, SOCK_STREAM, 0).is_ok());
+    s.forbid_internet(false);
+    assert!(s.socket(AF_INET6, SOCK_DGRAM, 0).is_ok());
+}
+
+#[test]
 fn unix_pairs() {
     let s = session();
     let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();

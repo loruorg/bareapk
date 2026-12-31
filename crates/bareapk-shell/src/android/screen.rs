@@ -125,7 +125,10 @@ pub(super) fn uiautomator(env: &mut Env, arguments: &[String]) -> Done {
         Err(e) => return env.fail(1, format!("ERROR: {}", e.message)),
     };
     let info = info(env);
-    let package = info.as_ref().map(|i| i.package.clone()).unwrap_or_default();
+    // A screen of the system over the app has its own package.
+    let front = env.device.activities().into_iter().find(|activity| activity.state == "RESUMED");
+    let package = front.map(|activity| activity.package).or(info.as_ref().map(|i| i.package.clone()));
+    let package = package.unwrap_or_default();
     let xml = hierarchy(&windows, &package, info.as_ref().map_or(0, rotation));
     let file = arguments[1..].iter().find(|a| !a.starts_with('-')).cloned();
     let file = file.unwrap_or_else(|| "/sdcard/window_dump.xml".into());

@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::{Mutex, RwLock};
 
+use super::case::{self, Cases};
 use super::meta::{Entry, Kind, MetaStore};
 use super::native::{self, Access, HostStat};
 use super::{FileSystem, Found, names};
@@ -23,7 +24,8 @@ pub struct HostFolder {
     pub path: PathBuf,
     pub read_only: bool,
     /// The folder belongs to the session alone: names that hosts do not allow, links, permission bits and names that differ
-    /// only in case work. Without it the folder shows what the host has, as a memory card does.
+    /// only in case work. Without it the folder shows what the host has, as a memory card does, and finds each file also by a
+    /// name in another case.
     pub private: bool,
     pub uid: u32,
     pub gid: u32,
@@ -80,6 +82,7 @@ pub(crate) struct HostFs {
     ignores_case: bool,
     /// Folders whose names were compared with those on the disk.
     known: RwLock<HashMap<String, PathBuf>>,
+    cases: Cases,
     append: Mutex<()>,
     dev: u64,
     me: Weak<HostFs>,
@@ -114,11 +117,25 @@ impl HostFs {
             meta,
             ignores_case: private && ignores_case(&folder.path, !folder.read_only),
             known: RwLock::default(),
+            cases: Cases::default(),
             append: Mutex::new(()),
             dev: NEXT_DEV.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             me: me.clone(),
             folder,
         }))
+    }
+
+    fn is_shared(&self) -> bool {
+        !self.folder.private && !self.folder.read_only && !self.single
+    }
+
+    /// If two names stand for one file, whose name shall get another case.
+    fn is_itself(&self, from: &str, to: &str) -> Result<bool> {
+        if !self.is_shared() || from == to || from.to_lowercase() != to.to_lowercase() {
+            return Ok(false);
+        }
+        let ino = |path: &str| Ok::<_, Errno>(self.locate(path)?.1.map(|stat| stat.ino));
+        Ok(ino(from)? == ino(to)?)
     }
 
     fn write_check(&self) -> Result<()> {
@@ -147,7 +164,7 @@ impl HostFs {
             return Ok(self.folder.path.clone());
         }
         if !self.folder.private {
-            return Ok(self.folder.path.join(dir));
+            return Ok(self.locate(dir)?.0);
         }
         if let Some(p) = self.known.read().get(dir) {
             return Ok(p.clone());
@@ -168,8 +185,12 @@ impl HostFs {
             Err(e) => Err(e),
         };
         if path.is_empty() || !self.folder.private {
-            let p = if path.is_empty() { self.folder.path.clone() } else { self.folder.path.join(path) };
-            let found = look(&p)?;
+            let mut p = if path.is_empty() { self.folder.path.clone() } else { self.folder.path.join(path) };
+            let mut found = look(&p)?;
+            if found.is_none() && case::IS_KEPT && self.is_shared() && !path.is_empty() {
+                p = self.cases.path(&self.folder.path, path);
+                found = look(&p)?;
+            }
             return Ok((p, found));
         }
         let (parent, name) = names::split(path);
@@ -435,6 +456,11 @@ impl FileSystem for HostFs {
         }
         self.check_parent(os, from)?;
         self.check_parent(os, to)?;
+        if self.is_itself(from, to)? {
+            let (parent, name) = names::split(to);
+            std::fs::rename(self.locate(from)?.0, self.dir(parent)?.join(name))?;
+            return Ok(());
+        }
         let (from_special, to_special) = (self.special(from), self.special(to));
         if to_special.is_none() {
             let (host, found) = self.locate(to)?;

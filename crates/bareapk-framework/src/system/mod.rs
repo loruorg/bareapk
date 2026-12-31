@@ -2,7 +2,11 @@
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
 mod admin;
+pub(crate) mod browser;
 mod calendar;
+mod capture;
+mod clock;
+mod consent;
 mod contacts;
 mod files;
 mod form;
@@ -12,10 +16,13 @@ mod keys;
 pub(crate) mod permissions;
 mod places;
 mod print;
+mod roles;
 mod settings;
 mod share;
+mod sounds;
 mod switches;
 mod ui;
+mod uninstall;
 mod vpn;
 mod work;
 
@@ -57,7 +64,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 12] = [
+static SCREENS: [Screen; 18] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -166,9 +173,65 @@ static SCREENS: [Screen; 12] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Browser",
+        label: "Browser",
+        theme: DIALOG,
+        icon: None,
+        open: browser::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Sounds",
+        label: "Sounds",
+        theme: FULL,
+        icon: None,
+        open: sounds::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Roles",
+        label: "Default app",
+        theme: DIALOG,
+        icon: None,
+        open: roles::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Consent",
+        label: "Files of others",
+        theme: DIALOG,
+        icon: None,
+        open: consent::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Uninstall",
+        label: "Uninstall",
+        theme: DIALOG,
+        icon: None,
+        open: uninstall::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Clock",
+        label: "Clock",
+        theme: FULL,
+        icon: Some("ic_menu_recent_history"),
+        open: clock::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
+
+use crate::services::package::uninstall::ACTION as REMOVE;
 
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
@@ -202,12 +265,14 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
     let at = match action {
         "android.intent.action.INSTALL_PACKAGE" => 7,
         "android.intent.action.VIEW" if mime == Some(install::TYPE) => 7,
+        "android.intent.action.DELETE" | REMOVE if scheme == Some("package") => 16,
         "android.intent.action.VIEW" if mime.is_some_and(files::has_type) => 0,
         "android.intent.action.GET_CONTENT"
         | "android.intent.action.OPEN_DOCUMENT"
         | "android.intent.action.OPEN_DOCUMENT_TREE"
         | "android.intent.action.CREATE_DOCUMENT"
         | "android.intent.action.PICK"
+        | "android.intent.action.VIEW_DOWNLOADS"
         | "android.provider.action.PICK_IMAGES" => 0,
         "android.intent.action.CHOOSER"
         | "android.intent.action.SEND"
@@ -218,7 +283,11 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         ASK => 3,
         keys::ACTION => 6,
         admin::ACTION => 11,
+        sounds::ACTION => 13,
+        roles::ACTION | roles::OF_MESSAGES => 14,
         _ if settings::has(action) => 2,
+        _ if capture::is_one(action) => 0,
+        _ if clock::is_one(action) => 17,
         _ => return None,
     };
     Some(&SCREENS[at])
@@ -267,7 +336,11 @@ pub(crate) fn resolve(env: &Env, intent: Ref, is_answered: bool) -> Result<Optio
             }
             let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
             let about = subjects.find_map(|about| screen_about(&action, about));
-            about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref()))
+            match about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref())) {
+                // The app that a link belongs to opens it, and nobody is asked.
+                None if !is_answered && browser::address(env, intent)?.is_some() => Some(&SCREENS[12]),
+                screen => screen,
+            }
         }
     };
     screen.map(|s| info(env, s)).transpose()
@@ -285,7 +358,7 @@ pub(crate) fn activity(env: &Env, component: Ref) -> Result<Option<Ref>, Thrown>
 
 /// Runs `each` for the `ActivityInfo` of the screens that a home screen can start.
 pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
-    ["Files", "Contacts", "Calendar", "Settings"]
+    ["Files", "Contacts", "Calendar", "Clock", "Settings"]
         .iter()
         .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
         .try_for_each(|screen| each(info(env, screen)?))
@@ -322,6 +395,23 @@ pub(crate) fn install_intent(env: &Env, session: i32) -> Result<Ref, Thrown> {
     env.call(intent, "putExtra", types, (env.new_string(install::SESSION)?, session))
 }
 
+/// An intent for the question if an app may change files of others.
+pub(crate) fn consent_intent(env: &Env) -> Result<Ref, Thrown> {
+    intent_for(env, &SCREENS[15])
+}
+
+/// Opens the clock for an alarm or a timer whose time has come.
+pub(crate) fn ring(env: &Env, id: u64) -> Result<(), Thrown> {
+    let intent = intent_for(env, &SCREENS[17])?;
+    let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
+    env.call::<Ref>(intent, "putExtra", types, (env.new_string(clock::RINGS)?, id as i32))?;
+    // `Intent.FLAG_ACTIVITY_NEW_TASK`.
+    env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x1000_0000,))?;
+    let types = "()Landroid/app/Application;";
+    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    env.call(app, "startActivity", "(Landroid/content/Intent;)V", (intent,))
+}
+
 /// The scheme of the data of an intent for the print screen, before the number of its job.
 pub(crate) const PRINT_SCHEME: &str = "printjob";
 
@@ -346,6 +436,9 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     if let Some(icon) = screen.icon {
         env.set_field(out, "icon", ui::resource(env, "drawable", icon)?)?;
     }
+    if screen.class == SCREENS[17].class {
+        java::set_text(env, out, "permission", Some(clock::PERMISSION))?;
+    }
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;
     // `ActivityInfo.FLAG_HARDWARE_ACCELERATED`.
@@ -353,8 +446,7 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     // The screens lay themselves out again and do not start again when the device is turned.
     env.set_field(out, "configChanges", -1)?;
     env.set_field(out, "screenOrientation", -1)?;
-    let api = crate::session::session(env).device.api;
-    env.set_field(out, "applicationInfo", crate::services::package::platform(env, api)?)?;
+    env.set_field(out, "applicationInfo", crate::services::package::platform::application(env, PACKAGE)?)?;
     Ok(out)
 }
 

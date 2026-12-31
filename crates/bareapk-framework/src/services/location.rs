@@ -3,6 +3,8 @@
 //! As in an emulator, the satellites that the receiver sees fit to the position. Before a controller has set one, the
 //! receiver runs and finds nothing.
 
+mod fences;
+
 use std::sync::{Arc, OnceLock};
 
 use bareapk_control::{Failure, FailureKind};
@@ -10,6 +12,7 @@ use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::activity::pending::fire;
 use super::{Context, alarm, satellites};
 use crate::java;
 use crate::session::Session;
@@ -118,6 +121,9 @@ struct State {
     /// `IGnssNmeaListener`.
     readers: Vec<Arc<Global>>,
     receiver_runs: bool,
+    fences: Vec<fences::Fence>,
+    /// Providers whose positions come from an app that tests with them.
+    tested: Vec<String>,
 }
 
 impl State {
@@ -153,6 +159,7 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
         state.requests.iter().map(|r| (r.number, r.turn)).collect()
     };
     turns.into_iter().try_for_each(|(number, turn)| all.tick(env, number, turn))?;
+    all.look_at_fences(env)?;
     all.tell_watchers(env)
 }
 
@@ -161,9 +168,52 @@ fn provider(env: &Env, name: &str) -> Result<&'static str, Thrown> {
     known.ok_or_else(|| env.throw_argument(&format!("provider \"{name}\" does not exist")))
 }
 
+/// Lets an app set the position, if a person has chosen it for that in the options for developers.
+fn check_mock(env: &Env) -> Result<(), Thrown> {
+    if super::app_ops::app_ops(env).allows(env, "android:mock_location")? {
+        return Ok(());
+    }
+    let (session, uid) = (crate::session::session(env), env.vm().os().getuid());
+    let text = format!("{} from uid {uid} not allowed to perform MOCK_LOCATION", session.app.package());
+    Err(env.throw("java/lang/SecurityException", &text))
+}
+
+/// The position of a `Location`.
+fn read(env: &Env, location: Ref) -> Result<Position, Thrown> {
+    let number = |name: &str| env.call::<f64>(location, name, "()D", ());
+    Ok(Position {
+        latitude: number("getLatitude")?,
+        longitude: number("getLongitude")?,
+        altitude: number("getAltitude")?,
+        accuracy: env.call(location, "getAccuracy", "()F", ())?,
+    })
+}
+
+/// Names of places come from a server that this device does not have. The app waits for the answer.
+fn no_places(env: &Env, listener: Ref) -> Result<(), Thrown> {
+    let none = java::list(env, [(); 0], |()| Ok(Ref::NULL))?;
+    env.call(listener, "onResults", "(Ljava/lang/String;Ljava/util/List;)V", (Ref::NULL, none))
+}
+
 impl Locations {
     fn position(&self) -> Option<Position> {
         self.session.device.state().position
+    }
+
+    fn is_tested(&self, provider: &str) -> bool {
+        self.state.lock().tested.iter().any(|t| t == provider)
+    }
+
+    /// An app says where the device is.
+    fn test(&self, env: &Env, provider: &str, location: Ref) -> Result<(), Thrown> {
+        check_mock(env)?;
+        if !self.is_tested(provider) {
+            return Err(env.throw_argument(&format!("{provider} provider is not a test provider")));
+        }
+        let position = read(env, location)?;
+        self.session.device.change(|s| s.position = Some(position));
+        alarm::after(env, 0, changed);
+        Ok(())
     }
 
     /// Whether the app may know the exact place. Throws when it may know none.
@@ -210,6 +260,7 @@ impl Locations {
         env.call::<()>(out, "setVerticalAccuracyMeters", "(F)V", (at.accuracy * 1.5,))?;
         env.call::<()>(out, "setTime", "(J)V", (fix.time,))?;
         env.call::<()>(out, "setElapsedRealtimeNanos", "(J)V", (fix.since_start,))?;
+        env.call::<()>(out, "setMock", "(Z)V", (self.is_tested(provider),))?;
         Ok(out)
     }
 
@@ -298,22 +349,11 @@ impl Locations {
                     (location,),
                 )?;
             }
-            Receiver::Intent(intent) => {
-                let extras = env.new_object("android/content/Intent", "()V", ())?;
-                let text = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
+            Receiver::Intent(intent) => fire(env, intent.get(env), |extras| {
+                let types = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
                 // `LocationManager.KEY_LOCATION_CHANGED`.
-                env.call::<Ref>(extras, "putExtra", text, (env.new_string("location")?, location))?;
-                let context: Ref = env.call_static(
-                    "android/app/ActivityThread",
-                    "currentApplication",
-                    "()Landroid/app/Application;",
-                    (),
-                )?;
-                let text = "(Landroid/content/Context;ILandroid/content/Intent;)V";
-                let sent = env.call::<()>(intent.get(env), "send", text, (context, 0, extras));
-                // The app has canceled it.
-                env.ignore(sent);
-            }
+                env.call::<Ref>(extras, "putExtra", types, (env.new_string("location")?, location)).map(drop)
+            })?,
         }
         if request.left == 0 { self.receiver_changed(env) } else { Ok(()) }
     }
@@ -493,8 +533,55 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("unregisterGnssStatusCallback", |l: &L, env: &Env, watcher: Ref| l.unwatch(env, watcher))
         .method("registerGnssNmeaCallback", |l: &L, env: &Env, reader: Ref| l.read(env, reader))
         .method("unregisterGnssNmeaCallback", |l: &L, env: &Env, reader: Ref| l.stop_reading(env, reader))
-        // Names of places come from a server that this device does not have.
+        .method("requestPendingIntentFlush", |_: &L, env: &Env, _name: String, intent: Ref, code: i32| {
+            fire(env, intent, |extras| {
+                let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
+                // `LocationManager.KEY_FLUSH_COMPLETE`.
+                env.call::<Ref>(extras, "putExtra", types, (env.new_string("flushComplete")?, code)).map(drop)
+            })
+        })
+        .method("requestGeofence", |l: &L, env: &Env, fence: Ref, intent: Ref| {
+            l.add_fence(env, fence, intent)
+        })
+        .method("removeGeofence", |l: &L, env: &Env, intent: Ref| l.remove_fences(env, intent, |_| true))
+        // The receiver has no memory that a command could empty.
+        .method("sendExtraCommand", |_: &L, _: &Env| {})
+        .method("addTestProvider", |l: &L, env: &Env, name: String| {
+            check_mock(env)?;
+            if !l.is_tested(&name) {
+                l.state.lock().tested.push(name);
+            }
+            Ok::<_, Thrown>(())
+        })
+        .method("removeTestProvider", |l: &L, env: &Env, name: String| {
+            check_mock(env)?;
+            l.state.lock().tested.retain(|t| *t != name);
+            Ok::<_, Thrown>(())
+        })
+        .method("setTestProviderEnabled", |_: &L, env: &Env| check_mock(env))
+        .method("setTestProviderLocation", |l: &L, env: &Env, name: String, location: Ref| {
+            l.test(env, &name, location)
+        })
         .method("geocoderIsPresent", |_: &L, _: &Env| false)
+        .method(
+            "getFromLocation",
+            |_: &L, env: &Env, _: f64, _: f64, _most: i32, _params: Ref, listener: Ref| {
+                no_places(env, listener)
+            },
+        )
+        .method(
+            "getFromLocationName",
+            |_: &L,
+             env: &Env,
+             _name: Ref,
+             _: f64,
+             _: f64,
+             _: f64,
+             _: f64,
+             _most: i32,
+             _params: Ref,
+             listener: Ref| { no_places(env, listener) },
+        )
         .method("getGnssYearOfHardware", |_: &L, _: &Env| 2024)
         .method("getGnssCapabilities", |_: &L, env: &Env| {
             let builder = env.new_object("android/location/GnssCapabilities$Builder", "()V", ())?;

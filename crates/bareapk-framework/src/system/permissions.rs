@@ -53,12 +53,7 @@ fn group(permission: &str) -> Option<&'static str> {
 
 fn names(env: &Env, intent: Ref) -> Result<Vec<String>, Thrown> {
     let types = "(Ljava/lang/String;)[Ljava/lang/String;";
-    let names: Ref = env.call(intent, "getStringArrayExtra", types, (env.new_string(NAMES)?,))?;
-    if names.is_null() {
-        return Ok(Vec::new());
-    }
-    let all = env.elements::<Ref>(names)?;
-    all.iter().map(|n| Ok(java::string(env, n)?.unwrap_or_default())).collect()
+    java::strings(env, env.call(intent, "getStringArrayExtra", types, (env.new_string(NAMES)?,))?)
 }
 
 /// The answer for the app: an intent with the names and with 0 for each permission that it has, else -1.
@@ -125,7 +120,9 @@ fn ask(
     let dialog = Dialog { title: &question, yes: Some(&yes), no: Some(&no), ..Dialog::default() };
     ui::dialog(env, activity, &dialog, move |env, answer| {
         for name in &names {
-            crate::session::session(env).app.decide(name, answer == Answer::Yes);
+            let app = crate::session::session(env).app.clone();
+            app.decide(name, answer == Answer::Yes);
+            crate::services::permission_changed(env, app.package(), name)?;
         }
         ask(env, screen.clone(), groups.clone(), all.clone())
     })

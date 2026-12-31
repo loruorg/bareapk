@@ -3,7 +3,7 @@
 //! A [`Layer`] is a rectangle on the screen with its last picture. A `SurfaceControl` names one, a `Surface` draws into
 //! one, and a [transaction](super::transaction) changes several at a time.
 
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ pub(crate) struct Layer {
     /// The layer that `z` counts from, when that is not the parent.
     beside: Mutex<Option<Weak<Layer>>>,
     content: Mutex<Option<Content>>,
+    /// Counts the pictures that the layer had.
+    changes: AtomicU64,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
     /// When the last picture is on the screen, in nanoseconds of the monotonic clock.
@@ -140,6 +142,7 @@ impl Layer {
             parent: Mutex::default(),
             beside: Mutex::default(),
             content: Mutex::default(),
+            changes: AtomicU64::new(0),
             by_hand: Mutex::default(),
             on_screen: Mutex::default(),
             listener: Mutex::default(),
@@ -203,6 +206,12 @@ impl Layer {
     /// Gives the layer a new picture.
     pub fn keep(&self, content: Content) {
         *self.content.lock() = Some(content);
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// Tells this picture of this layer from all others.
+    pub fn mark(&self) -> (i32, u64) {
+        (self.id, self.changes.load(Ordering::Acquire))
     }
 
     /// Says how the layer lies to another one, or to its parent. False when that is not new.

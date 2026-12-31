@@ -38,8 +38,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getUserUnlockRealtime", |_: &(), _: &Env| 1i64)
         .method("getUserStartRealtime", |_: &(), _: &Env| 1i64)
         .method("getMainUserId", |_: &(), _: &Env| 0)
+        .method("getProfileParent", |_: &(), _: &Env| Ref::NULL)
+        .method("isHeadlessSystemUserMode", |_: &(), _: &Env| false)
         .method("getUserRestrictions", empty)
         .method("getApplicationRestrictions", empty)
+        .method("getApplicationRestrictionsForUser", empty)
+        .method("isAdminUser", |_: &(), _: &Env| true)
         .method("hasUserRestriction", |_: &(), _: &Env| false)
         .build(env)
 }

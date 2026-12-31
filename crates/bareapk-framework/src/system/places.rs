@@ -67,7 +67,7 @@ pub(super) fn exist(env: &Env) -> bool {
 }
 
 fn resolver(env: &Env) -> Result<Ref, Thrown> {
-    env.call(bound::application(env)?, "getContentResolver", "()Landroid/content/ContentResolver;", ())
+    super::ui::resolver(env, bound::application(env)?)
 }
 
 /// Rows of a provider with the wanted columns as texts. It waits while the provider says that more is coming.

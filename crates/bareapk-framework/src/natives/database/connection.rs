@@ -53,7 +53,8 @@ type Db = Peer<Database>;
 /// A text without a statement is null.
 type Stmt = Option<Peer<Prepared>>;
 
-fn locale(env: &Env) -> Result<String, Thrown> {
+/// The language in which texts are compared.
+pub(crate) fn locale(env: &Env) -> Result<String, Thrown> {
     let locale = env.call_static::<Ref>("java/util/Locale", "getDefault", "()Ljava/util/Locale;", ())?;
     let tag = env.call::<Ref>(locale, "toLanguageTag", "()Ljava/lang/String;", ())?;
     env.string(tag)

@@ -9,6 +9,7 @@ use bareapk_sql::Value;
 
 use super::super::documents::STORAGE;
 use super::schema::{AUDIO, IMAGE, VIDEO};
+use super::xmp;
 use crate::files;
 use crate::natives::media::retriever;
 use crate::natives::media::source::File;
@@ -34,7 +35,7 @@ const PURPOSES: [(&str, &str); 7] = [
 ];
 const MUSIC: &str = "is_music";
 /// As much of a picture as has its size and its EXIF data in most files.
-const HEAD: usize = 256 << 10;
+pub(super) const HEAD: usize = 256 << 10;
 
 /// Reads files. The answers have the order of the files. Other kinds than sounds, films and pictures have none.
 pub(super) fn read_all(os: &Arc<Os>, all: &[Asked]) -> Vec<Facts> {
@@ -58,13 +59,21 @@ fn container(os: &Arc<Os>, path: &str) -> Option<Box<dyn Container>> {
 
 fn read(os: &Arc<Os>, (path, kind, changed): Asked) -> Facts {
     match kind {
-        IMAGE => return picture(&files::read_some(os, path, HEAD).unwrap_or_default(), changed),
+        IMAGE => {
+            let head = files::read_some(os, path, HEAD).unwrap_or_default();
+            let mut out = picture(&head, changed);
+            xmp::tell(&head, kind, &mut out);
+            return out;
+        }
         AUDIO | VIDEO => {}
         _ => return Facts::new(),
     }
     let mut out = without_texts(path, kind);
     if let Some(file) = container(os, path) {
         tell(&*file, &mut out);
+    }
+    if kind == VIDEO {
+        xmp::tell(&files::read_some(os, path, HEAD).unwrap_or_default(), kind, &mut out);
     }
     out
 }
@@ -96,7 +105,7 @@ fn moment(taken: Taken, changed: i64) -> Option<i64> {
     Some(taken.clock - zone)
 }
 
-fn set(out: &mut Facts, name: &'static str, value: impl Into<Value>) {
+pub(super) fn set(out: &mut Facts, name: &'static str, value: impl Into<Value>) {
     out.retain(|(known, _)| *known != name);
     out.push((name, value.into()));
 }
@@ -150,6 +159,9 @@ fn tell(file: &dyn Container, out: &mut Facts) {
     }
     if let Some(year) = tags.date.as_deref().and_then(year) {
         set(out, "year", year);
+    }
+    if let Some(made) = tags.made {
+        set(out, "datetaken", made * 1000);
     }
     set(out, "num_tracks", tracks.len() as i64);
     if let Some(longest) = tracks.iter().filter_map(|t| t.duration).max() {
@@ -227,6 +239,7 @@ mod tests {
                 track_number: Some("3/12".into()),
                 disc_number: Some("2".into()),
                 date: Some("20240229T101500 2023-01-01".into()),
+                made: Some(1_539_711_603),
                 ..Tags::default()
             }
         }
@@ -254,8 +267,19 @@ mod tests {
         let picture = Pictures { width: 64, height: 48, rotation: 90, ..Pictures::default() };
         let track = |duration, picture| Track { duration: Some(duration), picture, ..Track::default() };
         tell(&Film(vec![track(1_500_000, Some(picture)), track(1_499_000, None)]), &mut facts);
-        let names = ["title", "artist", "album", "track", "year", "duration", "resolution", "orientation"];
-        let wanted = ["Two", "<unknown>", "Tones", "2003", "2023", "1500", "64\u{d7}48", "90"];
+        let names = [
+            "title",
+            "artist",
+            "album",
+            "track",
+            "year",
+            "duration",
+            "resolution",
+            "orientation",
+            "datetaken",
+        ];
+        let wanted =
+            ["Two", "<unknown>", "Tones", "2003", "2023", "1500", "64\u{d7}48", "90", "1539711603000"];
         assert_eq!(names.map(|n| get(&facts, n)), wanted);
         assert_eq!(facts.iter().filter(|(n, _)| *n == "track").count(), 1);
     }
