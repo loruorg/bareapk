@@ -312,8 +312,7 @@ impl Provider for Downloads {
             format!("INSERT INTO rows ({}) VALUES ({})", names.join(", "), vec!["?"; names.len()].join(", "));
         let mut all: Vec<Value> = known.iter().map(|(_, v)| v.clone()).collect();
         all.extend([Value::Int(status), Value::Int(now()), data, total]);
-        let result =
-            ask(env, &self.0.base, |base| base.query(&sql, &all).map(|_| base.last_insert_rowid()));
+        let result = ask(env, &self.0.base, |base| base.query(&sql, &all).map(|_| base.last_insert_rowid()));
         let id = result.map_err(|e| failed(env, &e))?;
         for (_, value) in values.iter().filter(|(n, _)| n.starts_with("http_header_")) {
             let line = value.to_text().text().into_owned();

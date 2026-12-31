@@ -282,8 +282,7 @@ impl Media {
             Value::Int(is_download.into()),
             owner.map_or(Value::Null, Value::from),
         ];
-        let result =
-            ask(env, &self.base, |base| base.query(&sql, &values).map(|_| base.last_insert_rowid()));
+        let result = ask(env, &self.base, |base| base.query(&sql, &values).map(|_| base.last_insert_rowid()));
         let id = result.map_err(|e| failed(env, &e))?;
         self.describe(env, id, facts)?;
         Ok(id)

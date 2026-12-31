@@ -76,10 +76,10 @@ pub(crate) fn others_go_on(env: &Env, work: impl FnOnce(&Env, Arc<Slow>) + Send 
     let ((enter, entered), (release, released)) = (channel(), channel());
     let (vm, slow) = (env.vm().clone(), Arc::new(Slow(Mutex::new((enter, released)))));
     let thread = std::thread::spawn(move || {
-        let env = vm.attach("slow", true).unwrap();
+        let env = vm.attach_java("slow", true).unwrap_or_else(|_| panic!("no thread for Java"));
         work(&env, slow);
     });
-    env.blocking(|| entered.recv()).expect("the work waits for the disk");
+    env.blocking(|| entered.recv_timeout(Duration::from_secs(60))).expect("the work waits for the disk");
     let start = Instant::now();
     env.collect_garbage();
     let took = start.elapsed();
