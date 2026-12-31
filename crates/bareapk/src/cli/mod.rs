@@ -264,7 +264,9 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
-            session::serve(std::io::stdin(), std::io::stdout(), engine::start)?;
+            let served = session::serve(std::io::stdin(), std::io::stdout(), engine::start);
+            bareapk_framework::wait_for_saves(std::time::Duration::from_secs(5));
+            served?;
             Ok(ExitCode::SUCCESS)
         }
     }

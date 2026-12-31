@@ -53,7 +53,7 @@ pub(super) fn register(reg: &mut Registry) {
 
 /// Opens a new file for writing.
 pub(super) fn create(env: &Env, path: &str) -> Result<Fd, Thrown> {
-    let made = env.vm().os().open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644);
+    let made = env.disk(|os| os.open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644));
     made.map_err(|e| env.throw_io(&format!("{path}: {}", e.message())))
 }
 

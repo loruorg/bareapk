@@ -415,8 +415,11 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
     let open = || -> Result<Vec<(DexFile, Option<Source>)>, String> {
         // Files of the host are mapped, and only the parts that are used become memory. Others exist only inside of the
         // session.
-        let on_host = vm.os().host_path(path);
-        let host = on_host.as_ref().and_then(|p| std::fs::File::open(p).ok());
+        let (on_host, host) = env.disk(|os| {
+            let path = os.host_path(path);
+            let file = path.as_ref().and_then(|p| std::fs::File::open(p).ok());
+            (path, file)
+        });
         let mapped = match &host {
             // SAFETY: installed apps and files of the image do not change while they are open.
             Some(f) => Some(unsafe { memmap2::Mmap::map(f) }.map_err(|e| e.to_string())?),
@@ -463,7 +466,7 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
                 let kept = folder.zip(host.as_ref()).map(|(folder, archive)| {
                     let checksum = entry.crc;
                     let name = unpacked::Name { archive, entry: &name, checksum, size: entry.size };
-                    let (file, path) = unpacked::open(folder, &name, fill)?;
+                    let (file, path) = env.blocking(|| unpacked::open(folder, &name, fill))?;
                     Ok::<Placed, std::io::Error>((vm.space().add_file(&file, 0, size)?, Some((path, 0))))
                 });
                 match kept {

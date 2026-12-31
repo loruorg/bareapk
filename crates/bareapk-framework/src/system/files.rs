@@ -106,7 +106,7 @@ fn way_to(env: &Env, uri: &Uri) -> Vec<Place> {
     for part in path.strip_prefix(STORAGE).unwrap_or_default().split('/').filter(|part| !part.is_empty()) {
         folder = format!("{folder}/{part}");
         // The last part can be a file.
-        if !env.vm().os().stat(&folder).is_ok_and(|s| s.is_dir()) {
+        if !env.disk(|os| os.stat(&folder)).is_ok_and(|s| s.is_dir()) {
             break;
         }
         way.push(Place::Device(folder.clone()));

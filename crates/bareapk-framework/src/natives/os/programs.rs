@@ -78,7 +78,7 @@ fn run(env: &Env, mut program: Program) -> Result<i32, Errno> {
     let result = programs::start(env.vm(), program.clone());
     let path = &program.call.path;
     let from = if path.starts_with('/') { String::new() } else { format!("{}/", program.folder) };
-    if result != Err(Errno::ENOEXEC) || is_machine_code(env.vm().os(), &format!("{from}{path}")) {
+    if result != Err(Errno::ENOEXEC) || env.disk(|os| is_machine_code(os, &format!("{from}{path}"))) {
         return result;
     }
     let script = std::mem::replace(&mut program.call.path, SHELL.to_owned());
@@ -114,7 +114,7 @@ fn start(
         .into_iter()
         .next()
         .unwrap_or_else(|| String::from_utf8_lossy(&os.getcwd()).into_owned());
-    if !os.stat(&folder).is_ok_and(|s| s.is_dir()) {
+    if !env.disk(|os| os.stat(&folder)).is_ok_and(|s| s.is_dir()) {
         return Err(fail(Errno::ENOENT));
     }
     // A name with a slash counts from the folder of the program.
@@ -122,7 +122,7 @@ fn start(
         name
     } else {
         let shell = crate::engine::shell::of_app(env.vm()).ok_or_else(|| fail(Errno::ENOENT))?;
-        shell.find(&name).ok_or_else(|| fail(Errno::ENOENT))?
+        env.blocking(|| shell.find(&name)).ok_or_else(|| fail(Errno::ENOENT))?
     };
     let fds = env.elements::<i32>(fds)?;
     let mut pipes = Pipes { os: &os, own: Vec::new(), app: Vec::new() };

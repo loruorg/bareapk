@@ -370,7 +370,7 @@ impl Media {
         if let Some(row) = rows.first() {
             return Ok(Some(row[0].to_int()));
         }
-        let Ok(stat) = env.vm().os().stat(path) else { return Ok(None) };
+        let Ok(stat) = env.disk(|os| os.stat(path)) else { return Ok(None) };
         let file = Found { path: path.to_owned(), size: stat.size, changed: stat.mtime.sec };
         let mime = mime_of(env, path)?;
         let asked = [(path, schema::media_type(&mime), file.changed)];
@@ -491,7 +491,7 @@ impl Provider for Media {
         }
         let path = self.path_of(env, uri)?.ok_or_else(missing)?;
         *self.compared.lock() = None;
-        env.vm().os().open(&path, open_flags(mode), 0o660).map_err(|_| missing())
+        env.disk(|os| os.open(&path, open_flags(mode), 0o660)).map_err(|_| missing())
     }
 
     /// Pictures for sounds, albums and films.

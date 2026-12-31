@@ -358,6 +358,7 @@ impl Vm {
         memory: Memory,
         maker: Option<Maker>,
     ) -> Result<Attached, StartError> {
+        bareapk_os::watch_waits(crate::thread::is_running);
         let Memory { space, files, roots, key, code, .. } = memory;
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
         let heap = Heap::new(space.clone(), options.heap_max.min(options.heap_growth), ahead)

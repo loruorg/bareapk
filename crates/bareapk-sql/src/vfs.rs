@@ -2,7 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -63,6 +63,21 @@ pub trait Vfs: Send + Sync {
     }
 }
 
+static IS_RUNNING: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Sets how to know that the calling thread must not wait for the disk, because others wait for it. The first one stays. Each use
+/// of [`HostFiles`] on such a thread is an error in a debug build.
+pub fn watch_waits(is_running: fn() -> bool) {
+    let _ = IS_RUNNING.set(is_running);
+}
+
+fn can_wait() {
+    debug_assert!(
+        !IS_RUNNING.get().is_some_and(|is_running| is_running()),
+        "this thread waits for a database file while others wait for it"
+    );
+}
+
 /// The files of the computer.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostFiles;
@@ -71,6 +86,7 @@ struct HostFile(std::fs::File);
 
 impl Vfs for HostFiles {
     fn open(&self, path: &str, mode: OpenMode) -> io::Result<Arc<dyn File>> {
+        can_wait();
         let mut options = OpenOptions::new();
         options.read(true).write(mode != OpenMode::Read).create(mode == OpenMode::Create);
         let file = options.open(path)?;
@@ -81,6 +97,7 @@ impl Vfs for HostFiles {
     }
 
     fn delete(&self, path: &str) -> io::Result<()> {
+        can_wait();
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -107,6 +124,7 @@ impl Vfs for HostFiles {
 
 impl File for HostFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        can_wait();
         let mut done = 0;
         while done < buffer.len() {
             match read_at(&self.0, at + done as u64, &mut buffer[done..]) {
@@ -120,6 +138,7 @@ impl File for HostFile {
     }
 
     fn write(&self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        can_wait();
         let mut done = 0;
         while done < bytes.len() {
             match write_at(&self.0, at + done as u64, &bytes[done..]) {
@@ -133,6 +152,7 @@ impl File for HostFile {
     }
 
     fn set_len(&self, len: u64) -> io::Result<()> {
+        can_wait();
         self.0.set_len(len)
     }
 
@@ -141,6 +161,7 @@ impl File for HostFile {
     }
 
     fn sync(&self) -> io::Result<()> {
+        can_wait();
         self.0.sync_data()
     }
 

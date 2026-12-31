@@ -130,7 +130,7 @@ impl State {
         let Some(row) = rows.first() else { return Ok(CANCELED) };
         let text = |i: usize| row[i].to_text().text().into_owned();
         let path = self.place(env, id, &text(1), row[2].to_int() == TO_FILE);
-        if row[2].to_int() == TO_FILE && env.vm().os().stat(&path).is_ok() {
+        if row[2].to_int() == TO_FILE && env.disk(|os| os.stat(&path)).is_ok() {
             return Ok(EXISTS);
         }
         let url = env.new_object("java/net/URL", "(Ljava/lang/String;)V", (env.new_string(&text(0))?,))?;
@@ -198,7 +198,7 @@ impl State {
             let bytes: Vec<u8> = bytes.into_iter().map(|b| b as u8).collect();
             let mut rest = &bytes[..];
             while !rest.is_empty() {
-                match env.vm().os().write(fd, rest) {
+                match env.disk(|os| os.write(fd, rest)) {
                     Ok(written) => rest = &rest[written.min(rest.len())..],
                     Err(_) => return Ok((FILE_ERROR, length)),
                 }
@@ -376,7 +376,7 @@ impl Provider for Downloads {
         let id = number(uri).ok_or_else(missing)?;
         let rows = self.0.sql(env, "SELECT _data FROM rows WHERE _id = ?", &[Value::Int(id)])?;
         let path = rows.first().map(|r| r[0].to_text().text().into_owned()).ok_or_else(missing)?;
-        env.vm().os().open(&path, open_flags(mode) & !O_CREAT, 0).map_err(|_| missing())
+        env.disk(|os| os.open(&path, open_flags(mode) & !O_CREAT, 0)).map_err(|_| missing())
     }
 
     fn call(&self, env: &Env, method: &str, argument: Option<String>, extras: Ref) -> Result<Ref, Thrown> {

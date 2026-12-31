@@ -220,7 +220,7 @@ fn file(env: &Env, session: &Session, id: i32, name: &str, flags: i32) -> Result
         return Err(env.throw_argument(&format!("invalid name: {name}")));
     }
     let path = format!("{}/{name}", folder(session, id));
-    match env.vm().os().open(&path, flags | O_CLOEXEC, 0o600) {
+    match env.disk(|os| os.open(&path, flags | O_CLOEXEC, 0o600)) {
         Ok(fd) => file_object(env, fd),
         Err(e) => Err(env.throw("java/io/IOException", &format!("{name}: {}", e.message()))),
     }

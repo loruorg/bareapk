@@ -113,6 +113,17 @@ impl Remote for SlowFile {
     fn close(&self) {}
 }
 
+/// Builds without these checks have nothing to test here.
+#[cfg(debug_assertions)]
+#[test]
+fn a_wait_in_the_running_state_is_found() {
+    let Some(env) = runtime() else { return };
+    let look = || env.vm().os().stat("/system/fonts").map(drop);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(look)).is_err());
+    assert_eq!(env.disk(|os| os.stat("/system/fonts").map(drop)), Ok(()));
+    assert_eq!(bareapk_vm::outside(look), Ok(()));
+}
+
 #[test]
 fn a_slow_disk_stops_only_its_caller() {
     let Some(env) = runtime() else { return };

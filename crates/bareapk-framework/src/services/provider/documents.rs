@@ -162,7 +162,7 @@ impl Documents {
     }
 
     fn row(&self, env: &Env, path: &str) -> Result<Option<Vec<(&'static str, Cell)>>, Thrown> {
-        let Ok(stat) = env.vm().os().stat(path) else { return Ok(None) };
+        let Ok(stat) = env.disk(|os| os.stat(path)) else { return Ok(None) };
         let id = id_of(path).unwrap_or_default();
         let name =
             if path == STORAGE { "Internal storage" } else { path.rsplit('/').next().unwrap_or_default() };
@@ -302,7 +302,7 @@ impl Provider for Documents {
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
         let path = self.path(env, uri)?;
-        match env.vm().os().stat(&path) {
+        match env.disk(|os| os.stat(&path)) {
             Ok(stat) if stat.is_dir() => Ok(Some(FOLDER.into())),
             Ok(_) => mime_of(env, &path).map(Some),
             Err(_) => Ok(None),
@@ -313,7 +313,7 @@ impl Provider for Documents {
         let path = self.path(env, uri)?;
         // Documents are made with `createDocument`, not by opening them.
         let flags = open_flags(mode) & !O_CREAT;
-        env.vm().os().open(&path, flags, 0).map_err(|_| missing(env, &uri.text))
+        env.disk(|os| os.open(&path, flags, 0)).map_err(|_| missing(env, &uri.text))
     }
 
     fn delete(&self, env: &Env, uri: &Uri, _query: &Query) -> Result<i32, Thrown> {
