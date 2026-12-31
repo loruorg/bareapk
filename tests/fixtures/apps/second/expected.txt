@@ -1,0 +1,9 @@
+Second: display 1 wall 64x48 true
+Second: window 64 64dp, screen true
+Second: added true
+Second: lit
+Second: picture ff336699
+Second: picture ffcc3300
+Second: dark
+Second: removed 1 null
+Second: dismissed

@@ -133,11 +133,7 @@ pub(super) fn load_for_service(env: &Env, client: Ref, wanted: &Request) -> Deci
 /// An exception that nobody has caught ends the app, on this thread too.
 pub(super) fn crash(env: &Env, thrown: Thrown) {
     let exception = env.catch(thrown);
-    let handled = (|| {
-        let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
-        env.call(thread, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V", (exception,))
-    })();
-    env.ignore::<()>(handled);
+    env.ignore(crate::java::dispatch_uncaught(env, exception));
 }
 
 /// Whether the client of the app has code of its own for requests.

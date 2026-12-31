@@ -1,0 +1,2 @@
+Last: created
+Last: crash of main: java.lang.IllegalStateException: last words, system true

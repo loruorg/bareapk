@@ -1,0 +1,29 @@
+People: parts Dr./Ada/King/Jr.
+People: number +49301234567
+People: person Dr. Ada King, Jr./Dr. King, Ada, Jr./Ada King, Jr./A/40/1
+People: renamed Dr. Ada Lovelace, Jr.
+People: same name true 1
+People: apart 2 true
+People: together 1 true true 1
+People: star 2
+People: account 1 1 0
+People: found over: [Dr. Ada Lovelace, Jr./…dog jumps [over] the quick…]
+People: found zoe: [Zoë Berg/null]
+People: found 30 12: [Dr. Ada Lovelace, Jr./+49 ([30]) [123]-4567]
+People: found exam: [Dr. Ada Lovelace, Jr./ada@[example].org]
+People: found nobody: []
+People: caller [Dr. Ada Lovelace, Jr./+49 (30) 123-4567]
+People: callable [+49 (30) 123-4567]
+People: order [Bob Adler, Dr. Ada Lovelace, Jr., émile Adler, Zoë Berg]
+People: sections [A, B, E, Z][1, 1, 1, 1]
+People: batch 1 1
+People: broken batch 1 1
+People: pictures 96x64 720x480
+People: card BEGIN:VCARD|VERSION:2.1|N:Lovelace;Ada;;Dr.;Jr.|FN:Dr. Ada Lovelace, Jr.|TEL;WORK:+49 (30) 123-4567|EMAIL;WORK:ada@example.org|NOTE:The lazy dog jumps over the quick brown fox.|END:VCARD
+People: group [g1/work] g1
+People: counted [1/0]
+People: deleted 1 1/null 1
+People: forgotten 1 0
+People: no insert: Aggregate contacts are created automatically
+People: call 1 555 1234/6/2 true
+People: calls 1 0

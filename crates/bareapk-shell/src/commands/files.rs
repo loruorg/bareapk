@@ -1,6 +1,6 @@
 //! Commands that make, move, copy and remove files.
 
-use bareapk_os::abi::{AT_FDCWD, AT_REMOVEDIR, O_CLOEXEC, O_CREAT, O_EXCL, O_RDONLY, O_WRONLY, SEEK_SET};
+use bareapk_os::abi::{AT_FDCWD, AT_REMOVEDIR, O_CLOEXEC, O_CREAT, O_EXCL, O_WRONLY};
 use bareapk_os::{Errno, Time};
 
 use super::each_input;
@@ -679,74 +679,6 @@ pub(super) fn split(env: &mut Env, arguments: &[String]) -> Done {
         }
         Ok(())
     })
-}
-
-pub(super) fn dd(env: &mut Env, arguments: &[String]) -> Done {
-    let value = |name: &str| arguments.iter().find_map(|a| a.strip_prefix(name)?.strip_prefix('='));
-    let number = |name: &str| value(name).and_then(read_number);
-    let block = number("bs").or(number("ibs")).unwrap_or(512).clamp(1, 64 << 20) as usize;
-    let (count, skip, seek) = (number("count"), number("skip").unwrap_or(0), number("seek").unwrap_or(0));
-    let start = std::time::Instant::now();
-    let input = match value("if") {
-        Some(file) => match env.os().open(env.path(file), O_RDONLY | O_CLOEXEC, 0) {
-            Ok(fd) => {
-                // A stream that cannot jump is read from its start.
-                let _ = env.os().lseek(fd, skip.saturating_mul(block as i64), SEEK_SET);
-                crate::io::Input::file(env.os(), fd)
-            }
-            Err(e) => return Ok(report(env, "dd", file, e)),
-        },
-        None => env.io.input.clone(),
-    };
-    let output = match value("of") {
-        Some(file) => {
-            let keeps = seek > 0 || value("conv").is_some_and(|c| c.contains("notrunc"));
-            if !keeps {
-                match env.create(file, false) {
-                    Ok(output) => output,
-                    Err(e) => return Ok(report(env, "dd", file, e)),
-                }
-            } else {
-                match env.os().open(env.path(file), O_WRONLY | O_CREAT | O_CLOEXEC, 0o666) {
-                    Ok(fd) => {
-                        let _ = env.os().lseek(fd, seek.saturating_mul(block as i64), SEEK_SET);
-                        crate::io::Output::file(env.os(), fd)
-                    }
-                    Err(e) => return Ok(report(env, "dd", file, e)),
-                }
-            }
-        }
-        None => env.io.output.clone(),
-    };
-    let (mut whole, mut part, mut total) = (0u64, 0u64, 0u64);
-    let mut buffer = vec![0; block];
-    while count.is_none_or(|c| ((whole + part) as i64) < c) {
-        env.check()?;
-        let mut length = 0;
-        while length < block {
-            match input.read(&mut buffer[length..]) {
-                Ok(read) if read > 0 => length += read,
-                _ => break,
-            }
-        }
-        if length == 0 {
-            break;
-        }
-        output.write(&buffer[..length])?;
-        if length == block {
-            whole += 1
-        } else {
-            part += 1
-        }
-        total += length as u64;
-    }
-    if value("status") != Some("none") {
-        let seconds = start.elapsed().as_secs_f64();
-        env.complain(format!(
-            "{whole}+{part} records in\n{whole}+{part} records out\n{total} bytes copied, {seconds:.3} s"
-        ));
-    }
-    Ok(0)
 }
 
 #[cfg(test)]

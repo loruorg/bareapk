@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::super::rows::{Row, text_of};
 use super::super::{Query, Uri};
+use super::place::straight;
 use super::{Media, schema};
 use crate::files;
 
@@ -37,19 +38,7 @@ fn songs_in(text: &str, folder: &str) -> Vec<String> {
     let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
     let names = lines.filter(|line| !line.is_empty() && !line.starts_with('#')).map(|l| l.replace('\\', "/"));
     let whole = names.map(|name| if name.starts_with('/') { name } else { format!("{folder}/{name}") });
-    whole
-        .map(|path| {
-            let mut parts: Vec<&str> = Vec::new();
-            for part in path.split('/') {
-                match part {
-                    "" | "." => {}
-                    ".." => _ = parts.pop(),
-                    part => parts.push(part),
-                }
-            }
-            format!("/{}", parts.join("/"))
-        })
-        .collect()
+    whole.map(|path| straight(&path)).collect()
 }
 
 /// The way from a folder to a file.
@@ -121,8 +110,9 @@ impl Media {
         let stat = env.disk(|os| os.stat(&path)).map_err(failed)?;
         let values = [Value::Int(stat.size), Value::Int(stat.mtime.sec), Value::Int(list)];
         let sql = format!(
-            "UPDATE files SET _size = ?, date_modified = ?, generation_modified = {} WHERE _id = ?",
-            schema::NEXT
+            "UPDATE files SET _size = ?, date_modified = ?, _modifier = {}, generation_modified = {} WHERE _id = ?",
+            schema::FOUND,
+            self.next()
         );
         self.sql(env, &sql, &values)?;
         for address in ["", "/members"] {

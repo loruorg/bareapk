@@ -3,11 +3,12 @@
 mod map;
 mod names;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 
-pub(crate) use map::KeyMap;
+use map::KeyMap;
 
 use super::input::{self, Key};
 use crate::raw::nothing;
@@ -16,27 +17,50 @@ const CLASS: &str = "android/view/KeyCharacterMap";
 /// `KeyEvent.FLAG_FROM_SYSTEM` is not set on strokes that an app asks for.
 const NO_FLAGS: i32 = 0;
 
+/// The keys of a device. Each app gets the devices at its start, and few ask for a key, so the file is read then.
 #[derive(Default)]
-struct Virtual(std::sync::OnceLock<Arc<KeyMap>>);
+pub(crate) struct Keys {
+    /// None for a device without keys.
+    file: Option<PathBuf>,
+    map: OnceLock<KeyMap>,
+}
+
+impl std::ops::Deref for Keys {
+    type Target = KeyMap;
+
+    fn deref(&self) -> &KeyMap {
+        if let Some(known) = self.map.get() {
+            return known;
+        }
+        // Another thread can read it already, and a collection must not wait for that one.
+        bareapk_vm::outside(|| {
+            self.map.get_or_init(|| match &self.file {
+                Some(file) => KeyMap::parse(&std::fs::read_to_string(file).unwrap_or_default()),
+                None => KeyMap::default(),
+            })
+        })
+    }
+}
+
+#[derive(Default)]
+struct Virtual(OnceLock<Arc<Keys>>);
 
 /// The map of the virtual keyboard, which is the only one: keys of the host arrive as codes of Android.
-pub(crate) fn virtual_map(env: &Env) -> Arc<KeyMap> {
+pub(crate) fn virtual_map(env: &Env) -> Arc<Keys> {
     let shared = env.vm().extension::<Virtual>();
-    if let Some(known) = shared.0.get() {
-        return known.clone();
-    }
-    // Read before the slot is taken: a thread that waits for a slot holds a collection up.
-    let path = env.vm().image().join("input/keychars/Virtual.kcm");
-    let text = env.blocking(|| std::fs::read_to_string(path).unwrap_or_default());
-    shared.0.get_or_init(|| Arc::new(KeyMap::parse(&text))).clone()
+    let make = || {
+        let file = Some(env.vm().image().join("input/keychars/Virtual.kcm"));
+        Arc::new(Keys { file, map: OnceLock::new() })
+    };
+    shared.0.get_or_init(make).clone()
 }
 
 /// A `KeyCharacterMap` object.
-pub(crate) fn object(env: &Env, map: Arc<KeyMap>) -> Result<Ref, Thrown> {
+pub(crate) fn object(env: &Env, map: Arc<Keys>) -> Result<Ref, Thrown> {
     env.new_object(CLASS, "(J)V", (Peer::new(env, map).raw(),))
 }
 
-type Map = Peer<Arc<KeyMap>>;
+type Map = Peer<Arc<Keys>>;
 
 fn events(env: &Env, map: Map, text: Ref) -> Result<Ref, Thrown> {
     let units = env.elements::<u16>(text)?;
@@ -74,7 +98,7 @@ fn best(env: &Env, map: Map, code: i32, wanted: Ref, meta: i32) -> Result<u16, T
 }
 
 /// Parcels carry only whether there is a map, because there is one.
-fn from_parcel(env: &Env, parcel: Ref) -> Result<Peer<Arc<KeyMap>>, Thrown> {
+fn from_parcel(env: &Env, parcel: Ref) -> Result<Map, Thrown> {
     let _: i32 = env.call(parcel, "readInt", "()I", ())?;
     Ok(Peer::new(env, virtual_map(env)))
 }
@@ -94,7 +118,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeGetMatch", "(JI[CI)C", best)
         .method("nativeGetFallbackAction", "(JIILandroid/view/KeyCharacterMap$FallbackAction;)Z", fallback)
         .method("nativeGetEvents", "(J[C)[Landroid/view/KeyEvent;", events)
-        .method("nativeEquals", "(JJ)Z", |_: &Env, a: Map, b: Map| **a == **b)
+        .method("nativeEquals", "(JJ)Z", |_: &Env, a: Map, b: Map| ***a == ***b)
         .method(
             "nativeObtainEmptyKeyCharacterMap",
             "(I)Landroid/view/KeyCharacterMap;",

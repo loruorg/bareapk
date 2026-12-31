@@ -1,451 +1,358 @@
 //! `ContactsContract`: the people that the app and a controller have entered.
 
+mod accounts;
+mod address;
+mod changes;
+mod lists;
+mod names;
+mod people;
+mod photos;
 mod schema;
+mod search;
+mod vcard;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
+use bareapk_os::Fd;
 use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
+use parking_lot::Mutex;
 
-use self::schema::{EMAIL, NAME, PHONE, POSTAL};
-use super::rows::{Condition, Row, Store, set, text_of, values_of};
-use super::{Provider, Query, Uri};
+use self::address::{Address, File, Kind, Need, address, home, mime};
+use self::changes::account;
+use self::people::Pending;
+use super::rows::{Condition, Store, values_of};
+use super::{Cell, Provider, Query, Uri, table};
 use crate::session::Session;
 
 pub(super) const AUTHORITY: &str = "com.android.contacts";
-/// `ContactsContract.Directory` and people that a phone shows first are in this order.
-const BY_NAME: &str = "display_name COLLATE NOCASE";
+/// Name of the database in the profile.
+pub(super) const FILE: &str = "contacts.db";
 
-pub(super) struct Contacts(Store);
-
-/// What an address names.
-struct Target {
-    /// A view that can be asked.
-    table: &'static str,
-    condition: Condition,
-    order: &'static str,
+pub(super) struct Contacts {
+    store: Store,
+    session: Arc<Session>,
+    /// The folder with the large pictures.
+    photos: PathBuf,
+    pending: Mutex<Pending>,
+    /// The table of found people belongs to one question at a time.
+    asked: Mutex<()>,
 }
 
-/// What can be changed at an address.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Contacts,
-    Raw,
-    Data,
-    Groups,
-    Settings,
-    /// What a program for synchronisation remembers of an account.
-    SyncState,
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Contacts>>);
+
+/// The provider as apps ask it.
+pub(super) struct Shared(Arc<Contacts>);
+
+/// The people of the session.
+pub(super) fn contacts(env: &Env, session: &Arc<Session>) -> Result<Shared, Thrown> {
+    let slot = env.vm().extension::<Slot>();
+    if let Some(known) = slot.0.get() {
+        return Ok(Shared(known.clone()));
+    }
+    let profile = &session.options.profile;
+    let made = Contacts {
+        store: Store::open(env, &profile.join(FILE), schema::TABLES, &schema::UPGRADES)?,
+        session: session.clone(),
+        photos: profile.join("contact_photos"),
+        pending: Mutex::default(),
+        asked: Mutex::default(),
+    };
+    made.repair(env)?;
+    Ok(Shared(slot.0.get_or_init(|| Arc::new(made)).clone()))
 }
 
-/// If the caller is a program for synchronisation. Its changes are no news for the server.
+/// Takes everything of an account away with it.
+pub(super) fn forget_account(
+    env: &Env,
+    session: &Arc<Session>,
+    name: &str,
+    kind: &str,
+) -> Result<(), Thrown> {
+    contacts(env, session)?.0.forget_account(env, name, kind)
+}
+
+fn now(env: &Env) -> Result<i64, Thrown> {
+    env.call_static("java/lang/System", "currentTimeMillis", "()J", ())
+}
+
+fn parameter<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
+    uri.parameters.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+}
+
+fn is_set(uri: &Uri, name: &str) -> bool {
+    parameter(uri, name).is_some_and(|value| !matches!(value, "0" | "false"))
+}
+
+/// If the caller is a program that synchronizes. Its changes are no news for the server.
 fn is_sync(uri: &Uri) -> bool {
-    let asked = uri.parameters.iter().find(|(name, _)| name == "caller_is_syncadapter");
-    asked.is_some_and(|(_, value)| !matches!(value.as_str(), "" | "0" | "false"))
+    is_set(uri, "caller_is_syncadapter")
 }
 
-/// Digits of a phone number, with a plus at the start.
-fn normalized(number: &str) -> String {
-    let digits = number.chars().filter(char::is_ascii_digit);
-    number.trim_start().starts_with('+').then_some('+').into_iter().chain(digits).collect()
-}
-
-/// Two numbers are the same when their last digits are: one can have the code of its country.
-fn same_number(number: &str) -> Condition {
-    const COMPARED: usize = 9;
-    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
-    let end = &digits[digits.len().saturating_sub(COMPARED)..];
-    if end.len() < 7 {
-        // Short numbers are special ones, so they must be equal.
-        return Condition::new("replace(normalized_number, '+', '') = ?", vec![Value::from(digits.as_str())]);
+fn among(column: &str, ids: &[i64]) -> Condition {
+    if ids.is_empty() {
+        return Condition::new("0", Vec::new());
     }
-    Condition::new("normalized_number LIKE ?", vec![Value::from(format!("%{end}").as_str())])
-}
-
-/// The number of the raw contact in a lookup key.
-fn of_key(key: &str) -> Option<i64> {
-    key.strip_prefix("0r")?.parse().ok()
-}
-
-fn number(text: &str) -> Option<i64> {
-    text.parse().ok()
-}
-
-fn of_type(mime: &str) -> Condition {
-    Condition::new("mimetype = ?", vec![Value::from(mime)])
-}
-
-/// Names of which a word begins with a text.
-fn filter(mime: Option<&str>, text: &str) -> Condition {
-    let start = format!("{}%", text.replace('%', ""));
-    let inside = format!("% {start}");
-    let mut sql = "(display_name LIKE ? OR display_name LIKE ?".to_owned();
-    let mut values = vec![Value::from(start.as_str()), Value::from(inside.as_str())];
-    if let Some(mime) = mime {
-        sql += " OR data1 LIKE ? OR data4 LIKE ?) AND mimetype = ?";
-        values.extend([Value::from(start.as_str()), Value::from(start.as_str()), Value::from(mime)]);
-    } else {
-        sql += ")";
-    }
-    Condition::new(sql, values)
-}
-
-fn target(uri: &Uri) -> Option<Target> {
-    let plain = |table, condition| Target { table, condition, order: "" };
-    let named = |table, condition| Target { table, condition, order: BY_NAME };
-    let all = Condition::default;
-    let of_contact = |id: &str| Some(Condition::number("contact_id", number(id)?));
-    let by_key = |key: &str| Some(Condition::number("name_raw_contact_id", of_key(key)?));
-    Some(match uri.parts()[..] {
-        ["contacts" | "contacts_corp"] => plain("contacts", all()),
-        ["contacts", "strequent" | "frequent" | "starred"] => {
-            named("contacts", Condition::new("starred = 1", Vec::new()))
-        }
-        ["contacts", "filter"] => plain("contacts", all()),
-        ["contacts", "filter", text] => named("contacts", filter(None, text)),
-        ["contacts", "lookup", key] => plain("contacts", by_key(key)?),
-        ["contacts", "lookup", key, "data" | "entities"] => plain("all_data", by_key(key)?),
-        ["contacts", "lookup", _, id] => plain("contacts", of_contact(id)?),
-        ["contacts", "lookup", _, id, "data" | "entities"] => plain("all_data", of_contact(id)?),
-        ["contacts", id] => plain("contacts", of_contact(id)?),
-        ["contacts", id, "data" | "entities"] => plain("all_data", of_contact(id)?),
-        ["contacts", id, "photo"] => plain(
-            "all_data",
-            Condition::new(format!("contact_id = {} AND _id = photo_id", number(id)?), Vec::new()),
-        ),
-        ["raw_contacts"] => plain("raw_contacts", all()),
-        ["raw_contacts", id] => plain("raw_contacts", Condition::number("_id", number(id)?)),
-        ["raw_contacts", id, "data"] => plain("all_data", Condition::number("raw_contact_id", number(id)?)),
-        ["raw_contacts", id, "entity"] => plain("entities", Condition::number("_id", number(id)?)),
-        ["raw_contact_entities"] => plain("entities", all()),
-        ["data"] => plain("all_data", all()),
-        ["data", "phones"] => named("all_data", of_type(PHONE)),
-        ["data", "emails"] => named("all_data", of_type(EMAIL)),
-        ["data", "postals"] => named("all_data", of_type(POSTAL)),
-        ["data", "phones", "filter", text] => named("all_data", filter(Some(PHONE), text)),
-        ["data", "emails", "filter", text] => named("all_data", filter(Some(EMAIL), text)),
-        ["data", "emails", "lookup", text] => named(
-            "all_data",
-            Condition::new(
-                "mimetype = ? AND data1 = ? COLLATE NOCASE",
-                vec![Value::from(EMAIL), Value::from(text)],
-            ),
-        ),
-        ["data", "phones" | "emails" | "postals", id] | ["data", id] => {
-            plain("all_data", Condition::number("_id", number(id)?))
-        }
-        ["phone_lookup" | "phone_lookup_enterprise", text] => named("phone_lookup", same_number(text)),
-        ["groups" | "groups_summary"] => plain("groups", all()),
-        ["groups", id] => plain("groups", Condition::number("_id", number(id)?)),
-        ["settings"] => plain("settings", all()),
-        ["directories" | "directories_enterprise"] => plain("directories", all()),
-        ["syncstate"] | ["profile", "syncstate"] => plain("syncstate", all()),
-        ["syncstate", id] => plain("syncstate", Condition::number("_id", number(id)?)),
-        // The device has no owner with a name.
-        ["profile", ..] => plain("contacts", Condition::new("0", Vec::new())),
-        _ => return None,
-    })
-}
-
-/// Where something new goes, and what the address says about it.
-fn place(uri: &Uri) -> Option<(Kind, Option<i64>)> {
-    Some(match uri.parts()[..] {
-        ["raw_contacts"] => (Kind::Raw, None),
-        ["raw_contacts", id, "data"] => (Kind::Data, Some(number(id)?)),
-        ["data"] => (Kind::Data, None),
-        ["groups"] => (Kind::Groups, None),
-        ["settings"] => (Kind::Settings, None),
-        ["syncstate"] => (Kind::SyncState, None),
-        _ => return None,
-    })
-}
-
-fn kind_of(uri: &Uri) -> Option<Kind> {
-    Some(match (uri.parts().first().copied()?, uri.parts().last().copied()?) {
-        ("contacts" | "raw_contacts", "data") | ("data", _) => Kind::Data,
-        ("contacts", _) => Kind::Contacts,
-        ("raw_contacts", _) => Kind::Raw,
-        ("groups", _) => Kind::Groups,
-        ("settings", _) => Kind::Settings,
-        ("syncstate", _) => Kind::SyncState,
-        _ => return None,
-    })
-}
-
-/// Fills in what follows from the other columns, as the provider of a phone does.
-fn complete(row: &mut Row) {
-    match text_of(row, "mimetype").as_deref() {
-        Some(NAME) => match text_of(row, "data1") {
-            None => {
-                // Prefix, given name, middle name, family name, suffix.
-                let parts = ["data4", "data2", "data5", "data3", "data6"].map(|n| text_of(row, n));
-                let parts: Vec<String> = parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
-                if !parts.is_empty() {
-                    set(row, "data1", Value::from(parts.join(" ").as_str()));
-                }
-            }
-            Some(full) if text_of(row, "data2").or(text_of(row, "data3")).is_none() => {
-                let (given, family) = full.trim().rsplit_once(' ').unwrap_or((full.trim(), ""));
-                let (given, family) = (given.to_owned(), family.to_owned());
-                set(row, "data2", Value::from(given.as_str()));
-                if !family.is_empty() {
-                    set(row, "data3", Value::from(family.as_str()));
-                }
-            }
-            Some(_) => {}
-        },
-        Some(PHONE) => {
-            if let Some(number) = text_of(row, "data1") {
-                set(row, "data4", Value::from(normalized(&number).as_str()));
-            }
-        }
-        _ => {}
-    }
+    let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+    Condition::new(format!("{column} IN ({ids})"), Vec::new())
 }
 
 impl Contacts {
-    pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
-        Store::open(env, &session.options.profile.join("contacts.db"), schema::TABLES).map(Self)
-    }
-
-    fn unknown(env: &Env, uri: &Uri) -> Thrown {
-        env.throw_argument(&format!("Unknown URI {uri}"))
-    }
-
-    fn changed(env: &Env) -> Result<(), Thrown> {
-        crate::services::content::changed(env, Uri::object(env, &format!("content://{AUTHORITY}"))?)
-    }
-
-    /// Notes the time of a change of the people behind raw contacts, and if a server has to hear of it.
-    fn touch(&self, env: &Env, raw: i64, is_sync: bool) -> Result<(), Thrown> {
-        let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
-        let dirty = if is_sync { "" } else { "dirty = 1, " };
-        let sql = format!("UPDATE raw_contacts SET version = version + 1, {dirty}changed = ? WHERE _id = ?");
-        self.0.sql(env, &sql, &[Value::Int(now), Value::Int(raw)]).map(drop)
-    }
-
-    /// Contacts and groups of an account stay with a mark until its server knows that they are gone.
-    fn waits_for_server(&self, env: &Env, table: &str, id: i64) -> Result<bool, Thrown> {
-        let sql = format!("SELECT account_type IS NOT NULL FROM {table} WHERE _id = ?");
-        Ok(self.0.sql(env, &sql, &[Value::Int(id)])?.first().is_some_and(|row| row[0].to_int() != 0))
-    }
-
-    fn table(kind: Kind) -> &'static str {
-        match kind {
-            Kind::Contacts | Kind::Raw => "raw_contacts",
-            Kind::Data => "data",
-            Kind::Groups => "groups",
-            Kind::Settings => "settings",
-            Kind::SyncState => "syncstate",
+    /// Runs changes as one, and tells everybody at their end.
+    fn change<R>(&self, env: &Env, work: impl FnOnce() -> Result<R, Thrown>) -> Result<R, Thrown> {
+        // Set at the end of the outermost change, while no other thread can begin one.
+        let done = std::cell::Cell::new(None);
+        let result = self.store.change(env, work, |is_well| {
+            if is_well {
+                self.settle(env)?;
+            }
+            let pending = std::mem::take(&mut *self.pending.lock());
+            done.set(is_well.then_some(pending));
+            Ok(())
+        })?;
+        if let Some(done) = done.take() {
+            if done.has_old_photos {
+                self.store.change(env, || self.sweep_photos(env), |_| Ok(()))?;
+            }
+            if done.is_news {
+                crate::services::content::changed(env, Uri::object(env, &format!("content://{AUTHORITY}"))?)?;
+            }
         }
+        Ok(result)
     }
 
-    /// Numbers of the rows that a call changes, in the table where they are.
-    fn chosen(&self, env: &Env, uri: &Uri, kind: Kind, query: &Query) -> Result<Vec<i64>, Thrown> {
-        let target = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        let column = if kind == Kind::Contacts { "name_raw_contact_id" } else { "_id" };
-        self.0.numbers(env, column, target.table, &target.condition, query)
+    fn known(env: &Env, uri: &Uri) -> Result<Address, Thrown> {
+        address(uri).ok_or_else(|| env.throw_argument(&format!("Unknown URI {uri}")))
     }
 
-    /// The raw contact that a row of the table `data` belongs to.
-    fn owner(&self, env: &Env, data: i64) -> Result<i64, Thrown> {
-        let rows = self.0.sql(env, "SELECT raw_contact_id FROM data WHERE _id = ?", &[Value::Int(data)])?;
-        Ok(rows.first().map_or(0, |r| r[0].to_int()))
+    fn unsupported(env: &Env, uri: &Uri) -> Thrown {
+        let text = match uri.parts()[..] {
+            ["contacts"] => "Aggregate contacts are created automatically".into(),
+            _ => format!("Not supported for {uri}"),
+        };
+        env.throw("java/lang/UnsupportedOperationException", &text)
+    }
+
+    /// The condition of an address together with that of its parameters.
+    fn condition(env: &Env, uri: &Uri, address: &Address) -> Result<Condition, Thrown> {
+        let mut all = vec![address.condition.sql.clone()];
+        let mut values = address.condition.values.clone();
+        if let Some((sql, more)) = account(env, uri)?.and_then(|a| a.condition(address.view)) {
+            all.push(sql);
+            values.extend(more);
+        }
+        if address.view == "all_data" && is_set(uri, "visible_contacts_only") {
+            all.push("in_visible_group = 1".into());
+        }
+        all.retain(|sql| !sql.is_empty());
+        let sql = all.into_iter().map(|sql| format!("({sql})")).collect::<Vec<_>>().join(" AND ");
+        Ok(Condition::new(sql, values))
+    }
+
+    /// Numbers of the rows that a call changes.
+    fn chosen(
+        &self,
+        env: &Env,
+        uri: &Uri,
+        address: &Address,
+        kind: Kind,
+        query: &Query,
+    ) -> Result<Vec<i64>, Thrown> {
+        if self.store.is_changing() {
+            // What came before in the same batch counts.
+            self.settle(env)?;
+        }
+        let column = if kind == Kind::Status { "presence_data_id" } else { "_id" };
+        self.store.numbers(env, column, address.view, &Self::condition(env, uri, address)?, query)
+    }
+
+    /// Answers a question with the rows of a view.
+    fn select(
+        &self,
+        env: &Env,
+        uri: &Uri,
+        address: &Address,
+        condition: &Condition,
+        query: &Query,
+    ) -> Result<Ref, Thrown> {
+        let mut query = query.clone();
+        let is_once =
+            address.is_once || address.view == "all_data" && is_set(uri, "remove_duplicate_entries");
+        if is_once && query.group.is_empty() {
+            query.group = " GROUP BY contact_id, data1".into();
+        }
+        let limit = parameter(uri, "limit").and_then(|limit| limit.parse().ok());
+        let cursor = self.store.select(env, address.view, condition, &query, address.order, limit)?;
+        if parameter(uri, "android.provider.extra.ADDRESS_BOOK_INDEX") == Some("true") {
+            self.add_sections(env, address, condition, &query, cursor)?;
+        }
+        Ok(cursor)
+    }
+
+    fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
+        let address = Self::known(env, uri)?;
+        if self.store.is_changing() {
+            self.settle(env)?;
+        }
+        let mut condition = Self::condition(env, uri, &address)?;
+        let asks_elsewhere =
+            parameter(uri, "directory").and_then(|d| d.parse::<i64>().ok()).filter(|d| *d != 0);
+        if uri.path.iter().any(|part| part.ends_with("filter_enterprise"))
+            && parameter(uri, "directory").is_none()
+        {
+            return Err(env.throw_argument("Must specify a directory"));
+        }
+        if let Some(directory) = asks_elsewhere {
+            return self.ask_directory(env, uri, &address, directory, query);
+        }
+        match &address.need {
+            Need::Nothing => {}
+            Need::NoQuestion => return Err(env.throw_argument(&format!("Unknown URI {uri}"))),
+            Need::Found(text) => {
+                let _asked = env.blocking(|| self.asked.lock());
+                let is_plain = is_set(uri, "deferred_snippeting");
+                self.find(env, text, is_plain)?;
+                let cursor = self.select(env, uri, &address, &condition, query)?;
+                if is_plain {
+                    lists::add_extras(env, cursor, |extras| {
+                        let key = env.new_string("deferred_snippeting")?;
+                        env.call::<()>(extras, "putBoolean", "(Ljava/lang/String;Z)V", (key, true))
+                    })?;
+                }
+                return Ok(cursor);
+            }
+            Need::Caller(number) => {
+                let rows = self.callers(env, number)?;
+                condition = among("data_id", &rows);
+            }
+            Need::Similar(person) => {
+                let names: Vec<String> = uri
+                    .parameters
+                    .iter()
+                    .filter(|(name, _)| name == "query")
+                    .filter_map(|(_, value)| Some(value.strip_prefix("name:")?.to_owned()))
+                    .collect();
+                let mut found = self.similar(env, *person, &names)?;
+                // `AggregationSuggestions.DEFAULT_LIMIT` of phones.
+                found.truncate(parameter(uri, "limit").and_then(|l| l.parse().ok()).unwrap_or(5));
+                condition = among("_id", &found);
+            }
+            Need::Directories => self.look_for_directories(env)?,
+            Need::Name => return lists::whole_name(env, uri, query),
+            Need::Card(keys) => {
+                let name = if keys.contains(':') { "contacts.vcf" } else { "contact.vcf" };
+                let row = vec![("_display_name", Cell::Text(name.into())), ("_size", Cell::Null)];
+                return table(env, query, &["_display_name", "_size"], [row]);
+            }
+        }
+        self.select(env, uri, &address, &condition, query)
+    }
+
+    fn insert(&self, env: &Env, uri: &Uri, values: Ref) -> Result<Ref, Thrown> {
+        let address = Self::known(env, uri)?;
+        let Some(kind) = address.kind.filter(|_| address.may_insert()) else {
+            return Err(Self::unsupported(env, uri));
+        };
+        let row = values_of(env, values)?;
+        let id = self.change(env, || self.add(env, uri, &address, kind, row, is_sync(uri)))?;
+        let Some(id) = id else { return Ok(Ref::NULL) };
+        let text = if kind == Kind::Settings {
+            uri.text.clone()
+        } else {
+            format!("content://{AUTHORITY}/{}/{id}", home(kind, &address))
+        };
+        Uri::object(env, &text)
+    }
+
+    fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {
+        let address = Self::known(env, uri)?;
+        let Some(kind) = address.kind.filter(|_| address.may_update()) else {
+            return Err(Self::unsupported(env, uri));
+        };
+        match kind {
+            Kind::Usage => return Ok(0),
+            Kind::Directories => return self.look_for_directories(env).map(|()| 0),
+            _ => {}
+        }
+        let row = values_of(env, values)?;
+        self.change(env, || {
+            if kind == Kind::Joins {
+                return self.set_join(env, &row);
+            }
+            let chosen = self.chosen(env, uri, &address, kind, query)?;
+            chosen.iter().try_for_each(|id| self.set(env, kind, *id, &row, is_sync(uri)))?;
+            Ok(chosen.len() as i32)
+        })
+    }
+
+    fn delete(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
+        let address = Self::known(env, uri)?;
+        let Some(kind) = address.kind.filter(|_| address.may_delete()) else {
+            return Err(Self::unsupported(env, uri));
+        };
+        if kind == Kind::Usage {
+            return Ok(0);
+        }
+        self.change(env, || {
+            let chosen = self.chosen(env, uri, &address, kind, query)?;
+            chosen.iter().try_for_each(|id| self.erase(env, kind, *id, is_sync(uri)))?;
+            self.pending.lock().has_old_photos = true;
+            Ok(chosen.len() as i32)
+        })
     }
 }
 
-impl Provider for Contacts {
+impl Provider for Shared {
     fn permissions(&self) -> Option<[&'static str; 2]> {
         Some(["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"])
     }
 
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
-        let target = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
-        self.0.select(env, target.table, &target.condition, query, target.order, limit)
+        self.0.query(env, uri, query)
     }
 
-    fn mime(&self, _env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
-        Ok(match uri.parts()[..] {
-            ["contacts"] => Some("vnd.android.cursor.dir/contact".into()),
-            ["contacts", "lookup", _] | ["contacts", "lookup", _, _] | ["contacts", _] => {
-                Some("vnd.android.cursor.item/contact".into())
-            }
-            ["raw_contacts"] => Some("vnd.android.cursor.dir/raw_contact".into()),
-            ["raw_contacts", _] => Some("vnd.android.cursor.item/raw_contact".into()),
-            ["data", "phones"] => Some("vnd.android.cursor.dir/phone_v2".into()),
-            _ => None,
-        })
+    fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        if let ["data", id] | ["profile", "data", id] = uri.parts()[..]
+            && let Ok(id) = id.parse::<i64>()
+        {
+            // Apps have rows of their own kind, and an activity that shows them.
+            let row =
+                self.0.store.first(env, "SELECT mimetype FROM data WHERE _id = ?", &[Value::Int(id)])?;
+            return Ok(row.map(|row| row[0].to_text().text().into_owned()));
+        }
+        Ok(mime(uri).map(str::to_owned))
     }
 
     fn insert(&self, env: &Env, uri: &Uri, values: Ref) -> Result<Ref, Thrown> {
-        let Some((kind, owner)) = place(uri) else {
-            let text = "Aggregate contacts are created automatically";
-            return Err(env.throw("java/lang/UnsupportedOperationException", text));
-        };
-        let mut row = values_of(env, values)?;
-        let is_sync = is_sync(uri);
-        if is_sync && matches!(kind, Kind::Raw | Kind::Groups) && text_of(&row, "dirty").is_none() {
-            set(&mut row, "dirty", Value::Int(0));
-        }
-        if kind == Kind::SyncState {
-            let [name, kind] = ["account_name", "account_type"]
-                .map(|n| Value::from(text_of(&row, n).unwrap_or_default().as_str()));
-            // An account has one.
-            let sql = "DELETE FROM syncstate WHERE account_name = ? AND account_type = ?";
-            self.0.sql(env, sql, &[name, kind])?;
-        }
-        if let Some(owner) = owner {
-            set(&mut row, "raw_contact_id", Value::Int(owner));
-        }
-        if kind == Kind::Data {
-            if text_of(&row, "mimetype").is_none() {
-                return Err(env.throw_argument("mimetype is required"));
-            }
-            if text_of(&row, "raw_contact_id").is_none() {
-                return Err(env.throw_argument("raw_contact_id is required"));
-            }
-            complete(&mut row);
-        }
-        let id = self.0.insert(env, Self::table(kind), &row)?;
-        match kind {
-            Kind::Raw => {
-                self.0.update(env, "raw_contacts", id, &vec![("contact_id".into(), Value::Int(id))])?;
-                self.touch(env, id, is_sync)?;
-            }
-            Kind::Data => self.touch(env, self.owner(env, id)?, is_sync)?,
-            _ => {}
-        }
-        if kind != Kind::SyncState {
-            Self::changed(env)?;
-        }
-        let folder = uri.path.first().map_or("data", |first| if kind == Kind::Data { "data" } else { first });
-        Uri::object(env, &format!("content://{AUTHORITY}/{folder}/{id}"))
+        self.0.insert(env, uri, values)
+    }
+
+    fn together(&self, env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
+        self.0.change(env, changes)
     }
 
     fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {
-        let kind = kind_of(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        let row = values_of(env, values)?;
-        // What a caller says itself about the mark stays.
-        let is_sync = is_sync(uri) || text_of(&row, "dirty").is_some();
-        let chosen = self.chosen(env, uri, kind, query)?;
-        for id in &chosen {
-            let mut row = row.clone();
-            if kind == Kind::Data {
-                let mime = self.0.sql(env, "SELECT mimetype FROM data WHERE _id = ?", &[Value::Int(*id)])?;
-                if let Some(mime) = mime.first() {
-                    set(&mut row, "mimetype", mime[0].clone());
-                }
-                complete(&mut row);
-            }
-            self.0.update(env, Self::table(kind), *id, &row)?;
-            match kind {
-                Kind::Data => self.touch(env, self.owner(env, *id)?, is_sync)?,
-                Kind::Contacts | Kind::Raw => self.touch(env, *id, is_sync)?,
-                _ => {}
-            }
-        }
-        if !chosen.is_empty() && kind != Kind::SyncState {
-            Self::changed(env)?;
-        }
-        Ok(chosen.len() as i32)
+        self.0.update(env, uri, values, query)
     }
 
     fn delete(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
-        let kind = kind_of(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        let is_sync = is_sync(uri);
-        let chosen = self.chosen(env, uri, kind, query)?;
-        for id in &chosen {
-            let value = [Value::Int(*id)];
-            let table = Self::table(kind);
-            if kind == Kind::Data {
-                self.touch(env, self.owner(env, *id)?, is_sync)?;
-            }
-            if matches!(kind, Kind::Contacts | Kind::Raw | Kind::Groups)
-                && !is_sync
-                && self.waits_for_server(env, table, *id)?
-            {
-                self.0.sql(
-                    env,
-                    &format!("UPDATE {table} SET deleted = 1, dirty = 1 WHERE _id = ?"),
-                    &value,
-                )?;
-                continue;
-            }
-            self.0.sql(env, &format!("DELETE FROM {table} WHERE _id = ?"), &value)?;
-            if matches!(kind, Kind::Contacts | Kind::Raw) {
-                self.0.sql(env, "DELETE FROM data WHERE raw_contact_id = ?", &value)?;
-            }
+        self.0.delete(env, uri, query)
+    }
+
+    fn open(&self, env: &Env, uri: &Uri, mode: &str) -> Result<Fd, Thrown> {
+        let address = Contacts::known(env, uri)?;
+        if !mode.contains('w') {
+            return self.0.open_file(env, uri, &address);
         }
-        if !chosen.is_empty() {
-            Self::changed(env)?;
+        match address.file {
+            File::Own(raw) => self.write_photo(env, raw),
+            _ => Err(env.throw("java/io/FileNotFoundException", &format!("Nobody can write to {uri}"))),
         }
-        Ok(chosen.len() as i32)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(value: &str) -> Value {
-        Value::from(value)
     }
 
-    #[test]
-    fn completes_names_and_numbers() {
-        let row = |values: &[(&str, &str)]| -> Row {
-            let mut row = values.iter().map(|(n, v)| ((*n).to_owned(), text(v))).collect();
-            complete(&mut row);
-            row
-        };
-        let made = row(&[("mimetype", NAME), ("data2", "Zoë"), ("data3", "Kay")]);
-        assert_eq!(text_of(&made, "data1").as_deref(), Some("Zoë Kay"));
-        let split = row(&[("mimetype", NAME), ("data1", "Anna Maria Lee")]);
-        assert_eq!(text_of(&split, "data2").as_deref(), Some("Anna Maria"));
-        assert_eq!(text_of(&split, "data3").as_deref(), Some("Lee"));
-        let phone = row(&[("mimetype", PHONE), ("data1", "+49 (30) 123-4567")]);
-        assert_eq!(text_of(&phone, "data4").as_deref(), Some("+49301234567"));
-    }
-
-    #[test]
-    fn addresses_have_tables() {
-        let of = |path: &str| target(&Uri::parse(&format!("content://{AUTHORITY}/{path}")));
-        assert_eq!(of("contacts").unwrap().table, "contacts");
-        assert_eq!(of("contacts/lookup/0r7/7").unwrap().condition.sql, "contact_id = 7");
-        assert_eq!(of("contacts/7/data").unwrap().table, "all_data");
-        assert_eq!(of("data/phones").unwrap().condition.values, [text(PHONE)]);
-        assert!(of("contacts/x").is_none() && of("moon").is_none());
-        let long = same_number("0049 30 1234567");
-        assert_eq!(long.values, [text("%301234567")]);
-        assert_eq!(same_number("110").values, [text("110")]);
-    }
-
-    #[test]
-    fn finds_people() {
-        let mut base = bareapk_sql::Connection::open(":memory:").unwrap();
-        base.execute(schema::TABLES).unwrap();
-        base.execute(
-            "INSERT INTO raw_contacts (contact_id) VALUES (1);
-             INSERT INTO data (raw_contact_id, mimetype, data1) VALUES (1, 'vnd.android.cursor.item/name', 'Zoë');
-             INSERT INTO data (raw_contact_id, mimetype, data1, data4, data2)
-               VALUES (1, 'vnd.android.cursor.item/phone_v2', '030 1234567', '0301234567', '2');",
-        )
-        .unwrap();
-        let mut ask = |sql: &str| {
-            let rows = base.query(sql, &[]).unwrap();
-            rows.iter()
-                .map(|r| r.iter().map(|v| v.to_text().text().into_owned()).collect())
-                .collect::<Vec<Vec<_>>>()
-        };
-        assert_eq!(
-            ask("SELECT _id, display_name, has_phone_number, lookup FROM contacts"),
-            [["1", "Zoë", "1", "0r1"]]
-        );
-        assert_eq!(
-            ask("SELECT display_name, data1 FROM all_data WHERE data2 = '2'"),
-            [["Zoë", "030 1234567"]]
-        );
-        assert_eq!(ask("SELECT display_name, number FROM phone_lookup"), [["Zoë", "030 1234567"]]);
+    fn call(&self, env: &Env, method: &str, argument: Option<String>, extras: Ref) -> Result<Ref, Thrown> {
+        self.0.call(env, method, argument, extras)
     }
 }

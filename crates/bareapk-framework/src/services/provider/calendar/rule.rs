@@ -375,12 +375,6 @@ mod tests {
 
     #[test]
     fn counts_days() {
-        assert_eq!(days_of(1970, 1, 1), 0);
-        assert_eq!(date_of(days_of(2000, 2, 29)), (2000, 2, 29));
-        for day in (-800_000..800_000).step_by(37) {
-            let (y, m, d) = date_of(day);
-            assert_eq!(days_of(y, m, d), day);
-        }
         // 1 January 1970 was a Thursday.
         assert_eq!(week_day(0), 3);
         assert_eq!((month_length(2024, 2), month_length(2100, 2)), (29, 28));

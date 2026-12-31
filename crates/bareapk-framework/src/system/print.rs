@@ -153,8 +153,7 @@ pub(super) fn result(env: &Env, activity: Ref, request: i32, code: i32, data: Re
         return Ok(());
     }
     let Some(job) = job(env, activity)? else { return Ok(()) };
-    let types = "()Landroid/content/ContentResolver;";
-    let resolver: Ref = env.call(activity, "getContentResolver", types, ())?;
+    let resolver = ui::resolver(env, activity)?;
     let types = "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;";
     let args = (env.field::<Ref>(data, "mData")?, env.new_string("wt")?);
     let file: Ref = env.call(resolver, "openFileDescriptor", types, args)?;

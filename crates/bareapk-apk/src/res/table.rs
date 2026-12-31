@@ -507,13 +507,16 @@ impl<'a> Variant<'a> {
         self.entry(self.offset(entry)?)
     }
 
-    /// The numbers of all entries of this configuration.
-    pub fn numbers(self) -> impl Iterator<Item = u16> {
+    /// The numbers of all entries of this configuration, with their positions.
+    fn places(self) -> impl Iterator<Item = (u16, usize)> {
         (0..self.entry_count as usize).filter_map(move |n| {
-            if self.flags & SPARSE != 0 {
-                return le::u16(self.data, self.offsets + n * 4);
-            }
-            self.dense_offset(n).map(|_| n as u16)
+            let (number, offset) = if self.flags & SPARSE != 0 {
+                let at = self.offsets + n * 4;
+                (le::u16(self.data, at)?, usize::from(le::u16(self.data, at + 2)?) * 4)
+            } else {
+                (n as u16, self.dense_offset(n)?)
+            };
+            Some((number, self.entries.checked_add(offset)?))
         })
     }
 
@@ -528,9 +531,10 @@ impl<'a> Variant<'a> {
 
     /// The entry with a name. Those that `seen` marks have another one.
     fn find_named(&self, keys: &StringPool, name: &[u8], seen: &mut [bool]) -> Option<u16> {
-        self.numbers().find(|n| {
-            let is_new = seen.get_mut(usize::from(*n)).is_none_or(|seen| !std::mem::replace(seen, true));
-            is_new && self.offset(*n).and_then(|at| self.key_at(at)).is_some_and(|key| keys.is(key, name))
-        })
+        let found = self.places().find(|(number, at)| {
+            let is_new = seen.get_mut(usize::from(*number)).is_none_or(|seen| !std::mem::replace(seen, true));
+            is_new && self.key_at(*at).is_some_and(|key| keys.is(key, name))
+        });
+        found.map(|(number, _)| number)
     }
 }

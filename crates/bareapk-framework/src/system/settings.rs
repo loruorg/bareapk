@@ -10,17 +10,16 @@ use super::switches::{self, Kind};
 use super::ui;
 use crate::java;
 use crate::permission::is_dangerous;
-use crate::services::power;
+use crate::services::{disturb, power};
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 9] = [
+const OTHERS: [&str; 8] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
+    "android.intent.action.MANAGE_UNUSED_APPS",
     "android.intent.action.POWER_USAGE_SUMMARY",
-    "android.app.role.action.REQUEST_ROLE",
     "android.app.action.SET_NEW_PASSWORD",
     "android.net.vpn.SETTINGS",
     "android.os.storage.action.MANAGE_STORAGE",
-    "android.provider.Telephony.ACTION_CHANGE_DEFAULT",
     "android.telecom.action.CHANGE_DEFAULT_DIALER",
     "com.android.settings.TTS_SETTINGS",
 ];
@@ -72,6 +71,30 @@ fn is_about_battery(action: &str) -> bool {
         .any(|end| action.ends_with(end))
 }
 
+/// If a page is about who may keep the device quiet.
+fn is_about_quiet(action: &str) -> bool {
+    ["NOTIFICATION_POLICY_ACCESS_SETTINGS", "NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS"]
+        .iter()
+        .any(|end| action.ends_with(end))
+}
+
+fn quiet_switch(env: &Env, activity: Ref) -> Result<Ref, Thrown> {
+    let label = crate::session::session(env).app.label.clone();
+    let text = format!("Let {label} switch Do not disturb on and off");
+    let on = disturb::disturb(env).is_allowed();
+    switches::switch(env, activity, &text, on, |env, on| disturb::disturb(env).allow(env, on))
+}
+
+fn open_quiet(env: &Env, activity: Ref, content: Ref) -> Result<(), Thrown> {
+    ui::set_title(env, activity, "Do not disturb access")?;
+    if disturb::is_wanted(&crate::session::session(env)) {
+        ui::add(env, content, quiet_switch(env, activity)?)?;
+    } else {
+        ui::add(env, content, ui::paragraph(env, activity, "The app does not ask for this.")?)?;
+    }
+    ui::show(env, activity, content)
+}
+
 fn open_battery(env: &Env, activity: Ref, content: Ref) -> Result<(), Thrown> {
     let app = &crate::session::session(env).app;
     ui::set_title(env, activity, "Battery")?;
@@ -110,6 +133,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     if is_about_battery(&action) {
         return open_battery(env, activity, content);
     }
+    if is_about_quiet(&action) {
+        return open_quiet(env, activity, content);
+    }
     if !is_about_app(&action) {
         let text = "BareAPK has no such setting. Go back to the app.";
         ui::add(env, content, ui::paragraph(env, activity, text)?)?;
@@ -121,7 +147,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let (screen, place) = (env.global(activity), slot.clone());
     let list = ui::list(env, activity, move |env, at| {
         if let Some((name, on)) = switches(env).get(at) {
-            crate::session::session(env).app.set_permission(name.clone(), !on);
+            let app = crate::session::session(env).app.clone();
+            app.set_permission(name.clone(), !on);
+            crate::services::permission_changed(env, app.package(), name)?;
         }
         let lines: Vec<String> = switches(env).iter().map(line).collect();
         let list = place.lock().clone();
@@ -134,6 +162,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     }
     ui::fill(env, activity, list, &lines)?;
     ui::add(env, content, list)?;
+    if disturb::is_wanted(&session) {
+        ui::add(env, content, quiet_switch(env, activity)?)?;
+    }
     ui::show(env, activity, content)
 }
 
@@ -149,6 +180,7 @@ mod tests {
         let page = action_of("com.android.settings.Settings$NotificationAccessSettingsActivity");
         assert_eq!(Kind::of_page(page), Some(Kind::Notifications));
         assert!(is_about_battery("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"));
+        assert!(is_about_quiet("android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS"));
         assert_eq!(line(&("android.permission.READ_SMS".into(), true)), "\u{2611} read sms");
     }
 }

@@ -36,7 +36,7 @@ pub(crate) fn messages(env: &Env) -> Result<Arc<Messages>, Thrown> {
         return Ok(known.clone());
     }
     let session = crate::session::session(env);
-    let store = Store::open(env, &session.options.profile.join("messages.db"), schema::TABLES)?;
+    let store = Store::open(env, &session.options.profile.join("messages.db"), schema::TABLES, &[])?;
     Ok(slot.0.get_or_init(|| Arc::new(Messages { session, store })).clone())
 }
 

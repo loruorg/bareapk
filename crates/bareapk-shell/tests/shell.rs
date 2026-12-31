@@ -89,6 +89,31 @@ fn streams_end_commands() {
 }
 
 #[test]
+fn a_recorder_ends_with_a_signal() {
+    let device = Plain::new(None);
+    let on = |command: &str| run_on(device.clone(), command, "");
+    for end in ["killall -INT screenrecord", "kill -2 $(pidof screenrecord)", "pkill -f 'record --size'"] {
+        let recorder = {
+            let device = device.clone();
+            let command = "screenrecord --size 721x1280 --bit-rate 4M /data/local/tmp/film.mp4";
+            std::thread::spawn(move || run_on(device, command, ""))
+        };
+        let start = Instant::now();
+        while on("pidof screenrecord").0 != 0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "it did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(on("ps -A -o NAME,ARGS | grep -c 'screenrecord --size 721x1280'").1, "1\n");
+        assert_eq!(on(end).0, 0, "{end}");
+        assert_eq!(recorder.join().unwrap(), (0, String::new(), String::new()));
+        assert_eq!(on("cat /data/local/tmp/film.mp4").1, "720x1280 4000000");
+        assert_eq!(on("pgrep screenrecord").0, 1);
+    }
+    assert_eq!(on("screenrecord --time-limit 0.1 /data/local/tmp/film.mp4").0, 2);
+    assert_eq!(on("screenrecord -").2, "ERROR: Can only output raw format to stdout\n");
+}
+
+#[test]
 fn programs_with_machine_code_get_files() {
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("rose"), b"\x7fELF\x02\x01").unwrap();

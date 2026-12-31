@@ -22,6 +22,8 @@ struct Identity {
     systems: Mutex<HashSet<i32>>,
     /// Threads that have said themselves who the caller is.
     explicit: Mutex<HashSet<i32>>,
+    /// The user for whom a thread works, when it has said one.
+    work_sources: Mutex<HashMap<i32, i32>>,
 }
 
 /// A binder of another process that does nothing. It is good for tokens.
@@ -59,6 +61,36 @@ fn calling_pid(env: &Env) -> i32 {
 }
 
 const NO_WORK_SOURCE: i32 = -1;
+
+fn work_source(env: &Env) -> i32 {
+    let tid = env.vm().os().gettid();
+    env.vm().extension::<Identity>().work_sources.lock().get(&tid).copied().unwrap_or(NO_WORK_SOURCE)
+}
+
+/// Gives the one before as the token for [`restore_work_source`].
+fn set_work_source(env: &Env, uid: i32) -> i64 {
+    let before = work_source(env);
+    let tid = env.vm().os().gettid();
+    let identity = env.vm().extension::<Identity>();
+    let mut all = identity.work_sources.lock();
+    if uid == NO_WORK_SOURCE {
+        all.remove(&tid)
+    } else {
+        all.insert(tid, uid)
+    };
+    before.into()
+}
+
+fn restore_work_source(env: &Env, token: i64) {
+    set_work_source(env, token as i32);
+}
+
+/// Gives a thread to the binders for good. No call of another process comes, so it rests until the runtime ends.
+fn join_pool(env: &Env) -> Result<(), Thrown> {
+    loop {
+        env.call_static::<()>("java/lang/Thread", "sleep", "(J)V", (i64::MAX,))?;
+    }
+}
 
 fn uid(env: &Env) -> i32 {
     env.vm().os().getuid() as i32
@@ -145,10 +177,10 @@ pub(super) fn register(reg: &mut Registry) {
         .method("restoreCallingIdentity", "(J)V", restore_identity)
         .method("getThreadStrictModePolicy", "()I", policy)
         .method("setThreadStrictModePolicy", "(I)V", set_policy)
-        .method("getCallingWorkSourceUid", "()I", |_: &Env| NO_WORK_SOURCE)
-        .method("setCallingWorkSourceUid", "(I)J", |_: &Env, _: i32| i64::from(NO_WORK_SOURCE))
-        .method("clearCallingWorkSource", "()J", |_: &Env| i64::from(NO_WORK_SOURCE))
-        .method("restoreCallingWorkSource", "(J)V", |_: &Env, _: i64| {})
+        .method("getCallingWorkSourceUid", "()I", work_source)
+        .method("setCallingWorkSourceUid", "(I)J", set_work_source)
+        .method("clearCallingWorkSource", "()J", |env: &Env| set_work_source(env, NO_WORK_SOURCE))
+        .method("restoreCallingWorkSource", "(J)V", restore_work_source)
         .method("flushPendingCommands", "()V", nothing)
         .method("blockUntilThreadAvailable", "()V", nothing)
         .method("markVintfStability", "()V", |_: &Env, _: Ref| {})
@@ -178,7 +210,7 @@ pub(super) fn register(reg: &mut Registry) {
         );
     reg.class("com/android/internal/os/BinderInternal")
         .method("getContextObject", "()Landroid/os/IBinder;", context_object)
-        .method("joinThreadPool", "()V", nothing)
+        .method("joinThreadPool", "()V", join_pool)
         .method("disableBackgroundScheduling", "(Z)V", |_: &Env, _: bool| {})
         .method("setMaxThreads", "(I)V", |_: &Env, _: i32| {})
         .method("handleGc", "()V", nothing)

@@ -93,6 +93,8 @@ pub struct Tags {
     pub composer: Option<String>,
     pub genre: Option<String>,
     pub date: Option<String>,
+    /// When a camera made the file, in seconds since 1970.
+    pub made: Option<i64>,
     pub track_number: Option<String>,
     pub disc_number: Option<String>,
     /// Degrees north and east, as `+48.8577+002.2950/`.

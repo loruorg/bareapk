@@ -90,6 +90,7 @@ fn components_take_names_and_defaults() {
     let m = Manifest::from_element(&root).unwrap();
     assert_eq!((m.version_code, m.min_sdk, m.target_sdk), (1 << 32 | 7, 21, 21));
     assert_eq!(m.permissions.len(), 1);
+    assert!(m.permissions[0].is_for(34, |_| false));
     assert_eq!(m.application.name.as_deref(), Some("com.example.App"));
     let names: Vec<_> = m.components().map(|c| (c.name.as_str(), c.process.as_str(), c.exported)).collect();
     assert_eq!(
@@ -120,4 +121,32 @@ fn refuses_wrong_packages() {
     for name in ["", "../x", "a b", "a..b", "a/b"] {
         assert!(read(name).is_err(), "{name}");
     }
+}
+
+#[test]
+fn permissions_are_for_some_devices() {
+    let feature = |tag| element(tag, vec![text(attr::NAME, "camera")], vec![]);
+    let root = element(
+        "manifest",
+        vec![package("com.example")],
+        vec![
+            element(
+                "uses-permission",
+                vec![text(attr::NAME, "old"), number(attr::MAX_SDK_VERSION, 28)],
+                vec![],
+            ),
+            element("uses-permission", vec![text(attr::NAME, "with")], vec![feature("required-feature")]),
+            element(
+                "uses-permission",
+                vec![text(attr::NAME, "without")],
+                vec![feature("required-not-feature")],
+            ),
+        ],
+    );
+    let m = Manifest::from_element(&root).unwrap();
+    let names = |sdk, has| -> Vec<&str> {
+        m.permissions.iter().filter(|p| p.is_for(sdk, |_| has)).map(|p| p.name.as_str()).collect()
+    };
+    assert_eq!(names(28, true), ["old", "with"]);
+    assert_eq!(names(29, false), ["without"]);
 }

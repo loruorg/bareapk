@@ -10,7 +10,11 @@ Programs: sdk 34
 Programs: room true true
 Programs: hints -1 null
 Programs: statistics 11 true
-Programs: build true true true true user
+Programs: build true true user release-keys
+Programs: names BareAPK BareAPK BareAPK bareapk bareapk bareapk bareapk bareapk bareapk
+Programs: partitions 1 true
+Programs: odd []
+Programs: root []
 Programs: caller true then nobody
 Programs: event 256 a
 Programs: event 8 a

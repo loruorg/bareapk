@@ -5,8 +5,8 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::Context;
 use super::sync::{self, Syncs};
+use super::{Context, policy};
 use crate::java;
 use crate::session::Session;
 
@@ -53,7 +53,15 @@ fn covers(own: &[String], descendants: bool, changed: &[String], flags: i32) -> 
     above || (descendants && changed.starts_with(own))
 }
 
-fn register(c: &Content, env: &Env, uri: Ref, descendants: bool, object: Ref) -> Result<(), Thrown> {
+fn register(
+    c: &Content,
+    env: &Env,
+    uri: Ref,
+    descendants: bool,
+    object: Ref,
+    user: i32,
+) -> Result<(), Thrown> {
+    policy::check_user(env, &c.session, user)?;
     let (authority, path) = parts(env, uri)?;
     let object = Arc::new(env.global(object));
     c.observers.lock().push(Observer { object, authority, path, descendants });
@@ -68,23 +76,35 @@ fn notify(
     sender_wants: bool,
     flags: i32,
 ) -> Result<(), Thrown> {
-    for uri in env.elements::<Ref>(uris)?.iter() {
+    let uris = env.elements::<Ref>(uris)?;
+    // Each observer hears once of all that it watches, with the numbers of these addresses.
+    let mut calls: Vec<(Arc<Global>, Vec<usize>)> = Vec::new();
+    let mut changed = Vec::new();
+    for (at, uri) in uris.iter().enumerate() {
         let (authority, path) = parts(env, uri)?;
-        let hearing: Vec<Observer> =
-            c.observers.lock().iter().filter(|o| o.hears(&authority, &path, flags)).cloned().collect();
-        for observer in hearing {
+        for observer in c.observers.lock().iter().filter(|o| o.hears(&authority, &path, flags)) {
             let object = observer.object.get(env);
-            let own = object == sender;
-            if own && !sender_wants {
-                continue;
+            match calls.iter_mut().find(|(known, _)| known.get(env) == object) {
+                Some((_, all)) => all.push(at),
+                None => calls.push((observer.object.clone(), vec![at])),
             }
-            let one = env.new_object_array(env.find_class("android/net/Uri")?, 1)?;
-            env.elements::<Ref>(one)?.set(0, uri);
-            env.call::<()>(object, "onChangeEtc", "(Z[Landroid/net/Uri;II)V", (own, one, flags, 0))?;
         }
-        if let Some(authority) = authority.filter(|_| flags & TO_NETWORK != 0) {
-            c.syncs.local_change(env, authority);
+        changed.extend(authority);
+    }
+    for (object, numbers) in calls {
+        let object = object.get(env);
+        let own = object == sender;
+        if own && !sender_wants {
+            continue;
         }
+        let heard = env.new_object_array(env.find_class("android/net/Uri")?, numbers.len())?;
+        for (at, number) in numbers.into_iter().enumerate() {
+            env.elements::<Ref>(heard)?.set(at, uris.get(number));
+        }
+        env.call::<()>(object, "onChangeEtc", "(Z[Landroid/net/Uri;II)V", (own, heard, flags, 0))?;
+    }
+    if flags & TO_NETWORK != 0 {
+        changed.into_iter().for_each(|authority| c.syncs.local_change(env, authority));
     }
     Ok(())
 }
