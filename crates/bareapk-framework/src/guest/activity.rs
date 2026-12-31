@@ -88,7 +88,7 @@ fn state(env: &Env, name: i64) -> Result<Parts, Thrown> {
     let missing = || env.throw_state("the native activity has ended");
     let guest = super::of(env.vm()).ok_or_else(missing)?;
     let activity = guest.activities.lock().get(&(name as u64)).cloned().ok_or_else(missing)?;
-    Ok((activity, guest, session(env).jni().ok_or_else(missing)?))
+    Ok((activity, guest, session(env).code.jni().ok_or_else(missing)?))
 }
 
 /// Tells the app about something without more arguments.
@@ -116,7 +116,7 @@ fn load(
     let session = session(env);
     let fail = |text: String| env.throw("java/lang/IllegalArgumentException", &text);
     let nothing = || fail("no machine code runs".to_owned());
-    let jni = session.jni().ok_or_else(nothing)?;
+    let jni = session.code.jni().ok_or_else(nothing)?;
     let create = jni.symbol(env, &path, loader, &function).map_err(|e| fail(format!("{path}: {e}")))?;
     if create == 0 {
         return Err(fail(format!("{path} has no function {function}")));

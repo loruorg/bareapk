@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use bareapk_mem::Rest;
 use bareapk_vm::Vm;
 
-use crate::gl::Gl;
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::shortcut;
@@ -223,9 +222,7 @@ fn give_up(vm: &Arc<Vm>) {
         }
     }
     shortcut::save_later(vm);
-    if let Some(gl) = vm.known_extension::<Gl>() {
-        gl.egl.rest();
-    }
+    screen::rest(vm);
     natives::database::release_memory(vm);
     natives::content::asset_manager::release_memory(vm);
     natives::text::release_memory(vm);

@@ -1,0 +1,258 @@
+/**
+ * Checks the engine of the demo in a browser, with a program that speaks as an app and draws a square where the finger is:
+ *
+ *   node scripts/check-demo.ts FOLDER [chromium|firefox|webkit] [PROGRAM OF THE BROWSER]
+ *
+ * FOLDER is what `demo-files.ts` has made of that program. One line for each point, and the exit code 1 when one is wrong.
+ */
+
+import type { ServerResponse } from "node:http";
+import type { End, Engine, Progress, Session } from "../src/demo/engine.ts";
+import type { Parts } from "../src/demo/host/download.ts";
+import { type Kind, openLab } from "./lab.ts";
+
+interface Told {
+  by: End["by"];
+  kind?: string;
+  detail?: string;
+}
+type Started = { ms: number; label: string; version: string } | { error: string; detail: string };
+type Asked = Record<string, unknown>;
+
+/** What the page of the lab has for this check. */
+interface Tools {
+  engineFor(parts: Parts, folder: URL): Engine;
+  engine: Engine;
+  session: Session & { ask(body: Asked): Promise<unknown> };
+  control: AbortController;
+  progress: Progress[];
+  asked: Asked[];
+  ended: Told | undefined;
+  go(apk: string): Promise<Started>;
+}
+declare const window: Tools & Window;
+
+const [folder, kind = "chromium", program] = process.argv.slice(2);
+if (!folder) throw new Error("usage: node scripts/check-demo.ts FOLDER [chromium|firefox|webkit] [PROGRAM]");
+
+const ground = "16,32,48";
+const [amber, red, green, white] = ["255,192,64", "255,64,64", "64,255,64", "255,255,255"];
+
+/** Answers that wait until the test has seen its point. */
+let isSlow = false;
+const late: ServerResponse[] = [];
+const lab = await openLab({
+  folder,
+  kind: kind as Kind,
+  program,
+  answer(path, reply) {
+    if (path === "/demo/no.apk") {
+      reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1 }).end("x");
+      return true;
+    }
+    if (isSlow && path.endsWith(".wasm")) late.push(reply);
+    return isSlow && path.endsWith(".wasm");
+  },
+});
+const { tab, parts } = lab;
+const app = parts.apps[0]?.url ?? "";
+let wrong = 0;
+
+function check(name: string, isRight: boolean, more: unknown = ""): void {
+  if (!isRight) wrong++;
+  console.log(`${isRight ? "ok   " : "WRONG"} ${name}${isRight || more === "" ? "" : `: ${JSON.stringify(more)}`}`);
+}
+
+tab.on("pageerror", (error) => check("no error in the page", false, error.message));
+await tab.evaluate((list) => {
+  window.engine = window.engineFor(list, new URL("/demo/", location.href));
+  window.asked = [];
+  window.go = async (apk) => {
+    window.progress = [];
+    window.ended = undefined;
+    window.control = new AbortController();
+    const start = performance.now();
+    try {
+      const session = (await window.engine.start({
+        canvas: document.getElementById("canvas") as HTMLCanvasElement,
+        under: document.getElementById("under") as HTMLCanvasElement,
+        apk: new URL(apk, new URL("/demo/", location.href)),
+        dark: true,
+        signal: window.control.signal,
+        onProgress: (progress) => window.progress.push(progress),
+      })) as Tools["session"];
+      const ask = session.ask.bind(session);
+      session.ask = (body) => {
+        window.asked.push(body);
+        return ask(body);
+      };
+      window.session = session;
+      void session.ended.then((end) => {
+        window.ended = end.by === "error" ? { by: "error", kind: end.error.kind, detail: end.error.detail } : end;
+      });
+      return { ms: Math.round(performance.now() - start), label: session.app.label, version: session.app.version };
+    } catch (error) {
+      const { kind, detail, name, message } = error as Error & { kind?: string; detail?: string };
+      return { error: kind ?? name, detail: detail ?? message };
+    }
+  };
+}, parts);
+
+const go = (apk = app) => tab.evaluate((name) => window.go(name), apk);
+const ended = async () => (await tab.waitForFunction(() => window.ended)).jsonValue();
+const asked = async () => {
+  await tab.waitForTimeout(150);
+  return tab.evaluate(() => window.asked.splice(0));
+};
+const focused = () => tab.evaluate(() => document.activeElement?.id || document.activeElement?.localName);
+
+async function colorAt(x: number, y: number): Promise<string> {
+  const file = (await tab.screenshot()).toString("base64");
+  return tab.evaluate(
+    async ([data, left, top]) => {
+      const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const context = new OffscreenCanvas(1, 1).getContext("2d");
+      context?.drawImage(picture, -left * devicePixelRatio, -top * devicePixelRatio);
+      return [...(context?.getImageData(0, 0, 1, 1).data ?? [])].slice(0, 3).join();
+    },
+    [file, x, y] as const,
+  );
+}
+
+/** A browser on a busy computer shows a picture some time after it has got it. */
+async function shows(name: string, x: number, y: number, wanted: string): Promise<void> {
+  let now = "";
+  for (let i = 0; i < 20 && now !== wanted; i++) {
+    now = await colorAt(x, y);
+    if (now !== wanted) await tab.waitForTimeout(100);
+  }
+  check(name, now === wanted, now);
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+try {
+  console.log(`${kind} ${lab.browser.version()}`);
+  check("nothing is missing", same(await tab.evaluate(() => window.engine.missing()), []));
+
+  let started = await go();
+  check("an app starts", "ms" in started && started.label === "Check" && started.version === "1.2", started);
+  const progress = await tab.evaluate(() => window.progress);
+  const loads = progress.filter((step) => step.step === "download");
+  const grows = loads.every((step, i) => i === 0 || step.loaded >= (loads[i - 1]?.loaded ?? 0));
+  check("the total never changes", new Set(loads.map((step) => step.total)).size === 1, loads);
+  check("the count grows up to the total", grows && loads.at(-1)?.loaded === loads[0]?.total, loads);
+  check("the start ends with its last step", progress.at(-1)?.loaded === progress.at(-1)?.total, progress.at(-1));
+  await shows("the first picture", 50, 50, amber);
+  await shows("and what is beside it", 200, 400, ground);
+
+  await tab.mouse.move(180, 360);
+  await tab.mouse.down();
+  await shows("a finger is down there", 180, 360, red);
+  await tab.mouse.move(240, 440, { steps: 5 });
+  await tab.mouse.up();
+  await shows("and goes up here", 240, 440, green);
+  check("the canvas has the focus", (await focused()) === "canvas");
+  await tab.mouse.wheel(0, 300);
+  await tab.waitForTimeout(150);
+  check("the wheel stays in the app", (await tab.evaluate(() => scrollY)) === 0);
+  await tab.evaluate(() => {
+    const phone = document.getElementById("phone");
+    if (phone) phone.style.cssText = "transform:scale(.5);transform-origin:0 0";
+  });
+  await tab.mouse.click(90, 180);
+  await shows("a tap on a phone that is shown smaller", 90, 180, green);
+  await tab.evaluate(() => document.getElementById("phone")?.removeAttribute("style"));
+  await tab.keyboard.press("Tab");
+  check("Tab leaves the canvas", (await focused()) === "after");
+  await tab.mouse.wheel(0, 100);
+  await tab.waitForTimeout(150);
+  check("then the wheel moves the page", (await tab.evaluate(() => scrollY)) > 0);
+  await tab.evaluate(() => scrollTo(0, 0));
+
+  await tab.mouse.click(60, 60);
+  await tab.keyboard.press("e");
+  await asked();
+  check("a field of the app gets the focus", (await focused()) === "textarea");
+  await tab.keyboard.type("Zo");
+  await tab.keyboard.press("Backspace");
+  await tab.keyboard.press("Enter");
+  const down = (code: number) => ({ request: "keyboard", down: true, code, meta: 0, text: null });
+  const typed = (await asked()).filter((body) => body.down !== false);
+  const wanted = [{ request: "text", text: "Z" }, { request: "text", text: "o" }, down(67), down(66)];
+  check("text and keys", same(typed, wanted), typed);
+  if (kind === "chromium") {
+    const tools = await tab.context().newCDPSession(tab);
+    for (const text of ["に", "日本"]) {
+      await tools.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    }
+    await tools.send("Input.insertText", { text: "日本" });
+    const composed = await asked();
+    const steps = [
+      { request: "compose", text: "に" },
+      { request: "compose", text: "日本" },
+      { request: "text", text: "日本" },
+    ];
+    check("an input method", same(composed, steps), composed);
+  }
+  await tab.keyboard.press("Tab");
+  check("Tab leaves the field", (await focused()) === "after");
+  const lost = (await asked()).filter((body) => body.request === "focus");
+  check("the app hears that once", same(lost, [{ request: "focus", focused: false }]), lost);
+  await tab.mouse.click(60, 60);
+  await tab.evaluate(() => window.session.ask({ request: "clear_focus" }));
+  await tab.waitForTimeout(150);
+  check("without a field the canvas has the focus", (await focused()) === "canvas");
+
+  await tab.evaluate(() => {
+    const phone = document.getElementById("phone");
+    if (phone) phone.style.height = "600px";
+  });
+  await shows("a new size", 50, 50, white);
+  await tab.mouse.click(180, 360);
+  await shows("a tap after it", 180, 360, green);
+  await tab.evaluate(() => {
+    window.session.pause(true);
+    window.session.pause(false);
+    window.session.back();
+  });
+  await tab.keyboard.press("q");
+  check("the app ends itself", same(await ended(), { by: "app" }));
+  await shows("its last picture stays", 180, 360, green);
+
+  started = await go();
+  check("a second start on the same canvas", "ms" in started, started);
+  await tab.mouse.click(60, 60);
+  await shows("it draws", 60, 60, green);
+  await tab.keyboard.press("c");
+  const crash = await ended();
+  check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "java.lang.Error: no" }), crash);
+  await go();
+  await tab.mouse.click(60, 60);
+  await tab.keyboard.press("p");
+  const panic = await ended();
+  check("a panic", same(panic, { by: "error", kind: "crash", detail: "the key for a panic" }), panic);
+  await go();
+  await tab.evaluate(() => window.session.stop());
+  check("a stop", same(await ended(), { by: "page" }));
+
+  started = await go("no.apk");
+  check("a file that is no APK", "error" in started && started.error === "apk", started);
+  started = await go("missing.apk");
+  check("a file that is not there", "error" in started && started.error === "network", started);
+  isSlow = true;
+  const stopped = go();
+  await tab.waitForTimeout(500);
+  await tab.evaluate(() => window.control.abort());
+  started = await stopped;
+  check("a stop during the download", "error" in started && started.error === "AbortError", started);
+  isSlow = false;
+  for (const reply of late) reply.destroy();
+  started = await go();
+  check("a start after that", "ms" in started, started);
+  console.log(`that start took ${"ms" in started ? started.ms : "?"} ms`);
+} finally {
+  await lab.close();
+}
+console.log(wrong === 0 ? "all points are right" : `${wrong} points are wrong`);
+process.exit(wrong === 0 ? 0 : 1);

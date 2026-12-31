@@ -320,7 +320,7 @@ fn write(file: &Path, list: &List) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let new = file.with_extension(format!("{}.new", std::process::id()));
+    let new = file.with_extension(format!("{}.new", bareapk_mem::process_id()));
     std::fs::write(&new, list.write())?;
     patiently(|| std::fs::rename(&new, file))
 }

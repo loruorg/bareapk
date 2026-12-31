@@ -9,11 +9,6 @@ use serde_json::value::RawValue;
 use super::Link;
 use super::page::Place;
 use super::requests::asked;
-use crate::page::{Decision, Reply, Request};
-
-/// Answers the requests of service workers. The reply can come later and from another thread.
-pub type ServiceLoad = Arc<dyn Fn(Request, Reply<Decision>) + Send + Sync>;
-
 impl Link {
     /// Prepares a worker, which waits until it may run.
     pub(super) fn service_begins(self: &Arc<Self>, session: String) {

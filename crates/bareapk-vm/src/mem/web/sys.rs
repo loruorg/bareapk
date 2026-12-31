@@ -7,6 +7,10 @@ use std::io;
 /// Granularity of [`commit`] and [`discard`].
 pub const PAGE: usize = 0x1_0000;
 
+/// Bytes of the stack for bytecode. All of it counts from the start here, so it is smaller than elsewhere.
+pub const JAVA_STACK: usize = 256 << 10;
+pub const MAIN_JAVA_STACK: usize = 1 << 20;
+
 fn layout(len: usize) -> io::Result<Layout> {
     Layout::from_size_align(len, PAGE).map_err(io::Error::other)
 }
@@ -118,6 +122,14 @@ pub fn clear_dead_stack() {}
 pub fn stack_pointer() -> usize {
     let mut here = 0usize;
     black_box(&raw mut here) as usize
+}
+
+/// The stack of WebAssembly itself is not in the memory of the program, and has a fixed size in a worker. So this counts how
+/// often host code and the loop of the interpreter have called each other. Behind the end, the browser stops the program.
+#[inline(always)]
+pub fn is_too_deep(depth: impl FnOnce() -> u32) -> bool {
+    const MOST: u32 = 200;
+    depth() >= MOST
 }
 
 /// A browser never takes memory back.

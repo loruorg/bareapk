@@ -37,6 +37,7 @@ mod packed;
 pub mod redirect;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "unix.rs")]
+#[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod system;
 
 pub use packed::{uses_of_closed_memory, watch_packed_memory};

@@ -11,8 +11,12 @@ authors.workspace = true
 publish = false
 
 [target.'cfg(target_os = "wasi")'.dependencies]
+bareapk-control.workspace = true
+bareapk-framework = { path = "../bareapk-framework", default-features = false }
+bareapk-mem.workspace = true
 bareapk-os.workspace = true
 bareapk-vm.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

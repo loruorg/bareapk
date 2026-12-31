@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io;
 
 #[cfg(target_vendor = "apple")]
-use super::layout::CODE_END;
-use super::layout::{CODE_RUN, GUARD, GUESTS_START, RESERVED};
+use super::layout::{CODE_END, CODE_RUN};
+use super::layout::{GUARD, GUESTS_START, RESERVED};
 use super::sys;
 
 /// What a session may do with a mapped file. It never changes the file.

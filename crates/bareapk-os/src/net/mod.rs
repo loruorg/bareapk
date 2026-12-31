@@ -5,6 +5,7 @@
 mod address;
 mod change;
 mod door;
+#[cfg_attr(target_os = "wasi", path = "host_web.rs")]
 mod host;
 mod inet;
 mod interfaces;
@@ -12,6 +13,8 @@ mod local;
 mod netlink;
 mod options;
 mod policy;
+#[cfg_attr(target_os = "wasi", path = "sockets_web.rs")]
+mod sockets;
 mod system;
 mod text;
 mod traffic;

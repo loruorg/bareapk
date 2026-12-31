@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::raster::rows::{Cover, cover};
-use bareapk_gl::show;
-use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockReadGuard, RecursiveRwLockWriteGuard};
 
 use crate::screen::Picture;
 
 pub(crate) struct Sheet {
     pub width: u32,
     pub height: u32,
-    pixels: RwLock<Pixels>,
+    /// One thread can look at several pictures, and two of them can be the same.
+    pixels: RecursiveRwLock<Pixels>,
     /// Draws the present picture on transparent pixels.
     again: Mutex<Option<Again>>,
     /// Changes when somebody has drawn.
@@ -50,7 +50,7 @@ pub(crate) struct Packed {
 
 /// Pixels to look at. Premultiplied RGBA, rows from the top without gaps.
 pub(crate) enum Look<'a> {
-    Shared(RwLockReadGuard<'a, Pixels>),
+    Shared(RecursiveRwLockReadGuard<'a, Pixels>),
     /// The picture stays packed, because one look does not mean that more come.
     Copy(Vec<u8>),
 }
@@ -79,7 +79,7 @@ impl From<Picture> for Sheet {
 impl Sheet {
     fn of(width: u32, height: u32, pixels: Pixels) -> Self {
         let covers = Mutex::new(Covers { rows: Arc::default(), stale: 0..height as usize });
-        let pixels = RwLock::new(pixels);
+        let pixels = RecursiveRwLock::new(pixels);
         Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0), covers }
     }
 
@@ -146,8 +146,7 @@ impl Sheet {
     }
 
     pub fn look(&self) -> Look<'_> {
-        // One thread can look at several pictures, and two of them can be the same.
-        let guard = self.pixels.read_recursive();
+        let guard = self.pixels.read();
         match &*guard {
             Pixels::Plain(_) => Look::Shared(guard),
             Pixels::Packed(packed) if !packed.looked.swap(true, Ordering::Relaxed) => {
@@ -163,7 +162,7 @@ impl Sheet {
     }
 
     /// Brings the pixels back. The picture stays the same.
-    fn open(&self) -> RwLockWriteGuard<'_, Pixels> {
+    fn open(&self) -> RecursiveRwLockWriteGuard<'_, Pixels> {
         let mut guard = self.pixels.write();
         match &mut *guard {
             Pixels::Plain(_) => {}
@@ -234,6 +233,11 @@ impl Sheet {
         }
     }
 
+    /// Changes with the pixels.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
     /// Packs the pixels if that saves half of the memory, or drops them if they can be drawn again. For a time when nothing
     /// is drawn.
     pub fn pack(&self) {
@@ -251,20 +255,6 @@ impl Sheet {
                 *guard = Pixels::Gone;
             }
         }
-    }
-}
-
-impl show::Pixels for Sheet {
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
-    }
-
-    fn see(&self, f: &mut dyn FnMut(&[u8])) {
-        f(&self.look());
     }
 }
 

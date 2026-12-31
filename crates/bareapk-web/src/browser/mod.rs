@@ -48,19 +48,18 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub(crate) use crate::common::error_page;
+pub use crate::common::{Loopback, Options, Program, ServiceLoad, Stream};
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
 use cdp::{Connection, Listener};
-pub(crate) use events::error_page;
-pub use find::{Program, find};
-pub use loopback::{Loopback, Stream};
+pub use find::find;
 use page::Core;
 pub(crate) use page::Opened;
 use process::Process;
 pub use process::end_leftover;
 use relay::Relay;
-pub use service::ServiceLoad;
 use way::Way;
 
 /// The first start reads a large program from the disk, on a computer that may be busy with other things.
@@ -71,29 +70,6 @@ const REST: Duration = Duration::from_secs(10);
 const QUIET_END: Duration = Duration::from_secs(10);
 /// The same at the end of the app, when somebody waits.
 const LAST_END: Duration = Duration::from_secs(2);
-
-/// How a browser is started.
-#[derive(Clone, Debug, Default)]
-pub struct Options {
-    /// Folder for the files of the browser. It is made when it does not exist.
-    pub folder: PathBuf,
-    /// Pixels of the screen for each pixel of a page.
-    pub density: f32,
-    /// `http://name:password@host:port` or `socks5://host:port`.
-    pub proxy: Option<String>,
-    /// The device has no network.
-    pub is_offline: bool,
-    /// Such as `Europe/Berlin`. The device can be in another place than the computer.
-    pub time_zone: Option<String>,
-    /// Folder with fonts, for systems where a program can choose its own.
-    pub fonts: Option<PathBuf>,
-    /// Public keys, as `SubjectPublicKeyInfo`, of authorities that the pages trust beside those of the browser.
-    pub authorities: Vec<Vec<u8>>,
-    /// Name of the app for servers, in the header `X-Requested-With` of each request for a document.
-    pub app: Option<String>,
-    /// A browser in place of the one that is found.
-    pub program: Option<PathBuf>,
-}
 
 type Work = Box<dyn FnOnce(&Host) + Send>;
 
@@ -262,6 +238,11 @@ impl Host {
     /// Makes a page. The browser starts when the page gets something to show.
     pub fn open(&self, client: Arc<dyn Client>) -> Arc<dyn Page> {
         Core::new(self.me.clone(), client)
+    }
+
+    /// The same for the switch, which must know when there is no browser at all.
+    pub(crate) fn page_for(&self, client: Arc<dyn Client>) -> Option<Arc<dyn Page>> {
+        Some(self.open(client))
     }
 
     /// The cookies of all pages. Those that pages have made since are there after [`read_cookies`](Self::read_cookies).

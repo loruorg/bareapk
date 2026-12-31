@@ -64,7 +64,7 @@ fn open_and_finish(
         return Ok((file, path, None));
     }
     std::fs::create_dir_all(folder)?;
-    let own = path.with_extension(format!("{}.new", std::process::id()));
+    let own = path.with_extension(format!("{}.new", bareapk_mem::process_id()));
     write(&own, name.size, fill).inspect_err(|_| _ = std::fs::remove_file(&own))?;
     // Another session can have made and mapped the same file, which some systems then do not replace.
     let named =
