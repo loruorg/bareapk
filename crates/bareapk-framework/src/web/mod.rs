@@ -65,7 +65,16 @@ pub(crate) fn web(env: &Env) -> Arc<Web> {
         web.session.at_end(move || host.end());
         web
     };
-    env.vm().extension::<Slot>().0.get_or_init(start).clone()
+    let slot = env.vm().extension::<Slot>();
+    if let Some(web) = slot.0.get() {
+        return web.clone();
+    }
+    let web = slot.0.get_or_init(start).clone();
+    // The network can have changed while this was made.
+    if let Err(e) = network_changed(env.vm()) {
+        web.session.log_error("chromium", &format!("pages have no network: {e}"));
+    }
+    web
 }
 
 /// The folder in a profile for everything that pages store.
@@ -91,21 +100,21 @@ pub(crate) fn is_drawing(vm: &Vm) -> bool {
 }
 
 /// The proxy for pages, and whether they have no network at all.
-fn way_out(session: &Session, network: &Network) -> (Option<String>, bool) {
+fn way_out(session: &Session) -> (Option<String>, bool) {
     // Each request of a page is looked at, but workers in the background have their own way.
     let is_offline = !session.app.has_permission("android.permission.INTERNET");
-    match network {
+    match session.network() {
         Network::Host => (None, is_offline),
         Network::Off => (None, true),
-        Network::Proxy { url } => (Some(url.clone()), is_offline),
+        Network::Proxy { url } => (Some(url), is_offline),
     }
 }
 
 /// The network of the device has changed. Pages go only the new way after this. An error says that they have none.
-pub(crate) fn network_changed(vm: &Vm, network: &Network) -> Result<(), String> {
+pub(crate) fn network_changed(vm: &Vm) -> Result<(), String> {
     let slot = vm.extension::<Slot>();
     let Some(web) = slot.0.get() else { return Ok(()) };
-    let (proxy, is_offline) = way_out(&web.session, network);
+    let (proxy, is_offline) = way_out(&web.session);
     web.host.set_network(proxy, is_offline)
 }
 
@@ -113,7 +122,7 @@ impl Web {
     fn new(env: &Env) -> Self {
         let session = crate::session::session(env);
         let folder = folder(&session.options.profile);
-        let (proxy, is_offline) = way_out(&session, &session.options.network);
+        let (proxy, is_offline) = way_out(&session);
         let options = Options {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,
