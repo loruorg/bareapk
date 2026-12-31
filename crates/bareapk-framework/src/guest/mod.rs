@@ -13,6 +13,7 @@ mod assets;
 mod buffer;
 mod camera;
 mod configuration;
+mod fonts;
 mod graphics;
 mod input;
 mod lent;
@@ -66,6 +67,9 @@ pub(crate) struct Guest {
     assets: Objects<assets::Open>,
     folders: Objects<assets::Folder>,
     configurations: Objects<configuration::Configuration>,
+    fonts: Objects<fonts::Font>,
+    walks: Objects<fonts::Walk>,
+    matchers: Objects<fonts::Matcher>,
     loopers: Objects<crate::natives::os::looper::Looper>,
     windows: Objects<window::Window>,
     surfaces: window::Windows,
@@ -153,6 +157,9 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         assets: Objects::default(),
         folders: Objects::default(),
         configurations: Objects::default(),
+        fonts: Objects::default(),
+        walks: Objects::default(),
+        matchers: Objects::default(),
         loopers: Objects::default(),
         windows: Objects::default(),
         surfaces: window::Windows::default(),
@@ -181,6 +188,7 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let android = assets::register(android);
     let android = buffer::register(android);
     let android = configuration::register(android);
+    let android = fonts::register(android);
     let android = input::register(android);
     let android = looper::register(android);
     let android = misc::register(android);

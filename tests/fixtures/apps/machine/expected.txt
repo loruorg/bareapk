@@ -2,6 +2,10 @@ Machine: en-US density 420 api 34 portrait
 Machine: asset first.txt: 14 bytes, 3 read 'one', starts with o
 Machine: asset second.txt: 5 bytes, 3 read 'fou', starts with f
 Machine: no asset 0x0
+Machine: font /system/fonts/Roboto-Regular.ttf weight 400 italic 0 axis 400 for 5 of 7
+Machine: font /system/fonts/Roboto-Regular.ttf weight 700 italic 1 axis 700 for 5 of 5
+Machine: font /system/fonts/NotoColorEmoji.ttf weight 400 italic 0 axis 0 for 2 of 2
+Machine: many fonts 1, all there 1
 Machine: files files
 Machine: libraries 6 runtimes 0 1 same 1
 Machine: package com.bareapk.machine
