@@ -52,7 +52,8 @@ export function mountDesk(desk: HTMLElement) {
       const ease = 1 - (1 - own) ** 3;
       const home = middle - element.offsetLeft - element.offsetWidth / 2;
       const left = home * (1 - ease) + (index - 4.5) * 5 * (1 - ease);
-      const down = (40 - element.offsetTop + index * 3) * (1 - ease);
+      const center = (area.clientHeight - element.offsetHeight) / 2;
+      const down = (center - element.offsetTop + (index - 4.5) * 3) * (1 - ease);
       element.style.transform = `translate3d(${(left + x).toFixed(1)}px, ${(down + y).toFixed(1)}px, 0)`;
     }
   };
@@ -66,20 +67,22 @@ export function mountDesk(desk: HTMLElement) {
     lay();
     if (open !== wanted) frame = requestAnimationFrame(follow);
   };
+  let used = still.matches;
   const scroll = () => {
-    const box = area.getBoundingClientRect();
-    if (box.top > innerHeight * 1.3 || box.bottom < 0) return;
-    const now = Math.min(1, Math.max(0, (innerHeight * 0.92 - box.top) / (innerHeight * 0.55)));
-    // Once they are out, they stay.
-    wanted = Math.max(wanted, now);
+    const top = area.getBoundingClientRect().top / innerHeight;
+    if (!used && top > 1 && top < 1.7) {
+      // The pile is made shortly before the visitor comes. A page that nobody scrolls shows every window.
+      used = true;
+      open = wanted = 0;
+      lay();
+    }
+    if (open === 1 && wanted === 1) return;
+    // The last window is in its place before the lower end of the area is in the view. Once they are out, they stay.
+    wanted = Math.max(wanted, Math.min(1, Math.max(0, (0.97 - top) / 0.42)));
     if (wanted !== open && frame === 0) frame = requestAnimationFrame(follow);
   };
-  if (!still.matches && area.getBoundingClientRect().top > innerHeight * 0.6) {
-    open = wanted = 0;
-    lay();
-    addEventListener("scroll", scroll, { passive: true });
-    scroll();
-  }
+  addEventListener("scroll", scroll, { passive: true });
+  scroll();
   addEventListener("resize", lay);
 
   for (const spot of spots) {
