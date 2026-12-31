@@ -50,6 +50,22 @@ fn a_common_shader_of_version_1_is_read() {
 }
 
 #[test]
+fn older_versions_leave_more_words_to_the_shader() {
+    let with = |version: &str, name: &str| {
+        let head = format!("#version {version}\nprecision mediump float;\n");
+        fragment(&format!("{head}void main() {{ lowp vec4 {name} = vec4(1.0); {name} *= 2.0; {name}.x = 3.0; }}"))
+    };
+    for name in ["sample", "buffer", "shared", "smooth", "layout", "filter", "patch"] {
+        assert!(with("100", name).is_ok(), "{name}");
+        assert!(with("310 es", name).is_err() && with("320 es", name).is_err(), "{name}");
+        assert_eq!(with("300 es", name).is_ok(), matches!(name, "buffer" | "shared"), "{name}");
+    }
+    for name in ["flat", "input", "sampler3D", "switch", "volatile", "varying", "asm"] {
+        assert!(with("100", name).is_err() && with("300 es", name).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn blocks_and_layouts_are_read() {
     let text = "#version 310 es\nlayout(local_size_x = 4, local_size_y = 2) in;\n\
         layout(std140, binding = 2) uniform Camera { mat4 view; layout(row_major) mat3 n; } camera[2];\n\
