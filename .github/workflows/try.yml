@@ -56,6 +56,10 @@ jobs:
           sed -n 's/^apk //p' ../../tests/package/*.txt | while read -r apk; do
             curl -fsS --retry 2 --retry-delay 20 -O "https://f-droid.org/repo/$apk"
           done
+      # The other machines have Chrome or Edge.
+      - name: A browser for web pages
+        if: inputs.target == 'aarch64-unknown-linux-gnu'
+        run: sudo snap install chromium && /snap/bin/chromium --version
       - name: Each app starts twice, without a network
         timeout-minutes: 15
         run: |
