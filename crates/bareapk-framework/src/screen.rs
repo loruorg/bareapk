@@ -1,5 +1,10 @@
 //! The screen: puts the pictures of all windows on top of each other and gives the result to the host.
 
+#[cfg(feature = "gl")]
+mod cards;
+#[cfg(not(feature = "gl"))]
+#[path = "without/cards.rs"]
+mod cards;
 mod wall;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,8 +13,6 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{Bounds, Event, FrameView};
 use bareapk_gfx::geom::IRect;
-use bareapk_gl::egl::Frame;
-use bareapk_gl::show::{self, Composer, Scene};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 
@@ -21,6 +24,8 @@ use crate::quiet::Quiet;
 use crate::session::Session;
 use crate::sheet::{self, Sheet};
 use crate::timeline;
+use cards::Cards;
+pub(crate) use cards::{Frame, rest};
 pub(crate) use wall::Wall;
 
 /// Premultiplied RGBA, rows from the top without gaps.
@@ -68,11 +73,7 @@ impl Content {
             Self::Memory(picture) => return picture.clone(),
             Self::Card(card) => card,
         };
-        let copy = || {
-            let (width, height) = (card.frame.width, card.frame.height);
-            sheet::finished(Picture { width, height, pixels: card.frame.pixels() })
-        };
-        card.copy.get_or_init(copy).clone()
+        card.copy.get_or_init(|| sheet::finished(cards::copy(&card.frame))).clone()
     }
 }
 
@@ -98,7 +99,7 @@ pub(crate) struct Screen {
     /// the host one by one, so whoever has it can wait for the host.
     buffer: Mutex<Vec<u8>>,
     /// Does the same on the graphics card when a picture is there.
-    composer: Mutex<Option<Composer>>,
+    cards: Cards,
     pub bars: Bars,
     /// Gives memory back when nothing happens on the screen.
     pub quiet: OnceLock<Quiet>,
@@ -133,23 +134,6 @@ impl Part {
         }
         Piece { picture, x: self.x, y: self.y, alpha: self.alpha, dim: self.dim }
     }
-}
-
-/// The parts for a graphics card that puts them together. None when no part is on one.
-fn scene(parts: &[Part], (width, height): (u32, u32)) -> Option<Scene> {
-    parts.iter().any(|p| matches!(p.content, Content::Card(_))).then_some(())?;
-    let piece = |p: &Part| show::Piece {
-        source: match &p.content {
-            Content::Memory(picture) => show::Source::Memory(picture.clone()),
-            Content::Card(card) => show::Source::Card(card.frame.clone()),
-        },
-        x: p.x,
-        y: p.y,
-        size: p.size,
-        alpha: p.alpha,
-        dim: p.dim,
-    };
-    Some(Scene { width, height, pieces: parts.iter().map(piece).collect() })
 }
 
 pub(crate) fn of(vm: &Vm) -> Arc<Screen> {
@@ -272,7 +256,7 @@ impl Screen {
         if parts.is_empty() {
             return;
         }
-        let scene = scene(&parts, (width, height));
+        let scene = cards::scene(&parts, (width, height));
         if let Some(scene) = &scene
             && session.host.present_scene(scene)
         {
@@ -286,17 +270,12 @@ impl Screen {
             return count(session);
         }
         if let Some(scene) = &scene
-            && let Some(gpu) = scene.card()
+            && let Some(card) = scene.card()
         {
             // The card puts everything together, and its memory is read once.
             *buffer = Vec::new();
             count(session);
-            let mut composer = self.composer.lock();
-            let composer = match &mut *composer {
-                Some(known) if known.is_on(&gpu) => known,
-                other => other.insert(Composer::new(&gpu)),
-            };
-            composer.look(scene, &mut |pixels, stride| {
+            self.cards.look(&card, scene, &mut |pixels, stride| {
                 session.host.present(FrameView::new(width, height, stride, pixels));
             });
             return;
@@ -361,7 +340,7 @@ impl Screen {
             *buffer = Vec::new();
             session.is_none_or(|session| session.host.rest())
         };
-        *self.composer.lock() = None;
+        self.cards.rest();
         self.layers().iter().filter_map(|l| l.content()).for_each(|c| c.pack());
         alone
     }

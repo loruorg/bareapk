@@ -12,7 +12,6 @@ use bareapk_apk::native::{self, AbiChoice};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Failure, FailureKind};
-use bareapk_native::Abi;
 use bareapk_os::patiently;
 use parking_lot::RwLock;
 
@@ -175,9 +174,7 @@ impl Chosen {
                     has.join(", "),
                     abis.join(", ")
                 );
-                let has_code = |abi: &Abi| has.iter().any(|name| Abi::from_name(name) == Some(*abi));
-                let missing = bareapk_native::engine::offered().into_iter().find(has_code);
-                return Err(match missing.map(Abi::name) {
+                return Err(match crate::code::can_be_added(&has) {
                     Some(abi) => Failure::missing_abi(
                         abi,
                         format!(

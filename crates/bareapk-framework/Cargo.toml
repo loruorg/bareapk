@@ -12,27 +12,40 @@ readme = "README.md"
 keywords = ["android", "framework", "binder", "services", "runtime"]
 categories = ["emulators"]
 
+[features]
+default = ["code", "discovery", "gl", "jit", "pages"]
+# Machine code of apps: libraries and programs.
+code = ["dep:bareapk-native", "gl"]
+# Services on the local network.
+discovery = ["dep:mdns-sd"]
+# OpenGL ES. Its libraries for machine code are not a part of their own yet.
+gl = ["dep:bareapk-gl", "code"]
+# The compiler for Java code. The interpreter runs everything without it.
+jit = ["dep:bareapk-jit"]
+# Web pages.
+pages = ["dep:bareapk-web"]
+
 [dependencies]
 bareapk-apk.workspace = true
 bareapk-control.workspace = true
 bareapk-gfx.workspace = true
-bareapk-gl.workspace = true
-bareapk-jit.workspace = true
+bareapk-gl = { workspace = true, optional = true }
+bareapk-jit = { workspace = true, optional = true }
 bareapk-media.workspace = true
 bareapk-mem.workspace = true
-bareapk-native.workspace = true
+bareapk-native = { workspace = true, optional = true }
 bareapk-os.workspace = true
 bareapk-pdf.workspace = true
 bareapk-shell.workspace = true
 bareapk-sql.workspace = true
 bareapk-vm.workspace = true
-bareapk-web.workspace = true
+bareapk-web = { workspace = true, optional = true }
 base64.workspace = true
 bytemuck.workspace = true
 bytes.workspace = true
 icu_collator.workspace = true
 icu_locale.workspace = true
-mdns-sd.workspace = true
+mdns-sd = { workspace = true, optional = true }
 parking_lot.workspace = true
 png.workspace = true
 quick-xml.workspace = true
@@ -40,6 +53,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+
+[[example]]
+name = "app"
+required-features = ["jit"]
 
 [lints]
 workspace = true

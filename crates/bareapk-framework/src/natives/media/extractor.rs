@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bareapk_media::codec::Codec;
 use bareapk_media::container::{Container, Packet, Seek, Source, open};
-use bareapk_native::user;
+use bareapk_os::user;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 

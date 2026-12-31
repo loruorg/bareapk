@@ -10,7 +10,8 @@ use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::{Answer, FAILED, Guest, Library};
-use crate::natives::os::looper::{self, GuestWatch, Looper};
+use crate::code::GuestWatch;
+use crate::natives::os::looper::{self, Looper};
 use crate::natives::view::motion::{self, CURRENT, Motion, axis};
 
 /// `AKEY_EVENT_FLAG_PREDISPATCH`: the key comes before the input method has seen it.

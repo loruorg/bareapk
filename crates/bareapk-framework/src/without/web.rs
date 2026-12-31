@@ -1,0 +1,24 @@
+//! A build without web pages, as a device whose maker has left them out. The platform asks for the feature
+//! `android.software.webview` and tells an app that makes a web view.
+
+use std::path::Path;
+
+use bareapk_vm::{Registry, Vm};
+
+pub(crate) fn register(_: &mut Registry) {}
+
+pub(crate) fn erase(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+pub(crate) fn wait_for_pictures(_: &Vm) -> bool {
+    false
+}
+
+pub(crate) fn is_drawing(_: &Vm) -> bool {
+    false
+}
+
+pub(crate) fn network_changed(_: &Vm) -> Result<(), String> {
+    Ok(())
+}

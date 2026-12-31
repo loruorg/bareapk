@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bareapk_media::codec::Colors;
 use bareapk_media::container::Track;
-use bareapk_native::user;
+use bareapk_os::user;
 use bareapk_vm::{Env, Ref, Thrown};
 
 #[derive(Clone, Debug, PartialEq)]
