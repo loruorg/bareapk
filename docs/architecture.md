@@ -117,8 +117,8 @@ older folders do not have. A start with a smaller number, or without a file or f
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
-- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it, up
-  to 0.1 s after a collection (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
+- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it after a
+  collection, as long as finalizers end (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
   `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
 - A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
@@ -151,7 +151,7 @@ kernel gets an error in place of a fault, so whoever passes memory of a guest to
 nothing is packed meanwhile.
 
 An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
-(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
+(`Vm::pack_in_steps`). For each step the threads stand still for a moment, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
