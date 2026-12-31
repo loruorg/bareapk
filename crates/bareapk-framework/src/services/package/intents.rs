@@ -200,7 +200,8 @@ fn query_in<'a>(
     };
     let (action, wanted) = (java::text_field(env, intent, "mAction")?, categories(env, intent)?);
     // An intent that says nothing at all fits nothing, unless it names a package.
-    if action.is_none() && package.is_none() && mime.is_null() && env.field::<Ref>(intent, "mData")?.is_null() {
+    if action.is_none() && package.is_none() && mime.is_null() && env.field::<Ref>(intent, "mData")?.is_null()
+    {
         return Ok(Vec::new());
     }
     let mut found: Vec<Found> = Vec::new();

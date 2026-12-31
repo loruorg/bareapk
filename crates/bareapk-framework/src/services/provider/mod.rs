@@ -180,7 +180,8 @@ impl Query {
         }
         if let Some(group) = group.filter(|g| !g.trim().is_empty()) {
             let having = text("sql-having")?.filter(|h| !h.trim().is_empty());
-            out.group = format!(" GROUP BY {group}{}", having.map_or(String::new(), |h| format!(" HAVING {h}")));
+            out.group =
+                format!(" GROUP BY {group}{}", having.map_or(String::new(), |h| format!(" HAVING {h}")));
         }
         out.order = text("sql-sort-order")?;
         if out.order.is_none()
@@ -492,7 +493,9 @@ pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thr
 /// If the device has the provider of an address.
 pub(crate) fn has(env: &Env, session: &Session, address: &str) -> Result<bool, Thrown> {
     let uri = Uri::parse(address);
-    let own = |app: &Arc<InstalledApp>| app.manifest.providers.iter().any(|p| p.authorities.contains(&uri.authority));
+    let own = |app: &Arc<InstalledApp>| {
+        app.manifest.providers.iter().any(|p| p.authorities.contains(&uri.authority))
+    };
     Ok(session.packages().iter().any(own) || system_info(env, &uri.authority)?.is_some())
 }
 

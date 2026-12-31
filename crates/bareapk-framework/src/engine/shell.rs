@@ -17,8 +17,8 @@ use super::programs::{self, SIGKILL};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
-use crate::services::{input_method, package};
 use crate::services::provider::{Uri, as_shell, settings};
+use crate::services::{input_method, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);

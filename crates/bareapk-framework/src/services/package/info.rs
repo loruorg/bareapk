@@ -1,8 +1,8 @@
 //! Descriptions of the app as Java objects: `PackageInfo`, `ApplicationInfo`, `ActivityInfo` and the others.
 
 use bareapk_apk::manifest::{
-    Attributes, Component, ComponentKind, Instrumentation, Manifest, Match, MetaData, Pattern, UsesPermission,
-    attr,
+    Attributes, Component, ComponentKind, Instrumentation, Manifest, Match, MetaData, Pattern,
+    UsesPermission, attr,
 };
 use bareapk_apk::res::kind;
 use bareapk_apk::sign::Signature;
@@ -530,7 +530,11 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
     ] {
         let shown: Vec<_> = list.iter().filter(|c| app.is_enabled(c) || flags & get::DISABLED != 0).collect();
         if flags & flag != 0 && !shown.is_empty() {
-            env.set_field(out, field, java::array(env, class, shown, |c| component_in(env, app, own, c, flags))?)?;
+            env.set_field(
+                out,
+                field,
+                java::array(env, class, shown, |c| component_in(env, app, own, c, flags))?,
+            )?;
         }
     }
     if flags & get::INSTRUMENTATION != 0 && !m.instrumentation.is_empty() {

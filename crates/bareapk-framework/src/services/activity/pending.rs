@@ -205,7 +205,8 @@ impl Senders {
             let at = list.iter().position(|s| s.object.get(env) == object);
             at.map(|at| list.remove(at).ends).unwrap_or_default()
         };
-        ends.iter().try_for_each(|end| env.call(end.get(env), "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL)))
+        ends.iter()
+            .try_for_each(|end| env.call(end.get(env), "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL)))
     }
 
     /// Tells `end` when a sender is cancelled. False when that is so already.

@@ -199,8 +199,7 @@ pub(crate) fn of_device(
 
 /// The name without the part that all permissions of the platform have.
 fn short(name: &str) -> Option<&str> {
-    name.strip_prefix(PREFIX)
-        .or_else(|| name.strip_prefix("com.android.voicemail.permission."))
+    name.strip_prefix(PREFIX).or_else(|| name.strip_prefix("com.android.voicemail.permission."))
 }
 
 /// If a person must grant it while the app runs.

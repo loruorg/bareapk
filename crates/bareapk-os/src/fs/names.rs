@@ -136,8 +136,22 @@ mod tests {
     #[test]
     fn host_names_are_legal_everywhere_and_come_back() {
         for name in [
-            "a", "a:b", "x%2Fy", "CON", "com1.txt", "end.", "end ", "q?*", "ü", "\u{1}", "100%", "..a",
-            "nul.x", "\u{1f4a9}", "é12", "com\u{e9}",
+            "a",
+            "a:b",
+            "x%2Fy",
+            "CON",
+            "com1.txt",
+            "end.",
+            "end ",
+            "q?*",
+            "ü",
+            "\u{1}",
+            "100%",
+            "..a",
+            "nul.x",
+            "\u{1f4a9}",
+            "é12",
+            "com\u{e9}",
         ] {
             let host = encode(name);
             assert!(!host.contains(|c| c != '%' && forbidden(c)), "{host}");

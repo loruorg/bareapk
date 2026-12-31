@@ -477,7 +477,8 @@ impl Provider for Media {
         self.compare(env, false)?;
         let sql = "SELECT _id FROM audio WHERE title = ? ORDER BY _id = ? DESC, _id LIMIT 1";
         let rows = self.sql(env, sql, &[Value::from(title), Value::Int(id)])?;
-        let base = uri.text.split('?').next().and_then(|text| text.rsplit_once('/')).map_or("", |(base, _)| base);
+        let base =
+            uri.text.split('?').next().and_then(|text| text.rsplit_once('/')).map_or("", |(base, _)| base);
         Ok(rows.first().map(|row| format!("{base}/{}", row[0].to_int())))
     }
 

@@ -212,7 +212,8 @@ impl Settings {
         let (table, name) = Self::target(env, &uri)?;
         check_write(env, table)?;
         let (condition, values) = named(name).with(&query);
-        let find = || self.as_database(table)?.query(&format!("SELECT name FROM settings{condition}"), &values);
+        let find =
+            || self.as_database(table)?.query(&format!("SELECT name FROM settings{condition}"), &values);
         let rows = find().map_err(|e| failed(env, &e))?;
         for row in &rows {
             let name = row[0].to_text().text().into_owned();

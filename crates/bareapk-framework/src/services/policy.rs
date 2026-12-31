@@ -33,11 +33,7 @@ impl Permissions {
     }
 
     /// Runs `each` for everything that defines permissions: the packages of the process and the platform.
-    fn each(
-        &self,
-        env: &Env,
-        mut each: impl FnMut(&Manifest) -> Result<(), Thrown>,
-    ) -> Result<(), Thrown> {
+    fn each(&self, env: &Env, mut each: impl FnMut(&Manifest) -> Result<(), Thrown>) -> Result<(), Thrown> {
         for app in self.0.packages() {
             each(&app.manifest)?;
         }

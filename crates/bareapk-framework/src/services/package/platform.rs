@@ -85,7 +85,12 @@ pub(crate) fn application(env: &Env, name: &str) -> Result<Ref, Thrown> {
     if is_shell {
         java::set_text(env, out, "nonLocalizedLabel", Some("Shell"))?;
     }
-    java::set_text(env, out, "dataDir", Some(if is_shell { "/data/user_de/0/com.android.shell" } else { "/data/system" }))?;
+    java::set_text(
+        env,
+        out,
+        "dataDir",
+        Some(if is_shell { "/data/user_de/0/com.android.shell" } else { "/data/system" }),
+    )?;
     env.set_field(out, "uid", uid)?;
     // `FLAG_SYSTEM`, `FLAG_HAS_CODE`, `FLAG_PERSISTENT`, `FLAG_INSTALLED`.
     env.set_field(out, "flags", 1 | 1 << 2 | i32::from(!is_shell) << 3 | 1 << 23)?;

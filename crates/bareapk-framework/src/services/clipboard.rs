@@ -69,7 +69,9 @@ impl Clipboard {
     fn description(&self, env: &Env) -> Result<Ref, Thrown> {
         match self.clip(env) {
             Ref::NULL => Ok(Ref::NULL),
-            clip => java::copy(env, env.call(clip, "getDescription", "()Landroid/content/ClipDescription;", ())?),
+            clip => {
+                java::copy(env, env.call(clip, "getDescription", "()Landroid/content/ClipDescription;", ())?)
+            }
         }
     }
 

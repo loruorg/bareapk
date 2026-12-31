@@ -203,7 +203,11 @@ impl Packages {
                 let info = info::package(env, &app, flags)?;
                 if flags & get::PERMISSIONS == 0 {
                     env.set_field(info, "requestedPermissions", env.new_string_array(&has)?)?;
-                    env.set_field(info, "requestedPermissionsFlags", env.new_array_from(&vec![1 | 2; has.len()])?)?;
+                    env.set_field(
+                        info,
+                        "requestedPermissionsFlags",
+                        env.new_array_from(&vec![1 | 2; has.len()])?,
+                    )?;
                 }
                 java::add(env, out, info)?;
             }

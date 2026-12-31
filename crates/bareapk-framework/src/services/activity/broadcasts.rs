@@ -232,7 +232,13 @@ impl Broadcasts {
 
     /// Receivers of the manifest for an intent. Newer apps get one for everybody only when it needs a permission that no
     /// foreign app can have.
-    fn declared(&self, env: &Env, intent: Ref, for_all: bool, options: &Options) -> Result<Vec<Target>, Thrown> {
+    fn declared(
+        &self,
+        env: &Env,
+        intent: Ref,
+        for_all: bool,
+        options: &Options,
+    ) -> Result<Vec<Target>, Thrown> {
         let flags: i32 = env.field(intent, "mFlags")?;
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ParceledListSlice;";
@@ -242,7 +248,8 @@ impl Broadcasts {
         let mut out = Vec::new();
         java::for_each(env, env.call(found, "getList", "()Ljava/util/List;", ())?, |found| {
             let activity: Ref = env.field(found, "activityInfo")?;
-            let version: i32 = env.field(env.field::<Ref>(activity, "applicationInfo")?, "targetSdkVersion")?;
+            let version: i32 =
+                env.field(env.field::<Ref>(activity, "applicationInfo")?, "targetSdkVersion")?;
             let permission = java::text_field(env, activity, "permission")?;
             // A tool that names a part of the app reaches it, as it does with activities.
             let is_named = options.from == Sender::Tool && !env.field::<Ref>(intent, "mComponent")?.is_null();
@@ -474,7 +481,8 @@ impl Broadcasts {
             return Err(env.throw("java/lang/IllegalArgumentException", text));
         }
         let must_say = !receiver.is_null() && wish.flags & (EXPORTED | NOT_EXPORTED) == 0;
-        if must_say && self.session.has_change(MUST_SAY_EXPORTED, ANDROID_14) && !is_for_system(env, filter)? {
+        if must_say && self.session.has_change(MUST_SAY_EXPORTED, ANDROID_14) && !is_for_system(env, filter)?
+        {
             let text = format!(
                 "{}: One of RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED should be specified when a receiver isn't \
                  being registered exclusively for system broadcasts",

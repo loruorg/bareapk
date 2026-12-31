@@ -130,9 +130,17 @@ fn permissions_are_for_some_devices() {
         "manifest",
         vec![package("com.example")],
         vec![
-            element("uses-permission", vec![text(attr::NAME, "old"), number(attr::MAX_SDK_VERSION, 28)], vec![]),
+            element(
+                "uses-permission",
+                vec![text(attr::NAME, "old"), number(attr::MAX_SDK_VERSION, 28)],
+                vec![],
+            ),
             element("uses-permission", vec![text(attr::NAME, "with")], vec![feature("required-feature")]),
-            element("uses-permission", vec![text(attr::NAME, "without")], vec![feature("required-not-feature")]),
+            element(
+                "uses-permission",
+                vec![text(attr::NAME, "without")],
+                vec![feature("required-not-feature")],
+            ),
         ],
     );
     let m = Manifest::from_element(&root).unwrap();

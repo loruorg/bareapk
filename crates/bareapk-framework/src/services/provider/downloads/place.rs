@@ -42,7 +42,9 @@ fn plain(path: &str) -> String {
 /// If an app may name this file: in its own folders, in a public folder, or for an old app anywhere in the shared storage.
 pub(super) fn may_use(app: &InstalledApp, path: &str) -> bool {
     let path = plain(path);
-    let Some(inside) = path.strip_prefix(STORAGE).and_then(|rest| rest.strip_prefix('/')) else { return false };
+    let Some(inside) = path.strip_prefix(STORAGE).and_then(|rest| rest.strip_prefix('/')) else {
+        return false;
+    };
     let own = ["data", "media", "obb"].iter().any(|kind| {
         let folder = format!("Android/{kind}/{}/", app.package());
         inside.starts_with(&folder)
