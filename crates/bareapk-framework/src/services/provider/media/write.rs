@@ -106,7 +106,7 @@ impl Media {
         for part in wish.split('/').filter(|p| !p.is_empty()) {
             full = format!("{full}/{part}");
             // A folder that exists is fine, and the file cannot be made if there is another reason.
-            let _ = env.vm().os().mkdirat(AT_FDCWD, &full, 0o770);
+            let _ = env.disk(|os| os.mkdirat(AT_FDCWD, &full, 0o770));
         }
         Ok(full)
     }
@@ -153,9 +153,12 @@ impl Media {
         if format!("{folder}/{name}") == row.path {
             return Ok(());
         }
-        let os = env.vm().os();
-        let to = format!("{folder}/{}", free_name(os, &folder, &name));
-        os.rename(&row.path, &to)
+        let (to, moved) = env.disk(|os| {
+            let to = format!("{folder}/{}", free_name(os, &folder, &name));
+            let moved = os.rename(&row.path, &to);
+            (to, moved)
+        });
+        moved
             .map_err(|e| env.throw_state(&format!("Failed to move {} to {to}: {}", row.path, e.message())))?;
         self.sql(env, "DELETE FROM files WHERE _data = ?", &[Value::from(to.as_str())])?;
         let columns = place::columns(&to);
@@ -256,7 +259,7 @@ impl Media {
         let rows = self.chosen(env, uri, query)?;
         for row in &rows {
             // The row of a file that is gone already goes too.
-            let _ = env.vm().os().unlinkat(AT_FDCWD, row.path.as_bytes(), 0);
+            let _ = env.disk(|os| os.unlinkat(AT_FDCWD, row.path.as_bytes(), 0));
             for sql in ["DELETE FROM files WHERE _id = ?", "DELETE FROM members WHERE playlist_id = ?"] {
                 self.sql(env, sql, &[Value::Int(row.id)])?;
             }

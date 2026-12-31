@@ -94,14 +94,16 @@ pub(super) fn full_name(env: &Env, mime: &str, name: &str) -> Result<String, Thr
 
 /// Makes an empty file or a folder and gives its path.
 pub(crate) fn create(env: &Env, folder: &str, mime: &str, name: &str) -> Result<String, Thrown> {
-    let os = env.vm().os();
     let name = full_name(env, mime, name)?;
-    let path = format!("{folder}/{}", free_name(os, folder, &name));
-    let done = if mime == FOLDER {
-        os.mkdirat(AT_FDCWD, &path, 0o770)
-    } else {
-        os.open(&path, O_CLOEXEC | O_CREAT | O_EXCL | O_WRONLY, 0o660).and_then(|fd| os.close(fd))
-    };
+    let (path, done) = env.disk(|os| {
+        let path = format!("{folder}/{}", free_name(os, folder, &name));
+        let done = if mime == FOLDER {
+            os.mkdirat(AT_FDCWD, &path, 0o770)
+        } else {
+            os.open(&path, O_CLOEXEC | O_CREAT | O_EXCL | O_WRONLY, 0o660).and_then(|fd| os.close(fd))
+        };
+        (path, done)
+    });
     done.map_err(|e| {
         env.throw("java/lang/IllegalStateException", &format!("Failed to make {path}: {}", e.message()))
     })?;
@@ -196,7 +198,6 @@ impl Documents {
     }
 
     fn change(&self, env: &Env, method: &str, extras: Ref) -> Result<Ref, Thrown> {
-        let os = env.vm().os();
         let named = |name: &str| -> Result<Ref, Thrown> {
             let types = "(Ljava/lang/String;)Landroid/os/Parcelable;";
             env.call(extras, "getParcelable", types, (env.new_string(name)?,))
@@ -219,24 +220,28 @@ impl Documents {
                 create(env, &path, &mime, &text("_display_name")?.unwrap_or_default())?
             }
             "deleteDocument" | "removeDocument" => {
-                files::remove_all(os, &path).map_err(fail)?;
+                env.disk(|os| files::remove_all(os, &path)).map_err(fail)?;
                 self.notify(env, &path)?;
                 return Ok(Ref::NULL);
             }
             "renameDocument" => {
                 let folder = parent(&path);
-                let name = free_name(os, &folder, &text("_display_name")?.unwrap_or_default());
-                let to = format!("{folder}/{name}");
-                os.rename(&path, &to).map_err(fail)?;
-                to
+                let wanted = text("_display_name")?.unwrap_or_default();
+                let done = env.disk(|os| {
+                    let to = format!("{folder}/{}", free_name(os, &folder, &wanted));
+                    os.rename(&path, &to).map(|()| to)
+                });
+                done.map_err(fail)?
             }
             "copyDocument" | "moveDocument" => {
                 let folder = self.path(env, &Uri::read(env, named("android.content.extra.TARGET_URI")?)?)?;
-                let to = format!("{folder}/{}", free_name(os, &folder, file_name));
                 let is_copy = method == "copyDocument";
-                let done = if is_copy { copy(os, &path, &to) } else { os.rename(&path, &to) };
-                done.map_err(fail)?;
-                to
+                let done = env.disk(|os| {
+                    let to = format!("{folder}/{}", free_name(os, &folder, file_name));
+                    let done = if is_copy { copy(os, &path, &to) } else { os.rename(&path, &to) };
+                    done.map(|()| to)
+                });
+                done.map_err(fail)?
             }
             _ => return Ok(Ref::NULL),
         };
@@ -275,9 +280,8 @@ impl Documents {
 
 impl Provider for Documents {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
-        let os = env.vm().os();
         if uri.path.first().is_some_and(|p| p == "root") {
-            let free = os.statfs(STORAGE).map_or(0, |s| (s.bavail * s.bsize) as i64);
+            let free = env.disk(|os| os.statfs(STORAGE)).map_or(0, |s| (s.bavail * s.bsize) as i64);
             // `FLAG_SUPPORTS_CREATE`, `FLAG_LOCAL_ONLY`, `FLAG_SUPPORTS_IS_CHILD`.
             let row = vec![
                 ("root_id", Cell::Text(ROOT.into())),
@@ -294,7 +298,8 @@ impl Provider for Documents {
             return table(env, query, &COLUMNS, [row]);
         }
         let mut rows = Vec::new();
-        for name in files::list(os, &path).iter().filter(|n| !n.starts_with('.')) {
+        let names = env.disk(|os| files::list(os, &path));
+        for name in names.iter().filter(|n| !n.starts_with('.')) {
             rows.extend(self.row(env, &format!("{path}/{name}"))?);
         }
         table(env, query, &COLUMNS, rows)
@@ -318,7 +323,7 @@ impl Provider for Documents {
 
     fn delete(&self, env: &Env, uri: &Uri, _query: &Query) -> Result<i32, Thrown> {
         let path = self.path(env, uri)?;
-        Ok(i32::from(files::remove_all(env.vm().os(), &path).is_ok()))
+        Ok(i32::from(env.disk(|os| files::remove_all(os, &path)).is_ok()))
     }
 
     fn call(&self, env: &Env, method: &str, _argument: Option<String>, extras: Ref) -> Result<Ref, Thrown> {

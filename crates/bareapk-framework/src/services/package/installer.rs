@@ -67,7 +67,7 @@ fn folder(session: &Session, id: i32) -> String {
 
 /// The files of a session, in the order of their names.
 fn names(env: &Env, session: &Session, id: i32) -> Vec<String> {
-    let mut all = files::list(env.vm().os(), &folder(session, id));
+    let mut all = env.disk(|os| files::list(os, &folder(session, id)));
     all.sort();
     all
 }
@@ -75,7 +75,7 @@ fn names(env: &Env, session: &Session, id: i32) -> Vec<String> {
 fn remove(env: &Env, session: &Session, id: i32) {
     drafts(env).list.lock().retain(|d| d.id != id);
     // Folders of old sessions do no harm.
-    let _ = files::remove_all(env.vm().os(), &folder(session, id));
+    let _ = env.disk(|os| files::remove_all(os, &folder(session, id)));
 }
 
 /// The status for a reason of the package manager.
@@ -202,12 +202,14 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
     let drafts = drafts(env);
     let id = drafts.last.fetch_add(1, Ordering::Relaxed) + 1;
     // One of the last run can be there still.
-    let _ = files::remove_all(env.vm().os(), &folder(s, id));
     let parent = folder(s, id).rsplit_once('/').map(|(up, _)| up.to_owned()).unwrap_or_default();
-    for path in [parent, folder(s, id)] {
-        // It can be there, and a real fault comes back when a file is opened.
-        let _ = env.vm().os().mkdirat(AT_FDCWD, &path, 0o700);
-    }
+    env.disk(|os| {
+        let _ = files::remove_all(os, &folder(s, id));
+        for path in [parent, folder(s, id)] {
+            // It can be there, and a real fault comes back when a file is opened.
+            let _ = os.mkdirat(AT_FDCWD, &path, 0o700);
+        }
+    });
     let package = java::text_field(env, params, "appPackageName")?;
     let mode = env.field(params, "mode")?;
     drafts.list.lock().push(Draft { id, package, mode, status: None, prepared: None });

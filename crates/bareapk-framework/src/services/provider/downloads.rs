@@ -118,7 +118,7 @@ impl State {
         };
         for (at, _) in path.match_indices('/').skip(1) {
             // Folders that exist are fine. If one is missing after this, the file cannot be made, which is reported.
-            let _ = env.vm().os().mkdirat(AT_FDCWD, &path[..at], 0o770);
+            let _ = env.disk(|os| os.mkdirat(AT_FDCWD, &path[..at], 0o770));
         }
         path
     }
@@ -157,13 +157,11 @@ impl State {
         let mime = mime.map_or(Value::Null, |m| Value::from(m.as_str()));
         self.sql(env, sql, &[Value::from(path.as_str()), Value::Int(total), mime, Value::Int(id)])?;
         self.set(env, id, RUNNING, 0)?;
-        let os = env.vm().os();
-        let Ok(fd) = os.open(&path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o660) else {
-            return Ok(FILE_ERROR);
-        };
+        let flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
+        let Ok(fd) = env.disk(|os| os.open(&path, flags, 0o660)) else { return Ok(FILE_ERROR) };
         let done = self.copy(env, id, connection, fd, stop);
         // Errors of writing were seen when it was written.
-        let _ = os.close(fd);
+        let _ = env.vm().os().close(fd);
         let (status, length) = done?;
         self.set(env, id, RUNNING, length)?;
         if status == SUCCESS && total < 0 {
@@ -362,7 +360,8 @@ impl Provider for Downloads {
             }
             if row[1] != Value::Null {
                 // The row of a file that is gone already goes too.
-                let _ = env.vm().os().unlinkat(AT_FDCWD, row[1].to_text().text().as_bytes(), 0);
+                let path = row[1].to_text().text().into_owned();
+                let _ = env.disk(|os| os.unlinkat(AT_FDCWD, path.as_bytes(), 0));
             }
             self.0.sql(env, "DELETE FROM rows WHERE _id = ?", &[Value::Int(id)])?;
             self.0.sql(env, "DELETE FROM request_headers WHERE download_id = ?", &[Value::Int(id)])?;
@@ -392,7 +391,7 @@ impl Provider for Downloads {
                 };
                 let path = format!("{STORAGE}/{}", folder.unwrap_or_else(|| "Download".into()));
                 // A folder that exists is fine.
-                let _ = env.vm().os().mkdirat(AT_FDCWD, &path, 0o770);
+                let _ = env.disk(|os| os.mkdirat(AT_FDCWD, &path, 0o770));
             }
             "mediastore_downloads_deleted" | "revoke_mediastore_uri_perms" => {}
             _ => env.vm().note_missing(&format!("downloads provider, method {method}")),
