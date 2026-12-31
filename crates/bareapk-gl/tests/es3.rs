@@ -414,6 +414,49 @@ fn a_compute_shader_writes_a_picture() {
 }
 
 #[test]
+fn an_image_has_the_format_of_its_texture() {
+    everywhere(31, |app| {
+        let run = |app: &mut App, body: &str| {
+            let program = gl!(app, glCreateProgram()) as u32;
+            let text = format!("#version 310 es\nlayout(local_size_x = 8, local_size_y = 8) in;\n{body} }}");
+            let shader = app.shader(COMPUTE_SHADER, &text);
+            gl!(app, glAttachShader(program, shader));
+            app.link(program);
+            gl!(app, glUseProgram(program));
+            gl!(app, glDispatchCompute(1, 1, 1));
+            gl!(app, glMemoryBarrier(u32::MAX));
+        };
+        let picture = |app: &mut App, unit: u32, format: u32| {
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, format, 8, 8));
+            gl!(app, glBindImageTexture(unit, texture, 0, false, 0, 0x88ba, format));
+            texture
+        };
+        // Engines write one format into all their shaders, and bind pictures with others.
+        picture(app, 0, 0x881a);
+        let last = picture(app, 1, RGBA8);
+        run(
+            app,
+            "layout(rgba32f, binding = 0) writeonly uniform highp image2D to; void main() {\n\
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy); imageStore(to, p, vec4(p.x < 4 ? 2.0 : 0.5, 0.25, 0.0, 1.0));",
+        );
+        run(
+            app,
+            "layout(rgba32f, binding = 0) readonly uniform highp image2D from;\n\
+            layout(rgba32f, binding = 1) writeonly uniform highp image2D to; void main() {\n\
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy); imageStore(to, p, imageLoad(from, p) * 0.5);",
+        );
+        app.check();
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, last, 0));
+        app.expect(1, 1, [255, 32, 0, 128]);
+        app.expect(6, 6, [64, 32, 0, 128]);
+    });
+}
+
+#[test]
 fn points_know_their_numbers() {
     everywhere(30, |app| {
         let vertex = "in vec2 at; flat out int number; void main() { number = gl_VertexID; gl_PointSize = 8.0;\n\

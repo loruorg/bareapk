@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::bind::{BoundSlot, Sample, SlotKind};
+use super::bind::{BoundSlot, Kinds, Sample, SlotKind, image_format};
 use super::program::{CardProgram, Color, DepthStencil, Input, InputBuffer, Key};
 use super::texture::{self, Aspect, CardTexture, Look, next_number, own};
 use super::vertices::{Buffers, Order, Span, alone_topology, wide_format};
@@ -18,7 +18,7 @@ use crate::glsl::Stage;
 use crate::glsl::link::{SamplerSlot, Stages};
 use crate::glsl::lower::{
     COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE,
-    driver, has_middle, passed,
+    driver, format_of, has_middle, passed,
 };
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::limits;
@@ -28,6 +28,7 @@ use crate::soft::Passed;
 /// All bindings of a draw.
 struct Bound {
     slots: Vec<BoundSlot>,
+    kinds: Kinds,
     options: Options,
     groups: [Option<(u64, wgpu::BindGroup)>; 3],
     offsets: [u32; 2],
@@ -209,7 +210,8 @@ impl Gpu {
         let (slots, mut options) = self.slots(work, r, draw.map(|d| d.target));
         options.no_early_tests = !self.card.features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
         options.each_sample = draw.is_some_and(|d| d.raster.each_sample && d.target.samples > 1);
-        let kinds: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
+        options.images = other_formats(r)?;
+        let kinds = Kinds { slots: slots.iter().map(|s| s.kind).collect(), images: options.images.clone() };
         let layouts = program.layouts(&kinds);
         let device = &self.card.device;
         let none = || "the card has no memory for a buffer".to_owned();
@@ -302,7 +304,7 @@ impl Gpu {
         if let Some(layout) = &layouts.groups[2] {
             groups[2] = Some((next_number(), self.bind_storage(work, r, layout)?));
         }
-        Ok(Bound { slots, options, groups, offsets: [own.offset as u32, given.offset as u32] })
+        Ok(Bound { slots, kinds, options, groups, offsets: [own.offset as u32, given.offset as u32] })
     }
 
     fn bind_storage(
@@ -720,7 +722,7 @@ impl Gpu {
         Key {
             vertex,
             fragment,
-            slots: bound.slots.iter().map(|s| s.kind).collect(),
+            kinds: bound.kinds.clone(),
             inputs: inputs.layout.clone(),
             topology,
             strip,
@@ -744,6 +746,7 @@ impl Gpu {
             }
         }
         own.swizzles.retain(|(i, _)| has(*i as usize));
+        own.images.retain(|(i, _)| linked.images.get(*i as usize).is_some_and(|s| s.stages.has(stage)));
         own
     }
 
@@ -842,8 +845,7 @@ impl Gpu {
         let work = &mut *work;
         work.part(self);
         let bound = self.bind(work, program, &d.resources, None, 0, [1.0; 4])?;
-        let kinds: Vec<SlotKind> = bound.slots.iter().map(|s| s.kind).collect();
-        let pipeline = program.compute(&bound.options, &kinds)?;
+        let pipeline = program.compute(&bound.options, &bound.kinds)?;
         let encoder = work.encoder(self);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         pass.set_pipeline(&pipeline.1);
@@ -859,6 +861,25 @@ impl Gpu {
         work.part(self);
         Ok(())
     }
+}
+
+/// The images whose texture has another format than the shader says, with that of the texture. An error for one with another kind
+/// of numbers, which no card can take.
+fn other_formats(r: &Resources<'_>) -> Result<Vec<(u32, naga::StorageFormat)>, String> {
+    let mut out = Vec::new();
+    for (i, (slot, image)) in r.program.linked().images.iter().zip(r.images).enumerate() {
+        let texture = image.texture.as_ref().and_then(own).filter(|_| slot.block.is_none());
+        let has = texture.and_then(|t| image_format(t.description.format));
+        let (Some(has), Some(wanted)) = (has, format_of(slot)) else { continue };
+        if has == wanted {
+            continue;
+        }
+        if naga::Scalar::from(has).kind != naga::Scalar::from(wanted).kind {
+            return Err(format!("a shader uses an image as {wanted:?}, and its texture is {has:?}"));
+        }
+        out.push((i as u32, has));
+    }
+    Ok(out)
 }
 
 /// Whether the pass of a draw has the depth and the stencil of the target. They stay without memory until a draw looks at them.
