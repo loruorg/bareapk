@@ -6,38 +6,34 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::activity::sleep;
+use super::awake::Locks;
 use super::enabled::Enabled;
 use crate::session::Session;
 
-fn is_on(_: &(), env: &Env) -> bool {
+fn is_on(_: &Locks, env: &Env) -> bool {
     !sleep::is_asleep(env.vm())
-}
-
-/// Nothing puts the device to sleep but a person or a lock, so a wake lock only matters when it turns the screen on.
-fn acquire(_: &(), env: &Env, _lock: Ref, flags: i32) -> Result<(), Thrown> {
-    // `PowerManager.ACQUIRE_CAUSES_WAKEUP`.
-    if flags & 0x1000_0000 != 0 { sleep::wake(env, false) } else { Ok(()) }
 }
 
 /// Power saving is off, and the screen stays on until somebody turns it off.
 pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let saver = |_: &(), env: &Env| {
+    let saver = |_: &Locks, env: &Env| {
         let builder = env.new_object("android/os/PowerSaveState$Builder", "()V", ())?;
         env.call::<Ref>(builder, "build", "()Landroid/os/PowerSaveState;", ())
     };
     context
-        .service(())
+        .service(Locks::default())
         .method("isInteractive", is_on)
         .method("isDisplayInteractive", is_on)
-        .method("isPowerSaveMode", |_: &(), _: &Env| false)
+        .method("isPowerSaveMode", |_: &Locks, _: &Env| false)
         .method("getPowerSaveState", saver)
-        .method("isDeviceIdleMode", |_: &(), _: &Env| false)
-        .method("isLightDeviceIdleMode", |_: &(), _: &Env| false)
-        .method("isWakeLockLevelSupported", |_: &(), _: &Env| true)
-        .method("acquireWakeLock", acquire)
-        .method("releaseWakeLock", |_: &(), _: &Env| {})
-        .method("updateWakeLockWorkSource", |_: &(), _: &Env| {})
-        .method("userActivity", |_: &(), _: &Env| {})
+        .method("isDeviceIdleMode", |_: &Locks, _: &Env| false)
+        .method("isLightDeviceIdleMode", |_: &Locks, _: &Env| false)
+        .method("isWakeLockLevelSupported", |_: &Locks, _: &Env| true)
+        .method("acquireWakeLock", Locks::acquire)
+        .method("updateWakeLockCallback", Locks::listen)
+        .method("releaseWakeLock", Locks::release)
+        .method("updateWakeLockWorkSource", |_: &Locks, _: &Env| {})
+        .method("userActivity", |_: &Locks, _: &Env| {})
         .build(env)
 }
 

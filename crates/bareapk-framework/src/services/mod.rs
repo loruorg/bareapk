@@ -10,6 +10,7 @@ pub(crate) mod admin;
 pub(crate) mod alarm;
 pub(crate) mod app_ops;
 mod assist;
+mod awake;
 pub(crate) mod audio;
 pub(crate) mod automation;
 pub(crate) mod bound;
