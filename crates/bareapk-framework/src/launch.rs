@@ -29,6 +29,9 @@ const MAIN_STACK: usize = 64 << 20;
 const LARGE_HEAP: usize = 512 << 20;
 const HEAP: usize = 256 << 20;
 
+/// `Build.TAGS` of a device that is sold. Apps take the keys for tests as a sign of a changed device.
+const TAGS: &str = "release-keys";
+
 fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, error.to_string())
 }
@@ -58,10 +61,10 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
     let product =
         |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
     // The parts of the fingerprint are those that the other names say.
-    let [id, count, release, tags] = ["id", "version.incremental", "version.release", "tags"]
-        .map(|name| product(&format!("ro.build.{name}")));
-    let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{tags}");
-    let description = format!("bareapk-user {release} {id} {count} {tags}");
+    let [id, count, release] =
+        ["id", "version.incremental", "version.release"].map(|name| product(&format!("ro.build.{name}")));
+    let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{TAGS}");
+    let description = format!("bareapk-user {release} {id} {count} {TAGS}");
     let first_api = device.api.to_string();
     let own = [
         ("ro.product.brand", "BareAPK"),
@@ -82,6 +85,10 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("ro.build.product", "bareapk"),
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
+        ("ro.build.tags", TAGS),
+        ("ro.system.build.fingerprint", &fingerprint),
+        ("ro.system.build.type", "user"),
+        ("ro.system.build.tags", TAGS),
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
         ("fw.revocable_fd", "true"),
         ("ro.debuggable", "0"),
