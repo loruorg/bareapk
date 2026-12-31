@@ -240,7 +240,7 @@ pub fn write(path: &Path, key: &Key, code: Option<Code>, parts: &[Part<'_>]) -> 
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = path.file_name().ok_or_else(|| invalid("the start image needs a file name"))?;
     let mut own = name.to_os_string();
-    own.push(format!(".{}-{}.new", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    own.push(format!(".{}-{}.new", bareapk_mem::process_id(), NEXT.fetch_add(1, Relaxed)));
     let own: PathBuf = path.with_file_name(own);
     let done = write_new(&own, key, code, parts)
         .and_then(|()| open(&own, key)?.check_contents())
