@@ -34,17 +34,17 @@ fn room(session: &Session, env: &Env, method: &str) -> Result<i64, Thrown> {
 /// `StorageStats` of the app, which is the only one of its user.
 fn stats(session: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
     let app = info::application(env, &session.app, 0)?;
-    let os = env.vm().os();
+    let size = |path: &str| env.disk(|os| size_of(os, path, 0));
     let place = |field: &str| java::text_field(env, app, field).map(Option::unwrap_or_default);
     let (code, data) = (place("sourceDir")?, place("dataDir")?);
     let shared = format!("/storage/emulated/0/Android/data/{}", session.app.package());
-    let caches: i64 = ["cache", "code_cache"].iter().map(|c| size_of(os, &format!("{data}/{c}"), 0)).sum();
-    let outside = size_of(os, &format!("{shared}/cache"), 0);
-    let code = code.rsplit_once('/').map_or(0, |(folder, _)| size_of(os, folder, 0));
+    let caches: i64 = ["cache", "code_cache"].iter().map(|c| size(&format!("{data}/{c}"))).sum();
+    let outside = size(&format!("{shared}/cache"));
+    let code = code.rsplit_once('/').map_or(0, |(folder, _)| size(folder));
     let out = env.new_object("android/app/usage/StorageStats", "()V", ())?;
     env.set_field(out, "codeBytes", code)?;
     // The caches are a part of the data, as on a phone.
-    env.set_field(out, "dataBytes", size_of(os, &data, 0) + size_of(os, &shared, 0))?;
+    env.set_field(out, "dataBytes", size(&data) + size(&shared))?;
     env.set_field(out, "cacheBytes", caches + outside)?;
     java::set_known(env, out, "externalCacheBytes", outside)?;
     Ok(out)
@@ -53,13 +53,12 @@ fn stats(session: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
 /// `ExternalStorageStats` of the shared storage.
 fn shared(_: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
     const ROOT: &str = "/storage/emulated/0";
-    let os = env.vm().os();
     let of = |folders: &[&str]| -> i64 {
-        folders.iter().map(|folder| size_of(os, &format!("{ROOT}/{folder}"), 0)).sum()
+        env.disk(|os| folders.iter().map(|folder| size_of(os, &format!("{ROOT}/{folder}"), 0)).sum())
     };
     let out = env.new_object("android/app/usage/ExternalStorageStats", "()V", ())?;
     for (field, bytes) in [
-        ("totalBytes", size_of(os, ROOT, 0)),
+        ("totalBytes", env.disk(|os| size_of(os, ROOT, 0))),
         ("audioBytes", of(&["Music", "Podcasts", "Audiobooks", "Recordings", "Ringtones", "Alarms"])),
         ("videoBytes", of(&["Movies"])),
         ("imageBytes", of(&["Pictures", "DCIM"])),

@@ -55,18 +55,23 @@ fn from_bytes(format: i32, data: Bytes, path: Option<String>, flags: i32) -> bar
 
 fn load(env: &Env, format: i32, path: String, flags: i32, provider: Ref) -> Result<Peer<Loaded>, Thrown> {
     note_provider(env, provider);
-    let os = env.vm().os();
     if format == FORMAT_FOLDER {
-        let Some(folder) = os.host_path(&path) else {
-            return Err(env.throw_io(&format!("Failed to load asset path {path}: it is not a folder")));
-        };
-        return finish(env, ApkAssets::from_folder(&folder, Some(path.clone()), usage(flags)), path);
-    }
-    if let Some(file) = os.host_path(&path).filter(|file| format == FORMAT_APK && file.is_file()) {
-        let opened = env.blocking(|| ApkAssets::open(file, Some(path.clone()), usage(flags)));
+        let opened = env.disk(|os| {
+            os.host_path(&path)
+                .map(|folder| ApkAssets::from_folder(&folder, Some(path.clone()), usage(flags)))
+        });
+        let opened = opened
+            .ok_or_else(|| env.throw_io(&format!("Failed to load asset path {path}: it is not a folder")))?;
         return finish(env, opened, path);
     }
-    let data = env.blocking(|| files::map(os, &path));
+    let opened = env.disk(|os| {
+        let file = os.host_path(&path).filter(|file| format == FORMAT_APK && file.is_file())?;
+        Some(ApkAssets::open(file, Some(path.clone()), usage(flags)))
+    });
+    if let Some(opened) = opened {
+        return finish(env, opened, path);
+    }
+    let data = env.disk(|os| files::map(os, &path));
     let data =
         data.map_err(|e| env.throw_io(&format!("Failed to load asset path {path}: {}", e.message())))?;
     finish(env, from_bytes(format, data, Some(path.clone()), flags), path)
