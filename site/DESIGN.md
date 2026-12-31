@@ -52,6 +52,12 @@ film as a recording. A window that has a close button closes at once.
 download drive the knife, the start takes the rest, and the first picture lets the peel fall. `/frame/demo?demo=network` and the other names in
 `stand-in.ts` show each state on the development server. No build has that page.
 
+The first button runs the app of the page. "Open your own APK" is the quiet second way, and the phone takes a dropped file. Each file
+that cannot run gets one sentence with the reason, and the page goes on. A browser that cannot run the demo, or that shows no 3D
+picture, gets the recording, and the page names it as one.
+
+`host/` and `parts.json` always come from the same step of the engine. The number of megabytes comes from that list.
+
 ## Motion elsewhere
 
 Windows come out of one pile while the page scrolls. The rows of first screens pass each other with the scroll. Buttons move by
