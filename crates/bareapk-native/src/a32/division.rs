@@ -47,9 +47,12 @@ mod tests {
     use crate::a64::engine::{Engine, How, Shared};
     use crate::abi::Abi;
     use crate::cpu::{Cpu, Stop};
-    use crate::functions::{DIVISIONS, Function, Shortcut};
+    #[cfg(target_arch = "x86_64")]
+    use crate::functions::Function;
+    use crate::functions::{DIVISIONS, Shortcut};
 
     const SIZE: usize = 1 << 16;
+    #[cfg(target_arch = "x86_64")]
     const TEXT: usize = 1 << 12;
 
     /// Memory of a guest with 32 bits: `blx r4` and `svc #0`, then a function that returns 77 at `at + 64 * n`.
@@ -160,8 +163,10 @@ mod tests {
         }
     }
 
-    /// Functions of the host get addresses of this program, and the guest gets its own ones back.
+    /// Functions of the host get addresses of this program, and the guest gets its own ones back. Hosts of other types run
+    /// the functions of the guest.
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn functions_of_the_host_know_the_window() {
         use Function::*;
         let Some(mut g) = Guest::new() else { return };
