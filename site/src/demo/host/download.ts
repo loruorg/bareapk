@@ -22,7 +22,11 @@ export interface AppPart extends Part {
 }
 
 export interface Parts {
-  readonly program: Part & { readonly memory: { readonly initial: number; readonly maximum: number } };
+  readonly program: Part & {
+    readonly memory: { readonly initial: number; readonly maximum: number };
+    /** Names exactly this program. A start image fits no other one. */
+    readonly digest: string;
+  };
   readonly files: readonly Part[];
   /** Apps that the page offers. */
   readonly apps: readonly AppPart[];

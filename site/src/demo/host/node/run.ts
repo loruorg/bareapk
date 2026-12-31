@@ -15,7 +15,7 @@ import { dirname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { Machine } from "../machine.ts";
 import { lastPicture } from "../screen.ts";
-import { filesOf } from "./files.ts";
+import { digestOf, filesOf } from "./files.ts";
 import { hand } from "./hand.ts";
 
 const { values, positionals } = parseArgs({
@@ -70,6 +70,7 @@ function placeOf(name: string): number {
 const machine = new Machine(
   {
     program: { module, bytes },
+    digest: digestOf(bytes),
     files: values.file.map(pair).flatMap(([name, from]) => filesOf(name, from)),
     args: [path, ...rest],
     environment: values.env,

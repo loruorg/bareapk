@@ -11,25 +11,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Machine } from "../machine.ts";
-import { filesOf } from "./files.ts";
-import { framesOf, toBytes } from "./frames.ts";
+import { digestOf, filesOf } from "./files.ts";
+import { framesOf, type Start, startOf, toBytes } from "./frames.ts";
 import { hand } from "./hand.ts";
 
 const PROGRAM = "bareapk.wasm";
 const IMAGE = "/image";
-
-/** What this file reads of the first message. The program gets all the rest as it is. */
-interface Start {
-  readonly type: "start";
-  readonly options: { readonly image: string; readonly apks: readonly string[] };
-}
-
-function isStart(message: unknown): message is Start {
-  if (typeof message !== "object" || message === null || !("type" in message) || message.type !== "start") return false;
-  if (!("options" in message) || typeof message.options !== "object" || message.options === null) return false;
-  const { options } = message;
-  return "image" in options && typeof options.image === "string" && "apks" in options && Array.isArray(options.apks);
-}
 
 async function begin({ options }: Start): Promise<Machine> {
   const bytes = await readFile(join(options.image, PROGRAM));
@@ -37,6 +24,7 @@ async function begin({ options }: Start): Promise<Machine> {
   const machine = new Machine(
     {
       program: { module: await WebAssembly.compile(bytes), bytes },
+      digest: digestOf(bytes),
       files: [
         ...filesOf(IMAGE, options.image).filter(({ name }) => name !== `${IMAGE}/${PROGRAM}`),
         ...apks.flatMap(({ path, name }) => filesOf(name, path)),
@@ -63,9 +51,7 @@ async function begin({ options }: Start): Promise<Machine> {
 
 const frames = framesOf(process.stdin);
 const first = await frames.next();
-const start: unknown = first.done ? undefined : JSON.parse(first.value.text);
-if (!isStart(start)) throw new Error("the first message must say what to start");
-const machine = await begin(start);
+const machine = await begin(startOf(first.value ?? undefined));
 
 // A controller that is gone needs no answers.
 process.stdout.on("error", () => machine.stop());

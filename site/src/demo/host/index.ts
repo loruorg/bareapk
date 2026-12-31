@@ -12,8 +12,9 @@ import {
 } from "../engine.ts";
 import { atOnce, download, type Parts } from "./download.ts";
 import type { Area, Field } from "./field.ts";
-import { listen, type Size } from "./input.ts";
+import { listen } from "./input.ts";
 import { Machine, type MachineEnd } from "./machine.ts";
+import type { Size } from "./place.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
 import type { FromThread, Kit } from "./shared.ts";
 import { Sound } from "./sound.ts";
@@ -170,6 +171,7 @@ class Running implements Session {
     this.#machine = new Machine(
       {
         program: { module: loaded.module, limits: parts.program.memory },
+        digest: parts.program.digest,
         files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
         args: ["bareapk", "session"],
         workers: WORKERS,
@@ -194,6 +196,8 @@ class Running implements Session {
         },
       },
     );
+    // An app can turn the device, and then its picture has another shape than the canvas.
+    for (const each of [canvas, options.under]) each.style.objectFit = "contain";
     this.#screen = Screen.of(canvas);
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
@@ -202,6 +206,7 @@ class Running implements Session {
         return;
       }
       this.#picture = message;
+      options.onSize?.({ width: message.width, height: message.height });
       this.#checkFirst();
     });
     void this.#machine.ended.then((end) => this.#machineEnded(end));
@@ -345,8 +350,11 @@ class Running implements Session {
       clearTimeout(timer);
       timer = setTimeout(() => {
         const now = displayOf(this.#canvas);
-        if (now.width === last.width && now.height === last.height) return;
+        const isKnown = ({ width, height }: Size) => width === now.width && height === now.height;
+        if (isKnown(last)) return;
         last = now;
+        // The page has followed an app that turned the device.
+        if (this.#picture && isKnown(this.#picture)) return;
         void this.ask({ request: "resize", ...now });
       }, SIZE_REST);
     });

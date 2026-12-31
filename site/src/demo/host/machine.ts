@@ -46,6 +46,8 @@ export interface Program {
 export interface MachineOptions {
   readonly program: Program | { module: WebAssembly.Module; limits: { initial: number; maximum: number } };
   readonly files: readonly MachineFile[];
+  /** Names exactly this program, so that it takes only a start image of its own. */
+  readonly digest: string;
   readonly args?: readonly string[];
   readonly environment?: readonly string[];
   /** Workers at the start. */
@@ -86,7 +88,7 @@ export class Machine {
         ({ name, size, data }): HostFile => ({ name, size, data: data ?? new SharedArrayBuffer(size) }),
       ),
       args: options.args ?? ["bareapk"],
-      environment: [`RUST_MIN_STACK=${STACK}`, ...(options.environment ?? [])],
+      environment: [`RUST_MIN_STACK=${STACK}`, `BAREAPK_PROGRAM=${options.digest}`, ...(options.environment ?? [])],
       start: performance.timeOrigin + performance.now(),
       takesFiles: options.takesFiles ?? false,
     };

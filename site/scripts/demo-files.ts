@@ -6,6 +6,7 @@
  * `--start /image` lets the program make the start image of that platform folder first. The image fits only this program.
  * `--later '/image/*.parts/*'` marks files that a browser loads only when the program asks for them.
  * `--app some.apk,LICENSE` puts the license of an app beside it.
+ * `--quick` is for tests: it packs in seconds, and the files are larger.
  * The files go to `--out`, and the list to `src/demo/parts.json`. The names never repeat with other bytes, so a server may tell
  * browsers to keep them for ever. All files except the apps are Brotli, so the server must send `Content-Encoding: br` for them.
  */
@@ -19,6 +20,7 @@ import { parseArgs } from "node:util";
 import { brotliCompressSync, constants } from "node:zlib";
 import type { Part, Parts } from "../src/demo/host/download.ts";
 import { memoryLimits } from "../src/demo/host/memory.ts";
+import { digestOf } from "../src/demo/host/node/files.ts";
 
 const { values } = parseArgs({
   options: {
@@ -28,8 +30,7 @@ const { values } = parseArgs({
     later: { type: "string", multiple: true, default: [] },
     app: { type: "string", multiple: true, default: [] },
     out: { type: "string" },
-    /** 11 is the best and slowest one. Tests take a low one. */
-    quality: { type: "string", default: "11" },
+    quick: { type: "boolean", default: false },
     list: { type: "string", default: new URL("../src/demo/parts.json", import.meta.url).pathname },
   },
 });
@@ -38,11 +39,14 @@ if (!program || !out) throw new Error("usage: demo-files.ts --program FILE --out
 const folder = resolve(out);
 mkdirSync(folder, { recursive: true });
 
+/** Brotli's level for tests. */
+const QUICK = 3;
+
 function brotli(bytes: Uint8Array): Uint8Array {
-  const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, BROTLI_PARAM_SIZE_HINT } = constants;
+  const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, BROTLI_PARAM_SIZE_HINT, BROTLI_MAX_QUALITY } = constants;
   return brotliCompressSync(bytes, {
     params: {
-      [BROTLI_PARAM_QUALITY]: Number(values.quality),
+      [BROTLI_PARAM_QUALITY]: values.quick ? QUICK : BROTLI_MAX_QUALITY,
       // Browsers read no larger window.
       [BROTLI_PARAM_LGWIN]: 24,
       [BROTLI_PARAM_SIZE_HINT]: bytes.length,
@@ -92,7 +96,12 @@ const bytes = readFileSync(program);
 const made = mkdtempSync(join(tmpdir(), "bareapk-start-"));
 const image = values.start ? startImage(values.start.replace(/\/$/, ""), made) : [];
 const list: Parts = {
-  program: { name: "program", ...put("bareapk.wasm", bytes, true), memory: memoryLimits(bytes) },
+  program: {
+    name: "program",
+    ...put("bareapk.wasm", bytes, true),
+    memory: memoryLimits(bytes),
+    digest: digestOf(bytes),
+  },
   files: [...values.file.flatMap(filesOf), ...image].map(([name, path]) => ({
     name,
     ...put(name, readFileSync(path), true),
