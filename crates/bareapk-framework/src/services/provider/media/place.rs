@@ -87,7 +87,7 @@ pub(super) fn path_in(is_inside: bool, path: &str) -> Option<String> {
         }
     }
     let is_below = |top: &&str| path.strip_prefix(*top).is_some_and(|rest| rest.starts_with('/'));
-    let fits = if is_inside { INSIDE.iter().any(|top| is_below(&top)) } else { is_below(&STORAGE) };
+    let fits = if is_inside { INSIDE.iter().any(|top| is_below(top)) } else { is_below(&STORAGE) };
     fits.then_some(path)
 }
 

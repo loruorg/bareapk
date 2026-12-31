@@ -24,7 +24,8 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let session = crate::session::session(env);
     let screen = env.global(activity);
     let Some(app) = session.package(&package) else {
-        uninstall::answer(env, number, &package, false)?;
+        // Nobody can remove what is not there, and the dialog says so.
+        let _ = uninstall::answer(env, number, &package, false)?;
         let ok = ui::text(env, activity, "ok")?;
         let dialog = Dialog { title: "App not found", yes: Some(&ok), ..Dialog::default() };
         return ui::dialog(env, activity, &dialog, move |env, _| close(env, screen.get(env), FAILED));

@@ -494,7 +494,7 @@ impl Contacts {
             let old = self.store.first(
                 env,
                 "SELECT status, status_ts FROM statuses WHERE data_id = ?",
-                &[id.clone()],
+                std::slice::from_ref(&id),
             )?;
             let old = old.unwrap_or_else(|| vec![Value::Null, Value::Null]);
             let time = match given("status_ts").filter(|v| !v.is_null()) {

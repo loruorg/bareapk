@@ -13,7 +13,6 @@ use super::{Contacts, search};
 /// `AggregationExceptions.TYPE_*`, and the reason that the provider finds itself.
 pub(super) mod join {
     pub const AUTOMATIC: i64 = 0;
-    pub const TOGETHER: i64 = 1;
     pub const SEPARATE: i64 = 2;
     /// Two accounts have somebody with the same name. No app sees this one.
     pub const BY_NAME: i64 = 3;

@@ -143,8 +143,7 @@ pub(super) fn snippet(name: &str, content: &str, text: &str, is_plain: bool) -> 
     }
     let mut done =
         if start == from && start > 0 && all[start - 1].0 == at { all[start].1.start } else { shift };
-    for i in start..=end {
-        let (_, word, is_found) = &all[i];
+    for (_, word, is_found) in &all[start..=end] {
         out += &lines[at][done..word.start];
         let text = &lines[at][word.start..word.end];
         out += &if *is_found { format!("[{text}]") } else { text.to_owned() };

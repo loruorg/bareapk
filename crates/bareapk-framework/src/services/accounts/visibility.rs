@@ -40,7 +40,9 @@ pub(super) fn get(a: &A, env: &Env, account: Ref, package: String) -> Result<i32
 
 pub(super) fn set(a: &A, env: &Env, account: Ref, package: String, new: i32) -> Result<bool, Thrown> {
     a.check(env, account, WHAT)?;
-    a.change(env, account, |a| drop(a.visibility.insert(package, new)))
+    a.change(env, account, |a| {
+        a.visibility.insert(package, new);
+    })
 }
 
 /// Keeps the values of a `Map<String, Integer>` for a new account.
@@ -50,7 +52,10 @@ pub(super) fn set_all(a: &A, env: &Env, account: Ref, map: Ref) -> Result<(), Th
     }
     java::for_each_entry(env, map, |package, value| {
         let (package, value) = (env.string(package)?, env.call(value, "intValue", "()I", ())?);
-        a.change(env, account, |a| drop(a.visibility.insert(package, value))).map(drop)
+        a.change(env, account, |a| {
+            a.visibility.insert(package, value);
+        })
+        .map(drop)
     })
 }
 

@@ -28,8 +28,8 @@ type Call = Arc<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
 enum Work {
     /// Something that another service does later.
     Call(Call),
-    /// `PendingIntent`, and its target, by which two of them are compared.
-    Send(Arc<Global>, Arc<Global>),
+    /// The target of a `PendingIntent`, by which two of them are compared.
+    Send(Arc<Global>),
     /// `IAlarmListener`.
     Listener(Arc<Global>),
 }
@@ -268,7 +268,7 @@ impl Work {
     fn run(&self, env: &Env) -> Result<(), Thrown> {
         match self {
             Work::Call(call) => call(env),
-            Work::Send(_, target) => {
+            Work::Send(target) => {
                 senders(env).send(env, target.get(env), 0, Ref::NULL, None, Ref::NULL).map(|_| ())
             }
             Work::Listener(listener) => {
@@ -281,7 +281,7 @@ impl Work {
     /// If this is the work that a caller names by the target of its intent or by its listener.
     fn is(&self, env: &Env, target: Ref, listener: Ref) -> bool {
         match self {
-            Work::Send(_, own) => !target.is_null() && own.get(env) == target,
+            Work::Send(own) => !target.is_null() && own.get(env) == target,
             Work::Listener(own) => own.get(env) == listener,
             Work::Call(_) => false,
         }
@@ -356,7 +356,7 @@ fn set(
     let work = match intent.non_null() {
         Some(intent) => {
             let target = target_of(env, intent)?;
-            Work::Send(Arc::new(env.global(intent)), Arc::new(env.global(target)))
+            Work::Send(Arc::new(env.global(target)))
         }
         None if !listener.is_null() => Work::Listener(Arc::new(env.global(listener))),
         None => return Err(env.throw_argument("an alarm needs an operation or a listener")),

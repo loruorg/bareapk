@@ -27,7 +27,7 @@ const NO_WALLPAPER: i32 = -1;
 /// The size that a wallpaper would need to fill the screen in each orientation.
 fn long_side(env: &Env) -> i32 {
     let (width, height) = crate::session::session(env).device.state().size();
-    width.max(height) as i32
+    width.max(height)
 }
 
 /// `PersistableBundle` with the values of the platform for a carrier that says nothing.
