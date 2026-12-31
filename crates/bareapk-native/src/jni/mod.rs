@@ -221,7 +221,9 @@ impl Drop for Owned {
     }
 }
 
-fn own(process: &Arc<Process>, t: Thread) -> *mut Thread {
+fn own(process: &Arc<Process>, mut t: Thread) -> *mut Thread {
+    // It waits until Java code calls guest code.
+    t.leave();
     let p = Box::into_raw(Box::new(t));
     OWNED.with_borrow_mut(|all| all.0.push(p));
     CURRENT.set((Arc::as_ptr(process), p));
@@ -447,6 +449,28 @@ fn run(
     };
     // SAFETY: the pointer is that of the innermost user, who waits for this call.
     let t = unsafe { &mut *p };
+    let was_outside = loop {
+        match t.try_enter() {
+            Some(was_outside) => break was_outside,
+            // The handler can run for long, and the runtime must not wait for this thread meanwhile.
+            None => env.blocking(|| t.link.place.wait()),
+        }
+    };
+    let result = run_inside(process, env, t, function, setup, (loader, floor));
+    if was_outside {
+        t.leave();
+    }
+    result
+}
+
+fn run_inside(
+    process: &Arc<Process>,
+    env: &Env,
+    t: &mut Thread,
+    function: u64,
+    setup: impl FnOnce(&mut Writer<'_>),
+    (loader, floor): (Option<Arc<bareapk_vm::Global>>, usize),
+) -> Result<Returned, Thrown> {
     let (abi, cpu) = (t.abi(), &mut t.cpu);
     let (pc, sp, saved) = (cpu.pc, abi.sp(cpu), abi.around_call().map(|r| cpu.x[r]));
     abi.set_sp(cpu, sp & !15);
@@ -522,6 +546,10 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
     let before = CURRENT.replace((owner, p));
     // SAFETY: the environment belongs to this thread and lives as long as the state that has it.
     let env = unsafe { &*env };
+    let can_wait = table::can_wait(index);
+    if can_wait {
+        t.leave();
+    }
     let result = env.managed(|| {
         if rt.checked.load(Relaxed) && !env.exception().is_null() && !table::is_allowed_with_exception(index)
         {
@@ -531,6 +559,9 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
         f(&mut Call { rt, env, thread: p })
     });
     CURRENT.set(before);
+    if can_wait {
+        t.enter();
+    }
     match result {
         Ok(v) if !t.abi().is_wide() => t.cpu.x[0] = v & 0xffff_ffff,
         Ok(v) => t.cpu.x[0] = v,

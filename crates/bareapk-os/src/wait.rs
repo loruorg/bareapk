@@ -94,6 +94,11 @@ impl Task {
         self.has_turn.store(has_turn, Ordering::Relaxed);
     }
 
+    /// The same thread for somebody who works in its place: with its number, and with a sleep of its own.
+    pub fn twin(&self) -> Arc<Task> {
+        Arc::new(Task::new(self.tid, self.name(), self.turn.clone()))
+    }
+
     pub fn tid(&self) -> i32 {
         self.tid
     }

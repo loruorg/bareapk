@@ -249,7 +249,7 @@ fn post(t: &Thread, tid: i32, info: Info) -> Result<Answer> {
     valid(info.signal)?;
     let id = t.os().identity();
     if t.fork.is_some() && (tid == 0 || tid == t.tid()) {
-        signal::send(&t.link, info);
+        signal::send(t.process(), &t.link, info);
         return Ok(0u64.into());
     }
     let threads = t.process().threads.lock();
@@ -261,7 +261,7 @@ fn post(t: &Thread, tid: i32, info: Info) -> Result<Answer> {
     };
     let link = link.ok_or(Errno::ESRCH)?.clone();
     drop(threads);
-    signal::send(&link, info);
+    signal::send(t.process(), &link, info);
     Ok(0u64.into())
 }
 

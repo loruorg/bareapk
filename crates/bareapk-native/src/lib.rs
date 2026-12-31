@@ -10,6 +10,7 @@ mod abi;
 pub mod cpu;
 pub mod elf;
 pub mod engine;
+mod deputy;
 mod fork;
 mod front;
 mod functions;

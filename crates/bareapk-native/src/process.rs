@@ -175,6 +175,7 @@ pub struct Process {
     pub(crate) signals: Signals,
     pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
     pub(crate) timers: crate::syscall::timers::Timers,
+    pub(crate) deputies: crate::deputy::Deputies,
     /// A guest thread that only makes others. Whoever needs one borrows it.
     maker: Mutex<Option<Thread>>,
     /// The context of the main thread, until that thread asks for it.
@@ -404,6 +405,7 @@ impl Process {
             signals: Signals::default(),
             threads: Mutex::default(),
             timers: Default::default(),
+            deputies: Default::default(),
             maker: Mutex::new(None),
             main: Mutex::new(None),
             exit: OnceLock::new(),
@@ -748,12 +750,12 @@ impl Process {
     }
 
     /// Sends a signal to the process.
-    pub(crate) fn signal(&self, info: Info) {
+    pub(crate) fn signal(self: &Arc<Process>, info: Info) {
         let threads = self.threads.lock();
         let link = threads.get(&self.os.getpid()).or_else(|| threads.values().next()).cloned();
         drop(threads);
         if let Some(link) = link {
-            signal::send(&link, info);
+            signal::send(self, &link, info);
         }
     }
 

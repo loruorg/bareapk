@@ -201,7 +201,7 @@ impl Timer {
 }
 
 /// Sends the signal of a timer, and gives how many ends it stands for beside its own. A timer has at most one signal that waits.
-fn send(process: &Process, tell: Tell, info: Info, more: i32) -> Option<i32> {
+fn send(process: &Arc<Process>, tell: Tell, info: Info, more: i32) -> Option<i32> {
     let links: Vec<_> = {
         let threads = process.threads.lock();
         match tell {
@@ -231,7 +231,7 @@ fn send(process: &Process, tell: Tell, info: Info, more: i32) -> Option<i32> {
     let info = Info { address: with(more), ..info };
     match tell {
         // A thread that has ended gets nothing.
-        Tell::Thread(_) => signal::send(links.first()?, info),
+        Tell::Thread(_) => signal::send(process, links.first()?, info),
         _ => process.signal(info),
     }
     Some(more)

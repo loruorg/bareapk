@@ -316,7 +316,8 @@ impl Process {
             add(f.clone(), i, report);
         }
         for (f, code) in functions {
-            let address = self.add_function(code)?;
+            // Many of them wait: for a sound, a picture or an event.
+            let address = self.add_function(Box::new(move |t| t.outside(|t| code(t))))?;
             self.code.hosted.functions.write().insert((name.clone(), f.clone()), address);
             add(f, 0, address);
         }

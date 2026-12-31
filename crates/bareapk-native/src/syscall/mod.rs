@@ -115,7 +115,8 @@ pub fn enter(t: &mut Thread) -> Option<Exit> {
             // An app gets only the error, because it has this signal blocked from its start.
             let is_program = t.process().is_program.load(Ordering::Relaxed);
             if e == Errno::EPIPE && is_program && writes(number) {
-                signal::send(&t.link, signal::Info { signal: signal::SIGPIPE, ..Default::default() });
+                let info = signal::Info { signal: signal::SIGPIPE, ..Default::default() };
+                signal::send(t.process(), &t.link, info);
             }
             t.cpu.x[0] = e.as_syscall() as u64;
         }
