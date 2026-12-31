@@ -111,7 +111,12 @@ fn display(env: &Env, by: &str, folder: &str, table: &str, code: String) -> Resu
     if code.is_empty() {
         return Ok(code);
     }
-    let name = find_text(icu(env)?.package, folder, by, &[table, &code]);
+    let p = icu(env)?.package;
+    // Who asks in a language without texts gets those of the default one.
+    let language = parts(by).0;
+    let is_known = matches!(&language[..], "" | "und" | "root") || Bundle::open(p, folder, &language).is_some();
+    let by = if is_known { by.to_owned() } else { env.vm().default_locale() };
+    let name = find_text(p, folder, &by, &[table, &code]);
     // A code without a name stands for itself.
     Ok(name.unwrap_or(code))
 }
