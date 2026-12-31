@@ -116,16 +116,20 @@ impl Surface {
         let Some(m) = &self.marks else { return };
         for gy in (area.y & !1..top).step_by(2) {
             let is_in = |y: i32| y >= area.y && y < top || y >= m.height;
-            let all = whole && is_in(gy) && is_in(gy + 1);
-            for gx in (area.x & !1..right).step_by(2) {
-                let mark = m.of(gx, gy);
+            // The groups that lie in the area with all their pixels: from the first one to the one after the last.
+            let end = if right == m.width { right.next_multiple_of(2) } else { right & !1 };
+            let inner = if whole && is_in(gy) && is_in(gy + 1) { area.x.next_multiple_of(2)..end } else { 0..0 };
+            let (left, rest) = if inner.is_empty() {
+                (0..0, area.x & !1..right)
+            } else {
+                let count = (inner.end - inner.start) as usize / 2;
+                // SAFETY: as in `is_split`, for all marks of a part of a row.
+                unsafe { m.of(inner.start, gy).write_bytes(0, count) };
+                (area.x & !1..inner.start, inner.end..right)
+            };
+            for gx in left.step_by(2).chain(rest.step_by(2)) {
                 // SAFETY: as in `is_split`.
-                if unsafe { mark.read() } == 0 {
-                    continue;
-                }
-                if all && gx >= area.x && (gx + 2 <= right || right == m.width) {
-                    // SAFETY: as above.
-                    unsafe { mark.write(0) };
+                if unsafe { m.of(gx, gy).read() } == 0 {
                     continue;
                 }
                 let (low, high) = (gx.max(area.x), (gx + 2).min(right));

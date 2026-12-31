@@ -200,6 +200,14 @@ impl SoftTexture {
     fn halve(&self, level: u32, bytes: &mut [u8]) {
         let (from, to) = (self.levels[level as usize - 1], self.levels[level as usize]);
         let format = self.description.format;
+        if self.description.kind != Kind::D3 && from.width > 1 {
+            match format {
+                Format::R8 => return halve_bytes::<1>(&from, &to, bytes),
+                Format::Rg8 => return halve_bytes::<2>(&from, &to, bytes),
+                Format::Rgba8 => return halve_bytes::<4>(&from, &to, bytes),
+                _ => {}
+            }
+        }
         let texel = self.texel();
         let is_3d = self.description.kind == Kind::D3;
         for z in 0..to.depth {
@@ -224,6 +232,26 @@ impl SoftTexture {
                     let at = to.start + to.layer * z as usize + to.row * y as usize + texel * x as usize;
                     write_texel(format, from_light(format, sum), &mut bytes[at..at + texel]);
                 }
+            }
+        }
+    }
+}
+
+/// [`SoftTexture::halve`] for texels of `N` bytes, each of them a number. The mean needs no way through floats.
+fn halve_bytes<const N: usize>(from: &Level, to: &Level, bytes: &mut [u8]) {
+    let (old, new) = bytes.split_at_mut(to.start);
+    let len = to.width as usize * N;
+    for z in 0..to.depth as usize {
+        for y in 0..to.height as usize {
+            let row = |y: usize| {
+                let start = from.start + from.layer * z + from.row * y.min(from.height as usize - 1);
+                old[start..start + 2 * len].chunks_exact(2 * N)
+            };
+            let own = &mut new[to.layer * z + to.row * y..][..len];
+            let pairs = row(2 * y).zip(row(2 * y + 1));
+            for (to, (a, b)) in own.as_chunks_mut::<N>().0.iter_mut().zip(pairs) {
+                let sum = |c: usize| [a[c], a[c + N], b[c], b[c + N]].iter().map(|v| u16::from(*v)).sum::<u16>();
+                *to = std::array::from_fn(|c| ((sum(c) + 2) >> 2) as u8);
             }
         }
     }
@@ -404,6 +432,29 @@ mod tests {
         assert_eq!(small(1, [1, 1, 1]), [20, 40, 60, 128]);
         assert_eq!(small(2, [1, 1, 1]), [35, 70, 105, 223]);
         assert!(t.read(Region { level: 0, at: [3, 0, 0], size: [2, 1, 1] }).is_empty());
+    }
+
+    #[test]
+    fn levels_of_bytes_are_those_of_floats() {
+        for (width, height) in [(9, 7), (2, 1), (16, 5)] {
+            let texels: Vec<u8> = (0..width * height).map(|i| (i * 37 % 251) as u8).collect();
+            let whole = Region { level: 0, at: [0; 3], size: [width, height, 1] };
+            let [bytes, floats] = [Format::R8, Format::R32Float].map(|format| {
+                let t = picture(format, width, height);
+                match format {
+                    Format::R8 => t.write(whole, &texels),
+                    _ => {
+                        let all = texels.iter().flat_map(|v| (f32::from(*v) / 255.0).to_le_bytes());
+                        t.write(whole, &all.collect::<Vec<_>>());
+                    }
+                }
+                t.make_levels(0, 1);
+                t.read(Region { level: 1, at: [0; 3], size: [width / 2, (height / 2).max(1), 1] })
+            });
+            for (own, float) in bytes.iter().zip(floats.as_chunks::<4>().0) {
+                assert!((f32::from(*own) - f32::from_le_bytes(*float) * 255.0).abs() < 0.51);
+            }
+        }
     }
 
     #[test]
