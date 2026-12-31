@@ -493,6 +493,9 @@ pub struct Stats {
     /// Frames that came too late.
     pub janky_frames: u64,
     pub threads: u32,
+    /// How often the sound broke off and went on, because the app or this computer was late.
+    #[serde(default)]
+    pub sound_gaps: u64,
     /// The parts of the start until the first picture, in their order.
     #[serde(default)]
     pub start: Vec<StartPart>,

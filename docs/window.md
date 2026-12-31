@@ -62,6 +62,9 @@ The window keeps these keys for itself:
 The app plays through the loudspeaker of your system. `--mute` turns that off. With `--headless` the app is silent unless you
 add `--sound`.
 
+On a busy computer the sound can break off. BareAPK then keeps more of it ready, writes one line into the log of the app, and
+counts the gaps as `sound_gaps` in `stats`. On Linux the service `rtkit` lets the sound go before other programs.
+
 An app that records gets silence. With `--microphone` it hears the microphone of your computer, if it has the permission to
 record.
 

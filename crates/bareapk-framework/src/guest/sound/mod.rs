@@ -29,3 +29,9 @@ fn silence(bytes: usize, sample: bareapk_media::pcm::Sample) -> Vec<u8> {
 fn mixer(g: &Guest) -> Option<Arc<crate::natives::media::Sound>> {
     Some(crate::natives::media::mixer(&*g.vm()?))
 }
+
+/// A thread that calls the app for sound has the priority that it has on a phone.
+fn urgent(t: &bareapk_native::Thread) {
+    // The thread knows itself.
+    let _ = t.os().setpriority(0, bareapk_os::priority::SOUND);
+}
