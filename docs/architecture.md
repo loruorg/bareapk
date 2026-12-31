@@ -339,6 +339,10 @@ that the app brings itself, and the home screen. The home screen is the host for
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
 
+The sounds for calls, messages and alarms are computed when somebody asks for the first of them
+(`services/provider/media/sounds.rs`). They are files in `/product/media/audio`, rows in the volume `internal` of
+`MediaStore`, and the values of the settings that `RingtoneManager.getDefaultUri` names.
+
 The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
 windows (`bars.rs`). Their buttons send the keys for back and home.
 
@@ -361,6 +365,10 @@ has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tile
   `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
 - A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
   screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+
+- An app can make displays of its own with `DisplayManager.createVirtualDisplay`, for a `Presentation` or for views of the
+  platform inside of another toolkit. Their windows are in a list beside those of the screen (`services/window/apart.rs`)
+  and get no input. `screen/wall.rs` puts them together for the surface that the app gave.
 
 OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
@@ -458,6 +466,7 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
 - Guest paths are mapped, never passed on: `/data/data/<package>` is in the profile, `/system` is the image. A guest
   cannot name a host path that is not mapped. Windows and macOS file systems lack parts of what guests expect (case,
   symbolic links, permission bits, names with `:`), and this crate hides that.
+- `/data/local/tmp` is the folder `shell` of the profile, so what `adb push` puts there is still there when the app starts again.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
 - `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an

@@ -32,7 +32,7 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 |---|---|
 | `adb shell`, `adb exec-out` | with and without a terminal, with exit codes |
 | `adb logcat` | the log of this app |
-| `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root` |
+| `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root`, tools and test files in `/data/local/tmp` |
 | `adb forward` | to TCP ports and Unix sockets of the app |
 | `adb reverse` | a port of the app leads to your computer, for example to a development server |
 | `adb install`, `install-multiple` | another version of the running app, or other apps beside it |

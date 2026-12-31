@@ -37,8 +37,6 @@ const INHERIT: i32 = 2;
 /// A session of the installer.
 struct Draft {
     id: i32,
-    /// What the app says that it installs.
-    package: Option<String>,
     mode: i32,
     /// `PackageInstaller.SessionParams` as the app gave them.
     params: Arc<Global>,
@@ -245,10 +243,9 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
         // It can be there, and a real fault comes back when a file is opened.
         let _ = env.vm().os().mkdirat(AT_FDCWD, &path, 0o700);
     }
-    let package = java::text_field(env, params, "appPackageName")?;
     let params = Arc::new(env.global(java::copy(env, params)?));
     let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
-    drafts.list.lock().push(Draft { id, package, mode, params, since, status: None, prepared: None });
+    drafts.list.lock().push(Draft { id, mode, params, since, status: None, prepared: None });
     Ok(id)
 }
 
