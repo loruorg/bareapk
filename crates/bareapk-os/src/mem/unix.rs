@@ -341,7 +341,7 @@ mod tests {
         let mut host = Host { page, native_code: false };
         let file = tempfile::tempfile().unwrap();
         file.set_len(2 * page as u64).unwrap();
-        let table = Table { areas: Default::default() };
+        let table = Table::default();
         let whole = host.map_zero(0, 3 * page, 0).unwrap();
         let start = whole.next_multiple_of(page);
         // At the start of a page, in its middle, and across the end of one.
