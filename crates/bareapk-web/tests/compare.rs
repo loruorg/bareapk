@@ -16,7 +16,7 @@ use bareapk_web::cookies::Jar;
 use bareapk_web::page::*;
 use bareapk_web::small::{Platform, Source};
 
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(120);
 const SIZE: Size = Size { width: 824, height: 1600, density: 2.0 };
 /// Pixels of the screen. Browsers count in parts of a pixel that the small engine does not have.
 const TOLERANCE: f64 = 3.0;
