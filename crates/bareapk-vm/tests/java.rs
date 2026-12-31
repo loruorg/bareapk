@@ -506,7 +506,7 @@ fn start_image() {
 #[ignore = "it ends only when a program fails"]
 fn images_for_hours() {
     let Some(images) = Images::make() else { return };
-    for seed in std::process::id().. {
+    for seed in std::process::id()..u32::MAX {
         let jits = [None, Some(Jit::default()), Some(Jit::random(seed)), Some(Jit::eager())];
         for (n, jit) in jits.into_iter().enumerate() {
             for (is_harried, is_drowsy) in [(false, false), (true, false), (false, true)] {
