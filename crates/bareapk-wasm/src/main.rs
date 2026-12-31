@@ -14,8 +14,10 @@ fn main() -> std::process::ExitCode {
     }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["java", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class),
-        _ => Err("usage: java IMAGE FOLDER CLASS, where FOLDER has the file programs.dex".into()),
+        ["java", image, programs, class, ref arguments @ ..] => {
+            java::run(image.as_ref(), programs.as_ref(), class, arguments)
+        }
+        _ => Err("usage: java IMAGE FOLDER CLASS [ARGUMENT]..., where FOLDER has the file programs.dex".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
