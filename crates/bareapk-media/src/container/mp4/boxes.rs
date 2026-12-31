@@ -376,7 +376,9 @@ pub fn made(header: &[u8]) -> Option<i64> {
 /// Texts about the file, in the two forms that programs use.
 pub fn texts(udta: &[u8], tags: &mut Tags) {
     if let Some(place) = find(udta, &[b"\xa9xyz"]) {
-        tags.location = place.get(4..).map(|t| String::from_utf8_lossy(t).trim().to_owned());
+        let text = place.get(4..).map(|t| String::from_utf8_lossy(t).trim().to_owned());
+        // A phone hides the place from some apps with zeros.
+        tags.location = text.filter(|text| text.starts_with(['+', '-']));
     }
     let Some(list) = find(udta, &[b"meta"]).and_then(|m| find(m.get(4..)?, &[b"ilst"])) else { return };
     for (name, item) in children(list) {

@@ -6,6 +6,7 @@
 mod address;
 pub(crate) mod consent;
 mod facts;
+mod hidden;
 mod lists;
 mod place;
 mod schema;
@@ -472,6 +473,21 @@ impl Media {
         Ok(rows.first().map(|r| r[0].to_text().text().into_owned()))
     }
 
+    /// If the app may not know where a photo or a film was taken, because it did not make the file and nobody gave it the right
+    /// to know. The answer says if the file is a film.
+    fn hides_place(&self, env: &Env, uri: &Uri) -> Result<Option<bool>, Thrown> {
+        let Some((_, Some(id))) = target(uri) else { return Ok(None) };
+        if self.session.may("android.permission.ACCESS_MEDIA_LOCATION") {
+            return Ok(None);
+        }
+        let sql = "SELECT media_type, owner_package_name FROM files WHERE _id = ?";
+        let rows = self.sql(env, sql, &[Value::Int(id)])?;
+        let Some(row) = rows.first() else { return Ok(None) };
+        let kind = row[0].to_int();
+        let is_own = *row[1].to_text().text() == *self.session.app.package();
+        Ok((!is_own && [schema::IMAGE, schema::VIDEO].contains(&kind)).then_some(kind == schema::VIDEO))
+    }
+
     fn unknown(env: &Env, uri: &Uri) -> Thrown {
         env.throw_argument(&format!("Unknown URI {uri}"))
     }
@@ -709,7 +725,17 @@ impl Provider for Media {
             let cover = env.blocking(|| facts::cover(&os, &path)).ok_or_else(missing)?;
             return files::unnamed(&os, &cover).map_err(|_| missing());
         }
-        env.vm().os().open(&path, open_flags(mode), 0o660).map_err(|_| missing())
+        let os = env.vm().os();
+        if !mode.contains('w')
+            && let Some(is_film) = self.hides_place(env, uri)?
+        {
+            if uri.parameters.iter().any(|(name, value)| name == "requireOriginal" && value == "1") {
+                let text = "Caller must hold ACCESS_MEDIA_LOCATION permission to access original";
+                return Err(env.throw("java/lang/UnsupportedOperationException", text));
+            }
+            return env.blocking(|| hidden::open(os, &path, is_film)).map_err(|_| missing());
+        }
+        os.open(&path, open_flags(mode), 0o660).map_err(|_| missing())
     }
 
     /// Pictures for sounds, albums and films.

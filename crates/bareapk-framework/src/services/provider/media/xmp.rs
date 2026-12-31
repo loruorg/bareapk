@@ -1,5 +1,7 @@
 //! What an XMP packet in a picture or a film says about the document, as columns of the table of files.
 
+use std::ops::Range;
+
 use bareapk_sql::Value;
 
 use super::facts::{Facts, set};
@@ -18,7 +20,7 @@ const NAMES: [(&str, &str); 3] = [
 /// The names of all values that tell a place begin with this.
 const PLACE: &str = "exif:GPS";
 
-fn find(text: &[u8], what: &[u8]) -> Option<usize> {
+pub(super) fn find(text: &[u8], what: &[u8]) -> Option<usize> {
     let first = what.first()?;
     let mut from = 0;
     while let Some(at) = text.get(from..)?.iter().position(|byte| byte == first) {
@@ -52,27 +54,47 @@ fn value<'a>(packet: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Where a packet tells the place: each part with its name, and the value alone.
+fn places(packet: &str) -> Vec<(Range<usize>, Range<usize>)> {
+    let (mut out, mut from) = (Vec::new(), 0);
+    while let Some(at) = packet[from..].find(PLACE).map(|at| from + at) {
+        let rest = &packet[at..];
+        // An element goes to its end mark, an attribute to its second quote. A packet that breaks off has nothing behind it.
+        let (whole, value) = if packet[..at].ends_with('<') {
+            let start = rest.find('>').map_or(rest.len(), |open| open + 1);
+            // An element without a value is its own end mark.
+            let is_empty = rest[..start].ends_with("/>");
+            let close = rest[start..].find("</").filter(|_| !is_empty).map_or(rest.len(), |at| start + at);
+            let end = rest[close..].find('>').map_or(rest.len(), |end| close + end + 1);
+            if is_empty { (at - 1..at + start, at..at) } else { (at - 1..at + end, at + start..at + close) }
+        } else {
+            let open = rest.find(['"', '\'']).unwrap_or(rest.len());
+            let quote = rest[open..].chars().next();
+            let start = open + quote.map_or(0, char::len_utf8);
+            let close = quote.and_then(|quote| rest[start..].find(quote)).map_or(rest.len(), |end| start + end);
+            (at..at + (close + 1).min(rest.len()), at + start..at + close)
+        };
+        from = whole.end;
+        out.push((whole, value));
+    }
+    out
+}
+
 /// The packet without the values that tell where a picture was taken.
 fn without_place(packet: &str) -> String {
-    let (mut out, mut rest) = (String::with_capacity(packet.len()), packet);
-    while let Some(at) = rest.find(PLACE) {
-        let (before, from) = rest.split_at(at);
-        // An element goes to its end mark, an attribute to its second quote.
-        let is_element = before.ends_with('<');
-        let end = if is_element {
-            from.find("</exif:GPS").and_then(|end| Some(end + from[end..].find('>')? + 1))
-        } else {
-            from.find(['"', '\'']).and_then(|open| {
-                let quote = &from[open..=open];
-                Some(open + 1 + from[open + 1..].find(quote)? + 1)
-            })
-        };
-        out.push_str(before.strip_suffix('<').filter(|_| is_element).unwrap_or(before));
-        // A packet that breaks off has nothing more to say.
-        let Some(end) = end else { return out };
-        rest = &from[end..];
+    let (mut out, mut from) = (String::with_capacity(packet.len()), 0);
+    for (whole, _) in places(packet) {
+        out.push_str(&packet[from..whole.start]);
+        from = whole.end;
     }
-    out + rest
+    out + &packet[from..]
+}
+
+/// Where in the beginning of a file its packet has the values that tell the place.
+pub(super) fn places_in(head: &[u8]) -> Vec<Range<usize>> {
+    let Some(packet) = packet(head) else { return Vec::new() };
+    let start = packet.as_ptr() as usize - head.as_ptr() as usize;
+    places(packet).into_iter().map(|(_, value)| start + value.start..start + value.end).collect()
 }
 
 /// Adds what the beginning of a file says. `kind` is the kind of the file.
@@ -130,6 +152,14 @@ mod tests {
         }
         assert_eq!(without_place("a <exif:GPSLatitude>5"), "a ");
         assert_eq!(without_place("a exif:GPSLatitude=\"5"), "a ");
+        assert_eq!(without_place("<exif:GPSStatus/><b>c</b>"), "<b>c</b>");
+        let of = |packet: &str| places(packet).into_iter().map(|(_, at)| packet[at].to_owned()).collect::<Vec<_>>();
+        assert_eq!(of(PACKET), ["53,50.07N", "10,41E"]);
+        assert_eq!(of("exif:GPSLatitude=\"5"), ["5"]);
+        assert_eq!(of("exif:GPSLatitude"), [""]);
+        let head = [b"\xff\xd8", PACKET.as_bytes()].concat();
+        let found: Vec<&[u8]> = places_in(&head).into_iter().map(|at| &head[at]).collect();
+        assert_eq!(found, [&b"53,50.07N"[..], b"10,41E"]);
         assert_eq!(value("dc:format=", "dc:format"), None);
         assert_eq!(value("dc:format='", "dc:format"), None);
     }

@@ -351,8 +351,15 @@ impl Media {
             },
             None => None,
         };
+        // The command line can say who has made a file.
+        let is_shell = super::super::is_from_shell();
+        let owner = values.iter().find(|(name, _)| is_shell && name == "owner_package_name");
         let mut changed = Vec::new();
         for row in self.chosen(env, uri, query)? {
+            if let Some((_, owner)) = owner {
+                let sql = "UPDATE files SET owner_package_name = ? WHERE _id = ?";
+                self.sql(env, sql, &[owner.clone(), Value::Int(row.id)])?;
+            }
             // The other facts of a complete file come from the file, so a wish for them changes nothing.
             let is_open = |name: &str| {
                 schema::PLACES.contains(&name)
@@ -361,7 +368,7 @@ impl Media {
                     || table == "playlists" && name == "title"
             };
             let wishes: Row = values.iter().filter(|(name, _)| is_open(name)).cloned().collect();
-            if wishes.is_empty() {
+            if wishes.is_empty() && owner.is_none() {
                 continue;
             }
             self.place(env, uri, &row, &wishes, path.as_deref())?;

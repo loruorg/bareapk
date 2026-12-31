@@ -35,7 +35,7 @@ const PURPOSES: [(&str, &str); 7] = [
 ];
 const MUSIC: &str = "is_music";
 /// As much of a picture as has its size and its EXIF data in most files.
-const HEAD: usize = 256 << 10;
+pub(super) const HEAD: usize = 256 << 10;
 
 /// Reads files. The answers have the order of the files. Other kinds than sounds, films and pictures have none.
 pub(super) fn read_all(os: &Arc<Os>, all: &[Asked]) -> Vec<Facts> {
