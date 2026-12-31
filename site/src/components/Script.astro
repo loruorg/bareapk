@@ -1,0 +1,125 @@
+---
+import { Code } from "astro:components";
+import { icon, steps } from "../data/shots";
+import AppWindow from "./AppWindow.astro";
+
+const code = `from bareapk import Runtime
+
+with Runtime() as runtime, runtime.start("pricegrab.apk") as app:
+    app.type_text("2.50", selector="desc~=Price for Offer A")
+    app.type_text("500", selector="desc~=Quantity for Offer A")
+    app.type_text("4", selector="desc~=Price for Offer B")
+    app.type_text("1000", selector="desc~=Quantity for Offer B")
+    app.wait_for("text=Offer B is cheaper")`;
+---
+
+<div class="script" id="script" data-step="4">
+  <div class="left">
+    <div class="code"><Code code={code} lang="python" theme="css-variables" /></div>
+    <button class="button" type="button" hidden>Run it again</button>
+  </div>
+  <div class="slot">
+    <AppWindow name="PriceGrab" icon={icon("com.mablanco.pricegrab").src}>
+      {
+        steps.map((picture, index) => (
+          <img src={picture.src} width={picture.width} height={picture.height} loading="lazy" decoding="async" draggable="false" data-at={index} alt={index === 4 ? "PriceGrab in BareAPK says that offer B is cheaper" : ""} />
+        ))
+      }
+    </AppWindow>
+  </div>
+</div>
+
+<style>
+  .script {
+    --k: 0.84;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2.5rem clamp(2rem, 6vw, 6rem);
+    margin-top: 3rem;
+  }
+  .left {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 1.5rem;
+    min-width: 0;
+  }
+  .code {
+    width: 100%;
+  }
+  .slot {
+    width: calc(360px * var(--k));
+    height: calc(720px * var(--k));
+  }
+  .slot :global(img[data-at]) {
+    opacity: 0;
+  }
+  .script[data-step="0"] :global([data-at="0"]),
+  .script[data-step="1"] :global([data-at="1"]),
+  .script[data-step="2"] :global([data-at="2"]),
+  .script[data-step="3"] :global([data-at="3"]),
+  .script[data-step="4"] :global([data-at="4"]) {
+    opacity: 1;
+  }
+  .code :global(pre) {
+    font-size: clamp(0.8125rem, 1.05vw, 1rem);
+  }
+  .code :global(.line) {
+    display: inline-block;
+    min-width: 100%;
+    margin: 0 -1.4rem;
+    padding: 0 1.4rem;
+    box-sizing: content-box;
+  }
+  .code :global(.line.now) {
+    background: var(--mark-line);
+  }
+  @media (max-width: 60rem) {
+    .script {
+      --k: 0.72;
+      grid-template-columns: minmax(0, 1fr);
+      justify-items: center;
+    }
+  }
+</style>
+
+<script>
+  const script = document.querySelector<HTMLElement>("#script");
+  const again = script?.querySelector("button");
+  if (script && again) {
+    // Line 3 starts the app, and each line after it does one thing to it.
+    const lines = [...script.querySelectorAll<HTMLElement>(".line")].slice(2);
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    let timer = 0;
+    const show = (step: number) => {
+      script.dataset.step = String(Math.min(4, step));
+      for (const [index, line] of lines.entries()) line.classList.toggle("now", index === step);
+    };
+    const run = (step = 0) => {
+      clearTimeout(timer);
+      show(step);
+      if (step < 5) timer = window.setTimeout(() => run(step + 1), step === 0 ? 900 : 700);
+    };
+    for (const [index, line] of lines.entries())
+      line.addEventListener("pointerenter", (event) => {
+        if (event.pointerType !== "mouse") return;
+        clearTimeout(timer);
+        show(index);
+      });
+    again.hidden = false;
+    again.addEventListener("click", () => run());
+    if (!still.matches) {
+      const seen = new IntersectionObserver(
+        ([entry]) => {
+          if (!entry?.isIntersecting) return;
+          seen.disconnect();
+          run();
+        },
+        { threshold: 0.6 },
+      );
+      seen.observe(script);
+    }
+  }
+</script>

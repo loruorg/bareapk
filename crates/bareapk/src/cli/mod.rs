@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod manual;
 mod memory;
 mod setup;
 mod timing;

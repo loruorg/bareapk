@@ -8,6 +8,7 @@
 //! - `device` is what the state machine wants from a back end. `gpu` is the one for graphics cards, `soft` the one for
 //!   processors, and `auto` starts with the second and changes to the first when an app draws much.
 
+mod alive;
 pub mod api;
 pub mod auto;
 pub mod context;

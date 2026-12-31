@@ -395,6 +395,7 @@ impl Runtime {
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
             frames: screen::of(&self.vm).frames(),
             threads: crate::files::list(os, "/proc/self/task").len() as u32,
+            sound_gaps: crate::natives::media::gaps(&self.vm),
             start: self.session.timeline.parts(),
             ..Stats::default()
         }
@@ -550,6 +551,12 @@ impl Engine for Runtime {
                     (state.display.width, state.display.height) = (width, height);
                     state.display.density = density;
                 })?
+            }
+            Request::FitWindow { width, height, density } => {
+                if width > 0 && height > 0 && density > 0 {
+                    self.on_main(move |env| activity::stack(env).fit_window(env, width, height, density))?;
+                }
+                Reply::Done
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
             Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,

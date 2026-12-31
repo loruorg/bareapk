@@ -1,0 +1,6 @@
+Steady: machine code true
+Steady: priority -16 then 0
+Steady: track ok
+Steady: aaudio ok
+Steady: opensl ok
+Steady: done

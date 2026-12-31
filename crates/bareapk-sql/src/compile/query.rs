@@ -269,6 +269,13 @@ impl Compiler<'_> {
         let is_ordered =
             |c: &ResultColumn| matches!(c, ResultColumn::Expr { expr, .. } if self.needs_order(expr));
         self.scope()?.needs_order = core.columns.iter().any(is_ordered);
+        if core.from.len() > 1 || core.from.iter().any(|i| matches!(i.source, ast::Source::Join(_))) {
+            let named = |c: &ResultColumn| match c {
+                ResultColumn::Expr { expr, alias: Some(alias), .. } => Some((alias.clone(), expr.clone())),
+                _ => None,
+            };
+            self.scope()?.early = core.columns.iter().filter_map(named).collect();
+        }
         self.from(&core.from, &mut tables)?;
         let outputs = self.allowing(Allow::Windows, |c| c.result_columns(&core.columns))?;
         if outputs.len() > MAX_COLUMNS {

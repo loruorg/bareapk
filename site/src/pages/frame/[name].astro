@@ -1,0 +1,8 @@
+---
+import Home from "../../components/Home.astro";
+
+// Only the development server has this page.
+export const getStaticPaths = () => (import.meta.env.DEV ? [{ params: { name: "demo" } }] : []);
+---
+
+<Home mode="stand-in" />

@@ -21,14 +21,23 @@ enum Job {
     Animate(Arc<Window>, i64),
 }
 
+/// A window that wants a frame. The times are in nanoseconds.
+#[derive(Clone)]
+struct Timer {
+    window: Weak<Window>,
+    /// The beat of the screen that the frame is for.
+    tick: i64,
+    /// When the thread draws it, unless the app has drawn the window by then.
+    start: i64,
+}
+
 #[derive(Default)]
 struct Queue {
     started: bool,
     /// The session is over, and so is the work of the thread.
     ended: bool,
     frames: VecDeque<Arc<Window>>,
-    /// Windows that want a frame at a time in nanoseconds.
-    timers: Vec<(i64, Weak<Window>)>,
+    timers: Vec<Timer>,
     /// The thread draws a frame now.
     draws: bool,
 }
@@ -67,12 +76,12 @@ impl RenderThread {
         self.wake.notify_all();
     }
 
-    /// Asks for a frame at a time. A window has one timer at most.
-    pub fn draw_at(&self, window: &Arc<Window>, nanos: i64) {
-        let own = Arc::downgrade(window);
+    /// Asks for the frame of a beat, which is drawn at `start`. A window has one timer at most.
+    pub fn draw_at(&self, window: &Arc<Window>, tick: i64, start: i64) {
+        let window = Arc::downgrade(window);
         let mut queue = self.queue.lock();
-        queue.timers.retain(|(_, w)| !w.ptr_eq(&own));
-        queue.timers.push((nanos, own));
+        queue.timers.retain(|t| !t.window.ptr_eq(&window));
+        queue.timers.push(Timer { window, tick, start });
         drop(queue);
         self.wake.notify_all();
     }
@@ -80,12 +89,12 @@ impl RenderThread {
     /// If a frame is on its way or will come by itself.
     pub fn is_busy(&self) -> bool {
         let queue = self.queue.lock();
-        queue.draws || !queue.frames.is_empty() || queue.timers.iter().any(|(_, w)| w.strong_count() > 0)
+        queue.draws || !queue.frames.is_empty() || queue.timers.iter().any(|t| t.window.strong_count() > 0)
     }
 
     pub fn forget_timer(&self, window: &Arc<Window>) {
         let own = Arc::downgrade(window);
-        self.queue.lock().timers.retain(|(_, w)| !w.ptr_eq(&own));
+        self.queue.lock().timers.retain(|t| !t.window.ptr_eq(&own));
     }
 
     /// Waits for the next job. None is the end of the session. A thread that waits for long keeps nothing.
@@ -100,9 +109,9 @@ impl RenderThread {
                 queue.draws = true;
                 return Some(Job::Draw(window));
             }
-            queue.timers.retain(|(_, w)| w.strong_count() > 0);
-            let first = queue.timers.iter().enumerate().min_by_key(|(_, (time, _))| *time);
-            let Some((index, (time, _))) = first.map(|(i, t)| (i, t.clone())) else {
+            queue.timers.retain(|t| t.window.strong_count() > 0);
+            let first = queue.timers.iter().enumerate().min_by_key(|(_, t)| t.start);
+            let Some((index, timer)) = first.map(|(i, t)| (i, t.clone())) else {
                 if is_tidy {
                     self.wake.wait(&mut queue);
                 } else if self.wake.wait_for(&mut queue, PATIENCE).timed_out() {
@@ -111,14 +120,15 @@ impl RenderThread {
                 }
                 continue;
             };
-            let left = time - os.monotonic_nanos();
+            let left = timer.start - os.monotonic_nanos();
             if left > 0 {
                 self.wake.wait_for(&mut queue, Duration::from_nanos(left as u64));
                 continue;
             }
-            if let Some(window) = queue.timers.swap_remove(index).1.upgrade() {
+            queue.timers.swap_remove(index);
+            if let Some(window) = timer.window.upgrade() {
                 queue.draws = true;
-                return Some(Job::Animate(window, time));
+                return Some(Job::Animate(window, timer.tick));
             }
         }
     }

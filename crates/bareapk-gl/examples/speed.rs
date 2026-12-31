@@ -1,7 +1,8 @@
 //! Measures how fast a scene is drawn: `speed [card|soft|slow] [threads]`.
 //!
 //! `sprites` has 400 pictures with transparency over a background, as a flat game has them. `mesh` has 20 000 triangles with
-//! light and depth. Both are 1280 x 720 pixels large. `programs` makes 30 programs, as a game does when it starts, and draws
+//! light and depth. Both are 1280 x 720 pixels large. `novel` has a few large pictures over each other and draws them into a
+//! texture first, at 2144 x 1478 pixels. `programs` makes 30 programs, as a game does when it starts, and draws
 //! once with each. `slow` is the back end for processors without compiled shaders.
 
 #[path = "../tests/common/mod.rs"]
@@ -16,6 +17,7 @@ use common::App;
 use common::words::*;
 
 const SIZE: (u32, u32) = (1280, 720);
+const LARGE: (u32, u32) = (2144, 1478);
 const FRAMES: u32 = 60;
 const HEAD: &str = "#version 300 es\nprecision highp float;\n";
 
@@ -57,6 +59,64 @@ fn sprites(app: &mut App) {
             gl!(app, glUniform2f(shift, place(37, 3), place(91, 2)));
             gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
         }
+    });
+}
+
+/// A game that tells a story: a background, two persons, a box for the text, and all of it once more through a texture.
+fn novel(app: &mut App) {
+    let vertex = "attribute vec4 at; varying vec2 uv; uniform vec4 place; void main() { uv = at.zw; gl_Position = vec4(at.xy * place.zw + place.xy, 0, 1); }";
+    let fragment = "precision mediump float; varying vec2 uv; uniform sampler2D map; uniform float bias; uniform float alpha; uniform float over;\n\
+        void main() { gl_FragColor = texture2D(map, uv.xy, bias); gl_FragColor = gl_FragColor * vec4(alpha, alpha, alpha, alpha * over); }";
+    let program = app.program(vertex, fragment);
+    let picture = |app: &mut App, width: u32, height: u32, solid: bool| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        let alpha = |i: u32| if solid || i % width > width / 4 { 255 } else { 0 };
+        let texel = |i: u32| [i as u8, (i / width) as u8, 90, 255].map(|v| if alpha(i) == 0 { 0 } else { v });
+        let texels: Vec<u8> = (0..width * height).flat_map(texel).collect();
+        gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, width, height, 0, RGBA, UNSIGNED_BYTE, &texels[..]));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE));
+        gl!(app, glTexParameterf(TEXTURE_2D, 0x84fe, 16.0));
+        texture
+    };
+    let (width, height) = LARGE;
+    let screen = picture(app, width, height, true);
+    let framebuffer = app.object("glGenFramebuffers");
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, framebuffer));
+    gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, screen, 0));
+    let whole = [0.0, 0.0, 1.0, 1.0];
+    let layers = [
+        (picture(app, 1920, 1080, true), whole),
+        (picture(app, 800, 1000, false), [-0.5, -0.1, 0.4, 0.9]),
+        (picture(app, 800, 1000, false), [0.5, -0.1, 0.4, 0.9]),
+        (picture(app, 1920, 300, false), [0.0, -0.7, 1.0, 0.3]),
+    ];
+    let [place, bias, alpha, over] = ["place", "bias", "alpha", "over"].map(|n| app.uniform(program, n));
+    let at = app.attribute(program, "at");
+    app.floats(at, 4, &[-1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    gl!(app, glUniform1f(bias, -0.5));
+    gl!(app, glUniform1f(over, 1.0));
+    gl!(app, glEnable(BLEND));
+    gl!(app, glBlendFunc(1, ONE_MINUS_SRC_ALPHA));
+    gl!(app, glViewport(0, 0, width, height));
+    let draw = |app: &mut App, texture: u32, [x, y, w, h]: [f32; 4]| {
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glUniform4f(place, x, y, w, h));
+        gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+    };
+    measure(app, "novel", &mut |app, frame| {
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, framebuffer));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        for (i, (texture, part)) in layers.into_iter().enumerate() {
+            gl!(app, glUniform1f(alpha, if i == 0 { 1.0 } else { 0.9 - (frame % 9) as f32 * 0.01 }));
+            draw(app, texture, part);
+        }
+        gl!(app, glUniform1f(alpha, 1.0));
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        draw(app, screen, whole);
     });
 }
 
@@ -128,6 +188,9 @@ fn programs(app: &mut App) {
     println!("programs: {:.2} ms for each", start.elapsed().as_secs_f64() * 1000.0 / f64::from(COUNT));
 }
 
+/// What draws a scene, and the size of its surface.
+type Scene = (fn(&mut App), (u32, u32));
+
 fn main() {
     let kind = std::env::args().nth(1).unwrap_or_else(|| "card".into());
     let threads = std::env::args().nth(2).and_then(|t| t.parse().ok());
@@ -142,8 +205,9 @@ fn main() {
         let compile = if kind == "slow" { Compile::Never } else { Compile::WhenWorth };
         Arc::new(soft::open(Settings { threads, compile }))
     };
-    for scene in [programs, sprites, mesh] {
-        let mut app = App::new(device.clone(), 30, SIZE.0, SIZE.1);
+    let scenes: [Scene; 4] = [(programs, SIZE), (sprites, SIZE), (mesh, SIZE), (novel, LARGE)];
+    for (scene, (width, height)) in scenes {
+        let mut app = App::new(device.clone(), 30, width, height);
         println!("{}", app.name);
         scene(&mut app);
     }

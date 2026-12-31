@@ -10,8 +10,8 @@ use super::stand_in::StandIn;
 use super::{Context, convert, fail, positive};
 use crate::api::{Args, Gl, Stop};
 use crate::device::{
-    self, Attribute, Capture, Draw, Element, IndexKind, Indices, Number, Range, Resources, Sampled, Source,
-    Stored, Topology, Vertices,
+    self, Attribute, Capture, Draw, Element, IndexKind, Indices, Number, Range, Rect, Resources, Sampled,
+    Source, Stored, Topology, Vertices,
 };
 use crate::gl;
 use crate::glsl::Stage;
@@ -232,7 +232,7 @@ impl Context {
             restart,
             instances,
             raster,
-            viewport: s.viewport,
+            viewport: near(s.viewport),
             depth_range: s.depth_range,
             scissor: area,
             blend_color: s.blend_color,
@@ -450,6 +450,13 @@ impl Context {
         let bytes = bytes.ok_or(Stop::Error(gl::INVALID_OPERATION))?;
         Ok(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
     }
+}
+
+/// The viewport at a place that every card knows. Outside of these numbers, no target has a pixel.
+fn near(view: Rect) -> Rect {
+    const MOST: i32 = 2 * crate::limits::TEXTURE_SIZE as i32;
+    let place = |at: i32, size: i32| at.clamp(-MOST, MOST - 1 - size);
+    Rect { x: place(view.x, view.width), y: place(view.y, view.height), ..view }
 }
 
 /// The number of layers when a geometry shader chooses one for each primitive.

@@ -73,8 +73,8 @@ public sealed record Info(
 /// <summary>A server of an app. It has another port on the computer when a program had that of the app already.</summary>
 public sealed record OpenPort(int App, int Computer);
 
-/// <summary>What an app uses.</summary>
-public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);
+/// <summary>What an app uses. SoundGaps is how often the sound broke off and went on, because the app or this computer was late.</summary>
+public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads, long SoundGaps = 0);
 
 /// <summary>A notification of an app.</summary>
 public sealed record Notification(int Id, string? Tag, string? Channel, string Title, string Text, IReadOnlyList<string> Actions, bool Ongoing);

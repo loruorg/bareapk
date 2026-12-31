@@ -273,6 +273,6 @@ impl Texture for CardTexture {
 
 /// The picture of this back end behind the interface.
 pub fn own(texture: &Arc<dyn Texture>) -> Option<&CardTexture> {
-    let any: &dyn std::any::Any = &**crate::soft::moved_texture(texture).unwrap_or(texture);
+    let any: &dyn std::any::Any = &**texture;
     any.downcast_ref()
 }
