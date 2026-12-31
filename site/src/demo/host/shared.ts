@@ -8,8 +8,11 @@ export const word = {
   queueLock: 1,
   queueStart: 2,
   queueEnd: 3,
-  /** Workers without a thread. */
-  idle: 4,
+  /**
+   * Workers without a thread, less the threads that still need one. A thread takes from it when it is made, not when a worker
+   * has it, so nobody counts on a worker that is taken already. Below zero there are not enough workers.
+   */
+  free: 4,
   /** Number of the last thread. */
   lastThread: 5,
   /** Turn of the next message to the page. Messages of several workers can overtake each other on the way. */
