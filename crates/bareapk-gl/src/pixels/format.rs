@@ -120,7 +120,9 @@ impl Format {
         match self {
             F::R8Snorm | F::Rg8Snorm | F::Rgba8Snorm => limited(-1.0),
             F::Compressed(Compressed::EacRSigned | Compressed::EacRgSigned) => limited(-1.0),
-            F::R16Float | F::Rg16Float | F::Rgba16Float | F::R32Float | F::Rg32Float | F::Rgba32Float => color,
+            F::R16Float | F::Rg16Float | F::Rgba16Float | F::R32Float | F::Rg32Float | F::Rgba32Float => {
+                color
+            }
             F::Rg11b10Float | F::Rgb9e5 => color.map(|c| f32::from_bits(c).max(0.0).to_bits()),
             _ if matches!(self.class(), Class::Int | Class::Uint | Class::Stencil) => {
                 whole((self.bytes() / self.components().max(1)) as u32 * 8)

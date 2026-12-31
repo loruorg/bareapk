@@ -67,7 +67,7 @@ impl Writer<'_, '_> {
         self.binary(Op::NotEqual, own, zero)
     }
 
-    fn select(&mut self, condition: H, accept: H, reject: H) -> H {
+    fn choose_value(&mut self, condition: H, accept: H, reject: H) -> H {
         self.push(Expression::Select { condition, accept, reject })
     }
 
@@ -154,20 +154,20 @@ impl Writer<'_, '_> {
         let mips = self.flag(t.flags, MIPS);
         if s.scalar != Scalar::Float {
             // Whole numbers are not mixed.
-            let level = self.select(mips, near, zero);
+            let level = self.choose_value(mips, near, zero);
             let none = self.float(0.0);
             let corner = self.first_texel(&t, level, none).0;
             return Ok(self.one_texel(&t, level, corner));
         }
         let low = round(self, lod);
         let mixes = self.flag(t.flags, MIXES_MIPS);
-        let level = self.select(mixes, low, near);
-        let level = self.select(mips, level, zero);
+        let level = self.choose_value(mixes, low, near);
+        let level = self.choose_value(mips, level, zero);
         let (nothing, one) = (self.float(0.0), self.float(1.0));
         let is_large = self.binary(Op::LessEqual, lod, nothing);
         let (small, large) = (self.flag(t.flags, SMALL_IS_SMOOTH), self.flag(t.flags, LARGE_IS_SMOOTH));
-        let smooth = self.select(is_large, large, small);
-        let smooth = self.select(smooth, one, nothing);
+        let smooth = self.choose_value(is_large, large, small);
+        let smooth = self.choose_value(smooth, one, nothing);
         let first = self.level_by_hand(&t, level, smooth);
         // The next level counts only between two levels that exist.
         let step = self.int(1);
@@ -178,7 +178,7 @@ impl Writer<'_, '_> {
         let part = self.binary(Op::Subtract, lod, low);
         let part = self.math(M::Clamp, &[part, nothing, one]);
         let both = self.binary(Op::LogicalAnd, mips, mixes);
-        let part = self.select(both, part, nothing);
+        let part = self.choose_value(both, part, nothing);
         Ok(self.mix(first, second, part, !t.depth))
     }
 
@@ -265,14 +265,14 @@ impl Writer<'_, '_> {
             border = self.push(Expression::AccessIndex { base: border, index: 0 });
         }
         if let Some(outside) = outside {
-            texel = self.select(outside, border, texel);
+            texel = self.choose_value(outside, border, texel);
         }
         let Some(reference) = t.compare else { return texel };
         let mut passes = self.uint(0);
         for (bit, op) in [Op::Less, Op::Equal, Op::Greater].into_iter().enumerate() {
             let yes = self.binary(op, reference, texel);
             let (own, nothing) = (self.uint(1 << bit), self.uint(0));
-            let own = self.select(yes, own, nothing);
+            let own = self.choose_value(yes, own, nothing);
             passes = self.binary(Op::InclusiveOr, passes, own);
         }
         let shift = self.uint(COMPARES);
@@ -281,7 +281,7 @@ impl Writer<'_, '_> {
         let zero = self.uint(0);
         let good = self.binary(Op::NotEqual, good, zero);
         let (one, nothing) = (self.float(1.0), self.float(0.0));
-        self.select(good, one, nothing)
+        self.choose_value(good, one, nothing)
     }
 
     /// `textureGather` with a border. `component` is that of a texel with four numbers.
@@ -337,9 +337,9 @@ impl Writer<'_, '_> {
         let back = self.binary(Op::Subtract, back, one);
         let mirrored = self.math(M::Min, &[there, back]);
         let stays = self.flag(mode, 0);
-        let rest = self.select(stays, at_edge, mirrored);
+        let rest = self.choose_value(stays, at_edge, mirrored);
         let none = self.uint(0);
         let repeats = self.binary(Op::Equal, mode, none);
-        self.select(repeats, repeated, rest)
+        self.choose_value(repeats, repeated, rest)
     }
 }

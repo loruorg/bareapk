@@ -186,7 +186,8 @@ impl Parser {
     /// An expression whose operators have at least this strength.
     fn binary(&mut self, weakest: u8) -> Parsed<Expr> {
         let mut left = self.unary()?;
-        while let Some((level, op)) = self.operator().and_then(between).filter(|(level, _)| *level >= weakest) {
+        while let Some((level, op)) = self.operator().and_then(between).filter(|(level, _)| *level >= weakest)
+        {
             self.at += 1;
             let right = self.binary(level + 1)?;
             left = self.join(op, left, right)?;
@@ -563,10 +564,10 @@ impl Parser {
                     return self.fail("this function needs an input of the shader, not a part of one");
                 }
             }
-            Builtin::Barrier(BarrierKind::Control) if self.stage == Stage::TessControl => {
-                if self.branches > 0 || !self.may_wait {
-                    return self.fail("barrier() stands in main, outside of conditions and before each return");
-                }
+            Builtin::Barrier(BarrierKind::Control)
+                if self.stage == Stage::TessControl && (self.branches > 0 || !self.may_wait) =>
+            {
+                return self.fail("barrier() stands in main, outside of conditions and before each return");
             }
             _ => {}
         }

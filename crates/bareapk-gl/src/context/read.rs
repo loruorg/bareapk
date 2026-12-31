@@ -294,9 +294,7 @@ impl Context {
         Ok(match format.class() {
             Class::Int => (gl::RGBA_INTEGER, gl::INT),
             Class::Uint => (gl::RGBA_INTEGER, gl::UNSIGNED_INT),
-            _ if format.bytes() > format.components() && format != Format::Rgb10a2 => {
-                (gl::RGBA, gl::FLOAT)
-            }
+            _ if format.bytes() > format.components() && format != Format::Rgb10a2 => (gl::RGBA, gl::FLOAT),
             _ => (gl::RGBA, gl::UNSIGNED_BYTE),
         })
     }

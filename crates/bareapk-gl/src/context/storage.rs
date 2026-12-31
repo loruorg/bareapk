@@ -333,8 +333,7 @@ impl Context {
         let Some(side) = side else { return Some(Image { picture, internal }) };
         // No back end shows one side of a cube as a picture of its own, so this is a copy.
         let cube = picture.description();
-        let description =
-            Description { kind: Kind::D2, depth: 1, levels: 1, target: true, ..cube.clone() };
+        let description = Description { kind: Kind::D2, depth: 1, levels: 1, target: true, ..cube.clone() };
         let (size, copy) = ([cube.width, cube.height, 1], self.device.texture(description).ok()?);
         let region = |layer| Region { level: 0, at: [0, 0, layer], size };
         copy.copy(region(0), &picture, region(side));
@@ -377,14 +376,8 @@ impl Context {
         };
         let (width, height, samples) = (d.width, d.height, d.samples);
         let revision = device::next_target_number();
-        *object.0.lock() = Some(super::framebuffer::Stored {
-            internal,
-            width,
-            height,
-            samples,
-            store: picture,
-            revision,
-        });
+        *object.0.lock() =
+            Some(super::framebuffer::Stored { internal, width, height, samples, store: picture, revision });
         Ok(())
     }
 

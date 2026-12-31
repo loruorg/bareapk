@@ -288,8 +288,15 @@ mod tests {
 
     #[test]
     fn both_ways_to_read_lines_agree() {
-        for text in ["", "a", "a // b\n\n c/**/d /* x\n\ny */ e\r\n#if 1\rf\t+= .5;", "é a\n/// \n1.x", "//\n/*/ */ a/b"] {
-            let quick: Vec<_> = lines(text).unwrap().into_iter().map(|(n, t)| (n, format!("{t:?}"))).collect();
+        for text in [
+            "",
+            "a",
+            "a // b\n\n c/**/d /* x\n\ny */ e\r\n#if 1\rf\t+= .5;",
+            "é a\n/// \n1.x",
+            "//\n/*/ */ a/b",
+        ] {
+            let quick: Vec<_> =
+                lines(text).unwrap().into_iter().map(|(n, t)| (n, format!("{t:?}"))).collect();
             // The place of the backslash has no other text, so it changes nothing.
             let slow = without_comments(text).unwrap();
             let slow: Vec<_> = slow.iter().map(|(n, t)| (*n, format!("{:?}", tokens(t, *n)))).collect();

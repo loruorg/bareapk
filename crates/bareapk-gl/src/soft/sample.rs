@@ -107,7 +107,9 @@ fn reply(
     let (pictures, call, a, to, mask) =
         unsafe { (&*pictures.cast::<Pictures<'_>>(), &*call, &*arguments, &mut *to, &*mask) };
     match call.look {
-        Look::StoredFetch | Look::StoredSize | Look::StoredLayers | Look::Store => stored(pictures, call, a, to, mask),
+        Look::StoredFetch | Look::StoredSize | Look::StoredLayers | Look::Store => {
+            stored(pictures, call, a, to, mask)
+        }
         look => {
             let Some(Some(s)) = pictures.samplers.get(call.slot as usize) else {
                 // A texture that is not complete is black.

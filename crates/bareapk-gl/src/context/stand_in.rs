@@ -52,7 +52,8 @@ impl Context {
             }
             None => {
                 let [width, height, depth] = d.size(image.level);
-                let like = Description { width, height, depth, format, levels: 1, target: false, ..d.clone() };
+                let like =
+                    Description { width, height, depth, format, levels: 1, target: false, ..d.clone() };
                 let Ok(copy) = self.device.texture(like) else { return image };
                 let region = Region { level: image.level, at: [0; 3], size: [width, height, depth] };
                 copy.write(Region { level: 0, ..region }, &texture.read(region));

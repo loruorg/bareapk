@@ -192,8 +192,7 @@ impl Writer<'_, '_> {
     pub(super) fn driver_texture(&mut self, slot: u32) -> Lowered<(H, H)> {
         let ty = Type::vector(Scalar::Uint, 4);
         let offset = driver::TEXTURES + driver::TEXTURE_SIZE * slot;
-        let mut load =
-            |offset| self.load_spot(&Spot::Memory(Memory::driver(offset, ty.clone())), &ty);
+        let mut load = |offset| self.load_spot(&Spot::Memory(Memory::driver(offset, ty.clone())), &ty);
         Ok((load(offset)?, load(offset + 16)?))
     }
 

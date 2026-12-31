@@ -130,13 +130,7 @@ impl Egl {
     }
 
     /// `attributes` are those of the app, and `unknown` is the error for another kind.
-    pub fn create_sync(
-        &self,
-        display: u64,
-        kind: i32,
-        attributes: &[(i32, i32)],
-        unknown: i32,
-    ) -> Done<u64> {
+    pub fn create_sync(&self, display: u64, kind: i32, attributes: &[(i32, i32)], unknown: i32) -> Done<u64> {
         self.check(display)?;
         if !matches!(kind, egl::SYNC_FENCE | egl::SYNC_NATIVE_FENCE_ANDROID) {
             return Err(unknown);

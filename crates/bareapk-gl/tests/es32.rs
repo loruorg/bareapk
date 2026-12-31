@@ -350,7 +350,7 @@ fn an_image_has_another_format_than_its_texture() {
         gl!(app, glBindTexture(TEXTURE_2D, texture));
         gl!(app, glTexStorage2D(TEXTURE_2D, 1, RGBA8, 3, 2));
         let before: Vec<u8> = (1..=24).collect();
-        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 0, 0, 3, 2, RGBA, UNSIGNED_BYTE, &before));
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 0, 0, 3, 2, RGBA, UNSIGNED_BYTE, &before[..]));
         gl!(app, glBindImageTexture(0, texture, 0, false, 0, READ_WRITE, R32UI));
         gl!(app, glDispatchCompute(1, 1, 1));
         let frame = app.object("glGenFramebuffers");
@@ -359,7 +359,8 @@ fn an_image_has_another_format_than_its_texture() {
         let mut after = [0u8; 24];
         gl!(app, glReadPixels(0, 0, 3, 2, RGBA, UNSIGNED_BYTE, &mut after));
         app.check();
-        let wanted: Vec<u8> = before.as_chunks::<4>().0.iter().flat_map(|c| [c[1], c[2], c[3], c[0]]).collect();
+        let wanted: Vec<u8> =
+            before.as_chunks::<4>().0.iter().flat_map(|c| [c[1], c[2], c[3], c[0]]).collect();
         assert_eq!(after[..], wanted, "{}", app.name);
     });
 }
@@ -414,8 +415,10 @@ fn a_texture_has_a_border() {
     const COMPARE_REF_TO_TEXTURE: u32 = 0x884e;
     const DEPTH_COMPONENT32F: u32 = 0x8cac;
     everywhere(32, |app| {
-        let vertex = "in vec2 at; out vec2 uv; void main() { uv = at * 1.5 + 0.5; gl_Position = vec4(at, 0, 1); }";
-        let fragment = "in vec2 uv; out vec4 result; uniform sampler2D map; void main() { result = texture(map, uv); }";
+        let vertex =
+            "in vec2 at; out vec2 uv; void main() { uv = at * 1.5 + 0.5; gl_Position = vec4(at, 0, 1); }";
+        let fragment =
+            "in vec2 uv; out vec4 result; uniform sampler2D map; void main() { result = texture(map, uv); }";
         let p = program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, fragment)]);
         let at = app.attribute(p, "at");
         app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);

@@ -13,7 +13,9 @@ use super::shader::{Compile, Shader};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::{border, numbers};
 use crate::device::store::Store;
-use crate::device::{Attachment, Buffer, Channel, Contents, Draw, Pages, Range, Resources, SamplerState, Texture};
+use crate::device::{
+    Attachment, Buffer, Channel, Contents, Draw, Pages, Range, Resources, SamplerState, Texture,
+};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 use crate::glsl::types::Scalar;
 use crate::pixels::format::Class;
