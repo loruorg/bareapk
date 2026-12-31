@@ -77,6 +77,11 @@ kernels! {
         }
     }
 
+    /// One colour in place of what was there.
+    pub fn fill_row(dst: &mut [Px], c: Px) {
+        dst.fill(c);
+    }
+
     pub fn over_row(dst: &mut [Px], src: &[Px]) {
         let (d, dr) = dst.as_chunks_mut::<BLOCK>();
         let (s, sr) = src.as_chunks::<BLOCK>();
