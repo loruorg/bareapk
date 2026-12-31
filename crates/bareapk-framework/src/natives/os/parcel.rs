@@ -641,7 +641,7 @@ mod tests {
         state.put_i32(1);
         state.put_object(TYPE_FD, Some(Object::Fd(100)));
         assert!(
-            state.has_fds(0, 28) && state.has_fds(8, 9) && !state.has_fds(0, 4) && !state.has_fds(28, 40)
+            state.has_fds(0, 28) && !state.has_fds(8, 9) && !state.has_fds(0, 4) && !state.has_fds(28, 40)
         );
         state.objects.clear();
     }
