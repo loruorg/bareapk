@@ -9,6 +9,8 @@ use super::network::{addresses, is_online};
 const ENABLED: i32 = 3;
 /// `WifiManager.WIFI_AP_STATE_DISABLED`.
 const HOTSPOT_OFF: i32 = 11;
+/// `WifiManager.LocalOnlyHotspotCallback.ERROR_GENERIC`.
+const HOTSPOT_ERROR: i32 = 2;
 const MBPS: i32 = 100;
 
 fn address(env: &Env) -> Option<std::net::Ipv4Addr> {
@@ -66,10 +68,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("setWifiEnabled", |_: &(), _: &Env| false)
         // `ScanResult.WIFI_STANDARD_LEGACY`, `WIFI_STANDARD_11N` and `WIFI_STANDARD_11AC`.
         .method("isWifiStandardSupported", |_: &(), _: &Env, standard: i32| [1, 4, 5].contains(&standard))
+        .method("is24GHzBandSupported", |_: &(), _: &Env| true)
         .method("is5GHzBandSupported", |_: &(), _: &Env| true)
         .method("is6GHzBandSupported", |_: &(), _: &Env| false)
         .method("getSupportedFeatures", |_: &(), _: &Env| 0i64)
         .method("getScanResults", none)
+        .method("isScanThrottleEnabled", |_: &(), _: &Env| true)
+        // The host has its own hotspot. The app hears of the failure at once.
+        .method("startLocalOnlyHotspot", |_: &(), _: &Env| HOTSPOT_ERROR)
         .method("startScan", |_: &(), _: &Env| false)
         .method("calculateSignalLevel", |_: &(), _: &Env, _rssi: i32| 4)
         .method("acquireWifiLock", |_: &(), _: &Env| true)

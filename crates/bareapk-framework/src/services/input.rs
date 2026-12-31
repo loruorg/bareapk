@@ -118,6 +118,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))
         .method("hasKeys", has_keys)
+        // The host gives keys by their place already.
+        .method("getKeyCodeForKeyLocation", |_: &(), _: &Env, _device: i32, key: i32| key)
         .method("isInputDeviceEnabled", |_: &(), _: &Env, _id: i32| true)
         .method("registerInputDevicesChangedListener", |_: &(), _: &Env| {})
         .method("getVelocityTrackerStrategy", |_: &(), _: &Env| Ref::NULL)
