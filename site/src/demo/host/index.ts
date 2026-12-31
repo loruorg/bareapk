@@ -3,7 +3,7 @@
 import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
 import { checkApk } from "./apk.ts";
 import { atOnce, download, type Parts } from "./download.ts";
-import { crashOf, errorOf, type Failure } from "./ends.ts";
+import { crashOf, errorOf, type Failure, stopped } from "./ends.ts";
 import type { Area, Field } from "./field.ts";
 import { type GlPage, openGl } from "./gl/page.ts";
 import type { Failed } from "./gl/shared.ts";
@@ -205,7 +205,7 @@ class Running implements Session {
       },
     );
     const memory = this.#machine.kit.memory;
-    this.#gl = openGl(under, memory, (why) => this.#failGl(why));
+    this.#gl = openGl(under, memory, { fail: (why) => this.#failGl(why), seen: () => this.#checkFirst() });
     // An app can turn the device, and then its picture has another shape than the canvas.
     canvas.style.objectFit = "contain";
     this.#screen = Screen.of(canvas);
@@ -244,7 +244,9 @@ class Running implements Session {
   }
 
   #failGl(why: Failed): void {
-    this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : broken(why.text));
+    if (why.type === "missing") this.#finish(new EngineError("needs", "WebGL 2"));
+    else if (why.type === "unseen") this.#finish(new EngineError("picture", "OpenGL"));
+    else this.#finish(broken(why.text));
   }
 
   /** Loads files that the app will need, while the visitor looks at its first picture. */
@@ -312,7 +314,7 @@ class Running implements Session {
   }
 
   #checkFirst(): void {
-    if (this.#picture && this.#isShown && this.#hasName) this.#tellFirst();
+    if (this.#picture && this.#isShown && this.#hasName && this.#gl.isComplete()) this.#tellFirst();
   }
 
   #hear(message: FromSession, step: () => void): void {
@@ -378,8 +380,9 @@ class Running implements Session {
     const panic = [...this.#errors.matchAll(/panicked at [^\n]*\n([^\n]+)/g)].at(-1)?.[1];
     const text = end.type === "crash" ? end.text : "";
     if (text) console.warn(text);
-    const reason = panic ?? (text.split("\n")[0] || "the engine stopped");
-    this.#finish(new EngineError(NO_ROOM.test(reason) ? "memory" : "crash", reason));
+    const [lack] = /memory allocation of \d+ bytes failed/.exec(this.#errors) ?? [];
+    const reason = lack ?? panic ?? (text.split("\n")[0] || "the engine stopped");
+    this.#finish(stopped(reason));
   }
 
   #followSize(): void {
@@ -419,9 +422,6 @@ function missing(): Missing[] {
   if (!("transferControlToOffscreen" in HTMLCanvasElement.prototype)) out.push("canvas");
   return out;
 }
-
-/** What browsers and the program say when there is no more memory. A wrong address also has the word in its text. */
-const NO_ROOM = /out of memory|allocat|enough memory/i;
 
 /** The last start on each canvas. A new one ends it, because a canvas shows one app. */
 const turns = new WeakMap<HTMLCanvasElement, AbortController>();

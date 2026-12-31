@@ -1,6 +1,7 @@
 /** Looks at the file of a visitor before anything else is loaded, so that a wrong one gets its answer at once. */
 
 import { EngineError } from "../engine.ts";
+import { NO_CODE } from "./ends.ts";
 
 /** The end record of a ZIP archive: 22 bytes, and a comment of up to 65535 behind them. */
 const RECORD = 22;
@@ -51,7 +52,7 @@ export async function checkApk(file: Blob): Promise<void> {
     throw new EngineError("apk", "there is no app in it");
   }
   if (!names.some((name) => /^classes\d*\.dex$/.test(name))) {
-    throw new EngineError("apk", "it has no code, so it is perhaps one part of an app that comes in several files");
+    throw new EngineError("apk", NO_CODE);
   }
   const abis = new Set(names.flatMap((name) => /^lib\/([^/]+)\/[^/]+\.so$/.exec(name)?.[1] ?? []));
   if (abis.size > 0 && !abis.has(ABI)) throw new EngineError("needs", "native code");

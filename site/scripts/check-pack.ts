@@ -7,6 +7,7 @@
  *   node scripts/check-pack.ts FOLDER [chromium|firefox|webkit] [--browser PROGRAM] [--from URL] [--tap TEXT]... [--photos FOLDER]
  *
  * `--asked FILE` writes the names of the files that came after the first picture, for `--soon` of `demo-files.ts`.
+ * `--room MB` is a browser that gives no more than this memory.
  * With `--from` the files come from there, for example from the server of the live page, and only the list from FOLDER. Firefox on
  * Linux has WebGL only when it finds a display, so it needs `xvfb-run -a` on a computer without one.
  */
@@ -46,6 +47,7 @@ const { positionals, values } = parseArgs({
     tap: { type: "string", multiple: true, default: [] },
     photos: { type: "string" },
     asked: { type: "string" },
+    room: { type: "string" },
   },
 });
 const [folder, kind = "chromium"] = positionals;
@@ -53,7 +55,10 @@ const isKind = (word: string): word is Kind => ["chromium", "firefox", "webkit"]
 if (!folder || !isKind(kind)) throw new Error("usage: node scripts/check-pack.ts FOLDER [chromium|firefox|webkit]");
 
 const lab = await openLab({ folder, kind, program: values.browser });
-const { tab, parts } = lab;
+const { tab } = lab;
+const { program } = lab.parts;
+const maximum = values.room ? (Number(values.room) << 20) >> 16 : program.memory.maximum;
+const parts: Parts = { ...lab.parts, program: { ...program, memory: { ...program.memory, maximum } } };
 const [app] = parts.apps;
 if (!app) throw new Error("the pack has no app");
 

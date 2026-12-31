@@ -41,6 +41,8 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
         return `${app} needs WebGL 2, and this browser gave none. Look for hardware acceleration in its settings.`;
       if (detail === "a newer Android") return `${app} needs a newer Android than the one here.`;
       return `${app} needs ${detail}. BareAPK has that on a computer, but not in a browser.`;
+    case "picture":
+      return `${app} runs, but this browser shows nothing of its 3D graphics.`;
     case "crash":
       return `${app} stopped with an error (${detail}).`;
   }

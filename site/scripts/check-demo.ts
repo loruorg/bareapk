@@ -391,6 +391,24 @@ try {
   check("scripts of workers that do not come at first", "ms" in next && absent.size === 0, [next, ...absent]);
   await tab.mouse.click(180, 360);
   await shows("and the app draws", 180, 360, green);
+  const limits = await tab.evaluate(async (apk) => {
+    await window.session.stop();
+    const { Memory } = WebAssembly;
+    const asked: number[] = [];
+    WebAssembly.Memory = class extends Memory {
+      constructor(limit: WebAssembly.MemoryDescriptor) {
+        asked.push(limit.maximum ?? 0);
+        if (asked.length < 3) throw new RangeError("could not allocate memory");
+        super(limit);
+      }
+    };
+    const start = await window.go(apk);
+    WebAssembly.Memory = Memory;
+    return "ms" in start ? asked : start;
+  }, app);
+  const isLess =
+    Array.isArray(limits) && limits.length === 3 && limits.every((limit, i) => limit < (limits[i - 1] ?? Infinity));
+  check("a browser that refuses the first two sizes of memory", isLess, limits);
   console.log(`that start took ${"ms" in started ? started.ms : "?"} ms`);
 } finally {
   await lab.close();

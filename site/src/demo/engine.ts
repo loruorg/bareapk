@@ -12,6 +12,8 @@ export type ErrorKind =
   | "apk"
   /** The app needs something that this browser or the engine for it does not have. `detail` names it, such as "WebGL 2". */
   | "needs"
+  /** The app ran, but this browser showed nothing of what it draws with `detail`. */
+  | "picture"
   /** The app or the engine stopped with an error. */
   | "crash";
 

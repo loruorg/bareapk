@@ -49,6 +49,8 @@ export function mountDemo(
   stage: Stage,
   engine: Engine,
   own: { url: URL; name: string; size: number },
+  /** Plays the recording of the page's own app, for a browser that cannot show it. */
+  film: () => void,
 ) {
   const { element, peel, still } = stage;
   const parts = find(root, element);
@@ -76,7 +78,8 @@ export function mountDemo(
     for (const part of extras) part.toggleAttribute("hidden", busy || runs || state.kind === "missing");
     // The reason of an error needs the place.
     if (state.kind === "error") note?.toggleAttribute("hidden", true);
-    parts.install.hidden = !(state.kind === "error" && (state.error.kind === "needs" || state.error.kind === "memory"));
+    // A program on the computer has what the browser lacks.
+    parts.install.hidden = !(state.kind === "error" && ["needs", "memory", "picture"].includes(state.error.kind));
     parts.screen.tabIndex = runs ? 0 : -1;
     parts.say.textContent = text(state);
     // A screen reader reads the bar when it wants. It would read each change of the text.
@@ -174,7 +177,9 @@ export function mountDemo(
       if (!(reason instanceof EngineError)) console.error(reason);
       // After a break in the network it goes on where it was. In all other cases the phone stays on the app.
       if (error.kind !== "network") stage.bare(false);
-      return show({ kind: "error", error, app });
+      show({ kind: "error", error, app });
+      if (error.kind === "picture" && !(apk instanceof File)) film();
+      return;
     }
     running = undefined;
     ran = true;
