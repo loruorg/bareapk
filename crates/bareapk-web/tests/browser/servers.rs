@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use bareapk_web::browser::Loopback;
+use bareapk_web::browser::{Loopback, Stream};
 use bareapk_web::page::*;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -191,10 +191,10 @@ fn a_bad_start_loses_no_order() {
 fn the_device_itself_needs_no_network() {
     struct Way(u16);
     impl Loopback for Way {
-        fn relay(&self) -> Option<u16> {
-            Some(self.0)
+        fn connect(&self, _: u16) -> Option<Arc<dyn Stream>> {
+            Some(Arc::new(TcpStream::connect(("127.0.0.1", self.0)).unwrap()))
         }
-        fn is_open(&self, port: u16, _: bool) -> bool {
+        fn is_open(&self, port: u16) -> bool {
             port == 4711
         }
     }

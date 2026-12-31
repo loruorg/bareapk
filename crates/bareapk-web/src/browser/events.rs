@@ -262,6 +262,8 @@ impl Core {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
             (state.inputs, state.calls) = (Inputs::default(), Calls::default());
+            state.told = None;
+            state.forget_waiting();
             state.place.take().is_some()
         };
         if had {
@@ -461,7 +463,6 @@ impl Core {
             if is_last {
                 state.pending = None;
             }
-            state.asked_by_proxy.clear();
             state.refused.clear();
             // A document from memory without an address of its own.
             let document = state.arriving.take();

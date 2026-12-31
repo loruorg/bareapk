@@ -59,10 +59,14 @@ fn answer_links(all: &mut Map<String, Value>) -> bool {
 fn connect_late(all: &mut Map<String, Value>) -> bool {
     /// Never, on no kind of network.
     const NEVER: u32 = 2;
+    /// All servers together have so many connections, because all are behind one proxy. The usual 32 are few for that.
+    const MOST: u32 = 99;
     let mut net = all.get("net").and_then(Value::as_object).cloned().unwrap_or_default();
-    if net.insert("network_prediction_options".into(), NEVER.into()) == Some(NEVER.into()) {
+    let wanted = [("network_prediction_options", NEVER), ("max_connections_per_proxy", MOST)];
+    if wanted.iter().all(|(name, value)| net.get(*name) == Some(&(*value).into())) {
         return false;
     }
+    net.extend(wanted.map(|(name, value)| (name.to_owned(), value.into())));
     all.insert("net".into(), net.into());
     true
 }

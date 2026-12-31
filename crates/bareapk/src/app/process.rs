@@ -90,10 +90,7 @@ impl Process {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
         }
-        let browser = Leftover {
-            folder: bareapk_framework::browser_folder(&options.profile),
-            since: SystemTime::now(),
-        };
+        let since = SystemTime::now();
         let mut child = command.spawn().map_err(|error| {
             let _ = std::fs::remove_file(&frames_path);
             Failure::new(FailureKind::NotFound, format!("cannot start `{}`: {error}", program.display()))
@@ -103,6 +100,8 @@ impl Process {
         else {
             return Err(failed("talk to the session", "its streams are missing"));
         };
+        let folder = bareapk_framework::browser_folder(&options.profile);
+        let browser = Leftover { folder, session: child.id(), since };
         let shared = Arc::new(Shared::default());
         shared.state().early = Some(Vec::new());
         let collector = {
@@ -269,12 +268,13 @@ impl Process {
 /// The browser of a session that was killed. A session that ends by itself leaves none.
 struct Leftover {
     folder: PathBuf,
+    session: u32,
     since: SystemTime,
 }
 
 impl Leftover {
     fn end(&self) {
-        bareapk_web::browser::end_leftover(&self.folder, self.since);
+        bareapk_web::browser::end_leftover(&self.folder, self.session, self.since);
     }
 }
 

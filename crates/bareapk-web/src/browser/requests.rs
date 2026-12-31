@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::calls;
 use super::cdp::read;
 use super::page::{Core, Place, can_navigate};
+use super::relay::DOOR;
 use super::setup::LINKS;
 use super::trips::{Document, Form, Own};
 use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
@@ -257,6 +258,9 @@ impl Core {
         let Some(place) = self.state.lock().place.clone() else { return };
         if paused.response_status_code.is_some() || paused.response_error_reason.is_some() {
             return self.answered(&place, paused);
+        }
+        if paused.request.url == DOOR {
+            return place.send("Fetch.continueRequest", json!({ "requestId": paused.request_id }));
         }
         if let Some(call) = paused.request.url.strip_prefix(calls::ADDRESS) {
             return self.call_waits(call, paused.request_id);
@@ -541,7 +545,7 @@ impl Core {
 
     pub(super) fn sent(&self, place: &Place, value: &Value) {
         let Ok(sent) = Sent::deserialize(value) else { return };
-        if sent.request.url.starts_with(calls::ADDRESS) {
+        if sent.request.url.starts_with(calls::ADDRESS) || sent.request.url == DOOR {
             return;
         }
         let is_document = sent.kind == "Document";
@@ -581,7 +585,8 @@ impl Core {
 
     /// Why an address could not be loaded: in the words of the browser, or in those for what was refused here.
     pub(super) fn words_for(&self, url: &str, text: &str) -> String {
-        self.state.lock().refused.get(url).map_or(text, |own| *own).to_owned()
+        let own = self.state.lock().refused.get(url).copied();
+        own.or_else(|| self.host.relay.reason(url, text)).unwrap_or(text).to_owned()
     }
 
     pub(super) fn failed(&self, value: &Value) {
