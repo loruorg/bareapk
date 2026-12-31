@@ -21,6 +21,7 @@ use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
+use crate::trial::{Trial, Uses};
 
 /// Where an app finds the folder of the computer that the user shares with it.
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
@@ -264,11 +265,17 @@ pub(crate) fn start(
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
     let made = Made::of(&options);
+    let images = app_images(&made.path);
+    let trial = settings
+        .start_image
+        .then(|| Trial::begin(&made.path, &images, &crate::start::images(&options.image).folder));
+    let uses = trial.as_ref().map_or(Uses::Nothing, |trial| trial.uses);
+    let settings = Settings { start_image: uses >= Uses::Platform, ..settings };
     // A profiler wants to read the machine code, and then the runtime has to map it in another way.
     let ready = (settings.start_image && !settings.lists_code)
         .then(|| {
-            let images = crate::start::images(&options.image);
-            Ready::begin(images, options.image.clone(), app_images(&made.path))
+            let starts = crate::start::images(&options.image);
+            Ready::begin(starts, options.image.clone(), images.clone())
         })
         .flatten();
     // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
@@ -297,6 +304,7 @@ pub(crate) fn start(
     let start = Start {
         image: options.image.clone(),
         app_folder: made.path.clone(),
+        app_images: (uses == Uses::All).then_some(images),
         os: os.clone(),
         ready,
         natives,
@@ -324,6 +332,9 @@ pub(crate) fn start(
     for error in errors {
         session.log_error("PackageManager", &error);
     }
+    if let Some(trial) = trial {
+        session.set_trial(trial);
+    }
     session.follow_internet();
     let hears = Arc::downgrade(&session);
     session.os.set_port_sink(Box::new(move |ports| {
@@ -335,7 +346,9 @@ pub(crate) fn start(
     let _ = give.send(session.clone());
     // This thread has time until the runtime is ready.
     session.disabled_changes();
-    let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    let running = told.recv().map_err(|_| internal("the runtime ended while it started")).flatten();
+    // A broken image can be the reason.
+    let (vm, keeper) = running.inspect_err(|_| session.end_trial(true))?;
     // The first text needs this, and this thread has nothing else to do.
     crate::natives::text::prepare(&vm);
     Ok(Started { session, vm, keeper })
@@ -353,6 +366,8 @@ struct Start {
     natives: Option<JoinHandle<Natives>>,
     /// Files that the runtime makes out of the app.
     app_folder: PathBuf,
+    /// None for a session that makes no image of the app and uses none.
+    app_images: Option<PathBuf>,
     settings: Settings,
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
@@ -361,14 +376,14 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, os, ready, natives, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, app_images, os, ready, natives, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
     options.heap_max = LARGE_HEAP;
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(app_folder.join("dex"));
-    options.app_images = Some(app_images(&app_folder));
+    options.app_images = app_images;
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());

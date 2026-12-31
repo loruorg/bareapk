@@ -684,7 +684,10 @@ impl Space {
             return true;
         }
         let parents = class.parent().into_iter().chain(class.element()).chain(class.own_interfaces());
+        // The `Class` object of a class with thousands of static fields is too large for the part of the image. It lies among
+        // the other objects of this process, so each session makes the class itself.
         class.id >= fixed.classes
+            && class.mirror.load(Acquire) >= APP_OBJECTS
             && class.is_of_app_image()
             && parents.into_iter().all(|c| self.has_fixed_place(c))
     }
