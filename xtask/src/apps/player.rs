@@ -13,8 +13,12 @@ use super::screen::{Screen, Wanted};
 use super::script::{Script, Step, What};
 use super::server::Server;
 
-/// How long a check waits for what it wants to see.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// How long a step waits for what it wants to see. A computer with much other work needs that long.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// The same while somebody writes a script, whose faults should not take long.
+const HASTE: Duration = Duration::from_secs(5);
+/// How long an app has to show its first picture. Only a computer with much other work needs so long.
+const START: Duration = Duration::from_secs(60);
 /// How long an app has to end by itself.
 const END: Duration = Duration::from_secs(60);
 /// How often a check looks again.
@@ -55,6 +59,7 @@ pub struct Player<'a> {
     from: usize,
     /// Events until the last start of the app.
     started: usize,
+    patience: Duration,
     /// Steps without a rest of the app until now.
     restless: u32,
     /// The views of the step before, as `story` has them.
@@ -133,6 +138,7 @@ impl<'a> Player<'a> {
             last: Default::default(),
             from: 0,
             started: 0,
+            patience: PATIENCE,
             restless: 0,
             views: String::new(),
             story: String::new(),
@@ -146,6 +152,7 @@ impl<'a> Player<'a> {
         const MOST_FAULTS: usize = 12;
         let mut faults = Vec::new();
         let mut has_ended = false;
+        self.patience = if go_on { HASTE } else { PATIENCE };
         for step in &script.steps {
             has_ended &= !matches!(&step.what, What::Do { name, .. } if name == "start");
             if has_ended {
@@ -202,7 +209,7 @@ impl<'a> Player<'a> {
             What::Answer { part, present } => self.check_answer(&super::fill(part), *present),
             What::Event { part } => {
                 let part = super::fill(part);
-                let found = self.driver.event(self.from, PATIENCE, |e| e.to_string().contains(&part));
+                let found = self.driver.event(self.from, self.patience, |e| e.to_string().contains(&part));
                 let (at, _) = found.ok_or("it did not happen")?;
                 self.from = at + 1;
                 Ok(())
@@ -223,7 +230,7 @@ impl<'a> Player<'a> {
             "read_file",
             "shell",
         ];
-        let end = Instant::now() + PATIENCE;
+        let end = Instant::now() + self.patience;
         loop {
             if self.last.1.to_string().contains(part) == present {
                 return Ok(());
@@ -255,7 +262,11 @@ impl<'a> Player<'a> {
     }
 
     fn do_action(&mut self, action: &str, arguments: &Value) -> Outcome {
-        self.act(action, arguments).map_err(|e| text(&e))
+        let mut arguments = arguments.clone();
+        if matches!(action, "wait_for" | "wait_for_idle" | "tap" | "long_press") && arguments.get("timeout_ms").is_none() {
+            arguments["timeout_ms"] = json!(self.patience.as_millis() as u64);
+        }
+        self.act(action, &arguments).map_err(|e| text(&e))
     }
 
     fn request(&mut self, name: &str, arguments: &Value) -> Outcome {
@@ -264,6 +275,11 @@ impl<'a> Player<'a> {
             "requests" => return Ok(json!(self.server.map(Server::requests))),
             "read_file" => {
                 let file = self.places.shared.join(arguments["name"].as_str().unwrap_or_default());
+                // The app may still write it.
+                let end = Instant::now() + self.patience;
+                while !file.exists() && Instant::now() < end {
+                    std::thread::sleep(PAUSE);
+                }
                 let content = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
                 return Ok(json!(String::from_utf8_lossy(&content)));
             }
@@ -339,16 +355,16 @@ impl<'a> Player<'a> {
         // An app without a window shows no picture, so only its end is a failure here.
         let first = self
             .driver
-            .event(from, Duration::from_secs(20), |e| e["event"] == "first_frame" || e["event"] == "ended");
+            .event(from, START, |e| e["event"] == "first_frame" || e["event"] == "ended");
         match first {
             Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
             Some(_) => Ok(running),
-            None => Err("no picture came after 20 s".into()),
+            None => Err(format!("no picture came after {} s", START.as_secs())),
         }
     }
 
     fn gone(&mut self, arguments: &Value) -> Outcome {
-        let end = Instant::now() + PATIENCE;
+        let end = Instant::now() + self.patience;
         loop {
             let found = self.do_action("find", arguments)?;
             if found.as_array().is_some_and(Vec::is_empty) {
@@ -404,7 +420,7 @@ impl<'a> Player<'a> {
 
     /// Looks at the screen until it is as the script wants it. `ms` changes the patience.
     fn look(&mut self, arguments: &Value, test: impl Fn(&Screen) -> Outcome) -> Outcome {
-        let patience = arguments["ms"].as_u64().map_or(PATIENCE, Duration::from_millis);
+        let patience = arguments["ms"].as_u64().map_or(self.patience, Duration::from_millis);
         let end = Instant::now() + patience;
         loop {
             let answer = self.do_action("screenshot", &json!({}))?;
