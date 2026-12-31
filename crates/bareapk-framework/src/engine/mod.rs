@@ -37,7 +37,7 @@ use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
-use crate::services::{clipboard, location, notification, shortcut, traffic};
+use crate::services::{clipboard, location, notification, permission_changed, shortcut, traffic};
 use crate::session::Session;
 use crate::{Addresses, guest, screen};
 
@@ -491,7 +491,12 @@ impl Engine for Runtime {
             Request::Screenshot { raw } => return self.screenshot(raw),
             Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
-                self.session.app.set_permission(permission, granted);
+                self.session.app.set_permission(permission.clone(), granted);
+                let app = self.session.app.clone();
+                // An app that has not started yet asks later.
+                if let Ok(main) = self.main_thread() {
+                    main.post(move |env| permission_changed(env, app.package(), &permission));
+                }
                 Reply::Done
             }
             Request::SetBattery { percent, charging } => {

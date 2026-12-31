@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bareapk_apk::bundle::{Bundle, Device as BundleDevice, Part};
 use bareapk_apk::crc32_more;
-use bareapk_apk::manifest::{Component, ComponentKind, Manifest};
+use bareapk_apk::manifest::{Component, ComponentKind, Manifest, attr};
 use bareapk_apk::native::{self, AbiChoice};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
 use bareapk_apk::sign::{self, Signature};
@@ -233,7 +233,7 @@ impl InstalledApp {
         }
         manifest.permissions =
             permission::of_device(&manifest, image.api as i32, crate::services::package::has_feature);
-        let label = manifest.application.attributes.text(bareapk_apk::manifest::attr::LABEL);
+        let label = manifest.application.attributes.text(attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
 
@@ -336,6 +336,12 @@ impl InstalledApp {
         if let Ok(text) = serde_json::to_vec(&all.states) {
             let _ = std::fs::write(&all.file, text);
         }
+    }
+
+    /// If the app sees the shared storage as it was before Android 10.
+    pub fn has_old_storage(&self) -> bool {
+        let (m, wish) = (&self.manifest, attr::REQUEST_LEGACY_EXTERNAL_STORAGE);
+        m.target_sdk < 29 || m.target_sdk < 30 && m.application.attributes.bool(wish).unwrap_or(false)
     }
 
     pub fn has_permission(&self, name: &str) -> bool {

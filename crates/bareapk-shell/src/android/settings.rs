@@ -54,6 +54,33 @@ pub(super) fn device_config(env: &mut Env, arguments: &[String]) -> Done {
     Ok(0)
 }
 
+/// `appops set PACKAGE OPERATION allow`, `get`, `reset`.
+pub(super) fn app_ops(env: &mut Env, arguments: &[String]) -> Done {
+    let mut words: Vec<&str> = arguments.iter().map(String::as_str).filter(|word| *word != "--uid").collect();
+    // The device has one user.
+    if let Some(at) = words.iter().position(|word| *word == "--user") {
+        words.drain(at..(at + 2).min(words.len()));
+    }
+    let (package, op, mode) = match words[..] {
+        ["set", package, op, mode] => (package, op, Some(mode)),
+        ["get", package, op] => (package, op, None),
+        ["get", _] => {
+            env.print("No operations.\n")?;
+            return Ok(0);
+        }
+        ["reset", ref rest @ ..] => {
+            env.device.reset_app_ops(rest.first().copied());
+            env.print("Reset all modes to: default\n")?;
+            return Ok(0);
+        }
+        _ => return env.fail(255, "usage: appops {set|get|reset} [--uid] PACKAGE [OPERATION] [MODE]"),
+    };
+    match env.device.app_op(package, op, mode) {
+        Ok(text) => env.print(text).map(|()| 0),
+        Err(why) => env.fail(255, format!("Error: {}", why.lines().next().unwrap_or_default())),
+    }
+}
+
 pub(super) fn ui_mode(env: &mut Env, arguments: &[String]) -> Done {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words[..] {

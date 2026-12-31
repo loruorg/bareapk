@@ -8,6 +8,7 @@ mod accounts;
 pub(crate) mod activity;
 pub(crate) mod admin;
 pub(crate) mod alarm;
+pub(crate) mod app_ops;
 mod assist;
 pub(crate) mod audio;
 pub(crate) mod automation;
@@ -64,6 +65,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::java;
 use crate::session::{Session, session};
 use names::TABLE;
+pub(crate) use policy::permission_changed;
 
 /// What a service is made from.
 pub(crate) struct Context<'a> {

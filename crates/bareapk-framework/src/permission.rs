@@ -216,6 +216,11 @@ pub(crate) fn is_dangerous(name: &str) -> bool {
     short(name).is_some_and(|n| ASKED.contains(&n))
 }
 
+/// If a phone has a switch for it in its settings.
+pub(crate) fn is_switched(name: &str) -> bool {
+    short(name).is_some_and(|n| SWITCHED.contains(&n))
+}
+
 /// If an app has a permission from its installation on. `all` also grants those that a person would be asked for. Permissions of
 /// the system stay with the system, until somebody at a computer grants one with `pm grant`. Those of other apps have no owner
 /// here who could refuse them.

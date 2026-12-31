@@ -1,6 +1,5 @@
 //! Where an app may let the system put a download.
 
-use bareapk_apk::manifest::attr;
 
 use super::super::documents::STORAGE;
 use crate::app::InstalledApp;
@@ -50,13 +49,7 @@ pub(super) fn may_use(app: &InstalledApp, path: &str) -> bool {
         inside.starts_with(&folder)
     });
     let is_public = inside.split_once('/').is_some_and(|(folder, _)| PUBLIC.contains(&folder));
-    own || is_public || has_old_storage(app) && app.has_permission(WRITE)
-}
-
-/// If the app sees the shared storage as it was before Android 10.
-fn has_old_storage(app: &InstalledApp) -> bool {
-    let (m, wish) = (&app.manifest, attr::REQUEST_LEGACY_EXTERNAL_STORAGE);
-    m.target_sdk < 29 || m.target_sdk < 30 && m.application.attributes.bool(wish).unwrap_or(false)
+    own || is_public || app.has_old_storage() && app.has_permission(WRITE)
 }
 
 #[cfg(test)]

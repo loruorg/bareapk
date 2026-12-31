@@ -1,6 +1,7 @@
 package com.bareapk.systemtest;
 
 import android.app.AlarmManager;
+import android.app.AppOpsManager;
 import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
@@ -16,7 +17,10 @@ import android.media.MediaPlayer;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.Process;
 import android.provider.CallLog;
+import android.provider.Settings;
 
 import java.io.File;
 
@@ -72,6 +76,19 @@ final class Device {
                 + thrown(() -> alarms.setExact(AlarmManager.RTC, Long.MAX_VALUE, later))
                 + thrown(() -> alarms.set(AlarmManager.RTC, Long.MAX_VALUE, later))
                 + alarms.canScheduleExactAlarms() + " " + new File("/proc/stat").canRead();
+    }
+
+    /** What the app may do now. Libraries ask this before they use a file, a place or a window over others. */
+    static String operations(Context context) {
+        AppOpsManager operations = context.getSystemService(AppOpsManager.class);
+        StringBuilder out = new StringBuilder();
+        for (String name : new String[] {AppOpsManager.OPSTR_CAMERA, AppOpsManager.OPSTR_FINE_LOCATION,
+                AppOpsManager.OPSTR_GET_USAGE_STATS, AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW}) {
+            out.append(operations.unsafeCheckOpNoThrow(name, Process.myUid(), context.getPackageName())).append(' ');
+        }
+        return out.append(Environment.isExternalStorageLegacy()).append(' ')
+                .append(Environment.isExternalStorageManager()).append(' ')
+                .append(Settings.canDrawOverlays(context)).toString();
     }
 
     /** The sounds of the device. Clocks and messengers play them. */

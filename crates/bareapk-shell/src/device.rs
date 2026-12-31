@@ -181,6 +181,15 @@ pub trait Device: Send + Sync {
     /// Sets a value, or removes it.
     fn set_setting(&self, table: &str, name: &str, value: Option<&str>);
 
+    /// The mode of an operation of `AppOpsManager` as a line of text, or with `mode` a new one for it. An error says what is
+    /// wrong with the names.
+    fn app_op(&self, _package: &str, _op: &str, _mode: Option<&str>) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    /// Forgets the modes that somebody has set, for one package or for all.
+    fn reset_app_ops(&self, _package: Option<&str>) {}
+
     /// What the device can do, by the names that apps ask for.
     fn features(&self) -> Vec<String> {
         Vec::new()

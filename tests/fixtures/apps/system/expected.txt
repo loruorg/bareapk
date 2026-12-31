@@ -6,10 +6,13 @@ Screens: permissions android 1 take pictures and videos, Camera true none
 Screens: browser true 1 true true null
 Screens: refusals SecurityException SecurityException SecurityException IllegalArgumentException SecurityException - false false
 Screens: sounds 1 true Default (Bell)
+Screens: operations 0 0 3 3 false false false
 Screens: links true {garden.example.org=0}
 Screens: no links of com.example.nobody
 > {"request": "shell", "command": "mkdir -p /tmp /sdcard/Download/Docs; echo hello > /sdcard/Download/a.txt; echo x > /sdcard/Download/b.png; pm revoke com.bareapk.systemtest android.permission.CAMERA"}
 < "code":0
+> {"request": "shell", "command": "P=com.bareapk.systemtest; appops set $P GET_USAGE_STATS allow; appops get $P GET_USAGE_STATS; appops get $P CAMERA; appops reset $P >/dev/null; cmd appops get $P GET_USAGE_STATS"}
+< "output":"GET_USAGE_STATS: allow\nCAMERA: ignore\nGET_USAGE_STATS: default\n"
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a ask >/dev/null"}
 < "code":0
 Screens: explain false

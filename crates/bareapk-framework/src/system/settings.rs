@@ -122,7 +122,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let (screen, place) = (env.global(activity), slot.clone());
     let list = ui::list(env, activity, move |env, at| {
         if let Some((name, on)) = switches(env).get(at) {
-            crate::session::session(env).app.set_permission(name.clone(), !on);
+            let app = crate::session::session(env).app.clone();
+            app.set_permission(name.clone(), !on);
+            crate::services::permission_changed(env, app.package(), name)?;
         }
         let lines: Vec<String> = switches(env).iter().map(line).collect();
         let list = place.lock().clone();

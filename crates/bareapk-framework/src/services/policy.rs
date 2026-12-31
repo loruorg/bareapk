@@ -8,6 +8,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::app_ops::app_ops;
 use super::needs::check;
 use super::package::{info, platform};
 use crate::app::InstalledApp;
@@ -17,8 +18,6 @@ use crate::session::Session;
 
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
-/// `AppOpsManager.MODE_ALLOWED`.
-const ALLOWED: i32 = 0;
 
 struct Permissions(Arc<Session>);
 
@@ -89,8 +88,8 @@ impl Permissions {
 
     fn change(&self, env: &Env, package: String, name: String, granted: bool) -> Result<(), Thrown> {
         check(env, &self.0, &[if granted { "GRANT_RUNTIME_PERMISSIONS" } else { "REVOKE_RUNTIME_PERMISSIONS" }])?;
-        self.app(env, &package)?.set_permission(name, granted);
-        permissions_changed(env)
+        self.app(env, &package)?.set_permission(name.clone(), granted);
+        permission_changed(env, &package, &name)
     }
 
     fn flags(&self, env: &Env, package: String, name: String) -> Result<i32, Thrown> {
@@ -108,7 +107,7 @@ impl Permissions {
     ) -> Result<(), Thrown> {
         check(env, &self.0, &KEEPERS[..2])?;
         self.app(env, &package)?.set_permission_flags(&name, mask, values);
-        permissions_changed(env)
+        permission_changed(env, &package, &name)
     }
 }
 
@@ -120,8 +119,9 @@ const KEEPERS: [&str; 3] =
 #[derive(Default)]
 struct Watchers(Mutex<Vec<Arc<Global>>>);
 
-/// Tells those who watch permissions that an app of the process has others now.
-pub(super) fn permissions_changed(env: &Env) -> Result<(), Thrown> {
+/// Tells those who watch permissions and operations that a package has another one now.
+pub(crate) fn permission_changed(env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
+    app_ops(env).permission_changed(env, package, name)?;
     let all = env.vm().extension::<Watchers>().0.lock().clone();
     let uid = env.vm().os().getuid() as i32;
     all.iter().try_for_each(|watcher| env.call(watcher.get(env), "onPermissionsChanged", "(I)V", (uid,)))
@@ -230,41 +230,6 @@ pub(super) fn serial_numbers(env: &Env, context: &Context) -> Result<Ref, Thrown
         .service(context.session.clone())
         .method("getSerial", |s: &S, env: &Env| serial_number(s, env))
         .method("getSerialForPackage", |s: &S, env: &Env| serial_number(s, env))
-        .build(env)
-}
-
-fn noted(env: &Env, op: i32, package: Ref) -> Result<Ref, Thrown> {
-    let text = "(IILjava/lang/String;Ljava/lang/String;)V";
-    env.new_object("android/app/SyncNotedAppOp", text, (ALLOWED, op, Ref::NULL, package))
-}
-
-/// Operations are allowed: a permission that the app lacks was refused before.
-pub(super) fn app_ops(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let note = |_: &(), env: &Env, op: i32, _uid: i32, package: Ref| noted(env, op, package);
-    let start = |_: &(), env: &Env, _token: Ref, op: i32, _uid: i32, package: Ref| noted(env, op, package);
-    let proxy = |_: &(), env: &Env, op: i32| noted(env, op, Ref::NULL);
-    let start_proxy = |_: &(), env: &Env, _token: Ref, op: i32| noted(env, op, Ref::NULL);
-    context
-        .service(())
-        .method("checkOperation", |_: &(), _: &Env| ALLOWED)
-        .method("checkOperationRaw", |_: &(), _: &Env| ALLOWED)
-        .method("checkAudioOperation", |_: &(), _: &Env| ALLOWED)
-        .method("checkPackage", |_: &(), _: &Env| ALLOWED)
-        .method("noteOperation", note)
-        .method("startOperation", start)
-        .method("noteProxyOperation", proxy)
-        .method("startProxyOperation", start_proxy)
-        .method("finishOperation", |_: &(), _: &Env| {})
-        .method("finishProxyOperation", |_: &(), _: &Env| {})
-        .method("shouldCollectNotes", |_: &(), _: &Env| false)
-        .method("extractAsyncOps", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
-        // Nothing changes these while the app runs.
-        .method("startWatchingMode", |_: &(), _: &Env| {})
-        .method("startWatchingModeWithFlags", |_: &(), _: &Env| {})
-        .method("startWatchingAsyncNoted", |_: &(), _: &Env| {})
-        .method("startWatchingActive", |_: &(), _: &Env| {})
-        .method("startWatchingStarted", |_: &(), _: &Env| {})
-        .method("startWatchingNoted", |_: &(), _: &Env| {})
         .build(env)
 }
 

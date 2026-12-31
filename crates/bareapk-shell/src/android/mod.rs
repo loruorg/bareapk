@@ -118,7 +118,8 @@ fn service(env: &mut Env, name: &str, arguments: &[String]) -> Done {
         "device_config" => settings::device_config(env, arguments),
         "notification" => settings::notification(env, arguments),
         // These change what a session does not have: other apps, a status bar, limits for the background.
-        "appops" | "statusbar" | "deviceidle" | "jobscheduler" | "overlay" | "dropbox" | "role"
+        "appops" => settings::app_ops(env, arguments),
+        "statusbar" | "deviceidle" | "jobscheduler" | "overlay" | "dropbox" | "role"
         | "bluetooth_manager" | "power" | "alarm" | "device_policy" | "shortcut" => Ok(0),
         _ => env.fail(20, format!("cmd: Can't find service: {name}")),
     }

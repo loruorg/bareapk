@@ -104,7 +104,9 @@ fn ask(
     let dialog = Dialog { title: &question, yes: Some(&yes), no: Some(&no), ..Dialog::default() };
     ui::dialog(env, activity, &dialog, move |env, answer| {
         for name in &names {
-            crate::session::session(env).app.decide(name, answer == Answer::Yes);
+            let app = crate::session::session(env).app.clone();
+            app.decide(name, answer == Answer::Yes);
+            crate::services::permission_changed(env, app.package(), name)?;
         }
         ask(env, screen.clone(), groups.clone(), all.clone())
     })

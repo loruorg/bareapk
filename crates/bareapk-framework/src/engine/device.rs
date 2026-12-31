@@ -226,6 +226,14 @@ impl Device for App {
         self.runtime().set_setting(table, name, value);
     }
 
+    fn app_op(&self, package: &str, op: &str, mode: Option<&str>) -> Result<String, String> {
+        Device::app_op(&self.runtime(), package, op, mode)
+    }
+
+    fn reset_app_ops(&self, package: Option<&str>) {
+        Device::reset_app_ops(&self.runtime(), package);
+    }
+
     fn features(&self) -> Vec<String> {
         Device::features(&self.runtime())
     }

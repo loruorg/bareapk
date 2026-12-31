@@ -17,6 +17,7 @@ use super::programs::{self, SIGKILL};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
+use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::{input_method, package};
 
@@ -319,6 +320,21 @@ impl Device for Runtime {
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
         super::device::uninstall(self, package)
+    }
+
+    fn app_op(&self, package: &str, op: &str, mode: Option<&str>) -> Result<String, String> {
+        let (package, op, mode) = (package.to_owned(), op.to_owned(), mode.map(str::to_owned));
+        let done = self.on_main(move |env| app_ops(env).command(env, &package, &op, mode.as_deref()));
+        done.map_err(|e| e.message)
+    }
+
+    fn reset_app_ops(&self, package: Option<&str>) {
+        let package = package.map(str::to_owned);
+        // An app that has not started yet has nothing to forget.
+        let _ = self.on_main(move |env| {
+            app_ops(env).reset(package.as_deref());
+            Ok(())
+        });
     }
 
     fn features(&self) -> Vec<String> {
