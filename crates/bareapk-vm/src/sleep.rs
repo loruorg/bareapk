@@ -164,11 +164,8 @@ impl Vm {
         let page = bareapk_mem::page_size();
         let images: Vec<_> =
             images.into_iter().map(|(at, len, _)| (at, (at + len).next_multiple_of(page))).collect();
-        let parts = || {
-            let own = without(self.space().usable_parts(&cold.packed()), &images);
-            without(own, &self.sleep.lent.pages(self))
-        };
-        for place in bareapk_mem::changed_places(&parts()) {
+        let own = || without(self.space().usable_parts(&cold.packed()), &images);
+        for place in bareapk_mem::changed_places(&own()) {
             std::thread::sleep(PAUSE);
             let _turn = locked(&self.sleep.turn);
             if self.sleep.is_asleep() {
@@ -179,7 +176,9 @@ impl Vm {
                 && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
                 && !self.has_helpers()
             {
-                let contents = Contents { parts: parts(), mapped: &[], dead: &[] };
+                // Only now the heap says which arrays are still there.
+                let parts = without(own(), &self.sleep.lent.pages(self));
+                let contents = Contents { parts, mapped: &[], dead: &[] };
                 // SAFETY: as in `pack`. The threads go on after this, and get their pages back from the handler.
                 if let Some((before, after)) = unsafe { cold.pack(&contents, place, || true) } {
                     sizes = (sizes.0 + before, sizes.1 + after);

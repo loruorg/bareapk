@@ -219,7 +219,7 @@ impl Lullaby {
         let (vm, done) = (vm.clone(), is_done.clone());
         let work = move || {
             // The program gets three quarters of the time.
-            let mut pause = Duration::from_millis(5);
+            let (mut pause, mut rounds) = (Duration::from_millis(5), 0);
             while !done.load(Relaxed) {
                 std::thread::sleep(pause);
                 let start = Instant::now();
@@ -227,10 +227,13 @@ impl Lullaby {
                 if let Some((before, after)) = vm.sleep(woken) {
                     assert!(after < before);
                 }
-                // An app that never stops is packed while it works.
-                let (before, after) = vm.pack_in_steps();
-                assert!(after <= before);
-                PACKED.fetch_add(before - after, Relaxed);
+                // An app that never stops is packed while it works. The steps take much longer than a sleep.
+                if rounds % 8 == 7 {
+                    let (before, after) = vm.pack_in_steps();
+                    assert!(after <= before);
+                    PACKED.fetch_add(before - after, Relaxed);
+                }
+                rounds += 1;
                 pause = (start.elapsed() * 3).max(Duration::from_millis(5));
             }
         };
