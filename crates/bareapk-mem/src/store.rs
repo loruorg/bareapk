@@ -62,7 +62,7 @@ fn in_folder<E>(
     let bytes = unpack()?;
     // Another session or thread can do the same at this moment. The second one of a process keeps the bytes in memory.
     let prefix = format!("{plain}-{sum:08x}-");
-    let partial = folder.join(format!("{prefix}{}{PARTIAL}", std::process::id()));
+    let partial = folder.join(format!("{prefix}{}{PARTIAL}", crate::process_id()));
     let write = || {
         std::fs::create_dir_all(folder)?;
         // A session that ended early has left its file. One that still runs loses only the name, and we give that.

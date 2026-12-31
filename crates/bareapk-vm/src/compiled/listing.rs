@@ -16,7 +16,7 @@ pub(crate) struct Listing(Mutex<File>);
 
 impl Listing {
     pub fn new() -> io::Result<Listing> {
-        let path = format!("/tmp/perf-{}.map", std::process::id());
+        let path = format!("/tmp/perf-{}.map", bareapk_mem::process_id());
         // Another process can have had this number before. A new file does not follow a link that somebody has put there.
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),

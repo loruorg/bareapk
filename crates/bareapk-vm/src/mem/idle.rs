@@ -92,8 +92,7 @@ impl Vm {
                 }
             }
         };
-        let thread = std::thread::Builder::new().name("heap".into()).stack_size(256 << 10);
-        if let Err(e) = thread.spawn(work) {
+        if let Err(e) = bareapk_mem::spawn("heap", 256 << 10, work) {
             eprintln!("free memory stays with the program: {e}");
         }
     }

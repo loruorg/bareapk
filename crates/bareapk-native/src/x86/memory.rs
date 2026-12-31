@@ -110,7 +110,7 @@ pub fn write(c: &mut Cpu, p: Place, size: u8, v: u64) {
 /// Runs `f`, which reads and writes `len` bytes at `at`, as one step for all threads that come here. The host has no single
 /// step for such an address.
 pub fn alone<T>(at: u64, len: usize, f: impl FnOnce() -> T) -> T {
-    static ONE: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     // Nobody leaves `f` with the lock: without it, the first access of `f` faults.
     let _one = bareapk_os::fault::probe(at as usize, len, true).ok().map(|()| ONE.lock());
     f()

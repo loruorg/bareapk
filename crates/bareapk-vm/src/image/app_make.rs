@@ -162,7 +162,7 @@ fn add_code(
     key: &Key,
     make: MakeCode<'_>,
 ) -> Result<Option<Digest32>, MakeError> {
-    let own = to.with_extension(format!("{}.code.new", std::process::id()));
+    let own = to.with_extension(format!("{}.code.new", bareapk_mem::process_id()));
     let work = || {
         let Some(name) = make(env, loader, methods, &own, key)? else { return Ok(None) };
         let path = code_of(to, &name.digest);
