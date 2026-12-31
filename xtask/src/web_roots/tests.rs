@@ -21,7 +21,7 @@ fn run(functions: &str, argument: i32, wanted: i32) -> Seen {
             {functions})"#
     );
     let before = wat::parse_str(text).unwrap();
-    let (after, report) = convert(&before, "with_registers").unwrap();
+    let (after, report) = convert(&before, "with_registers", &[]).unwrap();
     wasmparser::Validator::new().validate_all(&after).unwrap();
     assert!(report.changed > 0, "{report:?}");
     assert_eq!(execute(&before, argument).0, wanted, "the program itself is wrong");
@@ -151,8 +151,8 @@ fn others_stay_as_they_are() {
         (func $draws (param i32) (result i32) (i32.mul (local.get 0) (local.get 0)))
         (func $collects (param i32) (result i32) (call $with_registers) (call $draws (local.get 0))))"#;
     let before = wat::parse_str(text).unwrap();
-    let (_, report) = convert(&before, "with_registers").unwrap();
+    let (_, report) = convert(&before, "with_registers", &[]).unwrap();
     assert_eq!((report.functions, report.reaching, report.changed, report.stores), (3, 2, 1, 1));
-    let error = convert(&before, "another").unwrap_err().to_string();
+    let error = convert(&before, "another", &[]).unwrap_err().to_string();
     assert!(error.contains("no function that calls the collector"), "{error}");
 }
