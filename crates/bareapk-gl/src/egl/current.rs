@@ -48,6 +48,13 @@ pub(super) fn uses(surface: &Arc<Surface>) -> bool {
     })
 }
 
+/// Whether this thread draws into a surface now.
+pub(super) fn draws_into(surface: &Arc<Surface>) -> bool {
+    CURRENT.with_borrow(|c| {
+        c.as_ref().and_then(|c| c.draw.1.as_ref()).is_some_and(|own| Arc::ptr_eq(own, surface))
+    })
+}
+
 fn leave(current: Option<Current>) {
     let Some(mut current) = current else { return };
     let slot = current.slot.clone();

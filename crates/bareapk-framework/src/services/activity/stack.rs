@@ -4,6 +4,7 @@
 //! `IActivityClientController`, and the answer to one step starts the next.
 
 mod changes;
+mod density;
 mod home;
 mod infos;
 mod way;

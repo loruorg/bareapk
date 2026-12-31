@@ -6,8 +6,9 @@ import Logo from "./Logo.astro";
 <header>
   <a class="home" href="/" aria-label="BareAPK home"><Logo /><span>BareAPK</span></a>
   <nav aria-label="Main">
-    
-    <a href={site.repo}>GitHub</a>
+    <a href="/docs/install">Docs</a>
+    <a href="/compatibility">Compatibility</a>
+    <a class="more" href={site.repo}>GitHub</a>
   </nav>
 </header>
 
@@ -35,6 +36,30 @@ import Logo from "./Logo.astro";
     font-weight: 600;
     text-decoration-color: transparent;
     transition: text-decoration-color 0.2s;
+  }
+  @media (max-width: 30rem) {
+    .more {
+      display: none;
+    }
+    .home {
+      gap: 0.45rem;
+      font-size: 1.3rem;
+    }
+    nav a {
+      padding: 0.7rem 0.6rem;
+    }
+    nav {
+      margin-right: -0.6rem;
+    }
+  }
+  @media (max-width: 22rem) {
+    nav a {
+      padding: 0.7rem 0.45rem;
+      font-size: 1rem;
+    }
+    nav {
+      margin-right: -0.45rem;
+    }
   }
   nav a:hover {
     text-decoration-color: currentcolor;

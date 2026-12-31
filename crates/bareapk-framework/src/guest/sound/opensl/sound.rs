@@ -12,7 +12,7 @@ use bareapk_media::player::{self, Player};
 use bareapk_native::{Thread, user};
 use parking_lot::Mutex;
 
-use super::super::{mixer, places};
+use super::super::{mixer, places, urgent};
 use super::player::is_prepared;
 use super::transport::{AT_END, PAUSED, RUNNING, STOPPED, Transport};
 use super::{Call, Object, What, addresses, result};
@@ -408,6 +408,7 @@ impl Sound {
         drop(s);
         let object = c.object.clone();
         let run = move |t: &mut Thread| {
+            urgent(t);
             if let What::Sound(sound) = &object.what {
                 sound.run(t);
             }
@@ -469,9 +470,10 @@ impl Sound {
                 continue;
             };
             let part = (size - s.done).min(PART);
-            // A buffer that is not there any more plays as nothing. The lock stays, so that no old sound comes after `Clear`.
-            let written = match user::input(at + s.done as u64, part as u64) {
-                Ok(bytes) => track.write(bytes, Some(Duration::ZERO)),
+            // A buffer that is not there any more plays as nothing. The lock stays, so that no old sound comes after `Clear`. The
+            // bytes come from the app before the track is locked, because its memory may be packed, and the loudspeaker does not wait.
+            let written = match user::read_bytes(at + s.done as u64, part) {
+                Ok(bytes) => track.write(&bytes, Some(Duration::ZERO)),
                 Err(_) => part,
             };
             s.done += written;
@@ -479,7 +481,7 @@ impl Sound {
                 s = self.transport.finish(s, t)?;
             } else if written == 0 {
                 drop(s);
-                track.wait_until_left(track.limit().saturating_sub(1), Duration::from_millis(10));
+                track.wait_until_left(track.reach().saturating_sub(1), Duration::from_millis(10));
                 s = self.transport.state();
             }
         }

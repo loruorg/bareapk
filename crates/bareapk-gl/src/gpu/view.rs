@@ -99,7 +99,7 @@ impl Gpu {
         clear.colors[0] = Some(([0; 4], 15));
         self.clear(&target, &clear);
         let shown = Shown { picture, from: [0.0, 1.0, 1.0, 0.0], alpha: 1.0, opaque, smooth: false };
-        self.tools.show(self, &target, &shown, [-1.0, -1.0, 1.0, 1.0], all);
+        self.tools().show(self, &target, &shown, [-1.0, -1.0, 1.0, 1.0], all);
         v.read(self, see);
     }
 }

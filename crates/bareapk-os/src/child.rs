@@ -183,6 +183,7 @@ impl Os {
             command_line: Mutex::new(own.command_line),
             auxv: Mutex::default(),
             start_stack: AtomicU64::new(0),
+            is_heard: AtomicBool::new(self.is_heard.load(Ordering::Relaxed)),
             crash_log: Mutex::new(None),
             environment: own.environment,
             props: self.props.clone(),

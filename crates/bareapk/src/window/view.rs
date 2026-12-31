@@ -1,6 +1,6 @@
 //! Where the picture of the app is in the window, and which screen the app gets for a window.
 
-use bareapk_control::Display;
+use bareapk_control::{Display, WindowSize};
 
 /// Pixels of an app for each of its own units on a host whose scale is 1.
 const DENSITY: f64 = 160.0;
@@ -27,6 +27,8 @@ pub struct View {
     pub window: (u32, u32),
     /// Pixels of the host for each logical one.
     pub scale: f64,
+    /// The scale that the window will probably have, while it does not know its own. On Wayland it learns it only on the screen.
+    pub hint: Option<f64>,
     /// Larger or smaller contents, as the user wants it.
     pub zoom: f64,
     /// The screen keeps its size and its picture is scaled. Otherwise the screen follows the window.
@@ -82,9 +84,26 @@ impl View {
         if width > height { (short(height, width), height) } else { (width, short(width, height)) }
     }
 
-    /// Dots per inch for a screen that follows the window.
+    /// The screen that an app should have for the window. None when it does not follow it, and without a window.
+    pub fn wish(&self) -> Option<WindowSize> {
+        let (width, height) = self.window;
+        (!self.fixed && width > 0 && height > 0).then(|| self.wish_for(width, height))
+    }
+
+    /// The same for a screen with this size in pixels of the host.
+    pub fn wish_for(&self, width: u32, height: u32) -> WindowSize {
+        let scale = self.hint.unwrap_or(self.scale);
+        let along = |pixels: u32| (f64::from(pixels) * scale / self.scale).round().max(1.0) as u32;
+        WindowSize { width: along(width), height: along(height), density: self.density_at(scale) }
+    }
+
+    /// Dots per inch of the picture that the window shows, also when the app has kept another density than the window wants.
     pub fn density(&self) -> u32 {
-        (DENSITY * self.scale * self.zoom).clamp(*DENSITIES.start(), *DENSITIES.end()).round() as u32
+        (f64::from(self.density_at(self.scale)) * self.ratio()).round() as u32
+    }
+
+    fn density_at(&self, scale: f64) -> u32 {
+        (DENSITY * scale * self.zoom).clamp(*DENSITIES.start(), *DENSITIES.end()).round() as u32
     }
 
     /// Changes the zoom by steps of a tenth. Zero steps go back to the normal size.
@@ -114,7 +133,7 @@ mod tests {
     use super::*;
 
     fn view(window: (u32, u32), screen: (u32, u32)) -> View {
-        View { window, scale: 2.0, zoom: 1.0, fixed: false, screen }
+        View { window, scale: 2.0, hint: None, zoom: 1.0, fixed: false, screen }
     }
 
     #[test]
@@ -123,6 +142,26 @@ mod tests {
         assert_eq!(view.place(), Place { left: 0, top: 0, width: 822, height: 1828 });
         assert_eq!(view.on_screen(10.5, 20.0), (10.5, 20.0));
         assert_eq!(view.density(), 320);
+    }
+
+    #[test]
+    fn an_app_that_keeps_its_density_has_a_scaled_picture() {
+        // From a screen with the scale 1 to one with 2.
+        let view = view((822, 1828), (411, 914));
+        assert_eq!(view.place(), Place { left: 0, top: 0, width: 822, height: 1828 });
+        assert_eq!(view.wish(), Some(WindowSize { width: 822, height: 1828, density: 320 }));
+        assert_eq!((view.density(), view.on_screen(100.0, 50.0)), (160, (50.0, 25.0)));
+    }
+
+    #[test]
+    fn a_window_that_does_not_know_its_scale_takes_the_likely_one() {
+        let mut view = View { scale: 1.0, hint: Some(2.0), ..view((411, 914), (822, 1828)) };
+        let wish = Some(WindowSize { width: 822, height: 1828, density: 320 });
+        assert_eq!(view.wish(), wish);
+        // Then it hears it, and the app needs no change.
+        (view.window, view.scale, view.hint) = ((822, 1828), 2.0, None);
+        assert_eq!(view.wish(), wish);
+        assert_eq!(View { fixed: true, ..view }.wish(), None);
     }
 
     #[test]

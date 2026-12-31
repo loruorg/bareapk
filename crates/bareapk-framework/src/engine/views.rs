@@ -41,32 +41,60 @@ pub(super) fn each_root(env: &Env, each: impl FnMut(Ref) -> Result<(), Thrown>) 
     order.into_iter().filter_map(|i| roots.get(i)).try_for_each(each)
 }
 
+/// The views of all windows that a person sees.
+#[derive(Clone, Default, PartialEq)]
+struct Tree {
+    /// The lowest window first.
+    windows: Vec<ViewNode>,
+    /// The place of the window with the focus.
+    focused: Option<usize>,
+}
+
 /// The views of all windows, the lowest window first.
 pub(super) fn read(runtime: &Runtime) -> Result<Vec<ViewNode>, Failure> {
+    read_tree(runtime).map(|tree| tree.windows)
+}
+
+/// The views of the window with the focus. A toast can lie above it, and so can other windows that take no keys. While no
+/// window has the focus, the highest one counts.
+pub(super) fn read_in_use(runtime: &Runtime) -> Result<Option<ViewNode>, Failure> {
+    let mut tree = read_tree(runtime)?;
+    let place = tree.focused.or_else(|| tree.windows.len().checked_sub(1));
+    Ok(place.map(|place| tree.windows.swap_remove(place)))
+}
+
+fn read_tree(runtime: &Runtime) -> Result<Tree, Failure> {
     let (first, is_told) = runtime.on_main(|env| {
-        let (windows, paints) = tree(env)?;
-        Ok((windows, paints && accessibility(env).read(env)?))
+        let (tree, paints) = tree(env)?;
+        Ok((tree, paints && accessibility(env).read(env)?))
     })?;
-    let (mut windows, end) = (first.clone(), Instant::now() + PATIENCE);
-    while is_told && windows == first && Instant::now() < end {
+    let (mut now, end) = (first.clone(), Instant::now() + PATIENCE);
+    while is_told && now == first && Instant::now() < end {
         std::thread::sleep(PAUSE);
-        windows = runtime.on_main(|env| Ok(tree(env)?.0))?;
+        now = runtime.on_main(|env| Ok(tree(env)?.0))?;
     }
-    Ok(windows)
+    Ok(now)
 }
 
 /// The views, and if there is a surface among them whose content no view describes.
-fn tree(env: &Env) -> Result<(Vec<ViewNode>, bool), Thrown> {
+fn tree(env: &Env) -> Result<(Tree, bool), Thrown> {
     let windows = crate::services::window::windows(env);
-    let (mut out, mut paints) = (Vec::new(), false);
+    let (mut out, mut paints) = (Tree::default(), false);
     each_root(env, |root| {
         if !env.call::<bool>(root, "isShown", "()Z", ())? {
             return Ok(());
         }
         let owner: Ref = env.call(root, "getViewRootImpl", "()Landroid/view/ViewRootImpl;", ())?;
         // Between its removal and its end, a view has no window.
-        if !owner.is_null() && windows.is_seen(env, env.field(owner, "mWindow")?)? {
-            out.push(view(env, root, 0, &mut paints)?);
+        if owner.is_null() {
+            return Ok(());
+        }
+        let window = env.field(owner, "mWindow")?;
+        if windows.is_seen(env, window)? {
+            if windows.has_focus(env, window) {
+                out.focused = Some(out.windows.len());
+            }
+            out.windows.push(view(env, root, 0, &mut paints)?);
         }
         Ok(())
     })?;

@@ -64,6 +64,7 @@ mod system;
 mod tests;
 mod text;
 mod timeline;
+mod trial;
 #[cfg(feature = "pages")]
 mod web;
 #[cfg(not(feature = "pages"))]

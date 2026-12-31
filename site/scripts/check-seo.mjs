@@ -20,6 +20,20 @@ for (const file of files) {
       fail(`dead link ${href}`);
   }
 }
+// The README has the same sentences about apps and numbers as the site.
+const plain = (text) => text.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+const page = plain(readFileSync(join(root, "compatibility.html"), "utf8"));
+const readme = plain(readFileSync("../README.md", "utf8"));
+for (const sentence of [
+  /\d+ of \d+ apps from F-Droid.*? from start to end\./,
+  /On a [^.]*?without a network.*? at rest\./,
+]) {
+  const text = page.match(sentence)?.[0];
+  if (!text) problems.push(`compatibility.html: nothing fits ${sentence}`);
+  else if (!readme.includes(text)) problems.push(`../README.md does not have: ${text}`);
+}
+for (const page of ["llms.txt", "sitemap.xml", "docs/install.md"])
+  if (!existsSync(join(root, page))) problems.push(`${page} is not built`);
 if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);

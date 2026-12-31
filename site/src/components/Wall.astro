@@ -1,0 +1,62 @@
+---
+import { wall } from "../data/shots";
+
+const half = Math.ceil(wall.length / 2);
+const rows = [wall.slice(0, half), wall.slice(half)];
+---
+
+<div class="wall" aria-hidden="true">
+  {
+    rows.map((row) => (
+      <div class="row">
+        {row.map(({ picture }) => <img src={picture.src} width={picture.width} height={picture.height} loading="lazy" decoding="async" alt="" draggable="false" />)}
+      </div>
+    ))
+  }
+</div>
+
+<style>
+  .wall {
+    display: grid;
+    gap: 1.25rem;
+    margin: 0 calc(-1 * var(--gutter));
+    overflow: hidden;
+  }
+  .row {
+    display: flex;
+    gap: 1.25rem;
+    width: max-content;
+  }
+  .row + .row {
+    margin-left: -9rem;
+  }
+  .row img {
+    width: clamp(6.5rem, 10.5vw, 9.4rem);
+    height: auto;
+    border-radius: 0.75rem;
+    background: var(--code);
+  }
+  /* The rows pass each other while the page scrolls. */
+  @media (prefers-reduced-motion: no-preference) {
+    @supports (animation-timeline: view()) {
+      .wall {
+        view-timeline: --wall block;
+      }
+      .row {
+        animation: pass linear both;
+        animation-timeline: --wall;
+      }
+      .row + .row {
+        animation-direction: reverse;
+      }
+      @keyframes pass {
+        from {
+          transform: translate3d(0, 0, 0);
+        }
+        to {
+          transform: translate3d(-42vw, 0, 0);
+        }
+      }
+    }
+  }
+</style>

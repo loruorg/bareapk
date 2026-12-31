@@ -29,9 +29,9 @@ Each operation fills the whole 1080 x 2400 screen on the Ryzen 9 7900X. The numb
 
 | Operation | 1 thread | 8 threads |
 |---|---|---|
-| One colour | 0.14 | 0.08 |
-| Half transparent colour | 0.81 | 0.16 |
-| Colour with the blend mode Multiply | 3.04 | 0.54 |
+| One color | 0.14 | 0.08 |
+| Half transparent color | 0.81 | 0.16 |
+| Color with the blend mode Multiply | 3.04 | 0.54 |
 | Linear gradient | 8.29 | 1.15 |
 | Radial gradient | 8.50 | 1.11 |
 | Bitmap, scaled to the screen | 7.86 | 1.47 |

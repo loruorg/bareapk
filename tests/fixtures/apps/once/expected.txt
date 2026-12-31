@@ -1,0 +1,30 @@
+Once: sharp onCreate 1080x2400 420 411 phone
+> {"request":"fit_window","width":2160,"height":4800,"density":840}
+Once: sharp changed 2160x4800 840 411 phone
+> {"request":"fit_window","width":1080,"height":2400,"density":420}
+Once: sharp changed 1080x2400 420 411 phone
+> {"request":"send","component":".Text"}
+Once: text onCreate 1080x2400 420 411 phone
+> {"request":"fit_window","width":2160,"height":4800,"density":840}
+Once: text onDestroy
+Once: text onCreate 2160x4800 840 411 phone
+> {"request":"fit_window","width":1080,"height":2400,"density":420}
+Once: text onDestroy
+Once: text onCreate 1080x2400 420 411 phone
+> {"request":"key","action":"press","code":4}
+Once: text onDestroy
+> {"request":"send","component":".Once"}
+Once: once onCreate 1080x2400 420 411 phone
+> {"request":"fit_window","width":2160,"height":4800,"density":840}
+> {"request":"fit_window","width":2000,"height":4800,"density":840}
+Once: once changed 1000x2400 420 380 phone
+> {"request":"fit_window","width":1000,"height":2400,"density":210}
+Once: once changed 2000x4800 420 761 tablet
+> {"request":"fit_window","width":1080,"height":2400,"density":420}
+Once: once changed 1080x2400 420 411 phone
+> {"request":"send","component":".Older"}
+Once: older onCreate 1080x2400 420 411 phone
+> {"request":"fit_window","width":2100,"height":2400,"density":420}
+Once: older changed 2100x2400 420 800 tablet
+> {"request":"resize","width":2100,"height":2400,"density":320}
+Once: older onDestroy

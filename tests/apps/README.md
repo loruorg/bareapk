@@ -9,6 +9,7 @@ cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their 
 cargo xtask apps /path/to/apks --start '{"software_graphics":true}'   # OpenGL without the graphics card
 cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script
 cargo xtask apps /path/to/apks --scripts tests/package --only-scripts   # the short scripts that try a release
+cargo xtask apps /path/to/apks tldr glxy --long 130   # no script: the apps work for 130 seconds without a rest
 ```
 
 The program for browsers runs the same scripts in Node. Its platform folder has the program as `bareapk.wasm`:
@@ -98,5 +99,9 @@ Words that only the scripts have:
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
 
 `target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer. With `--go-on`, the views follow each step there.
+
+With `--long`, an app starts without a network and gets a touch when it draws little. It fails when it crashes before the time is over. The line of
+each app has its pictures for one second, the share of the time in which it stood still, and its memory after a third of the time and at the end.
+With `--strict`, more than half of the time without pictures is a failure too, because then the run proves nothing.
 
 A script checks what a phone would show. It fails too when the log has an exception that no `allow` line names.

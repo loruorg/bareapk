@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use super::{Device, Fill, NoDevice};
+use super::{Care, Device, Fill, NoDevice};
 
 /// Opens a loudspeaker, as [`open`](super::open) does.
 pub type Open = fn(u32, Fill) -> Result<Box<dyn Device>, NoDevice>;
@@ -14,7 +14,8 @@ pub fn provide(open: Open) {
     let _ = HOST.set(open);
 }
 
-pub fn open(rate: u32, fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
+/// The threads of a page all have the same priority, and the page itself hides what comes too late, so `Care` has no use here.
+pub fn open(rate: u32, fill: Fill, _: Care) -> Result<Box<dyn Device>, NoDevice> {
     let open = HOST.get().ok_or_else(|| NoDevice("the host gives none".into()))?;
     open(rate, fill)
 }

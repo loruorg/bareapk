@@ -16,6 +16,7 @@ use crate::class::dexfile::DexFile;
 use crate::class::loader::{BootPath, Loader, hash_of};
 use crate::class::{Class, Method};
 use crate::compiled::ahead::{Digest32, Part};
+use crate::mem::check::references;
 use crate::mem::mark::object_size;
 use crate::mem::space::{APP_OBJECTS, Fixed};
 use crate::object::Ref;
@@ -216,6 +217,10 @@ fn roots_of(vm: &Vm, own: &[&'static Class], others: &[&'static Class]) -> Resul
         return Err(MakeError::Native(format!("a {} lies in two blocks of the heap", vm.class_at(o).name())));
     }
     let objects_end = vm.heap().app_part_end();
+    if let Some((from, to)) = stray(vm, own, objects_end) {
+        let text = format!("{from} names a {to} that sessions do not have");
+        return Err(MakeError::Native(text));
+    }
     let starts = vm.heap().app_part_starts(objects_end);
     let classes = own.iter().map(|c| At::of(Some(*c))).collect();
     let by_name = table::rows(own.iter().map(|c| (hash_of(c.desc()), c.id)));
@@ -229,6 +234,22 @@ fn roots_of(vm: &Vm, own: &[&'static Class], others: &[&'static Class]) -> Resul
         objects_end,
         files_end: space.files_end(),
     })
+}
+
+/// A class or an object of the image that names an object outside of it, and the class of that one. The collector of each
+/// session would follow the reference to memory that has something else.
+fn stray(vm: &Vm, own: &[&'static Class], end: u32) -> Option<(String, String)> {
+    let large = vm.heap().ahead_large();
+    let is_there = |o: u32| o == 0 || vm.space().is_object_in_image(o) || large.iter().any(|l| l[0] == o);
+    let name = |o: u32| vm.class_at(o).name();
+    if let Some(class) = own.iter().find(|c| !is_there(c.object().offset())) {
+        return Some((class.name(), "java.lang.Class".into()));
+    }
+    let mut found = None;
+    vm.heap().each_object_between(APP_OBJECTS, end, |o| {
+        found = found.or_else(|| references(vm, o).find(|r| !is_there(*r)).map(|r| (o, r)));
+    });
+    found.map(|(from, to)| (format!("a {}", name(from)), name(to)))
 }
 
 /// The methods in front of `end` that a class has another one for.

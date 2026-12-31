@@ -259,9 +259,11 @@ impl Core {
                     0 => return,
                     percent => percent as f32 / 100.0 / density,
                 };
-                self.when_there(move |_, place| {
+                // At once: an app that scrolls as soon as the page is there must find this scale.
+                let place = self.state.lock().place.clone();
+                if let Some(place) = place {
                     place.send("Emulation.setPageScaleFactor", json!({ "pageScaleFactor": scale }));
-                });
+                }
             }
             "selected" => {
                 let density = self.state.lock().size.density.max(0.1);
