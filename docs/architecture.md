@@ -473,9 +473,15 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
 - A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
   bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
-- Ports of `localhost` are inside of the session, so the browser of the host cannot see them. Its resolver sends these names
-  to a port that `framework/src/web/ports.rs` has open on the host's loopback. That relay reads the `Host` line and connects
-  to the port in the session. It refuses every request for another host.
+- A browser takes its proxy at the start and keeps it, but the network of a device changes. So its proxy is always a relay in this
+  process (`browser/relay.rs`), on a port of the host's loopback that wants a password. The relay connects to servers directly or
+  through the proxy of the device (`browser/way.rs`), and a change of the network cuts all connections of the old way before the
+  controller hears that it is done. The arguments of the browser close the ways around the relay: UDP, its own names, connections in
+  advance. It hears no reason for a failure from a proxy, so the relay remembers it for `onReceivedError`.
+- Ports of `localhost` are inside of the session, so the browser of the host cannot see them. The relay connects to them through
+  `framework/src/web/ports.rs`.
+- The sockets of the app follow the same rule in `bareapk-os` (`net/change.rs`): `set_network_policy` waits for what is leaving the
+  session at that moment, and then ends every connection to the outside.
 - Requests of service workers have no page. They come through a function of the host (`Host::set_service_load`), and
   `ServiceWorkerClient` answers them.
 - Without a browser, the small engine shows every page as well as it can and says so in the log.
