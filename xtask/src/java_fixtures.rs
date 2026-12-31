@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Options for the JVM, so that both sides have the same surroundings.
-const JVM_OPTIONS: [&str; 7] = [
+const JVM_OPTIONS: [&str; 8] = [
     "-Duser.language=en",
     "-Duser.country=US",
     "-Duser.timezone=UTC",
@@ -22,6 +22,8 @@ const JVM_OPTIONS: [&str; 7] = [
     "-Dstdout.encoding=UTF-8",
     "-Dline.separator=\n",
     "-Xss2m",
+    // Some programs fill the heap.
+    "-Xmx256m",
 ];
 
 pub(crate) struct Tools {

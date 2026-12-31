@@ -21,6 +21,9 @@ pub(super) enum Bio {
 pub(super) struct Network {
     pub input: Vec<u8>,
     pub output: Vec<u8>,
+    /// Session tickets of a server that has not written yet. They go out in front of its first data.
+    pub tickets: Vec<u8>,
+    pub has_written: bool,
 }
 
 const STREAM: &str = "com/android/org/conscrypt/OpenSSLBIOInputStream";

@@ -212,7 +212,7 @@ pub fn connect(site: u64, to: u64) {
     let distance = to.wrapping_sub(site + 4) as i64;
     // Another piece of code memory may be too far away. Then the jump stays as it is.
     if let Ok(d) = i32::try_from(distance) {
-        // SAFETY: the site is the aligned distance of a jump in code memory, which lives as long as the process.
+        // SAFETY: the site is the aligned distance of a jump in code memory, which lives as long as the translations.
         unsafe { AtomicI32::from_ptr(site as usize as *mut i32) }.store(d, Ordering::Release);
     }
 }

@@ -244,6 +244,22 @@ impl Runtime {
         })
     }
 
+    /// True if the app got its classes from its image.
+    pub fn has_app_image(&self) -> bool {
+        self.vm.has_app_image()
+    }
+
+    /// Writes down which pages of files the session has, for the next start of the app, see
+    /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
+    pub fn keep_pages(&self) -> std::io::Result<()> {
+        // A session that has rested has given most pages back, so it does not know what a start needs.
+        if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
+            return Ok(());
+        }
+        let _awake = self.vm.attach("prepare", true)?;
+        self.vm.keep_pages()
+    }
+
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
     pub fn threads(&self) -> String {
         self.vm.describe_threads()

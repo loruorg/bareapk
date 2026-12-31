@@ -41,6 +41,9 @@ pub(super) fn read_file(os: &Os, path: &str) -> bareapk_os::Result<Vec<u8>> {
     read.map(|()| data)
 }
 
+/// The calls that end with `Socket closed` when another thread closes the descriptor.
+const OF_SOCKETS: [&str; 6] = ["accept", "connect", "sendto", "recvfrom", "sendmsg", "recvmsg"];
+
 impl Env {
     /// Throws `android.system.ErrnoException` for a failed call of Linux.
     pub fn throw_errno(&self, function: &str, error: Errno) -> Thrown {
@@ -91,9 +94,12 @@ impl Env {
                 Ok(v) => return Ok(v),
                 Err(Errno::EINTR) => {
                     if !fd.is_null() && self.descriptor(fd)? == -1 {
-                        return Err(
+                        let is_of_socket = OF_SOCKETS.contains(&name);
+                        return Err(if is_of_socket {
+                            self.throw("java/net/SocketException", "Socket closed")
+                        } else {
                             self.throw("java/io/InterruptedIOException", &format!("{name} interrupted"))
-                        );
+                        });
                     }
                 }
                 Err(e) => return Err(self.throw_errno(name, e)),

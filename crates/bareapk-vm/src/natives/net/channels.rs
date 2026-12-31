@@ -24,6 +24,24 @@ fn throw_socket(env: &Env, e: Errno) -> Thrown {
     env.throw(class, e.message())
 }
 
+/// Waits for a socket of a stream. If another thread closes it meanwhile, the exception says so. Programs know a lost connection
+/// by the class and the text.
+fn stream_call<T>(
+    env: &Env,
+    fd: Ref,
+    mut call: impl FnMut(&bareapk_os::Os) -> bareapk_os::Result<T>,
+) -> Result<T, Thrown> {
+    loop {
+        return match env.blocking(|| call(env.vm().os())) {
+            Ok(v) => Ok(v),
+            Err(Errno::EINTR) if env.descriptor(fd)? != -1 => continue,
+            Err(Errno::EINTR | Errno::EBADF) => Err(env.throw("java/net/SocketException", "Socket closed")),
+            Err(Errno::ECONNRESET) => Err(env.throw("sun/net/ConnectionResetException", "Connection reset")),
+            Err(e) => Err(env.throw("java/net/SocketException", e.message())),
+        };
+    }
+}
+
 /// A call that ends at once.
 fn now<T>(
     env: &Env,
@@ -316,17 +334,16 @@ fn streams(reg: &mut Registry) {
         |env: &Env, _: Ref, fd: Ref, to: Ref, at: i32, n: i32, ms: i32| {
             let number = env.descriptor(fd)?;
             if ms > 0 {
-                match poll_one(env, number, POLLIN as i32, ms.into()) {
-                    Ok(0) => return Err(env.throw("java/net/SocketTimeoutException", "Read timed out")),
-                    Ok(_) => {}
-                    Err(e) => return Err(throw_socket(env, e)),
+                let mut entry = [PollFd { fd: number, events: POLLIN as i16, revents: 0 }];
+                if stream_call(env, fd, |os| os.poll(&mut entry, wait(ms.into())))? == 0 {
+                    return Err(env.throw("java/net/SocketTimeoutException", "Read timed out"));
                 }
             }
-            let mut data = vec![0; n.max(0) as usize];
-            let got = env.blocking(|| env.vm().os().recvfrom(number, &mut data, 0));
-            let got = got.map_err(|e| throw_socket(env, e))?.0;
-            env.array_range::<i8>(to, at, got as i32)?.write(0, bytemuck::cast_slice(&data[..got]));
-            Ok::<_, Thrown>(got as i32)
+            let place = env.bytes_place(to, at, n)?;
+            // SAFETY: the array has these bytes, and it does not move. Java code that uses them meanwhile sees any of them, as on
+            // a phone.
+            let data = unsafe { std::slice::from_raw_parts_mut(place, n.max(0) as usize) };
+            Ok::<_, Thrown>(stream_call(env, fd, |os| os.recvfrom(number, data, 0))?.0 as i32)
         },
     );
     reg.class("java/net/SocketOutputStream").method(
@@ -338,8 +355,7 @@ fn streams(reg: &mut Registry) {
             env.array_range::<i8>(from, at, n)?.read(0, bytemuck::cast_slice_mut(&mut data));
             let mut rest = &data[..];
             while !rest.is_empty() {
-                let sent = env.blocking(|| env.vm().os().sendto(number, rest, MSG_NOSIGNAL, None));
-                rest = &rest[sent.map_err(|e| throw_socket(env, e))?..];
+                rest = &rest[stream_call(env, fd, |os| os.sendto(number, rest, MSG_NOSIGNAL, None))?..];
             }
             Ok::<_, Thrown>(())
         },
