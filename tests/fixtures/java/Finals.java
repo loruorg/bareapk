@@ -24,7 +24,8 @@ public class Finals {
         System.out.println(make());
         // A few can stay, because an old word somewhere looks like their address.
         for (int i = 0; i < 1000 && done.get() < COUNT - 100; i++) {
-            System.gc();
+            // `System.gc` waits for a call of `runFinalization` on Android.
+            Runtime.getRuntime().gc();
             Thread.sleep(10);
         }
         int count = done.get();
