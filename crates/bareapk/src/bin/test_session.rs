@@ -1,6 +1,7 @@
 //! A session with a small built-in app, for tests of the control layer and of the language bindings.
 //!
-//! The app has a title, a text field and a button that counts its taps. It needs no platform folder and reads no APK.
+//! The app has a title, a text field and a button that counts its taps. It needs no platform folder and reads no APK. With the
+//! file name `keeps.apk` it keeps its density while it runs.
 
 use std::{
     process::ExitCode,
@@ -37,12 +38,19 @@ struct State {
 const TITLE: Bounds = Bounds { left: 40, top: 40, right: 680, bottom: 140 };
 const FIELD: Bounds = Bounds { left: 40, top: 200, right: 680, bottom: 300 };
 const BUTTON: Bounds = Bounds { left: 40, top: 360, right: 680, bottom: 480 };
+/// The name of an app that would be made again for another density.
+const KEEPS: &str = "keeps";
 const LINE: Bounds = Bounds { left: 40, top: 700, right: 680, bottom: 760 };
 
-fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
+fn start(mut options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
     if options.apks[0].extension().is_none_or(|kind| kind != "apk") {
         return Err(Failure::new(FailureKind::InvalidRequest, "the file is not an APK"));
     }
+    if let Some(window) = host.window() {
+        let display = &mut options.display;
+        (display.width, display.height, display.density) = (window.width, window.height, window.density);
+    }
+    let density = options.display.density;
     let state = State {
         options,
         taps: 0,
@@ -59,6 +67,7 @@ fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn E
     app.host.event(Event::Started { package: "com.bareapk.test".into() });
     app.host.event(Event::Activity { name: "com.bareapk.test.MainActivity".into() });
     app.log("started");
+    app.log(&format!("density {density}"));
     app.draw();
     app.host.event(Event::FirstFrame { after_ms: 0 });
     Ok(app)
@@ -84,6 +93,27 @@ impl TestApp {
         };
         self.state().log.push(line.clone());
         self.host.event(Event::Log(line));
+    }
+
+    fn resize(&self, width: u32, height: u32, density: u32) {
+        let before = {
+            let display = &mut self.state().options.display;
+            let before = display.density;
+            (display.width, display.height, display.density) = (width, height, density);
+            before
+        };
+        if before != density {
+            self.log(&format!("density {density}"));
+        }
+        self.host.event(Event::Resized { width, height });
+        self.draw();
+    }
+
+    /// The density that this app has for a window that wants another one.
+    fn density_for(&self, wanted: u32) -> u32 {
+        let state = self.state();
+        let keeps = state.options.apks[0].file_stem().is_some_and(|name| name == KEEPS);
+        if keeps { state.options.display.density } else { wanted }
     }
 
     fn picture(&self) -> (u32, u32, Vec<u8>) {
@@ -221,12 +251,12 @@ impl Engine for TestApp {
                 Reply::Done
             }
             Request::Resize { width, height, density } => {
-                {
-                    let display = &mut self.state().options.display;
-                    (display.width, display.height, display.density) = (width, height, density);
-                }
-                self.host.event(Event::Resized { width, height });
-                self.draw();
+                self.resize(width, height, density);
+                Reply::Done
+            }
+            Request::FitWindow { width, height, density } => {
+                let own = self.density_for(density);
+                self.resize(width * own / density, height * own / density, own);
                 Reply::Done
             }
             Request::Key { .. }

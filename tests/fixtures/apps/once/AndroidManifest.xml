@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An activity that ends its process when it is destroyed, as games with a loop of their own do. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.bareapk.once"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <application android:label="@string/name" android:theme="@style/Bare">
+        <activity
+            android:name=".Sharp"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Without the density. -->
+        <activity
+            android:name=".Once"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:exported="true" />
+        <!-- The list of older games. -->
+        <activity
+            android:name=".Older"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
+            android:exported="true" />
+    </application>
+</manifest>
