@@ -238,6 +238,16 @@ impl Env {
         let is_plain = index < 2;
         let place = self.var_place(handle, var, &given, is_plain)?;
         let rest = &given[coordinates.len()..];
+        if place.letter == b'L'
+            && mode != Mode::Get
+            && let Some(element) = self.class_of_static(place.object).element()
+        {
+            // The new value comes last. The array can be one of a class below that of the handle.
+            let new = Ref::from_raw(rest.last().copied().unwrap_or(0));
+            if !new.is_null() && !self.is_instance(new, element) {
+                return Err(self.throw_store(new.offset(), place.object.offset()));
+            }
+        }
         let size = 1usize << shift_of(place.letter);
         // SAFETY: `var_place` checked that the variable exists, and that it is aligned if this matters.
         let raw = unsafe {
