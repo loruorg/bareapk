@@ -25,6 +25,10 @@ use crate::wait::{Attempt, WaitQueue};
 const FIRST_FREE: u16 = 32_768;
 const FREE: u16 = 28_232;
 
+/// The most bytes that a datagram has room for behind its headers.
+const LONGEST_V4: usize = 65_507;
+const LONGEST_V6: usize = 65_527;
+
 struct Bound {
     at: SocketAddr,
     /// Bound to `::` without IPv4.
@@ -597,6 +601,9 @@ impl Socket for InetSocket {
             },
         };
         if is_inside(to.ip()) {
+            if m.bytes.len() > if to.is_ipv4() { LONGEST_V4 } else { LONGEST_V6 } {
+                return Err(Errno::EMSGSIZE);
+            }
             self.ensure_bound(os, unspecified(self.domain).ip())?;
             let from = match self.end.local() {
                 Some(SockAddr::Inet(a)) if a.ip().is_unspecified() => SocketAddr::new(to.ip(), a.port()),
@@ -605,6 +612,12 @@ impl Socket for InetSocket {
             };
             // Nobody listens: the packet is lost, and the sender does not hear of it.
             let Some(target) = os.net.ports.find(false, to) else { return Ok(m.bytes.len()) };
+            // The same when a connected socket gets it from somebody who is not its partner.
+            if let Some(SockAddr::Inet(partner)) = target.remote()
+                && plain(partner) != plain(from)
+            {
+                return Ok(m.bytes.len());
+            }
             return target.deliver(os, &target.queue, Outgoing { to: None, ..m }, Some(from.into()), wait);
         }
         let Route::Direct(to) = os.net.policy.route(to)? else { return Err(Errno::ENETUNREACH) };

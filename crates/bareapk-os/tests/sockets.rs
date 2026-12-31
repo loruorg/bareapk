@@ -238,6 +238,14 @@ fn udp_inside_the_session() {
     s.connect(b, &from).unwrap();
     s.write(b, b"pong!").unwrap();
     assert_eq!(s.recvfrom(a, &mut buf[..2], MSG_TRUNC).unwrap().0, 5);
+    // A connected socket hears only its partner.
+    let c = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    assert_eq!(s.sendto(c, b"stranger", 0, Some(&to)).unwrap(), 8);
+    assert_eq!(s.recvfrom(b, &mut buf, MSG_DONTWAIT).unwrap_err(), Errno::EAGAIN);
+    assert_eq!(s.sendto(a, b"friend", 0, Some(&to)).unwrap(), 6);
+    assert_eq!(s.recvfrom(b, &mut buf, 0).unwrap().0, 6);
+    assert_eq!(s.sendto(a, &[0; 65_508], 0, Some(&to)), Err(Errno::EMSGSIZE));
+    assert_eq!(s.sendto(a, &[0; 65_507], 0, Some(&to)), Ok(65_507));
     assert_eq!(s.sendto(a, b"lost", 0, Some(&inet("127.0.0.1:9"))).unwrap(), 4);
     assert_eq!(s.write(a, b"x"), Err(Errno::EDESTADDRREQ));
 }
