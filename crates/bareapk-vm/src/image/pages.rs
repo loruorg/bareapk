@@ -11,7 +11,7 @@ use super::format::Key;
 use super::key;
 use crate::Vm;
 use crate::mem::present::{self, Page, Program};
-use crate::mem::space::{Area, Source, Space};
+use crate::mem::space::{Area, CELLS_APP, Source, Space};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"pages 1\n";
@@ -273,8 +273,9 @@ impl Vm {
             write(&file, &List { of_program: of_program.clone(), of_range: of_areas(&areas)?, ..list })?;
         }
         if let Some(file) = of_all {
-            // Which DEX files an app needs is its own matter.
-            let areas: Vec<Area> = areas.into_iter().filter(|a| a.of == Source::StartImage).collect();
+            // Which DEX files an app needs is its own matter, and so are the cells of its code.
+            let of_start = |a: &Area| matches!(a.of, Source::StartImage | Source::Memory);
+            let areas: Vec<Area> = areas.into_iter().filter(|a| of_start(a) && a.start < CELLS_APP).collect();
             write(&file, &List { app: App::default(), of_program, of_range: of_areas(&areas)?, ..list })?;
         }
         Ok(())

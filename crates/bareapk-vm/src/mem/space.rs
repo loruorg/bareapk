@@ -95,7 +95,7 @@ pub struct Space {
     mapped: Mutex<Vec<(usize, usize)>>,
     /// Images with a lock that tells makers to leave them.
     held: Mutex<Vec<File>>,
-    /// Mapped files whose pages can come from another thread, and how many of them are in its hands.
+    /// Parts whose pages can come from another thread, and how many of them are in its hands.
     areas: Mutex<(Vec<Area>, usize)>,
     /// The parts of start images.
     images: Mutex<Vec<Mapped>>,
@@ -105,7 +105,7 @@ pub struct Space {
     usable: Mutex<(u32, Vec<(usize, usize)>)>,
 }
 
-/// A mapped file in the range, or a part of it.
+/// A part of the range that has pages before somebody asks for them.
 #[derive(Clone, Copy, Debug)]
 pub struct Area {
     pub start: u32,
@@ -113,7 +113,7 @@ pub struct Area {
     pub of: Source,
 }
 
-/// What a mapped file is.
+/// Where the pages come from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     /// The start image or its machine code.
@@ -121,6 +121,8 @@ pub enum Source {
     /// The same of an app.
     AppImage,
     Dex,
+    /// They are zeros, in a table of which each start uses the same places.
+    Memory,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -203,6 +205,8 @@ impl Space {
             usable: Mutex::default(),
         };
         sections.iter().for_each(|s| space.note_area(s.place, s.length, Source::StartImage));
+        // Cards, marks and the like.
+        space.note_area(HEAP_LIMIT, FILES_START - HEAP_LIMIT, Source::Memory);
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
         }
@@ -268,20 +272,20 @@ impl Space {
         Ok(())
     }
 
-    /// Notes a mapped file for [`new_areas`](Self::new_areas).
+    /// Notes a part for [`new_areas`](Self::new_areas).
     pub fn note_area(&self, start: u32, length: u32, of: Source) {
         let area = Area { start, length, of };
         self.areas.lock().unwrap_or_else(|e| e.into_inner()).0.push(area);
     }
 
-    /// The mapped files that came since the last call.
+    /// The parts that came since the last call.
     pub fn new_areas(&self) -> Vec<Area> {
         let mut noted = self.areas.lock().unwrap_or_else(|e| e.into_inner());
         let (areas, known) = &mut *noted;
         areas[std::mem::replace(known, areas.len())..].to_vec()
     }
 
-    /// All mapped files.
+    /// All parts.
     pub fn areas(&self) -> Vec<Area> {
         self.areas.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }

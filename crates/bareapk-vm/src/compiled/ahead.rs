@@ -340,6 +340,7 @@ impl Vm {
                 self.space().note_area(part.code().start, head.contents as u32, part.source());
                 if cells > 0 {
                     sys::commit(self.space().at(part.cells().start), cells)?;
+                    self.space().note_area(part.cells().start, cells as u32, Source::Memory);
                     self.space().note_change();
                 }
                 Ok::<_, std::io::Error>(())
