@@ -1,6 +1,6 @@
 {
   "name": "@bareapk/bareapk",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Run and automate Android apps on macOS, Windows and Linux without an emulator.",
   "keywords": ["android", "apk", "automation", "testing", "emulator", "mcp"],
   "homepage": "https://bareapk.com",
