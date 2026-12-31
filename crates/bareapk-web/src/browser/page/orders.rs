@@ -134,7 +134,11 @@ impl Page for Core {
     }
 
     fn set_size(&self, size: Size) {
-        let is_new = std::mem::replace(&mut self.state.lock().size, size) != size;
+        let is_new = {
+            let mut state = self.state.lock();
+            state.old_sizes = 0;
+            std::mem::replace(&mut state.size, size) != size
+        };
         if is_new {
             self.when_there(|me, place| {
                 me.apply_size(place);

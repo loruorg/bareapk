@@ -9,7 +9,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use bareapk_control::{
@@ -73,12 +73,11 @@ fn failed(action: &str, error: impl std::fmt::Display) -> Failure {
 impl Process {
     pub fn start(program: &Path, options: SessionOptions) -> Result<Self> {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
-        let name =
-            format!("bareapk-{}-{}.frames", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
-        let frames_path = std::env::temp_dir().join(name);
+        let name = format!("bareapk-{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
         let pixels = options.display.width.saturating_mul(options.display.height).max(FRAME_PIXELS);
-        let frames = FrameBuffer::create(&frames_path, pixels, 1)
-            .map_err(|error| failed("make the screen file", error))?;
+        let frames = FrameBuffer::share(&name, pixels, 1)
+            .map_err(|error| failed("make room for the pictures of the screen", error))?;
+        let frames_path = frames.path().to_owned();
 
         let mut command = Command::new(program);
         command.arg("session").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -91,6 +90,10 @@ impl Process {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
         }
+        let browser = Leftover {
+            folder: bareapk_framework::browser_folder(&options.profile),
+            since: SystemTime::now(),
+        };
         let mut child = command.spawn().map_err(|error| {
             let _ = std::fs::remove_file(&frames_path);
             Failure::new(FailureKind::NotFound, format!("cannot start `{}`: {error}", program.display()))
@@ -116,12 +119,18 @@ impl Process {
             frames: Some(frames),
             frames_path: frames_path.clone(),
         };
-        process.write(&FromController::Start { options: Box::new(options), frames: Some(frames_path) })?;
+        let order = FromController::Start { options: Box::new(options), frames: Some(frames_path) };
+        if let Err(failure) = process.write(&order) {
+            // Nobody reads, so nobody else says that it is over.
+            finish(&shared);
+            return Err(failure);
+        }
 
         let (ready, started) = mpsc::channel();
         thread::spawn(move || {
             read(receiver, &shared, &ready);
             let _ = collector.join();
+            browser.end();
             finish(&shared);
         });
         match started.recv() {
@@ -132,7 +141,8 @@ impl Process {
                 return Err(process.end_failure());
             }
         }
-        // Both sides have mapped the file. Unix forgets its name now, Windows when the app has ended.
+        // Both sides have mapped the file. Unix forgets its name now, Windows when the app has ended. One in memory has no name to
+        // forget.
         let _ = std::fs::remove_file(&process.frames_path);
         Ok(process)
     }
@@ -233,14 +243,16 @@ impl Process {
     fn reap(&self, time: Duration) {
         let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
         let end = Instant::now() + time;
-        while Instant::now() < end {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return;
+        while matches!(child.try_wait(), Ok(None)) {
+            if Instant::now() >= end {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        // The thread that reads also ends what the session has left behind.
+        self.wait_within(STOP_TIME);
     }
 
     fn end_failure(&self) -> Failure {
@@ -251,6 +263,18 @@ impl Process {
             Some(ExitReason::Stopped) | None => "the app has ended".to_owned(),
         };
         Failure::new(FailureKind::Ended, text)
+    }
+}
+
+/// The browser of a session that was killed. A session that ends by itself leaves none.
+struct Leftover {
+    folder: PathBuf,
+    since: SystemTime,
+}
+
+impl Leftover {
+    fn end(&self) {
+        bareapk_web::browser::end_leftover(&self.folder, self.since);
     }
 }
 
