@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
+use bareapk_web::browser::Loopback;
 use bareapk_web::page::*;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
-use crate::book::{Session, open};
+use crate::book::{Session, open, open_with};
 
 /// Listens on a port of its own and gives each connection to a function.
 fn listen(serve: impl Fn(TcpStream) + Send + 'static) -> u16 {
@@ -113,9 +114,15 @@ fn forms_redirects_and_downloads() {
         match path {
             "/form" => page(&format!("<title>{} {body}</title>", line.split(' ').next().unwrap_or_default())),
             "/headers" => {
-                page(&format!("<title>{}</title>", if head.contains("X-Own: yes") { "own" } else { "none" }))
+                let app = head.contains("X-Requested-With: com.test.app");
+                page(&format!("<title>{} {app}</title>", head.contains("X-Own: yes")))
             }
             "/away" => http("302 Found", "Location: /form\r\n", ""),
+            "/offer" => http(
+                "200 OK",
+                "X-Auto-Login: realm=com.test&account=a%40b.c&args=x\r\nContent-Type: text/html\r\n",
+                "",
+            ),
             "/app" => http("302 Found", "Location: myapp://code?x=1\r\n", ""),
             "/file" => http(
                 "200 OK",
@@ -128,8 +135,15 @@ fn forms_redirects_and_downloads() {
     let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
     s.page.load(Load::Post { url: url("/form"), body: b"a=1&b=2".to_vec() });
     s.wait("title POST a=1&b=2");
+    s.page.reload();
+    s.wait("resubmit false");
+    s.page.reload();
+    s.wait("resubmit true");
+    s.wait("title POST a=1&b=2");
+    s.page.load(Load::Url { url: url("/offer"), headers: Vec::new() });
+    s.wait("offer com.test Some(\"a@b.c\") x");
     s.page.load(Load::Url { url: url("/headers"), headers: vec![("X-Own".into(), "yes".into())] });
-    s.wait("title own");
+    s.wait("title true true");
     s.page.load(Load::Url { url: url("/away"), headers: Vec::new() });
     s.wait(&format!("asks {} redirect=true taken=false", url("/form")));
     s.wait("title GET");
@@ -140,6 +154,90 @@ fn forms_redirects_and_downloads() {
     s.page.load(Load::Url { url: url("/none"), headers: Vec::new() });
     s.wait(&format!("http 404 {}", url("/none")));
     s.wait("title Nothing");
+}
+
+/// On a computer without free memory, a browser can take long or end at once.
+#[cfg(unix)]
+#[test]
+fn a_bad_start_loses_no_order() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(program) = bareapk_web::browser::find() else { return };
+    let folder = tempfile::tempdir().unwrap();
+    let script = folder.path().join("browser");
+    let text = format!(
+        "#!/bin/sh\nif [ ! -e \"$0.tried\" ]; then touch \"$0.tried\"; exit 1; fi\nsleep 5\nexec '{}' \"$@\"\n",
+        program.path.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Some(mut s) = open_with(|o| o.program = Some(script), |_| {}) else { return };
+    s.book.has_network.store(true, Relaxed);
+    let page = "<title>here</title><body style='background:rgb(10,200,30)'><script>onclick = () => n++; n = App.add()</script>";
+    let port = serve(|_, _, _| http("200 OK", "Content-Type: text/html\r\n", page));
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/one"), headers: Vec::new() });
+    s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/two"), headers: Vec::new() });
+    s.wait("note the browser has ended, so it starts again");
+    s.wait(&format!("started http://127.0.0.1:{port}/two"));
+    s.wait("title here");
+    s.wait(&format!("finished http://127.0.0.1:{port}/two"));
+    s.tap(400.0, 300.0);
+    s.until("n", "1.5");
+    s.until_colour(400, 600, 0xff0a_c81e);
+}
+
+/// Servers of an app are there in a plane too.
+#[test]
+fn the_device_itself_needs_no_network() {
+    struct Way(u16);
+    impl Loopback for Way {
+        fn relay(&self) -> Option<u16> {
+            Some(self.0)
+        }
+        fn is_open(&self, port: u16, _: bool) -> bool {
+            port == 4711
+        }
+    }
+    let Some(mut s) = open_with(|o| o.is_offline = true, |_| {}) else { return };
+    s.book.has_network.store(true, Relaxed);
+    let page = "<script>onload = () => fetch('/more').then(() => document.title = navigator.onLine)</script>";
+    let port = serve(|_, _, _| http("200 OK", "Content-Type: text/html\r\n", page));
+    s.host.set_loopback(Arc::new(Way(port)));
+    s.page.load(Load::Url { url: "http://localhost:4711/".into(), headers: Vec::new() });
+    s.wait("title false");
+    s.page.load(Load::Url { url: "http://localhost:4712/".into(), headers: Vec::new() });
+    s.wait("error http://localhost:4712/ Connect");
+    s.page.load(Load::Url { url: "http://other.test/".into(), headers: Vec::new() });
+    s.wait("error http://other.test/ Offline net::ERR_INTERNET_DISCONNECTED");
+}
+
+#[test]
+fn cookies_of_other_sites_need_a_permission() {
+    for is_allowed in [false, true] {
+        let Some(mut s) = open(|s| s.third_party_cookies = is_allowed) else { return };
+        s.book.has_network.store(true, Relaxed);
+        let port = serve(|line, head, _| {
+            let script = "Content-Type: text/javascript\r\n";
+            match line.split(' ').nth(1).unwrap_or_default() {
+                "/set.js" => {
+                    http("200 OK", &format!("Set-Cookie: a=1; SameSite=None; Secure\r\n{script}"), "")
+                }
+                "/tell.js" => http("200 OK", script, &format!("document.title = {}", head.contains("a=1"))),
+                port => {
+                    // The page is of one site, and its scripts are of the other.
+                    let other = format!("http://localhost:{}", port.trim_start_matches('/'));
+                    let page = format!(
+                        "<script>const load = (name, then) => {{ const script = document.createElement('script');\
+                         script.src = '{other}/' + name; script.onload = then; document.head.append(script) }};\
+                         load('set.js', () => load('tell.js'))</script>"
+                    );
+                    http("200 OK", "Content-Type: text/html\r\n", &page)
+                }
+            }
+        });
+        s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/{port}"), headers: Vec::new() });
+        s.wait(&format!("title {is_allowed}"));
+    }
 }
 
 #[test]
@@ -154,7 +252,10 @@ fn the_embedder_decides_about_certificates() {
     s.book.has_trust.store(true, Relaxed);
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait("certificate");
-    s.wait("title safe");
+    s.wait("started");
+    s.wait("secured Some(322)");
+    s.show("safe");
+    s.wait("secured None");
 }
 
 #[test]
