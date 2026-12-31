@@ -188,6 +188,9 @@ fn programs(app: &mut App) {
     println!("programs: {:.2} ms for each", start.elapsed().as_secs_f64() * 1000.0 / f64::from(COUNT));
 }
 
+/// What draws a scene, and the size of its surface.
+type Scene = (fn(&mut App), (u32, u32));
+
 fn main() {
     let kind = std::env::args().nth(1).unwrap_or_else(|| "card".into());
     let threads = std::env::args().nth(2).and_then(|t| t.parse().ok());
@@ -202,7 +205,7 @@ fn main() {
         let compile = if kind == "slow" { Compile::Never } else { Compile::WhenWorth };
         Arc::new(soft::open(Settings { threads, compile }))
     };
-    let scenes: [(fn(&mut App), (u32, u32)); 4] =
+    let scenes: [Scene; 4] =
         [(programs, SIZE), (sprites, SIZE), (mesh, SIZE), (novel, LARGE)];
     for (scene, (width, height)) in scenes {
         let mut app = App::new(device.clone(), 30, width, height);
