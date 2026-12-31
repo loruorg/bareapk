@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_media::codec::{Colors, Picture as Decoded, Plane as Samples};
-use bareapk_native::user;
 use bareapk_os::Os;
+use bareapk_os::user;
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 

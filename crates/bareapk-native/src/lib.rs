@@ -19,10 +19,10 @@ pub mod program;
 mod signal;
 mod syscall;
 mod thread;
-pub mod user;
 mod x86;
 
 pub use abi::{Abi, Argument, Reader};
+pub use bareapk_os::user;
 pub use hostlib::HostLibrary;
 pub use jni::{Java, Jni, Setup};
 pub use loan::Loan;

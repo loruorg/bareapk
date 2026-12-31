@@ -5,7 +5,11 @@
 #[cfg(target_os = "wasi")]
 mod check;
 #[cfg(target_os = "wasi")]
+mod host;
+#[cfg(target_os = "wasi")]
 mod java;
+#[cfg(target_os = "wasi")]
+mod session;
 
 #[cfg(target_os = "wasi")]
 fn main() -> std::process::ExitCode {
@@ -19,7 +23,8 @@ fn main() -> std::process::ExitCode {
         ["files"] => check::files(),
         ["java", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, false),
         ["harried", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, true),
-        _ => Err("usage: java|harried IMAGE FOLDER CLASS, where FOLDER has the file programs.dex".into()),
+        ["session"] => session::run(),
+        _ => Err("usage: session, files, or java|harried IMAGE FOLDER CLASS with programs.dex in FOLDER".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

@@ -46,6 +46,7 @@ mod shm;
 mod stream;
 mod sysinfo;
 mod usage;
+pub mod user;
 mod wait;
 mod waits;
 
