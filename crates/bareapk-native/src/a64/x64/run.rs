@@ -319,6 +319,11 @@ pub fn fault_in_helper(cpu: &mut Cpu) {
     cpu.nzcv = from_host(cpu.host_flags);
 }
 
+/// A processor of this type always sees new code.
+pub fn sees_new_code(_: usize) -> bool {
+    false
+}
+
 /// Puts the registers of the guest back into the state after a fault at `at` in the code of the region that begins at `entry`.
 pub fn recover(context: &mut Context<'_>, notes: &[u8], entry: u64, at: u32, cpu: &mut Cpu) -> bool {
     let mut from = Reader(notes);
