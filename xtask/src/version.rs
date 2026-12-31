@@ -51,7 +51,10 @@ fn check(root: &Path, version: &str) -> Result<(), String> {
     let mut wrong = Vec::new();
     let manifest = read(&root.join("Cargo.toml"))?;
     let exact = format!("version = \"={version}\"");
-    if manifest.lines().any(|line| line.starts_with("bareapk") && line.contains("version = ") && !line.contains(&exact)) {
+    if manifest
+        .lines()
+        .any(|line| line.starts_with("bareapk") && line.contains("version = ") && !line.contains(&exact))
+    {
         wrong.push("Cargo.toml");
     }
     for (file, before, after) in PLACES {
