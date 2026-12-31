@@ -172,6 +172,8 @@ pub(crate) struct AppImage {
     roots: Option<&'static AppRoots>,
     /// When the file was made. Zero without one.
     date: u64,
+    /// There is a file, but it is not good.
+    is_damaged: bool,
     files: Vec<PlannedFile>,
     /// Where the data of the classes lies or would lie.
     start: u32,
@@ -223,8 +225,9 @@ impl Vm {
         let _ = std::fs::rename(newer(&file), &file);
         let roots = self.map_app_image(&file, &key, start);
         let date = roots.and_then(|_| file.metadata().ok()).map_or(0, |file| pages::date(&file));
-        let _ =
-            self.app_image.set(AppImage { roots, date, files: planned, start, key, state: Mutex::default() });
+        let is_damaged = roots.is_none() && file.exists();
+        let state = Mutex::default();
+        let _ = self.app_image.set(AppImage { roots, date, is_damaged, files: planned, start, key, state });
         self.read_ahead();
     }
 
@@ -286,6 +289,10 @@ impl Vm {
         // Threads that run already go on with it, and nobody asks again.
         self.marks_runs.store(false, Relaxed);
         let file = file_in(folder, &app.key);
+        if app.roots.is_none() && !app.is_damaged && (file.exists() || newer(&file).exists()) {
+            // Another session of the app was faster.
+            return None;
+        }
         let mut early = state.early.clone();
         if app.roots.is_some() && !state.is_used {
             if !state.has_conflict {

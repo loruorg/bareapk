@@ -125,7 +125,7 @@ A session has one allocator on every system, `bareapk_mem::Allocator`. A thread 
 pages go back to the system after 100 ms. Huge pages are off, because a session has many small areas.
 
 Files that nobody changes are opened as `bareapk_mem::MappedFile`, so that all sessions share them. Compressed code and
-tables of an app are unpacked once into the profile and mapped from there. The program on Linux has a fixed place above
+tables of an app are unpacked once into the folder of its made files and mapped from there. The program on Linux has a fixed place above
 4 GB, because the correction of its addresses would cost each session 2 MB.
 
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
@@ -267,7 +267,20 @@ if the app ends meanwhile. The maker writes under another name, reads the file a
 images stay, and older ones as long as a session uses them. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
-An app gets an image too, in its profile (`image/app.rs`). When the app has been quiet for a second
+What sessions make out of the files of an app lies in one folder: unpacked DEX files and libraries, translations, images and
+lists of pages. None of it depends on the data of a profile. So the sessions of all profiles share it (`framework/src/made.rs`),
+and with it the pages in the memory of the computer. The program gives a place for all apps, `apps` in its data folder. The
+folder of an app has a name from the paths, lengths and dates of its APKs. Checksums in an APK do not count, because another
+app could copy them. Each session holds a lock on the folder. One that nobody used for 30 days is removed. Without such a
+place the files are in `app` of the profile, and packages that `adb` puts beside the app always keep theirs in the profile.
+
+Each writer in the folder gives a file its name when it is complete, because sessions of the same app start at the same time.
+
+`AppBuilder::prepare` and `bareapk prepare APK` fill the folder before the first start of an app. They run the app
+without a window and a network, each time in a new profile that is gone afterwards, until `next_start` in the information
+about the session says that the next start has nothing that this one did not have.
+
+An app gets an image too (`image/app.rs`). When the app has been quiet for a second
 after its first picture, or after eight seconds, a session writes a plan: where its DEX files lie in the memory range, and
 which classes, strings and methods it has used. A process with low priority links these classes in a runtime with the start
 image, makes machine code for the methods, and writes the image. All its parts have
@@ -461,7 +474,7 @@ same result, and tests compare them with single instructions and random programs
   predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
-- On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `app/code` of the profile. The
+- On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `code` of the folder of its made files. The
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
   damaged, or belongs to something else, counts as missing. Code that the app has made itself is not kept.

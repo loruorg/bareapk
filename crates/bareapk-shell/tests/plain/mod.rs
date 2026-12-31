@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use bareapk_control::{
-    Failure, FailureKind, LogLevel, LogLine, Orientation, Payload, Reply, Request, SessionInfo, ViewNode,
+    Failure, FailureKind, LogLevel, LogLine, NextStart, Orientation, Payload, Reply, Request, SessionInfo, ViewNode,
 };
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{ActivityState, App, Content, Device, Report, Row, Tests};
@@ -90,6 +90,7 @@ impl Device for Plain {
                 open_ports: vec![],
                 start_image: false,
                 app_image: false,
+                next_start: NextStart::Open,
             }),
             Request::Screenshot { .. } => {
                 return Ok((Reply::Screenshot { width: 2, height: 1 }, vec![9; 8]));

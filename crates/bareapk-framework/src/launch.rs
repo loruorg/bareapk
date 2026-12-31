@@ -16,6 +16,7 @@ use crate::device::Device;
 use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
+use crate::made::Made;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 
@@ -195,7 +196,7 @@ pub(crate) struct Waiting {
     pub intent: Vec<u8>,
 }
 
-/// Where the images of the app are, in the folder of its data.
+/// Where the images of the app are, in the folder of what sessions make out of it.
 fn app_images(app_folder: &Path) -> PathBuf {
     app_folder.join("image")
 }
@@ -214,13 +215,13 @@ pub(crate) fn start(
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
-    let app_folder = options.profile.join("app");
-    bareapk_vm::bring_program_ahead(&app_images(&app_folder));
+    let made = Made::of(&options);
+    bareapk_vm::bring_program_ahead(&app_images(&made.path));
     // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
     let natives = std::thread::Builder::new().name("natives".into()).spawn(registry).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
-    bareapk_mem::keep_unpacked_files_in(app_folder.join("unpacked"));
+    bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
     let app_locales =
@@ -228,7 +229,7 @@ pub(crate) fn start(
     let app_theme = crate::services::power::kept_theme(&options.profile);
     device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
-    let chosen = Chosen::open(&options.apks, &options.profile, &image, &config)?;
+    let chosen = Chosen::open(&options.apks, &made.path, &image, &config)?;
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
@@ -241,7 +242,7 @@ pub(crate) fn start(
     let (give, given) = sync_channel(1);
     let start = Start {
         image: options.image.clone(),
-        app_folder,
+        app_folder: made.path.clone(),
         os: os.clone(),
         natives,
         settings,
@@ -255,6 +256,7 @@ pub(crate) fn start(
         chosen,
         &options.apks,
         &options.profile,
+        made,
         &image,
         &config,
         options.grant_permissions,
