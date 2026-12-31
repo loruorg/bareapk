@@ -1,0 +1,36 @@
+# A fully open-source Tarock program.
+apk si.palcka.tarok_203.apk
+sha256 f956d84eb4801d3779adc5f5c36775c11bc2ac7d37d4f3264412f1e978f0aa15
+
+> start
+> wait_for desc=Offline with bots
+> picture start
+> tap desc=Offline with bots
+> wait_for desc=In three
+> picture kinds
+> tap desc=Customize bots
+> wait {"ms":1000}
+> picture bots
+> press_key back
+> wait {"ms":800}
+> tap desc=In three
+> wait {"ms":4000}
+> picture game
+> tap desc=Onward
+> wait {"ms":4000}
+> picture play
+
+> stop
+> start
+> wait_for desc=In three
+> set_theme light
+> wait {"ms":600}
+> picture light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=In three
+> wait {"ms":600}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=In three
+> wait {"ms":600}
+> picture large

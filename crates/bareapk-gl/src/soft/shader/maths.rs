@@ -13,6 +13,12 @@ fn truth(v: bool) -> u32 {
 }
 
 pub fn one(step: One, a: &Lanes) -> Lanes {
+    any_one(step, a)
+}
+
+/// The same inside of its caller, which can be compiled for more instructions.
+#[inline(always)]
+pub fn any_one(step: One, a: &Lanes) -> Lanes {
     match step {
         One::Not => a.map(|v| !v),
         One::Neg => a.map(|v| v ^ 1 << 31),
@@ -130,6 +136,7 @@ pub fn two(step: Two, a: &Lanes, b: &Lanes) -> Lanes {
 }
 
 /// Sines, or cosines with `quarter` 1. The angle goes to the nearest quarter of a turn, and polynomials do the rest.
+#[inline(always)]
 fn sines(a: &Lanes, quarter: i32) -> Lanes {
     use std::f32::consts::FRAC_2_PI;
     // Pi / 2 in three parts, so that no digits are lost.
@@ -151,6 +158,7 @@ fn sines(a: &Lanes, quarter: i32) -> Lanes {
     out
 }
 
+#[inline(always)]
 fn powers_of_two(a: &Lanes) -> Lanes {
     let mut out = [0; 4];
     for (o, v) in out.iter_mut().zip(a) {
@@ -170,6 +178,7 @@ fn powers_of_two(a: &Lanes) -> Lanes {
     out
 }
 
+#[inline(always)]
 fn logarithms(a: &Lanes) -> Lanes {
     let mut out = [0; 4];
     for (o, v) in out.iter_mut().zip(a) {

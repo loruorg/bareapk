@@ -1,6 +1,8 @@
 # Builds an empire on a map of hexagons.
 apk com.unciv.app_1294.apk
 sha256 8fae52d95841b48274bc7b84a8a10bbec16d427885cbdaeda6127b7494f7daca
+# Android says this about every game whose engine starts for more than a second.
+allow SurfaceSyncGroup
 
 > start
 > pixel {"at":"2248 985 #334c7f","ms":60000}
