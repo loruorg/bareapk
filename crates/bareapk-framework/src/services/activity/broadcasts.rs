@@ -189,12 +189,15 @@ pub(crate) fn check_sender(env: &Env, session: &Session, intent: Ref, is_sticky:
     if is_protected {
         let os = env.vm().os();
         let (pid, uid) = (os.getpid(), os.getuid());
-        let text = format!(
-            "Permission Denial: not allowed to send broadcast {action} from pid={pid}, uid={uid}"
-        );
+        let text =
+            format!("Permission Denial: not allowed to send broadcast {action} from pid={pid}, uid={uid}");
         return Err(env.throw("java/lang/SecurityException", &text));
     }
-    if is_sticky { check_sticky(env, session, "broadcastIntent() requesting a sticky broadcast from") } else { Ok(()) }
+    if is_sticky {
+        check_sticky(env, session, "broadcastIntent() requesting a sticky broadcast from")
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn check_sticky(env: &Env, session: &Session, what: &str) -> Result<(), Thrown> {

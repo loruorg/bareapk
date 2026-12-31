@@ -354,7 +354,8 @@ impl Media {
             "READ_MEDIA_AUDIO",
             "MANAGE_EXTERNAL_STORAGE",
         ];
-        let may = self.is_inside || NAMES.iter().any(|n| self.session.may(&format!("android.permission.{n}")));
+        let may =
+            self.is_inside || NAMES.iter().any(|n| self.session.may(&format!("android.permission.{n}")));
         if may { "1" } else { "owner_package_name IS NOT NULL" }
     }
 

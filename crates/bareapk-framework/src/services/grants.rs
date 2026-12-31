@@ -92,7 +92,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type G = Arc<Grants>;
     context
         .service(grants(env))
-        .method("takePersistableUriPermission", |g: &G, env: &Env, uri: Ref, mode: i32| g.take(env, uri, mode))
+        .method("takePersistableUriPermission", |g: &G, env: &Env, uri: Ref, mode: i32| {
+            g.take(env, uri, mode)
+        })
         .method("releasePersistableUriPermission", |g: &G, env: &Env, uri: Ref, mode: i32| {
             g.release(env, uri, mode)
         })

@@ -142,13 +142,7 @@ impl Extras {
     }
 
     /// Gives the number of the new display.
-    pub fn create(
-        &self,
-        env: &Env,
-        session: &Session,
-        config: Ref,
-        callback: Ref,
-    ) -> Result<i32, Thrown> {
+    pub fn create(&self, env: &Env, session: &Session, config: Ref, callback: Ref) -> Result<i32, Thrown> {
         let int = |name: &str| env.call::<i32>(config, name, "()I", ());
         let mut flags = int("getFlags")?;
         if flags & PUBLIC != 0 {
@@ -168,7 +162,8 @@ impl Extras {
             (TRUSTED, SHOWN_TRUSTED),
         ];
         // All displays are private, unless they are public.
-        let shown = shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
+        let shown =
+            shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
         let extra = Arc::new(Extra {
             id,
             callback: env.global(callback),

@@ -115,10 +115,7 @@ static TABLE: [Needs; 11] = [
     Needs {
         interface: "android/content/pm/IPackageManager",
         who: "",
-        methods: &[(
-            &["PACKAGE_VERIFICATION_AGENT"],
-            &["extendVerificationTimeout", "verifyPendingInstall"],
-        )],
+        methods: &[(&["PACKAGE_VERIFICATION_AGENT"], &["extendVerificationTimeout", "verifyPendingInstall"])],
     },
     Needs {
         interface: "android/hardware/biometrics/IAuthService",
@@ -128,10 +125,7 @@ static TABLE: [Needs; 11] = [
     Needs {
         interface: "android/view/IWindowManager",
         who: "",
-        methods: &[(
-            &["DISABLE_KEYGUARD"],
-            &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"],
-        )],
+        methods: &[(&["DISABLE_KEYGUARD"], &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"])],
     },
 ];
 

@@ -328,9 +328,14 @@ fn info(env: &Env, session: &Session, id: i32) -> Result<Ref, Thrown> {
     ] {
         java::set_known(env, out, name, env.field::<i32>(params, name)?)?;
     }
-    for name in
-        ["appIcon", "appLabel", "appPackageName", "originatingUri", "referrerUri", "whitelistedRestrictedPermissions"]
-    {
+    for name in [
+        "appIcon",
+        "appLabel",
+        "appPackageName",
+        "originatingUri",
+        "referrerUri",
+        "whitelistedRestrictedPermissions",
+    ] {
         java::set_known(env, out, name, env.field::<Ref>(params, name)?)?;
     }
     for name in ["isMultiPackage", "isStaged"] {
@@ -372,8 +377,12 @@ pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
         .method("getMySessions", infos)
         .method("getStagedSessions", |_: &I, env: &Env| java::empty_slice(env))
         .method("abandonSession", |s: &I, env: &Env, id: i32| remove(env, s, id))
-        .method("updateSessionAppIcon", |_: &I, env: &Env, id: i32, icon: Ref| describe(env, id, "appIcon", icon))
-        .method("updateSessionAppLabel", |_: &I, env: &Env, id: i32, label: Ref| describe(env, id, "appLabel", label))
+        .method("updateSessionAppIcon", |_: &I, env: &Env, id: i32, icon: Ref| {
+            describe(env, id, "appIcon", icon)
+        })
+        .method("updateSessionAppLabel", |_: &I, env: &Env, id: i32, label: Ref| {
+            describe(env, id, "appLabel", label)
+        })
         .method("registerCallback", |_: &I, _: &Env| {})
         .method("unregisterCallback", |_: &I, _: &Env| {})
         .build(env)?;

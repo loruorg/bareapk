@@ -889,9 +889,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("removeRotationWatcher", |_: &M, _: &Env| {})
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
-        .method("attachWindowContextToDisplayArea", |m: &M, env: &Env, _token: Ref, _kind: i32, display: i32| {
-            m.configuration(env, display)
-        })
+        .method(
+            "attachWindowContextToDisplayArea",
+            |m: &M, env: &Env, _token: Ref, _kind: i32, display: i32| m.configuration(env, display),
+        )
         .method("attachToDisplayContent", |m: &M, env: &Env, _token: Ref, display: i32| {
             m.configuration(env, display)
         })

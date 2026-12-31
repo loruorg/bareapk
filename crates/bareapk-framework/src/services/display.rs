@@ -136,9 +136,8 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
 
 fn tell(env: &Env, display: i32, event: i32) -> Result<(), Thrown> {
     let all = env.vm().extension::<Listeners>().0.lock().clone();
-    all.iter().try_for_each(|callback| {
-        env.call(callback.get(env), "onDisplayEvent", "(II)V", (display, event))
-    })
+    all.iter()
+        .try_for_each(|callback| env.call(callback.get(env), "onDisplayEvent", "(II)V", (display, event)))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
