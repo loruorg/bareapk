@@ -105,6 +105,10 @@ const count = desk.length;
     }
     .area {
       --k: 0.4;
+      height: calc(720px * var(--k) * 2 + 8.5rem);
+    }
+    .spot {
+      top: calc(var(--row) * (720px * var(--k) + 2rem) + var(--drop) * 1.5rem);
     }
     /* A finger needs one large button more than three small ones. */
     .spot :global(:is(.min, .max)) {

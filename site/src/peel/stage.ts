@@ -5,18 +5,6 @@ import { type Colors, TURNS } from "./strip";
 /** Part of the peel that comes off by itself, so that the visitor sees what the phone is. */
 const PEEK = 0.24;
 
-const NAMES = {
-  body: "--body",
-  screen: "--screen",
-  a: "--a",
-  b: "--b",
-  c: "--c",
-  glyph: "--glyph",
-  inner: "--pith",
-  juice: "--juice",
-  shade: "--shade",
-} as const;
-
 export interface Stage {
   readonly element: HTMLElement;
   readonly peel: Peel;
@@ -60,7 +48,7 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
       },
     };
   };
-  const colors = () => {
+  const colors = (): Colors => {
     const probe = document.createElement("i");
     // A transition would answer with the color before.
     probe.style.transition = "none";
@@ -69,9 +57,19 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
       probe.style.color = `var(${name})`;
       return getComputedStyle(probe).color;
     };
-    const result = Object.fromEntries(Object.entries(NAMES).map(([key, name]) => [key, read(name)]));
+    const result: Colors = {
+      body: read("--body"),
+      screen: read("--screen"),
+      a: read("--a"),
+      b: read("--b"),
+      c: read("--c"),
+      glyph: read("--glyph"),
+      inner: read("--pith"),
+      juice: read("--juice"),
+      shade: read("--shade"),
+    };
     probe.remove();
-    return result as unknown as Colors;
+    return result;
   };
 
   const peel = new Peel(canvas, place());

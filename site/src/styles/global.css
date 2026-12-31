@@ -288,10 +288,6 @@ pre {
   --astro-code-token-punctuation: light-dark(#35584c, #cfe0d9);
   --astro-code-token-link: light-dark(#0f5d8c, #a9d8f5);
 }
-.plain:active,
-nav a:active {
-  opacity: 0.6;
-}
 .plain {
   min-height: 2.75rem;
   padding: 0;
@@ -301,4 +297,7 @@ nav a:active {
   text-decoration: underline;
   text-decoration-thickness: 2px;
   text-underline-offset: 0.25em;
+}
+.plain:active {
+  opacity: 0.6;
 }
