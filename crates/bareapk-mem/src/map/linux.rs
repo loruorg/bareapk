@@ -62,17 +62,6 @@ pub fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usize)) ->
     Some(())
 }
 
-/// Start and length of the pages next to each other that a process has for itself.
-pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
-    let page = crate::pages::page_size();
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    own_pages(&[(start, len)], |_, at| match out.last_mut() {
-        Some((first, len)) if *first + *len == at => *len += page,
-        _ => out.push((at, page)),
-    })?;
-    Some(out)
-}
-
 /// Start and length of the private memory in a range that can be read and written, without code.
 pub fn writable_parts(start: usize, len: usize) -> Vec<(usize, usize)> {
     let text = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();

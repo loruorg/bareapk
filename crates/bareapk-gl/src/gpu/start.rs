@@ -71,12 +71,13 @@ fn backends(wish: Option<&str>) -> Vec<wgpu::Backends> {
     }
 }
 
-/// Opens a real graphics card. None when there is none, or only a program that acts as one.
+/// Opens a real graphics card. None when there is none, or only a program that acts as one. Tests take that too when they name
+/// the system.
 pub fn open(wish: Option<&str>) -> Option<Card> {
-    backends(wish).into_iter().find_map(open_with)
+    backends(wish).into_iter().find_map(|b| open_with(b, wish.is_some()))
 }
 
-fn open_with(backends: wgpu::Backends) -> Option<Card> {
+fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
     descriptor.flags = wgpu::InstanceFlags::empty();
@@ -89,7 +90,7 @@ fn open_with(backends: wgpu::Backends) -> Option<Card> {
     };
     let adapter = wait_for(instance.request_adapter(&options)).ok()?;
     let info = adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu {
+    if info.device_type == wgpu::DeviceType::Cpu && !takes_all {
         return None;
     }
     let there = adapter.features();

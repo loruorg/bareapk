@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::io::Cursor;
+use std::{io::Cursor, time::Duration};
 
 use bareapk::AppPackage;
 
@@ -19,7 +19,8 @@ fn both_ways_give_the_same_icon() {
     const SIZE: u32 = 189;
     // At 420 dpi an adaptive icon has 189 pixels, so that lengths in dp are the same in both.
     let Some(apk) = common::apk("shortcuts") else { return };
-    let Some(common::Session { app, _folder }) = common::start_at("shortcuts", "id=content", 420) else { return };
+    let Some(common::Session { app, _folder }) = common::begin_with(&apk, 420) else { return };
+    app.wait_for_idle(Duration::from_millis(100), Duration::from_secs(30)).unwrap();
     let from_app = pixels(&app.icon(SIZE, None).unwrap());
     let package = AppPackage::inspect(&[apk], Some(SIZE)).unwrap();
     let from_file = pixels(&package.icon.expect("the resources are enough"));

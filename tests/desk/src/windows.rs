@@ -1,0 +1,183 @@
+//! The desktop of Windows. Input goes as messages to one window, so the pointer and the keyboard of the machine do nothing.
+
+use std::iter::once;
+use std::process::Command;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, VK_ESCAPE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, HWND_TOPMOST, IsWindowVisible, PostMessageW,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+};
+
+use crate::{Desk, Picture, Window};
+
+/// In `wparam` of a mouse message: the left button is down.
+const LEFT_IS_DOWN: usize = 1;
+/// In `lparam` of a key message: the key was down before, and now goes up.
+const GOES_UP: isize = 0xc000_0000;
+
+pub struct Desktop;
+
+struct Shown(HWND);
+
+impl Desktop {
+    pub fn open() -> Result<Box<dyn Desk>, String> {
+        // SAFETY: both only take values.
+        let desktop = unsafe {
+            // The process may have made its choice before.
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            OpenInputDesktop(0, 0, DESKTOP_READOBJECTS)
+        };
+        if desktop.is_null() {
+            return Err(format!("this session shows no desktop: {}", std::io::Error::last_os_error()));
+        }
+        // SAFETY: the handle is open, and nobody uses it after this.
+        unsafe { CloseDesktop(desktop) };
+        Ok(Box::new(Self))
+    }
+}
+
+/// A part of the screen, also where a window of another program covers it.
+fn copy((x, y): (i32, i32), (width, height): (i32, i32)) -> Option<Picture> {
+    let size = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let mut bytes = vec![0_u8; size.0 as usize * size.1 as usize * 4];
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Rows from the top.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: each object is used only between its creation and its end, `bytes` has room for all rows of 32 bits for each pixel,
+    // and the functions refuse an object that could not be made.
+    let rows = unsafe {
+        let screen = GetDC(null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let before = SelectObject(memory, bitmap);
+        let copied = BitBlt(memory, 0, 0, width, height, screen, x, y, SRCCOPY);
+        SelectObject(memory, before);
+        let rows = GetDIBits(memory, bitmap, 0, size.1, bytes.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(null_mut(), screen);
+        if copied == 0 { 0 } else { rows }
+    };
+    (rows == height).then(|| Picture::new(size, &bytes, |[b, g, r, _]| [*r, *g, *b]))?
+}
+
+impl Desk for Desktop {
+    fn name(&self) -> &'static str {
+        "Windows"
+    }
+
+    /// There is only one desktop.
+    fn aim(&self, _command: &mut Command) {}
+
+    fn window(&self, title: &str) -> Option<Box<dyn Window + '_>> {
+        let title: Vec<u16> = title.encode_utf16().chain(once(0)).collect();
+        // SAFETY: the title ends with a zero.
+        let window = unsafe { FindWindowW(null(), title.as_ptr()) };
+        // SAFETY: a handle that is not valid gives an answer too.
+        if window.is_null() || unsafe { IsWindowVisible(window) } == 0 {
+            return None;
+        }
+        // SAFETY: it takes only values. Nothing covers the window from now on.
+        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        Some(Box::new(Shown(window)))
+    }
+
+    fn screen(&self) -> Option<Picture> {
+        // SAFETY: it takes only a value.
+        copy((0, 0), unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) })
+    }
+
+    fn tolerance(&self) -> u8 {
+        0
+    }
+}
+
+impl Shown {
+    fn inside(&self) -> Option<(i32, i32)> {
+        let mut inside = RECT::default();
+        // SAFETY: the place for the answer is valid.
+        (unsafe { GetClientRect(self.0, &mut inside) } != 0).then_some((inside.right, inside.bottom))
+    }
+
+    /// A window that is gone gets nothing, and shows itself in the next picture.
+    fn post(&self, message: u32, wparam: usize, lparam: isize) {
+        // SAFETY: these messages have only values.
+        unsafe { PostMessageW(self.0, message, wparam, lparam) };
+    }
+
+    fn key(&self, key: u16) {
+        // SAFETY: it takes only values.
+        let place = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) };
+        let once = 1 | (place as isize) << 16;
+        self.post(WM_KEYDOWN, key.into(), once);
+        self.post(WM_KEYUP, key.into(), once | GOES_UP);
+    }
+}
+
+impl Window for Shown {
+    fn size(&self) -> Option<(u32, u32)> {
+        let (width, height) = self.inside()?;
+        Some((width.try_into().ok()?, height.try_into().ok()?))
+    }
+
+    fn picture(&self) -> Option<Picture> {
+        let mut corner = POINT::default();
+        // SAFETY: the place for the answer is valid.
+        (unsafe { ClientToScreen(self.0, &mut corner) } != 0)
+            .then(|| copy((corner.x, corner.y), self.inside()?))?
+    }
+
+    fn click(&self, x: i32, y: i32) {
+        let at = ((y as isize & 0xffff) << 16) | (x as isize & 0xffff);
+        self.post(WM_MOUSEMOVE, 0, at);
+        self.post(WM_LBUTTONDOWN, LEFT_IS_DOWN, at);
+        self.post(WM_LBUTTONUP, 0, at);
+    }
+
+    fn type_letters(&self, letters: &str) {
+        // The key of a letter has the number of the capital letter in ASCII.
+        letters.bytes().for_each(|letter| self.key(letter.to_ascii_uppercase().into()));
+    }
+
+    fn press_escape(&self) {
+        self.key(VK_ESCAPE);
+    }
+
+    fn resize(&self, width: u32, height: u32) {
+        let mut outside = RECT::default();
+        // SAFETY: the place for the answer is valid.
+        let known = unsafe { GetWindowRect(self.0, &mut outside) } != 0;
+        let Some(inside) = self.inside().filter(|_| known) else { return };
+        let frame = (outside.right - outside.left - inside.0, outside.bottom - outside.top - inside.1);
+        let size = (width as i32 + frame.0, height as i32 + frame.1);
+        // The corner of the screen has room for all of it.
+        // SAFETY: it takes only values.
+        unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, SWP_NOACTIVATE) };
+    }
+
+    fn close(&self) {
+        self.post(WM_CLOSE, 0, 0);
+    }
+}
