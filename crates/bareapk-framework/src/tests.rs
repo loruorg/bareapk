@@ -161,6 +161,34 @@ fn native_methods_fit_the_platform() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Machine code asks for the constants of a class, also when it never uses the class itself.
+#[test]
+fn classes_with_a_native_beginning_can_be_used() {
+    let Some(env) = runtime() else { return };
+    let classes = [
+        "android/hardware/camera2/DngCreator",
+        "android/media/AudioTrack",
+        "android/media/FaceDetector",
+        "android/media/MediaCodec",
+        "android/media/MediaCrypto",
+        "android/media/MediaDescrambler",
+        "android/media/MediaDrm",
+        "android/media/MediaExtractor",
+        "android/media/MediaMetadataRetriever",
+        "android/media/MediaPlayer",
+        "android/media/MediaRecorder",
+        "android/media/MediaSync",
+    ];
+    for name in classes {
+        let begun = env.find_class(name).and_then(|class| env.initialize_class(class));
+        begun.unwrap_or_else(|thrown| panic!("{name}: {}", env.describe(env.catch(thrown))));
+    }
+    assert_eq!(
+        env.static_field::<i32>("android/media/MediaSync", "MEDIASYNC_ERROR_SURFACE_FAIL").unwrap(),
+        2
+    );
+}
+
 #[test]
 fn every_service_can_be_made() {
     let Some(env) = runtime() else { return };
