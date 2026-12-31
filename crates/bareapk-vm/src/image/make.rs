@@ -760,7 +760,8 @@ mod tests {
             std::fs::write(folder.join(name), "").unwrap();
         }
         remove_parts(&folder);
-        let files = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        let files =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
         let mut left: Vec<_> = files.collect();
         left.sort();
         std::fs::remove_dir_all(&folder).unwrap();
