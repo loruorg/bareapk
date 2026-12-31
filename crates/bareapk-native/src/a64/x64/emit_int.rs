@@ -3,6 +3,7 @@
 use super::super::inst::*;
 use super::asm::*;
 use super::emit::{Emit, Kind, Test};
+use crate::abi::Abi;
 
 fn shift_op(s: Shift) -> Sh {
     match s {
@@ -146,7 +147,10 @@ impl Emit<'_> {
                 if rd != 31 {
                     let base = if page { self.pc & !0xfff } else { self.pc };
                     let d = self.target_of(rd, RAX);
-                    self.a.mov_guest(d, base.wrapping_add(offset as u64));
+                    let v = base.wrapping_add(offset as u64);
+                    // The upper half of the program counter is no part of an address of 32 bits.
+                    let is_small = self.runtime.options.guest == Abi::Arm32;
+                    self.a.mov_guest(d, if is_small { v as u32 as u64 } else { v });
                     self.put(rd, d);
                 }
             }

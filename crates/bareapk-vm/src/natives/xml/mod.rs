@@ -42,10 +42,13 @@ fn optional(env: &Env, text: Option<&String>) -> Result<Ref, Thrown> {
     text.map_or(Ok(Ref::NULL), |t| env.new_string(t))
 }
 
-/// The three parts of a name, from the table of literals, because the same names come again and again.
+/// A name from the table of literals. The same names come again and again, and apps compare them with `==`.
+fn shared(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    env.new_string(name).map(|s| env.intern(s))
+}
+
 fn names(env: &Env, n: &Name) -> Result<(Ref, Ref, Ref), Thrown> {
-    let get = |t: &str| env.new_string(t).map(|s| env.intern(s));
-    Ok((get(&n.uri)?, get(&n.local)?, get(&n.whole)?))
+    Ok((shared(env, &n.uri)?, shared(env, &n.local)?, shared(env, &n.whole)?))
 }
 
 fn deliver(env: &Env, this: Ref, event: Event) -> Result<(), Thrown> {
@@ -79,16 +82,16 @@ fn deliver(env: &Env, this: Ref, event: Event) -> Result<(), Thrown> {
             call3("endElement", uri, local, whole)
         }
         Event::StartNamespace { prefix, uri } => {
-            call2("startNamespace", env.new_string(&prefix.unwrap_or_default())?, env.new_string(&uri)?)
+            call2("startNamespace", shared(env, &prefix.unwrap_or_default())?, shared(env, &uri)?)
         }
         Event::EndNamespace(prefix) => {
-            let prefix = env.new_string(&prefix.unwrap_or_default())?;
+            let prefix = shared(env, &prefix.unwrap_or_default())?;
             env.call::<()>(this, "endNamespace", "(Ljava/lang/String;)V", (prefix,))
         }
         Event::StartCdata => env.call::<()>(this, "startCdata", "()V", ()),
         Event::EndCdata => env.call::<()>(this, "endCdata", "()V", ()),
         Event::Instruction { target, data } => {
-            call2("processingInstruction", env.new_string(&target)?, env.new_string(&data)?)
+            call2("processingInstruction", shared(env, &target)?, env.new_string(&data)?)
         }
         Event::StartDtd { name, public, system } => call3(
             "startDtd",
@@ -181,7 +184,7 @@ pub(super) fn register(reg: &mut Registry) {
 fn attributes(reg: &mut Registry) {
     let part = |f: fn(&Name) -> &String| {
         move |env: &Env, _: i64, list: AttributesPeer, i: i32| match list.get(i as usize) {
-            Some(a) => env.new_string(f(&a.name)),
+            Some(a) => shared(env, f(&a.name)),
             None => Ok(Ref::NULL),
         }
     };

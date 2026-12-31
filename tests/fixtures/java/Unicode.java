@@ -4,7 +4,20 @@ import java.util.stream.*;
 
 /** Properties of characters, code points, and text in other scripts. */
 public class Unicode {
-    public static void main(String[] args) {
+    /** Character sets whose bytes depend on what came before. */
+    static void mail() throws Exception {
+        for (String set : new String[] {"ISO-2022-JP", "x-UTF-16LE-BOM", "CESU-8"}) {
+            for (String text : new String[] {"mail", "\u65e5\u672c\u8a9e\u306e\u30e1\u30fc\u30eb a~\\ \u6771\u4eac\n\u5927\u962a", "\u6771", "x\u6771 y"}) {
+                byte[] bytes = text.getBytes(set);
+                StringBuilder hex = new StringBuilder();
+                for (byte b : bytes) hex.append(Integer.toHexString(b & 0xff)).append(' ');
+                System.out.println(set + " " + hex + new String(bytes, set).equals(text));
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        mail();
         int[] samples = {'a', 'Z', '5', ' ', '_', '$', 0, 9, 0xa0, 0xdf, 0x130, 0x131, 0x149, 0x3a3, 0x3c2, 0x5d0, 0x660, 0x6dd, 0x903, 0xe01, 0x1f88, 0x2028, 0x2160, 0x20ac, 0x3042, 0xac00, 0xd800, 0xfeff, 0xfffd, 0x10400, 0x1d400, 0x1f600, 0x20000, 0xe0100, 0x10ffff, 0x378};
         for (int c : samples) System.out.print(Integer.toHexString(c) + ":" + Character.getType(c) + (Character.isLetter(c) ? "L" : "") + (Character.isDigit(c) ? "D" + Character.digit(c, 10) : "") + (Character.isUpperCase(c) ? "U" : "") + (Character.isLowerCase(c) ? "l" : "") + (Character.isTitleCase(c) ? "T" : "") + (Character.isWhitespace(c) ? "W" : "") + (Character.isSpaceChar(c) ? "S" : "") + (Character.isJavaIdentifierStart(c) ? "J" : "") + (Character.isUnicodeIdentifierPart(c) ? "I" : "") + (Character.isMirrored(c) ? "M" : "") + (Character.isIdeographic(c) ? "H" : "") + (Character.isAlphabetic(c) ? "A" : "") + (Character.isISOControl(c) ? "C" : "") + (Character.isDefined(c) ? "" : "!") + "," + Character.getNumericValue(c) + "," + Character.getDirectionality(c) + "," + Integer.toHexString(Character.toUpperCase(c)) + "," + Integer.toHexString(Character.toLowerCase(c)) + "," + Integer.toHexString(Character.toTitleCase(c)) + "," + Character.charCount(c) + " ");
         System.out.println();

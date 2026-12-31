@@ -39,17 +39,17 @@ pub(crate) fn open(options: &Options, natives: &Natives) -> Result<Option<Memory
         key,
         name: Digest32 { digest: c.digest, length: c.length },
     });
-    take(&image, key, options, code).map(Some)
+    take(image, key, options, code).map(Some)
 }
 
 /// Maps the image and the boot files at the places that they had for the maker.
-fn take(image: &ImageFile, key: Key, options: &Options, code: Option<CodeFile>) -> Result<Memory, Refused> {
+fn take(image: ImageFile, key: Key, options: &Options, code: Option<CodeFile>) -> Result<Memory, Refused> {
     let place = |kind, what| image.head.section(kind).ok_or(Refused::Damaged(what));
     let (roots, tables) = (place(Kind::Roots, "the roots")?, place(Kind::Resolved, "the tables")?);
     if (roots.length as usize) < size_of::<Roots>() {
         return Err(Refused::Damaged("the roots"));
     }
-    let space = Arc::new(Space::with_image(options.os.is_small(), Some(image))?);
+    let space = Arc::new(Space::with_image(options.os.is_small(), Some(&image))?);
     space.tables().set_space(&space);
     let files: Vec<(Dex<'static>, String)> =
         open_boot_files(&space, &options.image).map_err(|_| Refused::Old)?;
@@ -63,6 +63,7 @@ fn take(image: &ImageFile, key: Key, options: &Options, code: Option<CodeFile>) 
     if !space.skip_files_to(roots.files_end) {
         return Err(Refused::Damaged("the end of the files"));
     }
+    space.hold(image.file);
     Ok(Memory {
         space,
         files,

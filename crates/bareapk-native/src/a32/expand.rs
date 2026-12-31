@@ -130,6 +130,7 @@ impl Expand {
         match op {
             Op::Data { op, s, rd, rn, b } => self.data(op, s, rd, rn, b),
             Op::Const { rd, v } => self.constant(rd, v),
+            Op::Address { rd, v } => self.address_of(rd, v),
             Op::MoveTop { rd, imm } => self.put(0x72a0_0000 | (imm as u32) << 5 | rd as u32),
             Op::Mem { load, unit, rt, rn, offset, mode } => self.mem(load, unit, rt, rn, offset, mode),
             Op::Dual { load, rt, rt2, rn, offset, mode } => self.dual(load, rt, rt2, rn, offset, mode),
@@ -149,7 +150,7 @@ impl Expand {
             }
             Op::Branch { to, link } => match link {
                 Some(l) => {
-                    self.constant(14, l);
+                    self.address_of(14, l);
                     self.push(Item::Call(to.into(), l.into()));
                 }
                 None => self.push(Item::Goto(to.into())),
@@ -161,7 +162,7 @@ impl Expand {
                         self.put(mov(reg::NEXT, 14));
                         to = reg::NEXT;
                     }
-                    self.constant(14, l);
+                    self.address_of(14, l);
                 }
                 self.push(match link {
                     Some(l) => Item::CallReg(to, l.into()),
@@ -200,12 +201,24 @@ impl Expand {
         words::constant(rd, v, &mut |w| self.put(w));
     }
 
+    /// An address near this instruction. It counts from the instruction, so that the code is right wherever its library lies.
+    pub(super) fn address_of(&mut self, rd: u8, v: u32) {
+        let distance = v.wrapping_sub(self.line.pc);
+        debug_assert!((distance as i32).unsigned_abs() < 1 << 20);
+        // `adr`: the lowest two bits of the distance lie apart from the others.
+        self.put(0x1000_0000 | (distance & 3) << 29 | (distance >> 2 & 0x7_ffff) << 5 | rd as u32);
+        if self.line.then.0 != 0 {
+            // The upper half of the program counter has the conditions of the instructions behind an `IT`.
+            self.put(mov(rd, rd));
+        }
+    }
+
     /// A register with the value of `r`. The program counter is a constant, which goes into `free`.
     pub(super) fn get(&mut self, r: u8, free: u8) -> u8 {
         if r != 15 {
             return r;
         }
-        self.constant(free, self.line.here());
+        self.address_of(free, self.line.here());
         free
     }
 
@@ -495,9 +508,9 @@ impl Expand {
             // Data beside the code. The address counts from a multiple of 4.
             let here = self.line.here() & !3;
             match offset {
-                Offset::Imm(v) => self.constant(T[2], here.wrapping_add(v as u32)),
+                Offset::Imm(v) => self.address_of(T[2], here.wrapping_add(v as u32)),
                 _ => {
-                    self.constant(T[2], here);
+                    self.address_of(T[2], here);
                     self.moved(T[2], T[2], offset);
                 }
             }
@@ -619,7 +632,7 @@ impl Expand {
         let base = self.get(rn, T[2]);
         self.put(words::shifted(ADD, T[2], base, rm, Shift::Lsl, half as u8));
         self.put(mem_index(half as u8, 1, T[2], reg::BASE, T[2]));
-        self.constant(reg::NEXT, self.line.here() | 1);
+        self.address_of(reg::NEXT, self.line.here() | 1);
         self.put(words::shifted(ADD, reg::NEXT, reg::NEXT, T[2], Shift::Lsl, 1));
         self.push(Item::GotoReg(reg::NEXT));
     }

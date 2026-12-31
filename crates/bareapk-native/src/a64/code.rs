@@ -215,10 +215,48 @@ pub struct Code {
     range: std::sync::OnceLock<Option<range::CodeRange>>,
 }
 
-// SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
+// SAFETY: the pointers lead to code memory that lives as long as this value. Writes happen under the lock.
 unsafe impl Send for Code {}
 // SAFETY: as above.
 unsafe impl Sync for Code {}
+
+impl Drop for Code {
+    /// Every thread of the guest holds the process that this belongs to, so none of them runs translated code any more.
+    fn drop(&mut self) {
+        for a in &self.state.get_mut().arenas {
+            #[cfg(target_arch = "x86_64")]
+            if self.range.get().and_then(Option::as_ref).is_some_and(|r| r.contains(a.base)) {
+                // The range goes as a whole.
+                continue;
+            }
+            // SAFETY: nobody runs or changes code there any more, see above.
+            unsafe { release(a.base, ARENA) };
+        }
+    }
+}
+
+/// Gives a mapping back to the system.
+///
+/// # Safety
+/// `p` and `size` are those of a whole mapping of [`code_memory`] or of a range, and nobody uses it any more.
+#[cfg(unix)]
+unsafe fn release(p: *mut u8, size: usize) {
+    bareapk_mem::forget_range(p, size);
+    // SAFETY: as the caller promises.
+    unsafe { libc::munmap(p.cast(), size) };
+}
+
+/// The same for Windows, which knows the size of the mapping itself.
+///
+/// # Safety
+/// As above.
+#[cfg(windows)]
+unsafe fn release(p: *mut u8, size: usize) {
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+    bareapk_mem::forget_range(p, size);
+    // SAFETY: as the caller promises.
+    unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+}
 
 thread_local! {
     /// The state of the guest whose translated code runs in this thread, and the code.

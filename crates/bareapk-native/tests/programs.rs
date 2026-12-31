@@ -5,6 +5,7 @@
 mod session;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use bareapk_native::{Abi, Exit, Process, Start};
@@ -136,7 +137,16 @@ fn run_with(abi: Abi, name: &str, arguments: &[&str], how: How, code: Option<&Pa
         .filter(|l| !l.starts_with("WARNING: linker: "))
         .fold(String::new(), |all, l| all + l + "\n");
     let _ = std::fs::remove_dir_all(dir);
-    Some(Run { output, exit, missing: process.missing(), translations: process.translations() })
+    let run = Run { output, exit, missing: process.missing(), translations: process.translations() };
+    // Code memory and tables go back when nobody holds the process any more. The writer of kept code does it for a moment.
+    let last = Arc::downgrade(&process);
+    drop(process);
+    let begin = Instant::now();
+    while last.strong_count() > 0 {
+        assert!(begin.elapsed().as_secs() < 5, "somebody still holds the process of {name}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Some(run)
 }
 
 fn compare(name: &str, exit: Exit) {
@@ -366,6 +376,7 @@ macro_rules! kept_tests {
 }
 
 kept_tests!(kept_arm64, Abi::Arm64);
+kept_tests!(kept_arm32, Abi::Arm32);
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]

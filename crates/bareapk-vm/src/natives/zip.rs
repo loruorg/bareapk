@@ -9,6 +9,9 @@ use crate::hash::NameHasher;
 pub(crate) enum ZipError {
     NoEnd,
     Directory,
+    /// Programs that read the list in another way could see another entry.
+    Twice,
+    Name,
     Entry,
     Method,
     Data,
@@ -19,6 +22,8 @@ impl std::fmt::Display for ZipError {
         f.write_str(match self {
             ZipError::NoEnd => "Invalid file",
             ZipError::Directory => "Invalid CEN header",
+            ZipError::Twice => "Invalid CEN header (duplicate entry name)",
+            ZipError::Name => "Invalid CEN header (NUL in entry name)",
             ZipError::Entry => "Invalid LOC header (bad signature)",
             ZipError::Method => "Unsupported compression method",
             ZipError::Data => "Damaged compressed data",
@@ -96,11 +101,15 @@ impl Directory {
         let slots = vec![0; (places.len() * 4 / 3 + 1).next_power_of_two()];
         let mut directory = Directory { start, places, slots, comment: end + 22..data.len() };
         for i in 0..directory.places.len() {
-            let slot = directory.slot(data, directory.entry(data, i).map_or(&[], |e| e.name));
-            // Of two entries with one name, the first counts.
-            if directory.slots[slot] == 0 {
-                directory.slots[slot] = i as u32 + 1;
+            let name = directory.entry(data, i).map_or(&[][..], |e| e.name);
+            if name.contains(&0) {
+                return Err(ZipError::Name);
             }
+            let slot = directory.slot(data, name);
+            if directory.slots[slot] != 0 {
+                return Err(ZipError::Twice);
+            }
+            directory.slots[slot] = i as u32 + 1;
         }
         Ok(directory)
     }
@@ -223,5 +232,36 @@ impl<'a> Entry<'a> {
             }
             rest = &rest[4 + usize::from(len)..];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list of empty entries with these names, without the entries themselves.
+    fn list(names: &[&[u8]]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for name in names {
+            let mut head = [0; HEADER];
+            head[..4].copy_from_slice(b"PK\x01\x02");
+            head[28] = name.len() as u8;
+            data.extend(head);
+            data.extend(*name);
+        }
+        let mut end = [0; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[10] = names.len() as u8;
+        data.extend(end);
+        data
+    }
+
+    #[test]
+    fn a_name_is_there_once_and_whole() {
+        let good = list(&[b"one", b"two", b""]);
+        let directory = Directory::read(&good).unwrap();
+        assert_eq!((directory.len(), directory.find(&good, b"two")), (3, Some(1)));
+        assert_eq!(Directory::read(&list(&[b"one", b"two", b"one"])).err(), Some(ZipError::Twice));
+        assert_eq!(Directory::read(&list(&[b"one\0.dex"])).err(), Some(ZipError::Name));
     }
 }

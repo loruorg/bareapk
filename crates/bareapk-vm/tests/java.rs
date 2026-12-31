@@ -38,6 +38,8 @@ struct Mode {
     is_harried: bool,
     /// The runtime falls asleep all the time.
     is_drowsy: bool,
+    /// If there are names, only these programs run.
+    only: &'static [&'static str],
 }
 
 type Failed = Box<dyn std::error::Error>;
@@ -459,6 +461,13 @@ fn harried() {
     check(&format!("harried, seed {seed}"), &mode);
 }
 
+/// The collector looks at objects while machine code gives them references.
+#[test]
+fn noted() {
+    let only = &["Notes", "ShortLived"];
+    check("noted", &Mode { jit: Some(Jit::default()), is_harried: true, only, ..Mode::default() });
+}
+
 /// A runtime can fall asleep at any moment, and nobody notices.
 #[cfg(target_os = "linux")]
 #[test]
@@ -539,6 +548,7 @@ fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".expected").map(String::from))
         .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
+        .filter(|n| mode.only.is_empty() || mode.only.contains(&n.as_str()))
         .collect();
     names.sort();
     let mut results = run_all(&image, &folder, &names, mode);
