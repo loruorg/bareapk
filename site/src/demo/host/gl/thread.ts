@@ -5,9 +5,6 @@ import type { Kit, Post } from "../shared.ts";
 import type { Call } from "../wasi.ts";
 import { head } from "./shared.ts";
 
-/** Milliseconds for one block. A slow computer can need seconds for a large shader. */
-const PATIENCE = 30_000;
-
 export function glCalls(kit: Kit, post: Post): Record<string, Call> {
   const ports = new Map<number, MessagePort>();
   let words: Int32Array = new Int32Array(kit.memory.buffer);
@@ -40,9 +37,13 @@ export function glCalls(kit: Kit, post: Post): Record<string, Call> {
       return 1;
     },
 
+    /**
+     * Waits without an end: the other side writes answers into the memory of the caller, which must stay as it is until then. When
+     * that side breaks, the page ends the whole program.
+     */
     gl_wait: (block: number): number => {
-      const done = at(block) + head.done;
-      return Atomics.wait(words, done, 0, PATIENCE) === "timed-out" ? 0 : 1;
+      Atomics.wait(words, at(block) + head.done, 0);
+      return 1;
     },
 
     /** The place is in parts of the screen. A picture without a size is hidden. */
