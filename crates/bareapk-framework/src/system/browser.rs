@@ -90,8 +90,14 @@ mod tests {
         let map = "https://www.google.com/maps/";
         assert_eq!(for_host("geo:52.5,13.4"), Some(format!("{map}search/?api=1&query=52.5%2C13.4")));
         assert_eq!(for_host("geo:52.5,13.4,35?z=11"), Some(format!("{map}search/?api=1&query=52.5%2C13.4")));
-        assert_eq!(for_host("geo:0,0?q=Main+Street%201"), Some(format!("{map}search/?api=1&query=Main%20Street%201")));
-        assert_eq!(for_host("google.navigation:q=Rome&mode=w"), Some(format!("{map}dir/?api=1&destination=Rome")));
+        assert_eq!(
+            for_host("geo:0,0?q=Main+Street%201"),
+            Some(format!("{map}search/?api=1&query=Main%20Street%201"))
+        );
+        assert_eq!(
+            for_host("google.navigation:q=Rome&mode=w"),
+            Some(format!("{map}dir/?api=1&destination=Rome"))
+        );
     }
 
     #[test]

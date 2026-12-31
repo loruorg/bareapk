@@ -7,6 +7,7 @@ use bareapk_os::Time;
 use bareapk_os::abi::{CLOCK_REALTIME, CLOCK_THREAD_CPUTIME_ID};
 
 use super::list::{human, user_name};
+use super::processes::processes;
 use crate::io::{Done, Lines, Stop};
 use crate::options::Options;
 use crate::run::Env;

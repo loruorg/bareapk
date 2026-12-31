@@ -126,7 +126,8 @@ impl Clock {
         let next = self.time_of(env, &when)?;
         self.change(env, |list| {
             // A timer can run twice, but one alarm for the same time is enough.
-            let is_same = |e: &Entry| matches!(when, When::Alarm { .. }) && e.when == when && e.label == label;
+            let is_same =
+                |e: &Entry| matches!(when, When::Alarm { .. }) && e.when == when && e.label == label;
             if let Some(old) = list.iter_mut().find(|e| is_same(e)) {
                 (old.next, old.is_silent) = (next, is_silent);
                 return Some(old.clone());

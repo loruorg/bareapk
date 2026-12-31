@@ -338,7 +338,11 @@ impl Senders {
 }
 
 /// Sends a `PendingIntent` with what `fill` puts into its extras.
-pub(crate) fn fire(env: &Env, intent: Ref, fill: impl FnOnce(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
+pub(crate) fn fire(
+    env: &Env,
+    intent: Ref,
+    fill: impl FnOnce(Ref) -> Result<(), Thrown>,
+) -> Result<(), Thrown> {
     let extras = env.new_object("android/content/Intent", "()V", ())?;
     fill(extras)?;
     let types = "()Landroid/app/Application;";

@@ -13,19 +13,18 @@ use crate::tasks::Task;
 
 /// A process of the device. At each time an app has one, which can also belong to another package, such as tests. Each
 /// command that goes on counts as one too.
-struct Process {
-    pid: i32,
+pub(super) struct Process {
+    pub pid: i32,
     uid: u32,
-    name: String,
+    pub name: String,
     /// The name with the arguments.
     line: String,
     task: Option<Arc<Task>>,
 }
 
-fn processes(env: &Env) -> Vec<Process> {
+pub(super) fn processes(env: &Env) -> Vec<Process> {
     let (os, name) = (env.os(), env.os().process_name());
-    let app =
-        Process { pid: os.getpid(), uid: env.device.app().uid, line: name.clone(), name, task: None };
+    let app = Process { pid: os.getpid(), uid: env.device.app().uid, line: name.clone(), name, task: None };
     let tasks = env.device.tasks().list().into_iter().map(|task| Process {
         pid: task.pid,
         uid: task.uid,

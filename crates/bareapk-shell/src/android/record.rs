@@ -109,7 +109,8 @@ pub(super) fn record(env: &mut Env, arguments: &[String]) -> Done {
     };
     let shown = screen::info(env).map(|info| (info.width, info.height));
     let Some((width, height)) = options.value('s').map_or(shown, size) else {
-        return env.fail(2, format!("Invalid size '{}', must be width x height", options.value('s').unwrap_or("")));
+        return env
+            .fail(2, format!("Invalid size '{}', must be width x height", options.value('s').unwrap_or("")));
     };
     // The encoder takes only even sizes.
     let size = FilmSize { width: (width & !1).max(2), height: (height & !1).max(2), bits };

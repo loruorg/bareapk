@@ -9,7 +9,8 @@ use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, App, Content, Device, Executable, Film, FilmSize, Row, Shell, Stopper, Streams, Tasks, User,
+    ActivityState, App, Content, Device, Executable, Film, FilmSize, Row, Shell, Stopper, Streams, Tasks,
+    User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;

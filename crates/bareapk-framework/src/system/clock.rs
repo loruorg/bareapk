@@ -53,7 +53,8 @@ fn flag(env: &Env, intent: Ref, name: &str) -> Result<bool, Thrown> {
 /// The days of the week of an alarm.
 fn days(env: &Env, intent: Ref) -> Result<Vec<i32>, Thrown> {
     let types = "(Ljava/lang/String;)Ljava/util/ArrayList;";
-    let list: Ref = env.call(intent, "getIntegerArrayListExtra", types, (env.new_string(&extra("DAYS"))?,))?;
+    let list: Ref =
+        env.call(intent, "getIntegerArrayListExtra", types, (env.new_string(&extra("DAYS"))?,))?;
     let mut out = Vec::new();
     java::for_each(env, list, |day| {
         out.push(env.call(day, "intValue", "()I", ())?);
@@ -177,14 +178,12 @@ fn show(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let content = ui::column(env, activity)?;
     let screen = Arc::new(env.global(activity));
     let own = screen.clone();
-    let alarm = ui::button(env, activity, "Add alarm", move |env| {
-        choose_time(env, own.get(env), String::new())
-    })?;
+    let alarm =
+        ui::button(env, activity, "Add alarm", move |env| choose_time(env, own.get(env), String::new()))?;
     ui::add(env, content, alarm)?;
     let own = screen.clone();
-    let timer = ui::button(env, activity, "Add timer", move |env| {
-        choose_length(env, own.get(env), String::new())
-    })?;
+    let timer =
+        ui::button(env, activity, "Add timer", move |env| choose_length(env, own.get(env), String::new()))?;
     ui::add(env, content, timer)?;
     let (all, time) = (clock(env).list(), now(env)?);
     if all.is_empty() {
@@ -195,8 +194,7 @@ fn show(env: &Env, activity: Ref) -> Result<(), Thrown> {
         let Some(entry) = all.get(at).cloned() else { return Ok(()) };
         let (title, switch) =
             (describe(&entry, now(env)?), if entry.next.is_some() { "Turn off" } else { "Turn on" });
-        let dialog =
-            Dialog { title: &title, yes: Some(switch), no: Some("Delete"), ..Dialog::default() };
+        let dialog = Dialog { title: &title, yes: Some(switch), no: Some("Delete"), ..Dialog::default() };
         let screen = screen.clone();
         ui::dialog(env, screen.clone().get(env), &dialog, move |env, answer| {
             match answer {
