@@ -28,7 +28,7 @@ bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0" }
 bareapk-jit = { path = "crates/bareapk-jit", version = "0.1.0" }
 bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
 bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
-bareapk-web = { path = "crates/bareapk-web", version = "0.1.0" }
+bareapk-web = { path = "crates/bareapk-web", version = "0.1.0", default-features = false }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 bareapk-desk = { path = "tests/desk" }

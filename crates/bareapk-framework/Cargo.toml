@@ -13,7 +13,9 @@ keywords = ["android", "framework", "binder", "services", "runtime"]
 categories = ["emulators"]
 
 [features]
-default = ["code", "discovery", "gl", "jit", "pages"]
+default = ["browser", "code", "discovery", "gl", "jit"]
+# Web pages in a browser of the computer.
+browser = ["pages", "bareapk-web/browser"]
 # Machine code of apps: libraries and programs.
 code = ["dep:bareapk-native", "gl"]
 # Services on the local network.
@@ -22,7 +24,7 @@ discovery = ["dep:mdns-sd"]
 gl = ["dep:bareapk-gl", "code"]
 # The compiler for Java code. The interpreter runs everything without it.
 jit = ["dep:bareapk-jit"]
-# Web pages.
+# Web pages. Without a browser, the small engine shows them.
 pages = ["dep:bareapk-web"]
 
 [dependencies]

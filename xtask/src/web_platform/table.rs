@@ -1,0 +1,425 @@
+//! Makes `resources.arsc` small: English, one density, and no watches, cars or tablets.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use super::Result;
+
+const STRING_POOL: u16 = 0x0001;
+const TABLE: u16 = 0x0002;
+const PACKAGE: u16 = 0x0200;
+const TYPE: u16 = 0x0201;
+const TYPE_SPEC: u16 = 0x0202;
+
+const NO_ENTRY: u32 = u32::MAX;
+const NO_ENTRY_16: u16 = u16::MAX;
+const SPARSE: u8 = 1;
+const OFFSET_16: u8 = 2;
+const COMPLEX: u16 = 1;
+const COMPACT: u16 = 8;
+/// `Res_value` of a text in the pool of the table.
+const STRING: u8 = 3;
+/// Densities that are none: a picture for each screen, and one that is never scaled.
+const ANY: u16 = 0xfffe;
+const NONE: u16 = 0xffff;
+/// Place of the configuration in the chunk of a type.
+const CONFIG: usize = 20;
+/// From this width on a screen is that of a tablet.
+const TABLET: u16 = 600;
+
+/// A table and the files of its package that it names.
+pub struct Small {
+    pub table: Vec<u8>,
+    pub files: BTreeSet<String>,
+}
+
+fn u16_at(data: &[u8], at: usize) -> Result<u16> {
+    let bytes = data.get(at..at + 2).ok_or_else(|| format!("the table ends before {at}"))?;
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn u32_at(data: &[u8], at: usize) -> Result<u32> {
+    let bytes = data.get(at..at + 4).ok_or_else(|| format!("the table ends before {at}"))?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn put(data: &mut [u8], at: usize, value: u32) {
+    data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// The chunks in a part of the table, each with its kind.
+fn chunks(data: &[u8]) -> Result<Vec<(u16, &[u8])>> {
+    let (mut at, mut out) = (0, Vec::new());
+    while at < data.len() {
+        let len = u32_at(data, at + 4)? as usize;
+        let chunk = data.get(at..at + len).filter(|_| len >= 8).ok_or("a chunk of the table is cut off")?;
+        out.push((u16_at(data, at)?, chunk));
+        at += len;
+    }
+    Ok(out)
+}
+
+/// The entries of a type for one configuration.
+struct Variant {
+    header: Vec<u8>,
+    entry_count: usize,
+    entries: BTreeMap<usize, Vec<u8>>,
+}
+
+impl Variant {
+    fn read(chunk: &[u8]) -> Result<Self> {
+        let (header_len, flags) = (usize::from(u16_at(chunk, 2)?), chunk[9]);
+        let (count, start) = (u32_at(chunk, 12)? as usize, u32_at(chunk, 16)? as usize);
+        let mut places = Vec::new();
+        for n in 0..count {
+            let place = if flags & SPARSE != 0 {
+                let at = header_len + n * 4;
+                Some((usize::from(u16_at(chunk, at)?), usize::from(u16_at(chunk, at + 2)?) * 4))
+            } else if flags & OFFSET_16 != 0 {
+                let offset = u16_at(chunk, header_len + n * 2)?;
+                (offset != NO_ENTRY_16).then_some((n, usize::from(offset) * 4))
+            } else {
+                let offset = u32_at(chunk, header_len + n * 4)?;
+                (offset != NO_ENTRY).then_some((n, offset as usize))
+            };
+            places.extend(place);
+        }
+        let mut entries = BTreeMap::new();
+        for (index, offset) in places {
+            let at = start + offset;
+            let (size, flags) = (usize::from(u16_at(chunk, at)?), u16_at(chunk, at + 2)?);
+            let len = if flags & COMPACT != 0 {
+                8
+            } else if flags & COMPLEX != 0 {
+                size + u32_at(chunk, at + 12)? as usize * 12
+            } else {
+                size + 8
+            };
+            entries.insert(index, chunk.get(at..at + len).ok_or("an entry is cut off")?.to_vec());
+        }
+        let entry_count = if flags & SPARSE != 0 { 0 } else { count };
+        Ok(Self { header: chunk[..header_len].to_vec(), entry_count, entries })
+    }
+
+    fn config(&self) -> &[u8] {
+        &self.header[CONFIG..]
+    }
+
+    fn density(&self) -> u16 {
+        u16_at(self.config(), 14).unwrap_or(0)
+    }
+
+    /// Whether a phone in English can need it.
+    fn fits(&self) -> bool {
+        let config = self.config();
+        let byte = |at: usize| config.get(at).copied().unwrap_or(0);
+        let is_zero = |from: usize, to: usize| (from..to).all(|at| byte(at) == 0);
+        let language =
+            is_zero(8, 12) || (&config[8..10] == b"en" && matches!(&config[10..12], b"\0\0" | b"US"));
+        let (layout, mode) = (byte(28), byte(29));
+        is_zero(4, 8)
+            && language
+            // Another script or variant of the language.
+            && is_zero(36, 48)
+            // Normal and small screens, from left to right.
+            && layout & 0x0f <= 2
+            && layout >> 6 != 2
+            // A device in the hand.
+            && mode & 0x0f <= 1
+            && u16_at(config, 30).unwrap_or(0) < TABLET
+            && u16_at(config, 32).unwrap_or(0) < TABLET
+            // Not a round one.
+            && byte(48) & 3 != 2
+    }
+
+    /// Everything in the configuration but the density.
+    fn others(&self) -> Vec<u8> {
+        let mut config = self.config().to_vec();
+        config[14..16].fill(0);
+        config
+    }
+
+    /// Calls `f` with the place of each text in an entry.
+    fn texts(entry: &[u8], mut f: impl FnMut(usize)) -> Result<()> {
+        let (size, flags) = (usize::from(u16_at(entry, 0)?), u16_at(entry, 2)?);
+        if flags & COMPACT != 0 {
+            if flags >> 8 == u16::from(STRING) {
+                f(4);
+            }
+        } else if flags & COMPLEX != 0 {
+            (size..entry.len()).step_by(12).filter(|at| entry[at + 7] == STRING).for_each(|at| f(at + 8));
+        } else if entry[size + 3] == STRING {
+            f(size + 4);
+        }
+        Ok(())
+    }
+
+    fn write(&self, spec_count: usize, out: &mut Vec<u8>) {
+        let count = self.entry_count.max(spec_count);
+        let (mut offsets, mut body) = (vec![NO_ENTRY; count], Vec::<u8>::new());
+        // Equal values are there once.
+        let mut known: HashMap<&[u8], u32> = HashMap::new();
+        for (index, entry) in &self.entries {
+            offsets[*index] = *known.entry(entry).or_insert_with(|| {
+                let at = body.len() as u32;
+                body.extend(entry);
+                at
+            });
+        }
+        let from = out.len();
+        out.extend(&self.header);
+        let start = (self.header.len() + count * 4) as u32;
+        out[from + 9] = 0;
+        put(out, from + 4, start + body.len() as u32);
+        put(out, from + 12, count as u32);
+        put(out, from + 16, start);
+        out.extend(offsets.iter().flat_map(|offset| offset.to_le_bytes()));
+        out.extend(body);
+    }
+}
+
+/// The texts of the table. Those with styles are the first ones.
+struct Pool<'a> {
+    flags: u32,
+    texts: Vec<&'a [u8]>,
+    styles: Vec<Vec<[u32; 3]>>,
+}
+
+impl<'a> Pool<'a> {
+    fn read(chunk: &'a [u8]) -> Result<Self> {
+        let header = usize::from(u16_at(chunk, 2)?);
+        let field = |at: usize| u32_at(chunk, at).map(|v| v as usize);
+        let (count, style_count, flags) = (field(8)?, field(12)?, u32_at(chunk, 16)?);
+        let (texts_at, styles_at) = (field(20)?, field(24)?);
+        let end = if style_count > 0 { styles_at } else { chunk.len() };
+        let places = (0..count).map(|n| Ok(texts_at + field(header + n * 4)?)).collect::<Result<Vec<_>>>()?;
+        // A text goes on up to the next one.
+        let mut borders: Vec<usize> = places.iter().copied().chain([end]).collect();
+        borders.sort_unstable();
+        borders.dedup();
+        let text = |at: &usize| {
+            let next = borders[borders.partition_point(|border| border <= at).min(borders.len() - 1)];
+            chunk.get(*at..next).ok_or("a text of the table is cut off".into())
+        };
+        let texts = places.iter().map(text).collect::<Result<_>>()?;
+        let mut styles = Vec::new();
+        for n in 0..style_count {
+            let (mut at, mut spans) = (styles_at + field(header + (count + n) * 4)?, Vec::new());
+            while u32_at(chunk, at)? != NO_ENTRY {
+                spans.push([u32_at(chunk, at)?, u32_at(chunk, at + 4)?, u32_at(chunk, at + 8)?]);
+                at += 12;
+            }
+            styles.push(spans);
+        }
+        Ok(Self { flags, texts, styles })
+    }
+
+    /// The text as UTF-8, if it is short.
+    fn short(&self, index: u32) -> Option<String> {
+        const UTF8: u32 = 1 << 8;
+        let raw = *self.texts.get(index as usize)?;
+        if self.flags & UTF8 != 0 {
+            let len = usize::from(*raw.get(1)?);
+            return (raw[0] < 0x80 && len < 0x80)
+                .then(|| String::from_utf8(raw.get(2..2 + len)?.to_vec()).ok())?;
+        }
+        let len = usize::from(u16_at(raw, 0).ok()?);
+        let units = raw.get(2..2 + len * 2)?.as_chunks::<2>().0.iter().map(|unit| u16::from_le_bytes(*unit));
+        String::from_utf16(&units.collect::<Vec<_>>()).ok()
+    }
+
+    /// Writes the texts that are used. The result has the new number of each.
+    fn write(&self, used: &BTreeSet<u32>, out: &mut Vec<u8>) -> HashMap<u32, u32> {
+        const SORTED: u32 = 1;
+        let is_styled = |index: &u32| (*index as usize) < self.styles.len();
+        let tags = used.iter().filter(|i| is_styled(i)).flat_map(|i| &self.styles[*i as usize]).map(|s| s[0]);
+        let all: BTreeSet<u32> = used.iter().copied().chain(tags).collect();
+        let numbers: HashMap<u32, u32> = all.iter().zip(0..).map(|(old, new)| (*old, new)).collect();
+        let styled: Vec<u32> = all.iter().copied().filter(is_styled).collect();
+        let (mut texts, mut styles, mut places) = (Vec::new(), Vec::<u32>::new(), Vec::new());
+        for index in &all {
+            places.push(texts.len() as u32);
+            texts.extend(self.texts[*index as usize]);
+        }
+        texts.resize(texts.len().next_multiple_of(4), 0);
+        for index in &styled {
+            places.push(styles.len() as u32 * 4);
+            styles.extend(self.styles[*index as usize].iter().flat_map(|s| [numbers[&s[0]], s[1], s[2]]));
+            styles.push(NO_ENTRY);
+        }
+        if !styled.is_empty() {
+            styles.extend([NO_ENTRY; 2]);
+        }
+        let texts_at = 28 + places.len() as u32 * 4;
+        let styles_at = texts_at + texts.len() as u32;
+        out.extend(STRING_POOL.to_le_bytes());
+        out.extend(28u16.to_le_bytes());
+        let header = [
+            styles_at + styles.len() as u32 * 4,
+            all.len() as u32,
+            styled.len() as u32,
+            self.flags & !SORTED,
+            texts_at,
+            if styled.is_empty() { 0 } else { styles_at },
+        ];
+        out.extend(header.iter().chain(&places).flat_map(|word| word.to_le_bytes()));
+        out.extend(texts);
+        out.extend(styles.iter().flat_map(|word| word.to_le_bytes()));
+        numbers
+    }
+}
+
+/// Leaves one of several pictures that differ only in their density: the one for `wish`, else the next larger one, else the
+/// largest.
+fn choose(variants: &mut [Variant], wish: u16) {
+    let mut best: HashMap<(Vec<u8>, usize), u16> = HashMap::new();
+    let is_scaled = |density: u16| !matches!(density, 0 | ANY | NONE);
+    let rank = |density: u16| (density < wish, density.abs_diff(wish));
+    for variant in variants.iter().filter(|v| is_scaled(v.density())) {
+        for index in variant.entries.keys() {
+            let known = best.entry((variant.others(), *index)).or_insert(variant.density());
+            if rank(variant.density()) < rank(*known) {
+                *known = variant.density();
+            }
+        }
+    }
+    for variant in variants.iter_mut().filter(|v| is_scaled(v.density())) {
+        let (others, density) = (variant.others(), variant.density());
+        variant.entries.retain(|index, _| best[&(others.clone(), *index)] == density);
+    }
+}
+
+/// A part of a package: bytes that stay, or a type with its number of entries.
+enum Part<'a> {
+    Same(&'a [u8]),
+    Type(usize, Vec<Variant>),
+}
+
+fn package_parts(chunk: &[u8], density: u16) -> Result<Vec<Part<'_>>> {
+    let header = usize::from(u16_at(chunk, 2)?);
+    let mut parts = vec![Part::Same(&chunk[..header])];
+    for (kind, chunk) in chunks(&chunk[header..])? {
+        match (kind, parts.last_mut()) {
+            (TYPE, Some(Part::Type(_, variants))) => {
+                let variant = Variant::read(chunk)?;
+                variants.extend(variant.fits().then_some(variant));
+            }
+            (TYPE, _) => return Err("a type of the table has no specification".into()),
+            _ => parts.push(Part::Same(chunk)),
+        }
+        if kind == TYPE_SPEC {
+            parts.push(Part::Type(u32_at(chunk, 12)? as usize, Vec::new()));
+        }
+    }
+    for part in &mut parts {
+        if let Part::Type(_, variants) = part {
+            choose(variants, density);
+            variants.retain(|variant| !variant.entries.is_empty());
+        }
+    }
+    Ok(parts)
+}
+
+pub fn shrink(table: &[u8], density: u16) -> Result<Small> {
+    if u16_at(table, 0)? != TABLE {
+        return Err("this is no resource table".into());
+    }
+    let header = usize::from(u16_at(table, 2)?);
+    let parts = chunks(&table[header..])?;
+    let pool = parts.iter().find(|(kind, _)| *kind == STRING_POOL).ok_or("the table has no texts")?;
+    let pool = Pool::read(pool.1)?;
+    let packages = parts.iter().filter(|(kind, _)| *kind == PACKAGE);
+    let mut packages: Vec<_> =
+        packages.map(|(_, chunk)| package_parts(chunk, density)).collect::<Result<_>>()?;
+    let mut used = BTreeSet::new();
+    let entries = |packages: &mut Vec<Vec<Part>>, f: &mut dyn FnMut(&mut [u8], usize)| -> Result<()> {
+        for part in packages.iter_mut().flatten() {
+            let Part::Type(_, variants) = part else { continue };
+            for entry in variants.iter_mut().flat_map(|variant| variant.entries.values_mut()) {
+                let mut places = Vec::new();
+                Variant::texts(entry, |at| places.push(at))?;
+                places.into_iter().for_each(|at| f(entry, at));
+            }
+        }
+        Ok(())
+    };
+    entries(&mut packages, &mut |entry, at| {
+        used.extend(u32_at(entry, at));
+    })?;
+    let files = used.iter().filter_map(|index| pool.short(*index)).filter(|text| text.starts_with("res/"));
+    let files = files.collect();
+    let mut out = table[..header].to_vec();
+    let numbers = pool.write(&used, &mut out);
+    entries(&mut packages, &mut |entry, at| {
+        if let Some(new) = u32_at(entry, at).ok().and_then(|old| numbers.get(&old)) {
+            put(entry, at, *new);
+        }
+    })?;
+    for package in &packages {
+        let from = out.len();
+        for part in package {
+            match part {
+                Part::Same(bytes) => out.extend(*bytes),
+                Part::Type(count, variants) => variants.iter().for_each(|v| v.write(*count, &mut out)),
+            }
+        }
+        let len = (out.len() - from) as u32;
+        put(&mut out, from + 4, len);
+    }
+    let len = out.len() as u32;
+    put(&mut out, 4, len);
+    Ok(Small { table: out, files })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
+    use bareapk_apk::zip::Archive;
+
+    use super::*;
+
+    fn text(assets: &mut AssetManager, name: &str) -> Option<String> {
+        let id = assets.find(name, "", "com.example.app")?;
+        let mut value = assets.value(id, false, 0)?;
+        assets.resolve(&mut value)?;
+        assets.text(&value).or_else(|| value.value.to_text())
+    }
+
+    #[test]
+    fn english_stays_the_same_and_german_goes() {
+        const NAMES: [&str; 6] =
+            ["string/plain", "string/alias", "string/hello", "dimen/space", "integer/count", "color/blue"];
+        for encoding in ["plain", "sparse", "compact"] {
+            let file = format!("../crates/bareapk-apk/src/res/fixtures/app-{encoding}.zip");
+            let apk = Archive::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+            let old = apk.read_name("resources.arsc").unwrap();
+            let small = shrink(&old, 320).unwrap();
+            assert!(small.table.len() < old.len(), "{encoding}: {} of {}", small.table.len(), old.len());
+            assert!(small.files.iter().all(|name| apk.contains(name)), "{:?}", small.files);
+            let open = |table: Vec<u8>, locale: &str| {
+                let mut assets = AssetManager::new();
+                assets
+                    .set_apks(vec![Arc::new(ApkAssets::from_table(table.into(), Usage::default()).unwrap())]);
+                let mut config = Config::default();
+                (config.smallest_width_dp, config.density, config.sdk) = (411, 320, 34);
+                config.set_locale(locale);
+                assets.set_config(config);
+                assets
+            };
+            let (mut before, mut after) = (open(old.to_vec(), "en-US"), open(small.table.clone(), "en-US"));
+            for name in NAMES {
+                let old = text(&mut before, name);
+                assert!(old.is_some() && old == text(&mut after, name), "{encoding}: {name} was {old:?}");
+            }
+            let hello = after.find("string/hello", "", "com.example.app").unwrap();
+            let value = after.value(hello, false, 0).unwrap();
+            assert_eq!(after.pool(0).unwrap().spans(value.value.data).len(), 1, "the bold word");
+            assert_eq!(
+                text(&mut open(small.table, "de-AT"), "string/hello"),
+                text(&mut after, "string/hello")
+            );
+        }
+    }
+}
