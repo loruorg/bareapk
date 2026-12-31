@@ -166,7 +166,7 @@ mod tests {
         assert!(is_name("com.example.app_2.test"));
         for bad in ["", ".", "..", "a..b", "a/b", "../a", "1.a", "a.b\\c", "a b"] {
             assert!(!is_name(bad), "{bad:?}");
-            assert!(keep(Path::new("/nowhere"), bad, &[]).is_err(), "{bad:?}");
+            assert!(keep(Path::new("/nowhere"), bad, &[], true).is_err(), "{bad:?}");
         }
     }
 }

@@ -531,7 +531,7 @@ fn running(env: &Env, authority: &str) -> Result<Ref, Thrown> {
     let types = "()Landroid/app/ActivityThread;";
     let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
     let types = "(Landroid/content/Context;Ljava/lang/String;IZ)Landroid/content/IContentProvider;";
-    env.call(thread, "acquireExistingProvider", types, (Ref::NULL, authority, 0, true))
+    env.call(thread, "acquireExistingProvider", types, (Ref::NULL, env.new_string(authority)?, 0, true))
 }
 
 #[cfg(test)]
