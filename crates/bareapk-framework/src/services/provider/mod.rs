@@ -22,6 +22,7 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
+use crate::services::activity::apart::{self, Part};
 use crate::session::Session;
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
@@ -547,6 +548,7 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
     {
         super::activity::loading::prepare(env, app.package())?;
         let info = super::package::info::component(env, &app, component, 0)?;
+        apart::note(env, Part::Provider, info)?;
         (info, running(env, authority)?)
     } else if let (Some(info), Some(object)) =
         (system_info(env, authority)?, system(env, session, authority)?)
