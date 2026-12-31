@@ -9,13 +9,13 @@
  * line. The last picture goes to the file of `--picture` as plain pixels, and its size is printed.
  */
 
-import { mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
+import { mkdirSync, openSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { Machine } from "../machine.ts";
 import { lastPicture } from "../screen.ts";
-import { digestOf, filesOf } from "./files.ts";
+import { digestOf, filesOf, writeAll } from "./files.ts";
 import { hand } from "./hand.ts";
 
 const { values, positionals } = parseArgs({
@@ -80,8 +80,8 @@ const machine = new Machine(
   {
     hand,
     tell: (text, payload) => console.log(payload.length > 0 ? `${text} + ${payload.length} bytes` : text),
-    output: (stream, text) => writeSync(stream, text),
-    write: (name, at, data) => writeSync(placeOf(name), data, 0, data.length, at),
+    output: (stream, text) => writeAll(stream, text),
+    write: (name, at, data) => writeAll(placeOf(name), data, at),
   },
 );
 for (const text of values.send) machine.send(JSON.parse(text));
