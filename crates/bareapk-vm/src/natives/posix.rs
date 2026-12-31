@@ -559,9 +559,13 @@ fn process(reg: &mut Registry) {
                 }
                 let mut all = env.vm().environment.lock().unwrap_or_else(|e| e.into_inner());
                 match all.iter_mut().find(|v| v.0 == name) {
-                    Some(v) if over => v.1 = value,
-                    Some(_) => {}
-                    None => all.push((name, value)),
+                    Some(v) if over => v.1.clone_from(&value),
+                    Some(_) => return Ok(()),
+                    None => all.push((name.clone(), value.clone())),
+                }
+                drop(all);
+                if let Some(linker) = env.vm().linker.get() {
+                    linker.variable_changed(env, &name, Some(&value));
                 }
                 Ok(())
             },
@@ -571,6 +575,9 @@ fn process(reg: &mut Registry) {
                 return Err(env.throw_errno("unsetenv", Errno::EINVAL));
             }
             env.vm().environment.lock().unwrap_or_else(|e| e.into_inner()).retain(|v| v.0 != name);
+            if let Some(linker) = env.vm().linker.get() {
+                linker.variable_changed(env, &name, None);
+            }
             Ok(())
         })
         .method("environ", "()[Ljava/lang/String;", |env: &Env, _: Ref| {

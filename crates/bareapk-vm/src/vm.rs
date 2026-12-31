@@ -735,6 +735,11 @@ impl Vm {
         self.space.tables().file(u32::try_from(number).ok()?)
     }
 
+    /// The variables of the process, with the changes of the app.
+    pub fn variables(&self) -> Vec<(String, String)> {
+        self.environment.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Sets what finds the code of native methods in the libraries of an app. Only the first one counts.
     pub fn set_native_linker(&self, linker: impl NativeLinker) -> bool {
         self.linker.set(Box::new(linker)).is_ok()

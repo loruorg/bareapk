@@ -44,6 +44,11 @@ pub(super) fn commit(env: &Env, text: &str) -> Result<bool, Thrown> {
     })
 }
 
+/// If the Enter key of a keyboard on the screen does something else than a new line in the field with the focus.
+pub(super) fn has_action(env: &Env) -> Result<bool, Thrown> {
+    with(env, |_, info| Ok(action(env, info)?.is_some()))
+}
+
 /// Shows text that the input method of the host has not finished.
 pub(super) fn compose(env: &Env, text: &str) -> Result<bool, Thrown> {
     with(env, |connection, _| {
@@ -55,14 +60,18 @@ pub(super) fn compose(env: &Env, text: &str) -> Result<bool, Thrown> {
 /// Does what the Enter key of a keyboard on the screen does in a field with an action, such as a search. False when the
 /// field wants the key itself.
 pub(super) fn enter(env: &Env) -> Result<bool, Thrown> {
-    with(env, |connection, info| {
-        let options: i32 = env.field(info, "imeOptions")?;
-        let action = options & ACTION_MASK;
-        if options & NO_ENTER_ACTION != 0 || matches!(action, ACTION_UNSPECIFIED | ACTION_NONE) {
-            return Ok(false);
-        }
-        env.call(connection, "performEditorAction", "(I)Z", (action,))
+    with(env, |connection, info| match action(env, info)? {
+        Some(action) => env.call(connection, "performEditorAction", "(I)Z", (action,)),
+        None => Ok(false),
     })
+}
+
+/// What the Enter key of a keyboard on the screen does in a field, beside a new line.
+fn action(env: &Env, info: Ref) -> Result<Option<i32>, Thrown> {
+    let options: i32 = env.field(info, "imeOptions")?;
+    let action = options & ACTION_MASK;
+    let is_line = options & NO_ENTER_ACTION != 0 || matches!(action, ACTION_UNSPECIFIED | ACTION_NONE);
+    Ok((!is_line).then_some(action))
 }
 
 /// Where the text field with the focus is on the screen.

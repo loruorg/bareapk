@@ -1,0 +1,94 @@
+# Finds and installs apps of F-Droid repositories.
+apk com.machiav3lli.fdroid_1304.apk
+sha256 185816d13dcb9f9fe399adaca15d98c7ea243065f83103628fb31a50d4bc1b46
+
+# A signed repository with one invented app.
+serve https://fdroid.example.org/repo/entry.jar application/java-archive
+|= UEsDBBQACAgIAG4pn10AAAAAAAAAAAAAAAAUAAAATUVUQS1JTkYvTUFOSUZFU1QuTUYVzMEKgjAYAOD7YO+wYx0209Jq0EErKKggjfRq+Wcr3WRbDHv67PodvmMpxQOM
+|= pVfQRijJic8mGK01lBYqmvScBIMwf8p8MtreG9EZIHGlOis+7RgjjE5lC5yAtLpnL6MkRtkupkEY0Y2oh5qTKHvnZ5WDazyn5p42i/i5TOviYsPAZUXSiNtX7ItqdnCr
+|= //gDUEsHCAf2zsCRAAAAlQAAAFBLAwQUAAgICABuKZ9dAAAAAAAAAAAAAAAADQAAAE1FVEEtSU5GL1IuU0Z1zUFPgzAYxvE7Cd+hR40pFgaVkXgAJDI20IGbiTcGr6wg
+|= ZZYSYJ9e4tHE2z/P4fdkrOK5HATgI4ieddxBukZUxReQSyixNzvIWBZNX2k6ugmKL3bpAblld5FsaG9VJQtdbFgUP7EKeonjnLPPJRwUiXHnwb393fmbYLTGhiS1zELC
+|= gzXh4Ufm57ts+1LANSSP/zJLMI5dKQU7DRJ6B12Dc8LWaeIGZB+5zWqCwrbFTBtCJ/4mVAU90yo2p7sBZrNZZFVJ8hYcBFyKWav7jv99cxClVeJtKfWqh9No2XET6aXZ
+|= pcY+zo/167l6b73DYZsWgdz8ij9QSwcImqtrQfYAAAA3AQAAUEsDBBQACAgIAG4pn10AAAAAAAAAAAAAAAAOAAAATUVUQS1JTkYvUi5SU0EzaGL5ycap1ebR9p2XkZ1p
+|= QRPLK4MmlmdMjIyG/Aa8bJwJbR6MqcwsTIysDAbcCIWMC5qYrho0MV00aGLcuYCZiZGJiSNBYcfztH9z2UHaoOoYuYHaxAxFDITYmENZmIW53ROLUlLzFIpSC/INFMR5
+|= jcwMjYwNDQwNDY3MoyT4jQxBAgbmUAGcOpsYlZAtAbqNuYmRnwEozsXUxMjIsOb8qv35JaXHO5pll7Yqh/56nP2L7dTcWUozDvbu+LSCgzk05/CSgF3uzjnffyibl8cr
+|= ni87ICV/TzVSatUTL75jq75sKX72/G65obrGz1Wfvy/mXH5P8jn3mQ/lVbeEdzGJftjfUbg5a3vB7vMuRt12qhsnT1589Ka8y47Au1vn/rRR8DfKWmt/eO/V7/807t43
+|= ut6sY7yzLlFI/OP0I9Hpho15OdaTzix7l67ZKq3GFLdxzapL5+KTZvNG6S5OzDk5t7O6rlDJcsWkyEKNok/MUua9rCys7nJ9ikybuJhmPnST1F5868l6Ru35ejfMRfOc
+|= WOSW2XFPWepR4twufqg1U2Ka3f7pa70vZLg8Z2JmZGBcrGggbyALDD1ZPhYxFpGevut7dM3TDrLYTirNX9H/bVvTBkW0mGIGhZ1akYj13q8GvBVdjm6uH2xUQ7PS86s+
+|= 5q371H35VELoyntWwe7vheXPVKp0chcu6ZLlNlv6aHbc8xClS4Gcm3Z++Her5cOflQmvjeYdU/LxWvfgUf5b/5jf235Y55r9uaTy5K3k08lCD/YEehVt10sszrxhFvfM
+|= oFC/l0ko6vbSOR8uPnD/fepOevyV5x1ZuUWi7Mts+YUZngY4ZbD53Ny84vQsNtnb6x+YfNpzo3cFz4OgW3JzxFVPnN34MF/b8GDutX+zHtbLuK4SP/Db+OGLQpe4jesE
+|= nMt/tbyrKeV5fVzCZ+Knt3/m/Za6FRNxZVtsf35z0d1nKyyunj/9b0/Rsl7mj08qr1r/q1/PJm5r2MT4ApiQngBzgIESrhSImtiR8siCxhkGEvBA5WQ2RM4zBjIIGVZD
+|= fpTkbxFloIuQNTFUMJBDM3ohWrbSRyhnMVRiUcjzVJKP93goqPw26V+DKufDwl+xflwV/3Ytd3SazZwhtxYtslmaGBmqptcUnL/9v+kH40rXuUXiN0Oe7Bd5/6IoeZ1E
+|= yVPnqzul59ruXFCe+kBUQ/GCw3zBPP2d3uyP3MyZlu7TctfyMrCMdp76+dLr5nk5ySfUdKpXlOZ9T+lPVlSQr5g+6W/4lMiWDukdKsbiCa1Ws0QDDthNPPPFoHRj6nTX
+|= MwZrK3p1zlUJTvn2Y5vaGeGzyXYKohPvaCh1iLdLJxpxbzy0dOr0wzdmBsa9Svr2w7ynaVF3e/IrseX2sdy3XELOfYg6vE1G17m0Q2oR38n2uYGT3ifunnDrWdnEZs4T
+|= cjGrdR+3zknS4jRQlL3x7coOpqmVda/Tdfh/tZ694vE/y1pr5Sqd7XrZK7R2zp4g/xsAUEsHCA+GPj5jBAAA/QQAAFBLAwQUAAgICABtKZ9dAAAAAAAAAAAAAAAACgAA
+|= AGVudHJ5Lmpzb24djV0SwiAMhO+SZ9SSlp/2FF4hQlB0QEdqx7HTuxvdp+yXbHaFORduM5UHTNpZh2hs95OChZ8t3ytMKBYV5Br5DdMKlQrDBIc/2C24vzY5U9AuJGnZ
+|= kCXnTD8m5GDCiLH3VnccQmJyQ+dHw1bjqR8oDdEPwVPwwsmYqNH6+PuVP9KhRQrqqxwp3OjMTdCmIOaUZFy37QtQSwcICQT+U5YAAADAAAAAUEsBAhQAFAAICAgAbimf
+|= XQf2zsCRAAAAlQAAABQAAAAAAAAAAAAAAAAAAAAAAE1FVEEtSU5GL01BTklGRVNULk1GUEsBAhQAFAAICAgAbimfXZqra0H2AAAANwEAAA0AAAAAAAAAAAAAAAAA0wAA
+|= AE1FVEEtSU5GL1IuU0ZQSwECFAAUAAgICABuKZ9dD4Y+PmMEAAD9BAAADgAAAAAAAAAAAAAAAAAEAgAATUVUQS1JTkYvUi5SU0FQSwECFAMUAAgICABtKZ9dCQT+U5YA
+|= AADAAAAACgAAAAAAAAAAAAAApIGjBgAAZW50cnkuanNvblBLBQYAAAAABAAEAPEAAABxBwAAAAA=
+serve https://fdroid.example.org/repo/index-v2.json application/json
+| {"repo":{"name":{"en-US":"Garden repo"},"description":{"en-US":"Apps for beds and bulbs"},"icon":{},"address":"https://fdroid.example.org/repo","timestamp":1767225600000,"antiFeatures":{},"categories":{"Garden":{"name":{"en-US":"Garden"}}},"releaseChannels":{}},"packages":{"org.example.roses":{"metadata":{"added":1767225600000,"lastUpdated":1767225600000,"license":"MIT","name":{"en-US":"Rose Counter"},"summary":{"en-US":"Counts the roses of a bed"},"description":{"en-US":"It counts each rose once."},"categories":["Garden"],"authorName":"Tulip Grower","preferredSigner":"ffdcc4ba1ba029d91fb645eab1563010ee7bcfac6f321326f4eab298601b5bce"},"versions":{"a973d69931618d06f0fed0e69023f7243868f13256748aab99ae1e67eff21701":{"added":1767225600000,"file":{"name":"/org.example.roses_1.apk","sha256":"a973d69931618d06f0fed0e69023f7243868f13256748aab99ae1e67eff21701","size":10},"manifest":{"versionName":"1.0","versionCode":1,"usesSdk":{"minSdkVersion":21,"targetSdkVersion":34},"signer":{"sha256":["ffdcc4ba1ba029d91fb645eab1563010ee7bcfac6f321326f4eab298601b5bce"]}},"whatsNew":{"en-US":"The first version"}}}}}}
+
+> start
+> tap text=Ignore
+> tap text=Next
+> tap text~=sync for now
+> wait_for text=Latest
+> tap desc=Settings
+> tap text=Repositories
+> wait_for text=Guardian Project
+> picture repositories
+> tap desc=Add repository
+# The fields have no names. A tap opens a dialog for each.
+> wait_for text=Fingerprint
+> tap_at {"x":540,"y":763}
+> type_text {"selector":"class=EditText","text":"https://fdroid.example.org/repo"}
+> tap text=Save & nth=1
+> wait {"ms":800}
+> tap_at {"x":540,"y":1027}
+> type_text {"selector":"class=EditText","text":"918AFB793960D114ED742354FA0924D13BB0FED04B5017994E72C8ADF8C299D7"}
+> tap text=Save & nth=1
+> wait {"ms":800}
+> picture add
+> tap text=Save
+> wait {"ms":1500}
+> tap text=Enable
+> wait_for {"selector":"text=Garden repo","timeout_ms":20000}
+> picture saved
+> tap desc=Main page
+> wait_for text=Rose Counter
+> picture latest
+
+# The page of the app.
+> tap text=Rose Counter
+> wait_for text=Install
+> picture app
+> press_key back
+> wait_for text=Latest
+> tap text=Explore
+> tap text=Garden
+> wait_for text=Rose Counter
+> picture explore
+
+# The settings, and a new start.
+> tap desc=Settings
+> tap text=Theme
+> tap text=Dark
+> tap text=OK
+> wait_for text=Rose Counter
+> picture theme
+> stop
+> start
+> wait_for text=Rose Counter
+
+> rotate landscape
+> wait_for text=Rose Counter
+> picture landscape
+> rotate portrait
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Rose Counter
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Rose Counter
+> picture large

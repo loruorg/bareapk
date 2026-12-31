@@ -1,0 +1,111 @@
+# Shows the one-time codes for logins, from a vault with a password.
+apk com.beemdevelopment.aegis_82.apk
+sha256 0eecec45de0da3ff1358004b51e2960d9178551643a6ed44f6496ea9ec999c19
+
+# The introduction asks how to protect the vault.
+> start
+> wait_for text=Welcome
+> tap id=btnNext
+> wait_for id=rb_password
+> tap id=btnNext
+> type_text {"selector":"hint=Please enter a password","text":"Correct-Horse-7"}
+> type_text {"selector":"hint=Please confirm the password","text":"Correct-Horse-7"}
+> find id=text_password_strength
+< Strong
+> picture password
+> tap id=btnNext
+> wait_for {"selector":"text=Setup completed","timeout_ms":20000}
+> tap id=btnNext
+> wait_for text=No entries found
+
+# A code that counts. The secret and the codes are those of RFC 4226.
+> tap id=fab
+> tap text=Enter manually
+> type_text {"selector":"id=text_name","text":"anna"}
+> type_text {"selector":"id=text_issuer","text":"Garden"}
+> type_text {"selector":"id=text_secret","text":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}
+> scroll_to id=accordian_header
+> tap id=accordian_header
+> scroll_to id=dropdown_type
+> tap id=dropdown_type
+> tap text=HOTP
+> picture entry
+> tap text=SAVE
+> wait_for text=Garden
+> find id=profile_code
+< 755 224
+> tap id=buttonRefresh
+> find id=profile_code
+< 287 082
+> picture list
+
+# A code that changes with the time, in a group.
+> tap id=fab
+> tap text=Enter manually
+> type_text {"selector":"id=text_name","text":"zoe"}
+> type_text {"selector":"id=text_issuer","text":"Library"}
+> type_text {"selector":"id=text_note","text":"Card in the drawer"}
+> type_text {"selector":"id=text_secret","text":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}
+> tap text=SAVE
+> wait_for text=Library
+> tap desc=Search
+> type_text {"selector":"id=search_src_text","text":"lib"}
+> gone text=Garden
+> picture search
+> tap id=search_close_btn
+> tap id=search_close_btn
+> wait_for text=Garden
+
+# A long press selects an entry.
+> long_press text=Garden
+> tap desc=Copy
+> get_clipboard
+< 287082
+> long_press text=Garden
+> tap desc=Edit
+> clear id=text_name
+> type_text {"selector":"id=text_name","text":"berta"}
+> tap text=SAVE
+> wait_for text~=berta
+
+# Settings.
+> tap desc=More options
+> tap text=Settings
+> tap text=Appearance
+> tap text=Theme
+> tap text=Dark theme
+> wait_for text~=Selected: Dark theme
+> picture settings
+> press_key back
+> press_key back
+> wait_for text=Library
+
+# Locked. A wrong password opens nothing.
+> stop
+> start
+> type_text {"selector":"id=text_password","text":"wrong-one"}
+> tap id=button_decrypt
+> wait_for {"selector":"text~=Incorrect password","timeout_ms":20000}
+> picture wrong
+> tap text=OK
+> clear id=text_password
+> type_text {"selector":"id=text_password","text":"Correct-Horse-7"}
+> tap id=button_decrypt
+> wait_for {"selector":"text~=berta","timeout_ms":20000}
+
+> rotate landscape
+> wait_for text=Garden
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Garden
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Garden
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Garden
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Garden

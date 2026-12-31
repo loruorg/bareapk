@@ -1,6 +1,7 @@
 //! `WebMessagePort`, and messages between an app and the scripts of a page.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
@@ -131,6 +132,10 @@ pub(super) fn forget_hearer(view: &View, number: u64) {
 
 /// A message for a port of the app, on the main thread.
 pub(super) fn received(env: &Env, view: &View, number: u64, message: Message) -> Result<(), Thrown> {
+    // What the page has sent before its end can arrive after it.
+    if view.is_destroyed.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let Some(hearer) = view.objects.ports.hearers.lock().get(&number).cloned() else {
         view.objects.ports.early.lock().entry(number).or_default().push(message);
         return Ok(());

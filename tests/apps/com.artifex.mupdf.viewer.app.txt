@@ -1,0 +1,65 @@
+# Shows PDF files and electronic books with a table of contents and a search.
+apk com.artifex.mupdf.viewer.app_270.apk
+sha256 18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e
+
+file garden.pdf
+| %PDF-1.4
+| 1 0 obj <</Type/Catalog/Pages 2 0 R/Outlines 8 0 R>> endobj
+| 2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+| 3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 5 0 R/Resources<</Font<</F 7 0 R>>>>>> endobj
+| 4 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 6 0 R/Resources<</Font<</F 7 0 R>>>>>> endobj
+| 5 0 obj <</Length 60>> stream
+| BT /F 24 Tf 40 340 Td (Roses) Tj 0 -40 Td (bloom in June) Tj ET
+| endstream endobj
+| 6 0 obj <</Length 60>> stream
+| BT /F 24 Tf 40 340 Td (Tulips) Tj 0 -40 Td (bloom in May ) Tj ET
+| endstream endobj
+| 7 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+| 8 0 obj <</Type/Outlines/First 9 0 R/Last 9 0 R/Count 1>> endobj
+| 9 0 obj <</Title(Spring)/Parent 8 0 R/Dest[4 0 R/Fit]>> endobj
+| trailer <</Root 1 0 R>>
+> start
+> tap text=Computer/
+> tap text~=garden
+> wait_for text~=1 / 2
+> picture page
+
+# A tap on the right side turns the page, one in the middle hides the bars and shows them again.
+> tap_at {"x":1000,"y":1200}
+> wait_for text~=2 / 2
+> tap_at {"x":540,"y":1200}
+> gone id=pageNumber
+> tap_at {"x":540,"y":1200}
+> find id=pageNumber
+< 2 / 2
+> picture bars
+
+# The search goes back to the first page.
+> tap id=searchButton
+> type_text {"selector":"id=searchText","text":"june"}
+> tap id=searchBack
+> wait_for text~=1 / 2
+> picture found
+> tap id=searchClose
+
+# The table of contents.
+> tap id=outlineButton
+> tap text=Spring
+> wait_for text~=2 / 2
+
+> rotate landscape
+> wait_for class=AdapterView
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for class=AdapterView
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for class=AdapterView
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for class=AdapterView
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for class=AdapterView

@@ -2,16 +2,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use bareapk_os::abi::{O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 use bareapk_os::{Errno, Os, Stat, act_as};
 
 use crate::expand::Fault;
-use crate::io::{Capture, Done, Input, Io, Output, Stop, pipe};
+use crate::io::{Capture, Done, Input, Io, Lent, Output, Stop, pipe};
 use crate::parse::{Item, Node, Redirect, Target, parse};
-use crate::{Device, User};
+use crate::{Device, Executable, Stopper, User};
 
 /// The folders with programs.
 pub(crate) const PATH: &str =
@@ -48,7 +47,7 @@ pub(crate) struct Env {
     pub status: i32,
     pub options: Options,
     pub io: Io,
-    pub stopped: Arc<AtomicBool>,
+    pub stopped: Stopper,
     depth: usize,
     /// Commands that run beside the others. Copies of the environment do not wait for them.
     jobs: Jobs,
@@ -61,6 +60,14 @@ impl Clone for Jobs {
     fn clone(&self) -> Self {
         Jobs::default()
     }
+}
+
+/// The first bytes of a program with machine code.
+const ELF: [u8; 4] = *b"\x7fELF";
+
+/// The first bytes of a file, as the shell of a phone shows them.
+fn magic(data: &[u8]) -> String {
+    data.iter().take(4).map(|b| format!("{b:02X}")).collect()
 }
 
 fn program_files(os: &Os, name: &str) -> Option<String> {
@@ -79,15 +86,24 @@ fn own_name(name: &str) -> &str {
         .map_or(name, |(_, n)| n)
 }
 
-pub(crate) fn has_program(os: &Os, name: &str) -> bool {
+/// If this crate has the program with a name, or with a path such as `/system/bin/ls`.
+pub fn is_command(name: &str) -> bool {
     /// Commands of the shell that a phone has as programs too.
     const BOTH: [&str; 8] = ["sh", "echo", "printf", "test", "[", "true", "false", "pwd"];
     let own = own_name(name);
-    BOTH.contains(&own) || crate::commands::find(own).is_some() || program_files(os, name).is_some()
+    BOTH.contains(&own) || crate::commands::find(own).is_some()
+}
+
+pub(crate) fn find_program(os: &Os, name: &str) -> Option<String> {
+    if is_command(name) {
+        let is_path = name.contains('/');
+        return Some(if is_path { name.to_owned() } else { format!("/system/bin/{name}") });
+    }
+    program_files(os, name)
 }
 
 impl Env {
-    pub fn new(device: Arc<dyn Device>, user: User, io: Io, stopped: Arc<AtomicBool>) -> Env {
+    pub fn new(device: Arc<dyn Device>, user: User, io: Io, stopped: Stopper) -> Env {
         let mut env = Env {
             os: device.os(),
             folder: "/".into(),
@@ -129,7 +145,7 @@ impl Env {
     }
 
     pub fn check(&self) -> Result<(), Stop> {
-        if self.stopped.load(Ordering::Relaxed) { Err(Stop::Closed) } else { Ok(()) }
+        if self.stopped.is_stopped() { Err(Stop::Closed) } else { Ok(()) }
     }
 
     // --- Values ---
@@ -707,16 +723,62 @@ impl Env {
             let text = if name.contains('/') { "not found" } else { "inaccessible or not found" };
             return self.fail(127, format!("{}: {name}: {text}", self.name));
         };
-        let data = match self.open(&path).map(|input| input.all()) {
+        let begins = |input: &Input| {
+            let mut head = Vec::new();
+            while head.len() < ELF.len() {
+                let mut part = [0; ELF.len()];
+                match input.read(&mut part[head.len()..])? {
+                    0 => break,
+                    count => head.extend_from_slice(&part[head.len()..][..count]),
+                }
+            }
+            std::io::Result::Ok(head)
+        };
+        let read = self.open(&path).map(|input| {
+            let mut data = begins(&input)?;
+            if data != ELF {
+                data.extend(input.all()?);
+            }
+            std::io::Result::Ok(data)
+        });
+        let data = match read {
             Ok(Ok(data)) => data,
             _ => return self.fail(126, format!("{}: {name}: can't read", self.name)),
         };
-        if data.starts_with(b"\x7fELF") || data.contains(&0) {
-            return self
-                .fail(126, format!("{}: {name}: programs with machine code cannot run here", self.name));
+        if data == ELF {
+            return self.machine(path, name, arguments);
+        }
+        if data.contains(&0) {
+            return self.fail(126, format!("{}: {name}: not executable: magic {}", self.name, magic(&data)));
         }
         let text = String::from_utf8_lossy(&data).into_owned();
         self.program(&path, arguments, &text)
+    }
+
+    /// Runs a program with machine code, which gets the streams of the command as files.
+    fn machine(&mut self, path: String, name: &str, arguments: &[String]) -> Done {
+        let os = self.os().clone();
+        let lent = self
+            .io
+            .input
+            .lend(&os)
+            .and_then(|input| Ok([input, self.io.output.lend(&os)?, self.io.error.lend(&os)?]));
+        let done = lent.and_then(|lent| {
+            let program = Executable {
+                path,
+                arguments: std::iter::once(name.to_owned()).chain(arguments.iter().cloned()).collect(),
+                environment: self.environment().map(|(n, v)| (n.clone(), v.clone())).collect(),
+                folder: self.folder.clone(),
+                files: lent.each_ref().map(|file| file.fd()),
+                user: self.user.actor(),
+            };
+            let done = self.device.execute(program, &self.stopped);
+            // What the program has written is on its way until its files are closed.
+            lent.into_iter().for_each(Lent::close);
+            done
+        });
+        self.check()?;
+        done.or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
     }
 
     /// Runs a program with its own name and arguments, as a new shell.

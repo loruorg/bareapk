@@ -1,0 +1,53 @@
+# Notes in a net, kept in plain files.
+apk com.logseq.app_90.apk
+sha256 9cb9834d1da46447dc69f9517fb9cbcad06d5f67852c0a217274d40f862d7be1
+
+> start
+> wait_for {"selector":"text~=Choose a folder","timeout_ms":30000}
+> wait {"ms":1500}
+> tap_at {"x":540,"y":1440}
+> tap text=Computer/
+> tap text=USE THIS FOLDER
+> wait_for {"selector":"text~=2026","timeout_ms":20000}
+> picture graph
+> tap_at {"x":300,"y":350}
+> type_text {"text":"Cut the roses"}
+> tap_at {"x":540,"y":1500}
+> shell cat /sdcard/Computer/journals/*.md
+< Cut the roses
+> picture typed
+
+# The menu at the left, and a page.
+> tap_at {"x":62,"y":62}
+> wait_for text~=All pages
+> picture menu
+> tap text=All pages
+> wait_for text=Contents
+> picture pages
+> tap text=Contents
+> wait_for text~=Unlinked References
+> picture page
+> tap_at {"x":62,"y":62}
+> tap text~=Graph view
+> wait_for text~=Forces
+> picture net
+> stop
+
+# The note stays.
+> start
+> wait_for {"selector":"text~=Cut the roses","timeout_ms":30000}
+
+> rotate landscape
+> wait_for text~=Cut the roses
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=Cut the roses
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=Cut the roses
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=Cut the roses
+> picture large
