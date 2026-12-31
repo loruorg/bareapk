@@ -61,6 +61,15 @@ pub struct StartApp {
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
+    /// Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.
+    #[serde(default)]
+    fixed_screen: bool,
+    /// Change between light and dark together with this computer. This needs a window.
+    #[serde(default)]
+    follow_theme: bool,
+    /// Show the notifications of the app as notifications of this computer. This needs a window.
+    #[serde(default)]
+    host_notifications: bool,
     /// Draw OpenGL on the processor, also when the computer has a graphics card.
     #[serde(default)]
     software_graphics: bool,
@@ -89,6 +98,9 @@ impl StartApp {
             .system_bars(self.system_bars)
             .theme(if self.dark { Theme::Dark } else { Theme::Light })
             .window(self.window)
+            .fixed_screen(self.fixed_screen)
+            .follow_theme(self.follow_theme)
+            .host_notifications(self.host_notifications)
             .software_graphics(self.software_graphics)
             .microphone(self.microphone)
             .network(match (self.offline, self.proxy) {
@@ -216,7 +228,10 @@ impl Sessions {
     /// Ends an app.
     pub fn stop(&self, id: &str) -> Result<()> {
         self.get(id)?.stop()?;
-        drop(self.state());
+        // The process is gone, but its last words can still be on the way. Nobody finds the app from now on.
+        if let Ok(id) = id.parse() {
+            self.state().apps.remove(&id);
+        }
         Ok(())
     }
 }

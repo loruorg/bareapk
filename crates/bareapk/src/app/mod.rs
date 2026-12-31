@@ -18,7 +18,7 @@ use bareapk_control::{
 
 pub use self::element::Element;
 use self::process::Process;
-use crate::{Key, Result, Selector};
+use crate::{Key, Result, Selector, picture};
 
 /// A running app. Clones refer to the same app. The app ends when the last one is dropped.
 #[derive(Clone, Debug)]
@@ -117,6 +117,14 @@ impl App {
     pub fn screenshot(&self) -> Result<Vec<u8>> {
         match self.request(Request::Screenshot { raw: false })? {
             (Reply::Screenshot { .. }, png) => Ok(png),
+            (other, _) => Err(unexpected(&other)),
+        }
+    }
+
+    /// The icon of the app, or of the shortcut with this ID, as a PNG file. A shortcut without an icon has that of the app.
+    pub fn icon(&self, size: u32, shortcut: Option<String>) -> Result<Vec<u8>> {
+        match self.request(Request::Icon { size, shortcut })? {
+            (Reply::Screenshot { width, height }, pixels) => picture::png(width, height, &pixels),
             (other, _) => Err(unexpected(&other)),
         }
     }
