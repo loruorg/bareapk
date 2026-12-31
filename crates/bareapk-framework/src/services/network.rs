@@ -5,12 +5,15 @@ use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::activity::broadcasts::put_int;
 use super::{Context, needs};
 use crate::java;
 
 const NETWORK: i32 = 100;
 /// `ConnectivityManager.TYPE_WIFI` and `NetworkCapabilities.TRANSPORT_WIFI`.
 const TYPE_WIFI: i32 = 1;
+/// `ConnectivityManager.TYPE_MOBILE`.
+const TYPE_MOBILE: i32 = 0;
 const TRANSPORT_WIFI: i32 = 1;
 /// Not metered, internet, not restricted, trusted, no VPN, validated, not roaming, foreground, not congested, not suspended,
 /// not managed by a carrier. Each request asks for the last one by itself. 17 is left out: it says that a login page waits.
@@ -151,25 +154,16 @@ impl Connectivity {
     }
 
     fn info(&self, env: &Env) -> Result<Ref, Thrown> {
-        Self::online(env, |env| {
-            let (name, none) = (env.new_string("WIFI")?, env.new_string("")?);
-            let text = "(IILjava/lang/String;Ljava/lang/String;)V";
-            let out = env.new_object("android/net/NetworkInfo", text, (TYPE_WIFI, 0, name, none))?;
-            let connected = env.static_field::<Ref>("android/net/NetworkInfo$DetailedState", "CONNECTED")?;
-            let text = "(Landroid/net/NetworkInfo$DetailedState;Ljava/lang/String;Ljava/lang/String;)V";
-            env.call::<()>(out, "setDetailedState", text, (connected, Ref::NULL, Ref::NULL))?;
-            env.call::<()>(out, "setIsAvailable", "(Z)V", (true,))?;
-            Ok(out)
-        })
+        Self::online(env, |env| network_info(env, TYPE_WIFI))
     }
 
+    /// Older apps ask for both kinds of a phone, and expect an answer also for the one that is not there.
     fn info_of(&self, env: &Env, kind: i32) -> Result<Ref, Thrown> {
-        if kind == TYPE_WIFI { self.info(env) } else { Ok(Ref::NULL) }
+        if [TYPE_WIFI, TYPE_MOBILE].contains(&kind) { network_info(env, kind) } else { Ok(Ref::NULL) }
     }
 
     fn infos(&self, env: &Env) -> Result<Ref, Thrown> {
-        let all = is_online(env.vm().os()).then_some(());
-        java::array(env, "android/net/NetworkInfo", all, |()| self.info(env))
+        java::array(env, "android/net/NetworkInfo", [TYPE_MOBILE, TYPE_WIFI], |kind| network_info(env, kind))
     }
 
     fn capabilities(&self, env: &Env, _network: Ref) -> Result<Ref, Thrown> {
@@ -313,12 +307,46 @@ pub(crate) fn change(env: &Env, policy: NetworkPolicy) -> Result<(), Thrown> {
             tell(env, number, LOST)?;
         }
     }
-    for action in ["android.net.conn.CONNECTIVITY_CHANGE", "android.net.wifi.STATE_CHANGE"] {
+    for action in STATES {
         let broadcasts = super::activity::broadcasts::broadcasts(env);
-        broadcasts.send_system(env, action, |intent| {
-            let types = "(Ljava/lang/String;Z)Landroid/content/Intent;";
-            env.call::<Ref>(intent, "putExtra", types, (env.new_string("noConnectivity")?, !now)).map(|_| ())
-        })?;
+        broadcasts.send_system(env, action, |intent| describe(env, action, intent))?;
+    }
+    Ok(())
+}
+
+/// `NetworkInfo` of the wireless network, which stands for that of the host, or of the one that is never there.
+fn network_info(env: &Env, kind: i32) -> Result<Ref, Thrown> {
+    let is_wifi = kind == TYPE_WIFI;
+    let name = env.new_string(if is_wifi { "WIFI" } else { "MOBILE" })?;
+    let text = "(IILjava/lang/String;Ljava/lang/String;)V";
+    let out = env.new_object("android/net/NetworkInfo", text, (kind, 0, name, env.new_string("")?))?;
+    let is_online = is_wifi && is_online(env.vm().os());
+    let state = if is_online { "CONNECTED" } else { "DISCONNECTED" };
+    let state = env.static_field::<Ref>("android/net/NetworkInfo$DetailedState", state)?;
+    let text = "(Landroid/net/NetworkInfo$DetailedState;Ljava/lang/String;Ljava/lang/String;)V";
+    env.call::<()>(out, "setDetailedState", text, (state, Ref::NULL, Ref::NULL))?;
+    env.call::<()>(out, "setIsAvailable", "(Z)V", (is_online,))?;
+    Ok(out)
+}
+
+const CONNECTIVITY_CHANGE: &str = "android.net.conn.CONNECTIVITY_CHANGE";
+/// Broadcasts with the state of the network. Each new receiver gets the last one at once.
+pub(super) const STATES: [&str; 2] = [CONNECTIVITY_CHANGE, "android.net.wifi.STATE_CHANGE"];
+
+/// Puts what a phone says about the network into one of these intents.
+pub(super) fn describe(env: &Env, action: &str, intent: Ref) -> Result<(), Thrown> {
+    let is_online = is_online(env.vm().os());
+    let info = network_info(env, TYPE_WIFI)?;
+    let types = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
+    env.call::<Ref>(intent, "putExtra", types, (env.new_string("networkInfo")?, info))?;
+    if action != CONNECTIVITY_CHANGE {
+        return Ok(());
+    }
+    put_int(env, intent, "networkType", TYPE_WIFI)?;
+    put_int(env, intent, "inetCondition", if is_online { 100 } else { 0 })?;
+    if !is_online {
+        let types = "(Ljava/lang/String;Z)Landroid/content/Intent;";
+        env.call::<Ref>(intent, "putExtra", types, (env.new_string("noConnectivity")?, true))?;
     }
     Ok(())
 }

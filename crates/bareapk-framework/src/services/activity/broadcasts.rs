@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use super::stack::Stack;
 use crate::java;
 use crate::services::needs::is_system;
+use crate::services::network;
 use crate::services::package::platform::platform;
 use crate::services::package::{info, matches};
 use crate::services::policy;
@@ -184,9 +185,7 @@ pub(crate) fn check_sender(env: &Env, session: &Session, intent: Ref, is_sticky:
     if is_system() {
         return Ok(());
     }
-    let is_protected = (action.starts_with("android.") || action.starts_with("com.android."))
-        && platform(env).is_some_and(|platform| platform.manifest.protected_broadcasts.contains(&action));
-    if is_protected {
+    if is_protected(env, &action) {
         let os = env.vm().os();
         let (pid, uid) = (os.getpid(), os.getuid());
         let text =
@@ -211,15 +210,36 @@ pub(crate) fn check_sticky(env: &Env, session: &Session, what: &str) -> Result<(
     Err(env.throw("java/lang/SecurityException", &text))
 }
 
-/// If a filter hears only the system. All its broadcasts have such names.
-fn is_for_system(env: &Env, filter: Ref) -> Result<bool, Thrown> {
-    for at in 0..env.call::<i32>(filter, "countActions", "()I", ())? {
-        let action = java::string(env, env.call(filter, "getAction", "(I)Ljava/lang/String;", (at,))?)?;
-        if !action.is_some_and(|name| name.starts_with("android.") || name.starts_with("com.android.")) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// Broadcasts that most apps wait for. The description of the platform has all, but it takes a while to read.
+const OFTEN: [&str; 14] = [
+    "android.app.action.NEXT_ALARM_CLOCK_CHANGED",
+    "android.intent.action.ACTION_POWER_CONNECTED",
+    "android.intent.action.ACTION_POWER_DISCONNECTED",
+    "android.intent.action.BATTERY_CHANGED",
+    "android.intent.action.CONFIGURATION_CHANGED",
+    "android.intent.action.HEADSET_PLUG",
+    "android.intent.action.LOCALE_CHANGED",
+    "android.intent.action.SCREEN_OFF",
+    "android.intent.action.SCREEN_ON",
+    "android.intent.action.TIMEZONE_CHANGED",
+    "android.intent.action.TIME_SET",
+    "android.intent.action.TIME_TICK",
+    "android.intent.action.USER_PRESENT",
+    "android.net.conn.CONNECTIVITY_CHANGE",
+];
+
+/// The actions of a filter.
+fn actions(env: &Env, filter: Ref) -> Result<Vec<String>, Thrown> {
+    let count: i32 = env.call(filter, "countActions", "()I", ())?;
+    let name = |at| java::string(env, env.call(filter, "getAction", "(I)Ljava/lang/String;", (at,))?);
+    Ok((0..count).map(name).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
+}
+
+/// If only the system may send a broadcast.
+fn is_protected(env: &Env, action: &str) -> bool {
+    OFTEN.contains(&action)
+        || (action.starts_with("android.") || action.starts_with("com.android."))
+            && platform(env).is_some_and(|p| p.manifest.protected_broadcasts.iter().any(|p| p == action))
 }
 
 impl Broadcasts {
@@ -515,8 +535,11 @@ impl Broadcasts {
             let text = "Receiver can't specify both RECEIVER_EXPORTED and RECEIVER_NOT_EXPORTED flag";
             return Err(env.throw("java/lang/IllegalArgumentException", text));
         }
+        let actions = actions(env, filter)?;
         let must_say = !receiver.is_null() && wish.flags & (EXPORTED | NOT_EXPORTED) == 0;
-        if must_say && self.session.has_change(MUST_SAY_EXPORTED, ANDROID_14) && !is_for_system(env, filter)?
+        if must_say
+            && self.session.has_change(MUST_SAY_EXPORTED, ANDROID_14)
+            && !actions.iter().all(|action| is_protected(env, action))
         {
             let text = format!(
                 "{}: One of RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED should be specified when a receiver isn't \
@@ -526,7 +549,9 @@ impl Broadcasts {
             return Err(env.throw("java/lang/SecurityException", &text));
         }
         let mut stays: Vec<Arc<Global>> = self.sticky.lock().values().cloned().collect();
-        stays.push(Arc::new(env.global(self.battery(env)?)));
+        for action in &actions {
+            stays.extend(self.state(env, action)?.map(|intent| Arc::new(env.global(intent))));
+        }
         let mut found = Vec::new();
         for intent in stays {
             if matches(env, filter, intent.get(env), None)? {
@@ -559,6 +584,32 @@ impl Broadcasts {
 
     pub fn unregister(&self, env: &Env, receiver: Ref) {
         self.receivers.lock().retain(|r| r.receiver.get(env) != receiver);
+    }
+
+    /// The last broadcast of the system about a part of the device, which each new receiver gets at once.
+    fn state(&self, env: &Env, action: &str) -> Result<Option<Ref>, Thrown> {
+        if action == BATTERY_CHANGED {
+            return self.battery(env).map(Some);
+        }
+        let is_wifi = action == "android.net.wifi.WIFI_STATE_CHANGED";
+        let is_ringer = action == "android.media.RINGER_MODE_CHANGED";
+        if !is_wifi && !is_ringer && !network::STATES.contains(&action) {
+            return Ok(None);
+        }
+        let intent =
+            env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (env.new_string(action)?,))?;
+        if is_wifi {
+            // `WifiManager.WIFI_STATE_ENABLED` after `WIFI_STATE_ENABLING`.
+            put_int(env, intent, "wifi_state", 3)?;
+            put_int(env, intent, "previous_wifi_state", 2)?;
+        } else if is_ringer {
+            let audio = crate::services::find(env, "audio")?;
+            let mode = env.call(audio, "getRingerModeExternal", "()I", ())?;
+            put_int(env, intent, "android.media.EXTRA_RINGER_MODE", mode)?;
+        } else {
+            network::describe(env, action, intent)?;
+        }
+        Ok(Some(intent))
     }
 
     /// The intent with the state of the battery.
