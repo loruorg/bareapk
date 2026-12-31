@@ -28,8 +28,8 @@ pub use self::passed::Passed;
 use self::pool::Pool;
 pub use self::shader::Compile;
 use self::shader::Shader;
-use self::texture::{SoftTexture, own, tick};
 pub use self::texture::copy_of;
+use self::texture::{SoftTexture, own, tick};
 use crate::alive::Alive;
 use crate::device::tools::Tools;
 use crate::device::{

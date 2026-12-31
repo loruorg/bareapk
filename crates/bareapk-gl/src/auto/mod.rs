@@ -233,8 +233,7 @@ impl Auto {
         card.leave();
         if self.move_to(&self.soft).is_ok() {
             *now = None;
-            let (load, patience) =
-                (Load::new(self.soft.spent(), self.soft.busy()), self.patience / AGAIN);
+            let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy()), self.patience / AGAIN);
             *self.wish.lock() = Wish { load, patience, asked: false, opened: Arc::default(), late: 0 };
         }
     }
@@ -348,7 +347,10 @@ impl Device for Auto {
     fn discard(&self, target: &Target, colors: u8, depth: bool, stencil: bool) {
         let now = self.now();
         now.discard(&target_on(target), colors, depth, stencil);
-        target.without(colors, depth, stencil).filter_map(|a| picture(&a.texture)).for_each(|p| p.give_up(true));
+        target
+            .without(colors, depth, stencil)
+            .filter_map(|a| picture(&a.texture))
+            .for_each(|p| p.give_up(true));
     }
 
     fn rest(&self) {
