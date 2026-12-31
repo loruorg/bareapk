@@ -2,7 +2,7 @@
 
 #include <android/choreographer.h>
 #include <android/looper.h>
-#include <android/sharedmemory.h>
+#include <android/sharedmem.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
