@@ -160,7 +160,7 @@ impl Os {
             dev_fs: fs::synthetic::dev(),
             cwd: Mutex::default(),
             umask: AtomicU32::new(0o077),
-            memory: Memory::new(config.uname.machine.starts_with("armv")),
+            memory: Memory::new(&config.uname.machine),
             futexes: futex::Futexes::new(),
             fifos: Arc::default(),
             watchers: Arc::default(),
@@ -191,7 +191,7 @@ impl Os {
 
     /// True when the guest has addresses of 32 bits, see [`window`].
     pub fn is_small(&self) -> bool {
-        self.uname.machine.starts_with("armv")
+        mem::is_small(&self.uname.machine)
     }
 
     pub fn memory(&self) -> &Memory {
