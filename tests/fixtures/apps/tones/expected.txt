@@ -44,6 +44,7 @@ Tones: realize 0
 Tones: events 101 length 500 state 2 ok
 Tones: recorder 0
 Tones: realize 0
+Tones: other name 0 same 1
 Tones: recorded 2 ok
 Tones: format 1 7 1099511627776 1.5 audio/x abc 3
 Tones: other kind 0 no value 0

@@ -610,7 +610,6 @@ impl Engine for Runtime {
             Request::Stop => {
                 self.resume();
                 self.say_goodbye();
-                crate::web::end(&self.vm);
                 traffic::save(&self.vm, &self.session);
                 shortcut::save(&self.vm);
                 self.session.end(ExitReason::Stopped);

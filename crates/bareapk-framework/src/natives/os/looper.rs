@@ -285,15 +285,17 @@ impl Looper {
         let mut events = [EpollEvent::default(); 16];
         self.polling.store(true, Ordering::Relaxed);
         let now = Instant::now();
-        *self.asleep.lock() = Some((now, timeout.and_then(|t| now.checked_add(t))));
+        let end = timeout.and_then(|t| now.checked_add(t));
+        *self.asleep.lock() = Some((now, end));
         // An interruption is like a wake: the caller looks at its messages and comes back.
         let count = blocking(&mut || {
-            let first = timeout.map_or(LONG, |timeout| timeout.min(LONG));
+            // The time goes on while the computer sleeps or the process stands still.
+            let left = || end.map(|end| end.saturating_duration_since(Instant::now()));
+            let first = left().map_or(LONG, |left| left.min(LONG));
             match self.os.epoll_wait(epoll, &mut events, Some(first)) {
-                Ok(0) if timeout != Some(first) => {
+                Ok(0) if first == LONG => {
                     quiet::tidy_thread();
-                    let rest = timeout.map(|timeout| timeout - first);
-                    self.os.epoll_wait(epoll, &mut events, rest).unwrap_or(0)
+                    self.os.epoll_wait(epoll, &mut events, left()).unwrap_or(0)
                 }
                 count => count.unwrap_or(0),
             }
@@ -463,6 +465,18 @@ mod tests {
         assert!(start.elapsed() >= SHORT, "it did not sleep");
         assert!(looper.forget(second).unwrap());
         os.close(copy).unwrap();
+    }
+
+    #[test]
+    fn a_standstill_is_part_of_the_time() {
+        let looper = Looper::new(&Os::new(OsConfig::default()).unwrap()).unwrap();
+        let start = Instant::now();
+        looper.wait(Some(Duration::from_secs(2)), |wait| {
+            std::thread::sleep(Duration::from_millis(1900));
+            wait()
+        });
+        let took = start.elapsed().as_millis();
+        assert!((2000..3500).contains(&took), "it took {took} ms");
     }
 
     #[test]
