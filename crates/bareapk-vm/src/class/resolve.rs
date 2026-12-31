@@ -97,9 +97,9 @@ impl Env {
         let bad = |e: bareapk_dex::Error| self.throw("java/lang/VerifyError", &e.to_string());
         let id = file.dex.field(index).map_err(bad)?;
         let class = self.resolve_type(from, id.class)?;
-        let name = file.dex.string(id.name).map_err(bad)?;
-        let ty = file.dex.type_name(id.ty).map_err(bad)?;
-        let Some(field) = find_field(file, &id, class) else {
+        let Some(field) = find_field(file, index, &id, class) else {
+            let name = file.dex.string(id.name).map_err(bad)?;
+            let ty = file.dex.type_name(id.ty).map_err(bad)?;
             let text = format!(
                 "No field {name} of type {ty} in class {} or its superclasses (declaration of '{}' appears in {})",
                 dotted_slashes(class),
@@ -281,7 +281,7 @@ impl Vm {
         let file = from.file()?;
         let entry = file.tables().field(index).filter(|e| e.field().is_none())?;
         let id = file.dex.field(index).ok()?;
-        let field = find_field(file, &id, self.linked_type(from, id.class)?)?;
+        let field = find_field(file, index, &id, self.linked_type(from, id.class)?)?;
         from.may_use(field.class(), field.access_flags()).then(|| entry.set_field(field))
     }
 
@@ -325,7 +325,19 @@ impl Vm {
     }
 }
 
-fn find_field(file: &'static DexFile, id: &FieldId, class: &'static Class) -> Option<&'static Field> {
+/// The field that the class itself declares, by its index in their file. This reads no names. Fields of each kind have the
+/// order of the file.
+fn own_field(file: &'static DexFile, index: u32, class: &'static Class) -> Option<&'static Field> {
+    class.file().filter(|f| std::ptr::eq(*f, file))?;
+    let (of_class, of_objects) = class.fields().split_at(class.static_count as usize);
+    let find = |fields: &'static [Field]| fields.binary_search_by_key(&index, |f| f.index).ok().map(|n| &fields[n]);
+    find(of_class).or_else(|| find(of_objects))
+}
+
+fn find_field(file: &'static DexFile, index: u32, id: &FieldId, class: &'static Class) -> Option<&'static Field> {
+    if let Some(field) = own_field(file, index, class) {
+        return Some(field);
+    }
     let (name, ty) = (file.dex.string(id.name).ok()?, file.dex.type_name(id.ty).ok()?);
     class.find_field_by(&|f| {
         if let Some(d) = f.class().file()

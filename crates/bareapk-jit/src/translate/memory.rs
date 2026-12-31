@@ -63,12 +63,7 @@ impl Translator<'_> {
             0x22 => self.new_object(n, i)?,
             0x23 => self.new_array(n, i)?,
             0x24 | 0x25 => {
-                let name = self.scope.body.source.dex().type_name(i.index).map_err(|_| Refused::Damaged)?.as_bytes();
-                let letter = name.get(1).copied().unwrap_or(b'I');
-                let values: Vec<_> = i.args().map(|r| (self.get(r, Bank::of(letter)), letter)).collect();
-                let words = self.words(&values);
-                let (index, count) = (self.int(i.index), self.int(values.len() as u32));
-                let v = self.call_checked(n, helper::FILLED_ARRAY, &[index, words, count]);
+                let v = self.filled_array(n, i)?;
                 self.scope.result = v.map(|v| (v, b'L'));
             }
             0x26 => {
@@ -602,33 +597,58 @@ impl Translator<'_> {
     }
 
     fn new_array(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
-        /// Arrays that can lie in the free memory of a thread have fewer elements.
-        const SMALL: i64 = 1000;
         let length = self.get(i.b, Bank::Int);
-        let class = self.type_of(i.index).filter(|c| c.is_array);
-        let v = match class {
+        let v = match self.type_of(i.index).filter(|c| c.is_array) {
             None => {
                 let index = self.int(i.index);
                 self.call_checked(n, helper::NEW_ARRAY_OF, &[index, length]).ok_or(Refused::Damaged)?
             }
-            Some(c) => {
-                let shift = layout::shift_of(c.letter);
-                let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, length, SMALL);
-                let bytes = self.b.ins().ishl_imm_s(length, i64::from(shift));
-                let padded = self.b.ins().iadd_imm_s(bytes, i64::from(layout::array_data(shift)) + 7);
-                let size = self.b.ins().band_imm_s(padded, !7);
-                let made = self.allocate(size, c.id, Some(small), |t| {
-                    let id = t.int(c.id);
-                    t.call_checked(n, helper::NEW_ARRAY, &[id, length])
-                });
-                let at = self.heap(made);
-                let flags = self.flags(region::LENGTH);
-                // The slow way has written it already.
-                self.b.ins().store(flags, length, at, layout::ARRAY_LENGTH as i32);
-                made
-            }
+            Some(c) => self.array_of(n, c.id, c.letter, length),
         };
         self.set(n, Bank::Int, v);
         Ok(())
+    }
+
+    /// An array of a known class, whose elements have the type of the letter.
+    fn array_of(&mut self, n: usize, class: u32, letter: u8, length: Value) -> Value {
+        /// Arrays that can lie in the free memory of a thread have fewer elements.
+        const SMALL: i64 = 1000;
+        let shift = layout::shift_of(letter);
+        let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, length, SMALL);
+        let bytes = self.b.ins().ishl_imm_s(length, i64::from(shift));
+        let padded = self.b.ins().iadd_imm_s(bytes, i64::from(layout::array_data(shift)) + 7);
+        let size = self.b.ins().band_imm_s(padded, !7);
+        let made = self.allocate(size, class, Some(small), |t| {
+            let id = t.int(class);
+            t.call_checked(n, helper::NEW_ARRAY, &[id, length])
+        });
+        let at = self.heap(made);
+        let flags = self.flags(region::LENGTH);
+        // The slow way has written it already.
+        self.b.ins().store(flags, length, at, layout::ARRAY_LENGTH as i32);
+        made
+    }
+
+    /// `filled-new-array`: an array with the values of registers.
+    fn filled_array(&mut self, n: usize, i: &Insn) -> Result<Option<Value>, Refused> {
+        let name = self.scope.body.source.dex().type_name(i.index).map_err(|_| Refused::Damaged)?.as_bytes();
+        let letter = name.get(1).copied().unwrap_or(b'I');
+        let values: Vec<_> = i.args().map(|r| (self.get(r, Bank::of(letter)), letter)).collect();
+        let count = self.int(values.len() as u32);
+        let class = self.type_of(i.index).filter(|c| c.is_array && matches!(c.letter, b'I' | b'L'));
+        let Some(class) = class else {
+            let (index, words) = (self.int(i.index), self.words(&values));
+            return Ok(self.call_checked(n, helper::FILLED_ARRAY, &[index, words, count]));
+        };
+        let made = self.array_of(n, class.id, class.letter, count);
+        let at = self.heap(made);
+        let shift = layout::shift_of(class.letter);
+        let flags = self.flags(region::ELEMENTS + shift);
+        for (k, (value, _)) in values.into_iter().enumerate() {
+            let place = layout::array_data(shift) as i32 + ((k as i32) << shift);
+            // The collector looks at all of an object that came after its last work, so this needs no note.
+            self.store(class.letter, flags, value, at, place);
+        }
+        Ok(Some(made))
     }
 }
