@@ -1,0 +1,73 @@
+# Shows live streams and chats.
+apk com.github.andreyasadchy.xtra_367.apk
+sha256 8311e6f60ad1ece25fdd85f2842966b4c2f138cb02d14f551fc63247c0efad6c
+
+serve POST https://gql.twitch.tv/gql application/json
+| {"data":{"streams":{"edges":[{"cursor":"1","node":{"id":"11","broadcaster":{"id":"21","login":"rosegarden","displayName":"RoseGarden","profileImageURL":null},"game":{"id":"31","displayName":"Gardening","slug":"gardening"},"previewImageURL":"https://pictures.example.org/live.png","title":"Planting bulbs","type":"live","viewersCount":42,"createdAt":"2026-12-30T08:00:00Z","freeformTags":[]}}],"pageInfo":{"hasNextPage":false}}}}
+
+serve https://pictures.example.org/live.png image/png
+|~ image 440 248
+
+> start
+> wait_for {"selector":"text=RoseGarden","timeout_ms":8000}
+> wait_for text=42 viewers
+> picture popular
+
+# A channel that the user follows.
+> tap text=RoseGarden
+> wait_for text=OPEN PLAYER
+> tap desc=Follow
+> wait_for desc=Unfollow
+> picture channel
+> tap text=Chat
+> wait_for text~=Disconnecting from rosegarden
+> press_key back
+> wait_for text=Gardening
+> tap text=Following
+> tap text=Channels
+> wait_for text=RoseGarden
+> picture following
+> tap text=Saved
+> wait_for text=Downloads
+> picture saved
+> tap text=Games
+> wait_for desc=Search
+> tap desc=Search
+> wait_for text=Search
+> type_text {"text":"roses"}
+> wait_for text=roses
+> picture search
+> press_key back
+> press_key back
+
+# Settings.
+> tap desc=More options
+> tap text=Settings
+> tap text=Theme
+> tap text=Change based on device theme
+> wait_for text=Dark theme on
+> picture theme
+> stop
+
+# The channel stays.
+> start
+> tap text=Following
+> tap text=Channels
+> wait_for {"selector":"text=RoseGarden","timeout_ms":8000}
+> tap text=Popular
+> wait_for text=42 viewers
+
+> rotate landscape
+> wait_for text~=Sort by
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=42 viewers
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=RoseGarden
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=RoseGarden
+> picture large

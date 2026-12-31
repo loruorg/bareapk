@@ -369,8 +369,17 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
-- The syntax tree of a shader goes when a back end has made its program. The text brings it back when a card needs another
-  variant. While an app rests, `soft` packs its pictures and drops those that the app has given up.
+- Most draws of user interfaces put one color or one texture into upright shapes. `soft` draws them in whole rows without the
+  shader (`soft/rows.rs`), also with four samples and a depth test, where only the edges need the long way.
+- The syntax tree of a shader goes when a back end has made its program, and when eight newer programs were linked. The text
+  brings it back when a card needs another variant or the app draws with it.
+- `glsl/shelf.rs` keeps the variables and layouts of all shaders of an app in a file of its profile (`app/shaders`), without
+  their code. An engine that gives all its shaders to the system at each start waits only the first time.
+- While an app rests, `soft` packs its pictures and drops those that the app has given up. It also packs a picture that nobody
+  has used for two seconds while the app draws others.
+- No card shows a texture in all other formats of the same size, and none gives the old value of a texel back. So an image with
+  another format is a copy (`context/stand_in.rs`), and an image in which a shader counts is a buffer
+  (`context/compute.rs`). Borders that the card does not have are made in the shader (`glsl/lower/sample.rs`).
 - The driver of a card is never called after the program has begun to end, because it gives up its state first
   (`gpu/exit.rs`).
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
@@ -415,7 +424,8 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
 - A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
   program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
-  an address and give it to the embedder.
+  an address and give it to the embedder. For `mailto:`, `tel:` and others like them, the settings of the browser name
+  an address of ours in place of a program.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
@@ -443,6 +453,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
+- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
+  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
+  to the end.
 
 ## Guest machine code
 
@@ -481,6 +494,21 @@ same result, and tests compare them with single instructions and random programs
   find a function by its name when it is first called (`HostLibrary::rest`).
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
+
+### Programs beside the app
+
+An app can start programs: with `ProcessBuilder`, with commands of the shell, or in C with `fork` and `execve`. Each one is a
+Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, `bareapk-native/src/program.rs`).
+
+- It has a kernel, a memory map and threads of its own, and shares the files, the network and the properties with the app.
+  When it has ended, its memory goes back, and its parent gets the code from `wait4`.
+- The shell and its commands are no machine code. `/system/bin/sh` and the others run as threads of the host, also when a
+  program of the app starts them.
+- `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
+  what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
+  that goes on for more than 10 seconds without a program is ended. The log names it.
+- A program has the libraries of the image. Functions of libraries that the host makes for the app, such as `libandroid.so`,
+  only report the call there.
 
 ### Other processors than arm64
 
@@ -559,6 +587,8 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 `am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
+
+When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 
 `timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
 does in its zygote, and what a start image can bring along.

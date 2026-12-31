@@ -1,0 +1,22 @@
+# A music player that shows only the folders that its user allows.
+apk com.sosauce.cutemusic_50016.apk
+sha256 7904a55ef5a946b2b88a17a0050978288edcf088bc4c26a8ac7caa036f125add
+song music/one.flac 440 9000 First song / The Tester / Tones
+song music/two.flac 330 9000 Second song / The Tester / Tones
+
+> start
+> wait_for text=No tracks found!
+> tap description=Settings
+> tap text=Library
+> tap description=Whitelist
+> press_key back
+> press_key back
+> wait_for text=Second song
+> picture songs
+
+> tap text=First song
+> notifications
+< "title":"First song"
+< "Pause"
+> rate {"ms":2000,"least":0}
+> picture player

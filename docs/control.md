@@ -29,6 +29,9 @@ When several views fit, the first one of the top window counts. Views without a 
 `tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there. `find` looks once and returns a list.
 `view_tree` returns every view on the screen with its state and its bounds.
 
+Some toolkits paint their widgets by themselves, for example Flutter. They describe them only while assistive technology is on.
+The first look at the views of such an app switches that on until the app ends.
+
 ## Points
 
 `tap_at`, `long_press_at`, `swipe`, `pinch` and `scroll` take pixels of the screen as the app is held now. A pixel of a screenshot
@@ -49,7 +52,7 @@ is a pixel of the screen.
 | `pinch` | `center`, `start_distance`, `end_distance`, `duration_ms` |
 | `scroll` | `x`, `y`, `dx`, `dy` |
 | `press_key` | `key`: `back`, `home`, `power`, `enter`, a letter, a digit or a number of `KeyEvent` |
-| `type_text` | `text`, `selector` |
+| `type_text` | `text`, `selector`. A new line does what the Enter key of the field does, such as a search |
 | `open_url` | `url` |
 | `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
 | `rotate`, `resize`, `set_theme`, `set_locale` | `orientation`, or `width`, `height`, `density`, or `dark`, or `locale` |

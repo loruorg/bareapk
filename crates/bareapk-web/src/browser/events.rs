@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -27,11 +27,42 @@ const SAME: Duration = Duration::from_millis(300);
 /// How long to wait before the next question in that time.
 const PAUSE: Duration = Duration::from_millis(4);
 
+/// Something for the embedder that waits until the history of the page is known. The first script of a document can call an
+/// object before that, and on a phone the embedder has heard of the document by then.
+pub(super) enum Held {
+    Event(Event),
+    /// A call of a script, with its number.
+    Call(String, ObjectCall),
+    /// For a port.
+    Message(u64, Message),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Cast {
     data: String,
     session_id: i64,
+    #[serde(default)]
+    metadata: CastFacts,
+}
+
+#[derive(Default, Deserialize)]
+struct CastFacts {
+    /// Seconds since 1970.
+    timestamp: Option<f64>,
+}
+
+impl Cast {
+    /// When the browser took the picture. Packing and sending it can take long on a busy computer.
+    fn taken(&self) -> Instant {
+        let now = Instant::now();
+        let age = || {
+            let taken = UNIX_EPOCH + Duration::try_from_secs_f64(self.metadata.timestamp?).ok()?;
+            SystemTime::now().duration_since(taken).ok()
+        };
+        // The clock of the computer may have been set meanwhile.
+        age().filter(|age| *age < SWAP).and_then(|age| now.checked_sub(age)).unwrap_or(now)
+    }
 }
 
 pub(super) fn node(value: &Value, density: f32) -> Node {
@@ -90,11 +121,28 @@ impl Core {
         if self.is_closed() {
             return;
         }
-        if let Some(held) = &mut self.state.lock().held {
-            held.push_back(event);
-            return;
+        if let Some(event) = self.held_back(Held::Event(event)) {
+            self.tell(event);
         }
-        self.client.event(event);
+    }
+
+    /// Puts something behind that which waits. Gives it back if nothing waits.
+    pub(super) fn held_back(&self, news: Held) -> Option<Held> {
+        match &mut self.state.lock().held {
+            Some(held) => {
+                held.push_back(news);
+                None
+            }
+            None => Some(news),
+        }
+    }
+
+    pub(super) fn tell(&self, news: Held) {
+        match news {
+            Held::Event(event) => self.client.event(event),
+            Held::Call(id, call) => self.make_now(id, call),
+            Held::Message(port, message) => self.client.message(port, message),
+        }
     }
 
     /// Reads the history and reports it before `then`.
@@ -105,6 +153,7 @@ impl Core {
 
     /// Keeps all events back until the history is known.
     fn hold(&self, first: Vec<Event>) {
+        let first = first.into_iter().map(Held::Event);
         self.state.lock().held.get_or_insert_with(VecDeque::new).extend(first);
     }
 
@@ -154,7 +203,7 @@ impl Core {
                     next
                 };
                 match next {
-                    Some(event) if !me.is_closed() => me.client.event(event),
+                    Some(news) if !me.is_closed() => me.tell(news),
                     Some(_) => {}
                     None => return,
                 }
@@ -260,6 +309,7 @@ impl Core {
         };
         link.decoder.add(Packed {
             page: self.me.clone(),
+            taken: cast.taken(),
             file: cast.data,
             at,
             number: Some(cast.session_id),
@@ -435,6 +485,8 @@ impl Core {
         self.hold(then);
         self.greet_document(place);
         self.tell_certificate(place, &url);
+        // The browser would go on with pictures of the page before, if it was told to send some while it changed the pages.
+        self.cast(place);
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });

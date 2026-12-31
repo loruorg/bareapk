@@ -16,7 +16,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use super::code::{Call, Code, LOOK_ARGUMENTS, Lanes, OFFSET, One, Reg, SLOPE_X, Step, TRUE, Two};
-use super::frame::{AtomicCall, Frame, Part};
+use super::frame::{AtomicCall, Frame, Part, number_of_one, number_of_two};
 use super::memory::Executable;
 
 type Entry = unsafe extern "C" fn(*const Frame, u32) -> u32;
@@ -356,7 +356,7 @@ impl Compiler<'_> {
             Step::One { step, to, a } => {
                 let a = self.put(0, a);
                 let out = self.at(1);
-                self.call(offset_of!(Frame, one), Some(step as u32), &[a, out]);
+                self.call(offset_of!(Frame, one), Some(number_of_one(step)), &[a, out]);
                 self.take(1, to);
             }
             Step::Two { step, to, a, b } if step.is_plain() => self.plain_two(step, to, a, b),
@@ -367,7 +367,7 @@ impl Compiler<'_> {
                 }
                 let (a, b) = (self.put(0, a), self.put(1, b));
                 let out = self.at(2);
-                self.call(offset_of!(Frame, two), Some(step as u32), &[a, b, out]);
+                self.call(offset_of!(Frame, two), Some(number_of_two(step)), &[a, b, out]);
                 self.take(2, to);
             }
             Step::Shift { step, to, a, by } => self.shift(step, to, a, by),

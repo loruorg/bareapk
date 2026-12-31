@@ -14,14 +14,17 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
-use super::enabled::Enabled;
 use super::package::info;
+use super::provider::settings;
+use super::switched::Switched;
 use crate::java;
 use crate::natives::view::input::{FROM_SYSTEM, Key};
 use crate::session::{Session, session};
 
 const ACTION: &str = "android.accessibilityservice.AccessibilityService";
-const FILE: &str = "accessibility.json";
+/// Names the services that a person has allowed.
+pub(super) const SETTING: &str = "enabled_accessibility_services";
+const SWITCHED: Switched = Switched(SETTING);
 /// `AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED`.
 const ENABLED: i32 = 1;
 /// `AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS`.
@@ -68,11 +71,12 @@ struct State {
     listeners: Vec<Arc<Global>>,
     held: Vec<Held>,
     last: i32,
+    /// Somebody outside of the session reads the views.
+    is_read: bool,
 }
 
 pub(crate) struct Accessibility {
     session: Arc<Session>,
-    enabled: Enabled,
     state: Mutex<State>,
     windows: windows::Known,
 }
@@ -85,8 +89,7 @@ struct Slot(OnceLock<A>);
 pub(crate) fn accessibility(env: &Env) -> A {
     let make = || {
         let session = session(env);
-        let enabled = Enabled::open(&session, FILE);
-        Arc::new(Accessibility { enabled, session, state: Mutex::default(), windows: Default::default() })
+        Arc::new(Accessibility { session, state: Mutex::default(), windows: Default::default() })
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
@@ -98,11 +101,25 @@ pub(crate) fn of(vm: &Vm) -> Option<A> {
 
 /// Starts the services that were on when the device was last used.
 pub(crate) fn start(env: &Env) -> Result<(), Thrown> {
-    if !Enabled::exists(&session(env), FILE) {
-        return Ok(());
+    if SWITCHED.all(env).is_empty() { Ok(()) } else { follow(env) }
+}
+
+/// Starts and ends services as the setting says. A second setting tells apps if there is any.
+pub(super) fn follow(env: &Env) -> Result<(), Thrown> {
+    const ANY: &str = "accessibility_enabled";
+    let (all, wanted) = (accessibility(env), SWITCHED.all(env));
+    let running: Vec<String> = all.state.lock().running.iter().map(|r| r.class.clone()).collect();
+    let gone = running.iter().filter(|class| *class != TOOL && !wanted.contains(class));
+    gone.into_iter().try_for_each(|class| all.disconnect(env, class))?;
+    wanted.iter().try_for_each(|class| all.connect(env, class))?;
+    let any = if all.runs() { "1" } else { "0" };
+    match settings::of(env.vm()).filter(|s| s.get("secure", ANY).as_deref() != Some(any)) {
+        Some(settings) => {
+            settings.set("secure", ANY, Some(any));
+            settings::changed(env, "secure", ANY)
+        }
+        None => Ok(()),
     }
-    let all = accessibility(env);
-    all.enabled.all().iter().try_for_each(|class| all.connect(env, class))
 }
 
 impl Accessibility {
@@ -111,8 +128,8 @@ impl Accessibility {
         bound::components(&self.session, ACTION)
     }
 
-    pub fn is_on(&self, class: &str) -> bool {
-        self.enabled.has(class)
+    pub fn is_on(&self, env: &Env, class: &str) -> bool {
+        SWITCHED.has(env, class)
     }
 
     /// `AccessibilityServiceInfo` of a service.
@@ -128,9 +145,8 @@ impl Accessibility {
         env.new_object(class, types, (found, bound::application(env)?))
     }
 
-    pub fn switch(self: &Arc<Self>, env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
-        self.enabled.set(class, on);
-        if on { self.connect(env, class) } else { self.disconnect(env, class) }
+    pub fn switch(&self, env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
+        SWITCHED.set(env, class, on)
     }
 
     fn connect(self: &Arc<Self>, env: &Env, class: &str) -> Result<(), Thrown> {
@@ -191,6 +207,16 @@ impl Accessibility {
         self.open(env, TOOL, client)
     }
 
+    /// Tells the app that somebody reads its views. Toolkits that paint their widgets by themselves describe them only then.
+    /// True if the app has not known it.
+    pub fn read(&self, env: &Env) -> Result<bool, Thrown> {
+        let is_new = !std::mem::replace(&mut self.state.lock().is_read, true) && !self.runs();
+        if is_new {
+            self.tell_state(env)?;
+        }
+        Ok(is_new)
+    }
+
     /// If each window on the screen has opened its way for services.
     pub fn sees_windows(&self, env: &Env) -> Result<bool, Thrown> {
         self.windows.are_open(env)
@@ -214,7 +240,8 @@ impl Accessibility {
 
     /// `AccessibilityManager` switches the events of all views on and off with this.
     fn flags(&self) -> i32 {
-        if self.state.lock().running.is_empty() { 0 } else { ENABLED }
+        let state = self.state.lock();
+        if state.running.is_empty() && !state.is_read { 0 } else { ENABLED }
     }
 
     fn tell_state(&self, env: &Env) -> Result<(), Thrown> {

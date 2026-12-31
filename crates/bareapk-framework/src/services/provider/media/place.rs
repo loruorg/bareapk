@@ -41,6 +41,8 @@ const AUDIO: Rules = Rules {
     usual: "Music",
     by_type: false,
 };
+const LISTS: Rules =
+    Rules { mime: "audio/x-mpegurl", folders: &["Movies", "Music"], usual: "Music", ..AUDIO };
 const DOWNLOADS: Rules = Rules {
     kind: "",
     mime: "application/octet-stream",
@@ -58,6 +60,7 @@ impl Rules {
             "video" => VIDEO,
             "audio" => AUDIO,
             "downloads" => DOWNLOADS,
+            "playlists" => LISTS,
             _ => FILES,
         }
     }

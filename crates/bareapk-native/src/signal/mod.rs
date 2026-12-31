@@ -67,6 +67,27 @@ impl Signals {
     pub fn set(&self, signal: i32, new: Handler) -> Handler {
         std::mem::replace(&mut self.handlers.lock()[signal as usize], new)
     }
+
+    pub fn all(&self) -> [Handler; 65] {
+        *self.handlers.lock()
+    }
+
+    pub fn put(&self, all: [Handler; 65]) {
+        *self.handlers.lock() = all;
+    }
+
+    /// The signals that nobody wants to hear. They stay so in the next program of the process.
+    pub fn ignored(&self) -> u64 {
+        let all = self.handlers.lock();
+        (1..=64).filter(|s| all[*s as usize].function == SIG_IGN).fold(0, |set, s| set | bit(s))
+    }
+
+    pub fn ignore(&self, set: u64) {
+        let mut all = self.handlers.lock();
+        for s in (1..=64).filter(|s| set & bit(*s) != 0) {
+            all[s as usize].function = SIG_IGN;
+        }
+    }
 }
 
 /// The parts of `siginfo_t` that are used.
@@ -142,7 +163,7 @@ pub fn take(thread: &Thread, mask: u64) -> Option<Info> {
     Some(info)
 }
 
-fn ignored_by_default(signal: i32) -> bool {
+pub(crate) fn ignored_by_default(signal: i32) -> bool {
     matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
 }
 
@@ -208,7 +229,11 @@ fn raise(thread: &mut Thread, info: Info, forced: bool) -> std::result::Result<(
 fn end(thread: &mut Thread, info: &Info, signal: i32) -> Exit {
     let report = report(thread, info);
     thread.os().log_crash(signal, &report);
-    thread.process().exit(128 + signal);
+    // The end of a fork is not that of its parent.
+    if thread.fork.is_none() {
+        let _ = thread.process().died_of.set(signal);
+        thread.process().exit(128 + signal);
+    }
     Exit::Signal { number: signal, report: report.into() }
 }
 
@@ -243,7 +268,7 @@ fn stack_for(thread: &Thread, handler: &Handler) -> (u64, bool) {
 
 /// Guest code has touched memory that it may not touch.
 pub fn fault(thread: &mut Thread, f: &Fault) -> std::result::Result<(), Exit> {
-    let area = thread.os().memory().area(f.address);
+    let area = thread.process().os().memory().area(f.address);
     let code = if area.is_some() { 2 } else { 1 };
     let (signal, code) = match f.kind {
         Kind::Unmapped | Kind::Denied => (SIGSEGV, code),
@@ -287,7 +312,7 @@ pub fn misaligned(thread: &mut Thread) -> std::result::Result<(), Exit> {
 
 /// A place in guest code as a crash report shows it: file and offset.
 pub fn place(thread: &Thread, address: u64) -> String {
-    let areas = thread.os().memory().areas();
+    let areas = thread.process().os().memory().areas();
     let address = if thread.abi().is_wide() { address } else { user::host(address & !1) };
     let Some(a) = areas.iter().find(|a| (a.start as u64..a.end as u64).contains(&address)) else {
         return format!("{address:016x}");
@@ -309,7 +334,7 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         "pid: {}, tid: {}, name: {}\nsignal {} (code {}), fault addr {:016x}\n",
         thread.os().getpid(),
         thread.tid(),
-        thread.link.task.name(),
+        thread.task().name(),
         info.signal,
         info.code,
         info.address

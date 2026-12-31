@@ -9,6 +9,7 @@ mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
+pub(crate) mod programs;
 pub(crate) mod samples;
 pub(crate) mod shell;
 mod views;
@@ -22,8 +23,8 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use bareapk_control::{
-    Engine, EngineHost, ExitReason, Failure, FailureKind, MemoryPart, MemoryReport, MemorySite, Payload,
-    Reply, Request, SessionInfo, SessionOptions, Stats,
+    Engine, EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, MemoryPart, MemoryReport,
+    MemorySite, Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
@@ -117,8 +118,26 @@ impl Runtime {
         match told.recv_timeout(PATIENCE) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
-            Err(_) => Err(Failure::new(FailureKind::Timeout, "the main thread of the app does not answer")),
+            Err(_) => {
+                self.report_silence();
+                let text = "the main thread of the app does not answer. The log says what it does";
+                Err(Failure::new(FailureKind::Timeout, text))
+            }
         }
+    }
+
+    /// Tells what the app does while it does not answer, as a phone does.
+    fn report_silence(&self) {
+        let threads = self.vm.describe_threads();
+        self.log_error(format!("ANR in {}\n{threads}", self.session.app.package()));
+        // The first thread is the main one, and each begins with its name in quotes.
+        let main = threads.split_inclusive('\n').enumerate();
+        let main = main.take_while(|(n, line)| *n == 0 || !line.starts_with('"')).map(|(_, line)| line);
+        self.session.host.event(Event::NotResponding { trace: main.collect() });
+    }
+
+    fn log_error(&self, text: String) {
+        self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
     }
 
     /// Lets no code of the app run. The last picture stays.
@@ -158,6 +177,7 @@ impl Runtime {
             process.end();
         }
         guest::end(&self.vm);
+        crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
     }
 
@@ -223,24 +243,27 @@ impl Runtime {
     /// result. None if they would not start faster. This is for the time right after the start: an app that has an image does more
     /// later, see [`Runtime::plan_more_code`].
     pub fn plan_app_image(&self) -> Option<(String, std::path::PathBuf)> {
-        self.plan(|keeper| !self.vm.has_app_image() && keeper.has_news(&self.vm))
+        self.plan(|keeper, env| !self.vm.has_app_image() && keeper.has_news(env))
     }
 
     /// The same, if the compiler has worked so much in this session that a file with the code pays. This costs nothing most of the
     /// time, so it can be asked now and then.
     pub fn plan_more_code(&self) -> Option<(String, std::path::PathBuf)> {
         let has_worked = self.keeper.as_ref().is_some_and(|k| k.has_worked());
-        has_worked.then(|| self.plan(|keeper| keeper.has_news(&self.vm)))?
+        has_worked.then(|| self.plan(|keeper, env| keeper.has_news(env)))?
     }
 
-    fn plan(&self, has_news: impl Fn(&bareapk_jit::Keeper) -> bool) -> Option<(String, std::path::PathBuf)> {
+    fn plan(
+        &self,
+        has_news: impl Fn(&bareapk_jit::Keeper, &Env) -> bool,
+    ) -> Option<(String, std::path::PathBuf)> {
         /// To link fewer classes takes less than the maker needs to start.
         const LEAST: usize = 40;
         // The runtime can sleep, and its classes with it.
-        let _awake = self.vm.attach("prepare", true).ok()?;
-        let has_news = self.keeper.as_ref().is_some_and(has_news);
-        self.vm.plan_app_image(LEAST, has_news, || {
-            self.keeper.as_ref().map(|k| k.notes_of_start(&self.vm)).unwrap_or_default()
+        let env = self.vm.attach("prepare", true).ok()?;
+        let has_news = self.keeper.as_ref().is_some_and(|k| has_news(k, &env));
+        self.vm.plan_app_image(&env, LEAST, has_news, || {
+            self.keeper.as_ref().map(|k| k.notes_of_start(&env)).unwrap_or_default()
         })
     }
 
@@ -413,7 +436,7 @@ impl Engine for Runtime {
             }
             Request::Text { text } => {
                 self.focus(true);
-                self.text(text)?;
+                self.text(&text)?;
                 Reply::Done
             }
             Request::Keyboard { down, code, meta, text } => {
@@ -442,7 +465,7 @@ impl Engine for Runtime {
             }
             Request::Icon { size, shortcut } => return self.icon(size, shortcut),
             Request::Screenshot { raw } => return self.screenshot(raw),
-            Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
+            Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
                 self.session.app.set_permission(permission, granted);
                 Reply::Done

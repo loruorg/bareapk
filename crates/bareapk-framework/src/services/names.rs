@@ -43,7 +43,11 @@ pub(super) const TABLE: &[Entry] = &[
     made("device_policy", "android/app/admin/IDevicePolicyManager", super::admin::make),
     plain("device_state", "android/hardware/devicestate/IDeviceStateManager"),
     made("display", "android/hardware/display/IDisplayManager", super::display::make),
-    plain("domain_verification", "android/content/pm/verify/domain/IDomainVerificationManager"),
+    made(
+        "domain_verification",
+        "android/content/pm/verify/domain/IDomainVerificationManager",
+        super::package::domains::make,
+    ),
     plain("dreams", "android/service/dreams/IDreamManager"),
     plain("dropbox", "com/android/internal/os/IDropBoxManagerService"),
     plain("fingerprint", "android/hardware/fingerprint/IFingerprintService"),

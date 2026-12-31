@@ -5,7 +5,11 @@ sha256 dc51b508ec6d2d0e484e9039b4981bbbfb4ae0b9b2a6770594240de8f01c0e2f
 serve /big.txt text/plain
 | data
 
+# The app asks first if it may always run.
 > start
+> tap text=Grant
+> tap text~=always run in the background
+> press_key back
 > wait_for text=Overview
 > tap desc=Settings
 > wait_for text=Speed unit

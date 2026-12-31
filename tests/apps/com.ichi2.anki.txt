@@ -1,0 +1,58 @@
+# Teaches with cards that come back at the right time.
+apk com.ichi2.anki_225033004.apk
+sha256 c7056f611c66fc91a8e290e18268a0d708e813704f51c66e4af1534d468f6790
+
+> start
+> tap text=Get started
+> wait_for {"selector":"text=Collection is empty","timeout_ms":15000}
+> picture empty
+> tap id=fab_main
+> wait {"ms":1000}
+> picture add
+> tap text=Add
+> type_text {"selector":"id=edit_text & nth=1","text":"Rose"}
+> type_text {"selector":"id=edit_text & nth=2","text":"Red"}
+> picture note
+> tap desc=Save
+> wait {"ms":1000}
+> tap desc=Navigate up
+> wait_for text=Default
+> picture decks
+> tap text=Default
+> wait_for {"selector":"text~=Show answer","timeout_ms":10000}
+> wait_for text=Rose
+> picture question
+> tap text~=Show answer
+> wait_for text~=Red
+> picture answer
+> tap text=Easy
+> wait_for text~=Congratulations
+> picture done
+> stop
+
+# The collection stays.
+> start
+> wait_for text=Default
+> tap desc=Open drawer
+> wait_for text=Card browser
+> picture drawer
+> tap text=Card browser
+> wait_for text=Rose
+> picture browser
+> press_key back
+> wait_for text=Default
+
+> rotate landscape
+> wait_for text=Default
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Default
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Default
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Default
+> picture large

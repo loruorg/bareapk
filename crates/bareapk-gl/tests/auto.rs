@@ -3,9 +3,10 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bareapk_gl::auto::Auto;
+use bareapk_gl::auto::{Auto, finish_opening};
 use bareapk_gl::device::Device;
 use bareapk_gl::soft::{Settings, open};
 use common::words::*;
@@ -40,6 +41,23 @@ fn moves_after_much_work() {
     }
     assert!(device.look_for_card(), "much work did not move the app");
     app.expect(500, 500, RED_PIXEL);
+}
+
+#[test]
+fn the_end_waits_for_a_card_that_opens() {
+    let opened = Arc::new(AtomicBool::new(false));
+    let own = opened.clone();
+    let slow = move || -> Option<Arc<dyn Device>> {
+        std::thread::sleep(Duration::from_millis(300));
+        own.store(true, Ordering::Relaxed);
+        None
+    };
+    let device = Arc::new(Auto::new(open(Settings::default()), Duration::ZERO, Arc::new(slow)));
+    let mut app = App::new(device.clone(), 30, 100, 100);
+    work(&mut app);
+    assert!(!device.look_for_card() && !opened.load(Ordering::Relaxed));
+    finish_opening(Duration::from_secs(20));
+    assert!(opened.load(Ordering::Relaxed), "a thread still opens the card");
 }
 
 #[test]

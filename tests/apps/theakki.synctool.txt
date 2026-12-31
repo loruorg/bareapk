@@ -1,0 +1,74 @@
+# Synchronize data between a smartphone and a server.
+apk theakki.synctool_142.apk
+sha256 db735ea8aa436b3e8f69039d6c6ca60692a480fcb6bf292bf25dc0f422a87ece
+# Its FTP needs a server that connects to the phone, which a script has not. So it syncs two folders of the phone.
+# It takes every new file for one of the first side, so files that only the second side has are never copied.
+file Backup/notes.txt
+| First note
+file Sync/own.txt
+| From the phone
+
+> start
+> wait_for text=NEW JOB
+> picture start
+> tap text=SETTINGS
+> tap text=Start at end of boot
+> picture settings
+> tap text=OK
+> tap text=NEW JOB
+> type_text {"selector":"id=edit_JobName","text":"Notes"}
+> tap text=NEXT
+> type_text {"selector":"id=txt_LocalPathA","text":"Sync"}
+> tap id=btn_BrowseA
+> wait_for_idle
+> picture browse
+> tap text=Computer
+> wait_for_idle
+> picture inside
+> tap text=Sync
+> wait_for_idle
+> picture folder
+> tap text=OK
+> wait_for text=Source/Target Settings
+> tap id=btn_BrowseB
+> tap text=Computer
+> swipe_up id=tree_items
+> tap text=Backup
+> wait_for_idle
+> tap text=OK
+> wait_for text=Source/Target Settings
+> picture target
+> tap text=NEXT
+> wait_for_idle
+> picture trigger
+> tap text=NEXT
+> wait_for_idle
+> picture done
+> tap text=ALL JOBS
+> wait_for text=Notes
+> picture jobs
+> tap text=START ALL JOBS
+> wait {"ms":3000}
+> picture synced
+> read_file Backup/own.txt
+< From the phone
+
+> rotate landscape
+> wait_for text=START ALL JOBS
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=START ALL JOBS
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=START ALL JOBS
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=START ALL JOBS
+> picture large
+
+> stop
+> start
+> tap text=ALL JOBS
+> wait_for text=Notes

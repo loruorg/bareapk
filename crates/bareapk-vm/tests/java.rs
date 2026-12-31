@@ -108,12 +108,15 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let broken: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut keeper = None;
     if let Some(jit) = &mode.jit {
-        let list = broken.clone();
+        let (list, next) = (broken.clone(), jit.report.clone());
         let report = move |r: Report| {
             if let Err(Refused::Failed(why)) = &r.result
                 && why.contains("panicked")
             {
-                list.lock().unwrap().push(r.method);
+                list.lock().unwrap().push(r.method.clone());
+            }
+            if let Some(next) = &next {
+                next(r);
             }
         };
         let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
@@ -122,19 +125,22 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
     let lullaby = mode.is_drowsy.then(|| Lullaby::start(env.vm()));
     let result = loader(&env).and_then(|l| call_main(&env, l, name));
-    if let Err(t) = result {
-        let e = env.catch(t);
-        return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
+    let uncaught = result.err().map(|t| env.describe(env.catch(t)));
+    if uncaught.is_none() {
+        env.vm().wait_for_threads(&env);
     }
-    env.vm().wait_for_threads(&env);
+    // Their threads stop this one for a collection, so it must not wait for them while it runs.
     env.blocking(|| drop((harrier, lullaby)));
+    if let Some(text) = uncaught {
+        return Err(format!("{}\nuncaught {text}", out.text()));
+    }
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
     }
     match &mode.plans {
         Some(plans) => {
-            let methods = || keeper.map(|k| k.notes_of_start(env.vm())).unwrap_or_default();
-            plans.lock().unwrap().extend(env.vm().plan_app_image(1, false, methods));
+            let methods = || keeper.map(|k| k.notes_of_start(&env)).unwrap_or_default();
+            plans.lock().unwrap().extend(env.vm().plan_app_image(&env, 1, false, methods));
         }
         None if mode.app_images.is_some() && env.vm().app_classes_used() == 0 => {
             return Err("\nmissing: the image of the app".into());
@@ -461,11 +467,31 @@ fn harried() {
     check(&format!("harried, seed {seed}"), &mode);
 }
 
-/// The collector looks at objects while machine code gives them references.
+/// The collector looks at objects while machine code gives them references. The program rarely meets the wrong moment, so the
+/// test also looks if the code has a note for each reference.
 #[test]
 fn noted() {
+    let texts: Arc<Mutex<Vec<String>>> = Arc::default();
+    let all = texts.clone();
+    let report = move |r: Report| {
+        if r.result.is_ok() && r.method.starts_with("Notes.fill") {
+            all.lock().unwrap().push(r.text);
+        }
+    };
+    // Better code comes as soon as the first one has counted enough.
+    let jit = Jit { explain: true, report: Some(Arc::new(report)), bytes: u32::MAX, ..Jit::default() };
     let only = &["Notes", "ShortLived"];
-    check("noted", &Mode { jit: Some(Jit::default()), is_harried: true, only, ..Mode::default() });
+    if check("noted", &Mode { jit: Some(jit), is_harried: true, only, ..Mode::default() }).is_none() {
+        return;
+    }
+    let texts = texts.lock().unwrap();
+    // The first code for the method and for its loop, and then the better one.
+    assert!(texts.len() > 2, "the better code did not come: {}", texts.len());
+    for text in texts.iter() {
+        // The only bytes that the method writes are notes.
+        let notes = text.lines().filter(|l| l.contains("istore8") || l.contains("atomic_store")).count();
+        assert!(notes >= 2, "{notes} notes for two references:\n{text}");
+    }
 }
 
 /// A runtime can fall asleep at any moment, and nobody notices.
@@ -505,14 +531,14 @@ fn kept() {
         assert_eq!(out.text(), want);
     };
     run();
-    assert!(keeper.has_news(env.vm()));
-    let notes = keeper.notes(env.vm());
+    assert!(keeper.has_news(&env));
+    let notes = keeper.notes(&env);
     let find = |name: &str| env.link_class(loader.get(&env), name);
     let make = |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, &find, &notes, path, key);
     let made = use_code(&env, Part::App, make).unwrap();
     assert!(made.methods > 30, "{made:?}");
-    assert!(!keeper.has_news(env.vm()));
-    assert_eq!(keeper.notes(env.vm()), notes);
+    assert!(!keeper.has_news(&env));
+    assert_eq!(keeper.notes(&env), notes);
     let seen = env.vm().seen_ahead(Part::App);
     assert!(
         seen.iter().any(|(_, calls)| calls.iter().any(|(_, classes)| !classes.is_empty())),

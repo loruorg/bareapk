@@ -1,0 +1,92 @@
+# A vault for passwords in the KeePass format.
+apk com.kunzisoft.keepass.libre_46300.apk
+sha256 e650a69de2adf0daa5c4d90e6e73f94d56a09b5020a1c55d79ca48e90b17d8ef
+
+# The app logs a wrong password.
+allow com.kunzisoft.keepass.database.exception.InvalidCredentialsDatabaseException
+
+> start
+# Circles with help lie over the buttons of each page. A tap beside the first one closes it, and a setting stops them.
+> wait_for id=create_database_button
+> wait {"ms":1500}
+> tap_at {"x":540,"y":1200}
+> wait {"ms":800}
+> picture start
+> tap desc=Settings
+> tap text=Appearance
+> scroll_to text=Educational hints
+> tap text=Educational hints
+> picture settings
+> press_key back
+> press_key back
+
+# A new vault with an entry.
+> tap id=create_database_button
+> tap text=Computer/
+> tap text=OK
+> wait_for text=Assign a master key
+> picture key
+> type_text {"selector":"class=EditText & nth=1","text":"Correct-Horse-7"}
+> type_text {"selector":"class=EditText & nth=2","text":"Correct-Horse-7"}
+> tap text=OK
+> wait_for {"selector":"id=add_button","timeout_ms":20000}
+> tap id=add_button
+> tap text=Add entry
+> type_text {"selector":"hint=Title","text":"Garden shop"}
+> type_text {"selector":"hint=Username","text":"rose"}
+> type_text {"selector":"hint=Password","text":"seeds-and-soil"}
+> type_text {"selector":"hint=URL","text":"https://shop.example.org"}
+> picture filled
+> tap desc=Validate
+> wait_for text=Garden shop
+> picture list
+> tap text=Garden shop
+> wait_for text=rose
+> picture read
+> tap desc=Show password
+> wait_for text=seeds-and-soil
+> press_key back
+> gone text=seeds-and-soil
+
+# Lock, and open again with a wrong and the right password.
+> tap desc=Lock
+> tap text=keepass.kdbx
+> type_text {"selector":"hint=Password","text":"wrong"}
+> tap text=Unlock
+> wait_for {"selector":"text~=Unable to decrypt","timeout_ms":20000}
+> picture wrong
+> clear id=password_text_view
+> type_text {"selector":"id=password_text_view","text":"Correct-Horse-7"}
+> tap text=Unlock
+> wait_for {"selector":"text=Garden shop","timeout_ms":20000}
+
+# A search, and a password from the generator.
+> tap desc=Search
+> type_text {"selector":"id=search_src_text","text":"shop\n"}
+> wait_for text=Garden shop
+> picture search
+> press_key back
+> press_key back
+
+# The vault is still there after a new start.
+> stop
+> start
+> tap text=keepass.kdbx
+> type_text {"selector":"id=password_text_view","text":"Correct-Horse-7"}
+> tap text=Unlock
+> wait_for {"selector":"text=Garden shop","timeout_ms":20000}
+
+> rotate landscape
+> wait_for text=Garden shop
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Garden shop
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Garden shop
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Garden shop
+> picture large

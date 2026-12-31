@@ -28,6 +28,8 @@ const COARSE: &str = "android.permission.ACCESS_COARSE_LOCATION";
 const FASTEST_MS: i64 = 1000;
 /// `LocationRequest.PASSIVE_INTERVAL`.
 const NEVER_MS: i64 = i64::MAX;
+/// Meters per second.
+const SPEED_ACCURACY: f32 = 0.5;
 /// How long `getCurrentLocation` waits for a position.
 const PATIENCE_MS: i64 = 30_000;
 
@@ -160,6 +162,10 @@ impl Locations {
         env.call::<()>(out, "setLongitude", "(D)V", (at.longitude,))?;
         env.call::<()>(out, "setAltitude", "(D)V", (at.altitude,))?;
         env.call::<()>(out, "setAccuracy", "(F)V", (at.accuracy,))?;
+        // A receiver gives these with each position. It does not move, and a height is less exact than a place.
+        env.call::<()>(out, "setSpeed", "(F)V", (0f32,))?;
+        env.call::<()>(out, "setSpeedAccuracyMetersPerSecond", "(F)V", (SPEED_ACCURACY,))?;
+        env.call::<()>(out, "setVerticalAccuracyMeters", "(F)V", (at.accuracy * 1.5,))?;
         let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
         env.call::<()>(out, "setTime", "(J)V", (now,))?;
         let since_start = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default();

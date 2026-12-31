@@ -178,6 +178,7 @@ public sealed partial class App
         ActAsync("press_key", new Dictionary<string, object?> { ["key"] = key }, cancellation);
 
     /// <summary>Types text into the view that has the focus, or into the view of a selector.</summary>
+    /// <param name="text">A new line does what the Enter key of the field does, such as a search.</param>
     /// <param name="selector">A view to tap first.</param>
     public Task TypeTextAsync(string text, string? selector = null, CancellationToken cancellation = default) =>
         ActAsync("type_text", new Dictionary<string, object?> { ["text"] = text, ["selector"] = selector }, cancellation);

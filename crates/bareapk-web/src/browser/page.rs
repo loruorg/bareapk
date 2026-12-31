@@ -5,7 +5,7 @@ mod orders;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bareapk_gfx::bitmap::Bitmap;
 use parking_lot::Mutex;
@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use super::calls::Calls;
 use super::cdp::Outcome;
 use super::content;
+use super::events::Held;
+use super::flow::{Flow, Step};
 use super::input::Inputs;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
@@ -24,11 +26,6 @@ use crate::page::*;
 pub(super) const WORLD: &str = "bareapk";
 /// Numbers of ports that answer a message to a listener. Those of pages and embedders are lower.
 const ANSWERS: u64 = 1 << 60;
-/// Pictures that come closer than this belong to a movement.
-const MOVEMENT: Duration = Duration::from_millis(120);
-/// The browser sends no picture of a page that does not change. After this time it is asked for one.
-const STILL: Duration = Duration::from_millis(80);
-
 /// Where a page lives in a browser.
 #[derive(Clone)]
 pub struct Place {
@@ -123,7 +120,7 @@ pub(super) struct State {
     /// The document has finished before they had.
     pub ends_early: bool,
     /// Events that wait for the history, so that the embedder sees both together.
-    pub held: Option<VecDeque<Event>>,
+    pub held: Option<VecDeque<Held>>,
     /// Address and gesture of a window that is about to open.
     pub window: Option<(String, bool)>,
     /// Headers of the last document that is no page, for its download.
@@ -132,16 +129,6 @@ pub(super) struct State {
     pub scroll: (i32, i32),
     flow: Flow,
     drawn: Vec<Reply<()>>,
-}
-
-/// How pictures come: sharp ones of a still page, fast ones of a moving page.
-#[derive(Default)]
-struct Flow {
-    is_fast: bool,
-    last: Option<Instant>,
-    close_ones: u32,
-    /// Since when a new picture is wanted.
-    wanted: Option<Instant>,
 }
 
 pub(crate) struct Core {
@@ -277,6 +264,9 @@ impl Core {
         ] {
             place.send(method, params);
         }
+        if let Some(zone) = self.host.time_zone() {
+            place.send("Emulation.setTimezoneOverride", json!({ "timezoneId": zone }));
+        }
         self.install_scripts(place);
         self.apply_settings(place);
         self.apply_size(place);
@@ -294,10 +284,10 @@ impl Core {
     // --- Pictures ---
 
     /// Lets the browser send pictures, or stops them.
-    fn cast(&self, place: &Place) {
+    pub(super) fn cast(&self, place: &Place) {
         let (is_on, is_fast) = {
             let state = self.state.lock();
-            (state.is_visible && state.size.width > 0, state.flow.is_fast)
+            (state.is_visible && state.size.width > 0, state.flow.is_fast())
         };
         place.send("Page.stopScreencast", json!({}));
         if is_on {
@@ -310,97 +300,100 @@ impl Core {
 
     /// Makes sure that a picture of the present state comes, also when nothing on the page moves.
     pub(super) fn want_picture(&self) {
-        let link = {
+        self.want(|flow, now| Some(flow.want(now)));
+    }
+
+    fn want(&self, wish: impl FnOnce(&mut Flow, Instant) -> Option<Instant>) {
+        let (link, due) = {
             let mut state = self.state.lock();
             if !state.is_visible || state.size.width == 0 {
                 return;
             }
-            state.flow.wanted = Some(Instant::now());
-            state.place.as_ref().map(|p| p.link.clone())
+            (state.place.as_ref().map(|p| p.link.clone()), wish(&mut state.flow, Instant::now()))
         };
-        if let Some(link) = link {
-            link.decoder.look_at(self.me.clone(), Instant::now() + STILL);
+        if let (Some(link), Some(due)) = (link, due) {
+            link.decoder.look_at(self.me.clone(), due);
         }
     }
 
-    /// Asks for one picture. One that came meanwhile by itself is newer.
+    /// Asks for one picture.
     fn capture(&self, place: &Place) {
-        let (me, link, start) = (self.me.clone(), place.link.clone(), Instant::now());
+        let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
-            let (is_old, at) = {
-                let state = page.state.lock();
-                (state.flow.last.is_some_and(|last| last > start), state.scroll)
-            };
+            let at = page.state.lock().scroll;
             let file = outcome.ok().and_then(|mut o| match o["data"].take() {
                 Value::String(file) => Some(file),
                 _ => None,
             });
-            if let Some(file) = file.filter(|_| !is_old) {
-                link.decoder.add(super::frames::Packed { page: me, file, at, number: None });
+            match file {
+                Some(file) => {
+                    link.decoder.add(super::frames::Packed { page: me, file, at, taken: asked, number: None })
+                }
+                None => page.want(Flow::want_again),
             }
         });
     }
 
     /// Takes a picture from the thread that unpacks them.
-    pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), number: Option<i64>) {
-        let (place, turns, waiting) = {
+    pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), taken: Instant, number: Option<i64>) {
+        let (place, turns, is_newest) = {
             let mut state = self.state.lock();
             let Some(place) = state.place.clone() else { return };
-            let flow = &mut state.flow;
-            let is_close = flow.last.is_some_and(|t| t.elapsed() < MOVEMENT);
-            flow.last = Some(Instant::now());
-            flow.close_ones = if is_close { flow.close_ones + 1 } else { 0 };
-            let turns = !flow.is_fast && flow.close_ones >= 3;
-            flow.is_fast |= turns;
-            (place, turns, std::mem::take(&mut state.drawn))
+            let is_newest = state.flow.is_newest(taken);
+            match number {
+                Some(_) => (place, state.flow.came(taken, Instant::now()), is_newest),
+                None => {
+                    state.flow.answered(taken);
+                    (place, false, is_newest)
+                }
+            }
         };
         if let Some(number) = number {
             place.send("Page.screencastFrameAck", json!({ "sessionId": number }));
         }
-        if let Some(bitmap) = bitmap {
-            *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
-            self.client.redraw();
-        }
         if turns {
             self.cast(&place);
         }
+        match bitmap {
+            Some(bitmap) if is_newest => {
+                *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
+                self.client.redraw();
+            }
+            // Only another look says which of the two is the present one.
+            Some(bitmap) if !self.shows(&bitmap) => return self.want(Flow::want_again),
+            _ => self.state.lock().flow.is_right(),
+        }
+        let waiting = std::mem::take(&mut self.state.lock().drawn);
         waiting.into_iter().for_each(|reply| reply(()));
+    }
+
+    fn shows(&self, bitmap: &Bitmap) -> bool {
+        let picture = self.picture.lock();
+        let Picture::Pixels { bitmap: shown, .. } = &*picture else { return false };
+        // The browser packs a picture that was asked for in another way, but only the pixels count.
+        let mut new = bitmap.clone();
+        new.set_alpha_type(shown.info().alpha);
+        new.set_color_space(shown.info().space);
+        shown.same_as(&new)
     }
 
     /// Looks after the pictures of the page: one that is wanted and did not come is asked for, and a page that is still after
     /// a movement gets a sharp one again. Gives the time for the next look, or None if everything is as it should be.
     pub(super) fn settle_picture(&self) -> Option<Instant> {
-        let (place, turns) = {
+        let (place, step) = {
             let mut state = self.state.lock();
-            let flow = &mut state.flow;
-            let now = Instant::now();
-            let came = flow.last.is_some_and(|last| flow.wanted.is_some_and(|wanted| last > wanted));
-            if came {
-                flow.wanted = None;
-            }
-            if let Some(wanted) = flow.wanted {
-                if now < wanted + STILL {
-                    return Some(wanted + STILL);
-                }
-                flow.wanted = None;
-                (state.place.clone()?, false)
-            } else if flow.is_fast {
-                let still_at = flow.last? + MOVEMENT;
-                if now < still_at {
-                    return Some(still_at);
-                }
-                *flow = Flow { last: flow.last, ..Flow::default() };
-                (state.place.clone()?, true)
-            } else {
-                return None;
-            }
+            (state.place.clone()?, state.flow.next(Instant::now()))
         };
-        if turns {
-            self.cast(&place)
-        } else {
-            self.capture(&place)
+        match step {
+            Step::Wait(until) => return Some(until),
+            Step::Ask => {
+                self.capture(&place);
+                return self.settle_picture();
+            }
+            Step::Start => self.cast(&place),
+            Step::Nothing => {}
         }
         None
     }

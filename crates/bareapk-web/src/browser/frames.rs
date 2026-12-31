@@ -18,6 +18,8 @@ pub struct Packed {
     /// Base64 of a PNG or JPEG file.
     pub file: String,
     pub at: (i32, i32),
+    /// The page looked so then, or later if the picture was asked for.
+    pub taken: Instant,
     /// Number for the answer that lets the browser send the next one. None for one that was asked for.
     pub number: Option<i64>,
 }
@@ -87,7 +89,7 @@ fn run((waiting, more): &(Mutex<Waiting>, Condvar)) {
         let Some(next) = next else { continue };
         let Some(page) = next.page.upgrade() else { continue };
         let bitmap = BASE64_STANDARD.decode(&next.file).ok().and_then(|f| bareapk_gfx::picture::decode(&f));
-        page.show(bitmap, next.at, next.number);
+        page.show(bitmap, next.at, next.taken, next.number);
         if let Some(at) = page.settle_picture() {
             let mut own = waiting.lock();
             own.moving.retain(|(p, _)| !p.ptr_eq(&next.page));

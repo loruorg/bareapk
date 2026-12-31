@@ -19,6 +19,10 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const END: Duration = Duration::from_secs(60);
 /// How often a check looks again.
 const PAUSE: Duration = Duration::from_millis(50);
+/// Milliseconds that a step waits for an app to rest. The second one is for an app that did not rest for some steps, such
+/// as a game: it draws always, and its buttons would be gone when the tap comes.
+const REST: [u64; 2] = [2500, 200];
+const RESTLESS: u32 = 3;
 /// Characters of an answer in the story of a run.
 const MOST_ANSWER: usize = 4000;
 /// Swipes until a list must have ended.
@@ -51,6 +55,8 @@ pub struct Player<'a> {
     from: usize,
     /// Events until the last start of the app.
     started: usize,
+    /// Steps without a rest of the app until now.
+    restless: u32,
     /// The views of the step before, as `story` has them.
     views: String,
     /// Each request with its answer.
@@ -127,6 +133,7 @@ impl<'a> Player<'a> {
             last: Default::default(),
             from: 0,
             started: 0,
+            restless: 0,
             views: String::new(),
             story: String::new(),
         }
@@ -237,7 +244,9 @@ impl<'a> Player<'a> {
 
     /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person.
     fn settle(&mut self) {
-        let _ = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": 2500 }));
+        let limit = REST[usize::from(self.restless >= RESTLESS)];
+        let rests = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": limit })).is_ok();
+        self.restless = if rests { 0 } else { self.restless + 1 };
     }
 
     fn act(&mut self, action: &str, arguments: &Value) -> Result<Value, Refused> {
@@ -324,6 +333,7 @@ impl<'a> Player<'a> {
         }
         let from = self.driver.event_count();
         self.started = from;
+        self.restless = 0;
         let running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
         self.app = running["id"].as_str().map(str::to_owned);
         // An app without a window shows no picture, so only its end is a failure here.
@@ -458,17 +468,19 @@ impl<'a> Player<'a> {
     /// Taps a text field and deletes what is in it.
     fn clear(&mut self, arguments: &Value) -> Outcome {
         const ROUNDS: usize = 3;
-        for round in 0..ROUNDS {
+        for round in 0..=ROUNDS {
             let node = self.do_action("wait_for", arguments)?;
-            // An empty field shows its hint.
-            let text =
-                node["text"].as_str().filter(|text| node["hint"].as_str() != Some(text)).unwrap_or_default();
+            // An empty field shows its hint. At first nobody can tell, because a field can have the same text as its hint.
+            let is_hint = round > 0 && node["hint"] == node["text"];
+            let text = node["text"].as_str().filter(|_| !is_hint).unwrap_or_default();
             if round == 0 {
                 self.do_action("tap", arguments)?;
                 // Some fields get the focus only with the next frame, and before that no key.
                 self.settle();
             } else if text.is_empty() {
                 return Ok(Value::Null);
+            } else if round == ROUNDS {
+                break;
             }
             // The end of the text, wherever the tap has put the cursor.
             self.do_action("press_key", &json!({ "key": "123" }))?;

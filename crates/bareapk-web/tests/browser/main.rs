@@ -11,6 +11,14 @@ use bareapk_web::page::*;
 use book::{Book, PATIENCE, open};
 
 #[test]
+fn pages_have_the_time_of_the_device() {
+    let zone = |o: &mut bareapk_web::browser::Options| o.time_zone = Some("Pacific/Kiritimati".into());
+    let Some(mut s) = book::open_with(zone, |_| {}) else { return };
+    s.show("<p>");
+    assert_eq!(s.evaluate("new Date(Date.UTC(2026, 0, 1)).getHours()"), "14");
+}
+
+#[test]
 fn a_document_from_memory_has_its_base() {
     let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
     s.book.file("https://own.test/dir/style.css", "text/css", "h1 { color: rgb(1, 2, 3) }");
@@ -254,6 +262,48 @@ fn found_words_have_a_colour() {
     }
 }
 
+/// The first script of a page can call the app at once. The app has heard of the page by then.
+#[test]
+fn a_page_is_there_before_its_first_call() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.page.listen(50, "bridge".into(), vec!["https://own.test".into()]);
+    for _ in 0..20 {
+        let start = s.book.lines.lock().unwrap().len();
+        s.show("<script>bridge.postMessage('first'); early = App.add()</script>");
+        assert_eq!(s.evaluate("early"), "0.5");
+        s.wait("message 50");
+        let lines = s.book.lines.lock().unwrap()[start..].to_vec();
+        let at = |name: &str| lines.iter().position(|l| l.starts_with(name)).expect(name);
+        assert!(at("started") < at("call 7 add") && at("started") < at("message 50"), "{lines:#?}");
+        assert!(at("history") < at("started"), "{lines:#?}");
+    }
+}
+
+/// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
+#[test]
+fn pages_from_memory_start_no_program_either() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.book.taken.lock().unwrap().extend(["mailto:".into(), "tel:".into()]);
+    for (way, url) in [
+        ("location='mailto:a@own.test?subject=x%2520y'", "mailto:a@own.test?subject=x%20y"),
+        ("location.assign('tel:123')", "tel:123"),
+        ("document.links[0].click()", "mailto:b@own.test"),
+    ] {
+        let page = format!(
+            "data:text/html,<style>*{{margin:0}}button{{display:block;height:300px;width:100%25}}</style>\
+             <button onclick=\"{way}\">go</button><button onclick='n++'>count</button>\
+             <a href='mailto:b@own.test'>mail</a><script>n = 0</script>"
+        );
+        s.page.load(Load::Url { url: page, headers: Vec::new() });
+        s.wait("finished data:text/html");
+        s.tap(400.0, 300.0);
+        s.wait(&format!("asks {url} redirect=false taken=true"));
+        s.tap(400.0, 900.0);
+        s.until("n", "1");
+    }
+}
+
 /// The embedder is asked about links, and never about what it has ordered itself.
 #[test]
 fn orders_are_no_questions() {
@@ -407,6 +457,18 @@ fn a_new_page_can_be_zoomed() {
     }
 }
 
+/// Every phone has WebGL, so pages rely on it.
+#[test]
+fn pages_have_webgl() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<canvas id=c></canvas><script>const g = c.getContext('webgl2'); const p = new Uint8Array(4);\
+         if (g) { g.clearColor(1, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p) }\
+         </script>",
+    );
+    assert_eq!(s.evaluate("[!!g, ...p]"), "[true,255,0,0,255]");
+}
+
 /// A device can change its density while an app runs.
 #[test]
 fn a_page_follows_the_density() {
@@ -505,6 +567,74 @@ fn pictures_come_when_they_may() {
     assert!(!lines.iter().any(|l| l.starts_with("error")), "{lines:#?}");
 }
 
+/// The size of a view often comes while the browser changes to the page.
+#[test]
+fn a_page_moves_on_after_a_size_during_its_load() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let size = Size { width: 800, height: 1200, density: 2.0 };
+    for round in 0..8u32 {
+        s.page = s.host.open(s.book.clone());
+        s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
+        s.page.set_size(size);
+        let page = s.page.clone();
+        let sizes = std::thread::spawn(move || {
+            for i in 0..round * 3 {
+                page.set_size(Size { height: 1200 + i % 2, ..size });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            page.set_size(size);
+        });
+        s.show("<style>*{margin:0}</style><body style='background:white'>");
+        sizes.join().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        s.evaluate(&format!("document.body.style.background = 'rgb({round},64,128)'"));
+        let wanted = 0xff00_4080 | round << 16;
+        let end = Instant::now() + PATIENCE;
+        let has_colour = |picture: Picture| match picture {
+            Picture::Pixels { bitmap, .. } => {
+                bitmap.pixel(400, 600).is_some_and(|colour| colour.to_argb() == wanted)
+            }
+            _ => false,
+        };
+        while !has_colour(s.page.picture()) {
+            assert!(Instant::now() < end, "no new picture came in round {round}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The noise makes each picture slow to pack and to unpack, so several are on their way at the same time.
+#[test]
+fn the_last_picture_shows_the_last_state() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<style>*{margin:0}canvas{width:100%;height:500px;display:block}p{height:300px}</style>\
+         <canvas width=400 height=500></canvas><p>",
+    );
+    s.evaluate(
+        "(() => { const c = document.querySelector('canvas').getContext('2d'); const d = c.createImageData(400, 500);\
+         for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 == 3 ? 255 : Math.random() * 256;\
+         c.putImageData(d, 0, 0) })()",
+    );
+    for round in 0..30u32 {
+        let steps = round % 6;
+        s.evaluate(&format!(
+            "(() => {{ let left = {steps}; const p = document.querySelector('p');\
+             const step = () => {{ p.style.background = left ? `rgb(${{left}},0,0)` : 'rgb({round},64,128)';\
+             if (left--) requestAnimationFrame(step) }}; step() }})()"
+        ));
+        let end = Instant::now() + PATIENCE;
+        let mut seen = None;
+        while seen != Some(0xff00_4080 | round << 16) {
+            assert!(Instant::now() < end, "after {steps} steps in round {round} the colour is {seen:x?}");
+            std::thread::sleep(Duration::from_millis(10));
+            if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+                seen = bitmap.pixel(400, 1100).map(|colour| colour.to_argb());
+            }
+        }
+    }
+}
+
 #[test]
 fn messages_go_both_ways() {
     let Some(mut s) = open(|_| {}) else { return };
@@ -595,11 +725,9 @@ fn settings_change_the_page() {
         Some("Mozilla/5.0 (Linux; Android 14; Test Build/1; wv) Chrome/120.0.0.0 Mobile".into());
     s.page.set_settings(settings);
     s.until("matchMedia('(prefers-color-scheme: dark)').matches", "true");
-    assert_eq!(
-        s.evaluate("[navigator.userAgentData.platform, navigator.userAgentData.mobile]"),
-        "[\"Android\",true]"
-    );
-    assert!(s.evaluate("navigator.userAgent").contains("Test Build/1; wv"));
+    // Another process of the browser tells the page who it is, so this can come later.
+    s.until("[navigator.userAgentData.platform, navigator.userAgentData.mobile]", "[\"Android\",true]");
+    s.until("navigator.userAgent.includes('Test Build/1; wv')", "true");
     let end = Instant::now() + PATIENCE;
     while s.evaluate(height).parse::<f64>().unwrap() < before * 1.8 {
         assert!(Instant::now() < end, "the letters stay {before} high");
