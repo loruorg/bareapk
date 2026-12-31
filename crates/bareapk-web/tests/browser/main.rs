@@ -200,6 +200,42 @@ fn pictures_come() {
     assert_eq!(color, 0xff0a_c81e);
 }
 
+/// The size of a view often comes while the browser changes to the page.
+#[test]
+fn a_page_moves_on_after_a_size_during_its_load() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let size = Size { width: 800, height: 1200, density: 2.0 };
+    for round in 0..8u32 {
+        s.page = s.host.open(s.book.clone());
+        s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
+        s.page.set_size(size);
+        let page = s.page.clone();
+        let sizes = std::thread::spawn(move || {
+            for i in 0..round * 3 {
+                page.set_size(Size { height: 1200 + i % 2, ..size });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            page.set_size(size);
+        });
+        s.show("<style>*{margin:0}</style><body style='background:white'>");
+        sizes.join().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        s.evaluate(&format!("document.body.style.background = 'rgb({round},64,128)'"));
+        let wanted = 0xff00_4080 | round << 16;
+        let end = Instant::now() + PATIENCE;
+        let has_colour = |picture: Picture| match picture {
+            Picture::Pixels { bitmap, .. } => {
+                bitmap.pixel(400, 600).is_some_and(|colour| colour.to_argb() == wanted)
+            }
+            _ => false,
+        };
+        while !has_colour(s.page.picture()) {
+            assert!(Instant::now() < end, "no new picture came in round {round}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// The noise makes each picture slow to pack and to unpack, so several are on their way at the same time.
 #[test]
 fn the_last_picture_shows_the_last_state() {

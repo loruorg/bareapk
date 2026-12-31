@@ -403,6 +403,8 @@ impl Core {
         };
         self.hold(then);
         self.greet_document(place);
+        // The browser would go on with pictures of the page before, if it was told to send some while it changed the pages.
+        self.cast(place);
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });

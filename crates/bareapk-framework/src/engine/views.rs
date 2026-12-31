@@ -139,7 +139,7 @@ fn virtual_node(
     // The parts of a button end where it ends. Those of other nodes can stand out.
     let inner = if out.clickable { out.bounds } else { limits.unwrap_or(out.bounds) };
     let name: Ref = env.call(info, "getViewIdResourceName", "()Ljava/lang/String;", ())?;
-    out.id = java::string(env, name)?;
+    out.id = java::string(env, name)?.filter(|name| !name.is_empty());
     let count: i32 = env.call(info, "getChildCount", "()I", ())?;
     for n in 0..count.min(if depth < MOST_DEPTH { i32::MAX } else { 0 }) {
         // The high half is the number of the part, the low half that of the view.

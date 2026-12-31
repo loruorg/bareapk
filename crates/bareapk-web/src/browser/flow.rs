@@ -1,0 +1,206 @@
+//! When a picture of a page is asked for. The browser sends pictures by itself while a page moves, but it leaves some out while
+//! others are on their way, also the last one before the page is still. It sends none of a page that does not change.
+
+use std::time::{Duration, Instant};
+
+/// Pictures that come closer than this belong to a movement.
+const MOVEMENT: Duration = Duration::from_millis(120);
+/// The same on a computer that needs very long for a picture.
+const LONGEST: Duration = Duration::from_secs(2);
+/// After this time without a picture, one is asked for.
+const STILL: Duration = Duration::from_millis(80);
+/// So many pictures of a movement make the page a fast one.
+const FEW: u32 = 3;
+/// So often in a row one is asked for.
+const TRIES: u32 = 5;
+
+struct Wish {
+    /// A picture has to be newer than this.
+    since: Instant,
+    due: Instant,
+}
+
+/// What to do now for the picture of a page.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Look again at this time.
+    Wait(Instant),
+    /// Ask for a picture.
+    Ask,
+    /// The page is still, so it gets sharp pictures again.
+    Sharpen,
+    Nothing,
+}
+
+/// How pictures come: sharp ones of a still page, fast ones of a moving page.
+#[derive(Default)]
+pub struct Flow {
+    is_fast: bool,
+    /// When the browser took the newest picture.
+    last: Option<Instant>,
+    close_ones: u32,
+    /// Without a picture for this time the movement is over.
+    pause: Duration,
+    wish: Option<Wish>,
+    /// When one was asked for. The browser draws the page again for that, and so another one comes by itself.
+    asked: Option<Instant>,
+    tries: u32,
+}
+
+impl Flow {
+    pub fn is_fast(&self) -> bool {
+        self.is_fast
+    }
+
+    /// Wants a picture of the page as it is now. Gives the time to look for it.
+    pub fn want(&mut self, now: Instant) -> Instant {
+        self.wish = Some(Wish { since: now, due: now + STILL });
+        now + STILL
+    }
+
+    /// Wants a picture again, if that has not been in vain too often.
+    pub fn want_again(&mut self, now: Instant) -> Option<Instant> {
+        (self.tries < TRIES).then(|| self.want(now))
+    }
+
+    /// Counts a picture that came by itself. True if the page needs fast pictures from now on.
+    pub fn came(&mut self, taken: Instant, now: Instant) -> bool {
+        let was_asked_for = self.asked.take_if(|asked| *asked <= taken).is_some();
+        // Three can be on their way at the same time.
+        self.pause = (now.saturating_duration_since(taken) * FEW).clamp(MOVEMENT, LONGEST);
+        let gap = self.last.map(|last| taken.saturating_duration_since(last));
+        self.last = self.last.max(Some(taken));
+        if was_asked_for || gap.is_none_or(|gap| gap >= self.pause) {
+            self.close_ones = 0;
+            return false;
+        }
+        (self.close_ones, self.tries) = (self.close_ones + 1, 0);
+        let turns = !self.is_fast && self.close_ones >= FEW;
+        self.is_fast |= turns;
+        if !self.is_fast && self.wish.as_ref().is_none_or(|wish| wish.since < taken) {
+            self.wish = Some(Wish { since: taken, due: taken + self.pause });
+        }
+        turns
+    }
+
+    /// If no picture that was taken later has come.
+    pub fn is_newest(&self, taken: Instant) -> bool {
+        self.last.is_none_or(|last| last <= taken)
+    }
+
+    /// Counts a picture that was asked for at this time.
+    pub fn answered(&mut self, asked: Instant) {
+        if self.is_newest(asked) {
+            self.last = Some(asked);
+            self.is_right();
+        }
+    }
+
+    /// The picture that shows is the present one.
+    pub fn is_right(&mut self) {
+        self.tries = 0;
+    }
+
+    pub fn next(&mut self, now: Instant) -> Step {
+        if self.wish.as_ref().is_some_and(|wish| self.last.is_some_and(|last| last > wish.since)) {
+            self.wish = None;
+        }
+        if let Some(wish) = &self.wish {
+            if now < wish.due {
+                return Step::Wait(wish.due);
+            }
+            (self.wish, self.asked) = (None, Some(now));
+            self.tries += 1;
+            return Step::Ask;
+        }
+        match self.last {
+            Some(last) if self.is_fast => {
+                if now < last + self.pause {
+                    return Step::Wait(last + self.pause);
+                }
+                *self = Flow { last: self.last, ..Flow::default() };
+                Step::Sharpen
+            }
+            _ => Step::Nothing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn times() -> impl Fn(u64) -> Instant {
+        let start = Instant::now();
+        move |ms| start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn asks_for_a_picture_of_a_still_page() {
+        let at = times();
+        let mut flow = Flow::default();
+        assert_eq!(flow.want(at(0)), at(80));
+        assert_eq!(flow.next(at(10)), Step::Wait(at(80)));
+        assert_eq!(flow.next(at(80)), Step::Ask);
+        flow.answered(at(80));
+        assert_eq!(flow.next(at(100)), Step::Nothing);
+        // One that came by itself is as good.
+        flow.want(at(200));
+        flow.came(at(210), at(230));
+        assert_eq!(flow.next(at(300)), Step::Nothing);
+    }
+
+    #[test]
+    fn asks_after_a_short_movement() {
+        let at = times();
+        let mut flow = Flow::default();
+        assert!(!flow.came(at(0), at(20)));
+        assert_eq!(flow.next(at(500)), Step::Nothing);
+        assert!(!flow.came(at(1000), at(1020)) && !flow.came(at(1016), at(1040)));
+        assert_eq!(flow.next(at(1040)), Step::Wait(at(1136)));
+        assert_eq!(flow.next(at(1136)), Step::Ask);
+        // The browser draws the page for the question. That is no movement, and so the questions end.
+        assert!(!flow.came(at(1140), at(1160)));
+        assert!(!flow.is_newest(at(1136)));
+        flow.answered(at(1136));
+        flow.is_right();
+        assert_eq!(flow.next(at(1200)), Step::Nothing);
+    }
+
+    #[test]
+    fn a_slow_computer_gets_more_time() {
+        let at = times();
+        let mut flow = Flow::default();
+        // Each picture needs 300 ms, so these three belong together.
+        assert!(!flow.came(at(0), at(300)) && !flow.came(at(400), at(700)));
+        assert_eq!(flow.next(at(700)), Step::Wait(at(1300)));
+    }
+
+    #[test]
+    fn a_page_that_moves_gets_fast_pictures() {
+        let at = times();
+        let mut flow = Flow::default();
+        let turns: Vec<_> = (0..6).map(|i| flow.came(at(i * 16), at(i * 16 + 10))).collect();
+        assert_eq!(turns, [false, false, false, true, false, false]);
+        flow.want(at(81));
+        flow.came(at(96), at(106));
+        assert_eq!(flow.next(at(106)), Step::Wait(at(216)));
+        assert_eq!(flow.next(at(216)), Step::Sharpen);
+        assert!(!flow.is_fast());
+    }
+
+    #[test]
+    fn does_not_ask_for_ever() {
+        let at = times();
+        let mut flow = Flow::default();
+        flow.want(at(0));
+        let mut asked = 0;
+        for i in 1..20 {
+            if flow.next(at(i * 100)) == Step::Ask {
+                asked += 1;
+                flow.want_again(at(i * 100));
+            }
+        }
+        assert_eq!(asked, TRIES);
+    }
+}
