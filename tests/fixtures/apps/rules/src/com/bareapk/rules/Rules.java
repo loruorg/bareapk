@@ -54,11 +54,26 @@ public final class Rules extends Activity {
         super.onCreate(state);
         notifications = getSystemService(NotificationManager.class);
         alarms = getSystemService(AlarmManager.class);
+        properties();
         receivers();
         channels();
         clocks();
         parts();
         quiet();
+    }
+
+    /** What the manifest tells libraries. */
+    private void properties() {
+        PackageManager packages = getPackageManager();
+        try {
+            say("level " + packages.getProperty("com.bareapk.rules.LEVEL", getPackageName()).getInteger() + " "
+                    + packages.getProperty("com.bareapk.rules.WIDE", getComponentName()).getBoolean() + " "
+                    + packages.queryActivityProperty("com.bareapk.rules.WIDE").size());
+            packages.getProperty("com.bareapk.rules.WIDE", getPackageName());
+        } catch (PackageManager.NameNotFoundException e) {
+            say("no such property");
+        }
+        say("alone: " + thrown(() -> packages.getPackageInstaller().uninstall("com.example", work(8).getIntentSender())));
     }
 
     /** A receiver for the state of something gets the last one at once. */

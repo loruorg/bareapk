@@ -25,6 +25,7 @@ use crate::files;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::services::activity::loading;
+use crate::services::package::news;
 use crate::session::{Other, Prepared, Update};
 
 /// Folder in the profile with the files of updates.
@@ -197,7 +198,12 @@ impl App {
         if own.session.tests.is_some() || loading::is_loaded(&own.vm, &new.package) {
             return self.restart(&own.session);
         }
-        take_in(&own, &new.package)
+        let replaces = own.session.package(&new.package).is_some();
+        take_in(&own, &new.package)?;
+        let package = new.package.clone();
+        // An app that has not started yet has nobody who listens.
+        let _ = own.on_main(move |env| news::added(env, &package, replaces));
+        Ok(())
     }
 }
 
@@ -237,8 +243,15 @@ pub(crate) fn install_here(own: &Runtime, new: &Other, grant: bool) -> Result<()
     done
 }
 
+/// Tells the apps of the session that a package is gone. One that has no main thread yet has nobody who listens.
+pub(super) fn tell_removed(own: &Runtime, package: &str) -> Result<(), String> {
+    let package = package.to_owned();
+    let _ = own.on_main(move |env| news::removed(env, &package));
+    Ok(())
+}
+
 /// Takes a package away that was installed beside the app, with its data. Its code goes on when some of it runs.
-pub(super) fn uninstall(own: &Runtime, package: &str) -> Result<(), String> {
+pub(crate) fn uninstall(own: &Runtime, package: &str) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("DELETE_FAILED_INTERNAL_ERROR: {e}");
     own.session.remove_package(package);
     if beside::remove(&own.session.options.profile, package).map_err(fail)? {
@@ -379,7 +392,7 @@ impl Device for App {
         let own = self.runtime();
         let is_loaded = loading::is_loaded(&own.vm, package) || own.session.tests.is_some();
         uninstall(&own, package)?;
-        if is_loaded { self.restart(&own.session) } else { Ok(()) }
+        if is_loaded { self.restart(&own.session) } else { tell_removed(&own, package) }
     }
 
     fn instrument(&self, asked: Asked) -> Result<Receiver<Report>, String> {

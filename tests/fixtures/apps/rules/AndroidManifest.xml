@@ -12,7 +12,9 @@
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <application android:label="@string/name" android:theme="@android:style/Theme.DeviceDefault">
+        <property android:name="com.bareapk.rules.LEVEL" android:value="7" />
         <activity android:name=".Rules" android:exported="true">
+            <property android:name="com.bareapk.rules.WIDE" android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

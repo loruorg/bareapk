@@ -21,6 +21,7 @@ mod share;
 mod sounds;
 mod switches;
 mod ui;
+mod uninstall;
 mod vpn;
 mod work;
 
@@ -62,7 +63,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 16] = [
+static SCREENS: [Screen; 17] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -207,9 +208,20 @@ static SCREENS: [Screen; 16] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Uninstall",
+        label: "Uninstall",
+        theme: DIALOG,
+        icon: None,
+        open: uninstall::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
+
+use crate::services::package::uninstall::ACTION as REMOVE;
 
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
@@ -243,6 +255,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
     let at = match action {
         "android.intent.action.INSTALL_PACKAGE" => 7,
         "android.intent.action.VIEW" if mime == Some(install::TYPE) => 7,
+        "android.intent.action.DELETE" | REMOVE if scheme == Some("package") => 16,
         "android.intent.action.VIEW" if mime.is_some_and(files::has_type) => 0,
         "android.intent.action.GET_CONTENT"
         | "android.intent.action.OPEN_DOCUMENT"

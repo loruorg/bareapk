@@ -7,7 +7,10 @@ mod enabled;
 pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
+pub(crate) mod news;
 pub(crate) mod platform;
+mod properties;
+pub(crate) mod uninstall;
 
 use std::sync::Arc;
 
@@ -577,7 +580,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             "getPermissionControllerPackageName",
             |_: &Packages, _: &Env| "com.android.permissioncontroller",
         )
-        .method("getPropertyAsUser", |_: &Packages, _: &Env| Ref::NULL)
+        .method("getPropertyAsUser", properties::get)
+        .method("queryProperty", properties::query)
         .method("getInstallerPackageName", |_: &Packages, _: &Env| Ref::NULL)
         .method("setSplashScreenTheme", |_: &Packages, _: &Env| {})
         // Permissions of apps that nobody uses stay here.

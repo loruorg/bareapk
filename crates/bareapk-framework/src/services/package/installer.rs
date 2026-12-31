@@ -9,6 +9,7 @@ use bareapk_os::abi::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDONLY, O_WRONLY};
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value};
 use parking_lot::Mutex;
 
+use super::{news, uninstall};
 use crate::callback::callback;
 use crate::files;
 use crate::java;
@@ -156,7 +157,11 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
                 draft.prepared = Some(prepared);
             }
             if let Some(other) = other {
+                let replaces = session.package(&other.package).is_some();
                 let done = env.blocking(|| install_silently(env, &other));
+                if done.is_ok() {
+                    news::added(env, &other.package, replaces)?;
+                }
                 let (status, text) = match &done {
                     Ok(()) => (SUCCESS, "INSTALL_SUCCEEDED"),
                     Err(reason) => (status_of(reason), reason.as_str()),
@@ -388,6 +393,10 @@ pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
         })
         .method("updateSessionAppLabel", |_: &I, env: &Env, id: i32, label: Ref| {
             describe(env, id, "appLabel", label)
+        })
+        .method("uninstall", uninstall::start)
+        .method("uninstallExistingPackage", |s: &I, env: &Env, target: Ref, caller: Ref, sender: Ref| {
+            uninstall::start(s, env, target, caller, 0, sender)
         })
         .method("registerCallback", |_: &I, _: &Env| {})
         .method("unregisterCallback", |_: &I, _: &Env| {})

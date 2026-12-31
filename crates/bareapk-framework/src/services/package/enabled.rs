@@ -4,11 +4,9 @@ use std::sync::Arc;
 
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{Packages, component_name, platform};
+use super::{Packages, component_name, news, platform};
 use crate::app::InstalledApp;
 use crate::java;
-use crate::services::activity::broadcasts;
-use crate::services::provider::Uri;
 use crate::services::widgets;
 
 const PERMISSION: &str = "android.permission.CHANGE_COMPONENT_ENABLED_STATE";
@@ -98,19 +96,13 @@ impl Packages {
 
 /// Tells others, such as home screens, that a part of a package was switched. The whole package has its own name as `part`.
 fn changed(env: &Env, package: &str, part: &str) -> Result<(), Thrown> {
-    if !broadcasts::exist(env.vm()) {
-        return Ok(());
-    }
-    broadcasts::broadcasts(env).send_system(env, "android.intent.action.PACKAGE_CHANGED", |intent| {
-        let types = "(Landroid/net/Uri;)Landroid/content/Intent;";
-        env.call::<Ref>(intent, "setData", types, (Uri::object(env, &format!("package:{package}"))?,))?;
+    news::tell(env, "CHANGED", package, |intent| {
         let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         let one = (env.new_string("android.intent.extra.changed_component_name")?, env.new_string(part)?);
         env.call::<Ref>(intent, "putExtra", types, one)?;
         let types = "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;";
         let key = env.new_string("android.intent.extra.changed_component_name_list")?;
-        env.call::<Ref>(intent, "putExtra", types, (key, env.new_string_array(&[part])?))?;
-        broadcasts::put_int(env, intent, "android.intent.extra.UID", env.vm().os().getuid() as i32)
+        env.call::<Ref>(intent, "putExtra", types, (key, env.new_string_array(&[part])?)).map(drop)
     })
 }
 

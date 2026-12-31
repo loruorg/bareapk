@@ -330,7 +330,8 @@ impl Device for Runtime {
     }
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
-        super::device::uninstall(self, package)
+        super::device::uninstall(self, package)?;
+        super::device::tell_removed(self, package)
     }
 
     fn app_op(&self, package: &str, op: &str, mode: Option<&str>) -> Result<String, String> {
