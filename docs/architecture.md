@@ -354,8 +354,10 @@ A call into a service is a function call on the thread of the caller. A service 
 Objects are not copied on the way, as a phone does it with parcels. A service that keeps an object which the app can change
 makes a copy first (`java::copy`).
 
-`services/names.rs` lists all services by name. An entry with `plain` has no Rust code yet, and all of its calls are
-counted. `services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
+`services/names.rs` lists all services by name. An entry with `plain` stands for something that this device does not have.
+`services/fixed.rs` says what a phone without it answers, and all other calls are counted. A call that answers through a
+callback must always do so, because the app waits seconds for it. The test app `answers` asks such questions.
+`services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
 touches and keys.
 
 ## Screens of the system
