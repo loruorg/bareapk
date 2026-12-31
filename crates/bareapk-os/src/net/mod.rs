@@ -12,6 +12,7 @@ mod netlink;
 mod options;
 mod policy;
 mod system;
+mod text;
 mod traffic;
 
 use std::sync::Arc;
@@ -28,8 +29,9 @@ use crate::file::{FileObject, OpenFile, next_inode};
 pub use address::{SockAddr, UnixAddr};
 pub use door::{OpenPort, OpenPorts, PortSink};
 pub use interfaces::Interface;
-pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind};
+pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind, name_of};
 pub use system::{LogLine, LogSink};
+pub use text::{read_ip, write_ip};
 pub use traffic::Traffic;
 
 pub(crate) use local::LocalNames;

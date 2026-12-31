@@ -7,26 +7,27 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Mutex};
 
-use super::aside::{Aside, forget_starts};
+use super::aside::Aside;
 use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
 use super::steps::Step;
-use super::{AGAIN, STARTED_FOR_OTHERS, table};
+use super::{AGAIN, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, dotted, flag, mutf8_str};
 use crate::compiled::ahead::{Digest32, Part};
+use crate::mem::check::holders;
 use crate::mem::collect::Extent;
 use crate::mem::mark::object_size;
 use crate::mem::space::{APP_OBJECTS, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::natives::proxy::Proxy;
-use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data};
+use crate::object::{CLASS_WORD, LOCK_WORD, Ref};
 use crate::registry::{NativeCode, Registry};
 use crate::vm::{Memory, Options, StartError, StartImages};
 use crate::{Env, Thrown, Vm};
@@ -43,6 +44,8 @@ pub(crate) struct Maker {
     steps_done: Mutex<Vec<&'static str>>,
     pub journal: Journal,
     pub(super) aside: Aside,
+    /// The object that stands for the current thread.
+    thread: AtomicU32,
     /// Nothing on the stack of the maker counts, because it names all objects that it still needs.
     pub ignores_stack: AtomicBool,
     proxies: Mutex<Vec<Proxy>>,
@@ -275,6 +278,7 @@ pub fn make(
         if refused.len() == before && next == first {
             let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder, "image");
+            remove_parts(folder);
             return Ok(Some(made));
         }
         let aside = Aside::with_first(next);
@@ -327,12 +331,19 @@ impl Vm {
 fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
     let vm = env.vm();
     vm.peers.set_apart(true);
-    // Code that asks for the current thread gets one that has no name, no group and no place in the image.
+    // Code that asks for the current thread gets one that has no name and no place in the image. The group is that of the main
+    // thread in each session, and channels need the lock.
     let known = vm.known();
     let thread = env.alloc_words(known.thread.object_size).ok_or_else(|| env.throw_no_memory(0))?;
     let thread = Ref::from_offset(thread);
     env.store_at(thread, CLASS_WORD, known.thread.id as i32, Relaxed);
     env.peer.set(thread);
+    vm.maker.iter().for_each(|maker| maker.thread.store(thread.offset(), Relaxed));
+    let object = env.alloc_object(env.find_class_static("java/lang/Object")?)?;
+    env.set_field(thread, "blockerLock", object)?;
+    let group: Ref = env.static_field("java/lang/ThreadGroup", "mainThreadGroup")?;
+    env.store_at(thread, known.thread_group_of, group, Relaxed);
+    env.note_refs(thread);
     let guarded = guard_properties(env)?;
     for name in vm.maker.iter().flat_map(|m| &m.aside.first) {
         // Most of them need a session. The maker notes why.
@@ -359,9 +370,6 @@ fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
         }
     }
     vm.maker.iter().for_each(|maker| env.run_steps_ahead(maker, steps));
-    let others: Result<Vec<_>, _> =
-        STARTED_FOR_OTHERS.iter().map(|name| env.find_class_static(name)).collect();
-    forget_starts(vm, &others?);
     for m in guarded {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);
@@ -586,24 +594,39 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
     Ok(Some(name))
 }
 
-/// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
-/// stay.
+/// Removes images of other programs and platforms that no session [holds](crate::mem::space::Space::hold). A few new ones
+/// stay, because somebody can use two versions of the program in turns.
 pub(super) fn remove_old(folder: &Path, extension: &str) {
-    const KEPT: usize = 8;
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    const KEPT: usize = 3;
+    let files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     let mut images: Vec<_> = files
+        .iter()
         .filter(|p| p.extension().is_some_and(|e| e == extension))
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
     images.sort();
     let old = images.len().saturating_sub(KEPT);
     for (_, path) in &images[..old] {
-        // Windows keeps a file that a session has mapped. The next maker tries it again.
-        let _ = std::fs::remove_file(path);
-        for other in ["code", "plan", "classes.new"] {
-            let _ = std::fs::remove_file(path.with_extension(other));
+        // The lock ends with this round.
+        let file = std::fs::File::open(path);
+        if !file.as_ref().is_ok_and(|f| f.try_lock().is_ok()) {
+            continue;
         }
+        let name = path.file_stem().unwrap_or_default().as_encoded_bytes();
+        let is_part = |p: &&std::path::PathBuf| {
+            p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(name)) && !name.is_empty()
+        };
+        // Its machine code and its plan go with it. Windows keeps a file that a session has mapped, and the next maker tries it
+        // again.
+        files.iter().filter(is_part).for_each(|p| _ = std::fs::remove_file(p));
     }
+}
+
+/// Removes what makers have left that did not come to their end. The caller has the lock of the folder, so no other one works.
+fn remove_parts(folder: &Path) {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    // Such a file has a name that nobody opens, so an error here costs only the space.
+    files.filter(|p| p.extension().is_some_and(|e| e == "new")).for_each(|p| _ = std::fs::remove_file(p));
 }
 
 /// The field of an object that names something of this process: one of `numbers`, or a file.
@@ -639,45 +662,6 @@ fn host_number(env: &Env, object: u32, numbers: &HashSet<i64>) -> Option<String>
     None
 }
 
-/// Which objects lead to one, for a message about it.
-fn holders(env: &Env, object: u32) -> String {
-    /// So far from the object there is nearly always a static field.
-    const STEPS: usize = 12;
-    let vm = env.vm();
-    let (mut path, mut at) = (Vec::new(), object);
-    let mut seen = HashSet::from([object]);
-    for _ in 0..STEPS {
-        let mut found = None;
-        vm.heap().each_object(|o| {
-            if found.is_none() && !seen.contains(&o) && refers_to(env, o, at) {
-                found = Some(o);
-            }
-        });
-        let Some(o) = found else { break };
-        let class = vm.class_at(o);
-        if class.flags & flag::CLASS != 0 {
-            path.push(format!("the class {}", vm.class_of_mirror(o).name()));
-            break;
-        }
-        path.push(class.name());
-        seen.insert(o);
-        at = o;
-    }
-    if path.is_empty() { "no object leads to it".into() } else { format!("comes from {}", path.join(", ")) }
-}
-
-/// True if an object has a reference to another one.
-fn refers_to(env: &Env, from: u32, to: u32) -> bool {
-    let (vm, class) = (env.vm(), env.vm().class_at(from));
-    let mut parts = class.ref_fields().to_vec();
-    if class.flags & flag::CLASS != 0 {
-        parts.push(vm.class_of_mirror(from).static_refs);
-    } else if class.is_array() && class.letter == b'L' {
-        parts = vec![(array_data(2), vm.word(from + ARRAY_LENGTH))];
-    }
-    parts.iter().any(|(start, count)| (0..*count).any(|i| vm.word(from + start + i * 4) == to))
-}
-
 /// Looks for what other sessions could not use.
 fn check(env: &Env) -> Result<(), MakeError> {
     let vm = env.vm();
@@ -695,6 +679,7 @@ fn check(env: &Env) -> Result<(), MakeError> {
         let names = kept.into_iter().collect::<Vec<_>>().join(", ");
         return Err(MakeError::Native(format!("natives keep references to Java objects: {names}")));
     }
+    let own_thread = vm.maker.as_ref().map_or(0, |maker| maker.thread.load(Relaxed));
     let (mut locked, mut threads, mut buffers, mut stale) = (None, 0, 0, None);
     let known = vm.maker.as_ref().map(|m| m.journal.results()).unwrap_or_default();
     let numbers: HashSet<i64> =
@@ -703,7 +688,9 @@ fn check(env: &Env) -> Result<(), MakeError> {
         if vm.word(o + LOCK_WORD) != 0 {
             locked = Some(vm.class_at(o).name());
         }
-        threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread));
+        // A thread that nobody has started is an object as all others.
+        let runs = |o| vm.word(o + vm.known().thread_peer) != 0 || o == own_thread;
+        threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread) && runs(o));
         buffers += usize::from(is_direct_buffer(vm, o));
         if stale.is_none() {
             stale = host_number(env, o, &numbers).map(|field| (field, o));

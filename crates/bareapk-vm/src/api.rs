@@ -193,7 +193,8 @@ impl Env {
             return Err(self.throw("java/lang/NullPointerException", &text));
         }
         let class = self.class_of_static(object);
-        match class.find_method(name, descriptor) {
+        let found = class.of_platform().find_method(name, descriptor);
+        match found.or_else(|| class.find_method(name, descriptor)) {
             Some(m) => self.invoke(m, object, args),
             None => Err(self.no_method(class, name, descriptor)),
         }

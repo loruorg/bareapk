@@ -15,8 +15,10 @@ const TWO_BYTES: u16 = 0xfffe;
 pub fn name(p: &Package, c: u32) -> Option<String> {
     let d = p.item("unames.icu")?.body;
     let [words, groups, names, rules] = [0, 4, 8, 12].map(|at| d.u32(at) as usize);
-    let text = by_rule(d, rules, c).or_else(|| listed(d, words, groups, names, c))?;
-    (!text.is_empty()).then_some(text)
+    let text = by_rule(d, rules, c).or_else(|| listed(d, words, groups, names, c));
+    // Control characters have no name of their own. For other ones Java code makes one from the block.
+    let is_control = matches!(c, 0..0x20 | 0x7f..0xa0);
+    text.filter(|text| !text.is_empty()).or_else(|| is_control.then(|| format!("<control-{c:04X}>")))
 }
 
 fn by_rule(d: Data<'_>, rules: usize, c: u32) -> Option<String> {
@@ -127,7 +129,7 @@ mod tests {
             (0x41, Some("LATIN CAPITAL LETTER A")),
             (0x1f600, Some("GRINNING FACE")),
             (0xffff, None),
-            (0x0a, None),
+            (0x0a, Some("<control-000A>")),
             (0x4e00, Some("CJK UNIFIED IDEOGRAPH-4E00")),
             (0x2a6df, Some("CJK UNIFIED IDEOGRAPH-2A6DF")),
             (0xac00, Some("HANGUL SYLLABLE GA")),

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::data::{Data, Package};
+use super::jis;
 use crate::hash::Map;
 
 /// What a decoder found at the start of its input.
@@ -24,7 +25,9 @@ pub(crate) enum Step {
 #[derive(Clone)]
 pub(crate) enum Kind {
     Utf8,
-    /// Big-endian or not, and whether a mark at the start decides.
+    /// UTF-8 of the UTF-16 units.
+    Cesu8,
+    /// Big-endian or not, and whether a mark at the start decides. Without the mark the first one counts.
     Utf16 {
         big: bool,
         mark: bool,
@@ -36,6 +39,8 @@ pub(crate) enum Kind {
     /// All bytes up to a limit are the character with the same number.
     Direct(u16),
     Table(Arc<Table>),
+    /// ISO-2022-JP with the table of EUC-JP.
+    Jis(Arc<Table>),
 }
 
 fn from_char(c: u32, used: u8) -> Step {
@@ -72,6 +77,35 @@ fn utf8(b: &[u8]) -> Step {
         c = c << 6 | u32::from(next & 0x3f);
     }
     from_char(c, len as u8)
+}
+
+/// A unit is a character of up to three bytes, also the halves of a pair.
+fn cesu8(b: &[u8]) -> Step {
+    let half = |b: &[u8], low: u8| -> Result<u16, Step> {
+        match b {
+            [0xed, second, third, ..] if second & 0xf0 == low && third & 0xc0 == 0x80 => {
+                Ok(0xd000 | u16::from(second & 0x3f) << 6 | u16::from(third & 0x3f))
+            }
+            [] | [0xed] => Err(Step::More),
+            [0xed, second] if second & 0xf0 == low => Err(Step::More),
+            _ => Err(Step::Malformed(1)),
+        }
+    };
+    match b {
+        [0xed, 0xa0..0xb0, ..] => {
+            let first = match half(b, 0xa0) {
+                Ok(first) => first,
+                Err(step) => return step,
+            };
+            match half(&b[3..], 0xb0) {
+                Ok(second) => Step::Units([first, second], 2, 6),
+                Err(Step::More) => Step::More,
+                Err(_) => Step::Malformed(3),
+            }
+        }
+        [0xf0..=0xff, ..] => Step::Malformed(1),
+        _ => utf8(b),
+    }
 }
 
 fn utf16(b: &[u8], big: bool) -> Step {
@@ -173,7 +207,7 @@ impl Table {
         })
     }
 
-    fn decode(&self, b: &[u8], state: &mut u8) -> Step {
+    pub fn decode(&self, b: &[u8], state: &mut u8) -> Step {
         let (mut s, mut offset) = (usize::from(*state), 0usize);
         for (i, byte) in b.iter().enumerate() {
             let Some(entry) = self.states.get(s).map(|t| t[usize::from(*byte)]) else {
@@ -250,6 +284,25 @@ impl Table {
         Some(Step::Long(value, used))
     }
 
+    /// The bytes of a character.
+    pub fn code_of(&self, c: char) -> Option<&[u8]> {
+        self.reverse().one.get(&(c as u32)).map(Vec::as_slice)
+    }
+
+    #[cfg(test)]
+    pub fn empty() -> Table {
+        Table {
+            min: 1,
+            max: 2,
+            substitute: Vec::new(),
+            states: Vec::new(),
+            units: Vec::new(),
+            extension: None,
+            shifts: false,
+            reverse: Default::default(),
+        }
+    }
+
     /// The text of a [`Step::Long`].
     pub fn long_text(&self, value: u32) -> &[u16] {
         let len = (value >> 18) as usize - 12;
@@ -310,14 +363,17 @@ impl Kind {
     pub fn open(p: &Package, name: &str) -> Option<Kind> {
         Some(match name {
             "UTF-8" => Kind::Utf8,
+            "CESU-8" => Kind::Cesu8,
             "UTF-16" => Kind::Utf16 { big: true, mark: true },
             "UTF-16BE" => Kind::Utf16 { big: true, mark: false },
             "UTF-16LE" => Kind::Utf16 { big: false, mark: false },
+            "UTF-16LE,version=1" => Kind::Utf16 { big: false, mark: true },
             "UTF-32" => Kind::Utf32 { big: true, mark: true },
             "UTF-32BE" => Kind::Utf32 { big: true, mark: false },
             "UTF-32LE" => Kind::Utf32 { big: false, mark: false },
             "US-ASCII" => Kind::Direct(0x7f),
             "ISO-8859-1" => Kind::Direct(0xff),
+            "ISO_2022,locale=ja,version=0" => Kind::Jis(Arc::new(Table::load(p, "euc-jp-2007")?)),
             _ => Kind::Table(Arc::new(Table::load(p, name)?)),
         })
     }
@@ -325,7 +381,7 @@ impl Kind {
     /// True if each ASCII byte is its character, whatever was there before.
     pub fn keeps_ascii(&self) -> bool {
         match self {
-            Kind::Utf8 => true,
+            Kind::Utf8 | Kind::Cesu8 => true,
             Kind::Direct(max) => *max >= 0x7f,
             _ => false,
         }
@@ -335,12 +391,17 @@ impl Kind {
     pub fn decode(&self, b: &[u8], state: &mut State) -> Step {
         match self {
             Kind::Utf8 => utf8(b),
+            Kind::Cesu8 => cesu8(b),
             Kind::Utf16 { big, mark } => {
                 let mut big = *big;
                 if *mark {
                     if state.order == 0 {
                         let Some(first) = b.first_chunk::<2>() else { return Step::More };
-                        state.order = if *first == [0xff, 0xfe] { 2 } else { 1 };
+                        state.order = match first {
+                            [0xff, 0xfe] => 2,
+                            [0xfe, 0xff] => 1,
+                            _ => 2 - u8::from(big),
+                        };
                         if matches!(first, [0xff, 0xfe] | [0xfe, 0xff]) {
                             return Step::Nothing(2);
                         }
@@ -368,6 +429,7 @@ impl Kind {
                 if c <= *max { Step::Units([c, 0], 1, 1) } else { Step::Malformed(1) }
             }
             Kind::Table(t) => t.decode(b, &mut state.shift),
+            Kind::Jis(t) => jis::decode(t, b, &mut state.shift),
         }
     }
 
@@ -375,18 +437,25 @@ impl Kind {
     pub fn encode(&self, c: char, state: &mut State, out: &mut Vec<u8>) -> bool {
         match self {
             Kind::Utf8 => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
-            Kind::Utf16 { big, mark } => {
-                if *mark && std::mem::take(&mut state.start) {
-                    out.extend([0xfe, 0xff]);
+            Kind::Cesu8 if c.is_ascii() => out.push(c as u8),
+            Kind::Cesu8 => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.extend(bareapk_dex::mutf8::encode([*unit]));
                 }
+            }
+            Kind::Utf16 { big, mark } => {
                 let put = |u: &u16| if *big { u.to_be_bytes() } else { u.to_le_bytes() };
+                if *mark && std::mem::take(&mut state.start) {
+                    out.extend(put(&0xfeff));
+                }
                 out.extend(c.encode_utf16(&mut [0; 2]).iter().flat_map(put));
             }
             Kind::Utf32 { big, mark } => {
+                // ICU writes a mark and then the text in the order of the phone's processor.
                 if *mark && std::mem::take(&mut state.start) {
-                    out.extend([0, 0, 0xfe, 0xff]);
+                    out.extend([0xff, 0xfe, 0, 0]);
                 }
-                out.extend(if *big { (c as u32).to_be_bytes() } else { (c as u32).to_le_bytes() });
+                out.extend(if *big && !*mark { (c as u32).to_be_bytes() } else { (c as u32).to_le_bytes() });
             }
             Kind::Direct(max) if c as u32 <= (*max).into() => out.push(c as u8),
             Kind::Direct(_) => return false,
@@ -401,18 +470,26 @@ impl Kind {
                 }
                 out.extend_from_slice(code);
             }
+            Kind::Jis(t) => return jis::encode(t, c, &mut state.shift, out),
         }
         true
     }
 
+    /// Writes what belongs to the end of a text, or in front of bytes that are no character.
+    pub fn finish(&self, state: &mut State, out: &mut Vec<u8>) {
+        if let Kind::Jis(_) = self {
+            jis::finish(&mut state.shift, out);
+        }
+    }
+
     pub fn substitute(&self) -> Vec<u8> {
         match self {
-            Kind::Utf8 => "\u{fffd}".into(),
+            Kind::Utf8 | Kind::Cesu8 => "\u{fffd}".into(),
             Kind::Utf16 { big: false, .. } => vec![0xfd, 0xff],
             Kind::Utf16 { .. } => vec![0xff, 0xfd],
-            Kind::Utf32 { big: false, .. } => vec![0xfd, 0xff, 0, 0],
+            Kind::Utf32 { big: false, .. } | Kind::Utf32 { mark: true, .. } => vec![0xfd, 0xff, 0, 0],
             Kind::Utf32 { .. } => vec![0, 0, 0xff, 0xfd],
-            Kind::Direct(_) => vec![0x1a],
+            Kind::Direct(_) | Kind::Jis(_) => vec![0x1a],
             Kind::Table(t) => t.substitute.clone(),
         }
     }
@@ -420,7 +497,9 @@ impl Kind {
     /// The smallest and largest number of bytes for a UTF-16 unit.
     pub fn sizes(&self) -> (u8, u8) {
         match self {
-            Kind::Utf8 => (1, 3),
+            Kind::Utf8 | Kind::Cesu8 => (1, 3),
+            // An escape sequence and the character.
+            Kind::Jis(_) => (1, 6),
             Kind::Utf16 { .. } => (2, 2),
             Kind::Utf32 { .. } => (4, 4),
             Kind::Direct(_) => (1, 1),
@@ -561,6 +640,27 @@ mod tests {
         assert_eq!(utf8(&[0xe2, 0x82, 0x41]), Step::Malformed(2));
         assert_eq!(utf8(&[0xed, 0xa0, 0x80]), Step::Malformed(1));
         assert_eq!(utf8(&[0xc0, 0x80]), Step::Malformed(1));
+    }
+
+    #[test]
+    fn pairs_of_cesu8_are_two_characters() {
+        let pair = [0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80];
+        assert_eq!(cesu8(&pair), Step::Units([0xd83d, 0xde00], 2, 6));
+        assert_eq!((cesu8(&pair[..5]), cesu8(&pair[..2])), (Step::More, Step::More));
+        assert_eq!(cesu8(&[0xed, 0xa0, 0xbd, 0x41]), Step::Malformed(3));
+        assert_eq!(cesu8("\u{1f600}".as_bytes()), Step::Malformed(1));
+        assert_eq!(cesu8("\u{e9}".as_bytes()), Step::Units([0xe9, 0], 1, 2));
+        let (mut state, mut out) = (State::new(), Vec::new());
+        assert!(Kind::Cesu8.encode('\u{1f600}', &mut state, &mut out));
+        assert_eq!(out, pair);
+    }
+
+    #[test]
+    fn a_mark_says_the_order_of_what_follows() {
+        let kind = Kind::Utf32 { big: true, mark: true };
+        let (mut state, mut out) = (State::new(), Vec::new());
+        assert!("a\u{666}".chars().all(|c| kind.encode(c, &mut state, &mut out)));
+        assert_eq!(out, [0xff, 0xfe, 0, 0, 0x61, 0, 0, 0, 0x66, 0x06, 0, 0]);
     }
 
     #[test]
