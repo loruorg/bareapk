@@ -1,0 +1,99 @@
+# Reads the news of web sites that the user has subscribed to.
+apk com.capyreader.app_1219.apk
+sha256 b2c6586432d35f60fcdddacd8dc931008bcba3306ed2fdef7472a47ad2f7d3e7
+
+serve https://feeds.example.org/garden.xml application/rss+xml
+| <?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Garden News</title><link>https://feeds.example.org/</link><description>All about beds</description><item><title>Roses in bloom</title><link>https://feeds.example.org/roses</link><guid>https://feeds.example.org/roses</guid><pubDate>Mon, 28 Dec 2026 08:00:00 GMT</pubDate><description>&lt;p&gt;Red ones came first.&lt;/p&gt;</description></item><item><title>Tulips are planted</title><link>https://feeds.example.org/tulips</link><guid>https://feeds.example.org/tulips</guid><pubDate>Sun, 27 Dec 2026 08:00:00 GMT</pubDate><description>&lt;p&gt;Two hundred bulbs.&lt;/p&gt;</description></item></channel></rss>
+
+> start
+> tap text=Local
+> wait_for text=No feeds yet
+> tap text=Add Feed
+> type_text {"selector":"class=EditText","text":"https://feeds.example.org/garden.xml"}
+> tap text=Add
+> wait_for {"selector":"text=Roses in bloom","timeout_ms":10000}
+> picture list
+> tap text=Roses in bloom
+> wait_for {"selector":"text~=Red ones came first","timeout_ms":15000}
+> picture article
+> tap desc=Star
+> press_key back
+
+# The star and what is read.
+> wait_for text=Tulips are planted
+> tap desc=Starred
+> gone text=Tulips are planted
+> wait_for text=Roses in bloom
+> tap desc=Unread
+> gone text=Roses in bloom
+> wait_for text=Tulips are planted
+> tap desc=All
+
+# Search.
+> tap desc=Search articles
+> type_text {"selector":"class=EditText","text":"tulip"}
+> gone text=Roses in bloom
+> wait_for text=Tulips are planted
+> picture search
+> press_key back
+> wait_for text=Roses in bloom
+
+# Settings, and a feed with another name.
+> tap desc=Open navigation drawer
+> tap desc=Open settings
+> tap text~=Appearance
+> wait_for text=Theme
+> picture appearance
+> press_key back
+> tap text=Article List
+> wait_for text=Layout
+> picture articles
+> press_key back
+> wait_for text=About
+> press_key back
+> wait_for text=Garden News
+> tap desc=Open navigation drawer
+> long_press text=Garden News
+> picture feed
+> tap text=Edit Feed
+> wait_for text=Feed URL
+> clear class=EditText & nth=1
+> type_text {"selector":"class=EditText & nth=1","text":"My garden"}
+> picture edit
+> tap text=Save
+> wait_for text=My garden
+> long_press text=My garden
+> tap text=Mark All as Read
+> gone text=1
+> picture read
+
+# The feed and its name stay.
+> stop
+> start
+> wait_for {"selector":"text=Roses in bloom","timeout_ms":10000}
+
+> rotate landscape
+> wait_for text=Roses in bloom
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Roses in bloom
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Roses in bloom
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Roses in bloom
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+
+# Leave the feed.
+> tap desc=Open navigation drawer
+> long_press text=My garden
+> tap text=Unsubscribe
+> wait_for text~=Are you sure
+> picture leave
+> tap text=Unsubscribe & nth=2
+> gone text=My garden
+> picture end

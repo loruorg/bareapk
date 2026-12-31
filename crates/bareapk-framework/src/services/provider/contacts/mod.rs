@@ -34,6 +34,14 @@ enum Kind {
     Data,
     Groups,
     Settings,
+    /// What a program for synchronisation remembers of an account.
+    SyncState,
+}
+
+/// If the caller is a program for synchronisation. Its changes are no news for the server.
+fn is_sync(uri: &Uri) -> bool {
+    let asked = uri.parameters.iter().find(|(name, _)| name == "caller_is_syncadapter");
+    asked.is_some_and(|(_, value)| !matches!(value.as_str(), "" | "0" | "false"))
 }
 
 /// Digits of a phone number, with a plus at the start.
@@ -131,6 +139,8 @@ fn target(uri: &Uri) -> Option<Target> {
         ["groups", id] => plain("groups", Condition::number("_id", number(id)?)),
         ["settings"] => plain("settings", all()),
         ["directories" | "directories_enterprise"] => plain("directories", all()),
+        ["syncstate"] | ["profile", "syncstate"] => plain("syncstate", all()),
+        ["syncstate", id] => plain("syncstate", Condition::number("_id", number(id)?)),
         // The device has no owner with a name.
         ["profile", ..] => plain("contacts", Condition::new("0", Vec::new())),
         _ => return None,
@@ -145,6 +155,7 @@ fn place(uri: &Uri) -> Option<(Kind, Option<i64>)> {
         ["data"] => (Kind::Data, None),
         ["groups"] => (Kind::Groups, None),
         ["settings"] => (Kind::Settings, None),
+        ["syncstate"] => (Kind::SyncState, None),
         _ => return None,
     })
 }
@@ -156,6 +167,7 @@ fn kind_of(uri: &Uri) -> Option<Kind> {
         ("raw_contacts", _) => Kind::Raw,
         ("groups", _) => Kind::Groups,
         ("settings", _) => Kind::Settings,
+        ("syncstate", _) => Kind::SyncState,
         _ => return None,
     })
 }
@@ -204,11 +216,18 @@ impl Contacts {
         crate::services::content::changed(env, Uri::object(env, &format!("content://{AUTHORITY}"))?)
     }
 
-    /// Notes the time of a change of the people behind raw contacts.
-    fn touch(&self, env: &Env, raw: i64) -> Result<(), Thrown> {
+    /// Notes the time of a change of the people behind raw contacts, and if a server has to hear of it.
+    fn touch(&self, env: &Env, raw: i64, is_sync: bool) -> Result<(), Thrown> {
         let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
-        let sql = "UPDATE raw_contacts SET version = version + 1, dirty = 1, changed = ? WHERE _id = ?";
-        self.0.sql(env, sql, &[Value::Int(now), Value::Int(raw)]).map(drop)
+        let dirty = if is_sync { "" } else { "dirty = 1, " };
+        let sql = format!("UPDATE raw_contacts SET version = version + 1, {dirty}changed = ? WHERE _id = ?");
+        self.0.sql(env, &sql, &[Value::Int(now), Value::Int(raw)]).map(drop)
+    }
+
+    /// Contacts and groups of an account stay with a mark until its server knows that they are gone.
+    fn waits_for_server(&self, env: &Env, table: &str, id: i64) -> Result<bool, Thrown> {
+        let sql = format!("SELECT account_type IS NOT NULL FROM {table} WHERE _id = ?");
+        Ok(self.0.sql(env, &sql, &[Value::Int(id)])?.first().is_some_and(|row| row[0].to_int() != 0))
     }
 
     fn table(kind: Kind) -> &'static str {
@@ -217,6 +236,7 @@ impl Contacts {
             Kind::Data => "data",
             Kind::Groups => "groups",
             Kind::Settings => "settings",
+            Kind::SyncState => "syncstate",
         }
     }
 
@@ -264,6 +284,17 @@ impl Provider for Contacts {
             return Err(env.throw("java/lang/UnsupportedOperationException", text));
         };
         let mut row = values_of(env, values)?;
+        let is_sync = is_sync(uri);
+        if is_sync && matches!(kind, Kind::Raw | Kind::Groups) && text_of(&row, "dirty").is_none() {
+            set(&mut row, "dirty", Value::Int(0));
+        }
+        if kind == Kind::SyncState {
+            let [name, kind] = ["account_name", "account_type"]
+                .map(|n| Value::from(text_of(&row, n).unwrap_or_default().as_str()));
+            // An account has one.
+            let sql = "DELETE FROM syncstate WHERE account_name = ? AND account_type = ?";
+            self.0.sql(env, sql, &[name, kind])?;
+        }
         if let Some(owner) = owner {
             set(&mut row, "raw_contact_id", Value::Int(owner));
         }
@@ -280,12 +311,14 @@ impl Provider for Contacts {
         match kind {
             Kind::Raw => {
                 self.0.update(env, "raw_contacts", id, &vec![("contact_id".into(), Value::Int(id))])?;
-                self.touch(env, id)?;
+                self.touch(env, id, is_sync)?;
             }
-            Kind::Data => self.touch(env, self.owner(env, id)?)?,
+            Kind::Data => self.touch(env, self.owner(env, id)?, is_sync)?,
             _ => {}
         }
-        Self::changed(env)?;
+        if kind != Kind::SyncState {
+            Self::changed(env)?;
+        }
         let folder = uri.path.first().map_or("data", |first| if kind == Kind::Data { "data" } else { first });
         Uri::object(env, &format!("content://{AUTHORITY}/{folder}/{id}"))
     }
@@ -293,6 +326,8 @@ impl Provider for Contacts {
     fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {
         let kind = kind_of(uri).ok_or_else(|| Self::unknown(env, uri))?;
         let row = values_of(env, values)?;
+        // What a caller says itself about the mark stays.
+        let is_sync = is_sync(uri) || text_of(&row, "dirty").is_some();
         let chosen = self.chosen(env, uri, kind, query)?;
         for id in &chosen {
             let mut row = row.clone();
@@ -305,12 +340,12 @@ impl Provider for Contacts {
             }
             self.0.update(env, Self::table(kind), *id, &row)?;
             match kind {
-                Kind::Data => self.touch(env, self.owner(env, *id)?)?,
-                Kind::Contacts | Kind::Raw => self.touch(env, *id)?,
+                Kind::Data => self.touch(env, self.owner(env, *id)?, is_sync)?,
+                Kind::Contacts | Kind::Raw => self.touch(env, *id, is_sync)?,
                 _ => {}
             }
         }
-        if !chosen.is_empty() {
+        if !chosen.is_empty() && kind != Kind::SyncState {
             Self::changed(env)?;
         }
         Ok(chosen.len() as i32)
@@ -318,13 +353,26 @@ impl Provider for Contacts {
 
     fn delete(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
         let kind = kind_of(uri).ok_or_else(|| Self::unknown(env, uri))?;
+        let is_sync = is_sync(uri);
         let chosen = self.chosen(env, uri, kind, query)?;
         for id in &chosen {
             let value = [Value::Int(*id)];
+            let table = Self::table(kind);
             if kind == Kind::Data {
-                self.touch(env, self.owner(env, *id)?)?;
+                self.touch(env, self.owner(env, *id)?, is_sync)?;
             }
-            self.0.sql(env, &format!("DELETE FROM {} WHERE _id = ?", Self::table(kind)), &value)?;
+            if matches!(kind, Kind::Contacts | Kind::Raw | Kind::Groups)
+                && !is_sync
+                && self.waits_for_server(env, table, *id)?
+            {
+                self.0.sql(
+                    env,
+                    &format!("UPDATE {table} SET deleted = 1, dirty = 1 WHERE _id = ?"),
+                    &value,
+                )?;
+                continue;
+            }
+            self.0.sql(env, &format!("DELETE FROM {table} WHERE _id = ?"), &value)?;
             if matches!(kind, Kind::Contacts | Kind::Raw) {
                 self.0.sql(env, "DELETE FROM data WHERE raw_contact_id = ?", &value)?;
             }

@@ -4,6 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use parking_lot::Mutex;
 
 use super::home::is_home;
 use super::{RESULT_CANCELED, Record, Stack, StartOptions, State};
@@ -22,6 +23,14 @@ const HOME: i32 = 2;
 const RUNNING: &str = "android/app/ActivityManager$RunningTaskInfo";
 const RECENT: &str = "android/app/ActivityManager$RecentTaskInfo";
 const APP_TASK: &str = "android/app/IAppTask";
+
+/// The `TaskDescription` that an activity of the app has set last.
+#[derive(Default)]
+struct Look(Mutex<Option<Global>>);
+
+pub(in crate::services::activity) fn describe_task(env: &Env, look: Ref) {
+    *env.vm().extension::<Look>().0.lock() = look.non_null().map(|look| env.global(look));
+}
 
 /// `IAppTask` of the app.
 #[derive(Default)]
@@ -104,7 +113,16 @@ impl Stack {
         }
         env.set_field(out, "isRunning", true)?;
         java::set_known(env, out, "lastActiveTime", env.vm().os().monotonic_nanos() / 1_000_000)?;
-        let look = env.new_object("android/app/ActivityManager$TaskDescription", "()V", ())?;
+        const LOOK: &str = "android/app/ActivityManager$TaskDescription";
+        let look = env.vm().extension::<Look>();
+        let own = look.0.lock().as_ref().filter(|_| task.number == TASK).map(|look| look.get(env));
+        let look = match own {
+            Some(own) => {
+                let types = "(Landroid/app/ActivityManager$TaskDescription;)V";
+                env.new_object(LOOK, types, (own,))?
+            }
+            None => env.new_object(LOOK, "()V", ())?,
+        };
         env.set_field(out, "taskDescription", look)?;
         let config: Ref = env.field(out, "configuration")?;
         let types = "(Landroid/content/res/Configuration;)V";

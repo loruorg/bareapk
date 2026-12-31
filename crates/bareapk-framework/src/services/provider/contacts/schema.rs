@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS groups (
   title_res INTEGER, res_package TEXT, sync1 TEXT, sync2 TEXT, sync3 TEXT, sync4 TEXT);
 CREATE TABLE IF NOT EXISTS settings (
   _id INTEGER PRIMARY KEY, account_name TEXT, account_type TEXT, data_set TEXT, ungrouped_visible INTEGER, should_sync INTEGER);
+CREATE TABLE IF NOT EXISTS syncstate (
+  _id INTEGER PRIMARY KEY, account_name TEXT NOT NULL, account_type TEXT NOT NULL, data BLOB);
 CREATE VIEW IF NOT EXISTS named AS SELECT r.*,
   coalesce(
     (SELECT data1 FROM data WHERE raw_contact_id = r._id AND mimetype = 'vnd.android.cursor.item/name' AND data1 <> ''),

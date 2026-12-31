@@ -44,6 +44,10 @@ impl NativeLinker for Linker {
     fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String> {
         self.0.load(env, path, loader, caller)
     }
+
+    fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
+        self.0.variable_changed(env, name, value);
+    }
 }
 
 /// Puts the libraries that are compressed in the APK into the folder of the app, as an installer does. Returns all names.
