@@ -111,12 +111,24 @@ pub fn enter(t: &mut Thread) -> Option<Exit> {
                 _ => t.cpu.x[0] = Errno::EINTR.as_syscall() as u64,
             }
         }
-        Err(e) => t.cpu.x[0] = e.as_syscall() as u64,
+        Err(e) => {
+            // An app gets only the error, because it has this signal blocked from its start.
+            let is_program = t.process().is_program.load(Ordering::Relaxed);
+            if e == Errno::EPIPE && is_program && writes(number) {
+                signal::send(&t.link, signal::Info { signal: signal::SIGPIPE, ..Default::default() });
+            }
+            t.cpu.x[0] = e.as_syscall() as u64;
+        }
     }
     if t.abi() == Abi::Arm32 {
         t.cpu.x[0] &= 0xffff_ffff;
     }
     None
+}
+
+/// write, writev, sendfile and splice. When nobody reads, they do not only fail, but also send a signal.
+fn writes(number: u32) -> bool {
+    matches!(number, 64 | 66 | 71 | 76)
 }
 
 /// Calls that the kernel begins again after a handler with `SA_RESTART`.
