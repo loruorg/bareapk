@@ -145,6 +145,10 @@ public final class Steps extends Activity {
                 + types.getExtensionFromMimeType("audio/mpeg"));
         Map<String, Charset> charsets = Charset.availableCharsets();
         Say.it("charsets " + (charsets.size() > 100) + " " + charsets.containsKey("windows-1252"));
+        long before = SystemClock.uptimeMillis();
+        Uri far = Uri.parse("content://com.bareapk.parts.far/one");
+        Say.it("far " + getContentResolver().getType(far) + " " + getContentResolver().getType(far));
+        Say.it("far soon " + (SystemClock.uptimeMillis() - before < 5000));
         Say.it("waits " + bindService(new Intent(this, Counter.class), idle, 0));
         ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
         Say.it("started " + name.getShortClassName());

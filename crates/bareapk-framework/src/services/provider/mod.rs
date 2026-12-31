@@ -455,8 +455,8 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
         && let Some(component) = app.manifest.providers.iter().find(has)
     {
         super::activity::loading::prepare(env, app.package())?;
-        // The app makes its own provider when it gets no object here.
-        (super::package::info::component(env, &app, component, 0)?, Ref::NULL)
+        let info = super::package::info::component(env, &app, component, 0)?;
+        (info, running(env, authority)?)
     } else if let (Some(info), Some(object)) =
         (system_info(env, authority)?, system(env, session, authority)?)
     {
@@ -469,7 +469,17 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
     let holder = env.new_object("android/app/ContentProviderHolder", text, (info,))?;
     env.set_field(holder, "provider", provider)?;
     env.set_field(holder, "noReleaseNeeded", true)?;
+    // The caller makes the provider itself when it gets none. Without this it waits for another process to do so.
+    java::set_known(env, holder, "mLocal", true)?;
     Ok(holder)
+}
+
+/// The provider of an authority that runs already, or null.
+fn running(env: &Env, authority: &str) -> Result<Ref, Thrown> {
+    let types = "()Landroid/app/ActivityThread;";
+    let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
+    let types = "(Landroid/content/Context;Ljava/lang/String;IZ)Landroid/content/IContentProvider;";
+    env.call(thread, "acquireExistingProvider", types, (Ref::NULL, authority, 0, true))
 }
 
 #[cfg(test)]
