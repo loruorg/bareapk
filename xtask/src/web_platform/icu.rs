@@ -10,6 +10,8 @@ const BY_LANGUAGE: [&str; 8] = ["", "brkitr/", "coll/", "curr/", "lang/", "regio
 
 /// The table of `windows-1252`, which old pages have. The usual sets, such as UTF-8 and Latin-1, need no table.
 const OLD_PAGES: &str = "ibm-5348_P100-1997.cnv";
+/// The rules for names of the internet with other letters than English ones.
+const NAMES: &str = "rfc3491.spp";
 
 /// Rules for writing in other letters, and the names of all characters.
 const OF_FEW: [&str; 2] = ["translit/root.res", "unames.icu"];
@@ -23,7 +25,7 @@ fn is_wanted(name: &str) -> bool {
     }
     let Some(base) = file.strip_suffix(".res") else {
         // Words of languages without spaces, tables of old character sets, and checks for names that look alike.
-        return file == OLD_PAGES
+        return matches!(file, OLD_PAGES | NAMES)
             || ![".cnv", ".dict", ".lstm", ".cfu", ".spp"].iter().any(|end| file.ends_with(end));
     };
     if folder == "rbnf/" || folder == "translit/" {
