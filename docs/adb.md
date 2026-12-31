@@ -32,7 +32,7 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 |---|---|
 | `adb shell`, `adb exec-out` | with and without a terminal, with exit codes |
 | `adb logcat` | the log of this app |
-| `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root` |
+| `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root`, tools and test files in `/data/local/tmp` |
 | `adb forward` | to TCP ports and Unix sockets of the app |
 | `adb reverse` | a port of the app leads to your computer, for example to a development server |
 | `adb install`, `install-multiple` | another version of the running app, or other apps beside it |
@@ -40,8 +40,21 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
+The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
 file and text commands.
+
+These commands show what the app does in a state that is rare on your desk:
+
+| Command | |
+|---|---|
+| `cmd deviceidle force-idle`, `unforce` | the device sleeps, so most alarms wait, and it wakes up again |
+| `cmd notification allow_dnd <package>` | the app may switch Do not disturb on and off, as a person can allow in the settings |
+| `cmd notification set_dnd priority`, `off` | Do not disturb is on or off |
+| `dumpsys battery set level 5` | the battery is nearly empty |
+| `cmd appops set <package> <operation> ignore` | an operation such as `CAMERA` gives nothing |
+
+`screenrecord /sdcard/film.mp4` films the app in H.264, without sound, until Ctrl-C, `killall -INT screenrecord` or the time limit
+of 180 seconds. `adb exec-out screenrecord --output-format=h264 -` gives the stream alone.
 
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 

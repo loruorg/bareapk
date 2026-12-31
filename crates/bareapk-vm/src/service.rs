@@ -90,10 +90,14 @@ pub struct Service<T> {
     value: T,
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
+    guard: Option<Guard>,
 }
 
 /// The answer for methods without a function.
 type Otherwise = fn(&Env, &Method) -> Result<Value, Thrown>;
+
+/// Looks at each call before its method, by the name of the method.
+type Guard = Box<dyn Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync>;
 
 impl<T: Send + Sync + 'static> Service<T> {
     /// `name` is the name of the new class. All names have slashes.
@@ -105,7 +109,14 @@ impl<T: Send + Sync + 'static> Service<T> {
             value,
             bound: Vec::new(),
             otherwise: |_, method| Ok(Value::zero(method.shorty()[0])),
+            guard: None,
         }
+    }
+
+    /// Asks `look` before each call. What it throws goes to the caller, and the method does not run.
+    pub fn guard(mut self, look: impl Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync + 'static) -> Self {
+        self.guard = Some(Box::new(look));
+        self
     }
 
     /// Sets what methods without a function answer, in place of zero. They count as missing all the same.
@@ -122,15 +133,36 @@ impl<T: Send + Sync + 'static> Service<T> {
 
     /// Makes the class and one object of it.
     ///
-    /// Throws `IllegalArgumentException` if a function has a name that the interfaces lack, or types that do not fit.
+    /// Throws `IllegalArgumentException` if a function has a name that the interfaces lack, or types that do not fit. A session
+    /// with a start image does not look for that: the same program would have the fault without the image too, and each start
+    /// makes many services. A method whose function does not fit counts as missing.
     pub fn build(mut self, env: &Env) -> Result<Ref, Thrown> {
+        // Functions with the same name stay in the order in which they were given.
+        self.bound.sort_by_key(|b| b.name);
+        if !env.vm().has_start_image() {
+            self.check(env)?;
+        }
         let interfaces: Vec<&str> = self.interfaces.iter().map(String::as_str).collect();
-        let classes: Vec<&Class> = interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
+        let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
+        let class = env.make_class(
+            &spec,
+            Arc::new(Table {
+                value: self.value,
+                bound: self.bound,
+                otherwise: self.otherwise,
+                guard: self.guard,
+            }),
+        )?;
+        env.new_object_of(class, "()V", ())
+    }
+
+    /// Throws if a function fits no method of the interfaces.
+    fn check(&self, env: &Env) -> Result<(), Thrown> {
+        let classes: Vec<&Class> =
+            self.interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
         let methods = by_name(classes.iter().flat_map(|c| {
             c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
         }));
-        // Functions with the same name stay in the order in which they were given.
-        self.bound.sort_by_key(|b| b.name);
         for b in &self.bound {
             let named = named(&methods, b.name);
             if !named.iter().any(|m| fits(b, m.shorty())) {
@@ -146,12 +178,7 @@ impl<T: Send + Sync + 'static> Service<T> {
                 return Err(env.throw_argument(&text));
             }
         }
-        let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
-        let class = env.make_class(
-            &spec,
-            Arc::new(Table { value: self.value, bound: self.bound, otherwise: self.otherwise }),
-        )?;
-        env.new_object_of(class, "()V", ())
+        Ok(())
     }
 }
 
@@ -164,8 +191,7 @@ pub(crate) fn fits<T>(b: &Bound<T>, shorty: &[u8]) -> bool {
     b.returns == shorty[0] && shorty[1..].starts_with(&b.takes)
 }
 
-/// Methods with their names, in the order of the names. An interface can have hundreds, and each start of an app makes many
-/// services.
+/// Methods with their names, in the order of the names. An interface can have hundreds.
 pub(crate) fn by_name<'a>(methods: impl Iterator<Item = &'a Method>) -> Vec<(&'a [u8], &'a Method)> {
     let mut all: Vec<(&[u8], &Method)> = methods.map(|m| (m.name_bytes(), m)).collect();
     all.sort_by_key(|m| m.0);
@@ -190,11 +216,15 @@ struct Table<T> {
     /// In the order of the names.
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
+    guard: Option<Guard>,
 }
 
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
     fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
         let method = call.method();
+        if let Some(guard) = &self.guard {
+            guard(env, method.name_bytes())?;
+        }
         match function_of(&self.bound, method) {
             Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
             // `IInterface` has this method, and a service in the same process is its own binder.

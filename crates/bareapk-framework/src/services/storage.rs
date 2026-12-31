@@ -41,6 +41,34 @@ fn volumes(_: &(), env: &Env) -> Result<Ref, Thrown> {
     })
 }
 
+/// `VolumeInfo` of the internal storage and of the shared folder in it. Neither has a number of its own, so both belong to
+/// `StorageManager.UUID_DEFAULT`.
+fn volume_infos(_: &(), env: &Env) -> Result<Ref, Thrown> {
+    /// `TYPE_PRIVATE`, `TYPE_EMULATED`, `STATE_MOUNTED`, and `MOUNT_FLAG_PRIMARY` with `MOUNT_FLAG_VISIBLE_FOR_WRITE`.
+    const PRIVATE: i32 = 1;
+    const EMULATED: i32 = 2;
+    const MOUNTED: i32 = 2;
+    const SHOWN: i32 = 1 | 1 << 2;
+    const CLASS: &str = "android/os/storage/VolumeInfo";
+    let all = [("private", PRIVATE, 0, "/data"), ("emulated;0", EMULATED, SHOWN, "/storage/emulated")];
+    java::array(env, CLASS, all, |(id, kind, flags, path)| {
+        let types = "(Ljava/lang/String;ILandroid/os/storage/DiskInfo;Ljava/lang/String;)V";
+        let out = env.new_object(CLASS, types, (env.new_string(id)?, kind, Ref::NULL, Ref::NULL))?;
+        env.set_field(out, "state", MOUNTED)?;
+        env.set_field(out, "mountFlags", flags)?;
+        java::set_text(env, out, "path", Some(path))?;
+        java::set_text(env, out, "internalPath", Some(path))?;
+        Ok(out)
+    })
+}
+
+/// How much an app can still write.
+fn free_bytes(env: &Env) -> i64 {
+    // A host that does not tell it has no limit that the app would hear of.
+    let Ok(facts) = env.vm().os().statfs("/data") else { return i64::MAX };
+    facts.bavail.saturating_mul(facts.bsize).min(i64::MAX as u64) as i64
+}
+
 /// Makes the folders that an app may have on the shared volume.
 fn make_folders(_: &(), env: &Env, _package: Ref, path: String) -> Result<(), Thrown> {
     env.disk(|os| {
@@ -62,6 +90,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(())
         .method("getVolumeList", volumes)
+        .method("getVolumes", volume_infos)
+        .method("getAllocatableBytes", |_: &(), env: &Env| free_bytes(env))
         .method("mkdirs", make_folders)
         .method("mountProxyFileDescriptorBridge", |_: &(), env: &Env| proxy_files::mount(env))
         .method("openProxyFileDescriptor", |_: &(), env: &Env, mount: i32, file: i32, mode: i32| {

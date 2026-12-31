@@ -181,7 +181,18 @@ fn playback_info(own: &Playing, env: &Env) -> Result<Ref, Thrown> {
     // `PLAYBACK_TYPE_LOCAL` and `VOLUME_CONTROL_ABSOLUTE`.
     let types = "(IIIILandroid/media/AudioAttributes;Ljava/lang/String;)V";
     let class = "android/media/session/MediaController$PlaybackInfo";
-    env.new_object(class, types, (1, 2, 15, 10, attributes, Ref::NULL))
+    let now: i32 = env.call(super::find(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
+    env.new_object(class, types, (1, 2, super::audio::highest(MUSIC), now, attributes, Ref::NULL))
+}
+
+/// `AudioManager.STREAM_MUSIC`.
+const MUSIC: i32 = 3;
+
+/// Changes the volume of the device with a method of `IAudioService`.
+fn change_volume(env: &Env, method: &str, value: i32, flags: i32) -> Result<(), Thrown> {
+    let package = env.new_string(crate::session::session(env).app.package())?;
+    let types = "(IIILjava/lang/String;)V";
+    env.call(super::find(env, "audio")?, method, types, (MUSIC, value, flags, package))
 }
 
 /// The side of those who watch and control: `ISessionController`.
@@ -203,6 +214,12 @@ fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
         .method("getFlags", |p: &P, _: &Env| p.state.lock().flags)
         .method("getRatingType", |p: &P, _: &Env| p.state.lock().rating)
         .method("getVolumeAttributes", |p: &P, env: &Env| playback_info(p, env))
+        .method("setVolumeTo", |_: &P, env: &Env, _: Ref, _: Ref, value: i32, flags: i32| {
+            change_volume(env, "setStreamVolume", value, flags)
+        })
+        .method("adjustVolume", |_: &P, env: &Env, _: Ref, _: Ref, direction: i32, flags: i32| {
+            change_volume(env, "adjustStreamVolume", direction, flags)
+        })
         .method("registerCallback", |p: &P, env: &Env, _package: Ref, listener: Ref| {
             p.state.lock().listeners.push(Arc::new(env.global(listener)));
         })

@@ -263,7 +263,7 @@ impl Widgets {
         let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", types, names)?;
         fill(intent)?;
-        broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::default()).map(|_| ())
+        broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::of_system()).map(|_| ())
     }
 
     fn update(&self, env: &Env, class: &str, ids: &[i32]) -> Result<(), Thrown> {
@@ -474,6 +474,33 @@ fn again(widgets: Arc<Widgets>, env: &Env, class: String, period: i64) {
         again(widgets.clone(), env, class.clone(), period);
         Ok(())
     });
+}
+
+/// The app has switched one of its receivers on or off. Home screens hear it when it is a provider of widgets, and lose the
+/// widgets of one that is off.
+pub(crate) fn switched(env: &Env, class: &str, is_on: bool) -> Result<(), Thrown> {
+    if !exist(env.vm()) {
+        return Ok(());
+    }
+    let widgets = widgets(env);
+    if widgets.component(class).is_none() {
+        return Ok(());
+    }
+    let lost = if is_on { Vec::new() } else { widgets.ids_of(class) };
+    for id in lost {
+        let host = widgets.host_of(id);
+        {
+            let mut state = widgets.state.lock();
+            state.saved.widgets.retain(|w| w.id != id);
+            state.looks.retain(|l| l.id != id);
+            widgets.save(&state);
+        }
+        if let Some(host) = host {
+            env.call::<()>(host.get(env), "appWidgetRemoved", "(I)V", (id,))?;
+        }
+    }
+    let hosts: Vec<_> = widgets.state.lock().hosts.iter().map(|(_, host)| host.clone()).collect();
+    hosts.iter().try_for_each(|host| env.call::<()>(host.get(env), "providersChanged", "()V", ()))
 }
 
 /// If the app has something to put on a home screen.

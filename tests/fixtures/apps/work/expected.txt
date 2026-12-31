@@ -2,7 +2,7 @@ Work: search .Search Search work
 Work: room true true true
 Work: adapter com.bareapk.work.data com.bareapk.work false
 Work: added true
-Work: syncable -1
+Work: set up 1
 Work: sync me com.bareapk.work.data wanted true
 Work: ran true
 Work: syncable 1

@@ -1,5 +1,9 @@
 //! Who gives an app the permissions that it names in its manifest.
 
+use bareapk_apk::manifest::{Manifest, UsesPermission};
+
+const PREFIX: &str = "android.permission.";
+
 /// Those that a person must grant while the app runs.
 const ASKED: [&str; 42] = [
     "ACCEPT_HANDOVER",
@@ -140,15 +144,81 @@ const SWITCHED: [&str; 12] = [
     "WRITE_SETTINGS",
 ];
 
+/// Permissions that bring others, for apps that were made before a version. In that version one permission became several.
+const SPLIT: [(&str, i32, &[&str]); 16] = [
+    ("ACCESS_COARSE_LOCATION", 29, &["ACCESS_BACKGROUND_LOCATION"]),
+    ("ACCESS_FINE_LOCATION", i32::MAX, &["ACCESS_COARSE_LOCATION"]),
+    ("ACCESS_FINE_LOCATION", 29, &["ACCESS_BACKGROUND_LOCATION"]),
+    ("ACCESS_MEDIA_LOCATION", i32::MAX, &["READ_MEDIA_VISUAL_USER_SELECTED"]),
+    ("BLUETOOTH", 31, &["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE"]),
+    ("BLUETOOTH_ADMIN", 31, &["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE"]),
+    ("BODY_SENSORS", 33, &["BODY_SENSORS_BACKGROUND"]),
+    ("READ_CONTACTS", 16, &["READ_CALL_LOG"]),
+    ("READ_EXTERNAL_STORAGE", 29, &["ACCESS_MEDIA_LOCATION"]),
+    ("READ_EXTERNAL_STORAGE", 33, &["READ_MEDIA_AUDIO", "READ_MEDIA_VIDEO", "READ_MEDIA_IMAGES"]),
+    ("READ_MEDIA_IMAGES", i32::MAX, &["READ_MEDIA_VISUAL_USER_SELECTED"]),
+    ("READ_MEDIA_VIDEO", i32::MAX, &["READ_MEDIA_VISUAL_USER_SELECTED"]),
+    ("WRITE_CONTACTS", 16, &["WRITE_CALL_LOG"]),
+    ("WRITE_EXTERNAL_STORAGE", i32::MAX, &["READ_EXTERNAL_STORAGE"]),
+    ("WRITE_EXTERNAL_STORAGE", 29, &["ACCESS_MEDIA_LOCATION"]),
+    ("WRITE_EXTERNAL_STORAGE", 33, &["READ_MEDIA_AUDIO", "READ_MEDIA_VIDEO", "READ_MEDIA_IMAGES"]),
+];
+
+/// Each permission that brings another one: its name, the first target that gets nothing, and the other name.
+pub(crate) fn splits() -> impl Iterator<Item = (String, i32, String)> {
+    SPLIT.iter().flat_map(|(name, before, all)| {
+        // `CUR_DEVELOPMENT` and above mean that the target does not count.
+        let before = if *before == i32::MAX { 10_001 } else { *before };
+        all.iter().map(move |new| (format!("{PREFIX}{name}"), before, format!("{PREFIX}{new}")))
+    })
+}
+
+/// The permissions that one brings for an app with this target.
+pub(crate) fn brought_by(name: &str, target: i32) -> Vec<String> {
+    let Some(name) = name.strip_prefix(PREFIX) else { return Vec::new() };
+    let own = SPLIT.iter().filter(|(of, before, _)| *of == name && target < *before);
+    own.flat_map(|(.., new)| new.iter().map(|new| format!("{PREFIX}{new}"))).collect()
+}
+
+/// What an app asks this device for: what its manifest names for such a device, and what these permissions bring.
+pub(crate) fn of_device(
+    manifest: &Manifest,
+    api: i32,
+    has_feature: impl Fn(&str) -> bool,
+) -> Vec<UsesPermission> {
+    let mut out: Vec<UsesPermission> = Vec::new();
+    let add = |out: &mut Vec<UsesPermission>, one: UsesPermission| {
+        if !out.iter().any(|known| known.name == one.name) {
+            out.push(one);
+        }
+    };
+    for one in manifest.permissions.iter().filter(|one| one.is_for(api, &has_feature)) {
+        add(&mut out, one.clone());
+    }
+    // What is brought can bring more.
+    let mut at = 0;
+    while let Some(one) = out.get(at) {
+        for name in brought_by(&one.name, manifest.target_sdk) {
+            add(&mut out, UsesPermission { name, implied: true, ..UsesPermission::default() });
+        }
+        at += 1;
+    }
+    out
+}
+
 /// The name without the part that all permissions of the platform have.
 fn short(name: &str) -> Option<&str> {
-    name.strip_prefix("android.permission.")
-        .or_else(|| name.strip_prefix("com.android.voicemail.permission."))
+    name.strip_prefix(PREFIX).or_else(|| name.strip_prefix("com.android.voicemail.permission."))
 }
 
 /// If a person must grant it while the app runs.
 pub(crate) fn is_dangerous(name: &str) -> bool {
     short(name).is_some_and(|n| ASKED.contains(&n))
+}
+
+/// If a phone has a switch for it in its settings.
+pub(crate) fn is_switched(name: &str) -> bool {
+    short(name).is_some_and(|n| SWITCHED.contains(&n))
 }
 
 /// If an app has a permission from its installation on. `all` also grants those that a person would be asked for. Permissions of
@@ -176,5 +246,27 @@ mod tests {
         assert!(is_given("android.permission.CAMERA", true));
         assert!(!is_given("android.permission.READ_LOGS", true));
         assert!(is_given("com.example.permission.OWN", false));
+    }
+
+    #[test]
+    fn some_bring_others() {
+        let asks = |target_sdk, names: &[(&str, Option<i32>)]| {
+            let one = |(name, max_sdk): &(&str, Option<i32>)| UsesPermission {
+                name: format!("{PREFIX}{name}"),
+                max_sdk: *max_sdk,
+                ..UsesPermission::default()
+            };
+            let permissions = names.iter().map(one).collect();
+            let manifest = Manifest { target_sdk, permissions, ..Manifest::default() };
+            let all = of_device(&manifest, 34, |_| false);
+            all.iter().map(|p| p.name.trim_start_matches(PREFIX).to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(asks(34, &[("WRITE_EXTERNAL_STORAGE", Some(28))]), Vec::<String>::new());
+        assert_eq!(
+            asks(33, &[("WRITE_EXTERNAL_STORAGE", None)]),
+            ["WRITE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE"]
+        );
+        let old = asks(28, &[("ACCESS_FINE_LOCATION", None)]);
+        assert_eq!(old, ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]);
     }
 }

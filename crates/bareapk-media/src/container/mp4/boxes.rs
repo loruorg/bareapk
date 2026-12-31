@@ -364,10 +364,21 @@ pub fn track(trak: &[u8], movie_scale: u32) -> Option<(Track, Stream)> {
     Some((track, stream))
 }
 
+/// The time in the header of a film, in seconds since 1970. Files count from 1904, and have 0 when nobody knew it.
+pub fn made(header: &[u8]) -> Option<i64> {
+    /// Seconds from 1904 to 1970.
+    const AHEAD: i64 = 2_082_844_800;
+    let mut b = Bytes(header.get(4..)?);
+    let time = if header.first() == Some(&1) { b.u64() } else { u64::from(b.u32()) };
+    i64::try_from(time).ok()?.checked_sub(AHEAD).filter(|time| *time > 0)
+}
+
 /// Texts about the file, in the two forms that programs use.
 pub fn texts(udta: &[u8], tags: &mut Tags) {
     if let Some(place) = find(udta, &[b"\xa9xyz"]) {
-        tags.location = place.get(4..).map(|t| String::from_utf8_lossy(t).trim().to_owned());
+        let text = place.get(4..).map(|t| String::from_utf8_lossy(t).trim().to_owned());
+        // A phone hides the place from some apps with zeros.
+        tags.location = text.filter(|text| text.starts_with(['+', '-']));
     }
     let Some(list) = find(udta, &[b"meta"]).and_then(|m| find(m.get(4..)?, &[b"ilst"])) else { return };
     for (name, item) in children(list) {

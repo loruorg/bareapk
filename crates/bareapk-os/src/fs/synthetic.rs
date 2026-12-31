@@ -30,13 +30,15 @@ pub(crate) enum Item {
     Magic(Arc<OpenFile>),
     /// It is there, but not for apps.
     Denied,
+    /// The command line reads it, apps do not.
+    ForShell(Content),
 }
 
 impl Item {
     fn kind(&self) -> u32 {
         match self {
             Item::Dir(_) => S_IFDIR,
-            Item::Text(_) | Item::Writable(..) | Item::Denied => S_IFREG,
+            Item::Text(_) | Item::Writable(..) | Item::Denied | Item::ForShell(_) => S_IFREG,
             Item::Device(mode, ..) => mode & S_IFMT,
             Item::Link(_) | Item::Magic(_) => S_IFLNK,
         }
@@ -118,10 +120,15 @@ impl SyntheticFs {
             Item::Link(_) => 0o777,
             Item::Magic(_) => 0o700,
             Item::Denied => 0o400,
+            Item::ForShell(_) => 0o440,
         };
         let own = !matches!(item, Item::Device(..) | Item::Denied)
             && path.starts_with(&os.identity.pid.to_string());
-        let (uid, gid) = if own { (os.identity.uid, os.identity.gid) } else { (0, 0) };
+        let (uid, gid) = match item {
+            Item::ForShell(_) => (0, crate::config::SHELL),
+            _ if own => (os.identity.uid, os.identity.gid),
+            _ => (0, 0),
+        };
         let ino =
             path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         Stat {
@@ -164,7 +171,8 @@ impl FileSystem for SyntheticFs {
             Item::Dir(names) => return Ok(Box::new(SyntheticDir { names, stat })),
             Item::Device(_, _, open) => return open(os),
             Item::Text(_) if write => return Err(Errno::EACCES),
-            Item::Text(content) => (content, None),
+            Item::ForShell(_) if write || !os.caller().may(&stat, R_OK) => return Err(Errno::EACCES),
+            Item::Text(content) | Item::ForShell(content) => (content, None),
             Item::Writable(content, sink) => (content, Some(sink)),
             Item::Link(_) | Item::Magic(_) => return Err(Errno::ELOOP),
             Item::Denied => return Err(Errno::EACCES),
@@ -326,7 +334,7 @@ pub(crate) fn dev() -> Arc<SyntheticFs> {
     for (socket, mode) in [("socket/logdw", 0o222), ("socket/dnsproxyd", 0o666)] {
         fs.put(socket, Item::Device(S_IFSOCK | mode, 0, |_| Err(Errno::ENXIO)));
     }
-    for denied in ["kmsg", "mem", "binder", "hwbinder", "vndbinder", "ptmx"] {
+    for denied in ["kmsg", "binder", "hwbinder", "vndbinder", "ptmx"] {
         fs.put(denied, Item::Denied);
     }
     fs.put("fd", Item::Link("/proc/self/fd".to_owned()));

@@ -148,7 +148,11 @@ public class Work extends Activity {
         }
         Account account = new Account("me", "com.bareapk.work");
         log("added " + AccountManager.get(this).addAccountExplicitly(account, "secret", null));
-        log("syncable " + ContentResolver.getIsSyncable(account, AUTHORITY));
+        // The system sets the adapter up for each new account.
+        for (int i = 0; i < 1000 && ContentResolver.getIsSyncable(account, AUTHORITY) < 0; i++) {
+            Thread.sleep(20);
+        }
+        log("set up " + ContentResolver.getIsSyncable(account, AUTHORITY));
 
         Bundle extras = new Bundle();
         extras.putString("why", "wanted");

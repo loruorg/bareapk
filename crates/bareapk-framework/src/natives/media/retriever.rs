@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 
 use super::source::{Callback, Download, File, headers};
 use super::{picture_to_bitmap, screen};
+use crate::dates::date_of;
 use crate::natives::view::scale::scaled;
 use crate::screen::Picture;
 
@@ -86,6 +87,13 @@ fn set_address(
     set(env, this, Arc::new(download))
 }
 
+/// A time in seconds as `20240229T101500.000Z`.
+fn written(time: i64) -> String {
+    let ((year, month, day), of_day) = (date_of(time.div_euclid(86_400)), time.rem_euclid(86_400));
+    let (hour, minute, second) = (of_day / 3600, of_day / 60 % 60, of_day % 60);
+    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}.000Z")
+}
+
 /// `METADATA_KEY_*`.
 fn fact(file: &dyn Container, key: i32) -> Option<String> {
     let (tags, tracks) = (file.tags(), file.tracks());
@@ -99,7 +107,8 @@ fn fact(file: &dyn Container, key: i32) -> Option<String> {
         2 => tags.artist,
         3 | 11 => tags.artist,
         4 => tags.composer,
-        5 | 8 => tags.date,
+        5 => tags.made.map(written).or(tags.date),
+        8 => tags.date,
         6 => tags.genre,
         7 => tags.title,
         9 => tracks.iter().filter_map(|t| t.duration).max().map(|d| (d / 1000).to_string()),

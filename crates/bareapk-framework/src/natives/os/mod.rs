@@ -4,6 +4,7 @@ pub(crate) mod binder;
 mod clock;
 pub(crate) mod debug;
 mod hooks;
+mod incremental;
 pub(crate) mod looper;
 mod memory;
 mod observer;
@@ -20,6 +21,7 @@ pub(super) fn register(reg: &mut Registry) {
     clock::register(reg);
     debug::register(reg);
     hooks::register(reg);
+    incremental::register(reg);
     looper::register(reg);
     memory::register(reg);
     observer::register(reg);

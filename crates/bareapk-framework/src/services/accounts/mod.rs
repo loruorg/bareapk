@@ -1,10 +1,12 @@
 //! `IAccountManager`: the accounts of the app, kept in the profile. The app's own authenticator adds and checks them.
 
 mod questions;
+mod steps;
+mod visibility;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Ref, Service, Thrown};
@@ -30,12 +32,28 @@ struct Account {
     password: Option<String>,
     data: BTreeMap<String, String>,
     tokens: BTreeMap<String, String>,
+    /// The name before the last change.
+    #[serde(default)]
+    old_name: Option<String>,
+    /// Which packages may know the account, as `AccountManager.VISIBILITY_*`.
+    #[serde(default)]
+    visibility: BTreeMap<String, i32>,
 }
 
 struct Accounts {
     session: Arc<Session>,
     file: PathBuf,
     all: Mutex<Vec<Account>>,
+    /// The types that the authenticators of the app know.
+    own_types: OnceLock<Vec<String>>,
+    /// What authenticators have said in the first of two steps, until the caller comes with the second one.
+    steps: steps::Steps,
+}
+
+/// If the device has an account.
+pub(super) fn has_account(session: &Session, name: &str, kind: &str) -> bool {
+    let all: Vec<Account> = kept::read(&session.options.profile.join(FILE));
+    all.iter().any(|a| a.name == name && a.kind == kind)
 }
 
 /// Name and type of an `android.accounts.Account`.
@@ -77,8 +95,49 @@ fn refuse(env: &Env, response: Ref, code: i32, text: &str) -> Result<(), Thrown>
     env.call(response, "onError", "(ILjava/lang/String;)V", (code, env.new_string(text)?))
 }
 
-/// `AccountManager.ERROR_CODE_BAD_ARGUMENTS`.
+/// `AccountManager.ERROR_CODE_*`
+const INVALID_RESPONSE: i32 = 5;
 const BAD_ARGUMENTS: i32 = 7;
+const BAD_REQUEST: i32 = 8;
+
+fn text_in(env: &Env, bundle: Ref, key: &str) -> Result<Option<String>, Thrown> {
+    let types = "(Ljava/lang/String;)Ljava/lang/String;";
+    java::string(env, env.call::<Ref>(bundle, "getString", types, (env.new_string(key)?,))?)
+}
+
+/// Hands on what an authenticator has said. Nothing and a fault inside of the bundle are faults for the caller.
+fn hand_on(
+    env: &Env,
+    response: Ref,
+    bundle: Ref,
+    done: impl FnOnce() -> Result<(), Thrown>,
+) -> Result<(), Thrown> {
+    if bundle.is_null() {
+        return refuse(env, response, INVALID_RESPONSE, "null bundle returned");
+    }
+    let code: i32 =
+        env.call(bundle, "getInt", "(Ljava/lang/String;I)I", (env.new_string("errorCode")?, -1))?;
+    let key = env.new_string("intent")?;
+    if code > 0 && !env.call::<bool>(bundle, "containsKey", "(Ljava/lang/String;)Z", (key,))? {
+        let text = text_in(env, bundle, "errorMessage")?.unwrap_or_default();
+        return refuse(env, response, code, &text);
+    }
+    done()?;
+    answer(env, response, bundle)
+}
+
+/// The options of a call, with who calls.
+fn with_caller(env: &Env, options: Ref) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/os/Bundle", "()V", ())?;
+    if !options.is_null() {
+        env.call::<()>(out, "putAll", "(Landroid/os/Bundle;)V", (options,))?;
+    }
+    let os = env.vm().os();
+    for (key, value) in [("callerUid", os.getuid() as i32), ("callerPid", os.getpid())] {
+        env.call::<()>(out, "putInt", "(Ljava/lang/String;I)V", (env.new_string(key)?, value))?;
+    }
+    Ok(out)
+}
 
 impl Accounts {
     fn save(&self, all: &[Account]) {
@@ -105,6 +164,30 @@ impl Accounts {
         Ok(self.all.lock().iter().find(|a| a.name == name && a.kind == kind).and_then(look))
     }
 
+    /// Refuses an app that has no authenticator for a type.
+    fn check_own(&self, env: &Env, kind: &str, what: &str) -> Result<(), Thrown> {
+        if self.own_types.get().is_none() {
+            let mut types = Vec::new();
+            for (_, description) in self.authenticators(env)? {
+                types.extend(java::text_field(env, description, "type")?);
+            }
+            let _ = self.own_types.set(types);
+        }
+        if self.own_types.get().is_some_and(|types| types.iter().any(|t| t == kind)) {
+            return Ok(());
+        }
+        let text = format!("uid {} cannot {what} of type: {kind}", env.vm().os().getuid());
+        Err(env.throw("java/lang/SecurityException", &text))
+    }
+
+    /// The same for the type of an account.
+    fn check(&self, env: &Env, account: Ref, what: &str) -> Result<(), Thrown> {
+        if account.is_null() {
+            return Err(env.throw("java/lang/NullPointerException", "account cannot be null"));
+        }
+        self.check_own(env, &read(env, account)?.1, what)
+    }
+
     fn list(&self, env: &Env, kind: Option<&str>) -> Result<Ref, Thrown> {
         let all: Vec<Account> =
             self.all.lock().iter().filter(|a| kind.is_none_or(|k| a.kind == k)).cloned().collect();
@@ -120,6 +203,7 @@ impl Accounts {
     }
 
     fn add(&self, env: &Env, account: Ref, password: Option<String>, extras: Ref) -> Result<bool, Thrown> {
+        self.check(env, account, "explicitly add accounts")?;
         let (name, kind) = read(env, account)?;
         let mut data = BTreeMap::new();
         if !extras.is_null() {
@@ -138,10 +222,17 @@ impl Accounts {
             if all.iter().any(|a| a.name == name && a.kind == kind) {
                 return Ok(false);
             }
-            all.push(Account { name, kind, password, data, tokens: BTreeMap::new() });
+            all.push(Account {
+                name: name.clone(),
+                kind: kind.clone(),
+                password,
+                data,
+                ..Account::default()
+            });
             self.save(&all);
         }
         self.changed(env)?;
+        super::sync::account_added(env, &name, &kind)?;
         Ok(true)
     }
 
@@ -155,14 +246,24 @@ impl Accounts {
             before != all.len()
         };
         if removed {
+            super::sync::account_removed(env, &name, &kind)?;
+            super::provider::forget_account(env, &self.session, &name, &kind)?;
             self.changed(env)?;
+            let broadcasts = super::activity::broadcasts::broadcasts(env);
+            broadcasts.send_system(env, "android.accounts.action.ACCOUNT_REMOVED", |intent| {
+                let types = "(Landroid/os/Bundle;)Landroid/content/Intent;";
+                let extras = bundle(env, &[("authAccount", &name), ("accountType", &kind)])?;
+                env.call::<Ref>(intent, "putExtras", types, (extras,)).map(drop)
+            })?;
         }
         Ok(removed)
     }
 
     fn changed(&self, env: &Env) -> Result<(), Thrown> {
         let broadcasts = super::activity::broadcasts::broadcasts(env);
-        broadcasts.send_system(env, "android.accounts.LOGIN_ACCOUNTS_CHANGED", |_| Ok(()))
+        broadcasts.send_system(env, "android.accounts.LOGIN_ACCOUNTS_CHANGED", |_| Ok(()))?;
+        // The listeners of `AccountManager` wait for this one.
+        broadcasts.send_system(env, "android.accounts.action.VISIBLE_ACCOUNTS_CHANGED", |_| Ok(()))
     }
 
     /// The services of the app that check accounts, with the type that each one knows.
@@ -222,8 +323,7 @@ impl Accounts {
             match &*call.method().name() {
                 "onResult" => {
                     let bundle: Ref = call.get(env, 0)?;
-                    done(&own, env, bundle)?;
-                    answer(env, to, bundle)?;
+                    hand_on(env, to, bundle, || done(&own, env, bundle))?;
                 }
                 "onError" => refuse(env, to, call.get(env, 0)?, &call.get::<String>(env, 1)?)?,
                 _ => {}
@@ -255,7 +355,7 @@ fn start_adding(
     _launch: bool,
     options: Ref,
 ) -> Result<(), Thrown> {
-    let kept = [token, features, options].map(|o| env.global(o));
+    let kept = [token, features, with_caller(env, options)?].map(|o| env.global(o));
     let own = kind.clone();
     a.with_authenticator(
         env,
@@ -288,16 +388,9 @@ fn token(
         let texts = [("authtoken", known.as_str()), ("authAccount", &name), ("accountType", &account_kind)];
         return answer(env, response, bundle(env, &texts)?);
     }
-    let (kept, wanted) = ([account, options].map(|o| env.global(o)), kind.clone());
+    let (kept, wanted) = ([account, with_caller(env, options)?].map(|o| env.global(o)), kind.clone());
     let save = move |a: &Accounts, env: &Env, result: Ref| {
-        if result.is_null() {
-            return Ok(());
-        }
-        let text = |key: &str| {
-            let types = "(Ljava/lang/String;)Ljava/lang/String;";
-            java::string(env, env.call(result, "getString", types, (env.new_string(key)?,))?)
-        };
-        if let Some(token) = text("authtoken")? {
+        if let Some(token) = text_in(env, result, "authtoken")? {
             let account = object(env, &name, &account_kind)?;
             a.change(env, account, |a| {
                 a.tokens.insert(kind.clone(), token);
@@ -321,8 +414,12 @@ fn remove_and_tell(a: &A, env: &Env, response: Ref, account: Ref) -> Result<(), 
 }
 
 fn rename(a: &A, env: &Env, response: Ref, account: Ref, name: String) -> Result<(), Thrown> {
-    let kind = read(env, account)?.1;
-    a.change(env, account, |a| a.name.clone_from(&name))?;
+    a.check(env, account, "rename accounts")?;
+    let (old, kind) = read(env, account)?;
+    a.change(env, account, |a| {
+        a.name.clone_from(&name);
+        a.old_name = Some(old);
+    })?;
     a.changed(env)?;
     answer(env, response, bundle(env, &[("authAccount", &name), ("accountType", &kind)])?)
 }
@@ -330,8 +427,13 @@ fn rename(a: &A, env: &Env, response: Ref, account: Ref, name: String) -> Result
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let file = context.session.options.profile.join(FILE);
     let all = kept::read(&file);
-    let service: Service<A> =
-        context.service(Arc::new(Accounts { session: context.session.clone(), file, all: Mutex::new(all) }));
+    let service: Service<A> = context.service(Arc::new(Accounts {
+        session: context.session.clone(),
+        file,
+        all: Mutex::new(all),
+        own_types: OnceLock::new(),
+        steps: steps::Steps::default(),
+    }));
     service
         .method("getAccountsAsUser", |a: &A, env: &Env, kind: Option<String>| a.of_user(env, kind))
         .method("getAccountsForPackage", |a: &A, env: &Env, _package: Ref| a.list(env, None))
@@ -346,24 +448,38 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         )
         .method(
             "addAccountExplicitlyWithVisibility",
-            |a: &A, env: &Env, account: Ref, password: Option<String>, extras: Ref| {
-                a.add(env, account, password, extras)
+            |a: &A, env: &Env, account: Ref, password: Option<String>, extras: Ref, seen: Ref| {
+                let is_new = a.add(env, account, password, extras)?;
+                if is_new {
+                    visibility::set_all(a, env, account, seen)?;
+                }
+                Ok::<_, Thrown>(is_new)
             },
         )
-        .method("removeAccountExplicitly", |a: &A, env: &Env, account: Ref| a.remove(env, account))
+        .method("removeAccountExplicitly", |a: &A, env: &Env, account: Ref| {
+            a.check(env, account, "explicitly remove accounts")?;
+            a.remove(env, account)
+        })
         .method("removeAccountAsUser", remove_and_tell)
         .method("renameAccount", rename)
-        .method("getPassword", |a: &A, env: &Env, account: Ref| a.look(env, account, |a| a.password.clone()))
+        .method("getPassword", |a: &A, env: &Env, account: Ref| {
+            a.check(env, account, "get secrets for accounts")?;
+            a.look(env, account, |a| a.password.clone())
+        })
         .method("setPassword", |a: &A, env: &Env, account: Ref, password: Option<String>| {
+            a.check(env, account, "set secrets for accounts")?;
             a.change(env, account, |a| a.password = password).map(|_| ())
         })
         .method("clearPassword", |a: &A, env: &Env, account: Ref| {
+            a.check(env, account, "clear passwords for accounts")?;
             a.change(env, account, |a| a.password = None).map(|_| ())
         })
         .method("getUserData", |a: &A, env: &Env, account: Ref, key: String| {
+            a.check(env, account, "get user data for accounts")?;
             a.look(env, account, |a| a.data.get(&key).cloned())
         })
         .method("setUserData", |a: &A, env: &Env, account: Ref, key: String, value: Option<String>| {
+            a.check(env, account, "set user data for accounts")?;
             a.change(env, account, |a| match value {
                 Some(value) => drop(a.data.insert(key, value)),
                 None => drop(a.data.remove(&key)),
@@ -371,9 +487,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             .map(|_| ())
         })
         .method("peekAuthToken", |a: &A, env: &Env, account: Ref, kind: String| {
+            a.check(env, account, "peek the authtokens associated with accounts")?;
             a.look(env, account, |a| a.tokens.get(&kind).cloned())
         })
         .method("setAuthToken", |a: &A, env: &Env, account: Ref, kind: String, token: Option<String>| {
+            a.check(env, account, "set auth tokens associated with accounts")?;
             a.change(env, account, |a| match token {
                 Some(token) => drop(a.tokens.insert(kind, token)),
                 None => drop(a.tokens.remove(&kind)),
@@ -392,6 +510,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addAccountAsUser", start_adding)
         .method("getAuthToken", token)
         .method("getAccountsByFeatures", questions::with_features)
+        .method("getAccountByTypeAndFeatures", questions::one_with_features)
+        .method("getPreviousName", |a: &A, env: &Env, account: Ref| {
+            a.look(env, account, |a| a.old_name.clone())
+        })
+        .method("startAddAccountSession", steps::start_adding)
+        .method("startUpdateCredentialsSession", steps::start_updating)
+        .method("finishSessionAsUser", steps::finish)
+        .method("isCredentialsUpdateSuggested", steps::is_suggested)
         .method("hasFeatures", questions::has_features)
         .method("confirmCredentialsAsUser", questions::confirm)
         .method("updateCredentials", questions::update)
@@ -401,9 +527,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("someUserHasAccount", |a: &A, env: &Env, account: Ref| {
             Ok::<_, Thrown>(a.look(env, account, |_| Some(()))?.is_some())
         })
-        // `AccountManager.VISIBILITY_VISIBLE`: the app sees its own accounts.
-        .method("getAccountVisibility", |_: &A, _: &Env| 1)
-        .method("setAccountVisibility", |_: &A, _: &Env| true)
+        .method("getAccountVisibility", visibility::get)
+        .method("setAccountVisibility", visibility::set)
+        .method("getPackagesAndVisibilityForAccount", visibility::of_account)
+        .method("getAccountsAndVisibilityForPackage", visibility::of_package)
         .method("registerAccountListener", |_: &A, _: &Env| {})
         .method("unregisterAccountListener", |_: &A, _: &Env| {})
         .method("onAccountAccessed", |_: &A, _: &Env| {})

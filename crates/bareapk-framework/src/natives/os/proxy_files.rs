@@ -127,8 +127,11 @@ impl Remote for ProxyFile {
 
     fn read(&self, buf: &mut [u8], at: u64) -> Result<usize, Errno> {
         let _turn = self.turn.lock();
+        // The kernel of a phone asks for nothing behind the end.
+        let left = usize::try_from(self.size.lock().saturating_sub(at)).unwrap_or(usize::MAX);
+        let length = buf.len().min(left);
         let mut done = 0;
-        for part in buf.chunks_mut(MOST) {
+        for part in buf[..length].chunks_mut(MOST) {
             let data = match self.bridge.ask(READ, self.file, at + done as u64, part.len(), Vec::new()) {
                 Ok(Answer::Data(data)) => data,
                 Ok(Answer::Number(_)) => return Err(Errno::EIO),

@@ -7,8 +7,11 @@ use std::time::Duration;
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::MFD_CLOEXEC;
-use bareapk_os::{Errno, Os};
-use bareapk_shell::{ActivityState, App, Content, Device, Executable, Row, Shell, Stopper, Streams, User};
+use bareapk_os::{Errno, Fd, Os};
+use bareapk_shell::{
+    ActivityState, App, Content, Device, Executable, Film, FilmSize, Row, Shell, Stopper, Streams, Tasks,
+    User,
+};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -17,8 +20,10 @@ use super::programs::{self, SIGKILL};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
-use crate::services::input_method;
+use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
+use crate::services::roles::roles;
+use crate::services::{alarm, disturb, idle, input_method, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -231,6 +236,15 @@ fn databases(env: &Env) -> Result<String, Thrown> {
 }
 
 impl Runtime {
+    /// Switches a permission of a package, and tells those who watch.
+    pub(super) fn give_permission(&self, app: Arc<InstalledApp>, name: String, granted: bool) {
+        app.set_permission(name.clone(), granted);
+        // An app that has not started yet asks later.
+        if let Ok(main) = self.main_thread() {
+            main.post(move |env| crate::services::permission_changed(env, app.package(), &name));
+        }
+    }
+
     fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
         let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
@@ -267,6 +281,14 @@ impl Runtime {
 }
 
 impl Device for Runtime {
+    fn tasks(&self) -> Tasks {
+        self.vm.extension::<Tasks>().as_ref().clone()
+    }
+
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
+        crate::natives::media::film::begin(self.vm.os(), size, file)
+    }
+
     fn os(&self) -> Arc<Os> {
         self.vm.os().clone()
     }
@@ -311,6 +333,47 @@ impl Device for Runtime {
             settings::changed(env, &table, &name)?;
             if is_keyboard { input_method::keyboards(env).changed(env) } else { Ok(()) }
         });
+    }
+
+    /// Only the commands of tests come here. The shell of a person has the device that outlives this process.
+    fn install(&self, files: &[String], _downgrade: bool, grant: bool) -> Result<(), String> {
+        super::device::install_for_tests(self, files, grant)
+    }
+
+    fn uninstall(&self, package: &str) -> Result<(), String> {
+        super::device::uninstall(self, package)?;
+        super::device::tell_removed(self, package)
+    }
+
+    fn app_op(&self, package: &str, op: &str, mode: Option<&str>) -> Result<String, String> {
+        let (package, op, mode) = (package.to_owned(), op.to_owned(), mode.map(str::to_owned));
+        let done = self.on_main(move |env| app_ops(env).command(env, &package, &op, mode.as_deref()));
+        done.map_err(|e| e.message)
+    }
+
+    fn command(&self, service: &str, words: &[String]) -> Result<String, String> {
+        let (service, words) = (service.to_owned(), words.to_vec());
+        let run = move |env: &Env| match &*service {
+            "role" => roles(env).command(env, &words),
+            "alarm" => Ok(alarm::command(env, &words)),
+            "deviceidle" => idle::command(env, &words),
+            "notification" => disturb::command(env, &words),
+            _ => Ok(String::new()),
+        };
+        self.on_main(run).map_err(|e| e.message)
+    }
+
+    fn reset_app_ops(&self, package: Option<&str>) {
+        let package = package.map(str::to_owned);
+        // An app that has not started yet has nothing to forget.
+        let _ = self.on_main(move |env| {
+            app_ops(env).reset(package.as_deref());
+            Ok(())
+        });
+    }
+
+    fn features(&self) -> Vec<String> {
+        package::FEATURES.iter().map(|name| (*name).to_owned()).collect()
     }
 
     fn keyboards(&self) -> Vec<String> {
@@ -380,8 +443,27 @@ impl Device for Runtime {
         self.on_main(databases).unwrap_or_default()
     }
 
-    fn clear_data(&self) -> Result<(), String> {
-        let erased = self.session.erase(&self.vm);
-        erased.map_err(|e| format!("{}: {}", self.session.app.data_dir(), e.message()))
+    fn clear_data(&self, package: &str) -> Result<(), String> {
+        if package == self.session.app.package() {
+            self.session.app.forget_permissions();
+            let erased = self.session.erase(&self.vm);
+            return erased.map_err(|e| format!("{}: {}", self.session.app.data_dir(), e.message()));
+        }
+        let app = self.session.package(package).ok_or_else(|| format!("Unknown package: {package}"))?;
+        app.forget_permissions();
+        let os = self.vm.os();
+        for folder in [format!("/data/data/{package}"), format!("/data/user_de/0/{package}")] {
+            for name in crate::files::list(os, &folder) {
+                let path = format!("{folder}/{name}");
+                crate::files::remove_all(os, &path).map_err(|e| format!("{path}: {}", e.message()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
+        let app = self.session.package(package).ok_or_else(|| format!("Unknown package: {package}"))?;
+        self.give_permission(app, name.to_owned(), granted);
+        Ok(())
     }
 }

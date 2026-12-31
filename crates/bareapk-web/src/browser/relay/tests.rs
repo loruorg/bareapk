@@ -171,6 +171,41 @@ fn a_connection_leaves_no_thread() {
     }
 }
 
+/// The browser leaves a redirect as soon as it knows the new address. The server does not notice that, but it cannot hold the
+/// connection for ever.
+#[test]
+fn a_server_ends_its_redirect() {
+    const HEAD: &[u8] =
+        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /b\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (leave, left) = channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        assert!(Stream::read(&stream, &mut [0; 4096]).unwrap() > 0);
+        write_all(&stream, HEAD).unwrap();
+        left.recv().unwrap();
+        for part in ["1\r\na\r\n", "1\r\nb\r\n", "1\r\nc\r\n", "0\r\n\r\n"] {
+            std::thread::sleep(Duration::from_millis(100));
+            write_all(&stream, part.as_bytes()).unwrap();
+        }
+        stream
+    });
+    let relay = Relay::new(Way::Direct);
+    let line = ask(&relay, &format!("GET http://127.0.0.1:{port}/a"));
+    let (head, _) = read_head(&line, Vec::new()).unwrap().unwrap();
+    assert!(head.starts_with(b"HTTP/1.1 307 "));
+    drop(line);
+    leave.send(()).unwrap();
+    // It has said all, and keeps the connection open.
+    let _stream = server.join().unwrap();
+    let end = Instant::now() + 20 * SECOND;
+    while !relay.shared.lines.lock().open.is_empty() {
+        assert!(Instant::now() < end, "the connection is still there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A proxy that takes the connection and then says nothing holds up nobody.
 #[test]
 fn a_change_does_not_wait_for_a_silent_proxy() {

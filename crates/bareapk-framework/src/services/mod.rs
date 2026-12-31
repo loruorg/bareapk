@@ -8,17 +8,23 @@ mod accounts;
 pub(crate) mod activity;
 pub(crate) mod admin;
 pub(crate) mod alarm;
+pub(crate) mod app_ops;
 mod assist;
 pub(crate) mod audio;
 pub(crate) mod automation;
+mod awake;
 pub(crate) mod bound;
 pub(crate) mod clipboard;
+pub(crate) mod clock;
 pub(crate) mod content;
 mod discovery;
 pub(crate) mod display;
+pub(crate) mod disturb;
+mod effects;
 mod enabled;
 mod fixed;
 mod grants;
+pub(crate) mod idle;
 mod inject;
 mod input;
 pub(crate) mod input_method;
@@ -28,8 +34,10 @@ mod launcher;
 pub(crate) mod listeners;
 pub(crate) mod locale;
 pub(crate) mod location;
+mod media_router;
 mod media_session;
 mod names;
+mod needs;
 pub(crate) mod network;
 pub(crate) mod notification;
 pub(crate) mod package;
@@ -37,6 +45,7 @@ mod policy;
 pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
+pub(crate) mod roles;
 mod satellites;
 mod search;
 pub(crate) mod shortcut;
@@ -49,6 +58,7 @@ mod tag;
 pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;
+pub(crate) mod ui_mode;
 mod user;
 pub(crate) mod widgets;
 mod wifi;
@@ -62,6 +72,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::java;
 use crate::session::{Session, session};
 use names::TABLE;
+pub(crate) use policy::permission_changed;
 
 /// What a service is made from.
 pub(crate) struct Context<'a> {
@@ -75,7 +86,8 @@ pub(crate) struct Context<'a> {
 impl Context<'_> {
     /// Starts to make the service with a Rust value behind it.
     pub fn service<T: Send + Sync + 'static>(&self, value: T) -> Service<T> {
-        Service::new(self.class, "android/os/Binder", &[self.interface], value).otherwise(java::empty)
+        let service = Service::new(self.class, "android/os/Binder", &[self.interface], value);
+        needs::guard(service.otherwise(java::empty), self.interface, self.session)
     }
 }
 

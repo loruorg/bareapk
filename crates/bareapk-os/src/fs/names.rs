@@ -51,9 +51,9 @@ fn is_device(name: &str) -> bool {
         return true;
     }
     let bytes = stem.as_bytes();
-    bytes.len() == 4
-        && (stem[..3].eq_ignore_ascii_case("com") || stem[..3].eq_ignore_ascii_case("lpt"))
-        && bytes[3].is_ascii_digit()
+    // As bytes, because a character can end anywhere in a foreign name.
+    let [kind @ .., number] = bytes else { return false };
+    (kind.eq_ignore_ascii_case(b"com") || kind.eq_ignore_ascii_case(b"lpt")) && number.is_ascii_digit()
 }
 
 fn percent(out: &mut String, c: char) {
@@ -136,8 +136,22 @@ mod tests {
     #[test]
     fn host_names_are_legal_everywhere_and_come_back() {
         for name in [
-            "a", "a:b", "x%2Fy", "CON", "com1.txt", "end.", "end ", "q?*", "ü", "\u{1}", "100%", "..a",
+            "a",
+            "a:b",
+            "x%2Fy",
+            "CON",
+            "com1.txt",
+            "end.",
+            "end ",
+            "q?*",
+            "ü",
+            "\u{1}",
+            "100%",
+            "..a",
             "nul.x",
+            "\u{1f4a9}",
+            "é12",
+            "com\u{e9}",
         ] {
             let host = encode(name);
             assert!(!host.contains(|c| c != '%' && forbidden(c)), "{host}");

@@ -47,29 +47,112 @@ pub(super) fn settings(env: &mut Env, arguments: &[String]) -> Done {
 }
 
 /// Flags of the platform. Nobody has set one.
+/// `device_config put NAMESPACE NAME VALUE`, `get`, `delete` and `list`, for the values of `DeviceConfig`.
 pub(super) fn device_config(env: &mut Env, arguments: &[String]) -> Done {
-    if arguments.first().is_some_and(|a| a == "get") {
-        env.print("null\n")?;
+    const TABLE: &str = "config";
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let all = env.device.settings(TABLE);
+    let find = |name: &str| all.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone());
+    match words[..] {
+        ["get", space, name] => {
+            let value = find(&format!("{space}/{name}"));
+            env.print(format!("{}\n", value.as_deref().unwrap_or("null")))?;
+        }
+        ["put", space, name, value, ..] => {
+            env.device.set_setting(TABLE, &format!("{space}/{name}"), Some(value));
+        }
+        ["delete", space, name] => {
+            let name = format!("{space}/{name}");
+            let text = if find(&name).is_some() { "Successfully deleted" } else { "Failed to delete" };
+            env.device.set_setting(TABLE, &name, None);
+            env.print(format!("{text} {name}\n"))?;
+        }
+        ["list", ref space @ ..] => {
+            for (name, value) in &all {
+                let shown = match space.first() {
+                    Some(space) => name.strip_prefix(space).and_then(|rest| rest.strip_prefix('/')),
+                    None => Some(name.as_str()),
+                };
+                if let Some(name) = shown {
+                    env.print(format!("{name}={value}\n"))?;
+                }
+            }
+        }
+        // The others are about a server that changes values, which this device has not.
+        _ => {}
     }
     Ok(0)
+}
+
+/// Commands that a service knows itself, such as `cmd role get-role-holders ROLE` and `cmd deviceidle force-idle`.
+pub(super) fn of_service(env: &mut Env, service: &str, arguments: &[String]) -> Done {
+    let mut words = arguments.to_vec();
+    // The device has one user.
+    if let Some(at) = words.iter().position(|word| word == "--user") {
+        words.drain(at..(at + 2).min(words.len()));
+    }
+    match env.device.command(service, &words) {
+        Ok(text) => env.print(text).map(|()| 0),
+        Err(why) => env.fail(255, format!("Error: {}", why.lines().next().unwrap_or_default())),
+    }
+}
+
+/// `appops set PACKAGE OPERATION allow`, `get`, `reset`.
+pub(super) fn app_ops(env: &mut Env, arguments: &[String]) -> Done {
+    let mut words: Vec<&str> = arguments.iter().map(String::as_str).filter(|word| *word != "--uid").collect();
+    // The device has one user.
+    if let Some(at) = words.iter().position(|word| *word == "--user") {
+        words.drain(at..(at + 2).min(words.len()));
+    }
+    let (package, op, mode) = match words[..] {
+        ["set", package, op, mode] => (package, op, Some(mode)),
+        ["get", package, op] => (package, op, None),
+        ["get", _] => {
+            env.print("No operations.\n")?;
+            return Ok(0);
+        }
+        ["reset", ref rest @ ..] => {
+            env.device.reset_app_ops(rest.first().copied());
+            env.print("Reset all modes to: default\n")?;
+            return Ok(0);
+        }
+        _ => return env.fail(255, "usage: appops {set|get|reset} [--uid] PACKAGE [OPERATION] [MODE]"),
+    };
+    match env.device.app_op(package, op, mode) {
+        Ok(text) => env.print(text).map(|()| 0),
+        Err(why) => env.fail(255, format!("Error: {}", why.lines().next().unwrap_or_default())),
+    }
 }
 
 pub(super) fn ui_mode(env: &mut Env, arguments: &[String]) -> Done {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words[..] {
         ["night", mode @ ("yes" | "no" | "auto")] => {
-            let theme = if mode == "yes" { Theme::Dark } else { Theme::Light };
-            if order(env, "uimode", Request::SetTheme { theme })? != 0 {
+            // With `auto` the sun decides, and the device does not know where it is.
+            let (number, theme) = match mode {
+                "yes" => ("2", Some(Theme::Dark)),
+                "no" => ("1", Some(Theme::Light)),
+                _ => ("0", None),
+            };
+            if let Some(theme) = theme
+                && order(env, "uimode", Request::SetTheme { theme })? != 0
+            {
                 return Ok(1);
             }
-            env.device.set_setting("secure", "ui_night_mode", Some(if mode == "yes" { "2" } else { "1" }));
+            env.device.set_setting("secure", "ui_night_mode", Some(number));
             env.print(format!("Night mode: {mode}\n"))?;
             Ok(0)
         }
         ["night"] => {
             let mode =
                 env.device.settings("secure").into_iter().find(|(n, _)| n == "ui_night_mode").map(|(_, v)| v);
-            env.print(format!("Night mode: {}\n", if mode.as_deref() == Some("2") { "yes" } else { "no" }))?;
+            let mode = match mode.as_deref() {
+                Some("0") => "auto",
+                Some("2") => "yes",
+                Some("3") => "custom",
+                _ => "no",
+            };
+            env.print(format!("Night mode: {mode}\n"))?;
             Ok(0)
         }
         _ => env.fail(255, "usage: cmd uimode night [yes|no|auto]"),
@@ -195,8 +278,13 @@ pub(super) fn notification(env: &mut Env, arguments: &[String]) -> Done {
             env.device.set_setting("secure", LISTENERS, Some(&new.join(":")));
             Ok(0)
         }
+        ["allow_dnd" | "disallow_dnd" | "set_dnd", _, ..] => of_service(env, "notification", arguments),
         [other, ..] => env.fail(255, format!("Unknown command: {other}")),
-        [] => env.fail(255, "usage: cmd notification allow_listener|disallow_listener COMPONENT"),
+        [] => env.fail(
+            255,
+            "usage: cmd notification allow_listener|disallow_listener COMPONENT, allow_dnd|disallow_dnd PACKAGE or \
+             set_dnd on|priority|alarms|off",
+        ),
     }
 }
 

@@ -1,5 +1,12 @@
 //! Tables and views of `CalendarContract`.
 
+/// Changes that lead an older file to each layout. The views are made again.
+pub(super) const UPGRADES: [(i64, &str); 1] = [(
+    1,
+    "DROP VIEW IF EXISTS all_events; DROP VIEW IF EXISTS all_attendees; DROP VIEW IF EXISTS all_reminders;
+     DROP VIEW IF EXISTS all_alerts;",
+)];
+
 /// The device has one calendar of its own from the start, so that apps can add events without an account.
 pub(super) const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS calendars (
@@ -41,6 +48,13 @@ CREATE TABLE IF NOT EXISTS calendar_alerts (
 CREATE TABLE IF NOT EXISTS colors (
   _id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT NOT NULL, account_type TEXT NOT NULL, data TEXT,
   color_type INTEGER NOT NULL, color_index TEXT NOT NULL, color INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_state (
+  _id INTEGER PRIMARY KEY, account_name TEXT NOT NULL, account_type TEXT NOT NULL, data BLOB,
+  UNIQUE (account_name, account_type));
+CREATE TABLE IF NOT EXISTS properties (_id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT);
+INSERT INTO properties (key, value) SELECT 'timezoneType', 'auto' WHERE NOT EXISTS (SELECT 1 FROM properties);
+INSERT INTO properties (key, value) SELECT 'timezoneInstances', '' WHERE NOT EXISTS (SELECT 1 FROM properties WHERE
+  key = 'timezoneInstances');
 CREATE TEMP TABLE IF NOT EXISTS instances (
   _id INTEGER PRIMARY KEY, event_id INTEGER, begin INTEGER, end INTEGER, startDay INTEGER, endDay INTEGER,
   startMinute INTEGER, endMinute INTEGER);
@@ -55,7 +69,15 @@ CREATE VIEW IF NOT EXISTS all_calendars AS SELECT
   canPartiallyUpdate, maxReminders, allowedReminders, allowedAvailability, allowedAttendeeTypes, deleted, cal_sync1,
   cal_sync2, cal_sync3, cal_sync4, cal_sync5, cal_sync6, cal_sync7, cal_sync8, cal_sync9, cal_sync10 FROM calendars;
 CREATE VIEW IF NOT EXISTS all_events AS SELECT
-  e.*, coalesce(e.eventColor, c.calendar_color) AS displayColor, c.account_name, c.account_type, c.calendar_displayName,
+  e._id, e._sync_id, e.dirty, e.mutators, e.lastSynced, e.calendar_id, e.title, e.eventLocation, e.description,
+  e.eventColor, e.eventColor_index, e.eventStatus, e.selfAttendeeStatus, e.dtstart, e.dtend, e.eventTimezone, e.duration,
+  e.allDay, e.accessLevel, e.availability, e.hasAlarm, e.hasExtendedProperties, e.rrule, e.rdate, e.exrule, e.exdate,
+  e.original_id, e.original_sync_id, e.originalInstanceTime, e.originalAllDay, e.lastDate, e.hasAttendeeData,
+  e.guestsCanModify, e.guestsCanInviteOthers, e.guestsCanSeeGuests, e.organizer, e.deleted, e.eventEndTimezone,
+  e.customAppPackage, e.customAppUri, e.uid2445, e.sync_data1, e.sync_data2, e.sync_data3, e.sync_data4, e.sync_data5,
+  e.sync_data6, e.sync_data7, e.sync_data8, e.sync_data9, e.sync_data10,
+  coalesce(e.isOrganizer, e.organizer = c.ownerAccount) AS isOrganizer,
+  coalesce(e.eventColor, c.calendar_color) AS displayColor, c.account_name, c.account_type, c.calendar_displayName,
   c.calendar_color, c.calendar_color_index, c.calendar_access_level, c.visible, c.sync_events, c.calendar_timezone,
   c.ownerAccount, c.isPrimary, c.canOrganizerRespond, c.canModifyTimeZone, c.canPartiallyUpdate, c.maxReminders,
   c.allowedReminders, c.allowedAvailability, c.allowedAttendeeTypes, c.cal_sync1, c.cal_sync2, c.cal_sync3, c.cal_sync4,
@@ -106,6 +128,9 @@ CREATE TRIGGER IF NOT EXISTS reminder_new AFTER INSERT ON reminders BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS reminder_gone AFTER DELETE ON reminders BEGIN
   UPDATE events SET hasAlarm = EXISTS (SELECT 1 FROM reminders WHERE event_id = old.event_id) WHERE _id = old.event_id;
+END;
+CREATE TRIGGER IF NOT EXISTS event_named AFTER UPDATE OF _sync_id ON events BEGIN
+  UPDATE events SET original_sync_id = new._sync_id WHERE original_id = old._id;
 END;
 CREATE TRIGGER IF NOT EXISTS property_new AFTER INSERT ON extendedproperties BEGIN
   UPDATE events SET hasExtendedProperties = 1 WHERE _id = new.event_id;

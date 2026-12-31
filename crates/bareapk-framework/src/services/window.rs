@@ -1,5 +1,6 @@
 //! `IWindowManager` and `IWindowSession`: the windows of the app, their places and their focus.
 
+mod apart;
 mod drag;
 mod focus;
 
@@ -11,7 +12,8 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
-use super::{Context, accessibility, alarm};
+use super::display::DEFAULT_DISPLAY;
+use super::{Context, accessibility, alarm, effects};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -63,6 +65,8 @@ const OPAQUE: [i32; 4] = [-1, 2, 3, 4];
 struct Window {
     /// `IWindow`.
     object: Global,
+    /// The number of the display that it is on.
+    display: i32,
     /// What the window belongs to: its activity, or for a panel the `IWindow` below it.
     token: Global,
     /// `WindowManager.LayoutParams` as the app gave them last.
@@ -132,8 +136,10 @@ struct Slot(std::sync::OnceLock<Arc<Windows>>);
 
 pub(crate) struct Windows {
     session: Arc<Session>,
-    /// The lowest first.
+    /// The windows on the screen, the lowest first.
     list: Mutex<Vec<Window>>,
+    /// Those on displays of the app, which get no keys and no touches of the screen.
+    apart: Mutex<Vec<Window>>,
     /// Tokens of activities that are being made again. Their windows hear of changes of the device after that.
     held: Mutex<Vec<Arc<Global>>>,
     /// The last pictures of such activities, whose windows are gone, with their tokens. They stay on the screen until the
@@ -163,6 +169,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
         Arc::new(Windows {
             session: crate::session::session(env),
             list: Mutex::default(),
+            apart: Mutex::default(),
             held: Mutex::default(),
             last: Mutex::default(),
             front: Mutex::default(),
@@ -257,7 +264,7 @@ impl Windows {
         window: Ref,
         params: Ref,
         _visibility: i32,
-        _display: i32,
+        display: i32,
         _user: i32,
         requested_types: i32,
         channel: Ref,
@@ -267,7 +274,7 @@ impl Windows {
         scale: Ref,
     ) -> Result<i32, Thrown> {
         self.session.timeline.end(Part::Activity);
-        let state = self.session.device.state();
+        let state = self.state_on(env, display);
         fill_insets(env, &state, requested_types, insets)?;
         let way = if channel.is_null() {
             None
@@ -288,9 +295,10 @@ impl Windows {
         let token: Ref = env.field(params, "token")?;
         let mut new = Window {
             object: env.global(window),
+            display,
             token: env.global(token),
             params: Arc::new(env.global(params)),
-            config: Arc::new(env.global(self.session.device.configuration(env)?)),
+            config: Arc::new(env.global(self.session.device.configuration_of(env, &state)?)),
             layer: Layer::new(env.vm(), width, height),
             channel: way,
             kind: env.field(params, "type")?,
@@ -306,7 +314,7 @@ impl Windows {
             is_drawn: false,
             id: None,
         };
-        let mut list = self.list.lock();
+        let mut list = if display == DEFAULT_DISPLAY { self.list.lock() } else { self.apart.lock() };
         if let Some(parent) = list.iter().find(|w| w.object.get(env) == token) {
             new.owner = parent.owner.clone();
         }
@@ -322,7 +330,12 @@ impl Windows {
     /// become ready after the end of its window.
     fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Option<R> {
         // Each call brings the same object, because both sides are in one process.
-        self.list.lock().iter_mut().find(|w| w.object.get(env) == window).map(run)
+        for all in [&self.list, &self.apart] {
+            if let Some(found) = all.lock().iter_mut().find(|w| w.object.get(env) == window) {
+                return Some(run(found));
+            }
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -360,10 +373,10 @@ impl Windows {
             w.has_surface = visible;
             w.is_drawn &= visible && !first;
             // Without parameters, those from before still hold.
-            (w.layer.clone(), first, w.requested_types, w.params.clone())
+            (w.layer.clone(), first, w.requested_types, w.params.clone(), w.display)
         });
-        let Some((layer, first, types, params)) = known else { return Ok(0) };
-        let state = self.session.device.state();
+        let Some((layer, first, types, params, display)) = known else { return Ok(0) };
+        let state = self.state_on(env, display);
         fill_insets(env, &state, types, insets)?;
         if !config.is_null() {
             // A window that goes keeps what it was told last. Its activity hears of changes when it comes back.
@@ -403,15 +416,11 @@ impl Windows {
     /// A window shows or hides the bars of the system. A call that comes before the window is added changes nothing: the
     /// window brings its wish when it is added.
     fn show_bars(&self, env: &Env, window: Ref, types: i32) -> Result<(), Thrown> {
-        let token = {
-            let mut list = self.list.lock();
-            let Some(w) = list.iter_mut().find(|w| w.object.get(env) == window) else { return Ok(()) };
-            if w.requested_types == types {
-                return Ok(());
-            }
-            w.requested_types = types;
-            w.token.get(env)
-        };
+        let changed = self.with(env, window, |w| {
+            let old = std::mem::replace(&mut w.requested_types, types);
+            (old != types).then(|| w.token.get(env))
+        });
+        let Some(Some(token)) = changed else { return Ok(()) };
         self.activity_changed(env, token)
     }
 
@@ -426,7 +435,8 @@ impl Windows {
         {
             return Ok(known.get(env));
         }
-        let config = self.session.device.configuration(env)?;
+        let display = self.with(env, window, |w| w.display).unwrap_or(DEFAULT_DISPLAY);
+        let config = self.session.device.configuration_of(env, &self.state_on(env, display))?;
         let kept = Arc::new(env.global(config));
         self.with(env, window, |w| w.config = kept);
         Ok(config)
@@ -446,7 +456,7 @@ impl Windows {
     /// The device has another size, language or theme. Windows of activities that nobody sees, which are named by their
     /// tokens, hear it when they come back.
     pub fn device_changed(&self, env: &Env, hidden: &[Arc<Global>]) -> Result<(), Thrown> {
-        self.tell_change(env, |token| hidden.iter().all(|h| h.get(env) != token))
+        self.tell_change(env, |w| hidden.iter().all(|h| h.get(env) != w.token.get(env)))
     }
 
     /// If an activity has a picture on the screen.
@@ -456,22 +466,22 @@ impl Windows {
 
     /// Tells the windows of one activity what they missed.
     pub fn activity_changed(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
-        self.tell_change(env, |t| t == token)
+        self.tell_change(env, |w| w.token.get(env) == token)
     }
 
     /// Gives windows their new place, and lets them draw again.
-    fn tell_change(&self, env: &Env, which: impl Fn(Ref) -> bool) -> Result<(), Thrown> {
-        let state = self.session.device.state();
+    fn tell_change(&self, env: &Env, which: impl Fn(&Window) -> bool) -> Result<(), Thrown> {
         let all: Vec<_> = {
-            let list = self.list.lock();
-            let fits = |w: &&Window| which(w.token.get(env));
+            let (list, apart) = (self.list.lock(), self.apart.lock());
             let copy = |w: &Window| {
                 let object = Arc::new(env.global(w.object.get(env)));
-                (object, w.token.get(env), w.params.clone(), w.layer.clone(), w.requested_types, w.measured)
+                let state = self.state_on(env, w.display);
+                let how = (w.requested_types, w.measured, state);
+                (object, w.token.get(env), w.params.clone(), w.layer.clone(), how)
             };
-            list.iter().filter(fits).map(copy).collect()
+            list.iter().chain(apart.iter()).filter(|w| which(w)).map(copy).collect()
         };
-        for (window, token, params, layer, types, measured) in all {
+        for (window, token, params, layer, (types, measured, state)) in all {
             if self.is_held(env, token) {
                 continue;
             }
@@ -566,6 +576,7 @@ impl Windows {
             env.ignore(services.windows_changed(env));
         }
         window_infos::changed(env);
+        self.show_apart(env);
     }
 
     /// The app has drawn a window for the first time, or after a change.
@@ -643,11 +654,11 @@ impl Windows {
     fn remove(self: &Arc<Self>, env: &Env, window: Ref) {
         /// So long a picture stays when the activity draws nothing more.
         const FROZEN_MS: i64 = 2000;
-        let gone = {
-            let mut list = self.list.lock();
-            let at = list.iter().position(|w| w.object.get(env) == window);
-            at.map(|at| list.remove(at))
-        };
+        let gone = [&self.list, &self.apart].into_iter().find_map(|all| {
+            let mut all = all.lock();
+            let at = all.iter().position(|w| w.object.get(env) == window)?;
+            Some(all.remove(at))
+        });
         let last =
             gone.filter(|w| w.kind == BASE && w.visible && w.is_drawn && self.is_held(env, w.token.get(env)));
         if let Some(w) = last {
@@ -862,28 +873,24 @@ impl Manager {
         self.windows.session.device.state()
     }
 
-    fn size(&self, env: &Env, _display: i32, out: Ref) -> Result<(), Thrown> {
-        let display = self.state().display;
+    fn size(&self, env: &Env, display: i32, out: Ref) -> Result<(), Thrown> {
+        let display = self.windows.state_on(env, display).display;
         env.call(out, "set", "(II)V", (display.width as i32, display.height as i32))
     }
 
-    fn insets(&self, env: &Env, _display: i32, _token: Ref, out: Ref) -> Result<bool, Thrown> {
-        fill_insets(env, &self.state(), STATUS_BARS | NAVIGATION_BARS, out)?;
+    fn insets(&self, env: &Env, display: i32, _token: Ref, out: Ref) -> Result<bool, Thrown> {
+        fill_insets(env, &self.windows.state_on(env, display), STATUS_BARS | NAVIGATION_BARS, out)?;
         // The bars of the system do not always take room from windows.
         Ok(false)
     }
 
-    fn configuration(&self, env: &Env) -> Result<Ref, Thrown> {
-        self.windows.session.device.configuration(env)
+    fn configuration(&self, env: &Env, display: i32) -> Result<Ref, Thrown> {
+        self.windows.session.device.configuration_of(env, &self.windows.state_on(env, display))
     }
 
     /// The device has no lock screen, so this only changes the answer of [`Self::exit_keyguard`].
-    fn set_keyguard(&self, env: &Env, off: bool) -> Result<(), Thrown> {
-        if !self.windows.session.may("android.permission.DISABLE_KEYGUARD") {
-            return Err(env.throw("java/lang/SecurityException", "Requires DISABLE_KEYGUARD permission"));
-        }
+    fn set_keyguard(&self, off: bool) {
         self.unlocked.store(off, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Only an app that has switched the lock screen off may leave it for good.
@@ -900,7 +907,7 @@ impl Manager {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
     let value = M { windows: windows(env), session: Mutex::default(), unlocked: AtomicBool::new(false) };
-    let density = |m: &M, _: &Env| m.state().display.density as i32;
+    let density = |m: &M, env: &Env, display: i32| m.windows.state_on(env, display).display.density as i32;
     context
         .service(value)
         .method("openSession", M::open)
@@ -909,18 +916,32 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInitialDisplayDensity", density)
         .method("getBaseDisplayDensity", density)
         .method("getWindowInsets", M::insets)
-        .method("getCurrentAnimatorScale", |_: &M, _: &Env| 1.0f32)
-        .method("getAnimationScale", |_: &M, _: &Env| 1.0f32)
-        .method("getAnimationScales", |_: &M, env: &Env| env.new_array_from(&[1.0f32, 1.0, 1.0]))
+        .method("getCurrentAnimatorScale", |_: &M, env: &Env| effects::speed(env, 2))
+        .method("getAnimationScale", |_: &M, env: &Env, kind: i32| effects::speed(env, kind))
+        .method("getAnimationScales", |_: &M, env: &Env| effects::speeds(env))
+        .method("setAnimationScale", |_: &M, env: &Env, kind: i32, factor: f32| {
+            effects::set_speed(env, kind, factor)
+        })
+        .method("setAnimationScales", |_: &M, env: &Env, factors: Ref| {
+            let factors = env.read_array::<f32>(factors)?;
+            (0..).zip(factors).try_for_each(|(kind, factor)| effects::set_speed(env, kind, factor))
+        })
         .method("getDefaultDisplayRotation", |m: &M, _: &Env| m.state().rotation())
         .method("watchRotation", |m: &M, _: &Env| m.state().rotation())
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
-        // There is one display, so a window of its own has the configuration that it had.
+        // A window stays on its display, so its context has the configuration that it had.
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
+        .method("detachWindowContextFromWindowContainer", |_: &M, _: &Env| {})
+        .method("closeSystemDialogs", |_: &M, _: &Env| {})
         .method("removeRotationWatcher", |_: &M, _: &Env| {})
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
-        .method("attachWindowContextToDisplayArea", M::configuration)
-        .method("attachToDisplayContent", M::configuration)
+        .method(
+            "attachWindowContextToDisplayArea",
+            |m: &M, env: &Env, _token: Ref, _kind: i32, display: i32| m.configuration(env, display),
+        )
+        .method("attachToDisplayContent", |m: &M, env: &Env, _token: Ref, display: i32| {
+            m.configuration(env, display)
+        })
         // Windows of other programs are not behind these, so there is nothing to blur.
         .method("registerCrossWindowBlurEnabledListener", |_: &M, _: &Env| false)
         .method("unregisterCrossWindowBlurEnabledListener", |_: &M, _: &Env| {})
@@ -928,8 +949,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
-        .method("disableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, true))
-        .method("reenableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, false))
+        .method("disableKeyguard", |m: &M, _: &Env| m.set_keyguard(true))
+        .method("reenableKeyguard", |m: &M, _: &Env| m.set_keyguard(false))
         .method("exitKeyguardSecurely", M::exit_keyguard)
         // It never locks, so there is nothing to tell.
         .method("addKeyguardLockedStateListener", |_: &M, _: &Env| {})
@@ -939,11 +960,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("setInTouchModeOnAllDisplays", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
         // Windows do not move in, and input knows each change of their list at once.
         .method("syncInputTransactions", |_: &M, _: &Env| {})
-        .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
-        .method("getImeDisplayId", |_: &M, _: &Env| 0)
-        // The screen has no blur behind windows.
-        .method("registerCrossWindowBlurEnabledListener", |_: &M, _: &Env| false)
-        .method("unregisterCrossWindowBlurEnabledListener", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
