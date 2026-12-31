@@ -1,6 +1,7 @@
 /** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
 
 import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
+import { checkApk } from "./apk.ts";
 import { atOnce, download, type Parts } from "./download.ts";
 import { crashOf, errorOf, type Failure } from "./ends.ts";
 import type { Area, Field } from "./field.ts";
@@ -417,6 +418,9 @@ function missing(): Missing[] {
   return out;
 }
 
+/** The last start on each canvas. A new one ends it, because a canvas shows one app. */
+const turns = new WeakMap<HTMLCanvasElement, AbortController>();
+
 /** Gets each message of the program as it comes, with the bytes that belong to it. */
 export type Hear = (text: string, payload: Uint8Array) => void;
 
@@ -429,8 +433,12 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
     missing,
     size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
     async start(options) {
-      const { apk, onProgress, signal } = options;
-      signal.throwIfAborted();
+      const { apk, canvas, onProgress } = options;
+      options.signal.throwIfAborted();
+      const turn = new AbortController();
+      const signal = AbortSignal.any([options.signal, turn.signal]);
+      turns.get(canvas)?.abort(new DOMException("another app starts in its place", "AbortError"));
+      turns.set(canvas, turn);
       // This is still in the click of the visitor.
       const sound = new Sound();
       let steps = 0;
@@ -441,6 +449,13 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
         steps++;
         if (isHere) tellSteps();
       };
+      if (apk instanceof File) {
+        await checkApk(apk).catch((error) => {
+          sound.stop();
+          throw error;
+        });
+        signal.throwIfAborted();
+      }
       const crew = new Crew(WORKERS);
       let running: Running;
       try {
@@ -464,6 +479,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
         throw error;
       }
       const stop = () => void running.stop();
+      turn.signal.addEventListener("abort", stop, { once: true });
       signal.addEventListener("abort", stop, { once: true });
       const end = await Promise.race([running.first, running.ended]);
       signal.removeEventListener("abort", stop);
