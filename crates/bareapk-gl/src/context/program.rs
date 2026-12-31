@@ -291,6 +291,7 @@ impl Context {
         match made {
             Ok(made) => {
                 let made = Arc::new(made);
+                self.shared.note_linked(&made.linked);
                 (own.active, own.linked, own.log) = (Some(made.clone()), true, String::new());
                 if self.programs.current.name == name {
                     self.programs.active = Some(made);

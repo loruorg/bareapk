@@ -13,6 +13,7 @@ mod memory;
 mod module;
 mod operator;
 mod pass;
+mod sample;
 mod stages;
 mod texture;
 
@@ -36,6 +37,8 @@ pub struct Options {
     pub points: bool,
     /// Samplers whose texture has depth: one bit for each.
     pub depth: u64,
+    /// Textures that the shader reads texel by texel, because the samplers of the card lack something: one bit for each.
+    pub by_hand: u64,
     /// Orders of components for samplers whose textures lack a setting for it.
     pub swizzles: Vec<(u32, [Component; 4])>,
     /// Colors that the framebuffer has with another type of number than the shader: one bit for each. They are not written.
@@ -93,10 +96,22 @@ pub mod driver {
     pub const LAYER: u32 = 48;
     /// For each image, the number of texels of a buffer.
     pub const IMAGES: u32 = 64;
-    /// For each sampler: how it repeats in three directions, whether it uses smaller levels, their lowest and highest
-    /// number, and the number of texels of a buffer.
+    /// For each sampler: its [`flags`], the lowest and the highest number of a level, the number of texels of a buffer, and the
+    /// four numbers of the color of the border.
     pub const TEXTURES: u32 = IMAGES + 4 * crate::limits::IMAGE_UNIFORMS as u32;
-    pub const TEXTURE_SIZE: u32 = 16;
+    pub const TEXTURE_SIZE: u32 = 32;
+
+    /// Bits of the first number of a sampler. Below them are four for each direction: 0 repeats, 1 stays at the edge, 2 goes
+    /// back and forth, and 3 gives the border.
+    pub mod flags {
+        /// Smaller levels are used, and two of them are mixed.
+        pub const MIPS: u32 = 12;
+        pub const MIXES_MIPS: u32 = 13;
+        pub const SMALL_IS_SMOOTH: u32 = 14;
+        pub const LARGE_IS_SMOOTH: u32 = 15;
+        /// Three bits: the test passes for a smaller, an equal and a larger reference.
+        pub const COMPARES: u32 = 16;
+    }
 
     pub fn size(samplers: usize) -> usize {
         (TEXTURES + TEXTURE_SIZE * samplers as u32) as usize

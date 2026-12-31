@@ -33,6 +33,7 @@ Views: dialog gone
 > {"request":"pointer","action":"down","id":0,"x":540,"y":1373}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":1373}
 Views: row 2
+Views: windows gone
 > {"request":"pointer","action":"down","id":0,"x":540,"y":2000}
 > {"request":"pointer","action":"move","id":0,"x":540,"y":1800}
 > {"request":"pointer","action":"move","id":0,"x":540,"y":1600}

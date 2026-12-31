@@ -116,6 +116,11 @@ impl Linked {
         self.places.get(&(stage, id))
     }
 
+    /// The same as [`forget_code`](Self::forget_code) for a program that somebody will maybe use soon.
+    pub fn drop_code(&self) {
+        self.shaders.iter().for_each(|s| s.code.drop_code());
+    }
+
     /// Frees what only the making of a program needs. It comes back by itself.
     pub fn forget_code(&self) {
         self.shaders.iter().for_each(|s| s.code.forget());
