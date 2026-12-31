@@ -57,10 +57,10 @@ impl Env {
         }
     }
 
-    /// The number in a `java.io.FileDescriptor`. Throws `NullPointerException` for null.
+    /// The number in a `java.io.FileDescriptor`. For null it is one that no file has, so the call gives `EBADF`.
     pub fn descriptor(&self, fd: Ref) -> Result<Fd, Thrown> {
         if fd.is_null() {
-            return Err(self.throw_null("null fd"));
+            return Ok(-1);
         }
         self.field(fd, "descriptor")
     }
@@ -571,10 +571,14 @@ fn process(reg: &mut Registry) {
             },
         )
         .method("unsetenv", "(Ljava/lang/String;)V", |env: &Env, _: Ref, name: String| {
+            if name.is_empty() || name.contains('=') {
+                return Err(env.throw_errno("unsetenv", Errno::EINVAL));
+            }
             env.vm().environment.lock().unwrap_or_else(|e| e.into_inner()).retain(|v| v.0 != name);
             if let Some(linker) = env.vm().linker.get() {
                 linker.variable_changed(env, &name, None);
             }
+            Ok(())
         })
         .method("environ", "()[Ljava/lang/String;", |env: &Env, _: Ref| {
             let all: Vec<String> = env

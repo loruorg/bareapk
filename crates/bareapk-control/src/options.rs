@@ -87,6 +87,10 @@ pub struct SessionOptions {
     pub apks: Vec<PathBuf>,
     /// Folder for the data of the app. It is made when it does not exist.
     pub profile: PathBuf,
+    /// Folder for what sessions make out of the files of apps: unpacked code, libraries, machine code and images. The sessions
+    /// of all profiles share it, and each app has a folder of its own in it. Without it, these files lie in the profile.
+    #[serde(default)]
+    pub made_files: Option<PathBuf>,
     /// The screen.
     #[serde(default)]
     pub display: Display,
@@ -171,6 +175,7 @@ impl SessionOptions {
             image: image.into(),
             apks: vec![apk.into()],
             profile: profile.into(),
+            made_files: None,
             display: Display::default(),
             system_bars: false,
             orientation: Orientation::default(),

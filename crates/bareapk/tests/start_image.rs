@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use bareapk::{App, Event, LogLevel, Network, Runtime};
+use bareapk::{App, Event, LogLevel, Network, NextStart, Runtime};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -19,9 +19,13 @@ fn own_platform(shared: &Path, own: &Path) {
     }
 }
 
-/// Starts the app and waits for its first picture.
 fn start(runtime: &Runtime, apk: &Path) -> App {
-    let app = runtime.app(apk).screen(720, 1280, 320).network(Network::Off).start().unwrap();
+    start_in(runtime, apk, "default")
+}
+
+/// Starts the app and waits for its first picture.
+fn start_in(runtime: &Runtime, apk: &Path, profile: &str) -> App {
+    let app = runtime.app(apk).profile(profile).screen(720, 1280, 320).network(Network::Off).start().unwrap();
     let events = app.events();
     let begin = Instant::now();
     while !matches!(events.next_within(PATIENCE), Some(Event::FirstFrame { .. })) {
@@ -100,10 +104,12 @@ fn an_app_leaves_an_image_for_its_next_start() {
     let first = start(&runtime, &apk);
     let info = first.info().unwrap();
     assert!(info.start_image && !info.app_image);
-    let images = runtime.app(&apk).options().unwrap().profile.join("app/image");
+    let apps = runtime.app(&apk).options().unwrap().made_files.unwrap();
+    let images = std::fs::read_dir(apps).unwrap().next().unwrap().unwrap().path().join("image");
     wait_for_file(&images, "new");
     first.stop().unwrap();
-    let second = start(&runtime, &apk);
+    // The profiles of an app share what its sessions make.
+    let second = start_in(&runtime, &apk, "another");
     assert!(second.info().unwrap().app_image);
     // A session with everything that it can have says which pages the next one needs. Only Linux knows them.
     if cfg!(target_os = "linux") {
@@ -113,4 +119,23 @@ fn an_app_leaves_an_image_for_its_next_start() {
     let third = start(&runtime, &apk);
     assert!(third.info().unwrap().app_image);
     third.stop().unwrap();
+}
+
+#[test]
+fn an_app_can_be_prepared_before_its_first_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let Some((runtime, apk)) = prepare("views", folder.path()) else { return };
+    runtime.app(&apk).prepare().unwrap();
+    let profiles = folder.path().join("data/profiles");
+    assert!(!profiles.exists(), "the runs leave no data of the app");
+    let first = start(&runtime, &apk);
+    let info = first.info().unwrap();
+    assert!(info.start_image && info.app_image, "{info:?}");
+    let begin = Instant::now();
+    while first.info().unwrap().next_start == NextStart::Open {
+        assert!(begin.elapsed() < PATIENCE, "the session does not say if the next start is faster");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(first.info().unwrap().next_start, NextStart::Same);
+    first.stop().unwrap();
 }

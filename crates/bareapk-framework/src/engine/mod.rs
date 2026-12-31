@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, MemoryPart, MemoryReport,
-    MemorySite, Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
+    MemorySite, NextStart, Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
@@ -57,6 +57,7 @@ pub struct Runtime {
     fingers: Arc<input::Fingers>,
     /// Holds the threads of the app while it is paused.
     frozen: Arc<Mutex<Option<Frozen>>>,
+    next_start: Arc<Mutex<NextStart>>,
 }
 
 /// How the runtime of a session works. The results are the same with all settings.
@@ -89,7 +90,8 @@ impl Runtime {
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
         let Started { session, vm, keeper } = launch::start(options, host, settings, begin)?;
-        Ok(Self { session, vm, keeper, fingers: Default::default(), frozen: Arc::default() })
+        let (fingers, frozen, next_start) = Default::default();
+        Ok(Self { session, vm, keeper, fingers, frozen, next_start })
     }
 
     /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
@@ -235,6 +237,11 @@ impl Runtime {
         self.vm.has_start_image()
     }
 
+    /// The types of the native objects that belong to Java objects now, and how many each one has, the largest number first.
+    pub fn native_kinds(&self) -> Vec<(&'static str, usize)> {
+        self.vm.native_kinds()
+    }
+
     /// What the images for this session are made for.
     pub fn addresses(&self) -> Addresses {
         if self.vm.os().is_small() { Addresses::Bits32 } else { Addresses::Bits64 }
@@ -288,6 +295,18 @@ impl Runtime {
         self.vm.has_app_image()
     }
 
+    /// Notes what whoever makes the files for the next start has done, for the answer about the session.
+    pub fn set_next_start(&self, next: NextStart) {
+        *self.next_start.lock() = next;
+    }
+
+    /// Removes what sessions made out of apps that nobody has opened for a long time.
+    pub fn remove_unused_files(&self) {
+        if let Some(all) = &self.session.options.made_files {
+            crate::made::remove_unused(all);
+        }
+    }
+
     /// Writes down which pages of files the session has, for the next start of the app, see
     /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
     pub fn keep_pages(&self) -> std::io::Result<()> {
@@ -295,8 +314,9 @@ impl Runtime {
         if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
             return Ok(());
         }
-        let _awake = self.vm.attach("prepare", true)?;
-        self.vm.keep_pages()
+        let awake = self.vm.attach("prepare", true)?;
+        // It reads and writes files, and a collection must not wait for the disk.
+        awake.blocking(|| self.vm.keep_pages())
     }
 
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
@@ -352,6 +372,7 @@ impl Runtime {
             open_ports: crate::services::network::shown_ports(self.vm.os().open_ports()),
             start_image: self.vm.has_start_image(),
             app_image: self.vm.has_app_image(),
+            next_start: *self.next_start.lock(),
         }
     }
 

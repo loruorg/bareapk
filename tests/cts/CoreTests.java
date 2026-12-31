@@ -110,7 +110,10 @@ public class CoreTests {
         Class<?> base = find("org.junit.runner.Runner");
         Object runner;
         if ("testng".equals(kind(c))) {
-            runner = find("com.android.cts.core.runner.support.TestNgRunner").getConstructor(Class.class).newInstance(c);
+            java.lang.reflect.Constructor<?> make =
+                    find("com.android.cts.core.runner.support.TestNgRunner").getDeclaredConstructor(Class.class);
+            make.setAccessible(true);
+            runner = make.newInstance(c);
         } else {
             Class<?> request = find("org.junit.runner.Request");
             runner = request.getMethod("getRunner").invoke(request.getMethod("aClass", Class.class).invoke(null, c));

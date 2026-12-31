@@ -17,6 +17,8 @@ public class Engine {
             step(a, out, ab, ba, none); step(b, ByteBuffer.allocate(0), ba, ab, in);
         }
         System.out.println(title + " " + Arrays.equals(Arrays.copyOf(in.array(), in.position()), data) + " " + a.getSession().getProtocol() + " " + a.getApplicationProtocol() + "/" + b.getApplicationProtocol() + " " + a.getSession().getCipherSuite().equals(b.getSession().getCipherSuite()) + " " + a.getSession().getPeerCertificates().length);
+        // A server that has only read until now sends its data and nothing in front of it.
+        ByteBuffer first = ByteBuffer.allocate(size); int sent = b.wrap(ByteBuffer.wrap(new byte[5]), first).bytesConsumed(); first.flip(); none.clear(); System.out.println(title + " " + sent + " " + a.unwrap(first, none).bytesProduced() + " " + first.remaining());
         a.closeOutbound(); ab.clear(); SSLEngineResult r = a.wrap(ByteBuffer.allocate(0), ab); ab.flip(); System.out.println(title + " " + r.getStatus() + " " + (r.bytesProduced() > 0) + a.isOutboundDone()); r = b.unwrap(ab, none); System.out.println(title + " " + r.getStatus() + " " + b.isInboundDone());
     }
 
