@@ -9,6 +9,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::Context;
 use super::package::{info, platform};
 use crate::java;
+use crate::permission;
 use crate::session::Session;
 
 const GRANTED: i32 = 0;
