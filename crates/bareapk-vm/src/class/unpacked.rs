@@ -67,7 +67,8 @@ fn open_and_finish(
     let own = path.with_extension(format!("{}.new", std::process::id()));
     write(&own, name.size, fill).inspect_err(|_| _ = std::fs::remove_file(&own))?;
     // Another session can have made and mapped the same file, which some systems then do not replace.
-    let named = patiently(|| std::fs::rename(&own, &path).or_else(|e| if is_complete() { Ok(()) } else { Err(e) }));
+    let named =
+        patiently(|| std::fs::rename(&own, &path).or_else(|e| if is_complete() { Ok(()) } else { Err(e) }));
     if named.is_err() || own.exists() {
         let _ = std::fs::remove_file(&own);
         if !is_there() {

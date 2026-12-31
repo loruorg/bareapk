@@ -398,8 +398,9 @@ fn unpack(parts: &[Part], abi: &str, all: bool, made: &Path) -> Result<Option<Pa
         std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
     }
     // Another session can have been faster.
-    let named =
-        patiently(|| std::fs::rename(&partial, &done).or_else(|e| if done.is_dir() { Ok(()) } else { Err(e) }));
+    let named = patiently(|| {
+        std::fs::rename(&partial, &done).or_else(|e| if done.is_dir() { Ok(()) } else { Err(e) })
+    });
     // It is gone when it got its name.
     let _ = std::fs::remove_dir_all(&partial);
     named.map_err(fail)?;
