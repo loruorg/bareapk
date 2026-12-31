@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, Ordering::*};
 
 use crate::class::{Class, Field, Method, flag};
+use crate::fresh::Fresh;
 use crate::hash::Map;
 use crate::interp::frame::{Frame, Region};
 use crate::jni::Locals;
@@ -82,6 +83,7 @@ pub struct Env {
     /// The `java.lang.Thread` object.
     pub(crate) peer: Cell<Ref>,
     rooted: RefCell<Vec<*const RefCell<Vec<Ref>>>>,
+    pub(crate) fresh: Fresh,
     pub(crate) locals: Locals,
     fields: RefCell<Map<FieldKey, (&'static Field, Box<str>)>>,
     vm: Arc<Vm>,
@@ -125,6 +127,7 @@ impl Env {
             shared,
             peer: Cell::new(Ref::NULL),
             rooted: RefCell::default(),
+            fresh: Fresh::new(),
             locals: Locals::default(),
             fields: RefCell::default(),
             vm,
@@ -276,10 +279,14 @@ impl Env {
     /// Memory for an object, full of zeros. None if there is none even after a collection.
     #[inline(always)]
     pub(crate) fn alloc_words(&self, size: u32) -> Option<u32> {
-        match self.vm.heap().alloc(&self.bump, size, Until::Due) {
+        let found = match self.vm.heap().alloc(&self.bump, size, Until::Due) {
             Some(p) => Some(p),
             None => self.alloc_after_collection(size),
+        };
+        if let Some(p) = found {
+            self.fresh.note(Ref::from_offset(p));
         }
+        found
     }
 
     #[cold]
@@ -345,6 +352,7 @@ impl Env {
             let last = self.vm.last_error.get().map_or(Ref::NULL, |e| e.get(self));
             return self.throw_object(last);
         }
+        let scope = self.fresh.begin(true);
         if self.vm.last_error.get().is_none() {
             let text =
                 "OutOfMemoryError thrown while trying to throw OutOfMemoryError; no stack trace available";
@@ -353,6 +361,7 @@ impl Env {
                 let _ = self.vm.last_error.set(self.global(made));
             }
         }
+        drop(scope);
         let thrown = self.throw("java/lang/OutOfMemoryError", &text);
         self.is_full.set(false);
         thrown
@@ -394,6 +403,7 @@ impl Env {
                 (*(**list).as_ptr()).iter().for_each(|r| f(*r));
             }
             (*self.locals.0.as_ptr()).iter().for_each(|r| f(*r));
+            self.fresh.each(f);
         }
     }
 

@@ -231,8 +231,14 @@ impl Env {
         }
         let wanted = coordinates.iter().copied().chain(std::iter::repeat_n(var, count));
         let mut given = Vec::with_capacity(values.len());
+        // Each new box can lead to a collection, which does not look into `given`.
+        let mut boxes = None;
         for ((v, from), to) in values.iter().zip(&shape.params).zip(wanted) {
-            given.push(self.adapt(*v, from, to)?);
+            let value = self.adapt(*v, from, to)?;
+            if from.is_primitive() && !to.is_primitive() {
+                boxes.get_or_insert_with(|| self.ref_vec()).push(Ref::from_offset(value as u32));
+            }
+            given.push(value);
         }
         // `get` and `set` without an order.
         let is_plain = index < 2;

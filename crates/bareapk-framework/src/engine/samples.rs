@@ -72,7 +72,7 @@ impl Runtime {
         let start = Instant::now();
         while start.elapsed() < most && goes_on() && !self.session.has_ended() {
             if let Some(thread) = self.vm.extension::<MainThread>().0.get() {
-                let seen = stack(&env, thread.get(&env));
+                let seen = env.round(|| stack(&env, thread.get(&env)));
                 let seen = seen.map_err(|thrown| failed(env.describe(env.catch(thrown))))?;
                 *out.entry(seen).or_default() += 1;
             }
