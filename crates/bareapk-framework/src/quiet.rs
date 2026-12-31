@@ -277,7 +277,7 @@ fn sleep(vm: &Arc<Vm>) {
 fn pack_tightly(vm: &Arc<Vm>) {
     let has_window = session::of(vm).is_some_and(|session| session.options.window);
     if !has_window {
-        screen::cards::leave(vm);
+        screen::leave_card(vm);
     }
     vm.squeeze();
     vm.os().memory().pack();
