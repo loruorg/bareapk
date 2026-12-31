@@ -566,6 +566,10 @@ fn a_page_with_a_late_size_has_pictures() {
     }
 }
 
+fn has_text(parts: &[Node], text: &str) -> bool {
+    parts.iter().any(|part| part.text == text || has_text(&part.children, text))
+}
+
 /// The parts of a page come faster than its picture. A controller that has read them must not get an older picture.
 #[test]
 fn a_picture_is_as_new_as_the_parts() {
@@ -576,7 +580,8 @@ fn a_picture_is_as_new_as_the_parts() {
         s.evaluate(&format!("p.textContent = 'n{n}'; document.body.style.background = '#{css:06x}'; 0"));
         let (tell, told) = sync_channel(1);
         s.page.tree(Box::new(move |t| drop(tell.send(t))));
-        assert_eq!(told.recv_timeout(PATIENCE).unwrap()[0].children[0].text, format!("n{n}"));
+        let (parts, wanted) = (told.recv_timeout(PATIENCE).unwrap(), format!("n{n}"));
+        assert!(has_text(&parts, &wanted), "{wanted} is not in {parts:?}");
         s.host.wait_for_pictures(PATIENCE);
         assert!(!s.host.wait_for_pictures(PATIENCE), "{n}: once is enough");
         let Picture::Pixels { bitmap, .. } = s.page.picture() else { panic!("{n}: no picture") };

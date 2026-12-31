@@ -420,8 +420,10 @@ impl Core {
             (std::mem::take(&mut state.drawn), behind)
         };
         waiting.into_iter().for_each(|reply| reply(()));
-        // Whoever waited may have given up.
-        behind.into_iter().for_each(|(_, tell)| drop(tell.send(())));
+        for (_, tell) in behind {
+            // Whoever waited may have given up.
+            let _ = tell.send(());
+        }
     }
 
     /// Tells when the picture is as new as what the page has told about its parts. False if it is already.
