@@ -31,8 +31,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
-import { parseArgs } from "node:util";
-import { brotliCompressSync, constants } from "node:zlib";
+import { parseArgs, promisify } from "node:util";
+import { brotliCompress, constants } from "node:zlib";
 import type { Part, Parts } from "../src/demo/host/download.ts";
 import { memoryLimits } from "../src/demo/host/memory.ts";
 import { digestOf } from "../src/demo/host/node/files.ts";
@@ -67,9 +67,12 @@ mkdirSync(folder, { recursive: true });
 /** Brotli's level for tests. */
 const QUICK = 3;
 
-function brotli(bytes: Uint8Array): Uint8Array {
+/** Node compresses several files at the same time when nobody waits for one of them. */
+const compress = promisify(brotliCompress);
+
+function brotli(bytes: Uint8Array): Promise<Uint8Array> {
   const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, BROTLI_PARAM_SIZE_HINT, BROTLI_MAX_QUALITY } = constants;
-  return brotliCompressSync(bytes, {
+  return compress(bytes, {
     params: {
       [BROTLI_PARAM_QUALITY]: values.quick ? QUICK : BROTLI_MAX_QUALITY,
       // Browsers read no larger window.
@@ -79,12 +82,22 @@ function brotli(bytes: Uint8Array): Uint8Array {
   });
 }
 
-/** Writes a file under a name of its own. */
-function put(name: string, bytes: Uint8Array, isPacked: boolean): Pick<Part, "url" | "size" | "wire"> {
-  const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+const hashOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+
+/** A name that no other bytes have. */
+function ownName(name: string, bytes: Uint8Array): string {
   const end = extname(name);
-  const url = `${basename(name, end).replace(/[^\w-]+/g, "-")}.${hash}${end}`;
-  const sent = isPacked ? brotli(bytes) : bytes;
+  return `${basename(name, end).replace(/[^\w-]+/g, "-")}.${hashOf(bytes)}${end}`;
+}
+
+/** Writes a file, and gives what the list says about it. */
+async function put(
+  name: string,
+  bytes: Uint8Array,
+  isPacked: boolean,
+  url = ownName(name, bytes),
+): Promise<Pick<Part, "url" | "size" | "wire">> {
+  const sent = isPacked ? await brotli(bytes) : bytes;
   writeFileSync(join(folder, url), sent);
   return { url, size: bytes.length, wire: sent.length };
 }
@@ -125,10 +138,17 @@ function platformFolder(): string | undefined {
   return folders.find((path) => existsSync(join(path, "image.json")));
 }
 
-function papers(): [string, string][] {
+/** The pages about the origin of the platform. They link to each other, so they keep their names, and their folder has the hash. */
+async function papers(): Promise<Part[]> {
   const platform = platformFolder();
   const folder = platform ? join(dirname(realpathSync(platform)), "licenses") : "";
-  return folder && existsSync(folder) ? filesOf(`licenses=${folder}`) : [];
+  if (!folder || !existsSync(folder)) return [];
+  const all = filesOf(`licenses=${folder}`).map(([name, path]) => ({ name, bytes: readFileSync(path) }));
+  const home = `licenses.${hashOf(Buffer.from(all.map(({ name, bytes }) => `${name} ${hashOf(bytes)}\n`).join("")))}`;
+  mkdirSync(join(resolve(out as string), home), { recursive: true });
+  return Promise.all(
+    all.map(async ({ name, bytes }) => ({ name, ...(await put(name, bytes, false, `${home}/${basename(name)}`)) })),
+  );
 }
 
 /**
@@ -169,23 +189,27 @@ const list: Parts = {
   isOpen: why === undefined,
   program: {
     name: "program",
-    ...put("bareapk.wasm", bytes, true),
+    ...(await put("bareapk.wasm", bytes, true)),
     memory: memoryLimits(bytes),
     digest: digestOf(bytes),
   },
-  files: [...values.file.flatMap(filesOf), ...image]
-    .sort(([a], [b]) => turnOf(a) - turnOf(b))
-    .map(([name, path]) => ({
-      name,
-      ...put(name, readFileSync(path), true),
-      ...(isLater(name) ? { later: true } : {}),
-    })),
-  apps: values.app.map((pair) => {
-    const [path = "", license] = pair.split(",");
-    const text = license ? { license: put(`${basename(path)}.txt`, readFileSync(license), false).url } : {};
-    return { name: basename(path), ...put(path, readFileSync(path), false), ...text };
-  }),
-  papers: papers().map(([name, path]) => ({ name, ...put(path, readFileSync(path), false) })),
+  files: await Promise.all(
+    [...values.file.flatMap(filesOf), ...image]
+      .sort(([a], [b]) => turnOf(a) - turnOf(b))
+      .map(async ([name, path]) => ({
+        name,
+        ...(await put(name, readFileSync(path), true)),
+        ...(isLater(name) ? { later: true } : {}),
+      })),
+  ),
+  apps: await Promise.all(
+    values.app.map(async (pair) => {
+      const [path = "", license] = pair.split(",");
+      const text = license ? { license: (await put(`${basename(path)}.txt`, readFileSync(license), false)).url } : {};
+      return { name: basename(path), ...(await put(path, readFileSync(path), false)), ...text };
+    }),
+  ),
+  papers: await papers(),
 };
 rmSync(made, { recursive: true });
 writeFileSync(values.list, `${JSON.stringify(list, null, 2)}\n`);

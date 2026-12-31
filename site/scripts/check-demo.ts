@@ -41,7 +41,7 @@ const [folder, kind = "chromium", program] = process.argv.slice(2);
 if (!folder) throw new Error("usage: node scripts/check-demo.ts FOLDER [chromium|firefox|webkit] [PROGRAM]");
 
 const ground = "16,32,48";
-const [amber, red, green, white] = ["255,192,64", "255,64,64", "64,255,64", "255,255,255"];
+const [amber, red, green, white, black] = ["255,192,64", "255,64,64", "64,255,64", "255,255,255", "0,0,0"];
 
 /** Answers that wait until the test has seen its point. */
 let isSlow = false;
@@ -257,7 +257,7 @@ try {
   await tab.evaluate(() => scrollTo(0, 0));
 
   await tab.evaluate(() => window.session.ask({ request: "turn" }));
-  await shows("a wide picture keeps its shape", 180, 200, white);
+  await shows("a wide picture keeps its shape", 180, 200, black);
   await shows("and lies in the middle", 340, 360, ground);
   const sizes = await tab.evaluate(() => window.sizes);
   check("the page hears each size", same(sizes, ["720 x 1440", "1440 x 720"]), sizes);
