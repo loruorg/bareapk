@@ -54,6 +54,7 @@ impl File {
         let movie_scale = children(&block).find(|b| b.0 == *b"mvhd").map_or(1000, |b| {
             Bytes(b.1.get(if b.1.first() == Some(&1) { 20 } else { 12 }..).unwrap_or_default()).u32()
         });
+        file.tags.made = children(&block).find(|b| b.0 == *b"mvhd").and_then(|b| boxes::made(b.1));
         for (_, b) in children(&block).filter(|b| b.0 == *b"trak") {
             if let Some((track, stream)) = boxes::track(b, movie_scale.max(1)) {
                 file.has_pictures |= track.picture.is_some();

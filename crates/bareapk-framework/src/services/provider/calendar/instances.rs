@@ -249,7 +249,7 @@ pub(super) fn start_of_day(clocks: &dyn Clocks, zone: &str, day: i64) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::super::rule::days_of;
+    use crate::dates::days_of;
     use super::*;
 
     /// Central Europe in 2024: summer time from 31 March to 27 October, 01:00 UTC.
