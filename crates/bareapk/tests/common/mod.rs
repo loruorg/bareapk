@@ -23,20 +23,31 @@ pub fn start(name: &str, view: &str) -> Option<Session> {
 
 /// Starts one of the small apps and waits for nothing. None without a platform.
 pub fn begin(name: &str) -> Option<Session> {
-    let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
+    begin_with(&apk(name)?, 320)
+}
+
+/// The file of a small app. None without a platform.
+pub fn apk(name: &str) -> Option<PathBuf> {
+    if std::env::var_os("BAREAPK_IMAGE").is_none() {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return None;
-    };
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
     let apk = target.join(format!("fixtures/apps/{name}.apk"));
     assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
+    Some(apk)
+}
+
+/// Starts an app on a screen with this density. None without a platform.
+pub fn begin_with(apk: &Path, density: u32) -> Option<Session> {
+    let image = std::env::var_os("BAREAPK_IMAGE")?;
     let folder = tempfile::tempdir().unwrap();
     let runtime = Runtime::in_folder(folder.path())
         .unwrap()
         .with_image(image)
         .with_program(env!("CARGO_BIN_EXE_bareapk"));
-    let app = runtime.app(apk).screen(720, 1280, 320).network(Network::Off).start().unwrap();
+    let app = runtime.app(apk).screen(720, 1280, density).network(Network::Off).start().unwrap();
     Some(Session { app, _folder: folder })
 }
 

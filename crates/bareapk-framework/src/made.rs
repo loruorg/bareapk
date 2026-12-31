@@ -3,15 +3,17 @@
 //! in the memory of the computer once, and only the very first start of an app is without them.
 
 use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bareapk_control::SessionOptions;
+use bareapk_control::{Failure, FailureKind, SessionOptions};
 use sha2::{Digest, Sha256};
 
 /// An app that nobody opened for so long loses its folder.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// Each session of the app holds this file, and its date says when the last one began.
+/// Each session of the app holds this file, and its date says when the last one began. It has the paths of the APKs, a line for
+/// each, so that the folder can be found when they are gone.
 const USED: &str = "used";
 /// The length of the name of a folder.
 const NAME: usize = 24;
@@ -59,13 +61,60 @@ fn take(all: &Path, apks: &[PathBuf]) -> std::io::Result<Made> {
     let path = all.join(name(apks)?);
     let used = path.join(USED);
     std::fs::create_dir_all(&path)?;
-    let file = File::options().write(true).create(true).truncate(false).open(&used)?;
+    let mut file = File::options().write(true).create(true).truncate(false).open(&used)?;
+    if file.metadata()?.len() == 0 {
+        // Windows lets nobody write to a file with a shared lock, so this comes first. Without the paths, `forget` does not find
+        // the folder, and it goes with its age.
+        let _ = file.write_all(paths(apks)?.as_bytes());
+    }
     // Somebody who removes the folder now has the lock, or had it and the file is gone.
     file.try_lock_shared()?;
     used.metadata()?;
     // Without a new date the folder can go too early, and the next start makes it again.
     let _ = file.set_modified(SystemTime::now());
     Ok(Made { path, _used: Some(file) })
+}
+
+fn paths(apks: &[PathBuf]) -> std::io::Result<String> {
+    let line = |apk: &PathBuf| Ok(format!("{}\n", std::path::absolute(apk)?.display()));
+    apks.iter().map(line).collect()
+}
+
+/// Removes what sessions made out of an APK, also out of older files at the same place. The APK itself can be gone. Returns whether
+/// there was something. Fails when a session uses it.
+pub fn forget(all: &Path, apk: &Path) -> Result<bool, Failure> {
+    let failed = |error: std::io::Error| {
+        Failure::new(FailureKind::Internal, format!("cannot remove the files of {}: {error}", apk.display()))
+    };
+    let line = paths(&[apk.to_owned()]).map_err(failed)?;
+    let mut found = false;
+    for folder in std::fs::read_dir(all).into_iter().flatten().flatten().map(|e| e.path()) {
+        let is_of_apk = std::fs::read_to_string(folder.join(USED))
+            .is_ok_and(|text| text.split_inclusive('\n').any(|own| own == line));
+        if !is_of_apk {
+            continue;
+        }
+        let used = File::open(folder.join(USED)).map_err(failed)?;
+        if used.try_lock().is_err() {
+            let text = format!("{} runs. Stop the app first", apk.display());
+            return Err(Failure::new(FailureKind::InvalidRequest, text));
+        }
+        remove(&folder, used).map_err(failed)?;
+        found = true;
+    }
+    Ok(found)
+}
+
+/// Removes a folder whose lock the caller has. A session that comes now makes a new one.
+fn remove(folder: &Path, used: File) -> std::io::Result<()> {
+    // Windows does not rename a folder with an open file in it.
+    #[cfg(windows)]
+    drop(used);
+    let leaves = folder.with_extension(LEAVES);
+    std::fs::rename(folder, &leaves)?;
+    #[cfg(not(windows))]
+    drop(used);
+    std::fs::remove_dir_all(&leaves)
 }
 
 /// Removes the folders of apps that nobody has opened for a long time.
@@ -90,14 +139,7 @@ fn remove_older(all: &Path, kept: Duration) {
         if age.is_none_or(|age| age < kept) || used.try_lock().is_err() {
             continue;
         }
-        // Windows does not rename a folder with an open file in it.
-        #[cfg(windows)]
-        drop(used);
-        // A session that comes now makes a new folder.
-        let leaves = folder.with_extension(LEAVES);
-        if std::fs::rename(&folder, &leaves).is_ok() {
-            let _ = std::fs::remove_dir_all(&leaves);
-        }
+        let _ = remove(&folder, used);
     }
 }
 
@@ -136,6 +178,22 @@ mod tests {
         remove_older(&all, Duration::ZERO);
         assert!(!path.exists());
         assert!(all.join("of somebody else").exists());
+
+        // Only the folders of this APK go, also when it is gone, and only when no session has them.
+        let (one, other) = (Made::of(&options("a")), root.join("b.apk"));
+        std::fs::write(&other, b"one").unwrap();
+        let mut beside = options("a");
+        beside.apks = vec![other.clone(), apk.with_extension("split.apk")];
+        std::fs::write(&beside.apks[1], b"split").unwrap();
+        let two = Made::of(&beside);
+        assert_eq!(forget(&all, &apk).unwrap_err().kind, FailureKind::InvalidRequest);
+        let path = one.path.clone();
+        drop(one);
+        std::fs::remove_file(&apk).unwrap();
+        assert!(forget(&all, &apk).unwrap() && !path.exists() && two.path.exists());
+        assert!(!forget(&all, &apk).unwrap());
+        assert!(!forget(&root.join("none"), &apk).unwrap());
+        std::fs::write(&apk, b"one").unwrap();
 
         // Another file at the same place is another app.
         std::fs::write(&apk, b"other").unwrap();

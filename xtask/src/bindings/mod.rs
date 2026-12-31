@@ -1,6 +1,7 @@
-//! Generated parts of the language packages: one method for each action, and the options that start an app.
+//! Generated parts of the language packages: one method for each action and for each thing that needs no app, and the options that
+//! start an app.
 //!
-//! The table of actions comes from `bareapk actions`, so a package cannot differ from the program.
+//! The tables come from `bareapk actions`, so a package cannot differ from the program.
 
 mod csharp;
 mod go;
@@ -21,6 +22,7 @@ const FILES: &[(&str, Generator)] = &[
     ("bindings/javascript/src/generated.ts", javascript::generate),
     ("bindings/go/generated.go", go::generate),
     ("bindings/java/src/main/java/com/bareapk/Actions.java", java::actions),
+    ("bindings/java/src/main/java/com/bareapk/Methods.java", java::methods),
     ("bindings/java/src/main/java/com/bareapk/StartOptions.java", java::options),
     ("bindings/csharp/src/Generated.cs", csharp::generate),
     ("bindings/ruby/lib/bareapk/generated.rb", ruby::generate),
