@@ -8,13 +8,13 @@ window. That is the only large motion. A second idea of the same size does not g
 All colors are tokens in `src/styles/global.css`. Light and dark are the same fruit, turned inside out: flesh around a green phone,
 or dark skin around a pink one.
 
-| Token | Use |
-|---|---|
-| `--ground`, `--ink` | page and text |
-| `--ground-2`, `--ink-2` | the section with the other side of the fruit |
-| `--code`, `--mark-line` | code, and the line that runs now |
-| `--body`, `--screen`, `--a`, `--b`, `--c`, `--glyph` | the phone, in `Stage.astro` |
-| `--juice`, `--shade` | shades of the inner and the outer side of the peel |
+| Token                                                | Use                                                |
+| ---------------------------------------------------- | -------------------------------------------------- |
+| `--ground`, `--ink`                                  | page and text                                      |
+| `--ground-2`, `--ink-2`                              | the section with the other side of the fruit       |
+| `--code`, `--mark-line`                              | code, and the line that runs now                   |
+| `--body`, `--screen`, `--a`, `--b`, `--c`, `--glyph` | the phone, in `Stage.astro`                        |
+| `--juice`, `--shade`                                 | shades of the inner and the outer side of the peel |
 
 Pages for reading (`reading` in `Base.astro`) have the calm ground `--pith`. Text has a contrast of 4.5:1 or more.
 
