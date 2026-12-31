@@ -6,7 +6,7 @@
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
-    <application android:label="Last" android:theme="@android:style/Theme.DeviceDefault">
+    <application android:label="@string/name" android:theme="@android:style/Theme.DeviceDefault">
         <activity android:name=".Last" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
