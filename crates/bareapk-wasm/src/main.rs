@@ -3,7 +3,11 @@
 //! The host is a page, or Node for tests and for the build of the page. This crate has nothing for other systems.
 
 #[cfg(target_os = "wasi")]
+mod host;
+#[cfg(target_os = "wasi")]
 mod java;
+#[cfg(target_os = "wasi")]
+mod session;
 
 #[cfg(target_os = "wasi")]
 fn main() -> std::process::ExitCode {
@@ -16,7 +20,8 @@ fn main() -> std::process::ExitCode {
     let result = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["java", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, false),
         ["harried", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, true),
-        _ => Err("usage: java|harried IMAGE FOLDER CLASS, where FOLDER has the file programs.dex".into()),
+        ["session"] => session::run(),
+        _ => Err("usage: session, or java|harried IMAGE FOLDER CLASS with programs.dex in FOLDER".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
