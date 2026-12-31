@@ -113,7 +113,7 @@ impl Automation {
             return Err(env.throw("java/lang/SecurityException", &text));
         }
         app.set_permission(name, on);
-        Ok(())
+        super::policy::permissions_changed(env)
     }
 
     /// Runs a program with files of the test as its streams. As on a device, no shell reads the line first.

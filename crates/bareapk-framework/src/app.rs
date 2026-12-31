@@ -66,6 +66,27 @@ const MOST_REFUSALS: u32 = 2;
 struct Decision {
     granted: bool,
     refusals: u32,
+    /// `PackageManager.FLAG_PERMISSION_*`, once a tool has set some.
+    #[serde(default)]
+    flags: Option<i32>,
+}
+
+/// `PackageManager.FLAG_PERMISSION_*`: a person has answered, the app may not ask again, and what an app for an old version has
+/// with a permission that nobody has looked at, or that came with another one.
+const USER_SET: i32 = 1;
+const USER_FIXED: i32 = 1 << 1;
+const REVOKE_ON_UPGRADE: i32 = 1 << 3;
+const REVIEW_REQUIRED: i32 = 1 << 6;
+const REVOKE_WHEN_REQUESTED: i32 = 1 << 7;
+
+impl Decision {
+    fn answered(&self) -> i32 {
+        match self.refusals {
+            0 => 0,
+            MOST_REFUSALS.. => USER_SET | USER_FIXED,
+            _ => USER_SET,
+        }
+    }
 }
 
 /// What a person decided about permissions. It stays so when the app starts the next time.
@@ -332,7 +353,31 @@ impl InstalledApp {
         }
         let mut decisions = self.decisions.write();
         // A person who switches it may be asked again.
-        decisions.answers.insert(name, Decision { granted, refusals: 0 });
+        let flags = decisions.answers.get(&name).and_then(|old| old.flags);
+        decisions.answers.insert(name, Decision { granted, refusals: 0, flags });
+        decisions.save();
+    }
+
+    /// `PackageManager.FLAG_PERMISSION_*` of a permission.
+    pub fn permission_flags(&self, name: &str) -> i32 {
+        let known = self.decisions.read().answers.get(name).copied();
+        let answered = known.map_or(0, |d| d.answered());
+        if let Some(flags) = known.and_then(|d| d.flags) {
+            return flags | answered;
+        }
+        let asks = self.manifest.permissions.iter().find(|p| p.name == name);
+        let Some(asks) = asks.filter(|_| permission::is_dangerous(name)) else { return answered };
+        let old = if self.manifest.target_sdk < 23 { REVOKE_ON_UPGRADE | REVIEW_REQUIRED } else { 0 };
+        answered | old | if asks.implied { REVOKE_WHEN_REQUESTED } else { 0 }
+    }
+
+    /// Changes those flags of a permission that are in `mask`.
+    pub fn set_permission_flags(&self, name: &str, mask: i32, values: i32) {
+        let flags = Some(self.permission_flags(name) & !mask | values & mask);
+        let granted = self.has_permission(name);
+        let mut decisions = self.decisions.write();
+        // The flags say it all from now on.
+        decisions.answers.insert(name.to_owned(), Decision { granted, refusals: 0, flags });
         decisions.save();
     }
 
@@ -346,19 +391,21 @@ impl InstalledApp {
         }
         if !granted {
             let mut decisions = self.decisions.write();
-            decisions.answers.insert(name.to_owned(), Decision { granted, refusals: refusals + 1 });
+            if let Some(decision) = decisions.answers.get_mut(name) {
+                decision.refusals = refusals + 1;
+            }
             decisions.save();
         }
     }
 
     /// If a person said no so often that the app cannot ask any more.
     pub fn is_refused(&self, name: &str) -> bool {
-        self.decisions.read().answers.get(name).is_some_and(|d| d.refusals >= MOST_REFUSALS)
+        self.permission_flags(name) & USER_FIXED != 0
     }
 
     /// If the app should explain why it needs a permission: after the first refusal.
     pub fn may_explain(&self, name: &str) -> bool {
-        self.decisions.read().answers.get(name).is_some_and(|d| (1..MOST_REFUSALS).contains(&d.refusals))
+        self.permission_flags(name) & (USER_SET | USER_FIXED) == USER_SET && !self.has_permission(name)
     }
 }
 

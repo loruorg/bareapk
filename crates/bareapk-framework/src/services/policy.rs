@@ -4,10 +4,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bareapk_apk::manifest::Manifest;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
 
 use super::Context;
+use super::needs::check;
 use super::package::{info, platform};
+use crate::app::InstalledApp;
 use crate::java;
 use crate::permission;
 use crate::session::Session;
@@ -79,13 +82,49 @@ impl Permissions {
         if is_known { java::slice(env, out) } else { Ok(Ref::NULL) }
     }
 
-    fn grant(&self, _: &Env, _package: Ref, name: String) {
-        self.0.app.set_permission(name, true);
+    fn app(&self, env: &Env, package: &str) -> Result<Arc<InstalledApp>, Thrown> {
+        let unknown = || env.throw_argument(&format!("Unknown package: {package}"));
+        self.0.package(package).ok_or_else(unknown)
     }
 
-    fn revoke(&self, _: &Env, _package: Ref, name: String) {
-        self.0.app.set_permission(name, false);
+    fn change(&self, env: &Env, package: String, name: String, granted: bool) -> Result<(), Thrown> {
+        check(env, &self.0, &[if granted { "GRANT_RUNTIME_PERMISSIONS" } else { "REVOKE_RUNTIME_PERMISSIONS" }])?;
+        self.app(env, &package)?.set_permission(name, granted);
+        permissions_changed(env)
     }
+
+    fn flags(&self, env: &Env, package: String, name: String) -> Result<i32, Thrown> {
+        check(env, &self.0, &KEEPERS)?;
+        Ok(self.0.package(&package).map_or(0, |app| app.permission_flags(&name)))
+    }
+
+    fn set_flags(
+        &self,
+        env: &Env,
+        package: String,
+        name: String,
+        mask: i32,
+        values: i32,
+    ) -> Result<(), Thrown> {
+        check(env, &self.0, &KEEPERS[..2])?;
+        self.app(env, &package)?.set_permission_flags(&name, mask, values);
+        permissions_changed(env)
+    }
+}
+
+/// Who may look at the flags of permissions. The first two may change them, too.
+const KEEPERS: [&str; 3] =
+    ["GRANT_RUNTIME_PERMISSIONS", "REVOKE_RUNTIME_PERMISSIONS", "GET_RUNTIME_PERMISSIONS"];
+
+/// `IOnPermissionsChangeListener`s.
+#[derive(Default)]
+struct Watchers(Mutex<Vec<Arc<Global>>>);
+
+/// Tells those who watch permissions that an app of the process has others now.
+pub(super) fn permissions_changed(env: &Env) -> Result<(), Thrown> {
+    let all = env.vm().extension::<Watchers>().0.lock().clone();
+    let uid = env.vm().os().getuid() as i32;
+    all.iter().try_for_each(|watcher| env.call(watcher.get(env), "onPermissionsChanged", "(I)V", (uid,)))
 }
 
 /// Refuses an app that wants to hear of all people who use the device.
@@ -128,8 +167,22 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
     context
         .service(Permissions(context.session.clone()))
         .method("getPermissionInfo", P::info)
-        .method("grantRuntimePermission", P::grant)
-        .method("revokeRuntimePermission", P::revoke)
+        .method("grantRuntimePermission", |p: &P, env: &Env, package: String, name: String| {
+            p.change(env, package, name, true)
+        })
+        .method("revokeRuntimePermission", |p: &P, env: &Env, package: String, name: String| {
+            p.change(env, package, name, false)
+        })
+        .method("getPermissionFlags", P::flags)
+        .method("updatePermissionFlags", P::set_flags)
+        .method("addOnPermissionsChangeListener", |p: &P, env: &Env, watcher: Ref| {
+            check(env, &p.0, &["OBSERVE_GRANT_REVOKE_PERMISSIONS"])?;
+            env.vm().extension::<Watchers>().0.lock().push(Arc::new(env.global(watcher)));
+            Ok(())
+        })
+        .method("removeOnPermissionsChangeListener", |_: &P, env: &Env, watcher: Ref| {
+            env.vm().extension::<Watchers>().0.lock().retain(|own| own.get(env) != watcher);
+        })
         .method("getSplitPermissions", splits)
         .method("getPermissionGroupInfo", P::group)
         .method("getAllPermissionGroups", P::groups)
