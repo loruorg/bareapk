@@ -109,6 +109,10 @@ pub(super) fn fit_bars(env: &Env, activity: Ref) -> Result<(), Thrown> {
         return Ok(());
     }
     let window: Ref = env.call(activity, "getWindow", "()Landroid/view/Window;", ())?;
+    // A screen that has done its work without showing anything has no view, and the platform fails without one.
+    if env.call::<Ref>(window, "peekDecorView", "()Landroid/view/View;", ())?.is_null() {
+        return Ok(());
+    }
     let bars: Ref = env.call(window, "getInsetsController", "()Landroid/view/WindowInsetsController;", ())?;
     if bars.is_null() {
         return Ok(());
