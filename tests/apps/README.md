@@ -43,7 +43,7 @@ allow java.net.UnknownHostException
 
 `tone` makes a sound with a frequency and a length in milliseconds, `song` the same with texts and a cover, `image` a picture with a width and a height, and `film` a
 video with sound that has all three. A page can have them too, with `|~ tone 440 2000`, `|~ image 640 480` or
-`|~ film 640 480 2000` as its content. `|= iVBORw0K` adds bytes in Base64.
+`|~ film 640 480 2000` as its content. `|~ fragments 640 480 2000` is the same film as streaming servers have it. `|= iVBORw0K` adds bytes in Base64.
 
 `mail` makes a mailbox at the host `mail.` and the part after the `@`: POP3 on port 995, or 110 without encryption, and SMTP on
 port 465 or 587. `requests` shows what the app has sent.
