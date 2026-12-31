@@ -109,6 +109,11 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
             break;
         }
     }
+    // Far fewer than each app with many of them makes.
+    if engine.runtime().native_objects() > 200_000 {
+        let kinds = engine.runtime().native_kinds();
+        out.lines.push(format!("missing: the end of native objects {:?}", &kinds[..kinds.len().min(5)]));
+    }
     drop(engine);
     // Files that the app still holds open stay on some systems. The folder is in the temporary one.
     let _ = std::fs::remove_dir_all(&profile);

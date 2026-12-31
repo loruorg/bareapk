@@ -59,6 +59,31 @@ fn free_memory_goes_back_and_living_objects_stay() {
     }
 }
 
+/// Living objects everywhere leave holes, which have together more room than the heap may give.
+#[test]
+fn holes_have_the_limit_of_the_heap() {
+    let heap = heap();
+    let bump = Bump::default();
+    let mut all = Vec::new();
+    while let Some(at) = heap.alloc(&bump, 1024, Until::Full) {
+        all.push(at);
+    }
+    assert!((60 << 20..=64 << 20).contains(&(all.len() * 1024)), "{}", all.len());
+    bump.reset();
+    for at in all.iter().step_by(2) {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    heap.sweep(heap.close(true));
+    heap.set_max(40 << 20);
+    let fill = |until| std::iter::from_fn(|| heap.alloc(&bump, 1024, until)).count() * 1024;
+    let more = fill(Until::Full);
+    assert!((7 << 20..=8 << 20).contains(&more), "{more}");
+    assert!((40 << 20..=(40 << 20) + BLOCK as usize).contains(&heap.used()), "{}", heap.used());
+    let room = fill(Until::Reserve);
+    assert!(room >= RESERVE - 2 * BLOCK as usize, "{room}");
+}
+
 #[test]
 fn the_step_follows_the_time_that_collections_take() {
     let heap = heap();

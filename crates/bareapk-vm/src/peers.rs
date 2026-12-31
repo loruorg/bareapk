@@ -2,11 +2,12 @@
 
 use std::any::{TypeId, type_name};
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::registry::{Arg, Ret};
 use crate::{Env, Thrown};
@@ -122,7 +123,7 @@ impl Peers {
         let index = match wanted {
             Some((index, generation)) => {
                 while half.next <= index {
-                    let skipped = self.add(half, upper);
+                    let Some(skipped) = self.add(half, upper) else { self.is_full(free) };
                     half.again.push(skipped);
                 }
                 half.again.retain(|i| *i != index);
@@ -130,7 +131,10 @@ impl Peers {
                 e.state.store(generation << 32 | DEAD | EMPTY, Release);
                 index
             }
-            None => half.again.pop().unwrap_or_else(|| self.add(half, upper)),
+            None => match half.again.pop().or_else(|| self.add(half, upper)) {
+                Some(index) => index,
+                None => self.is_full(free),
+            },
         };
         drop(free);
         let e = self.entry(index).expect("the chunk was made above");
@@ -142,10 +146,19 @@ impl Peers {
         (generation << 32 | u64::from(index + 1) << 4) as i64
     }
 
-    /// Makes a place that was never used.
-    fn add(&self, half: &mut Half, upper: usize) -> u32 {
+    fn is_full(&self, free: MutexGuard<'_, Free>) -> ! {
+        drop(free);
+        let kinds = self.kinds();
+        let (name, count) = kinds.first().copied().unwrap_or_default();
+        panic!("more than eight million native objects are alive, and {count} of them are {name}");
+    }
+
+    /// Makes a place that was never used. None if all are.
+    fn add(&self, half: &mut Half, upper: usize) -> Option<u32> {
         let i = half.next;
-        assert!(i < UPPER * (upper as u32 + 1), "more than eight million native objects are alive");
+        if i >= UPPER * (upper as u32 + 1) {
+            return None;
+        }
         if (i as usize).is_multiple_of(CHUNK) {
             let new =
                 || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
@@ -153,7 +166,7 @@ impl Peers {
             self.chunks[i as usize / CHUNK].store(Box::into_raw(chunk), Release);
         }
         half.next += 1;
-        i
+        Some(i)
     }
 
     /// The next value gets this number, which no value has. None ends the wish.
@@ -230,6 +243,20 @@ impl Peers {
             (state & DEAD == 0).then(|| (state >> 32 << 32 | u64::from(index + 1) << 4) as i64)
         };
         (0..ends[0]).chain(UPPER..ends[1]).filter_map(raw).collect()
+    }
+
+    /// The types of the values that are alive and how many each one has, the largest number first.
+    pub fn kinds(&self) -> Vec<(&'static str, usize)> {
+        let mut counts = HashMap::<&'static str, usize>::new();
+        for raw in self.alive() {
+            if let (Some((e, stored)), Some((index, _))) = (self.pin(raw), place(raw)) {
+                *counts.entry((stored.kind.name)()).or_default() += 1;
+                self.unpin(e, index);
+            }
+        }
+        let mut counts: Vec<_> = counts.into_iter().collect();
+        counts.sort_unstable_by_key(|(name, count)| (std::cmp::Reverse(*count), *name));
+        counts
     }
 
     fn free(&self, raw: i64) -> bool {
@@ -329,10 +356,32 @@ impl<T: Send + Sync + 'static> Peer<T> {
         self.peers.free(self.raw);
     }
 
+    /// Gives the value to another one, which keeps the result: they end together. For values that Java code never frees,
+    /// because a native object owns them on a phone.
+    pub fn owned(&self) -> Owned {
+        Owned { peers: Arc::downgrade(&self.peers), raw: self.raw }
+    }
+
     /// The number of a function that frees values of any type, for `NativeAllocationRegistry` and other places where
     /// Java code expects the address of a native function.
     pub fn finalizer(_env: &Env) -> i64 {
         FREE_PEER
+    }
+}
+
+/// The end of a value that belongs to another value, made with [`Peer::owned`].
+#[derive(Debug)]
+pub struct Owned {
+    /// Weak, because the table has the value that keeps this.
+    peers: Weak<Peers>,
+    raw: i64,
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(peers) = self.peers.upgrade() {
+            peers.free(self.raw);
+        }
     }
 }
 
@@ -442,6 +491,27 @@ mod tests {
         assert!(peers.free(other));
         peers.set_apart(true);
         assert_eq!(peers.insert(value) as u32, other as u32);
+    }
+
+    #[test]
+    fn a_value_ends_with_its_owner() {
+        let peers = Arc::new(Peers::default());
+        let part = Peer::<u8>::pin(peers.clone(), peers.insert(1u8)).unwrap();
+        let group = peers.insert(vec![part.owned()]);
+        let tree = peers.insert(vec![Peer::<Vec<Owned>>::pin(peers.clone(), group).unwrap().owned()]);
+        let other = peers.insert(vec![Peer::<u8>::pin(peers.clone(), peers.insert(2u8)).unwrap().owned()]);
+        assert_eq!((peers.count(), peers.kinds()[0].1), (5, 3));
+        assert!(peers.free(tree));
+        // Somebody still works with the part.
+        assert_eq!((*part, peers.count()), (1, 3));
+        drop(part);
+        assert_eq!(peers.count(), 2);
+        assert!(!peers.free(group));
+        // The table ends together with values that own others.
+        assert!(peers.has_given(other));
+        let end = Arc::downgrade(&peers);
+        drop(peers);
+        assert!(end.upgrade().is_none());
     }
 
     #[test]

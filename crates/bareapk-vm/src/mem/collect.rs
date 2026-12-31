@@ -159,6 +159,11 @@ impl Vm {
         self.peers.count()
     }
 
+    /// The same for each type, the largest number first.
+    pub fn native_kinds(&self) -> Vec<(&'static str, usize)> {
+        self.peers.kinds()
+    }
+
     /// True if much more native memory is there than the app needs. Its objects are small, so the heap alone does not show
     /// it, and a collection of new objects never frees one that was alive at the last collection.
     fn wants_full_for_natives(&self) -> bool {

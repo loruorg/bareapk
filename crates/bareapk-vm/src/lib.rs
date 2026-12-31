@@ -47,7 +47,7 @@ pub use kind::{Kind, This};
 pub use mem::collect::GcStats;
 pub use mem::handles::{Global, Weak};
 pub use object::{JavaType, Ref, Value};
-pub use peers::Peer;
+pub use peers::{Owned, Peer};
 pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Natives, Needs, Registry, Ret};
 pub use service::{Service, ServiceFn};
 pub use strings::Text;

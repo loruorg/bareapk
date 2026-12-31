@@ -560,16 +560,16 @@ impl Heap {
     }
 
     fn next_block(&self, until: Until) -> Option<u32> {
-        let mut b = self.lock();
-        if let Some(block) = b.holes.pop() {
-            // Half of a block is a fair guess for its holes.
-            self.since.fetch_add(BLOCK as usize / 2, Relaxed);
-            self.activity.note();
-            self.set_state(block, BlockState::Used);
-            return Some(block);
-        }
-        drop(b);
-        self.empty_block(until)
+        // Many blocks with holes have room for megabytes. Without a limit here, the error for a full heap would find the
+        // heap so far over its size that the reserve does not help.
+        let is_over = until != Until::Reserve && self.used() >= self.max();
+        let hole = if is_over { None } else { self.lock().holes.pop() };
+        let Some(block) = hole else { return self.empty_block(until) };
+        let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
+        self.since.fetch_add((BLOCK - used * LINE) as usize, Relaxed);
+        self.activity.note();
+        self.set_state(block, BlockState::Used);
+        Some(block)
     }
 
     /// A block of zeros.
