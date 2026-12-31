@@ -26,7 +26,12 @@ impl Process {
         let note = note_of(folder);
         // Without the note, the browser of an app that was killed still ends, but nobody waits for that.
         let _ = std::fs::write(&note, child.id().to_string());
-        Self { group: Group::of(&child, folder), child: Mutex::new(child), note, is_gone: AtomicBool::new(false) }
+        Self {
+            group: Group::of(&child, folder),
+            child: Mutex::new(child),
+            note,
+            is_gone: AtomicBool::new(false),
+        }
     }
 
     /// Waits until this time for the end of all processes, and kills those that are left.

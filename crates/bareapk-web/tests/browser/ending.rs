@@ -80,7 +80,8 @@ fn a_browser_that_starts_ends_too() {
     }
 }
 
-/// The servers of the maker of the browser have no business with the user of an app.
+/// The servers of the maker of the browser have no business with the user of an app, and that of a page only with what the app
+/// does not answer.
 #[test]
 fn a_browser_asks_nobody_by_itself() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -98,7 +99,7 @@ fn a_browser_asks_nobody_by_itself() {
     });
     let all = |o: &mut bareapk_web::browser::Options| o.proxy = Some(format!("http://127.0.0.1:{port}"));
     let Some(mut s) = open_with(all, |_| {}) else { return };
-    s.show("<p>Hello");
+    s.show("<link rel=preconnect href=https://other.test><p>Hello");
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(asked.try_iter().collect::<Vec<_>>(), Vec::<String>::new());
 }
