@@ -50,7 +50,9 @@ struct Content {
 }
 
 pub(super) struct Keys {
-    file: PathBuf,
+    /// Locked while somebody changes the keys, until the file has them.
+    file: Mutex<PathBuf>,
+    /// Only locked for a moment, because threads that read it hold a collection up.
     content: Mutex<Content>,
 }
 
@@ -69,7 +71,7 @@ impl Keys {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::default(),
             Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
         };
-        Ok(Self { file, content: Mutex::new(content) })
+        Ok(Self { file: Mutex::new(file), content: Mutex::new(content) })
     }
 
     pub fn get(&self, alias: &str) -> Option<Entry> {
@@ -89,52 +91,64 @@ impl Keys {
 
     /// Stores an entry in the place of one with the same alias. A new key gets a number of its own.
     pub fn put(&self, env: &Env, alias: String, mut entry: Entry) -> Result<Entry, Thrown> {
-        let mut content = self.content.lock();
-        if entry.number == 0 {
-            content.last += 1;
-            entry.number = content.last;
-        }
-        entry.changed_ms = now_ms();
-        content.entries.insert(alias, entry.clone());
-        self.save(env, &content)?;
-        Ok(entry)
+        self.change(env, |content| {
+            if entry.number == 0 {
+                content.last += 1;
+                entry.number = content.last;
+            }
+            entry.changed_ms = now_ms();
+            content.entries.insert(alias, entry.clone());
+            Some(entry)
+        })?
+        .ok_or_else(|| refuse(env, code::SYSTEM_ERROR, "the key was not stored"))
     }
 
     pub fn remove(&self, env: &Env, alias: &str) -> Result<(), Thrown> {
-        let mut content = self.content.lock();
-        content.entries.remove(alias);
-        self.save(env, &content)
+        self.change(env, |content| Some(content.entries.remove(alias))).map(drop)
     }
 
     /// Counts the use of a key that may be used only so many times, and forgets it after the last one.
     pub fn count_use(&self, env: &Env, alias: &str) -> Result<(), Thrown> {
-        let mut content = self.content.lock();
-        let Some(entry) = content.entries.get_mut(alias) else { return Ok(()) };
-        let Some(limit) = entry.parameters.int(tag::USAGE_COUNT_LIMIT) else { return Ok(()) };
-        entry.uses += 1;
-        if entry.uses >= limit {
-            content.entries.remove(alias);
-        }
-        self.save(env, &content)
+        let count = |content: &mut Content| {
+            let entry = content.entries.get_mut(alias)?;
+            let limit = entry.parameters.int(tag::USAGE_COUNT_LIMIT)?;
+            entry.uses += 1;
+            if entry.uses >= limit {
+                content.entries.remove(alias);
+            }
+            Some(())
+        };
+        self.change(env, count).map(drop)
     }
 
-    fn save(&self, env: &Env, content: &Content) -> Result<(), Thrown> {
-        let write = || {
-            let partial = self.file.with_extension("partial");
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&partial)?;
-            file.write_all(&serde_json::to_vec(content)?)?;
-            file.sync_all()?;
-            std::fs::rename(&partial, &self.file)
-        };
-        write().map_err(|e| {
-            let text = format!("cannot write {}: {e}", self.file.display());
-            refuse(env, code::SYSTEM_ERROR, &text)
-        })
+    /// Changes the keys, and returns when the file has them. The disk can take seconds, and collections go on meanwhile. None
+    /// from `f` means that nothing has changed.
+    fn change<R>(&self, env: &Env, f: impl FnOnce(&mut Content) -> Option<R>) -> Result<Option<R>, Thrown> {
+        let result = env.blocking(|| {
+            let file = self.file.lock();
+            let (out, text) = {
+                let mut content = self.content.lock();
+                let Some(out) = f(&mut content) else { return Ok(None) };
+                (out, serde_json::to_vec(&*content))
+            };
+            let written = text.map_err(std::io::Error::from).and_then(|text| write(&file, &text));
+            written.map(|()| Some(out)).map_err(|e| format!("cannot write {}: {e}", file.display()))
+        });
+        result.map_err(|text| refuse(env, code::SYSTEM_ERROR, &text))
     }
+}
+
+/// Replaces the file. A computer that loses its power has the old one or the new one.
+fn write(file: &Path, text: &[u8]) -> std::io::Result<()> {
+    let partial = file.with_extension("partial");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(&partial)?;
+    out.write_all(text)?;
+    out.sync_all()?;
+    std::fs::rename(&partial, file)
 }
 
 /// The parameters that stay with a key. The others were only for making it.

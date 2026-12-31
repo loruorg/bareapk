@@ -12,6 +12,7 @@ use sha1::{Digest, Sha1};
 
 use super::authority::Authority;
 use super::ftp::{self, Ftp};
+use super::mail::{self, Mailbox};
 use super::script::{Page, Scheme};
 
 /// A name that the pages without one have. No real server can have it.
@@ -30,12 +31,19 @@ struct World {
     /// The hosts with `https` pages.
     secure: HashMap<String, Arc<ServerConfig>>,
     files: Ftp,
+    /// The host of the mail server, and what it has.
+    mailbox: Option<(String, Mailbox)>,
     requests: Mutex<Vec<String>>,
 }
 
 impl Server {
-    pub fn start(pages: Vec<Page>, authority: &Authority) -> Result<Self, String> {
+    pub fn start(pages: Vec<Page>, mailbox: Option<Mailbox>, authority: &Authority) -> Result<Self, String> {
         let mut secure = HashMap::new();
+        let mailbox =
+            mailbox.map(|m| (format!("mail.{}", m.address.rsplit('@').next().unwrap_or_default()), m));
+        if let Some((host, _)) = &mailbox {
+            secure.insert(host.clone(), authority.server(host)?);
+        }
         for page in pages.iter().filter(|p| p.scheme == Scheme::Https) {
             if !secure.contains_key(&page.host) {
                 secure.insert(page.host.clone(), authority.server(&page.host)?);
@@ -50,7 +58,7 @@ impl Server {
         let fail = |e: std::io::Error| format!("the server: {e}");
         let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
         let address = listener.local_addr().map_err(fail)?;
-        let world = Arc::new(World { pages, secure, files, requests: Mutex::default() });
+        let world = Arc::new(World { pages, secure, files, mailbox, requests: Mutex::default() });
         let own = Arc::clone(&world);
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -128,6 +136,19 @@ impl World {
             }
             client.set_read_timeout(None)?;
             return self.files.serve(&host, client, |request| self.note(request));
+        }
+        if let Some((own, mailbox)) = &self.mailbox
+            && let Some((protocol, is_secure)) = mail::protocol(port).filter(|_| *own == host)
+        {
+            client.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+            let keep = |letter| self.note(letter);
+            return match self.secure.get(&host).filter(|_| is_secure) {
+                Some(config) => {
+                    let connection = ServerConnection::new(config.clone()).map_err(std::io::Error::other)?;
+                    mailbox.serve(protocol, StreamOwned::new(connection, client), keep)
+                }
+                None => mailbox.serve(protocol, client, keep),
+            };
         }
         if !self.pages.iter().any(|p| p.host == host) {
             return client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
@@ -280,7 +301,7 @@ mod tests {
             page("GET", HOST, "/a?page=2", "three"),
             talk,
         ];
-        let server = Server::start(pages, &Authority::new().unwrap()).unwrap();
+        let server = Server::start(pages, None, &Authority::new().unwrap()).unwrap();
         let ask = |host: &str, request: &str| {
             let mut client = TcpStream::connect(server.address).unwrap();
             client.write_all(format!("CONNECT {host}:80 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();

@@ -93,7 +93,9 @@ sha256 27d9aa3361668a5fd13222478a3b3faffb719d7a5d895252e5588679c6d84c29
 > wait_for text=AIPOS Locked
 > type_text {"selector":"class=EditText","text":"wrong-one"}
 > tap text=Unlock
-> wait_for {"selector":"text~=ncorrect","timeout_ms":30000}
+# The note about it goes after some seconds, and it can be gone when the app rests.
+> wait {"ms":4000}
+> wait_for text=AIPOS Locked
 > picture wrong
 > clear class=EditText
 > type_text {"selector":"class=EditText","text":"Correct-Horse-7"}

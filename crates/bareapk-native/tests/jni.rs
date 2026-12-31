@@ -7,8 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bareapk_native::{Abi, Jni, Setup, Start};
-use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_native::{Abi, Jni, Setup, Start, user};
+use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 use session::APP;
 
 #[derive(Clone, Default)]
@@ -38,22 +38,33 @@ fn fixtures(abi: Abi) -> Option<PathBuf> {
     Some(jni)
 }
 
-fn call_main(env: &Env, arguments: &[&str]) -> Result<(), Thrown> {
-    let loader = env.new_object(
+fn new_loader(env: &Env) -> Result<Ref, Thrown> {
+    env.new_object(
         "dalvik/system/PathClassLoader",
         "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V",
         (env.new_string(&format!("{APP}/programs.dex"))?, env.new_string(APP)?, Ref::NULL),
-    )?;
+    )
+}
+
+fn call_main(env: &Env, arguments: &[&str]) -> Result<(), Thrown> {
+    let loader = new_loader(env)?;
     let class = env.find_class_in(loader, "Jni")?;
     let main = env.method(class, "main", "([Ljava/lang/String;)V")?;
     env.invoke(main, Ref::NULL, (env.new_string_array(arguments)?,))
 }
 
-/// Runs the Java program and returns what it prints.
-fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
+struct Started {
+    env: Attached,
+    jni: Arc<Jni>,
+    out: Printed,
+    _folder: session::Folder,
+}
+
+/// A runtime with the program and its library, before the first class of the program.
+fn start(abi: Abi, checked: bool) -> Option<Started> {
     let files = fixtures(abi)?;
     let file = |name: &str| (name.to_owned(), files.join(name));
-    let (os, _folder) = session::kernel_for(abi, vec![file("programs.dex"), file("libjnifixture.so")])?;
+    let (os, folder) = session::kernel_for(abi, vec![file("programs.dex"), file("libjnifixture.so")])?;
     let out = Printed::default();
     let fd = os.open_stream(None, Some(Box::new(out.clone())), "output").unwrap();
     for standard in [1, 2] {
@@ -76,6 +87,12 @@ fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
     let jni = Arc::new(Jni::new(env.vm(), setup));
     jni.check_calls(checked);
     assert!(env.vm().set_native_linker(jni.clone()));
+    Some(Started { env, jni, out, _folder: folder })
+}
+
+/// Runs the Java program and returns what it prints.
+fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
+    let Started { env, jni, out, _folder } = start(abi, checked)?;
     let result = call_main(&env, arguments);
     let mut text = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
     if let Err(t) = result {
@@ -117,6 +134,40 @@ fn java_and_arm32_code_call_each_other() {
 #[test]
 fn a_correct_library_passes_all_checks() {
     compare(Abi::Arm64, true);
+}
+
+#[test]
+fn variables_of_java_code_reach_the_c_library() {
+    let Some(Started { env, jni, .. }) = start(Abi::Arm64, false) else { return };
+    let set = |name: &str, value: &str, over: bool| {
+        let (name, value) = (env.new_string(name)?, env.new_string(value)?);
+        let descriptor = "(Ljava/lang/String;Ljava/lang/String;Z)V";
+        env.call_static::<()>("android/system/Os", "setenv", descriptor, (name, value, over))
+    };
+    let run = || -> Result<(), Thrown> {
+        set("EARLY", "before the library", true)?;
+        let loader = new_loader(&env)?;
+        let library = format!("{APP}/libjnifixture.so");
+        let getenv = jni.symbol(&env, &library, loader, "getenv").expect("the C library has it");
+        let get = |name: &str| -> Result<Option<String>, Thrown> {
+            let name = jni.process().unwrap().lend_text(name).unwrap();
+            let at = jni.call(&env, getenv, |_| vec![name.address()])?;
+            Ok((at != 0).then(|| String::from_utf8(user::text(at).unwrap()).unwrap()))
+        };
+        assert_eq!(get("EARLY")?.as_deref(), Some("before the library"));
+        assert_eq!(get("ANDROID_ROOT")?.as_deref(), Some("/system"));
+        set("LATE", "after the library", false)?;
+        assert_eq!(get("LATE")?.as_deref(), Some("after the library"));
+        set("LATE", "not again", false)?;
+        assert_eq!(get("LATE")?.as_deref(), Some("after the library"));
+        set("LATE", "once more", true)?;
+        assert_eq!(get("LATE")?.as_deref(), Some("once more"));
+        let name = env.new_string("LATE")?;
+        env.call_static::<()>("android/system/Os", "unsetenv", "(Ljava/lang/String;)V", (name,))?;
+        assert_eq!(get("LATE")?, None);
+        Ok(())
+    };
+    run().unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
 }
 
 /// The cost of calls: `cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture`.

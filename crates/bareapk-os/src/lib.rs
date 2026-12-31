@@ -18,6 +18,8 @@
 
 pub mod abi;
 mod actor;
+mod behind;
+mod child;
 mod clock;
 mod config;
 mod errno;
@@ -49,6 +51,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 
 pub use actor::{Actor, act_as};
+pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
 pub use clock::{NANOS, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
 pub use errno::{Errno, Result};
@@ -74,13 +77,19 @@ pub type CrashLog = Box<dyn Fn(i32, &str) + Send + Sync>;
 pub struct Os {
     pub(crate) me: Weak<Os>,
     pub(crate) identity: Identity,
+    /// The app has started this process, and it is not the app itself.
+    pub(crate) is_child: bool,
+    pub(crate) children: Arc<child::Children>,
     pub(crate) fds: fd::FdTable,
-    pub(crate) locks: fd::LockTable,
+    pub(crate) locks: Arc<fd::LockTable>,
+    pub(crate) behind: behind::Behind,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
     pub(crate) clocks: clock::Clocks,
     pub(crate) mounts: fs::Mounts,
     pub(crate) root_fs: Arc<fs::memory::MemoryFs>,
+    /// Files that only this process sees, in the place of those of the platform.
+    pub(crate) own_fs: Arc<fs::memory::MemoryFs>,
     pub(crate) proc_fs: Arc<fs::synthetic::SyntheticFs>,
     pub(crate) sys_fs: Arc<fs::synthetic::SyntheticFs>,
     pub(crate) dev_fs: Arc<fs::synthetic::SyntheticFs>,
@@ -89,9 +98,9 @@ pub struct Os {
     pub(crate) umask: AtomicU32,
     pub(crate) memory: Memory,
     pub(crate) futexes: futex::Futexes,
-    pub(crate) fifos: pipe::Fifos,
-    pub(crate) watchers: inotify::Watchers,
-    pub(crate) net: net::Net,
+    pub(crate) fifos: Arc<pipe::Fifos>,
+    pub(crate) watchers: Arc<inotify::Watchers>,
+    pub(crate) net: Arc<net::Net>,
     pub(crate) temp_dir: PathBuf,
     pub(crate) boot_id: [u8; 16],
     pub(crate) uname: Uname,
@@ -100,14 +109,26 @@ pub struct Os {
     pub(crate) start_stack: std::sync::atomic::AtomicU64,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
     pub(crate) environment: Vec<(String, String)>,
-    pub(crate) props: props::Properties,
-    pub(crate) props_file: props::AreaFile,
+    pub(crate) props: Arc<props::Properties>,
+    pub(crate) props_file: Arc<props::AreaFile>,
 }
 
 impl Os {
-    /// Ends the kernel of a session whose process is gone: no call waits any more, so its threads can end.
+    /// Ends the kernel of a session whose process is gone: no call waits any more, so its threads can end. The processes that
+    /// it has started end too.
     pub fn end(&self) {
+        self.stop_threads();
+        self.kill_children();
+    }
+
+    /// No call waits any more, so the threads of a process that is gone can end.
+    pub fn stop_threads(&self) {
         self.tasks.end();
+    }
+
+    /// True after [`Os::stop_threads`].
+    pub fn has_ended(&self) -> bool {
+        self.tasks.has_ended()
     }
 
     /// Starts the kernel of a session.
@@ -117,13 +138,17 @@ impl Os {
         sysinfo::fill_random(&mut boot_id);
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
+            is_child: false,
+            children: Arc::default(),
             fds: fd::FdTable::default(),
-            locks: fd::LockTable::default(),
+            locks: Arc::default(),
+            behind: behind::Behind::default(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
             clocks: clock::Clocks::new(),
             mounts: fs::Mounts::default(),
             root_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
+            own_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
             proc_fs: proc::proc_fs(identity.pid),
             sys_fs: proc::sys_fs(),
             dev_fs: fs::synthetic::dev(),
@@ -131,9 +156,9 @@ impl Os {
             umask: AtomicU32::new(0o077),
             memory: Memory::new(config.uname.machine.starts_with("armv")),
             futexes: futex::Futexes::new(),
-            fifos: pipe::Fifos::default(),
-            watchers: inotify::Watchers::default(),
-            net: net::Net::default(),
+            fifos: Arc::default(),
+            watchers: Arc::default(),
+            net: Arc::default(),
             temp_dir: config.temp_dir,
             boot_id,
             uname: config.uname,
@@ -142,8 +167,8 @@ impl Os {
             start_stack: std::sync::atomic::AtomicU64::new(0),
             crash_log: Mutex::new(None),
             environment: config.environment,
-            props: props::Properties::default(),
-            props_file: props::AreaFile::default(),
+            props: Arc::default(),
+            props_file: Arc::default(),
             identity,
         });
         os.set_network_policy(config.network);
@@ -208,8 +233,17 @@ impl Os {
 
     /// Reports a crash of guest code.
     pub fn log_crash(&self, signal: i32, report: &str) {
+        /// Signals that Android writes a report about: from `SIGILL` to `SIGSEGV` without `SIGKILL` and `SIGUSR1`, and
+        /// `SIGSYS`.
+        const REPORTED: [i32; 7] = [4, 5, 6, 7, 8, 11, 31];
         match &*self.crash_log.lock() {
             Some(f) => f(signal, report),
+            // The app goes on when a program that it has started crashes.
+            None if self.is_child => {
+                if REPORTED.contains(&signal) {
+                    self.log_line(7, "DEBUG", report);
+                }
+            }
             None => eprintln!("*** *** *** native crash *** *** ***\n{report}"),
         }
     }
@@ -238,6 +272,11 @@ impl Os {
 
     pub fn adopt_thread(&self, task: Arc<Task>) {
         self.tasks.adopt(task);
+    }
+
+    /// The calling thread works for another process from now on. The task stays for whoever comes next.
+    pub fn leave_thread(&self) {
+        self.tasks.leave();
     }
 
     /// The calling thread ends. Without this call its ID stays in the list of threads.

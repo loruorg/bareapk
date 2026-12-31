@@ -9,6 +9,7 @@ mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
+pub(crate) mod programs;
 pub(crate) mod samples;
 pub(crate) mod shell;
 mod views;
@@ -22,8 +23,8 @@ use std::sync::mpsc::sync_channel;
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, ExitReason, Failure, FailureKind, MemoryPart, MemoryReport, MemorySite, Payload,
-    Reply, Request, SessionInfo, SessionOptions, Stats,
+    Engine, EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, MemoryPart, MemoryReport,
+    MemorySite, Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
@@ -133,8 +134,26 @@ impl Runtime {
         match told.recv_timeout(PATIENCE) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
-            Err(_) => Err(Failure::new(FailureKind::Timeout, "the main thread of the app does not answer")),
+            Err(_) => {
+                self.report_silence();
+                let text = "the main thread of the app does not answer. The log says what it does";
+                Err(Failure::new(FailureKind::Timeout, text))
+            }
         }
+    }
+
+    /// Tells what the app does while it does not answer, as a phone does.
+    fn report_silence(&self) {
+        let threads = self.vm.describe_threads();
+        self.log_error(format!("ANR in {}\n{threads}", self.session.app.package()));
+        // The first thread is the main one, and each begins with its name in quotes.
+        let main = threads.split_inclusive('\n').enumerate();
+        let main = main.take_while(|(n, line)| *n == 0 || !line.starts_with('"')).map(|(_, line)| line);
+        self.session.host.event(Event::NotResponding { trace: main.collect() });
+    }
+
+    fn log_error(&self, text: String) {
+        self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
     }
 
     /// Lets no code of the app run. The last picture stays.
@@ -433,7 +452,7 @@ impl Engine for Runtime {
             }
             Request::Text { text } => {
                 self.focus(true);
-                self.text(text)?;
+                self.text(&text)?;
                 Reply::Done
             }
             Request::Keyboard { down, code, meta, text } => {

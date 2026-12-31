@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
 
-use bareapk_os::Os;
+use bareapk_os::{Errno, Os};
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -24,6 +24,7 @@ use crate::cpu::Cpu;
 use crate::hostlib::HostLibrary;
 use crate::loan::Loan;
 use crate::process::{NativeError, Process, Start, gate};
+use crate::program::Program;
 use crate::thread::{Exit, Thread};
 use crate::user;
 use call::Writer;
@@ -263,6 +264,8 @@ impl Default for Setup {
 pub struct Jni {
     rt: Arc<Runtime>,
     os: Arc<Os>,
+    /// For programs that the app starts.
+    start: Start,
     setup: Mutex<Option<Setup>>,
     process: OnceLock<Result<Arc<Process>, String>>,
     libraries: library::Libraries,
@@ -282,10 +285,16 @@ impl Jni {
         Jni {
             rt,
             os: vm.os().clone(),
+            start: setup.start.clone(),
             setup: Mutex::new(Some(setup)),
             process: OnceLock::new(),
             libraries: library::Libraries::default(),
         }
+    }
+
+    /// Starts a program as a process of its own and gives its number, also when the app has no machine code itself.
+    pub fn start_program(&self, program: Program) -> Result<i32, Errno> {
+        crate::program::start(&self.os, &self.start, program)
     }
 
     /// The guest process, if a library of the app was loaded.
@@ -296,7 +305,14 @@ impl Jni {
     /// Starts the guest process if that has not happened yet. The error is the same each time.
     fn started(&self) -> Result<&Arc<Process>, String> {
         let make = || {
-            let setup = self.setup.lock().take().unwrap_or_default();
+            let setup = {
+                let mut waiting = self.setup.lock();
+                let mut setup = waiting.take().unwrap_or_default();
+                if setup.start.environment.is_none() {
+                    setup.start.environment = self.rt.vm.upgrade().map(|vm| vm.variables());
+                }
+                setup
+            };
             let process = Process::start(self.os.clone(), &setup.start)?;
             process.add_libraries((setup.libraries)())?;
             table::install(&self.rt, &process)?;
@@ -373,6 +389,7 @@ impl Jni {
 fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64) -> NativeCode {
     let shorty = method.shorty().to_vec();
     let is_static = method.is_static();
+    let is_critical = method.is_critical_native();
     let wide = process.abi().is_wide();
     NativeCode::raw(move |env, method, words| {
         let before = env.locals().len();
@@ -382,8 +399,10 @@ fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64)
             } else {
                 (Ref::from_offset(words[0]), &words[1..])
             };
-            w.integer(rt.env.get().copied().unwrap_or(0));
-            w.integer(refs::local(env, this));
+            if !is_critical {
+                w.integer(rt.env.get().copied().unwrap_or(0));
+                w.integer(refs::local(env, this));
+            }
             call::pass(env, w, &shorty[1..], words);
         };
         let r = run(&process, env, function, setup, None);
@@ -545,6 +564,19 @@ impl NativeLinker for Jni {
         // Other threads can wait here for the one that starts the guest side.
         let process = env.blocking(|| self.started())?;
         self.libraries.load(self, process, env, path, loader)
+    }
+
+    fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
+        // A process that starts later reads the list of the runtime.
+        if self.setup.lock().is_some() {
+            return;
+        }
+        let result = env
+            .blocking(|| self.started())
+            .and_then(|process| library::set_variable(process, env, name, value));
+        if let Err(e) = result {
+            self.os.log_line(5, "linker", &format!("setenv {name}: {e}"));
+        }
     }
 }
 
