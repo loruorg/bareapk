@@ -25,7 +25,7 @@ npm and pip bring a finished program. cargo builds it, which needs Rust 1.95 or 
 You can also unpack a file from the [releases on GitHub](https://github.com/loruorg/bareapk/releases) and put `bareapk` into a folder
 of your `PATH`:
 
-| System | Processor | File ends with |
+| System | Processor | File `bareapk-VERSION-` ... |
 |---|---|---|
 | macOS 11 or newer | Apple silicon | `aarch64-apple-darwin.tar.gz` |
 | macOS 11 or newer | Intel | `x86_64-apple-darwin.tar.gz` |
@@ -34,7 +34,8 @@ of your `PATH`:
 | Linux with glibc 2.35 or newer | x86-64 | `x86_64-unknown-linux-gnu.tar.gz` |
 | Linux with glibc 2.35 or newer | arm64 | `aarch64-unknown-linux-gnu.tar.gz` |
 
-Ubuntu 22.04, Debian 12 and Fedora 36 have glibc 2.35 or newer. `SHA256SUMS` on the same page has the checksum of each file.
+Ubuntu 22.04, Debian 12 and Fedora 36 have glibc 2.35 or newer. `SHA256SUMS` on the same page has the checksum of each file. The files
+`bareapk-c-VERSION-...` have the header and the library for [C programs](languages.md#c-and-c).
 
 macOS blocks a program that a browser has downloaded, because Apple has not checked this one. Remove the mark once:
 

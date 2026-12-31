@@ -113,4 +113,6 @@ bareapk_app_free(app);
 
 `bareapk_call` does what [needs no app](control.md#without-an-app), such as `inspect` and `setup`.
 
-[`bareapk.h`](https://github.com/loruorg/bareapk/blob/main/crates/bareapk-ffi/include/bareapk.h) describes each function.
+[`bareapk.h`](https://github.com/loruorg/bareapk/blob/main/crates/bareapk-ffi/include/bareapk.h) describes each function. Each
+[release](https://github.com/loruorg/bareapk/releases) has it with the shared and the static library, in the file `bareapk-c-VERSION-` and the
+name of your system.
