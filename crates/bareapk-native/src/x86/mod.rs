@@ -78,16 +78,16 @@ impl front::Line for Inst {
     }
 
     fn edges(&self) -> Edges {
-        let on = self.goes_on().then(|| Inst::next(self));
         let to = Some(self.imm as u64);
+        // C has no such functions, but the helpers of Dart return whether two objects are the same in a flag.
+        let edges =
+            Edges { next: self.goes_on().then(|| Inst::next(self)), unknown: flags::ALL, ..Edges::default() };
         match (self.map, self.code) {
             (Map::One, 0x70..=0x7f | 0xe2 | 0xe3 | 0xe9 | 0xeb) | (Map::Two, 0x80..=0x8f) => {
-                Edges { jump: to, next: on, ..Edges::default() }
+                Edges { jump: to, ..edges }
             }
-            // No function reads flags that its caller has left, and none leaves flags for it.
-            (Map::One, 0xe8) => Edges { jump: to, call: true, ..Edges::default() },
-            (Map::One, 0xc2 | 0xc3 | 0xff) => Edges { next: on, ..Edges::default() },
-            _ => Edges { next: on, unknown: flags::ALL, ..Edges::default() },
+            (Map::One, 0xe8) => Edges { jump: to, call: true, ..edges },
+            _ => edges,
         }
     }
 
