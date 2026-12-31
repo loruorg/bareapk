@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bareapk-control",
  "bareapk-framework",
@@ -6389,8 +6389,11 @@ version = "0.0.0"
 dependencies = [
  "bareapk-apk",
  "bareapk-desk",
+ "bareapk-dex",
+ "bareapk-image",
  "bareapk-media",
  "base64 0.22.1",
+ "bytemuck",
  "getrandom 0.4.4",
  "md-5",
  "p256",

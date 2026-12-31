@@ -19,8 +19,8 @@
 //! `--timing` prints the parts of the start after SECONDS and ends. `--hot` prints which Java code ran in it, and
 //! `--hot-of WORD` who called the methods with WORD in their name.
 //! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
-//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
-//! the session after its start, and can be there several times.
+//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card, and `--bars` shows the bars of the
+//! system. `--request` sends a request to the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -72,6 +72,7 @@ fn main() -> ExitCode {
     let (mut make, mut survey, mut use_image) = (false, false, true);
     let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
+    let mut bars = false;
     let mut network = Network::Off;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -100,6 +101,7 @@ fn main() -> ExitCode {
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
+            "--bars" => bars = true,
             "--network" => network = Network::Host,
             "--offline" => network = Network::Off,
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
@@ -133,6 +135,7 @@ fn main() -> ExitCode {
         asked_at,
         shared_folder: shared,
         software_graphics: software,
+        system_bars: bars,
         network,
         ..SessionOptions::new(&image, first, profile)
     };

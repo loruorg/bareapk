@@ -77,11 +77,21 @@ pub const ROBOTO: Repository = Repository {
     texts: &["NOTICE"],
 };
 
-pub const REPOSITORIES: [&Repository; 5] = [&LIBCORE, &ICU, &FRAMEWORK, &TIME_ZONES, &ROBOTO];
+pub const NOTO: Repository = Repository {
+    name: "noto",
+    path: "external/noto-fonts",
+    commit: "45187db88de0769ca50322e04da8b160475be5b7",
+    folders: &["emoji-compat/font", "notosanssymbols"],
+    license: "OFL-1.1",
+    texts: &["emoji-compat/LICENSE_OFL", "emoji-compat/LICENSE_UNICODE", "notosanssymbols/NOTICE"],
+};
+
+pub const REPOSITORIES: [&Repository; 6] = [&LIBCORE, &ICU, &FRAMEWORK, &TIME_ZONES, &ROBOTO, &NOTO];
 
 /// The classes and resources of the framework, compiled by the Robolectric project from the sources of AOSP.
 pub const JAR: &str = "https://repo1.maven.org/maven2/org/robolectric/android-all/14-robolectric-10818077/\
                        android-all-14-robolectric-10818077.jar";
+const JAR_NAME: &str = "org.robolectric:android-all:14-robolectric-10818077";
 pub const JAR_LICENSE: &str = "Apache-2.0";
 const JAR_SHA256: &str = "6be2218c6a53fe3c57bc22ebdc723edcb7270a8a6f187545708aa5c0ed813977";
 
@@ -116,6 +126,12 @@ impl Repository {
         let set = ["sparse-checkout", "set"].iter().chain(self.folders).copied().collect::<Vec<_>>();
         git(&set).map(|_| ())
     }
+}
+
+/// The name and the version of each source, for the folder itself.
+pub fn names() -> Vec<String> {
+    let repository = |r: &Repository| format!("AOSP platform/{}:{TAG}:{}", r.path, r.commit);
+    [JAR_NAME.to_owned()].into_iter().chain(REPOSITORIES.into_iter().map(repository)).collect()
 }
 
 /// Gets everything that is missing in a folder, and gives the path of the JAR.

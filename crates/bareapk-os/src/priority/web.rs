@@ -11,3 +11,10 @@ impl Right {
         None
     }
 }
+
+impl Drop for Right {
+    /// Whoever has a right on another system gives it back at a certain place, and that code is the same here.
+    fn drop(&mut self) {
+        match *self {}
+    }
+}

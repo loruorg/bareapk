@@ -12,6 +12,9 @@ use crate::session::Session;
 
 pub(crate) fn rest(_: &Vm) {}
 
+/// The card belongs to the page.
+pub(crate) fn leave_card(_: &Vm) {}
+
 /// Nobody here has the pixels.
 pub(super) fn copy(frame: &Frame) -> Picture {
     let pixels = vec![0; frame.width as usize * frame.height as usize * 4];

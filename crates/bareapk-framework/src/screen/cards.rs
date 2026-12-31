@@ -20,6 +20,13 @@ pub(crate) fn rest(vm: &Vm) {
     }
 }
 
+/// Lets the processor draw in place of the card, until the app draws much again.
+pub(crate) fn leave_card(vm: &Vm) {
+    if let Some(gl) = vm.known_extension::<Gl>() {
+        gl.egl.leave_card();
+    }
+}
+
 /// Copies a picture into memory.
 pub(super) fn copy(frame: &Frame) -> Picture {
     Picture { width: frame.width, height: frame.height, pixels: frame.pixels() }

@@ -12,6 +12,8 @@ pub(crate) struct Frame(Infallible);
 
 pub(crate) fn rest(_: &Vm) {}
 
+pub(crate) fn leave_card(_: &Vm) {}
+
 pub(super) fn copy(frame: &Frame) -> Picture {
     match frame.0 {}
 }
