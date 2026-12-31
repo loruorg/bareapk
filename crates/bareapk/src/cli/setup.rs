@@ -41,6 +41,11 @@ pub fn run(
     }
     let abis: Vec<_> = platform.info.abis.iter().map(|abi| abi.name()).collect();
     println!("Android {} for {} is in {}", platform.info.release, abis.join(", "), platform.folder.display());
+    if bareapk_web::browser::find().is_none() {
+        println!(
+            "This computer has no Chrome, Chromium, Edge or Brave. Apps that show web pages need one of them. Firefox and Safari do not work."
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 

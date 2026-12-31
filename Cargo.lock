@@ -381,6 +381,7 @@ dependencies = [
  "bareapk-gl",
  "bareapk-image",
  "bareapk-mem",
+ "bareapk-web",
  "base64 0.22.1",
  "bytemuck",
  "clap",

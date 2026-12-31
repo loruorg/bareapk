@@ -1,0 +1,24 @@
+# A web page with a script, in the browser of the computer. A server on this computer has the page.
+apk com.oF2pks.jquarks_24.apk
+sha256 17eda55e538b1c45203833611719ae2930c7a6a4b150cce1db96cccf3ccb84f1
+
+serve / text/html
+| <!doctype html><title>Garden</title><meta name="viewport" content="width=device-width"><h1 id="name"></h1>
+| <button onclick="this.textContent = 'Watered'">Water the roses</button>
+| <script>document.getElementById("name").textContent = ["My", "garden"].join(" ")</script>
+
+> start
+> info
+< "package":"com.oF2pks.jquarks"
+> open_url {"url":"{server}/"}
+> wait_for {"selector":"text=My garden","timeout_ms":60000}
+> picture one
+> tap text=Water the roses
+> wait_for {"selector":"text=Watered","timeout_ms":30000}
+> picture two
+> stop
+> start
+> open_url {"url":"{server}/"}
+> tap {"selector":"text=Water the roses","timeout_ms":60000}
+> wait_for {"selector":"text=Watered","timeout_ms":30000}
+> picture again

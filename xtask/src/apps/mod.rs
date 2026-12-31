@@ -25,7 +25,7 @@ use self::authority::Authority;
 use self::driver::Driver;
 use self::player::{Places, Player};
 use self::report::{Limits, Row, Use};
-use self::script::{Content, Script};
+use self::script::{Content, Scheme, Script};
 use self::server::{HOST, Server};
 
 /// When the memory and the processor time of a still app are read, in milliseconds after its start.
@@ -33,6 +33,8 @@ const REST_MS: u64 = 6000;
 
 struct Options {
     folder: PathBuf,
+    /// Where the scripts are, in place of `tests/apps`.
+    scripts: Option<PathBuf>,
     names: Vec<String>,
     image: PathBuf,
     program: Option<PathBuf>,
@@ -50,7 +52,7 @@ struct Options {
 
 const USAGE: &str =
     "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts] [--go-on]
-         [--start JSON]
+         [--start JSON] [--scripts FOLDER]
          [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
 Without --program, the program is built with the profile `quick`.";
@@ -61,6 +63,7 @@ impl Options {
         let cores = std::thread::available_parallelism().map_or(4, usize::from);
         let mut out = Self {
             folder: PathBuf::new(),
+            scripts: None,
             names: Vec::new(),
             image: image.ok_or("BAREAPK_IMAGE is not set. It names a platform folder")?,
             program: None,
@@ -78,6 +81,7 @@ impl Options {
             let number = |text: &String| text.parse::<u64>().map_err(|e| format!("{argument} {text}: {e}"));
             match argument.as_str() {
                 "--program" => out.program = Some(value()?.into()),
+                "--scripts" => out.scripts = Some(value()?.into()),
                 "--jobs" => out.jobs = number(value()?)?.max(1) as usize,
                 "--first-ms" => out.limits.first_ms = number(value()?)?,
                 "--private-mb" => out.limits.private_mb = number(value()?)?,
@@ -112,7 +116,8 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     let options = Options::parse(arguments)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("xtask has no parent folder")?;
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    let scripts = read_scripts(&root.join("tests/apps"), &options.names)?;
+    let from = options.scripts.clone().unwrap_or_else(|| root.join("tests/apps"));
+    let scripts = read_scripts(&from, &options.names)?;
     let program = match &options.program {
         Some(program) => std::path::absolute(program).map_err(|e| e.to_string())?,
         None => build(root, &target)?,
@@ -125,7 +130,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     // Scripts with servers need it.
     let authority = Authority::new()?;
     let platform = out.join("platform");
-    if scripts.iter().any(|(_, s)| !s.pages.is_empty()) {
+    if scripts.iter().any(|(_, s)| needs_authority(s)) {
         authority.platform(&options.image, &platform)?;
     }
     let work = Work { options: &options, program: &program, out: &out, authority, platform };
@@ -149,6 +154,11 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         return Err(format!("{failed} of {} apps failed, {over} are over a limit", rows.len()));
     }
     Ok(())
+}
+
+/// Only servers with `https` need a platform folder that trusts them.
+fn needs_authority(script: &Script) -> bool {
+    script.pages.iter().any(|page| page.scheme == Scheme::Https)
 }
 
 fn build(root: &Path, target: &Path) -> Result<PathBuf, String> {
@@ -270,7 +280,7 @@ impl Work<'_> {
             name: name.to_owned(),
             start: self.options.start.clone(),
         };
-        let image = if server.is_some() { &self.platform } else { &self.options.image };
+        let image = if needs_authority(script) { &self.platform } else { &self.options.image };
         let mut driver = Driver::start(self.program, image, &folder)?;
         let mut player = Player::new(&mut driver, &places, server.as_ref());
         let result = player.play(script, self.options.go_on);
@@ -335,9 +345,11 @@ mod tests {
 
     #[test]
     fn every_script_can_be_read() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/apps");
-        for (name, script) in read_scripts(&root, &[]).unwrap() {
-            assert!(script.apk.starts_with(&name), "{name} runs {}", script.apk);
+        for folder in ["../tests/apps", "../tests/package"] {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
+            for (name, script) in read_scripts(&folder, &[]).unwrap() {
+                assert!(script.apk.starts_with(&name), "{name} runs {}", script.apk);
+            }
         }
     }
 

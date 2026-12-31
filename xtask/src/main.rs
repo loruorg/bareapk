@@ -5,6 +5,7 @@ mod apps;
 mod bindings;
 mod cts;
 mod java_fixtures;
+mod licenses;
 mod native_fixtures;
 mod no_c;
 mod profile;
@@ -41,6 +42,11 @@ const COMMANDS: &[Command] = &[
         "native-fixtures",
         "Build the guest programs of tests/fixtures/native with the NDK. Names pick some.",
         native_fixtures::run,
+    ),
+    (
+        "licenses",
+        "Write the licenses of the crates in the program: `licenses FILE [TARGET]`.",
+        licenses::run,
     ),
     ("no-c", "Fail when a dependency compiles C on a system that the project builds for.", no_c::run),
     (

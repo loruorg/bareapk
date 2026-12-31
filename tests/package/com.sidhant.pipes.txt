@@ -1,0 +1,18 @@
+# Flutter with 64-bit Arm code.
+apk com.sidhant.pipes_23.apk
+sha256 170a91cb301aeaaed6fcfeb23585a07ac23730c5370d947f19473623062d7660
+
+> start
+> info
+< "package":"com.sidhant.pipes"
+> pixel {"at":"200 1480 #81d4fa","ms":60000}
+> picture one
+> tap_at {"x":536,"y":1480}
+> pixel {"at":"100 1418 #0284c7","ms":30000}
+> picture two
+> stop
+> start
+> pixel {"at":"200 1480 #81d4fa","ms":60000}
+> tap_at {"x":536,"y":1480}
+> pixel {"at":"100 1418 #0284c7","ms":30000}
+> picture again
