@@ -1,46 +1,213 @@
-//! `libvulkan.so` of a device without a graphics driver for Vulkan. Engines ask it first, and then go on with OpenGL ES.
+//! `libvulkan.so`: the Vulkan of the computer for 64-bit apps. Without one, it answers as the library of a device without a driver,
+//! and engines go on with OpenGL ES.
+//!
+//! Nothing of the computer is opened before the app calls its first function.
 
-use bareapk_native::{Thread, user};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, Weak};
 
-use super::{Answer, Guest, Library, text};
+use bareapk_native::{Abi, Exit, HostLibrary, Thread, user};
+use bareapk_os::Os;
+use bareapk_vm::Vm;
+use bareapk_vulkan::{Arguments, Function, Vulkan};
+use parking_lot::Mutex;
 
-const LIBRARY: &str = "libvulkan.so";
+use super::{Guest, text, window};
+use crate::screen::Picture;
+use crate::session::{self, Session};
+
+pub(super) const LIBRARY: &str = "libvulkan.so";
 const VERSION_1_0: u32 = 1 << 22;
 const INITIALIZATION_FAILED: u64 = -3i32 as u32 as u64;
 
-/// The functions that exist without an instance.
-const GLOBAL: [&str; 5] = [
+/// The functions that exist without an instance, also when the platform folder has no library of its own.
+const GLOBAL: [&str; 7] = [
     "vkCreateInstance",
     "vkEnumerateInstanceExtensionProperties",
     "vkEnumerateInstanceLayerProperties",
     "vkEnumerateInstanceVersion",
+    "vkEnumeratePhysicalDevices",
+    "vkGetDeviceProcAddr",
     "vkGetInstanceProcAddr",
 ];
 
-fn address(_: &Guest, t: &mut Thread) -> Answer {
-    let name = text(t.argument(1)).unwrap_or_default();
-    // Nobody has an instance or a device.
-    let known = t.argument(0) == 0 && GLOBAL.contains(&name.as_str());
-    Ok(known.then(|| t.process().host_function(LIBRARY, &name)).flatten().unwrap_or(0))
+/// No library of the platform has more functions of Vulkan.
+const MOST_NAMES: usize = 1 << 10;
+
+/// What the app has of Vulkan.
+struct State {
+    /// None without a Vulkan on the computer.
+    vulkan: Option<Vulkan>,
+    /// Functions that the library exports, by their place in it, as far as somebody has called them.
+    exported: Box<[OnceLock<Function>]>,
+    /// Addresses for guest code, by the names that it has asked for.
+    addresses: Mutex<HashMap<String, u64>>,
 }
 
-/// The answer of the loader when no driver is there.
-fn fail(_: &Guest, _: &mut Thread) -> Answer {
-    Ok(INITIALIZATION_FAILED)
+/// A window of the app, for the pictures of a swapchain.
+struct Shown {
+    window: Arc<window::Window>,
+    os: Arc<Os>,
 }
 
-fn version(_: &Guest, t: &mut Thread) -> Answer {
-    let _ = user::write(t.argument(0), VERSION_1_0);
-    Ok(0)
+impl bareapk_vulkan::Window for Shown {
+    fn size(&self) -> (u32, u32) {
+        let (width, height) = self.window.size();
+        (width.max(1) as u32, height.max(1) as u32)
+    }
+
+    fn show(&self, width: u32, height: u32, pixels: &[u8]) {
+        // Whatever an app leaves in the alpha, nothing lies behind its window.
+        let copy = |to: &mut [u8]| {
+            for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(pixels.as_chunks::<4>().0) {
+                *to = [from[0], from[1], from[2], 255];
+            }
+        };
+        if self.window.target.size() == (width as i32, height as i32) {
+            self.window.target.present_filled(width, height, copy);
+            return;
+        }
+        let mut own = vec![0; pixels.len()];
+        copy(&mut own);
+        self.window.present(Picture { width, height, pixels: own });
+    }
+
+    fn pace(&self) {
+        let target = &self.window.target;
+        target.queue_buffer(self.os.monotonic_nanos());
+        target.wait_for_buffer(self.os.monotonic_nanos());
+    }
 }
 
-pub(super) fn register(library: Library) -> Library {
-    library.functions(&[
-        ("vkGetInstanceProcAddr", address),
-        ("vkGetDeviceProcAddr", |_, _| Ok(0)),
-        ("vkCreateInstance", fail),
-        ("vkEnumerateInstanceExtensionProperties", fail),
-        ("vkEnumerateInstanceLayerProperties", fail),
-        ("vkEnumerateInstanceVersion", version),
-    ])
+/// A Vulkan that runs on the processor is none for an app, but tests on a computer without a card name it.
+fn takes_software() -> bool {
+    std::env::var("BAREAPK_GL").is_ok_and(|wish| wish == "vulkan")
+}
+
+/// Whether an app can have the Vulkan of the computer. One with 32 bits has other structures.
+fn is_possible(session: &Session, is_wide: bool) -> bool {
+    is_wide && !session.options.software_graphics
+}
+
+/// The version of Vulkan of the best card, without what is behind the second point. Nothing stays open.
+pub(crate) fn version(session: &Session) -> Option<u32> {
+    let abi = session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default();
+    if !is_possible(session, abi.is_wide()) {
+        return None;
+    }
+    let version = bareapk_vulkan::version_of_cards(session.options.vulkan.as_deref(), takes_software())?;
+    Some(version >> 12 << 12)
+}
+
+impl State {
+    fn new(vm: &Vm, guest: &Weak<Guest>, is_wide: bool) -> Self {
+        let session = session::of(vm).filter(|s| is_possible(s, is_wide));
+        let vulkan = session.and_then(|session| {
+            let (guest, os) = (guest.clone(), session.os.clone());
+            let windows = move |name: u64| {
+                let window = guest.upgrade()?.window(name)?;
+                Some(Arc::new(Shown { window, os: os.clone() }) as Arc<dyn bareapk_vulkan::Window>)
+            };
+            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), Box::new(windows))
+        });
+        let exported = (0..MOST_NAMES).map(|_| OnceLock::new()).collect();
+        Self { vulkan, exported, addresses: Mutex::default() }
+    }
+
+    /// The function with a name, and the place of the name in the library.
+    fn exported(&self, place: usize, name: &str) -> Option<Function> {
+        let find = || self.vulkan.as_ref()?.find(name);
+        let Some(cell) = self.exported.get(place) else { return find() };
+        // An app can call a function too early. Later it is there.
+        cell.get().copied().or_else(|| find().map(|f| *cell.get_or_init(|| f)))
+    }
+}
+
+/// Calls a function of Vulkan with the arguments of the thread.
+fn call(vulkan: &Vulkan, function: &Function, t: &mut Thread) {
+    let mut a = Arguments::default();
+    let mut from = t.arguments();
+    let whole = if function.floats() == 0 { a.numbers.len() } else { 1 };
+    // The last ones are not there for most functions. Behind the end of the stack is nothing to read.
+    a.numbers[..whole].iter_mut().for_each(|n| *n = from.integer().unwrap_or(0));
+    a.floats[..function.floats()]
+        .iter_mut()
+        .for_each(|f| *f = f32::from_bits(from.float().unwrap_or(0) as u32));
+    // SAFETY: the memory of a 64-bit app is that of this program. An app that breaks the rules of Vulkan ends here as it does in the
+    // driver of a phone.
+    let result = unsafe { vulkan.call(function, &a) };
+    t.give(result);
+}
+
+/// `vkGetInstanceProcAddr` and `vkGetDeviceProcAddr`
+fn address(state: &Arc<State>, t: &Thread) -> u64 {
+    let Some(name) = text(t.argument(1)) else { return 0 };
+    if t.argument(0) == 0 && !GLOBAL.contains(&name.as_str()) {
+        return 0;
+    }
+    if let Some(known) = state.addresses.lock().get(&name) {
+        return *known;
+    }
+    let is_address = matches!(name.as_str(), "vkGetInstanceProcAddr" | "vkGetDeviceProcAddr");
+    let own = Arc::downgrade(state);
+    let found = state.vulkan.as_ref().and_then(|v| v.find(&name));
+    let made = match found {
+        Some(function) if !is_address => t.process().add_function(Box::new(move |t| {
+            let state = own.upgrade();
+            match state.as_ref().and_then(|s| s.vulkan.as_ref()) {
+                Some(vulkan) => call(vulkan, &function, t),
+                None => t.give(0),
+            }
+            Ok(())
+        })),
+        // The answers of a device without a driver.
+        _ if is_address || state.vulkan.is_none() && GLOBAL.contains(&name.as_str()) => {
+            let of = name.clone();
+            t.process().add_function(Box::new(move |t| {
+                let Some(state) = own.upgrade() else { return Ok(()) };
+                run(&state, usize::MAX, &of, t);
+                Ok(())
+            }))
+        }
+        // Engines ask for many names that they can live without.
+        _ => return 0,
+    };
+    let Ok(made) = made else { return 0 };
+    state.addresses.lock().insert(name, made);
+    made
+}
+
+/// Runs a function by its name. False when nobody has it.
+fn run(state: &Arc<State>, place: usize, name: &str, t: &mut Thread) -> bool {
+    if matches!(name, "vkGetInstanceProcAddr" | "vkGetDeviceProcAddr") {
+        let found = address(state, t);
+        t.give(found);
+        return true;
+    }
+    if let Some(vulkan) = &state.vulkan {
+        let Some(function) = state.exported(place, name) else { return false };
+        call(vulkan, &function, t);
+        return true;
+    }
+    match name {
+        "vkEnumerateInstanceVersion" => {
+            let _ = user::write(t.argument(0), VERSION_1_0);
+            t.give(0);
+        }
+        _ if GLOBAL.contains(&name) => t.give(INITIALIZATION_FAILED),
+        _ => return false,
+    }
+    true
+}
+
+/// The library, whose code is made at the first call.
+pub(super) fn library(vm: &Arc<Vm>, guest: &Arc<Guest>) -> HostLibrary {
+    let (runtime, guest) = (Arc::downgrade(vm), Arc::downgrade(guest));
+    let state: OnceLock<Arc<State>> = OnceLock::new();
+    let library = HostLibrary::new(LIBRARY).names(GLOBAL.map(str::to_owned));
+    library.rest(move |t, place, name| -> Result<bool, Exit> {
+        let Some(vm) = runtime.upgrade() else { return Ok(false) };
+        let state = state.get_or_init(|| Arc::new(State::new(&vm, &guest, t.abi().is_wide())));
+        Ok(run(state, place, name, t))
+    })
 }

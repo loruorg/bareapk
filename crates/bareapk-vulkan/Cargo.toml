@@ -1,0 +1,20 @@
+[package]
+name = "bareapk-vulkan"
+description = "Vulkan for the machine code of Android apps, drawn by the Vulkan of the computer, in pure Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["vulkan", "android", "graphics", "emulator"]
+categories = ["graphics", "emulators"]
+
+[dependencies]
+ash.workspace = true
+parking_lot.workspace = true
+
+[lints]
+workspace = true

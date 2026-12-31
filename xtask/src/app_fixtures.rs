@@ -114,7 +114,8 @@ fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path, 
     if source.join("jni").is_dir() {
         let abi = if abi.is_empty() { "arm64-v8a" } else { abi };
         let libraries = folder(&format!("native/lib/{abi}"))?;
-        native_fixtures::app_library(&source.join("jni"), &libraries.join(format!("lib{name}.so")), abi)?;
+        let library = libraries.join(format!("lib{name}.so"));
+        native_fixtures::app_library(&source.join("jni"), &generated, &library, abi)?;
         add(&work.join("native"), "lib")?;
     }
     if source.join("src").is_dir() {

@@ -1,0 +1,527 @@
+//! Swapchains: pictures that the app draws, and that go to a window.
+//!
+//! The pictures are plain ones of the card. Showing one copies it into memory that the processor sees. A thread waits for the end
+//! of the copy, gives the picture to the window, and says that the app can have it again.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ash::vk;
+use parking_lot::{Condvar, Mutex};
+
+use crate::Window;
+use crate::call::Arguments;
+use crate::device::{Device, Queue};
+use crate::functions::Vulkan;
+use crate::host::handle;
+use crate::instance::result;
+use crate::lists;
+use crate::surface::{COUNTS, FORMATS, MODES};
+
+/// Nanoseconds between two looks at a copy whose end does not come.
+const PATIENCE: u64 = 1_000_000_000;
+
+pub struct Swapchain {
+    own: Arc<Own>,
+    /// None at the end.
+    jobs: Mutex<Option<Sender<u32>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// What the thread shares with the calls of the app.
+struct Own {
+    device: Arc<Device>,
+    window: Arc<dyn Window>,
+    extent: vk::Extent2D,
+    /// The app waits for the screen after each picture.
+    is_paced: bool,
+    pictures: Vec<Picture>,
+    copies: Mutex<Option<Copies>>,
+    free: Mutex<Free>,
+    changed: Condvar,
+}
+
+/// Pictures that nobody has.
+struct Free {
+    list: VecDeque<u32>,
+    is_lost: bool,
+    /// A newer swapchain has the window. This one only shows what the app still has.
+    is_old: bool,
+}
+
+/// A picture, and memory that the processor sees for its copy.
+struct Picture {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    buffer: vk::Buffer,
+    room: vk::DeviceMemory,
+    /// The bytes of `room`.
+    bytes: *const u8,
+    /// Set when the copy is done.
+    done: vk::Fence,
+}
+
+// SAFETY: the address stays the same as long as the picture. Only the thread reads there, after the card has said that the copy is
+// done, and before the picture is free again.
+unsafe impl Send for Picture {}
+// SAFETY: as above.
+unsafe impl Sync for Picture {}
+
+/// The commands for the copy of each picture, for one family of queues.
+struct Copies {
+    family: u32,
+    pool: vk::CommandPool,
+    buffers: Vec<vk::CommandBuffer>,
+}
+
+impl Swapchain {
+    pub fn device(&self) -> vk::Device {
+        self.own.device.functions.handle()
+    }
+}
+
+impl Drop for Swapchain {
+    fn drop(&mut self) {
+        // The thread ends after the last picture that it has.
+        self.jobs.lock().take();
+        if let Some(thread) = self.thread.lock().take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        let f = &self.device.functions;
+        // SAFETY: the app has ended its work with the pictures, and the thread has waited for the copies.
+        unsafe {
+            for p in &self.pictures {
+                p.end(f);
+            }
+            if let Some(copies) = self.copies.lock().take() {
+                f.destroy_command_pool(copies.pool, None);
+            }
+        }
+    }
+}
+
+impl Picture {
+    /// Makes a picture for the wishes of the app.
+    ///
+    /// # Safety
+    ///
+    /// `info` follows the rules of Vulkan.
+    unsafe fn new(device: &Device, info: &vk::SwapchainCreateInfoKHR<'_>) -> Result<Self, vk::Result> {
+        let f = &device.functions;
+        let vk::Extent2D { width, height } = info.image_extent;
+        let image = vk::ImageCreateInfo {
+            image_type: vk::ImageType::TYPE_2D,
+            format: info.image_format,
+            extent: vk::Extent3D { width, height, depth: 1 },
+            mip_levels: 1,
+            array_layers: info.image_array_layers.max(1),
+            samples: vk::SampleCountFlags::TYPE_1,
+            tiling: vk::ImageTiling::OPTIMAL,
+            usage: info.image_usage | vk::ImageUsageFlags::TRANSFER_SRC,
+            sharing_mode: info.image_sharing_mode,
+            queue_family_index_count: info.queue_family_index_count,
+            p_queue_family_indices: info.p_queue_family_indices,
+            ..Default::default()
+        };
+        let size = u64::from(width) * u64::from(height) * 4;
+        let buffer = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST);
+        let mut own = Self {
+            image: vk::Image::null(),
+            memory: vk::DeviceMemory::null(),
+            buffer: vk::Buffer::null(),
+            room: vk::DeviceMemory::null(),
+            bytes: std::ptr::null(),
+            done: vk::Fence::null(),
+        };
+        // SAFETY: by the promise of the caller. What is made here belongs to this picture.
+        let made = unsafe {
+            (|| {
+                own.image = f.create_image(&image, None)?;
+                let needs = f.get_image_memory_requirements(own.image);
+                own.memory = allocate(device, needs, &[vk::MemoryPropertyFlags::DEVICE_LOCAL])?;
+                f.bind_image_memory(own.image, own.memory, 0)?;
+                own.buffer = f.create_buffer(&buffer, None)?;
+                let needs = f.get_buffer_memory_requirements(own.buffer);
+                let seen = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+                // The processor reads the picture, which is slow without its cache.
+                own.room = allocate(device, needs, &[seen | vk::MemoryPropertyFlags::HOST_CACHED, seen])?;
+                f.bind_buffer_memory(own.buffer, own.room, 0)?;
+                own.bytes = f.map_memory(own.room, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?.cast();
+                own.done = f.create_fence(&vk::FenceCreateInfo::default(), None)?;
+                Ok(())
+            })()
+        };
+        match made {
+            Ok(()) => Ok(own),
+            Err(e) => {
+                // SAFETY: nobody has seen these objects.
+                unsafe { own.end(f) };
+                Err(e)
+            }
+        }
+    }
+
+    /// Gives everything back. An object that was not made is nothing to do.
+    ///
+    /// # Safety
+    ///
+    /// Nobody uses the picture any more.
+    unsafe fn end(&self, f: &ash::Device) {
+        // SAFETY: by the promise of the caller.
+        unsafe {
+            f.destroy_fence(self.done, None);
+            f.destroy_buffer(self.buffer, None);
+            f.free_memory(self.room, None);
+            f.destroy_image(self.image, None);
+            f.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// Memory of the first kind in `wishes` that the card has.
+///
+/// # Safety
+///
+/// `needs` comes from this device.
+unsafe fn allocate(
+    device: &Device,
+    needs: vk::MemoryRequirements,
+    wishes: &[vk::MemoryPropertyFlags],
+) -> Result<vk::DeviceMemory, vk::Result> {
+    let kinds = device.memory.memory_types_as_slice();
+    let find = |wish: vk::MemoryPropertyFlags| {
+        let fits = |(i, kind): (usize, &vk::MemoryType)| {
+            (needs.memory_type_bits >> i & 1 != 0 && kind.property_flags.contains(wish)).then_some(i as u32)
+        };
+        kinds.iter().enumerate().find_map(fits)
+    };
+    // A card without memory of its own has none of the first kind.
+    let kind = wishes.iter().find_map(|w| find(*w)).or_else(|| find(vk::MemoryPropertyFlags::empty()));
+    let kind = kind.ok_or(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)?;
+    let info = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind);
+    // SAFETY: by the promise of the caller.
+    unsafe { device.functions.allocate_memory(&info, None) }
+}
+
+impl Own {
+    /// The commands that copy a picture, for the queue that shows it.
+    fn copy_of(&self, family: u32, index: u32) -> Result<vk::CommandBuffer, vk::Result> {
+        let mut copies = self.copies.lock();
+        if let Some(known) = copies.as_ref().filter(|c| c.family == family) {
+            return Ok(known.buffers[index as usize]);
+        }
+        let f = &self.device.functions;
+        // SAFETY: the objects belong to this device. The old pool goes when no copy runs.
+        unsafe {
+            if let Some(old) = copies.take() {
+                f.device_wait_idle()?;
+                f.destroy_command_pool(old.pool, None);
+            }
+            let info = vk::CommandPoolCreateInfo::default().queue_family_index(family);
+            let pool = f.create_command_pool(&info, None)?;
+            let count = self.pictures.len() as u32;
+            let info =
+                vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(count);
+            let recorded = f.allocate_command_buffers(&info).and_then(|buffers| {
+                buffers.iter().zip(&self.pictures).try_for_each(|(b, p)| self.record(*b, p)).map(|()| buffers)
+            });
+            let buffers = recorded.inspect_err(|_| f.destroy_command_pool(pool, None))?;
+            let buffer = buffers[index as usize];
+            *copies = Some(Copies { family, pool, buffers });
+            Ok(buffer)
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The buffer is new, and the picture belongs to this swapchain.
+    unsafe fn record(&self, buffer: vk::CommandBuffer, picture: &Picture) -> Result<(), vk::Result> {
+        let f = &self.device.functions;
+        let (shown, read) = (vk::ImageLayout::PRESENT_SRC_KHR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+        let color = vk::ImageAspectFlags::COLOR;
+        let range = vk::ImageSubresourceRange {
+            aspect_mask: color,
+            level_count: 1,
+            layer_count: 1,
+            ..Default::default()
+        };
+        let change = |old, new, from, to| {
+            let all = vk::QUEUE_FAMILY_IGNORED;
+            vk::ImageMemoryBarrier::default()
+                .image(picture.image)
+                .subresource_range(range)
+                .old_layout(old)
+                .new_layout(new)
+                .src_access_mask(from)
+                .dst_access_mask(to)
+                .src_queue_family_index(all)
+                .dst_queue_family_index(all)
+        };
+        let region = vk::BufferImageCopy {
+            image_subresource: vk::ImageSubresourceLayers {
+                aspect_mask: color,
+                layer_count: 1,
+                ..Default::default()
+            },
+            image_extent: vk::Extent3D { width: self.extent.width, height: self.extent.height, depth: 1 },
+            ..Default::default()
+        };
+        let (none, transfer) = (vk::AccessFlags::empty(), vk::PipelineStageFlags::TRANSFER);
+        let before = change(shown, read, none, vk::AccessFlags::TRANSFER_READ);
+        let after = change(read, shown, vk::AccessFlags::TRANSFER_READ, none);
+        let seen = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::HOST_READ);
+        let (host, no) = (vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty());
+        // SAFETY: by the promise of the caller.
+        unsafe {
+            f.begin_command_buffer(buffer, &vk::CommandBufferBeginInfo::default())?;
+            f.cmd_pipeline_barrier(buffer, transfer, transfer, no, &[], &[], &[before]);
+            f.cmd_copy_image_to_buffer(buffer, picture.image, read, picture.buffer, &[region]);
+            f.cmd_pipeline_barrier(buffer, transfer, host | transfer, no, &[seen], &[], &[after]);
+            f.end_command_buffer(buffer)
+        }
+    }
+
+    /// Shows the pictures of the jobs, one after the other.
+    fn work(&self, jobs: &Receiver<u32>) {
+        let f = &self.device.functions;
+        while let Ok(index) = jobs.recv() {
+            let picture = &self.pictures[index as usize];
+            let done = loop {
+                // SAFETY: the fence belongs to a copy that the card has.
+                match unsafe { f.wait_for_fences(&[picture.done], true, PATIENCE) } {
+                    Err(vk::Result::TIMEOUT) => {}
+                    other => break other,
+                }
+            };
+            if done.is_ok() {
+                let size = self.extent.width as usize * self.extent.height as usize * 4;
+                // SAFETY: the memory has this size, and the card has finished its work there.
+                let pixels = unsafe { std::slice::from_raw_parts(picture.bytes, size) };
+                self.window.show(self.extent.width, self.extent.height, pixels);
+            }
+            let mut free = self.free.lock();
+            free.is_lost |= done.is_err();
+            free.list.push_back(index);
+            drop(free);
+            self.changed.notify_all();
+        }
+    }
+
+    /// The next picture for the app.
+    fn next(&self, nanos: u64) -> Result<u32, vk::Result> {
+        let end = Instant::now().checked_add(Duration::from_nanos(nanos));
+        let mut free = self.free.lock();
+        loop {
+            if free.is_lost {
+                return Err(vk::Result::ERROR_DEVICE_LOST);
+            }
+            if free.is_old {
+                return Err(vk::Result::ERROR_OUT_OF_DATE_KHR);
+            }
+            if let Some(index) = free.list.pop_front() {
+                return Ok(index);
+            }
+            if nanos == 0 {
+                return Err(vk::Result::NOT_READY);
+            }
+            let is_late = match end.filter(|_| nanos != u64::MAX) {
+                Some(end) => self.changed.wait_until(&mut free, end).timed_out(),
+                None => {
+                    self.changed.wait(&mut free);
+                    false
+                }
+            };
+            if is_late && free.list.is_empty() {
+                return Err(vk::Result::TIMEOUT);
+            }
+        }
+    }
+
+    /// Tells the app that a picture is its own now. The card says it, so that work of the app can wait for it.
+    fn tell(&self, semaphore: vk::Semaphore, fence: vk::Fence) -> Result<(), vk::Result> {
+        let has_semaphore = semaphore != vk::Semaphore::null();
+        if !has_semaphore && fence == vk::Fence::null() {
+            return Ok(());
+        }
+        let semaphores = [semaphore];
+        let signal = vk::SubmitInfo::default().signal_semaphores(&semaphores[..usize::from(has_semaphore)]);
+        let queue = &self.device.first;
+        let _lock = queue.lock.lock();
+        // SAFETY: the app gives both objects, and nobody else uses the queue now.
+        unsafe { self.device.functions.queue_submit(queue.queue, &[signal], fence) }
+    }
+
+    /// Starts the copy of a picture.
+    fn copy(&self, queue: &Queue, index: u32, waits: &[vk::Semaphore]) -> Result<(), vk::Result> {
+        let picture = self.pictures.get(index as usize).ok_or(vk::Result::ERROR_OUT_OF_DATE_KHR)?;
+        let commands = [self.copy_of(queue.family, index)?];
+        let stages = vec![vk::PipelineStageFlags::TRANSFER; waits.len()];
+        let copy = vk::SubmitInfo::default()
+            .wait_semaphores(waits)
+            .wait_dst_stage_mask(&stages)
+            .command_buffers(&commands);
+        let f = &self.device.functions;
+        let _lock = queue.lock.lock();
+        // SAFETY: the app has the picture, so its last copy is done, and nobody else uses the queue now.
+        unsafe {
+            f.reset_fences(&[picture.done])?;
+            f.queue_submit(queue.queue, &[copy], picture.done)
+        }
+    }
+}
+
+/// `vkCreateSwapchainKHR`
+pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
+    // SAFETY: the app gives the structure, which stays during the call.
+    let info = unsafe { &*a.address::<vk::SwapchainCreateInfoKHR<'_>>(1) };
+    let surface = v.surfaces.lock().get(&vk::Handle::as_raw(info.surface)).cloned();
+    let (Some(device), Some(surface)) = (v.device(a.wide(0)), surface) else {
+        return result(vk::Result::ERROR_SURFACE_LOST_KHR);
+    };
+    if !FORMATS.contains(&info.image_format) || !MODES.contains(&info.present_mode) {
+        return result(vk::Result::ERROR_INITIALIZATION_FAILED);
+    }
+    if let Some(old) = find(v, vk::Handle::as_raw(info.old_swapchain)) {
+        old.own.free.lock().is_old = true;
+        old.own.changed.notify_all();
+    }
+    // One picture can be on its way to the window while the app draws the next.
+    let count = info.min_image_count.clamp(COUNTS.0 + 1, COUNTS.1);
+    let mut own = Own {
+        device: device.clone(),
+        window: surface.window.clone(),
+        extent: info.image_extent,
+        is_paced: info.present_mode == vk::PresentModeKHR::FIFO,
+        pictures: Vec::new(),
+        copies: Mutex::default(),
+        free: Mutex::new(Free { list: (0..count).collect(), is_lost: false, is_old: false }),
+        changed: Condvar::new(),
+    };
+    for _ in 0..count {
+        // SAFETY: the wishes are those of the app.
+        match unsafe { Picture::new(&device, info) } {
+            Ok(picture) => own.pictures.push(picture),
+            Err(e) => return result(e),
+        }
+    }
+    let own = Arc::new(own);
+    let (jobs, all) = channel();
+    let work = own.clone();
+    let thread = std::thread::Builder::new().name("vulkan pictures".into()).spawn(move || work.work(&all));
+    let Ok(thread) = thread else { return result(vk::Result::ERROR_OUT_OF_HOST_MEMORY) };
+    let made = Swapchain { own, jobs: Mutex::new(Some(jobs)), thread: Mutex::new(Some(thread)) };
+    let number = v.number();
+    v.swapchains.lock().insert(number, Arc::new(made));
+    // SAFETY: the app gives room for the handle.
+    unsafe { a.address::<u64>(3).write(number) };
+    result(vk::Result::SUCCESS)
+}
+
+/// `vkDestroySwapchainKHR`
+pub unsafe fn destroy(v: &Vulkan, a: &Arguments) -> u64 {
+    // The list is free while the thread ends.
+    let gone = v.swapchains.lock().remove(&a.wide(1));
+    drop(gone);
+    0
+}
+
+fn find(v: &Vulkan, number: u64) -> Option<Arc<Swapchain>> {
+    v.swapchains.lock().get(&number).cloned()
+}
+
+/// `vkGetSwapchainImagesKHR`
+pub unsafe fn images(v: &Vulkan, a: &Arguments) -> u64 {
+    let Some(swapchain) = find(v, a.wide(1)) else { return result(vk::Result::ERROR_SURFACE_LOST_KHR) };
+    let all: Vec<_> = swapchain.own.pictures.iter().map(|p| p.image).collect();
+    // SAFETY: the app gives both addresses.
+    result(unsafe { lists::give(&all, a.address(2), a.address(3)) })
+}
+
+/// # Safety
+///
+/// `to` has room for a number, and the other objects are those of the app.
+unsafe fn take(
+    v: &Vulkan,
+    number: u64,
+    nanos: u64,
+    semaphore: vk::Semaphore,
+    fence: vk::Fence,
+    to: *mut u32,
+) -> u64 {
+    let Some(swapchain) = find(v, number) else { return result(vk::Result::ERROR_SURFACE_LOST_KHR) };
+    let own = &swapchain.own;
+    let taken = own.next(nanos).and_then(|index| own.tell(semaphore, fence).map(|()| index));
+    match taken {
+        Ok(index) => {
+            // SAFETY: by the promise of the caller.
+            unsafe { to.write(index) };
+            result(vk::Result::SUCCESS)
+        }
+        Err(e) => result(e),
+    }
+}
+
+/// `vkAcquireNextImageKHR`
+pub unsafe fn acquire(v: &Vulkan, a: &Arguments) -> u64 {
+    // SAFETY: the app gives the objects and the address.
+    unsafe { take(v, a.wide(1), a.wide(2), handle(a.wide(3)), handle(a.wide(4)), a.address(5)) }
+}
+
+/// `vkAcquireNextImage2KHR`
+pub unsafe fn acquire_with_group(v: &Vulkan, a: &Arguments) -> u64 {
+    // SAFETY: as above.
+    unsafe {
+        let info = &*a.address::<vk::AcquireNextImageInfoKHR<'_>>(1);
+        let number = vk::Handle::as_raw(info.swapchain);
+        take(v, number, info.timeout, info.semaphore, info.fence, a.address(2))
+    }
+}
+
+/// `vkQueuePresentKHR`
+pub unsafe fn present(v: &Vulkan, a: &Arguments) -> u64 {
+    // SAFETY: the app gives the structure with its lists, which stay during the call.
+    let (info, swapchains, indices, mut waits) = unsafe {
+        let info = &*a.address::<vk::PresentInfoKHR<'_>>(1);
+        let count = info.swapchain_count;
+        let waits = lists::read(info.p_wait_semaphores, info.wait_semaphore_count);
+        (info, lists::read(info.p_swapchains, count), lists::read(info.p_image_indices, count), waits)
+    };
+    let queue = v.queues.lock().get(&handle(a.wide(0))).cloned();
+    let Some(queue) = queue else { return result(vk::Result::ERROR_DEVICE_LOST) };
+    let mut all = vk::Result::SUCCESS;
+    let mut paced = None;
+    for (i, (swapchain, index)) in swapchains.iter().zip(indices).enumerate() {
+        let shown = match find(v, vk::Handle::as_raw(*swapchain)) {
+            // The first copy waits for the work of the app.
+            Some(s) => s.own.copy(&queue, *index, std::mem::take(&mut waits)).map(|()| {
+                if let Some(jobs) = &*s.jobs.lock() {
+                    let _ = jobs.send(*index);
+                }
+                paced = Some(s.clone()).filter(|s| s.own.is_paced);
+            }),
+            None => Err(vk::Result::ERROR_SURFACE_LOST_KHR),
+        };
+        let one = shown.err().unwrap_or(vk::Result::SUCCESS);
+        if !info.p_results.is_null() {
+            // SAFETY: the app gives room for the result of each swapchain.
+            unsafe { info.p_results.add(i).write(one) };
+        }
+        if one != vk::Result::SUCCESS {
+            all = one;
+        }
+    }
+    if let Some(swapchain) = paced {
+        swapchain.own.window.pace();
+    }
+    result(all)
+}

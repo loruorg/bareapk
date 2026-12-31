@@ -84,6 +84,8 @@ pub(crate) struct Session {
     retired: AtomicBool,
     updater: OnceLock<Box<dyn Updater>>,
     trial: OnceLock<Trial>,
+    /// The version of Vulkan that apps get, once somebody has asked.
+    vulkan: OnceLock<Option<u32>>,
 }
 
 /// The permissions of the shell that a test has taken for its process.
@@ -171,6 +173,17 @@ impl Session {
             retired: AtomicBool::new(false),
             updater: OnceLock::new(),
             trial: OnceLock::new(),
+            vulkan: OnceLock::new(),
+        })
+    }
+
+    /// The version of Vulkan of the graphics card, for an app that can use it.
+    pub fn vulkan(&self) -> Option<u32> {
+        *self.vulkan.get_or_init(|| {
+            #[cfg(feature = "code")]
+            return crate::guest::vulkan_version(self);
+            #[cfg(not(feature = "code"))]
+            None
         })
     }
 

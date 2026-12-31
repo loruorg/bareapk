@@ -22,6 +22,7 @@ mod media;
 mod misc;
 mod sound;
 mod vulkan;
+pub(crate) use vulkan::version as vulkan_version;
 pub(crate) mod window;
 mod worker;
 
@@ -210,7 +211,6 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let android = window::register(android);
     let native_window = buffer::register(window::register(library("libnativewindow.so")));
     let graphics = graphics::register(library("libjnigraphics.so"));
-    let vulkan = vulkan::register(library("libvulkan.so"));
     let streams = sound::aaudio::register(library("libaaudio.so"));
     let objects = sound::opensl::register(library("libOpenSLES.so"));
     let media = media::register(library("libmediandk.so"));
@@ -219,7 +219,6 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         android,
         native_window,
         graphics,
-        vulkan,
         streams,
         objects,
         media,
@@ -231,10 +230,11 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         absent::helper(library("libnativehelper.so")),
         absent::objects(library("libOpenMAXAL.so")),
     ];
+    let vulkan = vulkan::library(vm, &guest);
     let egl = HostLibrary::new("libEGL.so").rest(crate::gl::egl_function(vm));
     let gl = ["libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so"];
     let gl = gl.map(|name| HostLibrary::new(name).rest(crate::gl::gl_function(vm)));
-    all.into_iter().map(|l| l.library).chain([egl]).chain(gl).collect()
+    all.into_iter().map(|l| l.library).chain([egl, vulkan]).chain(gl).collect()
 }
 
 /// `-1` as C code has it.

@@ -61,14 +61,33 @@ const FEATURES: [&str; 22] = [
     "android.software.webview",
 ];
 
-pub(crate) fn features() -> impl Iterator<Item = &'static str> {
-    FEATURES.into_iter().filter(|name| cfg!(feature = "pages") || *name != "android.software.webview")
+/// The features of the device with their versions. Most have none, which is 0.
+pub(crate) fn features(session: &Session) -> impl Iterator<Item = (&'static str, i32)> {
+    let has = |name: &&str| cfg!(feature = "pages") || *name != "android.software.webview";
+    let plain = FEATURES.into_iter().filter(has).map(|name| (name, 0));
+    plain.chain(vulkan_features(session.vulkan()))
 }
 
-pub(crate) fn has_feature(name: &str) -> bool {
-    features().any(|own| own == name)
+/// What a card with this version of Vulkan can do. A device without it has none of the three.
+fn vulkan_features(version: Option<u32>) -> impl Iterator<Item = (&'static str, i32)> {
+    let all = |version: u32| {
+        [(VULKAN_VERSION, version as i32), (VULKAN_LEVEL, 1), ("android.hardware.vulkan.compute", 0)]
+    };
+    version.map(all).into_iter().flatten()
 }
 
+fn has_feature(session: &Session, name: &str, version: i32) -> bool {
+    // Only a question about Vulkan opens the driver of the card.
+    if name.starts_with("android.hardware.vulkan.") {
+        return vulkan_features(session.vulkan()).any(|(own, has)| own == name && has >= version);
+    }
+    let is_there = cfg!(feature = "pages") || name != "android.software.webview";
+    version <= 0 && is_there && FEATURES.contains(&name)
+}
+
+const VULKAN_VERSION: &str = "android.hardware.vulkan.version";
+/// 1 is a card with all that Android names for large engines, such as pictures of blocks and eight targets.
+const VULKAN_LEVEL: &str = "android.hardware.vulkan.level";
 /// OpenGL ES 3.2.
 const GL_ES: i32 = 0x3_0002;
 
@@ -415,15 +434,15 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
-        let names = features().map(Some).chain(gl);
-        let list = java::list(env, names, |name| {
-            info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
+        let all = features(&self.session).map(|(name, version)| (Some(name), version));
+        let list = java::list(env, all.chain(gl.map(|name| (name, 0))), |(name, version)| {
+            info::feature(env, name, version, if name.is_none() { GL_ES } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }
 
     fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        version <= 0 && has_feature(&name)
+        has_feature(&self.session, &name, version)
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {

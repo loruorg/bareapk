@@ -513,6 +513,7 @@ dependencies = [
  "bareapk-shell",
  "bareapk-sql",
  "bareapk-vm",
+ "bareapk-vulkan",
  "bareapk-web",
  "base64 0.22.1",
  "bytemuck",
@@ -742,6 +743,14 @@ dependencies = [
  "windows-sys 0.61.2",
  "x25519-dalek",
  "zlib-rs",
+]
+
+[[package]]
+name = "bareapk-vulkan"
+version = "0.1.2"
+dependencies = [
+ "ash",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
