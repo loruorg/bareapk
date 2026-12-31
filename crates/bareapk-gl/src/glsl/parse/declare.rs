@@ -10,10 +10,11 @@ use crate::glsl::tree::{
     Direction, Expr, ExprKind, Function, FunctionId, Interpolation, Layout, Packing, Statement, Storage,
     VariableId,
 };
-use crate::glsl::types::{Member, Scalar, Struct, Type};
+use crate::glsl::types::{Member, Precision, Scalar, Struct, Type};
+use crate::limits;
 
 /// An array with more elements is an error of the shader, or an attack.
-const LARGEST_ARRAY: u32 = 1 << 16;
+const LARGEST_ARRAY: u32 = 1 << 20;
 const LARGEST_TYPE: usize = 1 << 20;
 
 impl Parser {
@@ -25,7 +26,9 @@ impl Parser {
         if self.word() == "precision" {
             return self.precision();
         }
-        if self.word() == "invariant" && self.redeclares()? {
+        if (self.word() == "invariant" || (self.word() == "precise" && self.has_precise()))
+            && self.redeclares()?
+        {
             return Ok(());
         }
         let q = self.qualifiers(false)?;
@@ -37,7 +40,7 @@ impl Parser {
         if blocks && self.version >= 300 && self.is_at(1, "{") && !self.word().is_empty() {
             return self.block(q);
         }
-        let ty = self.type_specifier(q.precision)?;
+        let ty = self.type_specifier(q.precision != Precision::None)?;
         if self.take(";") {
             return Ok(());
         }
@@ -50,7 +53,8 @@ impl Parser {
     /// `precision mediump float;`
     pub(super) fn precision(&mut self) -> Parsed<()> {
         self.at += 1;
-        if !matches!(self.word(), "highp" | "mediump" | "lowp") {
+        let precision = Precision::from_word(self.word());
+        if precision == Precision::None {
             return self.fail("a precision is missing: highp, mediump or lowp");
         }
         self.at += 1;
@@ -64,17 +68,18 @@ impl Parser {
         }
         self.at += 1;
         if let Some(own) = self.precisions.last_mut() {
-            own.insert(word);
+            own.insert(word, precision);
         }
         self.expect(";")
     }
 
-    /// `invariant gl_Position;` and the like, for variables that exist already.
+    /// `invariant gl_Position;` and the like, for variables that exist already. All calculations are `precise` as they are.
     fn redeclares(&mut self) -> Parsed<bool> {
         let is_name = self.is_at(2, ";") || self.is_at(2, ",");
         if !is_name {
             return Ok(false);
         }
+        let invariant = self.word() == "invariant";
         self.at += 1;
         loop {
             let name = self.word().to_owned();
@@ -86,10 +91,10 @@ impl Parser {
             let variable = &mut self.variables[id as usize];
             let fits = variable.storage == Storage::Out
                 || (variable.storage == Storage::In && self.version < 300 && self.stage == Stage::Fragment);
-            if !fits {
+            if invariant && !fits {
                 return self.fail(format!("'{name}' is no output, so it cannot be invariant"));
             }
-            variable.layout.invariant = true;
+            variable.layout.invariant |= invariant;
             self.at += 1;
             if !self.take(",") {
                 break;
@@ -130,6 +135,17 @@ impl Parser {
                 && !self.extensions.iter().any(|e| e.starts_with("GL_OES_EGL_image_external"))
             {
                 return self.fail("samplerExternalOES needs the extension GL_OES_EGL_image_external");
+            }
+            // Version 3.20 has these types. The extensions that gave them to version 3.10 have to be named.
+            let late = [
+                ("MSArray", "texture_storage_multisample_2d_array"),
+                ("CubeArray", "texture_cube_map_array"),
+                ("Buffer", "texture_buffer"),
+            ];
+            if let Some((_, name)) = late.iter().find(|(part, _)| self.version < 320 && word.contains(part))
+                && !self.scope().has_either(name)
+            {
+                return self.fail(format!("{word} needs the extension GL_EXT_{name} or GL_OES_{name}"));
             }
             if !precise {
                 self.check_precision(&ty)?;
@@ -209,6 +225,13 @@ impl Parser {
                 if q.storage.is_some() && q.storage != of_block.storage {
                     return self.fail("a member lives in another place than its block");
                 }
+                if q.layout.invariant && of_block.storage != Some(Storage::Out) {
+                    return self.fail("only a member of a block of outputs can be invariant");
+                }
+                let shared = matches!(of_block.storage, Some(Storage::Uniform | Storage::Buffer));
+                if shared && q.layout.location.is_some() {
+                    return self.fail("a member of a block of uniforms or a storage buffer has no location");
+                }
                 // One block has one kind of access here. A member that says more is the exception.
                 of_block.layout.coherent |= q.layout.coherent;
                 if q.interpolation {
@@ -221,7 +244,7 @@ impl Parser {
             if self.is("struct") || self.word() == "struct" {
                 return self.fail("a structure cannot be made inside of another one");
             }
-            let ty = self.type_specifier(q.precision)?;
+            let ty = self.type_specifier(q.precision != Precision::None)?;
             if ty == Type::Void || (of_block.is_some() && ty.is_opaque()) {
                 return self.fail(format!("a member cannot have the type {ty}"));
             }
@@ -247,7 +270,9 @@ impl Parser {
                     return self.fail("only the last member of a storage buffer can have no size");
                 }
                 let row_major = q.row_major.unwrap_or(row_major);
-                out.push(Member { name, ty, row_major, offset: q.layout.offset });
+                let precision = self.precision_of(&ty, q.precision).unwrap_or_default();
+                let Layout { offset, location, .. } = q.layout;
+                out.push(Member { name, ty, row_major, offset, location, precision });
                 if !self.take(",") {
                     break;
                 }
@@ -293,6 +318,9 @@ impl Parser {
         };
         self.expect(";")?;
         let storage = q.storage.unwrap_or(Storage::Uniform);
+        if q.layout.packing == Packing::Std430 && storage != Storage::Buffer {
+            return self.fail("only a storage buffer can be std430");
+        }
         let again = self
             .variables
             .iter()
@@ -306,7 +334,22 @@ impl Parser {
                 return self.fail("a block of uniforms cannot be invariant");
             }
         }
+        if let Some(first) = q.layout.binding {
+            let most = if storage == Storage::Buffer {
+                limits::STORAGE_BUFFER_BINDINGS
+            } else {
+                limits::UNIFORM_BUFFER_BINDINGS
+            };
+            if first.saturating_add(ty.innermost().1.max(1) - 1) as usize >= most {
+                return self.fail(format!("the binding {first} is too large"));
+            }
+        }
         let ty = self.sized_input(ty, storage, q.layout.patch);
+        if io {
+            self.check_corners(&ty, storage, q.layout.patch)?;
+        } else if matches!(&ty, Type::Array(of, _) if of.is_array()) {
+            return self.fail("an array of blocks has one size only");
+        }
         let id = self.add_variable(instance.clone(), ty.clone(), storage, q.layout);
         self.variables[id as usize].block = Some(name);
         if !instance.is_empty() {
@@ -406,13 +449,16 @@ impl Parser {
                 return self.fail(format!("'{name}' has the type {ty}, but its value has {}", value.ty));
             }
         }
-        let varies = storage == Storage::Out || (storage == Storage::In && self.stage != Stage::Vertex);
+        // Version 1.00 wants the word on both sides, and later ones only where the variable is written.
+        let reads = storage == Storage::In && self.stage != Stage::Vertex && self.version < 300;
+        let varies = storage == Storage::Out || reads;
         if q.layout.invariant && !varies {
             return self.fail(format!("'{name}' goes to no other shader, so it cannot be invariant"));
         }
         self.check_variable(&ty, storage, q, value.is_some())?;
         self.refuse_own_names(&name)?;
-        let id = self.add_variable(name.clone(), ty, storage, q.layout.clone());
+        let precision = self.precision_of(&ty, q.precision).unwrap_or_default();
+        let id = self.add_variable(name.clone(), ty, storage, Layout { precision, ..q.layout.clone() });
         self.name(&name, Symbol::Variable(id))?;
         let Some(value) = value else {
             return Ok(local.then_some(Statement::Declare(id, None)));
@@ -485,6 +531,9 @@ impl Parser {
         if layout.location.is_some() && !matches!(storage, Storage::Uniform | Storage::In | Storage::Out) {
             return self.fail("this variable cannot have a location");
         }
+        if layout.location.is_some() && *ty.innermost().0 == Type::AtomicCounter {
+            return self.fail("a counter cannot have a location");
+        }
         if layout.location.is_some() && storage == Storage::Uniform && self.version < 310 {
             return self.fail("the location of a uniform needs version 3.10");
         }
@@ -502,13 +551,41 @@ impl Parser {
         {
             return self.fail("an image needs a format such as layout(rgba8), or writeonly");
         }
-        if layout.binding.is_some() && !(ty.is_opaque() && storage == Storage::Uniform) {
-            return self.fail("this variable cannot have a binding");
+        if let Some(first) = layout.binding {
+            let (inner, count) = ty.innermost();
+            let (last, most) = match inner {
+                _ if storage != Storage::Uniform => return self.fail("this variable cannot have a binding"),
+                Type::Sampler(_) => (first.saturating_add(count - 1), limits::COMBINED_TEXTURE_UNITS),
+                Type::Image(_) => (first.saturating_add(count - 1), limits::IMAGE_UNITS),
+                Type::AtomicCounter => (first, limits::ATOMIC_BUFFER_BINDINGS),
+                _ => return self.fail("this variable cannot have a binding"),
+            };
+            if last as usize >= most {
+                return self.fail(format!("the binding {last} is too large"));
+            }
         }
         if matches!(storage, Storage::In | Storage::Out) {
             self.check_interface(ty, storage, layout)?;
         }
         Ok(())
+    }
+
+    /// Between some stages, each variable has one value for each corner of a primitive.
+    fn check_corners(&self, ty: &Type, storage: Storage, patch: bool) -> Parsed<()> {
+        let corners = match (self.stage, storage) {
+            _ if patch => return Ok(()),
+            (Stage::Geometry, Storage::In) => self.geometry.input.map(|p| p.corners()),
+            (Stage::TessControl | Stage::TessEvaluation, Storage::In) => Some(limits::PATCH_VERTICES as u32),
+            (Stage::TessControl, Storage::Out) => self.tessellation.vertices,
+            _ => return Ok(()),
+        };
+        match (ty, corners) {
+            (Type::Array(_, Some(own)), Some(corners)) if *own != corners => {
+                self.fail(format!("an array with one value for each corner has {corners} elements here"))
+            }
+            (Type::Array(..), _) => Ok(()),
+            _ => self.fail("this variable needs one value for each corner, so it must be an array"),
+        }
     }
 
     fn check_interface(&self, ty: &Type, storage: Storage, layout: &Layout) -> Parsed<()> {
@@ -520,6 +597,7 @@ impl Parser {
         if has(&is(Scalar::Bool)) {
             return self.fail("inputs and outputs cannot be bool");
         }
+        self.check_corners(ty, storage, layout.patch)?;
         let whole = has(&is(Scalar::Int)) || has(&is(Scalar::Uint));
         let (inner, _) = ty.innermost();
         let is_matrix = inner.shape().is_some_and(|s| s.is_matrix());
@@ -546,7 +624,7 @@ impl Parser {
             }
             return Ok(());
         }
-        if self.version < 310
+        if (self.version < 310 || layout.patch)
             && let Type::Struct(s) = inner
             && (ty.is_array() || s.members.iter().any(|m| m.ty.is_array() || matches!(m.ty, Type::Struct(_))))
         {
@@ -667,7 +745,7 @@ impl Parser {
             if q.storage.is_some() || q.interpolation {
                 return self.fail("a parameter has only a direction before its type");
             }
-            let ty = self.type_specifier(q.precision)?;
+            let ty = self.type_specifier(q.precision != Precision::None)?;
             let named = !self.is(",") && !self.is(")");
             let name: Arc<str> = if named { self.new_name()? } else { "".into() };
             let ty = self.array_sizes(ty)?;

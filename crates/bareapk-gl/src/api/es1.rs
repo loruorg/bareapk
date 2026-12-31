@@ -375,9 +375,12 @@ pub const FUNCTIONS: &[Function] = &[
             gl::COLOR_ARRAY_POINTER => gl::COLOR_ARRAY,
             gl::TEXTURE_COORD_ARRAY_POINTER => gl::TEXTURE_COORD_ARRAY,
             gl::POINT_SIZE_ARRAY_POINTER_OES => gl::POINT_SIZE_ARRAY_OES,
-            // Functions for messages to developers, which nobody has set.
-            gl::DEBUG_CALLBACK_FUNCTION | gl::DEBUG_CALLBACK_USER_PARAM if c.version >= 32 => {
-                a.put_address(1, 0)?;
+            gl::DEBUG_CALLBACK_FUNCTION if c.version >= 30 => {
+                a.put_address(1, c.messages.callback.0)?;
+                return Ok(0);
+            }
+            gl::DEBUG_CALLBACK_USER_PARAM if c.version >= 30 => {
+                a.put_address(1, c.messages.callback.1)?;
                 return Ok(0);
             }
             _ => return Err(gl::INVALID_ENUM.into()),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::Scope;
 use crate::glsl::Stage;
 use crate::glsl::tree::Storage;
-use crate::glsl::types::{Member, Scalar, Struct, Type};
+use crate::glsl::types::{Member, Precision, Scalar, Struct, Type};
 use crate::limits;
 
 /// Variables that have a meaning of their own.
@@ -58,6 +58,8 @@ fn block(name: &str, members: &[(&str, Type)]) -> Type {
         ty: ty.clone(),
         row_major: false,
         offset: None,
+        location: None,
+        precision: Precision::None,
     });
     Type::Struct(Arc::new(Struct { name: name.into(), members: members.collect(), id: OWN }))
 }
@@ -136,7 +138,9 @@ pub fn variable(name: &str, scope: &Scope<'_>) -> Option<(Type, Storage, Variabl
             "gl_InvocationID" => (Type::INT, In, V::InvocationId),
             "gl_TessLevelOuter" => (Type::array(Type::FLOAT, 4), Out, V::TessLevelOuter),
             "gl_TessLevelInner" => (Type::array(Type::FLOAT, 2), Out, V::TessLevelInner),
-            "gl_BoundingBox" => (Type::array(float(4), 2), Out, V::BoundingBox),
+            "gl_BoundingBox" | "gl_BoundingBoxEXT" | "gl_BoundingBoxOES" => {
+                (Type::array(float(4), 2), Out, V::BoundingBox)
+            }
             _ => return None,
         },
         Stage::TessEvaluation => match name {

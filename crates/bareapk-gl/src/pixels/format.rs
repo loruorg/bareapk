@@ -203,6 +203,18 @@ pub struct Internal {
     pub renderable: bool,
 }
 
+impl Internal {
+    /// Its colors or depths are floating point numbers.
+    pub fn is_float(&self) -> bool {
+        use Format as F;
+        matches!(
+            self.format,
+            F::R16Float | F::Rg16Float | F::Rgba16Float | F::R32Float | F::Rg32Float | F::Rgba32Float
+        ) || matches!(self.format, F::Rg11b10Float | F::Rgb9e5)
+            || matches!(self.name, gl::DEPTH_COMPONENT32F | gl::DEPTH32F_STENCIL8)
+    }
+}
+
 const fn internal(name: u32, base: Base, format: Format, bits: [u8; 6], renderable: bool) -> Internal {
     Internal { name, base, format, srgb: matches!(format, Format::Srgba8), bits, renderable }
 }

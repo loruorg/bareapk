@@ -89,9 +89,10 @@ fn letters(method: &Method) -> impl Iterator<Item = u8> + '_ {
     (!method.is_static()).then_some(b'L').into_iter().chain(method.shorty()[1..].iter().copied())
 }
 
-/// The value of an argument for a register. riscv64 wants integers with their sign.
+/// A value of one word for a register. riscv64 wants integers with their sign. In its registers for floating point numbers, a
+/// `float` has ones above it, and everything else counts as no number.
 fn extend(letter: u8, word: u32) -> u64 {
-    if letter == b'F' { word.into() } else { word as i32 as i64 as u64 }
+    if letter == b'F' { u64::from(u32::MAX) << 32 | u64::from(word) } else { word as i32 as i64 as u64 }
 }
 
 /// Runs `$f::<N>` with the smallest `N` that is enough for `$count` words. Its arrays are on the stack, where the collector
@@ -199,7 +200,8 @@ unsafe fn run_with<const N: usize>(
     // The way from machine code to the interpreter is long, so these calls count more than others.
     env.fuel.set(env.fuel.get().saturating_sub(16));
     // The exception stays pending, and machine code looks there.
-    env.invoke_raw(method, &words[..count]).unwrap_or(0)
+    let raw = env.invoke_raw(method, &words[..count]).unwrap_or(0);
+    if method.shorty()[0] == b'F' { extend(b'F', raw as u32) } else { raw }
 }
 
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
@@ -218,6 +220,28 @@ mod tests {
             assert_eq!([h, i, j, k, l, m, n, o], [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, -7.5]);
             -0.125
         }
+    }
+
+    machine_fn! {
+        fn add(env: usize, method: usize, a: f32, b: f64, c: f32) -> f64 {
+            assert_eq!((env, method), (0x1234, 0x5678));
+            f64::from(a) + b + f64::from(c)
+        }
+    }
+
+    #[test]
+    fn numbers_of_one_word_reach_machine_code() {
+        let mut registers = Registers { integers: [0; INTEGERS], floats: [0; FLOATS] };
+        registers.floats[0] = extend(b'F', 1.5f32.to_bits());
+        registers.floats[1] = 0.25f64.to_bits();
+        registers.floats[2] = extend(b'F', (-8.0f32).to_bits());
+        // SAFETY: the bridge only passes the first two on, so numbers can stand for them. The others fit the function.
+        let raw = unsafe {
+            let enter = std::mem::transmute::<*const (), Enter>(enter as *const ());
+            enter(0x1234, 0x5678, &registers, std::ptr::null(), 0, add as *const u8)
+        };
+        assert_eq!(raw.float, -6.25);
+        assert_eq!(extend(b'I', -5i32 as u32), -5i64 as u64);
     }
 
     #[test]

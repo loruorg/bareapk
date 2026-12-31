@@ -10,8 +10,9 @@
 //!
 //! All are complete copies. So it does not matter for the result which of them runs a round.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
+use crate::Map;
 use crate::flow::{Block, Kind};
 use crate::plan::{Body, Target};
 
@@ -93,7 +94,7 @@ fn dominates(up: &[usize], a: usize, mut b: usize) -> bool {
 /// The loops without another one inside.
 fn innermost(body: &Body, up: &[usize]) -> Vec<Loop> {
     let flow = &body.flow;
-    let mut ends: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut ends: Map<usize, Vec<usize>> = Map::default();
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); flow.blocks.len()];
     for b in flow.order() {
         for to in flow.followers(b) {
@@ -174,7 +175,7 @@ fn counted(body: &Body, l: &Loop, up: &[usize]) -> Option<Main> {
     // Blocks that each round goes through.
     let always: Vec<usize> =
         l.blocks.iter().copied().filter(|b| l.ends.iter().all(|e| dominates(up, *b, *e))).collect();
-    let mut written: HashMap<u16, usize> = HashMap::new();
+    let mut written: Map<u16, usize> = Map::default();
     for n in l.blocks.iter().flat_map(|b| flow.blocks[*b].insns.clone()) {
         for r in body.facts.written(n) {
             *written.entry(r).or_default() += 1;
@@ -200,10 +201,10 @@ fn counted(body: &Body, l: &Loop, up: &[usize]) -> Option<Main> {
 
 /// Appends a copy of the blocks of a loop. Jumps back to the head go to `again`. The result has the new place of each block
 /// and of each instruction.
-fn append(body: &mut Body, l: &Loop, again: Option<usize>) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
+fn append(body: &mut Body, l: &Loop, again: Option<usize>) -> (Map<usize, usize>, Map<usize, usize>) {
     let first = body.flow.blocks.len();
-    let places: HashMap<usize, usize> = l.blocks.iter().enumerate().map(|(n, b)| (*b, first + n)).collect();
-    let mut insns = HashMap::new();
+    let places: Map<usize, usize> = l.blocks.iter().enumerate().map(|(n, b)| (*b, first + n)).collect();
+    let mut insns = Map::default();
     for b in &l.blocks {
         let old = &body.flow.blocks[*b];
         let (range, is_cold) = (old.insns.clone(), old.is_cold);

@@ -80,8 +80,25 @@ pub fn make_kept(
 ) -> Result<Made, Refused> {
     let mut listed = profile::read(env, find, notes);
     listed.methods.retain(|m| m.has_fixed_place());
+    // If the file gets full, it has the code that runs often.
+    listed.methods.sort_by_key(|m| !listed.seen.contains_key(&m.number()));
     prepare_for(env, &listed.methods, Extent::Much);
     make_with(env, Part::App, &listed.methods, listed.seen, 1, path, key)
+}
+
+/// The units have their places before there is code, so a method without code keeps its own.
+fn empty(method: &'static Method) -> Piece {
+    Piece {
+        method,
+        bytes: Vec::new(),
+        inlined: Vec::new(),
+        calls: Vec::new(),
+        links: Vec::new(),
+        probes: Vec::new(),
+        counter: 0,
+        seen: None,
+        names: Vec::new(),
+    }
 }
 
 /// The same as [`make`] with what earlier code of the methods has seen.
@@ -97,17 +114,19 @@ fn make_with(
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let cells = Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect());
-    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds, false)?.with_seen(seen);
+    // An app runs most of its methods only while it starts. Quick code is enough for all about which nobody knows more.
+    let is_quick = part == Part::App;
+    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds, is_quick)?.with_seen(seen);
     let seen = shared.all_seen();
     // In an order that is the same in each run.
     let noted = |m: &Method| {
-        let calls = seen.get(&m.number()).into_iter().flat_map(|f| f.iter());
+        let calls = seen.get(&m.number())?.iter();
         let numbers = |c: &[&'static Class]| c.iter().map(|c| c.number()).collect::<Vec<_>>();
         let mut all: Vec<_> = calls.map(|(path, classes)| (path.clone(), numbers(classes))).collect();
         all.sort_unstable();
-        all
+        Some(all)
     };
-    let next = AtomicUsize::new(0);
+    let (next, size) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let done: Mutex<Vec<(usize, Piece, Option<Refused>)>> = Mutex::default();
     let vm: &Arc<Vm> = env.vm();
     let work = || {
@@ -115,29 +134,23 @@ fn make_with(
             Some(next.fetch_add(1, Relaxed)).and_then(|n| Some((n, *methods.get(n)?)))
         {
             let mut context = Context::new();
+            if size.load(Relaxed) > part.most_code() {
+                let full = Refused::Failed("the file is full".into());
+                lock(&done).push((n, empty(method), Some(full)));
+                continue;
+            }
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 shared.translate(vm, method, None, part.unit_number(n), &mut context)
             }));
-            // The units have their places already, so a method without code keeps its own.
-            let empty = || Piece {
-                method,
-                bytes: Vec::new(),
-                inlined: Vec::new(),
-                calls: Vec::new(),
-                links: Vec::new(),
-                probes: Vec::new(),
-                counter: 0,
-                seen: Vec::new(),
-                names: Vec::new(),
-            };
             let (piece, refused) = match made {
                 Ok(Ok(m)) => {
                     let Translated { bytes, inlined, calls, links, probes, counter, names } = m;
                     let seen = noted(method);
+                    size.fetch_add(bytes.len(), Relaxed);
                     (Piece { method, bytes, inlined, calls, links, probes, counter, seen, names }, None)
                 }
-                Ok(Err(e)) => (empty(), Some(e)),
-                Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),
+                Ok(Err(e)) => (empty(method), Some(e)),
+                Err(_) => (empty(method), Some(Refused::Failed("the compiler panicked".into()))),
             };
             lock(&done).push((n, piece, refused));
         }

@@ -168,6 +168,8 @@ pub struct Raster {
     pub alpha_to_coverage: bool,
     /// Samples that are written.
     pub sample_mask: u32,
+    /// The fragment shader runs for each sample, as if it had asked for its number.
+    pub each_sample: bool,
     /// Only the outputs of the vertices are wanted.
     pub discard: bool,
 }
@@ -185,6 +187,7 @@ impl Default for Raster {
             offset: None,
             alpha_to_coverage: false,
             sample_mask: u32::MAX,
+            each_sample: false,
             discard: false,
         }
     }

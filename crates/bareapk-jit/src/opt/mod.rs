@@ -9,26 +9,26 @@ pub mod proof;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::hash::Hash;
 
 use cranelift_codegen::dominator_tree::DominatorTree;
 use cranelift_codegen::flowgraph::ControlFlowGraph;
 use cranelift_codegen::ir::{Block, Function, Inst, InstructionData, Opcode, Type, Value};
 
+use crate::Map;
 use crate::translate::region;
 use memory::{Effect, Version, Versions, effect, flags_of, region_of};
 use proof::Facts;
 
 /// A map that forgets what was added since a mark.
 struct Scoped<K, V> {
-    map: HashMap<K, V>,
+    map: Map<K, V>,
     log: Vec<(K, Option<V>)>,
 }
 
 impl<K: Hash + Eq + Clone, V> Scoped<K, V> {
     fn new() -> Self {
-        Scoped { map: HashMap::new(), log: Vec::new() }
+        Scoped { map: Map::default(), log: Vec::new() }
     }
 
     fn get(&self, key: &K) -> Option<&V> {

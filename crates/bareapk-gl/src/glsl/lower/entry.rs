@@ -23,13 +23,15 @@ struct Outputs {
     values: Vec<H>,
 }
 
-pub(super) fn location(slot: &Slot) -> Binding {
+/// `each` puts numbers that are mixed at the place of the sample, whatever the shader says.
+pub(super) fn location(slot: &Slot, each: bool) -> Binding {
     let interpolation = match slot.interpolation {
         Interpolation::Smooth => naga::Interpolation::Perspective,
         Interpolation::Flat => naga::Interpolation::Flat,
     };
     let sampling = match (slot.interpolation, slot.sampling) {
         (Interpolation::Flat, _) => naga::Sampling::First,
+        _ if each => naga::Sampling::Sample,
         (_, Sampling::Center) => naga::Sampling::Center,
         (_, Sampling::Centroid) => naga::Sampling::Centroid,
         (_, Sampling::Sample) => naga::Sampling::Sample,
@@ -80,7 +82,8 @@ impl<'a> Builder<'a> {
         self.module.entry_points.push(EntryPoint {
             name: "main".into(),
             stage,
-            early_depth_test: shader.early_tests.then_some(naga::EarlyDepthTest::Force),
+            early_depth_test: (shader.early_tests && !self.options.no_early_tests)
+                .then_some(naga::EarlyDepthTest::Force),
             workgroup_size,
             workgroup_size_overrides: None,
             function,
@@ -113,6 +116,10 @@ impl Writer<'_, '_> {
 
     fn inputs(&mut self) -> Lowered<()> {
         let shader = self.m.shader;
+        if self.m.options.each_sample && shader.stage == Stage::Fragment {
+            // Who asks for the number of the sample gets a run for each one.
+            self.builtin_argument(BuiltIn::SampleIndex, Shape::vector(Scalar::Uint, 1));
+        }
         // Several inputs can share a location.
         let mut arguments: Vec<Option<H>> = vec![None; 64];
         let all = shader.variables.iter().enumerate().filter(|(_, v)| v.used && v.storage == Storage::In);
@@ -140,7 +147,8 @@ impl Writer<'_, '_> {
                             if arguments[at].is_none() {
                                 let rows = width(&varyings, slot.location);
                                 let ty = self.m.ty(&Type::vector(slot.scalar, rows));
-                                arguments[at] = Some(self.argument(ty, location(slot)));
+                                arguments[at] =
+                                    Some(self.argument(ty, location(slot, self.m.options.each_sample)));
                             }
                         }
                         self.gather_slots(&v.ty, &mut slots.iter(), &varyings, &arguments)?
@@ -252,7 +260,7 @@ impl Writer<'_, '_> {
                     return Ok(self.constant(&Type::Value(shape), &[0.5f32.to_bits(); 2]));
                 }
                 let ty = self.m.ty(&Type::Value(shape));
-                return Ok(self.argument(ty, location(&point_slot())));
+                return Ok(self.argument(ty, location(&point_slot(), self.m.options.each_sample)));
             }
             Known::NumWorkGroups => return Ok(self.builtin_argument(BuiltIn::NumWorkGroups, uint3)),
             Known::WorkGroupId => return Ok(self.builtin_argument(BuiltIn::WorkGroupId, uint3)),
@@ -263,9 +271,14 @@ impl Writer<'_, '_> {
             }
             Known::HelperInvocation => return Ok(self.constant(&Type::BOOL, &[0])),
             Known::SamplePosition => {
-                return Ok(self.constant(&Type::vector(Scalar::Float, 2), &[0.5f32.to_bits(); 2]));
+                let index = self.builtin_argument(BuiltIn::SampleIndex, one(Scalar::Uint));
+                let index = self.convert(index, naga::Scalar::I32);
+                return self.place_of_sample(index);
             }
-            Known::Layer => return Ok(self.int(0)),
+            Known::Layer => {
+                let number = Memory::driver(driver::LAYER, Type::INT);
+                return self.load_spot(&Spot::Memory(number), &Type::INT);
+            }
             Known::SampleMaskIn => {
                 let mask = self.builtin_argument(BuiltIn::SampleMask, one(Scalar::Uint));
                 let mask = self.convert(mask, naga::Scalar::I32);
@@ -372,7 +385,12 @@ impl Writer<'_, '_> {
         self.varying_outputs(out)?;
         if let Some(corner) = corner {
             let slot = point_slot();
-            self.add_output(out, &Type::vector(Scalar::Float, 2), corner, location(&slot));
+            self.add_output(
+                out,
+                &Type::vector(Scalar::Float, 2),
+                corner,
+                location(&slot, self.m.options.each_sample),
+            );
         }
         Ok(())
     }
@@ -450,7 +468,7 @@ impl Writer<'_, '_> {
                 });
             }
             let value = self.compose(shape, all);
-            self.add_output(out, &Type::Value(shape), value, location(slot));
+            self.add_output(out, &Type::Value(shape), value, location(slot, self.m.options.each_sample));
         }
         Ok(())
     }

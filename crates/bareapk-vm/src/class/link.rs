@@ -452,7 +452,8 @@ fn link_methods(
         Some(s) => (0..s.vtable_len).map(|i| s.vtable_method(i)).collect(),
         None => Vec::new(),
     };
-    let inherited = table.len();
+    // The hashes of the methods behind the inherited ones. A service has hundreds, and each is looked for once.
+    let mut hashes: Vec<u32> = Vec::new();
     for m in class.virtual_methods() {
         let mut slot = None;
         if let Some(s) = class.parent() {
@@ -478,6 +479,7 @@ fn link_methods(
         }
         let slot = slot.unwrap_or_else(|| {
             table.push(m);
+            hashes.push(m.hash);
             table.len() as u32 - 1
         });
         m.vindex.store(slot, Relaxed);
@@ -494,7 +496,7 @@ fn link_methods(
                 Some(old) => {
                     Some(class.parent().map_or(0, |s| s.at_offset::<Method>(old[j]).vindex.load(Relaxed)))
                 }
-                None => find_slot(class.parent(), &table, inherited, want),
+                None => find_slot(class.parent(), &table, &hashes, want),
             };
             let now = slot.map(|s| table[s as usize]);
             let own = now.filter(|m| m.access & mflag::COPIED == 0);
@@ -514,6 +516,7 @@ fn link_methods(
                             let slot = slot.unwrap_or(table.len() as u32);
                             let copy = copy_method(vm, best, slot, conflict);
                             if slot as usize == table.len() {
+                                hashes.push(copy.hash);
                                 table.push(copy)
                             } else {
                                 table[slot as usize].note_overridden();
@@ -552,17 +555,20 @@ fn method_text(class: &Class, m: &Method) -> String {
     format!("{} of {}", m.name(), dotted(class.desc()))
 }
 
-/// The slot of the method that implements `want`, if the class has one.
+/// The slot of the method that implements `want`, if the class has one. `hashes` has those of the last methods in the table,
+/// which are not inherited.
 fn find_slot(
     superclass: Option<&'static Class>,
     table: &[&'static Method],
-    inherited: usize,
+    hashes: &[u32],
     want: &Method,
 ) -> Option<u32> {
     let fits = |m: &Method| m.access & access::PUBLIC != 0 && m.same_signature(want);
     // Newer slots win over inherited ones with the same name that this class cannot override.
-    if let Some(i) = table[inherited..].iter().rposition(|m| fits(m)) {
-        return Some((inherited + i) as u32);
+    let own = &table[table.len() - hashes.len()..];
+    let mut newest = hashes.iter().enumerate().rev().filter(|(_, hash)| **hash == want.hash);
+    if let Some((i, _)) = newest.find(|(i, _)| fits(own[*i])) {
+        return Some((table.len() - hashes.len() + i) as u32);
     }
     superclass?.slots_with(want.hash).find(|i| fits(table[*i as usize]))
 }

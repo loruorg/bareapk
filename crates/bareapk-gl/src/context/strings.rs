@@ -85,6 +85,42 @@ const EXTENSIONS: &[&str] = &[
 const EXTENSIONS_30: &[&str] =
     &["GL_OES_EGL_image_external_essl3", "GL_EXT_color_buffer_float", "GL_KHR_debug", "GL_EXT_copy_image"];
 
+/// Parts of version 3.2 under the names that they had before it. Programs ask for these names in every version.
+const EXTENSIONS_32: &[&str] = &[
+    "GL_ANDROID_extension_pack_es31a",
+    "GL_KHR_blend_equation_advanced",
+    "GL_EXT_draw_buffers_indexed",
+    "GL_EXT_draw_elements_base_vertex",
+    "GL_EXT_geometry_point_size",
+    "GL_EXT_geometry_shader",
+    "GL_EXT_gpu_shader5",
+    "GL_EXT_primitive_bounding_box",
+    "GL_EXT_shader_io_blocks",
+    "GL_EXT_tessellation_point_size",
+    "GL_EXT_tessellation_shader",
+    "GL_EXT_texture_border_clamp",
+    "GL_EXT_texture_buffer",
+    "GL_EXT_texture_cube_map_array",
+    "GL_OES_draw_buffers_indexed",
+    "GL_OES_draw_elements_base_vertex",
+    "GL_OES_geometry_point_size",
+    "GL_OES_geometry_shader",
+    "GL_OES_gpu_shader5",
+    "GL_OES_primitive_bounding_box",
+    "GL_OES_sample_shading",
+    "GL_OES_sample_variables",
+    "GL_OES_shader_image_atomic",
+    "GL_OES_shader_io_blocks",
+    "GL_OES_shader_multisample_interpolation",
+    "GL_OES_tessellation_point_size",
+    "GL_OES_tessellation_shader",
+    "GL_OES_texture_border_clamp",
+    "GL_OES_texture_buffer",
+    "GL_OES_texture_cube_map_array",
+    "GL_OES_texture_stencil8",
+    "GL_OES_texture_storage_multisample_2d_array",
+];
+
 const EXTENSIONS_ES1: &[&str] = &[
     "GL_OES_EGL_image",
     "GL_OES_EGL_image_external",
@@ -116,7 +152,8 @@ impl Context {
             return EXTENSIONS_ES1.to_vec();
         }
         let more = if self.version >= 30 { EXTENSIONS_30 } else { &[] };
-        EXTENSIONS.iter().chain(more).copied().collect()
+        let latest = if self.version >= 32 { EXTENSIONS_32 } else { &[] };
+        EXTENSIONS.iter().chain(more).chain(latest).copied().collect()
     }
 
     pub(crate) fn text(&self, what: u32) -> Gl<String> {

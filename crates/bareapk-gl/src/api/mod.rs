@@ -33,6 +33,7 @@ impl Function {
             Ok(v) => Ok(v),
             Err(Stop::Error(error)) => {
                 context.note(error);
+                context.explain(self.name, error);
                 Ok(0)
             }
             Err(fault) => Err(fault),

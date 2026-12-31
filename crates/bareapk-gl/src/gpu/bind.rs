@@ -109,12 +109,13 @@ impl Layouts {
             linked.counters.iter().for_each(|c| stages.0 |= c.stages.0);
             stores.push(storage(COUNTERS + first.binding, visible(stages), false));
         }
-        for (i, image) in linked.images.iter().enumerate() {
+        for (i, image) in linked.images.iter().enumerate().filter(|(_, image)| image.block.is_none()) {
             let wanted = if image.format == 0 { default_format(image.ty.scalar) } else { image.format };
             let Some(format) = storage_format(wanted).and_then(card_format) else { continue };
             let ty = wgpu::BindingType::StorageTexture {
                 access: match (image.readonly, image.writeonly) {
-                    (true, false) => wgpu::StorageTextureAccess::ReadOnly,
+                    // Such an image has a size only.
+                    (true, _) => wgpu::StorageTextureAccess::ReadOnly,
                     (false, true) => wgpu::StorageTextureAccess::WriteOnly,
                     _ => wgpu::StorageTextureAccess::ReadWrite,
                 },

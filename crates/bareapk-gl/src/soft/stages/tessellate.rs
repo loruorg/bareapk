@@ -54,6 +54,9 @@ impl Spacing {
             _ if self == Self::Equal => i as f32 / parts as f32,
             _ => short + (i - 1) as f32 * whole,
         };
+        // Both a place and its mirror have to be exact numbers.
+        const STEP: f32 = 1.0 / (1 << 20) as f32;
+        let place = |i: usize| (place(i) / STEP).round() * STEP;
         let half = parts / 2;
         (0..=parts)
             .map(|i| match i {
@@ -249,10 +252,10 @@ pub fn cut(t: &Tessellation, outer: [f32; 4], inner: [f32; 2]) -> Cut {
     let mut order = Vec::new();
     match kind {
         Primitive::Isolines => {
-            let (lines, places) = (Spacing::Equal.rounded(outer[0]).1, spacing.places(outer[1]));
-            for line in 0..lines {
-                let v = line as f32 / lines as f32;
-                let all: Vec<u32> = places.iter().map(|u| cutter.add([*u, v, 0.0])).collect();
+            let (lines, places) = (Spacing::Equal.places(outer[0]), spacing.places(outer[1]));
+            // There is no line at the upper end.
+            for v in &lines[..lines.len() - 1] {
+                let all: Vec<u32> = places.iter().map(|u| cutter.add([*u, *v, 0.0])).collect();
                 order.extend(all.windows(2).flatten());
             }
         }
