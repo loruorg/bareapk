@@ -119,28 +119,43 @@ impl StringPool {
         })
     }
 
-    /// A text in the form that this pool has, for [`is`](Self::is).
+    /// A text in the form that this pool has, for [`is`](Self::is): its length, its bytes and a zero.
     pub(super) fn encode(&self, text: &str) -> Vec<u8> {
         if self.is_utf8() {
-            encode_modified(text)
-        } else {
-            text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+            let bytes = encode_modified(text);
+            // The length has 15 bits. A longer text has only the low ones of its length.
+            let len = bytes.len() & 0x7fff;
+            let long = (len > 0x7f).then_some(0x80 | (len >> 8) as u8);
+            return long.into_iter().chain([len as u8]).chain(bytes).chain([0]).collect();
         }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let len = units.len();
+        let long = (len > 0x7fff).then_some(0x8000 | (len >> 16) as u16);
+        long.into_iter().chain([len as u16]).chain(units).chain([0]).flat_map(u16::to_le_bytes).collect()
     }
 
-    /// If the pool has this encoded text at a place.
+    /// If the pool has this encoded text at a place. A search for a name asks this for thousands of places.
     pub(super) fn is(&self, index: u32, encoded: &[u8]) -> bool {
-        self.raw(index) == Some(encoded)
+        if index >= self.count {
+            return false;
+        }
+        let Some(offset) = le::u32(&self.data, 28 + index as usize * 4) else { return false };
+        let mut at = self.strings + offset as usize;
+        if self.is_utf8() {
+            // The number of UTF-16 units comes first, in one byte or two.
+            let Some(first) = self.data.get(at) else { return false };
+            at += 1 + usize::from(first >> 7);
+        }
+        self.data.get(at..).is_some_and(|rest| rest.starts_with(encoded))
     }
 
     /// The index of a text.
     pub fn find(&self, text: &str) -> Option<u32> {
-        let wanted = self.encode(text);
         if self.flags & FLAG_SORTED != 0 && !self.is_utf8() {
             let units = |raw: &[u8]| -> Vec<u16> {
                 raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect()
             };
-            let key = units(&wanted);
+            let key: Vec<u16> = text.encode_utf16().collect();
             let (mut low, mut high) = (0, self.count);
             while low < high {
                 let middle = low + (high - low) / 2;
@@ -152,7 +167,8 @@ impl StringPool {
             }
             return None;
         }
-        (0..self.count).find(|n| self.raw(*n) == Some(&wanted))
+        let wanted = self.encode(text);
+        (0..self.count).find(|n| self.is(*n, &wanted))
     }
 
     /// The styles of a text, in the order of the pool.
@@ -264,5 +280,34 @@ mod tests {
         assert_eq!(decode_modified(&packed), text);
         assert_eq!(decode_modified(text.as_bytes()), text);
         assert_eq!(decode_modified(b"\xff\xe2a"), "\u{fffd}\u{fffd}a");
+    }
+
+    #[test]
+    fn finds_texts_of_all_lengths() {
+        let texts = ["", "a", "ab", "\u{e9}\u{20ac}", &"x".repeat(127), &"x".repeat(128), &"y".repeat(33_000)];
+        for flags in [0, FLAG_UTF8] {
+            let mut pool = StringPool { flags, count: texts.len() as u32, ..StringPool::default() };
+            let (mut offsets, mut bytes) = (vec![0; 28], Vec::new());
+            for text in texts {
+                offsets.extend((bytes.len() as u32).to_le_bytes());
+                if flags == FLAG_UTF8 {
+                    let units = text.encode_utf16().count();
+                    if units > 0x7f {
+                        bytes.push(0x80 | (units >> 8 & 0x7f) as u8);
+                    }
+                    bytes.push(units as u8);
+                }
+                bytes.extend(pool.encode(text));
+            }
+            pool.strings = offsets.len();
+            offsets.extend(bytes);
+            (pool.styles, pool.data) = (offsets.len(), offsets.into());
+            for (n, text) in texts.iter().enumerate() {
+                assert_eq!(pool.find(text), Some(n as u32), "{} letters", text.len());
+                assert_eq!(pool.get(n as u32).as_deref(), Some(*text));
+            }
+            assert_eq!(pool.find("abc"), None);
+            assert!(!pool.is(texts.len() as u32, &pool.encode("")) && !pool.is(u32::MAX, &[]));
+        }
     }
 }
