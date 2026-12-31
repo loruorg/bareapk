@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use super::decode::{Inst, Mem, Rm, Segment};
 use crate::cpu::Cpu;
+use crate::user::place;
 
 /// Where an operand is.
 #[derive(Clone, Copy, Debug)]
@@ -45,7 +46,7 @@ pub fn operand(c: &Cpu, i: &Inst, size: u8) -> Place {
 /// # Safety
 /// The caller guards against a fault.
 pub unsafe fn load(at: u64, size: u8) -> u64 {
-    let at = at as usize;
+    let at = place(at as usize);
     // SAFETY: as the caller promises.
     unsafe {
         match size {
@@ -60,7 +61,7 @@ pub unsafe fn load(at: u64, size: u8) -> u64 {
 /// # Safety
 /// As for [`load`].
 pub unsafe fn store(at: u64, size: u8, v: u64) {
-    let at = at as usize;
+    let at = place(at as usize);
     // SAFETY: as the caller promises.
     unsafe {
         match size {
@@ -77,7 +78,7 @@ pub fn vector(c: &Cpu, i: &Inst) -> u128 {
     match i.rm {
         Rm::Reg(r) => c.v[r as usize],
         // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
-        Rm::Mem(m) => unsafe { (address(c, i, m) as usize as *const u128).read_unaligned() },
+        Rm::Mem(m) => unsafe { (place(address(c, i, m) as usize) as *const u128).read_unaligned() },
     }
 }
 
@@ -119,7 +120,7 @@ pub fn alone<T>(at: u64, len: usize, f: impl FnOnce() -> T) -> T {
 /// Changes an operand and returns what was there. With `lock`, other threads see one step.
 pub fn change(c: &mut Cpu, p: Place, size: u8, lock: bool, f: impl Fn(u64) -> u64) -> u64 {
     let at = match p {
-        Place::Memory(at) if lock && at % (1 << size) == 0 => at as usize,
+        Place::Memory(at) if lock && at % (1 << size) == 0 => place(at as usize),
         Place::Memory(at) if lock => {
             return alone(at, 1 << size, || {
                 // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.

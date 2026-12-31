@@ -11,8 +11,10 @@ Tones: no change AAUDIO_ERROR_TIMEOUT
 Tones: AAUDIO_STREAM_STATE_PAUSED 1
 Tones: flush 0
 Tones: again 4410
+Tones: short patience 8820
+Tones: no patience 1
 Tones: stop 0
-Tones: AAUDIO_STREAM_STATE_STOPPED wrote 48510
+Tones: AAUDIO_STREAM_STATE_STOPPED wrote 57330
 Tones: close 0
 Tones: turn of 480
 Tones: gave 24000 in 50 turns, other thread 1, AAUDIO_STREAM_STATE_STOPPED

@@ -539,12 +539,12 @@ impl FileSystem for HostFs {
 
     fn chmod(&self, _os: &Os, path: &str, mode: u32) -> Result<()> {
         self.write_check()?;
-        let Some(meta) = &self.meta else { return Err(Errno::EPERM) };
-        if let Some(e) = self.special(path) {
+        if let (Some(meta), Some(e)) = (&self.meta, self.special(path)) {
             return meta.set(path, Entry { mode, ..e });
         }
         let dir = self.locate(path)?.1.ok_or(Errno::ENOENT)?.kind == S_IFDIR;
-        self.set_mode(path, mode, dir)
+        // The shared storage of a phone says yes and changes nothing.
+        if self.meta.is_none() { Ok(()) } else { self.set_mode(path, mode, dir) }
     }
 
     fn attribute(&self, path: &str, name: &str) -> Result<Vec<u8>> {

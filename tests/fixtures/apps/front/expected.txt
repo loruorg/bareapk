@@ -1,0 +1,47 @@
+Front: splash android.intent.action.MAIN
+Front: game 1 resume
+> {"request": "shell", "command": "input keyevent HOME"}
+< "code":0
+Front: game 1 stop
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Front'"}
+< "code":0
+Front: game 1 resume
+> {"request": "shell", "command": "input keyevent HOME"}
+< "code":0
+Front: game 1 stop
+> {"request": "shell", "command": "am start -n com.bareapk.front/.Front -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --es from notification >/dev/null"}
+< "code":0
+Front: game 1 resume
+> {"request": "shell", "command": "am start -n com.bareapk.front/.Score >/dev/null"}
+< "code":0
+Front: score resume
+Front: game 1 stop
+> {"request": "shell", "command": "input keyevent HOME"}
+< "code":0
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Front'"}
+< "code":0
+Front: game 1 resume
+Front: score end
+> {"request": "shell", "command": "am start -n com.bareapk.front/.Front -a stay >/dev/null"}
+< "code":0
+Front: splash stay
+Front: game 1 stop
+> {"request": "shell", "command": "input keyevent HOME"}
+< "code":0
+Front: splash stop
+> {"request": "shell", "command": "am start -n com.bareapk.front/.Front -a next -f 0x30200000 >/dev/null"}
+< "code":0
+Front: splash again next
+> {"request": "shell", "command": "dumpsys activity activities | grep Hist | grep -o '[a-zA-Z.]*/[a-zA-Z.]*' | grep bareapk.front"}
+< "output":"com.bareapk.front/.Front\ncom.bareapk.front/.Game\n"
+> {"request": "shell", "command": "am startservice -n com.bareapk.front/.Keeper >/dev/null"}
+< "code":0
+Front: Keeper 1
+> {"request": "shell", "command": "am startservice -n com.bareapk.front/.Keeper >/dev/null"}
+< "code":0
+Front: Keeper 2
+> {"request": "shell", "command": "am startservice -n com.bareapk.front/.Alone >/dev/null"}
+< "code":0
+Front: Alone 1
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -o 'process.* for the service .*'"}
+< "output":"process com.bareapk.front:keeper for the service com.bareapk.front.Keeper, which runs in com.bareapk.front\nprocess for the service com.bareapk.front.Alone, which runs in com.bareapk.front\n"

@@ -1,5 +1,7 @@
 //! The few instructions that translations add.
 
+use super::super::code::TARGETS;
+
 /// The first free register.
 pub const T0: u8 = 16;
 /// The second one.
@@ -66,9 +68,17 @@ pub const fn subtract(rd: u8, rn: u8, rm: u8) -> u32 {
     three(0xcb00_0000, rd, rn, rm)
 }
 
-/// Puts the lowest 14 bits of `rn` into bits 2 to 15 of `rd`.
-pub const fn insert_index(rd: u8, rn: u8) -> u32 {
-    three(0xb340_0000 | 62 << 16 | 13 << 10, rd, rn, 0)
+/// Which entry of a table with [`TARGETS`] of them belongs to an address. The addresses of arm64 code are multiples of 4. Those of
+/// others are not, so all of their lowest bits count.
+pub const fn index(is_expanded: bool, pc: u64) -> usize {
+    (if is_expanded { pc } else { pc >> 2 }) as usize % TARGETS
+}
+
+/// Puts the [`index`] for the address in `rn` into the address of a table, whose entries have 16 bytes.
+pub const fn insert_index(is_expanded: bool, rd: u8, rn: u8) -> u32 {
+    // The lowest 12 bits go to bit 4, or the lowest 14 to bit 2, where the first two are zero.
+    let (from, count) = if is_expanded { (60, 12) } else { (62, 14) };
+    three(0xb340_0000 | from << 16 | (count - 1) << 10, rd, rn, 0)
 }
 
 pub const fn jump_register(rn: u8) -> u32 {

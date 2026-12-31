@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -31,6 +31,10 @@ impl Behind {
         let (tell, told) = sync_channel(1);
         self.push(work, tell)?;
         told.recv_timeout(limit).unwrap_or(Ok(()))
+    }
+
+    fn is_busy(&self) -> bool {
+        self.0.lock().has_thread
     }
 
     fn push(&self, work: Work, tell: SyncSender<Result<()>>) -> Result<()> {
@@ -70,19 +74,33 @@ pub fn save(file: impl Into<PathBuf>, text: Vec<u8>) {
     let _ = SAVES.push(Box::new(move || write_newest(&file).map_err(Into::into)), sync_channel(1).0);
 }
 
+/// Does other work with files behind the caller, after what is on its way already. [`wait_for_saves`] waits for it too.
+pub fn work_behind(work: impl FnOnce() + Send + 'static) {
+    let work = Box::new(move || {
+        work();
+        Ok(())
+    });
+    let _ = SAVES.push(work, sync_channel(1).0);
+}
+
 /// The text of a file that is still on its way from [`save`] to the disk. Whoever reads a file again asks here first.
 pub fn on_its_way(file: &Path) -> Option<Arc<Vec<u8>>> {
     TEXTS.lock().get(file).cloned()
 }
 
-/// Returns when all files from [`save`] are there, or after `limit`. For the end of a process.
+/// Returns when all files from [`save`] are there and the work from [`work_behind`] is done, or after `limit`. For the end of a
+/// process.
 pub fn wait_for_saves(limit: Duration) {
-    // The thread is only there while there is work.
-    if !SAVES.0.lock().has_thread {
-        return;
+    let end = Instant::now() + limit;
+    // The thread is only there while there is work, and work can bring more of it.
+    while SAVES.is_busy() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        // The work is empty and gives no error.
+        let _ = SAVES.work(left, Box::new(|| Ok(())));
     }
-    // The work is empty and gives no error.
-    let _ = SAVES.work(limit, Box::new(|| Ok(())));
 }
 
 fn write_newest(file: &Path) -> std::io::Result<()> {
@@ -129,8 +147,6 @@ fn run(queue: &Mutex<Queue>) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
     use crate::errno::Errno;
 
@@ -172,6 +188,19 @@ mod tests {
     }
 
     #[test]
+    fn work_can_bring_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("late.json");
+        let own = file.clone();
+        work_behind(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            save(own, b"late".to_vec());
+        });
+        wait_for_saves(Duration::from_secs(20));
+        assert_eq!(std::fs::read(&file).unwrap(), b"late");
+    }
+
+    #[test]
     fn slow_work_goes_on_in_order() {
         let (behind, done) = (Behind::default(), Arc::new(Mutex::new(Vec::new())));
         let work = |name: u32, takes: u64, result| -> Work {
@@ -192,7 +221,7 @@ mod tests {
         // The next one waits for its turn.
         assert_eq!(behind.work(long, work(4, 0, Ok(()))), Ok(()));
         assert_eq!(*done.lock(), [1, 2, 3, 4]);
-        while behind.0.lock().has_thread {
+        while behind.is_busy() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }

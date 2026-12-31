@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Node, archive, axml};
+use crate::testing::{ANDROID, Node, archive, axml};
 
 fn apk(split: Option<&str>, config_for: Option<&str>, min_sdk: i32, files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut manifest =
@@ -86,6 +86,43 @@ fn wrong_archives() {
     assert!(bundle(&[("a.txt", vec![])]).unwrap_err().to_string().contains("neither"));
     let only_split = bundle(&[("a.apk", apk(Some("config.de"), None, 21, &[]))]);
     assert!(only_split.unwrap_err().to_string().contains("no base APK"));
+}
+
+#[test]
+fn refuses_an_app_without_its_splits() {
+    let part = |split: Option<&str>, required: bool, required_types: &str, types: &str| {
+        let mut manifest = Node::new("manifest").text(None, 0, "package", "com.example");
+        if let Some(split) = split {
+            manifest = manifest.text(None, 0, "split", split);
+        }
+        if required {
+            manifest = manifest.int(attr::IS_SPLIT_REQUIRED, -1);
+        }
+        for (id, name, types) in [
+            (attr::REQUIRED_SPLIT_TYPES, "requiredSplitTypes", required_types),
+            (attr::SPLIT_TYPES, "splitTypes", types),
+        ] {
+            manifest = manifest.text(Some(ANDROID), id, name, types);
+        }
+        archive(&[(MANIFEST, &axml(&manifest.child(Node::new("application")))[..])])
+    };
+    let open = |parts: &[&Vec<u8>]| {
+        let names = ["a.apk", "b.apk", "c.apk"];
+        bundle(&names.into_iter().zip(parts.iter().map(|part| part.to_vec())).collect::<Vec<_>>())
+    };
+    let is_missing = |parts: &[&Vec<u8>]| match open(parts) {
+        Err(Error::MissingSplit { package }) => package == "com.example",
+        other => panic!("{other:?}"),
+    };
+    let code = part(Some("config.x86_64"), false, "", "base__abi");
+    let screen = part(Some("config.hdpi"), false, "", "base__density");
+    let old = part(None, true, "", "");
+    assert!(is_missing(&[&old]));
+    assert_eq!(open(&[&old, &code]).unwrap().parts.len(), 2);
+    let new = part(None, false, "base__abi, base__density", "");
+    assert!(is_missing(&[&new]));
+    assert!(is_missing(&[&new, &code]));
+    assert_eq!(open(&[&new, &code, &screen]).unwrap().parts.len(), 3);
 }
 
 #[test]

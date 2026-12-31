@@ -5,6 +5,7 @@ import { site } from "../data/site";
 const after = "bareapk setup\nbareapk run app.apk";
 const ways = [
   { id: "pip", name: "pip", code: `pip install bareapk\n${after}` },
+  { id: "npm", name: "npm", code: `npm install -g @bareapk/bareapk\n${after}` },
   { id: "cargo", name: "cargo", code: `cargo install --locked bareapk\n${after}` },
   { id: "file", name: "Download", code: after },
 ];
@@ -42,7 +43,8 @@ const ways = [
   }
   .ways {
     display: flex;
-    gap: 1.4rem;
+    flex-wrap: wrap;
+    gap: 0 1.4rem;
     margin-bottom: 0.9rem;
   }
   label {
@@ -84,9 +86,15 @@ const ways = [
     margin-bottom: 1.25rem;
   }
   .install:has([value="pip"]:checked) [data-way="pip"],
+  .install:has([value="npm"]:checked) [data-way="npm"],
   .install:has([value="cargo"]:checked) [data-way="cargo"],
   .install:has([value="file"]:checked) [data-way="file"] {
     display: block;
+  }
+  /* The longest command breaks in a narrow box. A visitor would not see that it goes on. */
+  .code :global(pre) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   @media (min-width: 60.01rem) and (max-width: 80rem) {
     .code :global(pre) {

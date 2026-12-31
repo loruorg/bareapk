@@ -119,6 +119,9 @@ pub(super) struct State {
     pub channels: Channels,
     pub calls: Calls,
     pub inputs: Inputs,
+    /// How many scripts of the embedder the page has not finished, and who waits for the last one.
+    pub unfinished: u32,
+    pub when_finished: Option<Sender<()>>,
     /// Events wait until the scripts for a new document have run.
     pub is_greeting: bool,
     /// The document has finished before they had.
@@ -646,6 +649,7 @@ impl Core {
         document: Option<Document>,
         then: impl FnOnce(&Place) + Send + 'static,
     ) {
+        self.finish_scripts();
         let number = {
             let mut state = self.state.lock();
             state.pending = Some(url.to_owned());
@@ -657,7 +661,9 @@ impl Core {
         let params = json!({ "url": content::to_browser(url), "transitionType": "typed" });
         place.ask("Page.navigate", params, move |outcome| {
             let Some(me) = me.upgrade() else { return };
-            let is_last = me.state.lock().trips.finish(number);
+            let given_up = outcome.as_ref().ok().filter(|answer| !answer["errorText"].is_null());
+            let name = given_up.and_then(|answer| answer["loaderId"].as_str());
+            let is_last = me.state.lock().trips.finish(number, name);
             match outcome {
                 Ok(answer) if answer["errorText"].is_null() => then(&next),
                 // Another order has taken its place.
@@ -693,6 +699,7 @@ impl Core {
     }
 
     pub(super) fn go_to_entry(&self, place: &Place, id: i64) {
+        self.finish_scripts();
         self.go_or_load(id, Own::Entry(id));
         place.send("Page.navigateToHistoryEntry", json!({ "entryId": id }));
     }

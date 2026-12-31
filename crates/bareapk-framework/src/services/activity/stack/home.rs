@@ -3,7 +3,7 @@
 use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{FLAG_NEW_TASK, RESULT_CANCELED, Stack, StartOptions};
+use super::{FLAG_NEW_TASK, Stack, StartOptions};
 use crate::quiet;
 use crate::services::package::info;
 use crate::services::window;
@@ -43,18 +43,5 @@ impl Stack {
         self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
         quiet::unseen(env.vm());
         Ok(())
-    }
-
-    /// Shows the activities of the app again when the home screen of the system is over them.
-    pub fn leave_home(&self, env: &Env) -> Result<(), Thrown> {
-        let home = {
-            let records = self.records.lock();
-            let mut open = records.list.iter().rev().filter(|r| !r.finishing);
-            let top = open.next().filter(|r| r.class == crate::system::HOME).map(|r| r.id);
-            top.filter(|_| open.next().is_some())
-        };
-        let Some(home) = home else { return Ok(()) };
-        self.finish_id(env, home, RESULT_CANCELED, None, false)?;
-        self.settle(env)
     }
 }

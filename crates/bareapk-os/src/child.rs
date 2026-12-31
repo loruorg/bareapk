@@ -59,6 +59,27 @@ pub struct ChildEnd {
     parent: Arc<Children>,
 }
 
+/// The processes that belong together: an app, and all programs that came from it.
+#[derive(Default)]
+pub(crate) struct Family(Mutex<Vec<(i32, Weak<Os>)>>);
+
+impl Family {
+    /// Adds a process, in the place of the program that it was before.
+    fn add(&self, os: &Os) {
+        let mut all = self.0.lock();
+        all.retain(|(pid, other)| *pid != os.identity.pid && other.strong_count() > 0);
+        all.push((os.identity.pid, os.me.clone()));
+    }
+
+    /// Those that run, in the order of their numbers.
+    fn all(&self) -> Vec<Arc<Os>> {
+        let mut all: Vec<Arc<Os>> = self.0.lock().iter().filter_map(|(_, os)| os.upgrade()).collect();
+        all.retain(|os| !os.tasks.has_ended());
+        all.sort_unstable_by_key(|os| os.identity.pid);
+        all
+    }
+}
+
 impl ChildEnd {
     /// Sets who hears the signals for the process.
     pub fn on_signal(&self, sink: SignalSink) {
@@ -99,6 +120,7 @@ struct Own {
     environment: Vec<(String, String)>,
     folder: String,
     files: Slots,
+    is_copy: bool,
 }
 
 impl Os {
@@ -119,6 +141,7 @@ impl Os {
             environment: child.environment,
             folder: child.folder.trim_end_matches('/').to_owned(),
             files: Slots::of(files),
+            is_copy: false,
         });
         Ok((os, self.add_child(pid)))
     }
@@ -134,6 +157,7 @@ impl Os {
             environment: self.environment.clone(),
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(true),
+            is_copy: true,
         });
         (os, self.add_child(pid))
     }
@@ -148,6 +172,7 @@ impl Os {
             environment,
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(false),
+            is_copy: false,
         })
     }
 
@@ -156,6 +181,8 @@ impl Os {
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
             is_child: true,
+            is_copy: own.is_copy,
+            family: self.family.clone(),
             children: own.children,
             fds: fd::FdTable::new(own.files),
             locks: self.locks.clone(),
@@ -197,7 +224,23 @@ impl Os {
                 if point.at == "/proc" { os.proc_fs.clone() } else { point.fs.clone() };
             os.mounts.add(MountPoint { fs, ..point.clone() });
         }
+        self.family.add(&os);
         os
+    }
+
+    /// Notes the first process of a family.
+    pub(crate) fn begin_family(&self) {
+        self.family.add(self);
+    }
+
+    /// The other processes of the family that the caller may see. Android hides those of other users, but not from the command
+    /// line.
+    pub(crate) fn relatives(&self) -> Vec<Arc<Os>> {
+        let uid = self.caller().uid;
+        let sees = |os: &Arc<Os>| os.identity.uid == uid || uid == 0 || uid == crate::config::SHELL;
+        let mut all = self.family.all();
+        all.retain(|os| os.identity.pid != self.identity.pid && sees(os));
+        all
     }
 
     fn add_child(&self, pid: i32) -> ChildEnd {
@@ -255,10 +298,12 @@ impl Os {
         })
     }
 
-    /// Sends a signal to a child, also to one that has ended and that nobody has waited for.
+    /// Sends a signal to a child, also to one that has ended and that nobody has waited for, or to another process that came from
+    /// the same app.
     pub fn signal_child(&self, pid: i32, signal: i32) -> Result<()> {
-        let kid = self.children.all.lock().iter().find(|k| k.pid == pid).cloned().ok_or(Errno::ESRCH)?;
-        kid.signal(signal);
+        let kid_of = |os: &Os| os.children.all.lock().iter().find(|k| k.pid == pid).cloned();
+        let of_others = || self.family.all().iter().find_map(|os| kid_of(os));
+        kid_of(self).or_else(of_others).ok_or(Errno::ESRCH)?.signal(signal);
         Ok(())
     }
 
@@ -310,10 +355,61 @@ impl Kid {
 mod tests {
     use super::*;
     use crate::OsConfig;
-    use crate::abi::O_CLOEXEC;
+    use crate::abi::{O_CLOEXEC, O_RDONLY};
+    use crate::fs::FileSystem;
 
     fn app() -> Arc<Os> {
         Os::new(OsConfig::default()).unwrap()
+    }
+
+    #[test]
+    fn processes_of_an_app_see_each_other() {
+        let os = app();
+        let start = |os: &Os, name: &str, user| {
+            let command_line = vec![name.to_owned(), "x y".to_owned()];
+            os.child(Child { command_line, folder: "/".into(), user, ..Child::default() }).unwrap()
+        };
+        let read = |os: &Os, path: String| {
+            let mut text = [0; 8192];
+            let fd = os.open(&path, O_RDONLY, 0)?;
+            let length = os.read(fd, &mut text)?;
+            os.close(fd)?;
+            Ok(String::from_utf8_lossy(&text[..length]).into_owned())
+        };
+        let numbers = |os: &Os| -> Vec<i32> {
+            let all = os.proc_fs.open(os, "", O_RDONLY, 0).unwrap().entries().unwrap();
+            let mut all: Vec<i32> = all.iter().filter_map(|entry| entry.name.parse().ok()).collect();
+            all.sort_unstable();
+            all
+        };
+        let (first, _first_end) = start(&os, "/bin/first", None);
+        let (second, second_end) = start(&first, "second", None);
+        let shell = Actor { uid: crate::config::SHELL, gid: crate::config::SHELL, groups: &[] };
+        let (hidden, _hidden_end) = start(&os, "hidden", Some(shell));
+        let (app, a, b, c) = (os.getpid(), first.getpid(), second.getpid(), hidden.getpid());
+        assert_eq!((numbers(&os), numbers(&second)), (vec![app, a, b], vec![app, a, b]));
+        assert_eq!(numbers(&hidden), [app, a, b, c]);
+        assert_eq!(read(&os, format!("/proc/{b}/cmdline")).unwrap(), "second\0x y\0");
+        let stat = read(&os, format!("/proc/{b}/stat")).unwrap();
+        assert_eq!(stat.rsplit(") ").next().unwrap().split(' ').nth(1), Some(&*a.to_string()));
+        assert!(
+            read(&first, format!("/proc/{b}/status")).unwrap().contains(&format!("Pid:\t{b}\nPPid:\t{a}\n"))
+        );
+        assert_eq!(read(&os, format!("/proc/{c}/stat")), Err(Errno::ENOENT));
+        // The memory of the app is nobody's business.
+        assert!(read(&first, format!("/proc/{b}/maps")).is_ok());
+        assert_eq!(read(&first, format!("/proc/{app}/maps")), Err(Errno::EACCES));
+        let heard = Arc::new(AtomicU32::new(0));
+        let sink = heard.clone();
+        second_end.on_signal(Box::new(move |signal| sink.store(signal as u32, Ordering::SeqCst)));
+        assert_eq!((os.signal_child(b, 15), os.signal_child(app + 1000, 15)), (Ok(()), Err(Errno::ESRCH)));
+        assert_eq!(heard.load(Ordering::SeqCst), 15);
+        second.stop_threads();
+        assert_eq!(numbers(&os), [app, a]);
+        // The next program of a process has the same number.
+        let next = first.next_program(vec!["next".into()], vec![]);
+        assert_eq!(read(&os, format!("/proc/{a}/cmdline")).unwrap(), "next\0");
+        drop(next);
     }
 
     #[test]

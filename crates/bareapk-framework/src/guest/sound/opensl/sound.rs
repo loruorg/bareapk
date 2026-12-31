@@ -218,7 +218,7 @@ impl Sound {
             Kind::Queue(format) => {
                 let frames = (format.rate * AHEAD / 1000) as usize;
                 let track = mixer.stream(Options { format: format.clone(), frames, group, listener: None });
-                track.set_threshold(1);
+                track.begin_soon();
                 Made::Track(track)
             }
             Kind::File(Err(e)) => return *e,

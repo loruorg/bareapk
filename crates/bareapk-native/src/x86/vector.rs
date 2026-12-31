@@ -6,6 +6,7 @@
 use super::decode::{Map, Prefix, Rm};
 use super::expand::{Expand, reg::T, reg::V};
 use super::flags::{C, P, Z};
+use super::mmx::is_mmx;
 use crate::a64::inst::{Shift, sysreg};
 use crate::front::vectors::*;
 use crate::front::words::*;
@@ -40,6 +41,37 @@ impl Kind {
 
 const ZERO: u8 = V + 7;
 
+/// Operations of one instruction on lanes, for which it makes no difference how many there are.
+pub(super) fn lanes(code: u8, d: u8, s: u8) -> Option<u32> {
+    // The lowest bits of most numbers are the size of the lanes.
+    let low = code & 3;
+    Some(match code {
+        0x60..=0x62 => zip(false, low, d, d, s),
+        0x68..=0x6a => zip(true, low, d, d, s),
+        0x64..=0x66 => same(false, low, CMGT, d, d, s),
+        0x74..=0x76 => same(true, low, CMEQ, d, d, s),
+        0xd4 => same(false, 3, VADD, d, d, s),
+        0xfc..=0xfe => same(false, low, VADD, d, d, s),
+        0xf8..=0xfb => same(true, low, VADD, d, d, s),
+        0xd5 => same(false, 1, VMUL, d, d, s),
+        0xd8 | 0xd9 => same(true, low, SUB_LIMIT, d, d, s),
+        0xe8 | 0xe9 => same(false, low, SUB_LIMIT, d, d, s),
+        0xdc | 0xdd => same(true, low, ADD_LIMIT, d, d, s),
+        0xec | 0xed => same(false, low, ADD_LIMIT, d, d, s),
+        0xda => same(true, 0, VMIN, d, d, s),
+        0xde => same(true, 0, VMAX, d, d, s),
+        0xea => same(false, 1, VMIN, d, d, s),
+        0xee => same(false, 1, VMAX, d, d, s),
+        0xdb => three(V_AND, d, d, s),
+        0xdf => three(V_BIC, d, s, d),
+        0xeb => three(V_ORR, d, d, s),
+        0xef => three(V_EOR, d, d, s),
+        0xe0 => same(true, 0, MIDDLE, d, d, s),
+        0xe3 => same(true, 1, MIDDLE, d, d, s),
+        _ => return None,
+    })
+}
+
 impl Expand {
     // Operands.
 
@@ -54,7 +86,7 @@ impl Expand {
         );
     }
 
-    fn store_vector(&mut self, size: u8, vt: u8, m: super::decode::Mem) {
+    pub(super) fn store_vector(&mut self, size: u8, vt: u8, m: super::decode::Mem) {
         self.touch();
         let at = self.place(m);
         self.plain(
@@ -66,7 +98,7 @@ impl Expand {
     }
 
     /// An operand for reading. One in memory comes into `free`, with zeros above its size.
-    fn source(&mut self, size: u8, free: u8) -> u8 {
+    pub(super) fn source(&mut self, size: u8, free: u8) -> u8 {
         match self.line.rm {
             Rm::Reg(r) => r,
             Rm::Mem(m) => {
@@ -88,6 +120,9 @@ impl Expand {
     }
 
     pub(super) fn vector(&mut self) {
+        if is_mmx(&self.line) {
+            return self.mmx();
+        }
         match self.line.map {
             Map::Two => self.vector_two(),
             Map::Three38 => self.vector_38(),
@@ -161,11 +196,12 @@ impl Expand {
                     let s = self.source(4, V);
                     self.put(int_to_float(false, d, s));
                 }
-                Prefix::P66 | Prefix::F3 => self.cut_four(p == Prefix::F3),
+                Prefix::P66 | Prefix::F3 => {
+                    let s = self.source(4, V);
+                    self.cut_four(p == Prefix::F3, s);
+                }
                 Prefix::F2 => self.undefined(),
             },
-            // Without the prefix, the rest works on the registers of the older unit, which no program for Android uses.
-            0x77 => {}
             0x7e if p == Prefix::F3 => match i.rm {
                 Rm::Reg(s) => self.put(low_half(d, s)),
                 Rm::Mem(m) => self.load_vector(3, d, m),
@@ -201,7 +237,10 @@ impl Expand {
                     self.put(widen(true, 2, false, V, s));
                     self.put(int_to_float(true, d, V));
                 }
-                Prefix::P66 | Prefix::F2 => self.cut_doubles(p == Prefix::P66),
+                Prefix::P66 | Prefix::F2 => {
+                    let s = self.source(4, V);
+                    self.cut_doubles(p == Prefix::P66, s);
+                }
                 Prefix::None => self.undefined(),
             },
             0x60..=0xfe if p == Prefix::P66 => self.integers(),
@@ -364,9 +403,8 @@ impl Expand {
     }
 
     /// Four numbers as integers.
-    fn cut_four(&mut self, cut: bool) {
+    pub(super) fn cut_four(&mut self, cut: bool, mut s: u8) {
         let d = self.line.reg;
-        let mut s = self.source(4, V);
         if !cut {
             self.put(round(false, 4, V, s));
             s = V;
@@ -381,9 +419,8 @@ impl Expand {
     }
 
     /// Two numbers of 64 bits as integers of 32, with zeros above.
-    fn cut_doubles(&mut self, cut: bool) {
+    pub(super) fn cut_doubles(&mut self, cut: bool, mut s: u8) {
         let d = self.line.reg;
-        let mut s = self.source(4, V);
         if !cut {
             self.put(round(true, 4, V, s));
             s = V;
@@ -451,7 +488,6 @@ impl Expand {
         let s = self.source(4, V + 1);
         let from = |lane: u8| order >> (2 * lane) & 3;
         match p {
-            Prefix::None => self.undefined(),
             Prefix::P66 => {
                 self.put(repeat(2, V, s, from(0)));
                 for lane in (1..4).filter(|l| from(*l) != from(0)) {
@@ -472,11 +508,9 @@ impl Expand {
 
     // Integers.
 
-    fn integers(&mut self) {
+    pub(super) fn integers(&mut self) {
         let i = self.line;
         let (code, d) = (i.code, i.reg);
-        // The lowest bits of most numbers are the size of the lanes.
-        let low = code & 3;
         match code {
             0x6e => {
                 let size = 2 + i.wide as u8;
@@ -511,33 +545,14 @@ impl Expand {
             _ => {}
         }
         let s = self.source(4, V);
+        if let Some(word) = lanes(code, d, s) {
+            return self.put(word);
+        }
         let word = match code {
-            0x60..=0x62 => zip(false, low, d, d, s),
-            0x68..=0x6a => zip(true, low, d, d, s),
             0x6c => zip(false, 3, d, d, s),
             0x6d => zip(true, 3, d, d, s),
             0x63 | 0x67 | 0x6b => return self.pack(code == 0x67, (code == 0x6b) as u8, s),
-            0x64..=0x66 => same(false, low, CMGT, d, d, s),
-            0x74..=0x76 => same(true, low, CMEQ, d, d, s),
             0xd1..=0xd3 | 0xe1 | 0xe2 | 0xf1..=0xf3 => return self.shift_by_vector(s),
-            0xd4 => same(false, 3, VADD, d, d, s),
-            0xfc..=0xfe => same(false, low, VADD, d, d, s),
-            0xf8..=0xfb => same(true, low, VADD, d, d, s),
-            0xd5 => same(false, 1, VMUL, d, d, s),
-            0xd8 | 0xd9 => same(true, low, SUB_LIMIT, d, d, s),
-            0xe8 | 0xe9 => same(false, low, SUB_LIMIT, d, d, s),
-            0xdc | 0xdd => same(true, low, ADD_LIMIT, d, d, s),
-            0xec | 0xed => same(false, low, ADD_LIMIT, d, d, s),
-            0xda => same(true, 0, VMIN, d, d, s),
-            0xde => same(true, 0, VMAX, d, d, s),
-            0xea => same(false, 1, VMIN, d, d, s),
-            0xee => same(false, 1, VMAX, d, d, s),
-            0xdb => three(V_AND, d, d, s),
-            0xdf => three(V_BIC, d, s, d),
-            0xeb => three(V_ORR, d, d, s),
-            0xef => three(V_EOR, d, d, s),
-            0xe0 => same(true, 0, MIDDLE, d, d, s),
-            0xe3 => same(true, 1, MIDDLE, d, d, s),
             0xe4 | 0xe5 => {
                 let signed = code == 0xe5;
                 self.put(product(signed, 1, false, V + 1, d, s));
@@ -550,15 +565,18 @@ impl Expand {
                 self.put(product(true, 1, true, V + 2, d, s));
                 same(false, 2, ADD_PAIRS, d, V + 1, V + 2)
             }
-            0xf6 => {
-                self.put(same(true, 0, DISTANCE, V + 1, d, s));
-                self.put(sum_of_pairs(0, V + 1, V + 1));
-                self.put(sum_of_pairs(1, V + 1, V + 1));
-                sum_of_pairs(2, d, V + 1)
-            }
+            0xf6 => return self.sum_of_distances(s),
             _ => return self.undefined(),
         };
         self.put(word);
+    }
+
+    pub(super) fn sum_of_distances(&mut self, s: u8) {
+        let d = self.line.reg;
+        self.put(same(true, 0, DISTANCE, V + 1, d, s));
+        self.put(sum_of_pairs(0, V + 1, V + 1));
+        self.put(sum_of_pairs(1, V + 1, V + 1));
+        self.put(sum_of_pairs(2, d, V + 1));
     }
 
     /// Products of the lower halves of numbers with 64 bits.
@@ -601,7 +619,7 @@ impl Expand {
     }
 
     /// The distance is the lower half of a register. From the size of a lane on, zeros or copies of the sign are left.
-    fn shift_by_vector(&mut self, s: u8) {
+    pub(super) fn shift_by_vector(&mut self, s: u8) {
         let i = self.line;
         let (d, size) = (i.reg, i.code & 3);
         let n = V + 1;
@@ -665,16 +683,7 @@ impl Expand {
                 look_up(d, d, V + 1)
             }
             0x01 | 0x02 => same(false, low, ADD_PAIRS, d, d, s),
-            0x03 | 0x05..=0x07 => {
-                let size = if i.code == 6 { 2 } else { 1 };
-                self.put(unzip(false, size, V + 1, d, s));
-                self.put(unzip(true, size, V + 2, d, s));
-                match i.code {
-                    0x03 => same(false, 1, ADD_LIMIT, d, V + 1, V + 2),
-                    0x07 => same(false, 1, SUB_LIMIT, d, V + 1, V + 2),
-                    _ => same(true, size, VADD, d, V + 1, V + 2),
-                }
-            }
+            0x03 | 0x05..=0x07 => return self.join_pairs(s, |word| word),
             0x04 => {
                 for (high, to) in [(false, V + 1), (true, V + 2)] {
                     self.put(widen(false, 0, high, to, d));
@@ -685,13 +694,7 @@ impl Expand {
                 self.put(unzip(true, 1, V + 4, V + 1, V + 2));
                 same(false, 1, ADD_LIMIT, d, V + 3, V + 4)
             }
-            0x08..=0x0a => {
-                self.put(is_negative(low, V + 1, s));
-                self.put(negate(low, V + 2, d));
-                self.put(three(V_BSL, V + 1, V + 2, d));
-                self.put(is_zero(low, V + 2, s));
-                three(V_BIC, d, V + 1, V + 2)
-            }
+            0x08..=0x0a => return self.take_signs(low, s),
             0x0b => {
                 self.put(product(true, 1, false, V + 1, d, s));
                 self.put(product(true, 1, true, V + 2, d, s));
@@ -732,6 +735,43 @@ impl Expand {
             _ => return self.undefined(),
         };
         self.put(word);
+    }
+
+    /// Sums that stop at the limits, and differences, of two lanes next to each other. `fit` gives the instructions the size
+    /// of the registers.
+    pub(super) fn join_pairs(&mut self, s: u8, fit: fn(u32) -> u32) {
+        let i = self.line;
+        let (d, size) = (i.reg, if i.code == 6 { 2 } else { 1 });
+        self.put(fit(unzip(false, size, V + 1, d, s)));
+        self.put(fit(unzip(true, size, V + 2, d, s)));
+        self.put(fit(match i.code {
+            0x03 => same(false, 1, ADD_LIMIT, d, V + 1, V + 2),
+            0x07 => same(false, 1, SUB_LIMIT, d, V + 1, V + 2),
+            _ => same(true, size, VADD, d, V + 1, V + 2),
+        }));
+    }
+
+    /// Turns numbers around where those of `s` are negative, and clears them where those are zero.
+    pub(super) fn take_signs(&mut self, size: u8, s: u8) {
+        let d = self.line.reg;
+        self.put(is_negative(size, V + 1, s));
+        self.put(negate(size, V + 2, d));
+        self.put(three(V_BSL, V + 1, V + 2, d));
+        self.put(is_zero(size, V + 2, s));
+        self.put(three(V_BIC, d, V + 1, V + 2));
+    }
+
+    /// `palignr`: bytes from a place in both operands on, which are registers of `size` bytes. `fit` as in `join_pairs`.
+    pub(super) fn align(&mut self, size: u8, s: u8, fit: fn(u32) -> u32) {
+        let (d, n) = (self.line.reg, self.line.imm as u8);
+        if n < size {
+            self.put(fit(join(d, s, d, n)));
+        } else if n < 2 * size {
+            let z = self.zero();
+            self.put(fit(join(d, d, z, n - size)));
+        } else {
+            self.put(clear(d));
+        }
     }
 
     /// `ptest`: zero when both have no bit in common, carry when the second has none that the first lacks.
@@ -792,14 +832,7 @@ impl Expand {
             }
             0x0f => {
                 let s = self.source(4, V);
-                match imm {
-                    0..=15 => self.put(join(d, s, d, imm)),
-                    16..=31 => {
-                        let z = self.zero();
-                        self.put(join(d, d, z, imm - 16));
-                    }
-                    _ => self.put(clear(d)),
-                }
+                self.align(16, s, |word| word);
             }
             0x14..=0x17 => {
                 let size = match i.code {

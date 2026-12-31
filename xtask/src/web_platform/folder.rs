@@ -6,9 +6,10 @@ use std::process::Command;
 
 use bareapk_apk::zip::Archive;
 
+use super::reach::Code;
 use super::sources::{FRAMEWORK, ICU, LIBCORE, NOTO, ROBOTO, TIME_ZONES};
 use super::table::Table;
-use super::{Result, font, icu, reach};
+use super::{Result, code, font, icu, reach};
 use crate::java_fixtures::{Tools, execute};
 
 /// The density of the pictures: that of most phones.
@@ -28,6 +29,9 @@ ro.build.version.preview_sdk=0
 ro.build.version.security_patch=2023-11-05
 ro.build.version.min_supported_target_sdk=28
 ";
+
+/// The certificate of the platform package. An app can ask who signed it. Nobody has the key.
+const CERTIFICATE: &[u8] = include_bytes!("platform.cer");
 
 /// Files that are copied as they are, with their repository.
 const COPIES: [(&str, &str, &str); 9] = [
@@ -60,14 +64,13 @@ const PROVIDERS: &str = "java/security/security.properties";
 const WALLPAPER: &str = "/default_wallpaper.";
 
 /// Parts of the JAR that are no resources of its classes, or that a phone in English does not ask for.
-const LEFT_OUT: [&str; 8] = [
+const LEFT_OUT: [&str; 7] = [
     "META-INF/",
     "android/icu/impl/data/",
     "assets/",
     "com/android/i18n/phonenumbers/",
     "com/android/internal/telephony/",
     "com/android/server/",
-    "res/",
     "usr/",
 ];
 
@@ -96,16 +99,17 @@ fn pack(tools: &Tools, from: &Path, to: &Path) -> Result<()> {
 
 /// `framework-res.apk`: the resources that a phone in English uses. Pictures that few new apps show lie beside it as files of
 /// their own, in `framework-res.apk.parts`, and the engine gets one when an app opens it.
-fn resources(tools: &Tools, jar: &Archive, code: &[Vec<u8>], work: &Path, to: &Path) -> Result<()> {
+fn resources(tools: &Tools, jar: &Archive, code: &Code, work: &Path, to: &Path) -> Result<()> {
     let all = jar.read_name("resources.arsc")?;
     let mut table = Table::read(&all, DENSITY)?;
-    let wanted = reach::wanted(&table, |file| Ok(jar.read_name(file)?.to_vec()), code)?;
+    let engine = engine_words()?;
+    let read = |file: &str| Ok(jar.read_name(file)?.to_vec());
+    let wanted = reach::wanted(&table, read, code, |name| engine.contains(name))?;
     table.retain_files(|id, file| wanted.all.contains(&id) && !file.contains(WALLPAPER));
-    let soon: BTreeSet<String> = table
-        .values()
-        .filter(|(id, _)| wanted.soon.contains(id))
-        .filter_map(|(_, value)| table.file(value))
-        .collect();
+    let files_of = |ids: &BTreeSet<u32>| -> BTreeSet<String> {
+        table.values().filter(|(id, _)| ids.contains(id)).filter_map(|(_, value)| table.file(value)).collect()
+    };
+    let (soon, early) = (files_of(&wanted.soon), files_of(&wanted.early));
     let small = table.write()?;
     let folder = work.join("resources");
     if folder.exists() {
@@ -115,12 +119,30 @@ fn resources(tools: &Tools, jar: &Archive, code: &[Vec<u8>], work: &Path, to: &P
     let files = small.files.iter().map(String::as_str).filter(|name| jar.contains(name));
     let late = to.join("framework-res.apk.parts");
     for name in files.chain(["AndroidManifest.xml"]) {
-        let is_late = name.ends_with(".png") && !soon.contains(name);
+        let is_late = is_late(name, &soon, &early);
         write(&if is_late { &late } else { &folder }.join(name), &jar.read_name(name)?)?;
     }
     pack(tools, &folder, &to.join("framework-res.apk"))?;
     std::fs::remove_dir_all(folder)?;
     Ok(())
+}
+
+/// Whether a file lies beside the package: a picture that is not needed soon, or anything that only late classes name.
+fn is_late(name: &str, soon: &BTreeSet<String>, early: &BTreeSet<String>) -> bool {
+    name.starts_with("res/")
+        && if name.ends_with(".png") { !soon.contains(name) } else { !early.contains(name) }
+}
+
+/// All words between quotes in the source of the engine. It asks for some resources of the platform by such a name.
+fn engine_words() -> Result<BTreeSet<String>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/bareapk-framework/src");
+    let mut files = Vec::new();
+    code::files(&root, ".rs", &mut files)?;
+    let mut out = BTreeSet::new();
+    for file in files {
+        out.extend(std::fs::read_to_string(file)?.split('"').map(str::to_owned));
+    }
+    Ok(out)
 }
 
 /// The files beside the classes that Java code reads with `getResourceAsStream`, and the changes of behavior that depend on
@@ -142,7 +164,10 @@ fn class_resources(tools: &Tools, jar: &Archive, sources: &Path, work: &Path, to
             continue;
         }
         let is_code = [".class", ".uau", "/", ".proto", ".bp"].iter().any(|end| name.ends_with(end));
+        // The resources of the platform have folders of their own. The lists of file types lie beside them.
+        let is_resource = name.starts_with("res/") && name.matches('/').count() > 1;
         let is_left_out = LEFT_OUT.iter().any(|start| name.starts_with(start)) || !name.contains('/');
+        let is_left_out = is_left_out || is_resource;
         if !is_code && !is_left_out {
             write(&folder.join(&*name), &jar.read_checked(&entry)?)?;
         }
@@ -171,9 +196,16 @@ fn has_other_shape(font: &str) -> bool {
 }
 
 /// The settings for cryptography without the providers whose classes `has` does not know. Java refuses to start when it cannot
-/// load one, and it stops reading at the first number that is missing.
+/// load one, and it stops reading at the first number that is missing. The usual key store comes from one of them, and every
+/// app that prepares TLS makes one, so another one takes its place.
 fn providers(settings: &str, has: impl Fn(&str) -> bool) -> String {
     const START: &str = "security.provider.";
+    const USUAL: &str = "com.android.org.bouncycastle.jce.provider.BouncyCastleProvider";
+    let settings = if has(USUAL) {
+        settings.to_owned()
+    } else {
+        settings.replace("keystore.type=BKS", "keystore.type=AndroidKeyStore")
+    };
     let mut count = 0;
     let line = |line: &str| {
         let Some((_, class)) = line.strip_prefix(START).and_then(|rest| rest.split_once('=')) else {
@@ -236,14 +268,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Writes everything but the DEX files. `code` has these, to find the resources that they name.
-pub fn make(
-    tools: &Tools,
-    jar: &Archive,
-    code: &[Vec<u8>],
-    sources: &Path,
-    work: &Path,
-    to: &Path,
-) -> Result<()> {
+pub fn make(tools: &Tools, jar: &Archive, code: &Code, sources: &Path, work: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to.join("framework"))?;
     for (repository, from, name) in COPIES {
         write(&to.join(name), &std::fs::read(sources.join(repository).join(from))?)?;
@@ -253,10 +278,15 @@ pub fn make(
     resources(tools, jar, code, work, to)?;
     class_resources(tools, jar, sources, work, to)?;
     let data = std::fs::read(sources.join(ICU.name).join("icu4c/source/stubdata/icudt72l.dat"))?;
-    write(&to.join("icu/icudt72l.dat"), &icu::shrink(&data)?)?;
+    let icu = icu::shrink(&data)?;
+    write(&to.join("icu/icudt72l.dat"), &icu.package)?;
+    for (name, table) in icu.tables {
+        write(&to.join("icu/tables").join(name), &table)?;
+    }
     let fonts = std::fs::read_to_string(sources.join(FRAMEWORK.name).join("data/fonts/fonts.xml"))?;
     let has = |file: &str| to.join("fonts").join(file).is_file();
     write(&to.join("etc/fonts.xml"), font_list(&fonts, has)?.as_bytes())?;
+    write(&to.join("etc/security/platform.cer"), CERTIFICATE)?;
     write(&to.join("etc/build.prop"), PROPERTIES.as_bytes())
 }
 
@@ -266,10 +296,12 @@ mod tests {
 
     #[test]
     fn providers_that_are_there_get_new_numbers() {
-        let text =
-            "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Two\nsecurity.provider.3=x.Three\n";
-        let small = providers(text, |class| class != "x.Two");
-        assert_eq!(small, "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Three\n");
+        let text = "keystore.type=BKS\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Two\nsecurity.provider.3=x.Three\n";
+        let small = providers(text, |class| ["x.One", "x.Three"].contains(&class));
+        assert_eq!(
+            small,
+            "keystore.type=AndroidKeyStore\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Three\n"
+        );
     }
 
     #[test]

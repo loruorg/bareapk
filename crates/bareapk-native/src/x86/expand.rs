@@ -1,7 +1,7 @@
 //! From instructions of x86-64 to instructions of arm64 that do the same.
 //!
-//! The registers have the numbers that they have in instructions: `rax` to `r15` are `x0` to `x15`, and `xmm0` to `xmm15` are
-//! `v0` to `v15`. The other registers of arm64 have what the code needs beside them, see [`reg`].
+//! The registers have the numbers that they have in instructions: `rax` to `r15` are `x0` to `x15`, `xmm0` to `xmm15` are `v0`
+//! to `v15`, and `mm0` to `mm7` are the lower halves of `v24` to `v31`. The other registers of arm64 have what the code needs beside them, see [`reg`].
 //!
 //! The flags for zero, sign and overflow are those of arm64. Where one instruction can stop and another engine can go on,
 //! the carry of arm64 is the opposite of the one of x86, because both processors differ in it after a subtraction, which is
@@ -28,6 +28,8 @@ pub mod reg {
     pub const CONTROL: u8 = 28;
     /// The first vector register for values of one instruction.
     pub const V: u8 = 16;
+    /// The first of eight registers of the older unit for floating point numbers, which MMX uses too.
+    pub const MM: u8 = 24;
 }
 
 use reg::{PARITY, T};
