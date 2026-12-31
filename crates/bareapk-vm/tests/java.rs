@@ -83,6 +83,15 @@ fn make_ahead(env: &Env, seed: usize) -> Result<(), Failed> {
     Ok(())
 }
 
+/// Ends the threads that a program has left. Each of them would keep the memory and the files of the runtime.
+struct Over(Option<Arc<Vm>>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.take().into_iter().for_each(|vm| vm.end_threads().unwrap());
+    }
+}
+
 /// Runs one program in a runtime of its own. Several run in this process at the same time.
 fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String, String> {
     let out = Printed::default();
@@ -96,7 +105,10 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     options.start_images = mode.start_images.clone();
     options.app_images = mode.app_images.clone();
+    // This comes after the main thread has left the runtime, because it is dropped last.
+    let mut over = Over(None);
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
+    over.0 = Some(env.vm().clone());
     if mode.start_images.is_some() != env.vm().has_start_image() {
         return Err("\nmissing: the start image".into());
     }
@@ -168,11 +180,17 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
 /// For work beside a program. A panic there means that the heap can be damaged. The program would go on and crash at another
 /// place, and nobody would see the message. So the process ends with it.
 fn or_end(work: impl FnOnce()) {
-    let Err(why) = catch_unwind(AssertUnwindSafe(work)) else { return };
-    let text = why.downcast_ref::<String>().map(String::as_str).or(why.downcast_ref::<&str>().copied());
+    let Err(why) = catch_panic(work) else { return };
     // `eprintln` keeps the text back until the test is over.
-    let _ = writeln!(std::io::stderr(), "beside the program: {}", text.unwrap_or("a panic without a text"));
+    let _ = writeln!(std::io::stderr(), "beside the program: {why}");
     std::process::abort();
+}
+
+fn catch_panic<R>(work: impl FnOnce() -> R) -> Result<R, String> {
+    catch_unwind(AssertUnwindSafe(work)).map_err(|why| {
+        let text = why.downcast_ref::<String>().map(String::as_str).or(why.downcast_ref::<&str>().copied());
+        format!("panic: {}", text.unwrap_or("no text"))
+    })
 }
 
 /// What a [`Harrier`] does again and again.
@@ -357,7 +375,9 @@ fn run_all(image: &Path, folder: &Path, names: &[String], mode: &Mode) -> Vec<Ou
         while let Some(name) = names.get(next.fetch_add(1, Relaxed)) {
             let want = std::fs::read_to_string(folder.join(format!("{name}.expected"))).unwrap();
             let start = Instant::now();
-            let problem = match run(image, folder, name, mode) {
+            // The name of the program must be in the message.
+            let result = catch_panic(|| run(image, folder, name, mode)).and_then(|r| r);
+            let problem = match result {
                 Ok(got) if got == want => None,
                 Ok(got) => Some(difference(&want, &got)),
                 Err(text) => Some(shorten(&text)),
