@@ -30,19 +30,24 @@ pub struct Busy {
     /// How many looks have found an app that rests in spite of the touches.
     still: usize,
     starts: usize,
+    /// The app has closed itself each time before the end.
+    closes: bool,
     /// Memory after a third of the time and at the end, in MB.
     memory: [u64; 2],
 }
 
 impl Busy {
-    /// Whether the app has rested so much that the run says little.
+    /// Whether the app has rested so much, or lived so shortly, that the run says little.
     pub fn is_idle(&self) -> bool {
-        self.still * 2 > self.looks
+        self.closes || self.still * 2 > self.looks
     }
 }
 
 impl std::fmt::Display for Busy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.closes {
+            return write!(f, "closes itself, {} times in a row", self.starts);
+        }
         let share = self.still * 100 / self.looks.max(1);
         let rate = self.pictures as f64 / self.seconds.max(0.1);
         let [early, late] = self.memory;
@@ -79,10 +84,43 @@ impl Touches {
             _ => ("swipe", json!({ "from": [x, y], "to": [x, HEIGHT - y], "duration_ms": 300 })),
         }
     }
+
+    /// A tap on one of the views that can be pressed. Many pages have all of them near an edge.
+    fn press(&mut self, tree: &Value) -> (&'static str, Value) {
+        let mut middles = Vec::new();
+        find_buttons(tree, &mut middles);
+        let Some(count) = u32::try_from(middles.len()).ok().filter(|n| *n > 0) else { return self.next() };
+        let (x, y) = middles[self.below(count) as usize];
+        ("tap_at", json!({ "x": x, "y": y }))
+    }
 }
 
-/// Runs an app without a network for so long. The error tells how it has ended.
-pub fn run(driver: &mut Driver, name: &str, apk: &Path, own: &Value, time: Duration) -> Result<Busy, String> {
+/// The middles of the visible views that react to a tap, without the way back in the corner.
+fn find_buttons(tree: &Value, middles: &mut Vec<(u64, u64)>) {
+    const CORNER: u64 = 112;
+    let side =
+        |name: &str, end: u32| tree["bounds"][name].as_f64().unwrap_or(0.0).clamp(0.0, end.into()) as u64;
+    let (left, right) = (side("left", WIDTH), side("right", WIDTH));
+    let (top, bottom) = (side("top", HEIGHT), side("bottom", HEIGHT));
+    let middle = ((left + right) / 2, (top + bottom) / 2);
+    let is_visible = right > left + 1 && bottom > top + 1;
+    if tree["clickable"] == true && is_visible && (middle.0 > CORNER || middle.1 > CORNER) {
+        middles.push(middle);
+    }
+    let children = tree.as_array().or_else(|| tree["children"].as_array());
+    children.into_iter().flatten().for_each(|child| find_buttons(child, middles));
+}
+
+/// Runs an app without a network for so long. The error tells how it has ended. An error with one of the texts in `allowed` is
+/// the app's own, so it starts again as if it had closed itself.
+pub fn run(
+    driver: &mut Driver,
+    name: &str,
+    apk: &Path,
+    own: &Value,
+    allowed: &[String],
+    time: Duration,
+) -> Result<Busy, String> {
     let mut start = json!({
         "apk": apk, "width": WIDTH, "height": HEIGHT, "density": 320, "locale": "en-US", "offline": true,
     });
@@ -105,7 +143,8 @@ pub fn run(driver: &mut Driver, name: &str, apk: &Path, own: &Value, time: Durat
             Err(refused) => {
                 let ended = driver.event(from, Duration::from_secs(2), |e| e["event"] == "ended");
                 let end = ended.map_or(Value::Null, |(_, event)| event);
-                if end["reason"] != "stopped" {
+                let closes = closes_itself(&end, allowed);
+                if !closes {
                     let after = begin.elapsed().as_secs_f64();
                     let why = end["trace"].as_str().map_or_else(|| refused.to_string(), str::to_owned);
                     return Err(format!("it has ended after {after:.0} s: {why}"));
@@ -113,7 +152,14 @@ pub fn run(driver: &mut Driver, name: &str, apk: &Path, own: &Value, time: Durat
             }
         }
     }
-    Err(format!("the app has closed itself {STARTS} times"))
+    Ok(Busy { starts: STARTS, closes: true, ..Busy::default() })
+}
+
+fn closes_itself(end: &Value, allowed: &[String]) -> bool {
+    let trace = end["trace"].as_str().unwrap_or_default();
+    end["reason"] == "stopped"
+        || end["reason"] == "finished" && end["code"] == 0
+        || allowed.iter().any(|text| trace.contains(text.as_str()))
 }
 
 fn keep_busy(driver: &mut Driver, app: &str, touches: &mut Touches, time: Duration) -> Result<Busy, Refused> {
@@ -140,7 +186,12 @@ fn keep_busy(driver: &mut Driver, app: &str, touches: &mut Touches, time: Durati
         let new = now.saturating_sub(before);
         busy.still += usize::from(new + last < FEW);
         if new < FEW {
-            let (action, arguments) = good.take().unwrap_or_else(|| touches.next());
+            let (action, arguments) = match good.take() {
+                Some(touch) => touch,
+                // The last one has moved nothing.
+                None if touch.is_some() => touches.press(&act("view_tree", &json!({}))?),
+                None => touches.next(),
+            };
             act(action, &arguments)?;
             touch = Some((action, arguments));
         } else if let Some(touch) = touch.take() {
@@ -180,11 +231,50 @@ mod tests {
     }
 
     #[test]
+    fn views_at_the_edge_are_pressed() {
+        let view = |clickable: bool, left: i32, top: i32, right: i32, bottom: i32, children: Value| {
+            let bounds = json!({ "left": left, "top": top, "right": right, "bottom": bottom });
+            json!({ "clickable": clickable, "bounds": bounds, "children": children })
+        };
+        let back = view(true, 0, 0, 112, 112, json!([]));
+        let below = view(true, 0, 1300, 720, 1400, json!([]));
+        let next = view(true, 160, 1098, 560, 1316, json!([]));
+        let text = view(false, 0, 200, 720, 900, json!([]));
+        let page = |children: Value| view(false, 0, 0, 720, 1280, children);
+        let mut touches = Touches::new("a.b");
+        let press = touches.press(&page(json!([back, page(json!([text, next])), below])));
+        assert_eq!(press, ("tap_at", json!({ "x": 360, "y": 1189 })));
+        // Without such a view, a finger goes anywhere.
+        let mut same = Touches::new("a.b");
+        assert_eq!(Touches::new("a.b").press(&json!([page(json!([back, text]))])), same.next());
+    }
+
+    #[test]
+    fn a_crash_is_no_end_by_the_app() {
+        let allowed = ["no such page".to_owned()];
+        assert!(closes_itself(&json!({ "reason": "finished", "code": 0 }), &[]));
+        assert!(!closes_itself(&json!({ "reason": "finished", "code": 1 }), &allowed));
+        let crash = json!({ "reason": "crashed", "trace": "java.lang.Error: no such page\n\tat a.b" });
+        assert!(!closes_itself(&crash, &[]));
+        assert!(closes_itself(&crash, &allowed));
+    }
+
+    #[test]
     fn an_app_that_stands_still_proves_nothing() {
-        let busy =
-            Busy { seconds: 130.0, pictures: 7800, looks: 260, still: 13, starts: 1, memory: [80, 82] };
+        let busy = Busy {
+            seconds: 130.0,
+            pictures: 7800,
+            looks: 260,
+            still: 13,
+            starts: 1,
+            closes: false,
+            memory: [80, 82],
+        };
         assert!(!busy.is_idle());
         assert_eq!(busy.to_string(), "130 s, 60 pictures/s, still for 5 %, 80 to 82 MB");
         assert!(Busy { still: 131, ..busy }.is_idle());
+        let closed = Busy { starts: 4, closes: true, ..Busy::default() };
+        assert!(closed.is_idle());
+        assert_eq!(closed.to_string(), "closes itself, 4 times in a row");
     }
 }

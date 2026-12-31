@@ -4,6 +4,7 @@ mod book;
 mod ending;
 mod network;
 mod servers;
+mod swipe;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -97,6 +98,30 @@ fn links_go_through_the_embedder() {
     s.evaluate("document.getElementById('d').click()");
     s.wait("asks https://own.test/dir/two.html");
     s.wait("finished https://own.test/dir/two.html");
+}
+
+#[test]
+fn a_script_ends_before_the_next_page_comes() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.show("<p>First");
+    let mut lost = Vec::new();
+    for n in 0..12 {
+        // It draws a large page, as an app does that shows a note in another theme.
+        let script = format!(
+            "document.body.innerHTML = '<p>text</p>'.repeat(4000); document.body.offsetHeight; \
+             Promise.resolve().then(() => App.add({n})); 'done {n}'"
+        );
+        let (tell, told) = sync_channel(1);
+        s.page.evaluate(script, Some(Box::new(move |result| tell.send(result).unwrap())));
+        s.show(&format!("<p>Next {n}"));
+        let result = told.recv_timeout(PATIENCE).unwrap();
+        let calls = s.book.lines.lock().unwrap().iter().filter(|l| l.starts_with("call 7 add")).count();
+        if result != format!("\"done {n}\"") || calls != n + 1 {
+            lost.push((n, result, calls));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
 }
 
 #[test]
@@ -344,6 +369,25 @@ fn orders_are_no_questions() {
     assert!(!lines.iter().any(|l| l.starts_with("asks")), "{lines:#?}");
     s.evaluate("location.href = 'https://own.test/two'");
     s.wait("asks https://own.test/two redirect=false taken=true");
+}
+
+/// A request of the browser for the first page can come after the news that the second one has taken its place.
+#[test]
+fn a_second_order_is_no_question_either() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for name in ["one", "two"] {
+        s.book.file(&format!("https://own.test/{name}"), "text/html", &format!("<title>{name}</title>"));
+    }
+    s.book.taken.lock().unwrap().push("https://own.test".into());
+    for i in 0..60 {
+        s.page.load(Load::Url { url: "https://own.test/one".into(), headers: Vec::new() });
+        // In the middle of this time the browser begins with the first page.
+        std::thread::sleep(Duration::from_micros(i * 250));
+        s.page.load(Load::Url { url: "https://own.test/two".into(), headers: Vec::new() });
+        s.wait("finished https://own.test/two");
+    }
+    let lines = s.book.lines.lock().unwrap();
+    assert_eq!(lines.iter().find(|l| l.starts_with("asks")), None);
 }
 
 /// A person who types and taps, in all the ways in which apps use a page.

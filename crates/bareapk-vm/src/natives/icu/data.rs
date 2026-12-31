@@ -1,7 +1,7 @@
 //! The ICU data file of the image and the parts that all users of it share.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Little-endian numbers of a file. Places outside of it read as zero, so damaged data gives wrong answers and no
 /// crash.
@@ -61,6 +61,8 @@ pub(crate) struct Package {
     count: usize,
     /// `icudt72l/`, in front of each name.
     prefix: Vec<u8>,
+    /// The folder with tables of character sets that are not in the package.
+    tables: PathBuf,
 }
 
 impl Package {
@@ -84,7 +86,7 @@ impl Package {
         let first = d.text(toc + d.u32(toc + 4) as usize);
         let end = first.iter().position(|b| *b == b'/').ok_or_else(damaged)?;
         let prefix = first[..=end].to_vec();
-        Ok(Package { toc, count, prefix, bytes })
+        Ok(Package { toc, count, prefix, tables: folder.join("tables"), bytes })
     }
 
     /// The number in the name of the package: 72 for `icudt72l`.
@@ -116,6 +118,27 @@ impl Package {
             }
         }
         None
+    }
+}
+
+impl Package {
+    /// The table of a character set, without its header. A platform for a browser has the large ones in files of their own, so
+    /// that only those who use one wait for it.
+    pub fn table(&self, name: &str) -> Option<Cow<'_, [u8]>> {
+        let file = format!("{name}.cnv");
+        if let Some(item) = self.item(&file) {
+            return Some(Cow::Borrowed(item.body.0));
+        }
+        let mut bytes = std::fs::read(self.tables.join(file)).ok()?;
+        let header = usize::from(Data(&bytes).u16(0)).min(bytes.len());
+        bytes.drain(..header);
+        Some(Cow::Owned(bytes))
+    }
+
+    /// Whether there is a table. It reads none.
+    pub fn has_table(&self, name: &str) -> bool {
+        let file = format!("{name}.cnv");
+        self.item(&file).is_some() || self.tables.join(file).is_file()
     }
 }
 
@@ -175,5 +198,36 @@ impl Trie {
         } else {
             self.data.get(i).copied().unwrap_or(0)
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A data file with one item, which is empty.
+    pub fn package(name: &str) -> Vec<u8> {
+        let mut out = vec![32, 0, 0xda, 0x27, 20, 0, 0, 0, 0, 0, 2, 0];
+        out.extend(b"CmnD");
+        out.resize(32, 0);
+        let name = [b"icudt72l/", name.as_bytes(), &[0]].concat();
+        for number in [1, 12, 12 + name.len() as u32] {
+            out.extend(number.to_le_bytes());
+        }
+        out.extend(name);
+        out.extend([32, 0]);
+        out.resize(out.len() + 30, 0);
+        out
+    }
+
+    #[test]
+    fn an_item_is_found_by_its_name() {
+        let folder = std::env::temp_dir().join(format!("bareapk-package-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("icudt72l.dat"), package("one.res")).unwrap();
+        let p = Package::open(&folder).unwrap();
+        assert!(p.item("one.res").is_some() && p.item("other.res").is_none());
+        assert!(p.table("one").is_none() && !p.has_table("one"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::sources::{
-    FRAMEWORK, ICU, JAR, JAR_LICENSE, LIBCORE, NOTO, REPOSITORIES, ROBOTO, Repository, TAG, TIME_ZONES,
+    FRAMEWORK, HTTP, ICU, JAR, JAR_LICENSE, LIBCORE, NOTO, REPOSITORIES, ROBOTO, Repository, TAG, TIME_ZONES,
 };
 use super::{Result, folder};
 use crate::java_fixtures::execute;
@@ -15,19 +15,26 @@ const BUILD: &str = include_str!("build.txt");
 const ARCHIVE: &str = "core-sources.tar.gz";
 
 /// What is made of which source: names of files, their content, and the source.
-const FILES: [(&str, &str, &[&Repository]); 10] = [
+const FILES: [(&str, &str, &[&Repository]); 13] = [
     ("`framework/*.dex`", "the core classes `java.*`, `javax.*`, `jdk.*` and `sun.*`", &[&LIBCORE]),
     (
         "`framework/resources.jar`",
-        "settings of the core classes, changed: without the provider BouncyCastle, which is not here",
+        "settings of the core classes, changed: without the provider BouncyCastle, which is not here, and with another key store",
         &[&LIBCORE],
     ),
+    ("`framework/optional/org.apache.http.legacy.dex`", "the HTTP classes of old apps", &[&HTTP]),
     ("`etc/build.prop`", "names and numbers, written for this demo", &[]),
+    ("`etc/security/platform.cer`", "certificate of the platform package, made for this demo", &[]),
     ("`etc/fonts.xml`", "the list of fonts, without those that are not here", &[&FRAMEWORK]),
     ("`fonts/Roboto-Regular.ttf`", "font, changed: only its weight can vary", &[&ROBOTO]),
     ("`fonts/Noto*.ttf`", "fonts for emoji and symbols", &[&NOTO]),
     ("`fonts/DroidSansMono.ttf`", "font", &[&FRAMEWORK]),
-    ("`icu/icudt72l.dat`", "rules for languages, only those for English", &[&ICU]),
+    (
+        "`icu/icudt72l.dat`",
+        "rules for languages, only those for English, and small tables of old character sets",
+        &[&ICU],
+    ),
+    ("`icu/tables/*.cnv`", "tables of large character sets, for apps that ask for one", &[&ICU]),
     ("`input/`", "layout of the keyboard", &[&FRAMEWORK]),
     ("`tz/`", "time zones", &[&TIME_ZONES]),
 ];

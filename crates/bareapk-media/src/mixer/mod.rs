@@ -388,6 +388,30 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_begins_with_more_than_its_first_block() {
+        let mixer = Mixer::new(false);
+        let turn = || mixer.0.render(&mut [[0.0; 2]; BLOCK], true, &mut Vec::new());
+        let new = || {
+            let t = mixer.stream(options(RATE, 4 * BLOCK));
+            t.begin_soon();
+            t.state.lock().status = Status::for_test();
+            t.write(&frames(BLOCK, 8192), Some(Duration::ZERO));
+            turn();
+            assert_eq!(t.position(), 0);
+            t
+        };
+        let t = new();
+        t.write(&frames(BLOCK, 8192), Some(Duration::ZERO));
+        turn();
+        assert_eq!(t.position(), BLOCK as u64);
+        // A sound that is only so short plays too.
+        let t = new();
+        std::thread::sleep(Duration::from_millis(25));
+        turn();
+        assert_eq!((t.position(), mixer.gaps().app), (BLOCK as u64, 0));
+    }
+
+    #[test]
     fn a_pause_ends_the_time_of_the_last_sound() {
         let mixer = Mixer::new(false);
         let t = mixer.stream(options(RATE, 1000));

@@ -9,6 +9,7 @@ mod cut;
 mod folder;
 mod font;
 mod icu;
+mod library;
 mod page;
 mod reach;
 mod rest;
@@ -27,11 +28,19 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// The place on a device that stack traces name for the classes.
 const JAR: &str = "/system/framework/framework.jar";
 
+/// Libraries that old apps name in their manifest. Such an app can be installed, and a class that is not here is missing by its
+/// name.
+const LIBRARIES: [&str; 4] = ["android.test.base", "android.test.mock", "android.test.runner", library::NAME];
+
 /// The beginnings of the names of classes that an app can need at any moment, although it did not while somebody watched it: the
-/// steps of its life, the report of its crash, and the colors of the system bars.
-const ALWAYS: [&str; 3] = [
+/// steps of its life, the report of its crash, the colors of the system bars, and what a mouse and two fingers need.
+const ALWAYS: [&str; 7] = [
     "android/app/ApplicationErrorReport",
     "android/app/servertransaction/",
+    "android/view/GestureDetector",
+    "android/view/PointerIcon",
+    "android/view/ScaleGestureDetector",
+    "android/view/ViewGroup$HoverTarget",
     "android/view/ViewPropertyAnimator",
 ];
 
@@ -100,13 +109,25 @@ fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
         let count = rest::make(&tools, &classes, &chosen, &work, &platform.join("rest"))?;
         println!("{count} files with all other classes");
     }
-    let code = first.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?;
+    let mut late = Vec::new();
+    if platform.join("rest").exists() {
+        code::files(&platform.join("rest"), ".dex", &mut late)?;
+    }
+    let read = |files: &[PathBuf]| files.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>();
+    let code = reach::Code { first: read(&first)?, late: read(&late)? };
     folder::make(&tools, &Archive::open(&jar_file)?, &code, &from, &work, &platform)?;
     let write = |name: &str, value: &serde_json::Value| {
         folder::write(&platform.join(name), format!("{value:#}\n").as_bytes())
     };
     write("framework/boot.json", &dex_names(&first).into())?;
-    write("framework/libraries.json", &json!([]))?;
+    library::make(&tools, &jar_file, &from, &work, &platform)?;
+    let library = |name: &&str| {
+        let jar = format!("/system/framework/{name}.jar");
+        let files: Vec<String> =
+            Some(library::file(name)).filter(|f| platform.join(f).exists()).into_iter().collect();
+        json!({ "name": name, "jar": jar, "files": files })
+    };
+    write("framework/libraries.json", &LIBRARIES.iter().map(library).collect::<Vec<_>>().into())?;
     let mut parts = Vec::new();
     for entry in std::fs::read_dir(&platform)? {
         parts.extend(entry?.file_name().into_string());

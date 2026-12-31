@@ -184,14 +184,25 @@ mod tests {
             }
         }
         let before = runs.load(SeqCst);
-        std::thread::sleep(DELAY * 4);
-        assert_eq!(runs.load(SeqCst), before + 1, "once after the last use");
-        std::thread::sleep(DELAY * 3);
-        assert_eq!(runs.load(SeqCst), before + 1, "and not again");
         rest.used();
-        std::thread::sleep(DELAY * 4);
-        assert_eq!(runs.load(SeqCst), before + 2);
+        until("it runs after the last use", || runs.load(SeqCst) > before);
+        std::thread::sleep(DELAY * 3);
+        assert_eq!(runs.load(SeqCst), before + 1, "once, and not again");
+        let start = Instant::now();
+        rest.used();
+        until("it runs after another use", || runs.load(SeqCst) > before + 1);
+        assert!(start.elapsed() >= DELAY - Duration::from_millis(2), "it came too early");
         drop(rest);
-        assert_eq!(Arc::strong_count(&runs), 1, "the work ends with the last clone");
+        until("the work ends with the last clone", || Arc::strong_count(&runs) == 1);
+        assert_eq!(runs.load(SeqCst), before + 2);
+    }
+
+    /// The thread does other work too, and a busy computer lets it wait for long.
+    fn until(what: &str, is_true: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !is_true() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}: not after 20 seconds");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }

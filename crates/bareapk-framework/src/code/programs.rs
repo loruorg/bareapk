@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Weak};
 
+use bareapk_native::HostLibrary;
 use bareapk_native::program::{Call, Commands, Program, Stopper};
 use bareapk_os::{Errno, Os};
 use bareapk_shell::{Executable, Streams};
@@ -24,7 +25,7 @@ impl Commands for ShellCommands {
     }
 
     fn run(&self, os: &Arc<Os>, call: &Call, stop_with: &dyn Fn(Stopper)) -> i32 {
-        let shell = self.0.upgrade().and_then(|vm| crate::engine::shell::of_app(&vm));
+        let shell = self.0.upgrade().and_then(|vm| crate::engine::shell::of_program(&vm, os.getuid()));
         let Some(shell) = shell else { return NOT_FOUND };
         let streams = Streams::of_files(os, 0, 1, 2);
         let stopper = streams.stopper();
@@ -38,6 +39,10 @@ impl Commands for ShellCommands {
         arguments.extend(call.arguments.iter().skip(1).cloned());
         let folder = String::from_utf8_lossy(&os.getcwd()).into_owned();
         shell.exec(&arguments, Some(&folder), &call.environment, streams)
+    }
+
+    fn libraries(&self) -> Vec<HostLibrary> {
+        self.0.upgrade().map(|vm| crate::guest::libraries_of_program(&vm)).unwrap_or_default()
     }
 }
 

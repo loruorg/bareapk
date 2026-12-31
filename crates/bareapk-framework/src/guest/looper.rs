@@ -103,8 +103,8 @@ fn poll_all(g: &Guest, t: &mut Thread) -> Answer {
     }
 }
 
-fn prepare(g: &Guest, _: &mut Thread) -> Answer {
-    let looper = g.vm().and_then(|vm| Looper::of_thread(&vm).ok());
+fn prepare(g: &Guest, t: &mut Thread) -> Answer {
+    let looper = g.vm().and_then(|vm| Looper::of_thread_in(&vm, t.os()).ok());
     Ok(looper.map_or(0, |l| name(g, l)))
 }
 

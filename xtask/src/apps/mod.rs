@@ -14,6 +14,7 @@ mod report;
 mod screen;
 mod script;
 mod server;
+mod stops;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -145,6 +146,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     if let Some(time) = options.long {
         return run_long(&options, &program, &out, &scripts, time);
     }
+    stops::watch();
     // Scripts with servers need it.
     let authority = Authority::new()?;
     let platform = out.join("platform");
@@ -186,14 +188,14 @@ fn run_long(
         let folder = data_folder(out, name, "long")?;
         let apk = apk_of(&options.folder, script)?;
         let mut driver = Driver::start(program, options.session_program.as_deref(), &options.image, &folder)?;
-        let done = long::run(&mut driver, name, &apk, &options.start, time);
+        let done = long::run(&mut driver, name, &apk, &options.start, &script.allowed, time);
         std::fs::write(out.join(format!("{name}.long.log")), report::log(&driver.events()))
             .map_err(|e| format!("the log: {e}"))?;
         drop(driver);
         let busy = done?;
         let _ = std::fs::remove_dir_all(&folder);
         if options.strict && busy.is_idle() {
-            return Err(format!("it stood still for more than half of the time: {busy}"));
+            return Err(format!("it did nothing for more than half of the time: {busy}"));
         }
         Ok(busy.to_string())
     };
@@ -313,7 +315,7 @@ impl Work<'_> {
                 Err(why) => (Some(why), Vec::new()),
             };
             row.missing = report::missing(&events);
-            row.failure = failure.or_else(|| report::exception(&events, &script.allowed));
+            row.failure = failure.or_else(|| report::exception(&events, &script.allowed, &stops::known()));
             row.used = rest.join().unwrap_or_default();
         });
         row

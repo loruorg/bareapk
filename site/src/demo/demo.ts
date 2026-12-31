@@ -145,6 +145,16 @@ export function mountDemo(
 
   const pause = () => session?.pause(document.hidden || element.dataset.away === "true");
 
+  /** Before the first picture or after it. */
+  const fail = (error: EngineError, app: string) => {
+    show({ kind: "error", error, app });
+    if (error.kind !== "picture" || last instanceof File) return;
+    // The recording is below the canvases of the app.
+    element.classList.remove("live", "wide");
+    stage.bare(false);
+    film();
+  };
+
   const start = async (apk: URL | File): Promise<void> => {
     if (running) return;
     last = apk;
@@ -177,9 +187,7 @@ export function mountDemo(
       if (!(reason instanceof EngineError)) console.error(reason);
       // After a break in the network it goes on where it was. In all other cases the phone stays on the app.
       if (error.kind !== "network") stage.bare(false);
-      show({ kind: "error", error, app });
-      if (error.kind === "picture" && !(apk instanceof File)) film();
-      return;
+      return fail(error, app);
     }
     running = undefined;
     ran = true;
@@ -193,7 +201,8 @@ export function mountDemo(
     session = undefined;
     if (end.by === "page" || next) return rest();
     const name = parts.title.textContent ?? app;
-    show(end.by === "app" ? { kind: "closed", app: name } : { kind: "error", error: end.error, app: name });
+    if (end.by === "app") show({ kind: "closed", app: name });
+    else fail(end.error, name);
     parts.main.focus({ preventScroll: true });
   };
 

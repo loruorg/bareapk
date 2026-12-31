@@ -55,10 +55,13 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("com/android/icu/charset/NativeConverter")
         .method("openConverter", "(Ljava/lang/String;)J", |env: &Env, name: String| {
             let icu = icu(env)?;
-            let kind = icu.aliases.converter(&name).and_then(|c| Kind::open(icu.package, c));
-            let Some(kind) = kind else {
-                return Err(env.throw("java/nio/charset/UnsupportedCharsetException", &name));
-            };
+            let unsupported = || env.throw("java/nio/charset/UnsupportedCharsetException", &name);
+            let converter = icu.aliases.converter(&name).ok_or_else(unsupported)?;
+            // The table can be in a file that is not here yet.
+            let kind = env.blocking(|| Kind::open(icu.package, converter)).map_err(|table| {
+                note_missing(env, &table);
+                unsupported()
+            })?;
             let inner = Inner {
                 decode: State::new(),
                 encode: State::new(),
@@ -84,12 +87,11 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("getAvailableCharsetNames", "()[Ljava/lang/String;", |env: &Env| {
             let icu = icu(env)?;
-            let usable = icu.aliases.converters().filter(|c| Kind::open(icu.package, c).is_some());
+            let usable = icu.aliases.converters().filter(|c| Kind::is_there(icu.package, c));
             let names = usable.filter_map(|c| Some(icu.aliases.java_names(c)?.0));
             // A few names in the tables lead to a converter that is not in the package.
-            let opens = |name: &String| {
-                icu.aliases.converter(name).is_some_and(|c| Kind::open(icu.package, c).is_some())
-            };
+            let opens =
+                |name: &String| icu.aliases.converter(name).is_some_and(|c| Kind::is_there(icu.package, c));
             let names: Vec<String> = names.filter(opens).collect();
             env.new_string_array(&names)
         })
@@ -133,13 +135,21 @@ impl Converter {
     }
 }
 
+/// Names the file that a character set needs. Those without a table are not on a phone either.
+fn note_missing(env: &Env, converter: &str) {
+    if let Some(table) = Kind::table_of(converter) {
+        env.vm().note_missing(&format!("table of a character set, icu/tables/{table}.cnv"));
+    }
+}
+
 fn for_name(env: &Env, name: String) -> Result<Ref, Thrown> {
     let icu = icu(env)?;
     // Java says which names are allowed at all, and throws for the others before this.
-    let Some(converter) = icu.aliases.converter(&name).filter(|c| Kind::open(icu.package, c).is_some())
-    else {
+    let Some(converter) = icu.aliases.converter(&name) else { return Ok(Ref::NULL) };
+    if !Kind::is_there(icu.package, converter) {
+        note_missing(env, converter);
         return Ok(Ref::NULL);
-    };
+    }
     let Some((shown, others)) = icu.aliases.java_names(converter) else { return Ok(Ref::NULL) };
     let args = (env.new_string(&shown)?, env.new_string(converter)?, env.new_string_array(&others)?);
     env.new_object(

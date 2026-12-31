@@ -81,6 +81,7 @@ impl Shelf {
             if piece.is_null() {
                 return piece;
             }
+            note_end(piece, len);
             (self.fresh, self.end) = (piece, piece as usize + len);
         }
         let p = self.fresh;
@@ -91,6 +92,7 @@ impl Shelf {
 
 /// Takes up to `want` objects from a shelf, as a list.
 fn take(class: usize, want: u16) -> Kept {
+    note_stack();
     let mut shelf = SHELVES[class].lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = Kept { first: null_mut(), count: 0 };
     while out.count < want {
@@ -124,8 +126,81 @@ fn give(class: usize, first: *mut u8, count: u16) {
 fn large(p: *mut u8, size: usize) -> *mut u8 {
     if !p.is_null() {
         IN_USE.fetch_add(size, Relaxed);
+        note_end(p, size);
     }
     p
+}
+
+/// Where the piece from [`reserve`] begins.
+static START: AtomicUsize = AtomicUsize::new(0);
+/// The end of the highest object that the C library has given.
+static END: AtomicUsize = AtomicUsize::new(0);
+
+fn note_end(p: *mut u8, size: usize) {
+    let end = p as usize + size;
+    // Most objects lie below, and a write would make threads wait for each other.
+    if end > END.load(Relaxed) {
+        END.fetch_max(end, Relaxed);
+    }
+}
+
+/// The C library makes the stacks of threads, and tells nobody where. So each thread notes its own now and then.
+fn note_stack() {
+    let here = 0u8;
+    note_end(std::hint::black_box(&raw const here).cast_mut(), 1);
+}
+
+/// Gets memory from the browser for all objects that come later: `bytes`, or as much of it as the browser gives.
+///
+/// Another thread learns a moment later that the memory has grown. Until then an instruction that fills or copies in the new
+/// part ends the program there. So the program calls this while it has one thread, and the C library, which keeps what it has,
+/// asks the browser only when all of this is in use.
+pub fn reserve(bytes: usize) {
+    /// No free part of the memory before this call is as large.
+    const LEAST: usize = 16 << 20;
+    const SMALLEST: usize = 1 << 20;
+    /// What the library adds for its records is less.
+    const RECORDS: usize = 1 << 20;
+    let piece = |size| {
+        let layout = Layout::from_size_align(size, ALIGN).ok()?;
+        // SAFETY: the size is not zero. The compiler must not leave out a piece that nobody uses.
+        let p = std::hint::black_box(unsafe { System.alloc(layout) });
+        (!p.is_null()).then_some((p, layout))
+    };
+    // The program has grown its memory without the library. For a piece behind such a gap, the library asks twice, and when it
+    // gets only the first part, it ends the program. So the piece behind the gap is a small one. It lies at the end of the
+    // memory then, and the library makes that longer in one step or not at all.
+    let Some(first) = piece(LEAST) else { return };
+    START.store(first.0 as usize, Relaxed);
+    // Smaller and smaller pieces, up to the limit of the browser. What is left there would be lost for a large object.
+    let mut left = bytes.saturating_sub(LEAST + RECORDS);
+    let mut size = left;
+    let mut rest = [None; 16];
+    for slot in &mut rest {
+        if size < SMALLEST {
+            break;
+        }
+        *slot = piece(size);
+        match slot {
+            // The library had this one already. While nobody gives it back, the next one is new.
+            Some((p, _)) if *p < first.0 => continue,
+            Some(_) => left -= size,
+            None => {}
+        }
+        size = left.min(size / 2);
+    }
+    for (p, layout) in rest.into_iter().flatten().chain([first]) {
+        // SAFETY: the piece is from the call above, and goes back once.
+        unsafe { System.dealloc(p, layout) };
+    }
+}
+
+/// How far the memory of the program is in use. What the browser has given and nobody has touched lies behind it.
+pub fn memory_end() -> usize {
+    match START.load(Relaxed) {
+        0 => std::arch::wasm32::memory_size::<0>() * crate::pages::PAGE,
+        start => END.load(Relaxed).max(start),
+    }
 }
 
 // SAFETY: each object is large enough and lies at a multiple of its alignment: a class has a size that the alignment divides, and
@@ -265,6 +340,39 @@ mod tests {
         }
         empty_thread_cache();
         assert_eq!(heap_use(), HeapUse::default());
+    }
+
+    /// Large objects and stacks count from the moment when somebody uses them, and what is only reserved does not.
+    #[test]
+    fn the_end_is_that_of_the_highest_use() {
+        const RESERVED: usize = 64 << 20;
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        reserve(RESERVED);
+        let size = std::arch::wasm32::memory_size::<0>() * crate::pages::PAGE;
+        assert!(START.load(Relaxed) != 0 && memory_end() + RESERVED / 2 < size, "{} of {size}", memory_end());
+        let work = || {
+            let layout = Layout::from_size_align(24, 8).unwrap();
+            // SAFETY: the object goes back once, with its layout.
+            unsafe { Allocator.dealloc(Allocator.alloc(layout), layout) };
+            empty_thread_cache();
+            let here = 0u8;
+            (std::hint::black_box(&raw const here) as usize, memory_end())
+        };
+        // The thread finds objects on the shelf. A new piece for it would lie behind its stack.
+        work();
+        let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(work).unwrap();
+        let (stack, end) = thread.join().unwrap();
+        // The calls that note it lie a little deeper than this one.
+        assert!(end + 4096 > stack, "the stack is at {stack}, and the end at {end}");
+        let layout = Layout::from_size_align(20 << 20, 64).unwrap();
+        // SAFETY: as above.
+        let large = unsafe {
+            let p = Allocator.alloc(layout);
+            Allocator.dealloc(p, layout);
+            p as usize
+        };
+        assert!(memory_end() >= large + layout.size());
+        assert_eq!(std::arch::wasm32::memory_size::<0>() * crate::pages::PAGE, size, "the memory has grown");
     }
 
     /// Objects of all sizes from several threads, given back by others, never lie over each other.

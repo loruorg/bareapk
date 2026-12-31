@@ -11,27 +11,33 @@ const RDX: usize = 2;
 const RBX: usize = 3;
 const RSP: usize = 4;
 const RSI: usize = 6;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const RDI: usize = 7;
 const COUNTER: usize = 8;
 const INDEX: usize = 9;
 const BUFFER: usize = 4096;
 const CODE: usize = 1 << 20;
+/// The registers of MMX, and their offset in the state that the processor stores.
+const OLDER: std::ops::Range<usize> = 24..32;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const OLDER_AT: usize = 32;
 
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 
-    fn below(&mut self, n: u32) -> u32 {
+    pub fn below(&mut self, n: u32) -> u32 {
         (self.next() >> 33) as u32 % n
     }
 
     /// Small numbers and those at the ends, where flags change.
-    fn value(&mut self) -> u64 {
+    pub fn value(&mut self) -> u64 {
         let v = self.next();
         let v =
             [v, v & 0xff, v % 3, u64::MAX - v % 3, 0x7fff_fffe + v % 4, (1 << 63) + v % 3 - 1, v & 0xffff];
@@ -41,13 +47,13 @@ impl Random {
 
 /// An instruction: bytes before its number, the number, what follows, and the flags that the processor does not define.
 #[derive(Clone, Copy)]
-struct Form {
-    prefix: &'static [u8],
-    code: &'static [u8],
+pub struct Form {
+    pub prefix: &'static [u8],
+    pub code: &'static [u8],
     /// The part of the second byte that belongs to the number, when there is one.
     group: Option<u8>,
     constant: u8,
-    undefined: u8,
+    pub undefined: u8,
     /// Operands of 16 and 64 bits exist.
     sizes: bool,
 }
@@ -65,7 +71,7 @@ const fn group(code: &'static [u8], group: u8, constant: u8, undefined: u8) -> F
 }
 
 /// Instructions for general registers. 4 as the size of a constant means 2 with operands of 16 bits.
-fn integers() -> Vec<Form> {
+pub fn integers() -> Vec<Form> {
     let mut all = vec![];
     for op in 0..8u8 {
         for low in 0..4 {
@@ -126,7 +132,7 @@ fn integers() -> Vec<Form> {
 }
 
 /// Instructions for vector registers.
-fn vectors() -> Vec<Form> {
+pub fn vectors() -> Vec<Form> {
     let mut all = vec![];
     let mut add = |prefix: &'static [u8], code: &[u8], constant: u8| {
         all.push(form(prefix, Box::leak(code.to_vec().into_boxed_slice()), constant));
@@ -155,7 +161,7 @@ fn vectors() -> Vec<Form> {
             add(p, &[0x0f, c], 0);
         }
     }
-    for c in [0x7e, 0x7f, 0x7c, 0x7d, 0xd0, 0xe7] {
+    for c in [0x7e, 0x7f, 0x7c, 0x7d, 0xd0, 0xe7, 0xf7] {
         add(p, &[0x0f, c], 0);
     }
     for c in [0x6f, 0x7e, 0x7f] {
@@ -187,8 +193,36 @@ fn vectors() -> Vec<Form> {
     all
 }
 
+/// Instructions of MMX, and those of SSE that use its registers.
+fn older() -> Vec<Form> {
+    let mut all = vec![];
+    let mut add = |prefix: &'static [u8], code: &[u8], constant: u8| {
+        all.push(form(prefix, Box::leak(code.to_vec().into_boxed_slice()), constant));
+    };
+    for c in (0x60..=0x6b).chain([0x6e, 0x6f]).chain(0x74..=0x76).chain([0x7e, 0x7f]).chain(0xd1..=0xd5) {
+        add(&[], &[0x0f, c], 0);
+    }
+    for c in (0xd7..=0xe5).chain(0xe7..=0xef).chain(0xf1..=0xfe) {
+        add(&[], &[0x0f, c], 0);
+    }
+    for c in [0x70, 0x71, 0x72, 0x73, 0xc4, 0xc5] {
+        add(&[], &[0x0f, c], 1);
+    }
+    for c in (0..=0x0b).chain(0x1c..=0x1e) {
+        add(&[], &[0x0f, 0x38, c], 0);
+    }
+    add(&[], &[0x0f, 0x3a, 0x0f], 1);
+    for c in [0x2a, 0x2c, 0x2d] {
+        add(&[], &[0x0f, c], 0);
+        add(&[0x66], &[0x0f, c], 0);
+    }
+    add(&[0xf3], &[0x0f, 0xd6], 0);
+    add(&[0xf2], &[0x0f, 0xd6], 0);
+    all
+}
+
 /// The bytes of an instruction with random operands. Memory is around `rsi`, with an index in `r9`.
-fn instruction(r: &mut Random, f: &Form, keep: bool) -> Vec<u8> {
+pub fn instruction(r: &mut Random, f: &Form, keep: bool) -> Vec<u8> {
     let mut out = vec![];
     let small = f.sizes && r.below(5) == 0;
     if small {
@@ -301,6 +335,9 @@ fn state(r: &mut Random, memory: &Memory) -> Cpu {
     for v in &mut c.v[..16] {
         *v = (0..4).fold(0, |v, k| v | (number(r) as u128) << (32 * k));
     }
+    for v in &mut c.v[OLDER] {
+        *v = r.value() as u128;
+    }
     c
 }
 
@@ -332,6 +369,9 @@ fn difference(a: &Cpu, b: &Cpu, undefined: u8) -> String {
             out += &format!("  xmm{i}: {:032x} {:032x}\n", a.v[i], b.v[i]);
         }
     }
+    for i in OLDER.filter(|i| a.v[*i] != b.v[*i]) {
+        out += &format!("  mm{}: {:x} {:x}\n", i - OLDER.start, a.v[i], b.v[i]);
+    }
     let (f, g) = (flags(a.host_flags) & !undefined, flags(b.host_flags) & !undefined);
     if f != g {
         out += &format!("  flags: {f:05b} {g:05b} (overflow, sign, zero, parity, carry)\n");
@@ -351,7 +391,7 @@ fn finish(e: &mut Engine, shared: &Shared, c: &mut Cpu, end: u64) -> Option<()> 
 }
 
 /// `ud2`.
-const END: [u8; 2] = [0x0f, 0x0b];
+pub const END: [u8; 2] = [0x0f, 0x0b];
 
 fn engines() -> Option<[(Shared, Engine); 2]> {
     let slow = Shared::new(0..0, Abi::X86_64, How::Best);
@@ -375,8 +415,14 @@ fn run_directly(e: &mut super::direct::Engine, c: &mut Cpu, end: u64) -> Option<
     for (to, v) in state[REGISTERS..].as_chunks_mut::<16>().0.iter_mut().zip(&c.v[..16]) {
         *to = v.to_le_bytes();
     }
+    for (to, v) in state[OLDER_AT..].as_chunks_mut::<16>().0.iter_mut().zip(&c.v[OLDER]) {
+        *to = (v | 0xffff << 64).to_le_bytes();
+    }
     let stop = e.run(c);
     let state = e.extended(c);
+    for (v, from) in c.v[OLDER].iter_mut().zip(state[OLDER_AT..].as_chunks::<16>().0) {
+        *v = u128::from_le_bytes(*from) as u64 as u128;
+    }
     for (v, from) in c.v[..16].iter_mut().zip(state[REGISTERS..].as_chunks::<16>().0) {
         *v = u128::from_le_bytes(*from);
     }
@@ -387,18 +433,21 @@ fn run_directly(e: &mut super::direct::Engine, c: &mut Cpu, end: u64) -> Option<
     is_end.then_some(())
 }
 
+/// Compares single instructions, and returns those that the processor never took.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn singles(forms: &[Form], seed: u64, count: usize) {
+fn singles(forms: &[Form], seed: u64, count: usize) -> Vec<String> {
+    let mut absent = vec![];
     if !super::is_direct() {
         eprintln!("SKIPPED: this kernel does not run guests directly");
-        return;
+        return absent;
     }
     let mut r = Random(std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(seed));
-    let Some(mut engines) = engines() else { return };
+    let Some(mut engines) = engines() else { return absent };
     let (mut memory, mut direct) = (Memory::new(), super::direct::Engine::new());
     let mut wrong = std::collections::BTreeMap::new();
     let mut good = 0;
     for f in forms {
+        let before = good;
         for _ in 0..count {
             let mut code = instruction(&mut r, f, false);
             let i = decode(&code, 0);
@@ -407,6 +456,10 @@ fn singles(forms: &[Form], seed: u64, count: usize) {
             let end = pc + code.len() as u64 - 2;
             let mut first = state(&mut r, &memory);
             first.pc = pc;
+            // The one instruction that writes where a register says.
+            if let [0x0f, 0xf7] = f.code {
+                first.x[RDI] = first.x[RSI] + r.below(64) as u64;
+            }
             let content = memory.fill(&mut r);
             let mut a = first.clone();
             // Instructions that do not exist, and quotients without room.
@@ -435,11 +488,15 @@ fn singles(forms: &[Form], seed: u64, count: usize) {
                 }
             }
         }
+        if good == before {
+            absent.push(format!("{:02x?} {:02x?}", f.prefix, f.code));
+        }
     }
     assert!(good * 4 > forms.len() * count, "only {good} instructions exist");
     let list: Vec<String> =
         wrong.iter().take(40).map(|(n, (k, text))| format!("{n}: {k} times, {text}")).collect();
     assert!(list.is_empty(), "{} kinds differ from the processor:\n{}", wrong.len(), list.join("\n"));
+    absent
 }
 
 #[test]
@@ -452,6 +509,81 @@ fn integers_are_those_of_the_processor() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn vectors_are_those_of_the_processor() {
     singles(&vectors(), 0x8765_4321_0fed_cba9, 400);
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn older_vectors_are_those_of_the_processor() {
+    assert_eq!(singles(&older(), 0x0f1e_2d3c_4b5a_6978, 400), [""; 0]);
+}
+
+/// Runs a piece of code in every engine, and on the processor when that is possible.
+fn everywhere(memory: &mut Memory, code: &[u8], first: &Cpu, check: impl Fn(&str, &Cpu, &[u8])) {
+    let Some(mut engines) = engines() else { return };
+    let code = [code, &END].concat();
+    let pc = memory.put(&code, &[&engines[0].0, &engines[1].0]);
+    let end = pc + code.len() as u64 - 2;
+    let content = memory.buffer().to_vec();
+    let mut first = first.clone();
+    first.pc = pc;
+    for (engine, how) in engines.iter_mut().zip(["interpreted", "translated"]) {
+        memory.buffer().copy_from_slice(&content);
+        let mut c = first.clone();
+        assert!(finish(&mut engine.1, &engine.0, &mut c, end).is_some(), "{how}: at {:x}", c.pc - pc);
+        check(how, &c, memory.buffer());
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    if super::is_direct() {
+        memory.buffer().copy_from_slice(&content);
+        let mut c = first.clone();
+        assert!(run_directly(&mut super::direct::Engine::new(), &mut c, end).is_some(), "at {:x}", c.pc - pc);
+        check("processor", &c, memory.buffer());
+    }
+    memory.buffer().copy_from_slice(&content);
+}
+
+/// The registers of MMX are those of the older unit, which can calculate again behind `emms`.
+#[test]
+fn emms_gives_the_older_unit_back() {
+    let (mut memory, mut r) = (Memory::new(), Random(0x1357_9bdf_0246_8ace));
+    // `movq mm1, [rsi]`, `fnclex`, `emms`, `fld1`, `fdivs [rsi + 8]`, `fstp st(0)`, `fnstsw ax`, `movq2dq xmm1, mm1`,
+    // `emms`, `and eax, 0x25`.
+    let code = [
+        0x0f, 0x6f, 0x0e, 0xdb, 0xe2, 0x0f, 0x77, 0xd9, 0xe8, 0xd8, 0x76, 0x08, 0xdd, 0xd8, 0xdf, 0xe0, 0xf3,
+        0x0f, 0xd6, 0xc9, 0x0f, 0x77, 0x25, 0x25, 0, 0, 0,
+    ];
+    // Three has no exact quotient, and zero is an error of its own.
+    for (by, status) in [(3f32, 0x20), (4.0, 0), (0.0, 4)] {
+        let first = state(&mut r, &memory);
+        let v = r.next();
+        let at = first.x[RSI] as usize - memory.at as usize - CODE;
+        memory.buffer()[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        memory.buffer()[at + 8..at + 12].copy_from_slice(&by.to_le_bytes());
+        everywhere(&mut memory, &code, &first, |how, c, _| {
+            assert_eq!((c.v[1], c.x[RAX]), (v as u128, status), "{how}, by {by}");
+        });
+    }
+}
+
+/// `fxsave` and `fxrstor` keep the registers of MMX.
+#[test]
+fn older_vectors_are_part_of_the_state() {
+    let (mut memory, mut r) = (Memory::new(), Random(0x0fed_cba9_8765_4321));
+    // `fxsave [rsi + 1024]`, `pxor mm3, mm3`, `movq mm5, mm6`, `fxrstor [rsi + 1024]`, `emms`.
+    let code = [
+        0x0f, 0xae, 0x86, 0, 4, 0, 0, 0x0f, 0xef, 0xdb, 0x0f, 0x6f, 0xee, 0x0f, 0xae, 0x8e, 0, 4, 0, 0, 0x0f,
+        0x77,
+    ];
+    for _ in 0..20 {
+        let first = state(&mut r, &memory);
+        let at = first.x[RSI] as usize - memory.at as usize - CODE + 1024 + 32;
+        everywhere(&mut memory, &code, &first, |how, c, all| {
+            assert_eq!(c.v[OLDER], first.v[OLDER], "{how}");
+            for (k, v) in first.v[OLDER].iter().enumerate() {
+                assert_eq!(all[at + 16 * k..][..8], v.to_le_bytes()[..8], "{how}, mm{k}");
+            }
+        });
+    }
 }
 
 /// A function can return its answer in the flags, and read those of its caller.
@@ -520,7 +652,7 @@ fn condition(cc: u8, a: u64, b: u64) -> bool {
 }
 
 /// A loop with jumps over some of its parts.
-fn program(r: &mut Random, forms: &[Form]) -> Vec<u8> {
+pub fn program(r: &mut Random, forms: &[Form]) -> Vec<u8> {
     let count = 4 + r.below(24) as usize;
     let mut parts: Vec<Vec<u8>> = vec![];
     for _ in 0..count {
@@ -557,6 +689,9 @@ fn programs_do_the_same_in_both_engines() {
     // Where the engines may differ in a flag, no later instruction can show it.
     forms.retain(|f| f.undefined == 0);
     forms.extend(vectors().into_iter().filter(|f| f.prefix == [0x66] && f.code[1] >= 0x60));
+    forms.extend(older());
+    // It writes where a register of the program says.
+    forms.retain(|f| f.code != [0x0f, 0xf7]);
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     let mut direct = super::is_direct().then(super::direct::Engine::new);
     let mut done = 0;

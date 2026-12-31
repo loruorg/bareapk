@@ -11,8 +11,8 @@ use crate::options::Options;
 use crate::run::Env;
 use crate::tasks::Task;
 
-/// A process of the device. At each time an app has one, which can also belong to another package, such as tests. Each
-/// command that goes on counts as one too.
+/// A process of the device. At each time an app has one, which can also belong to another package, such as tests, and one for
+/// each program that it has started. Each command that goes on counts as one too.
 pub(super) struct Process {
     pub pid: i32,
     pub uid: u32,
@@ -20,19 +20,37 @@ pub(super) struct Process {
     /// The name with the arguments.
     line: String,
     task: Option<Arc<Task>>,
+    /// A program of the app.
+    is_program: bool,
+}
+
+/// What the kernel knows of a program of the app.
+fn program(env: &Env, pid: i32) -> Option<Process> {
+    let read = |file: &str| env.open(&format!("/proc/{pid}/{file}")).ok()?.all().ok();
+    let words = read("cmdline")?;
+    let words: Vec<_> = words.split(|b| *b == 0).map(String::from_utf8_lossy).collect();
+    let line = words.join(" ").trim_end().to_owned();
+    let name = words[0].rsplit('/').next().unwrap_or("").to_owned();
+    let uid = env.stat(&format!("/proc/{pid}")).ok()?.uid;
+    Some(Process { pid, uid, name, line, task: None, is_program: true })
 }
 
 pub(super) fn processes(env: &Env) -> Vec<Process> {
     let (os, name) = (env.os(), env.os().process_name());
-    let app = Process { pid: os.getpid(), uid: env.device.app().uid, line: name.clone(), name, task: None };
+    let uid = env.device.app().uid;
+    let app = Process { pid: os.getpid(), uid, line: name.clone(), name, task: None, is_program: false };
+    let numbers = env.names_in("/proc").into_iter().filter_map(|name| name.parse().ok());
+    let programs = numbers.filter(|pid| *pid != app.pid).filter_map(|pid| program(env, pid));
+    let programs: Vec<Process> = programs.collect();
     let tasks = env.device.tasks().list().into_iter().map(|task| Process {
         pid: task.pid,
         uid: task.uid,
         name: task.name().to_owned(),
         line: task.line.clone(),
         task: Some(task),
+        is_program: false,
     });
-    std::iter::once(app).chain(tasks).collect()
+    std::iter::once(app).chain(programs).chain(tasks).collect()
 }
 
 pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
@@ -64,8 +82,9 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
         let mut threads = vec![(p.pid.to_string(), p.name.clone())];
         if options.has('T') && p.task.is_none() {
             threads.clear();
-            for tid in env.names_in("/proc/self/task") {
-                let name = env.open(&format!("/proc/self/task/{tid}/comm")).map(|input| input.all());
+            let folder = format!("/proc/{}/task", p.pid);
+            for tid in env.names_in(&folder) {
+                let name = env.open(&format!("{folder}/{tid}/comm")).map(|input| input.all());
                 let name = name.ok().and_then(Result::ok).unwrap_or_default();
                 threads.push((tid, String::from_utf8_lossy(&name).trim().to_owned()));
             }
@@ -200,6 +219,9 @@ fn send(env: &Env, process: &Process, signal: i32) -> Result<(), String> {
             task.send(signal);
         }
         return Ok(());
+    }
+    if process.is_program {
+        return env.os().signal_child(process.pid, signal).map_err(|e| e.to_string());
     }
     let request = match signal {
         0 | 10 => return Ok(()),

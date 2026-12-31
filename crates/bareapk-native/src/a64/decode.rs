@@ -5,6 +5,7 @@
 
 use super::decode_vector::vector;
 use super::inst::*;
+use crate::user::place;
 
 /// Bits `lo` to `hi`, both included.
 #[inline(always)]
@@ -97,7 +98,7 @@ pub(super) fn fp_immediate(imm8: u32, ty: u8) -> u64 {
 #[inline]
 pub unsafe fn decode_at(pc: u64, tagging: [u64; 2]) -> (u32, Inst) {
     // SAFETY: the caller takes care of faults.
-    let raw = unsafe { (pc as usize as *const u32).read_unaligned() };
+    let raw = unsafe { (place(pc as usize) as *const u32).read_unaligned() };
     let inst = match decode(raw) {
         Inst::LogicImm { sf: true, op: Logic::Orr, rd, rn, imm: TAG }
             if (tagging[0]..tagging[1]).contains(&pc) =>

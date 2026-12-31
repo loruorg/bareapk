@@ -20,6 +20,16 @@ pub struct Exports {
     pub needed: Vec<String>,
 }
 
+impl Exports {
+    /// Leaves out the names that no app means: helpers of the compiler, which old libraries offer by mistake. Apps have their
+    /// own in another library, and the linker takes the first that it finds.
+    pub fn without_helpers(mut self) -> Exports {
+        self.functions.retain(|name| !name.starts_with("__"));
+        self.variables.retain(|v| !v.name.starts_with("__"));
+        self
+    }
+}
+
 /// Bytes to keep behind a pointer: names of keys and identifiers are shorter.
 const TARGET: u64 = 64;
 /// Larger variables are inner data of the library, and nobody outside can use them.
@@ -272,6 +282,21 @@ mod tests {
             let both: Vec<&String> = e.wanted.iter().filter(|name| own.contains(name)).collect();
             assert!(both.is_empty(), "{}: {both:?}", path.display());
         }
+    }
+
+    #[test]
+    fn helpers_of_a_compiler_are_left_out() {
+        let variable = |name: &str| Variable { name: name.into(), content: vec![], target: None };
+        let all = Exports {
+            functions: ["AAsset_read", "__aeabi_uidiv", "__emutls_get_address", "_ZN1a1bEv"]
+                .map(String::from)
+                .into(),
+            variables: vec![variable("AMEDIAFORMAT_KEY_MIME"), variable("__bss_start")],
+            ..Exports::default()
+        };
+        let left = all.without_helpers();
+        assert_eq!(left.functions, ["AAsset_read", "_ZN1a1bEv"]);
+        assert_eq!(left.variables, [variable("AMEDIAFORMAT_KEY_MIME")]);
     }
 
     #[test]

@@ -24,13 +24,13 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         Some(version) if version.split('.').count() == 3 => version,
         _ => return Err("give a version such as 1.2.3, or --check".to_owned()),
     };
-    // The workspace crates name each other with the same version.
+    // The workspace crates name each other with exactly this version.
     let manifest = manifest
         .replacen(&format!("version = \"{old}\""), &format!("version = \"{new}\""), 1)
         .lines()
         .map(|line| {
             let own = line.starts_with("bareapk");
-            if own { line.replace(&format!("\"{old}\""), &format!("\"{new}\"")) } else { line.to_owned() }
+            if own { line.replace(&format!("\"={old}\""), &format!("\"={new}\"")) } else { line.to_owned() }
         })
         .fold(String::new(), |all, line| all + &line + "\n");
     write(&root.join("Cargo.toml"), &manifest)?;
@@ -49,6 +49,14 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
 
 fn check(root: &Path, version: &str) -> Result<(), String> {
     let mut wrong = Vec::new();
+    let manifest = read(&root.join("Cargo.toml"))?;
+    let exact = format!("version = \"={version}\"");
+    if manifest
+        .lines()
+        .any(|line| line.starts_with("bareapk") && line.contains("version = ") && !line.contains(&exact))
+    {
+        wrong.push("Cargo.toml");
+    }
     for (file, before, after) in PLACES {
         let text = read(&root.join(file))?;
         if part(&text, before, after) != Some(version) {

@@ -1,4 +1,4 @@
-//! Listens to the app `steady`, which plays three tones for as long as it runs, and counts the gaps in each one.
+//! Listens to the app `steady`, which plays four tones for as long as it runs, and counts the gaps in each one.
 //!
 //! PipeWire runs once more for this, with one sink that nobody hears, and all sound goes into memory only. A plain player has a
 //! tone of its own. A gap in it is a fault of the sound server, and not of the app. A server without a right to go before other
@@ -10,16 +10,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const USAGE: &str = "cargo xtask sound APK --program FILE [--data FOLDER] [--seconds N] [--busy THREADS]
+const USAGE: &str =
+    "cargo xtask sound APK --program FILE [--data FOLDER] [--seconds N] [--busy THREADS] [--late FRAMES]
   APK        steady.apk, for the processor type of this computer
   --data     the data folder of the program, which has the platform files
   --seconds  how long it listens. The usual time is 60
-  --busy     threads that work all the time beside the app. Usually there is none";
+  --busy     threads that work all the time beside the app. Usually there is none
+  --late     machine code makes 512 or 1024 frames at once, and up to 25 ms too late";
 
 const RATE: usize = 48_000;
 /// 2.5 ms. All tones have whole turns in it, so they do not disturb each other.
 const WINDOW: usize = 120;
-const TONES: [(&str, usize); 4] = [("AudioTrack", 400), ("AAudio", 1200), ("OpenSL ES", 2000), (PLAIN, 2800)];
+const TONES: [(&str, usize); 5] =
+    [("AudioTrack", 400), ("AAudio", 1200), ("OpenSL ES", 2000), ("AAudio write", 3600), (PLAIN, 2800)];
 const PLAIN: &str = "plain player";
 /// The app and the player start in this time.
 const START: Duration = Duration::from_secs(12);
@@ -32,11 +35,12 @@ struct Options {
     data: Option<PathBuf>,
     seconds: u64,
     busy: usize,
+    late: u64,
 }
 
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
-        let (mut apk, mut program, mut data, mut seconds, mut busy) = (None, None, None, 60, 0);
+        let (mut apk, mut program, mut data, mut seconds, mut busy, mut late) = (None, None, None, 60, 0, 0);
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
             let mut value = || rest.next().ok_or_else(|| format!("{argument} needs a value\n{USAGE}"));
@@ -46,6 +50,7 @@ impl Options {
                 "--data" => data = Some(PathBuf::from(value()?)),
                 "--seconds" => seconds = number(value()?)?,
                 "--busy" => busy = number(value()?)? as usize,
+                "--late" => late = number(value()?)?,
                 _ if argument.starts_with('-') || apk.is_some() => {
                     return Err(format!("what is {argument}?\n{USAGE}"));
                 }
@@ -59,6 +64,7 @@ impl Options {
             data,
             seconds,
             busy,
+            late,
         })
     }
 }
@@ -171,7 +177,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     let place = Place::new()?;
     let all = START + Duration::from_secs(options.seconds);
     let tone: Vec<u8> = (0..RATE * (all.as_secs() as usize + 10))
-        .flat_map(|n| [angle(TONES[3].1, n).sin() as f32 * 0.18; 2])
+        .flat_map(|n| [angle(TONES[4].1, n).sin() as f32 * 0.18; 2])
         .flat_map(f32::to_le_bytes)
         .collect();
     let tone = place.file("tone", tone)?;
@@ -203,7 +209,11 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         words.extend(["--data", data]);
     }
     words.extend(["run", "--offline", "--headless", "--sound", "--log", "info"]);
-    words.extend(["--activity", "com.bareapk.steady.Endless", &apk]);
+    let activity = match options.late {
+        0 => "com.bareapk.steady.Endless".to_owned(),
+        frames => format!("com.bareapk.steady.Late{frames}"),
+    };
+    words.extend(["--activity", &activity, &apk]);
     running.push(place.start(&options.program, &words, Stdio::null(), "app")?);
     std::thread::sleep(START);
     let busy = Busy::new(options.busy);
@@ -288,7 +298,7 @@ fn judge(sound: &[f32], seconds: usize) -> Result<(), String> {
     let plays = |at: usize| tones.iter().all(|(_, tone)| tone.get(at).is_some_and(|w| w.0 > 0.1));
     let windows = tones[0].1.len();
     let start = (0..windows).find(|at| (*at..at + SETTLED).all(plays));
-    let start = start.ok_or("not all four tones have played")? + SETTLED;
+    let start = start.ok_or("not all tones have played")? + SETTLED;
     let end = (start + seconds * RATE / WINDOW).min(windows.saturating_sub(SETTLED));
     if end <= start {
         return Err("the tones came too late".into());
@@ -296,7 +306,7 @@ fn judge(sound: &[f32], seconds: usize) -> Result<(), String> {
     let second = |windows: usize| windows as f64 * WINDOW as f64 / RATE as f64;
     println!("{:.1} s of sound", second(end - start));
     let all = tones.map(|(name, tone)| (name, gaps(&tone[start..end])));
-    let plain = all[3].1.clone();
+    let plain = all[4].1.clone();
     let of_server =
         |g: &Gap| plain.iter().any(|p| g.at <= p.at + p.length + 2 && p.at <= g.at + g.length + 2);
     let mut faults = 0;

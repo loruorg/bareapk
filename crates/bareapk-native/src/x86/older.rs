@@ -3,13 +3,13 @@
 //! bits divide one by three in it, to note that a result is not exact.
 
 use super::decode::{Inst, Rm};
-use super::expand::RAX;
+use super::expand::{RAX, reg::MM};
 use super::memory::{Place, address, load, store, write};
 use super::state;
 use crate::cpu::{Cpu, Stop};
 
-/// The one number that the unit can have here.
-const NUMBER: usize = 31;
+/// The one number that the unit can have here. The first one goes into the last register.
+const NUMBER: usize = MM as usize + 7;
 /// Bits of the status.
 const INVALID: u16 = 1;
 const BY_ZERO: u16 = 4;

@@ -111,8 +111,9 @@ impl Gpu {
                 _ => None,
             };
             let order = if depth || stencil { Channel::PLAIN } else { order };
-            let format = (given.skip_srgb && t.description.format == Format::Srgba8)
-                .then_some(wgpu::TextureFormat::Rgba8Unorm);
+            let format = t.description.format;
+            let format = (given.skip_srgb && format.is_srgb())
+                .then(|| formats::texture(format.linear(), self.card.features));
             let look = Look {
                 dimension,
                 first_level,

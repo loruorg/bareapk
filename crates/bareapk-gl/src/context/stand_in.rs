@@ -37,7 +37,7 @@ impl Context {
     ) -> Stored {
         let (Some(texture), Some(wanted)) = (&image.texture, find(name)) else { return image };
         let d = texture.description();
-        let format = stored_format(&wanted, &*self.device, d.kind);
+        let format = stored_format(&wanted, &*self.device, d.kind, [d.width, d.height]);
         let slice = image.layer.filter(|_| d.kind == Kind::D3);
         let is_same = format == d.format && slice.is_none();
         let [width, height, depth] = d.size(image.level);

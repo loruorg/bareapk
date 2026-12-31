@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::flat::Flat;
+use super::flat::{Flat, mixed};
 use super::raster::pixel::{Paint, Surface};
 use super::raster::{Edge, FOUR_SAMPLES, Plane, STEPS, Shape};
 use super::sample::{Pictures, Sight};
@@ -125,14 +125,7 @@ fn tint(row: &mut [u32], by: [u32; 4]) {
 /// Mixes the colors of two rows. `part` is how much of the second one counts, of 256.
 #[inline(always)]
 fn mix(row: &mut [u32], other: &[u32], part: u32) {
-    for (a, b) in row.iter_mut().zip(other) {
-        // Two bytes at a time, with room between them.
-        let two = |shift: u32| {
-            let (a, b) = (*a >> shift & 0x00ff_00ff, *b >> shift & 0x00ff_00ff);
-            (a * (256 - part) + b * part + 0x0080_0080) >> 8 & 0x00ff_00ff
-        };
-        *a = two(0) | two(8) << 8;
-    }
+    row.iter_mut().zip(other).for_each(|(a, b)| *a = mixed(*a, *b, part));
 }
 
 /// How the bytes of a texel become the numbers that the program wants: a shift, a mask and a number for each.
