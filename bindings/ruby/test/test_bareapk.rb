@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 # The tests use the built-in test app. Build it with `cargo build -p bareapk --all-features`.
+require "fileutils"
+require "json"
 require "minitest/autorun"
 require "tmpdir"
 require_relative "../lib/bareapk"
@@ -13,12 +15,15 @@ class TestBareAPK < Minitest::Test
     Dir.mktmpdir do |folder|
       apk = File.join(folder, "test.apk")
       File.write(apk, "")
-      options = {
-        program: File.join(TARGET, "bareapk#{SUFFIX}"), data: folder, image: folder,
-        arguments: ["--session-program", File.join(TARGET, "bareapk-test-session#{SUFFIX}")]
-      }
-      BareAPK.open(**options) { |runtime| yield runtime.start(apk, width: 720, height: 1280) }
+      BareAPK.open(**options(folder), image: folder) { |runtime| yield runtime.start(apk, width: 720, height: 1280), runtime }
     end
+  end
+
+  def options(folder)
+    {
+      program: File.join(TARGET, "bareapk#{SUFFIX}"), data: folder,
+      arguments: ["--session-program", File.join(TARGET, "bareapk-test-session#{SUFFIX}")]
+    }
   end
 
   def test_input_and_views
@@ -39,6 +44,34 @@ class TestBareAPK < Minitest::Test
       assert_equal "com.bareapk.test", app.info[:package]
       app.set_clipboard("copied")
       assert_equal "copied", app.get_clipboard
+    end
+  end
+
+  def test_what_needs_no_app
+    with_app do |_, runtime|
+      status = runtime.platform(abi: "x86_64")
+      assert_equal [false, "missing"], status.values_at(:installed, :reason)
+      refute runtime.cancel_setup
+      refute runtime.forget("/no/such.apk")
+      [-> { runtime.inspect_apk("/no/such.apk", icon_size: 48) }, -> { runtime.setup(false) }].each do |call|
+        assert_equal "invalid_request", assert_raises(BareAPK::Error, &call).kind
+      end
+    end
+  end
+
+  def test_events_of_a_setup
+    Dir.mktmpdir do |folder|
+      # A platform without files is enough for a setup that finds nothing to do.
+      place = File.join(folder, "platforms/android-34")
+      FileUtils.mkdir_p(place)
+      info = { version: 1, rules: 1000, api: 34, release: "14", abis: ["arm64-v8a"] }
+      File.write(File.join(place, "image.json"), JSON.generate(info))
+      BareAPK.open(**options(folder)) do |runtime|
+        kinds = []
+        status = runtime.setup(true) { |event| kinds << event[:event] }
+        assert_equal %w[prepare finished], kinds
+        assert_equal [true, 34, 0], status.values_at(:installed, :api, :download_size)
+      end
     end
   end
 

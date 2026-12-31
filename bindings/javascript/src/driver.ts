@@ -1,7 +1,7 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import type { AppEvent } from "./types.js";
+import type { AppEvent, SetupEvent } from "./types.js";
 
 /** A request that failed. `kind` is for programs: `not_found`, `timeout`, `ended` and others. */
 export class BareApkError extends Error {
@@ -17,10 +17,12 @@ export class BareApkError extends Error {
 interface Waiting {
   resolve(value: unknown): void;
   reject(error: Error): void;
+  onEvent: ((event: SetupEvent) => void) | undefined;
 }
 
 type Message =
   | { app: string; event: Record<string, unknown> }
+  | { request: number; event: Record<string, unknown> }
   | { id: number | null; result: unknown }
   | { id: number | null; error: { kind: string; message: string } };
 
@@ -63,11 +65,11 @@ export class Driver {
     createInterface({ input: this.#process.stdout }).on("line", (line) => this.#read(JSON.parse(line) as Message));
   }
 
-  ask<T>(method: string, params: object): Promise<T> {
+  ask<T>(method: string, params: object, onEvent?: (event: SetupEvent) => void): Promise<T> {
     if (this.#failure) return Promise.reject(this.#failure);
     const id = ++this.#last;
     return new Promise<T>((resolve, reject) => {
-      this.#waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.#waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, onEvent });
       this.#process.stdin.write(`${JSON.stringify({ id, method, params: rename(params, toSnake) })}\n`);
     });
   }
@@ -102,6 +104,10 @@ export class Driver {
   }
 
   #read(message: Message): void {
+    if ("request" in message) {
+      this.#waiting.get(message.request)?.onEvent?.(rename(message.event, toCamel) as SetupEvent);
+      return;
+    }
     if ("event" in message) {
       const event = rename(message.event, toCamel) as AppEvent;
       // Lines of the log can be read later with `logs`, so only the other events are kept.

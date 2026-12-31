@@ -2,14 +2,14 @@
 
 use std::{
     cell::RefCell,
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString, c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::Mutex,
     time::Duration,
 };
 
-use bareapk::{App, Events, Failure, FailureKind, Result, Runtime, actions, server};
+use bareapk::{App, Events, Failure, FailureKind, Result, Runtime, actions, methods, server};
 use serde_json::{Value, json};
 
 /// A running app and its events.
@@ -74,6 +74,16 @@ unsafe fn read<'a>(pointer: *const c_char, name: &str) -> Result<&'a str> {
     unsafe { CStr::from_ptr(pointer) }.to_str().map_err(|_| invalid(format!("`{name}` is not UTF-8")))
 }
 
+/// # Safety
+/// The pointer is null or points to text that ends with a zero byte.
+unsafe fn json_or_null(pointer: *const c_char, name: &str) -> Result<Value> {
+    if pointer.is_null() {
+        return Ok(Value::Null);
+    }
+    // SAFETY: the caller promises it.
+    parse(unsafe { read(pointer, name) }?)
+}
+
 fn parse(source: &str) -> Result<Value> {
     serde_json::from_str(source).map_err(|error| invalid(format!("wrong JSON: {error}")))
 }
@@ -111,8 +121,8 @@ pub extern "C" fn bareapk_error() -> *const c_char {
     FAILURE.with(|last| last.borrow().as_ptr())
 }
 
-fn start(options: &str) -> Result<Handle> {
-    let mut options = parse(options)?;
+/// The runtime that `data`, `image` and `program` describe. The other options stay.
+fn open(options: &mut Value) -> Result<Runtime> {
     let mut take = |name: &str| match options.as_object_mut().and_then(|fields| fields.remove(name)) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(path)) => Ok(Some(path)),
@@ -126,6 +136,12 @@ fn start(options: &str) -> Result<Handle> {
     if let Some(program) = program {
         runtime = runtime.with_program(program);
     }
+    Ok(runtime)
+}
+
+fn start(options: &str) -> Result<Handle> {
+    let mut options = parse(options)?;
+    let runtime = open(&mut options)?;
     let app = server::prepare(&runtime, options)?.start()?;
     let events = Mutex::new(app.events());
     Ok(Handle { app, events })
@@ -156,12 +172,7 @@ pub unsafe extern "C" fn bareapk_act(
         // SAFETY: the caller promises all three.
         let (app, action) = unsafe { (handle(app)?, read(action, "action")?) };
         // SAFETY: as above.
-        let arguments = if arguments.is_null() {
-            Value::Null
-        } else {
-            // SAFETY: as above.
-            parse(unsafe { read(arguments, "arguments") }?)?
-        };
+        let arguments = unsafe { json_or_null(arguments, "arguments") }?;
         Ok(give(&actions::run(&app.app, action, arguments)?.json))
     })
     .unwrap_or(ptr::null_mut())
@@ -295,6 +306,35 @@ pub unsafe extern "C" fn bareapk_app_free(app: *mut Handle) {
             Ok(())
         });
     }
+}
+
+/// See `bareapk.h`.
+///
+/// # Safety
+/// The texts are null or end with a zero byte. `on_event` is null or a function that can be called on this thread with `data`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareapk_call(
+    options: *const c_char,
+    method: *const c_char,
+    arguments: *const c_char,
+    on_event: Option<unsafe extern "C" fn(event: *const c_char, data: *mut c_void) -> bool>,
+    data: *mut c_void,
+) -> *mut c_char {
+    run(|| {
+        // SAFETY: the caller promises it.
+        let json = |pointer, name| unsafe { json_or_null(pointer, name) };
+        let mut options = json(options, "options")?;
+        let runtime = open(&mut options)?;
+        // SAFETY: the caller promises it.
+        let method = methods::find(unsafe { read(method, "method") }?)?;
+        let answer = method.run(&runtime, json(arguments, "arguments")?, &mut |event| {
+            let event = text(json!(event).to_string());
+            // SAFETY: the caller promises it, and the text lives until the function returns.
+            on_event.is_none_or(|on_event| unsafe { on_event(event.as_ptr(), data) })
+        })?;
+        Ok(give(&answer))
+    })
+    .unwrap_or(ptr::null_mut())
 }
 
 /// See `bareapk.h`.

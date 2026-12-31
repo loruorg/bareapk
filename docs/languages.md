@@ -7,6 +7,10 @@ order: 4
 Each package starts the `bareapk` program and talks to it. An app that crashes never takes your program with it. The packages for
 Python and JavaScript bring the program along. The others need it on the `PATH`.
 
+What [needs no app](control.md#without-an-app) is a method of the runtime, for example `runtime.inspect("notes.apk")` in Python. Ruby
+has `inspect_apk`, because each object of Ruby has an `inspect`. In Rust they are `AppPackage::inspect`, `Runtime::platform_status`,
+`platform_license`, `set_up`, `cancel_setup` and `forget`.
+
 ## Python
 
 ```sh
@@ -103,5 +107,7 @@ bareapk_app *app = bareapk_start("{\"apk\": \"notes.apk\"}");
 bareapk_text_free(bareapk_act(app, "tap", "{\"selector\": \"text=New note\"}"));
 bareapk_app_free(app);
 ```
+
+`bareapk_call` does what [needs no app](control.md#without-an-app), such as `inspect` and `setup`.
 
 [`bareapk.h`](https://github.com/loruorg/bareapk/blob/main/crates/bareapk-ffi/include/bareapk.h) describes each function.
