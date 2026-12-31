@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::Scope;
 use crate::glsl::Stage;
 use crate::glsl::tree::Storage;
@@ -9,7 +11,7 @@ use crate::glsl::types::{Member, Precision, Scalar, Struct, Type};
 use crate::limits;
 
 /// Variables that have a meaning of their own.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Variable {
     Position,
     PointSize,

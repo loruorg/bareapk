@@ -21,6 +21,7 @@ pub use self::current::Stopped;
 pub use self::surface::{Frame, Surface, Window};
 use crate::context::{Context, Images, Shared};
 use crate::device::Device;
+use crate::glsl::shelf::Shelf;
 
 /// An error of EGL, such as `EGL_BAD_CONFIG`.
 pub type Failure = i32;
@@ -40,6 +41,7 @@ pub struct Egl {
     surfaces: Mutex<HashMap<u64, Arc<Surface>>>,
     syncs: Mutex<HashMap<u64, objects::Sync>>,
     images: Arc<Images>,
+    shelf: Option<Arc<Shelf>>,
     next: AtomicU64,
 }
 
@@ -73,8 +75,14 @@ impl Egl {
             surfaces: Mutex::default(),
             syncs: Mutex::default(),
             images: Arc::default(),
+            shelf: None,
             next: AtomicU64::new(0x1000),
         }
+    }
+
+    /// Keeps what is known about the shaders of the app in a file for its next sessions.
+    pub fn with_file(self, file: std::path::PathBuf) -> Self {
+        Self { shelf: Shelf::new(file).map(Arc::new), ..self }
     }
 
     fn next(&self) -> u64 {
@@ -103,6 +111,16 @@ impl Egl {
         contexts.iter().for_each(|c| c.shared.rest());
         if let Some(device) = self.running_device() {
             device.rest();
+        }
+        if let Some(shelf) = &self.shelf {
+            shelf.rest();
+        }
+    }
+
+    /// The end of the app. Its threads do not call anything of this any more.
+    pub fn finish(&self) {
+        if let Some(shelf) = &self.shelf {
+            shelf.save();
         }
     }
 
@@ -236,6 +254,7 @@ impl Egl {
         };
         let mut context = Context::new(self.device()?, shared.clone(), version);
         context.images = self.images.clone();
+        context.shelf = self.shelf.clone();
         context.write_messages(debug);
         (context.robust, context.tells_reset) = (robust, reset == egl::LOSE_CONTEXT_ON_RESET);
         let state = State { idle: Some(Box::new(context)), destroyed: false };
@@ -415,6 +434,9 @@ impl Egl {
     pub fn swap_buffers(&self, display: u64, surface: u64) -> Done<()> {
         self.check(display)?;
         let s = self.surface(surface)?;
+        if let Some(shelf) = &self.shelf {
+            shelf.save_later();
+        }
         if s.swap() { Ok(()) } else { Err(egl::BAD_NATIVE_WINDOW) }
     }
 

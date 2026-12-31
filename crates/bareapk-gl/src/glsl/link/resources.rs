@@ -256,7 +256,7 @@ pub(super) fn link_attributes(linked: &mut Linked, wishes: &Wishes) -> Result<()
     }
     // Large ones first, because they need locations side by side. The rest is free, but some apps never ask for the locations.
     // They work on phones where the attribute that `main` uses first has the first one.
-    let uses = first_uses(&shader);
+    let uses = if late.len() > 1 { first_uses(&shader) } else { Vec::new() };
     late.sort_by_key(|l| (std::cmp::Reverse(l.3), uses.iter().position(|u| *u == l.0)));
     for (id, name, ty, size) in late {
         let bits = (1u32 << size) - 1;

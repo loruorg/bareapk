@@ -16,6 +16,7 @@ pub mod lower;
 mod names;
 mod parse;
 mod preprocess;
+pub mod shelf;
 mod token;
 pub mod tree;
 pub mod types;
@@ -24,7 +25,9 @@ pub use kept::{Code, Kept};
 pub use preprocess::EXTENSIONS;
 pub use tree::Shader;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Stage {
     Vertex,
     TessControl,
@@ -46,7 +49,7 @@ impl Stage {
 }
 
 /// Something wrong at a line of the text.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Failure {
     pub line: u32,
     pub text: String,
