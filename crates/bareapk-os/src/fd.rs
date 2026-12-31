@@ -351,6 +351,11 @@ impl Os {
         Ok(())
     }
 
+    /// True for a file whose contents lie in memory, because this session has made them itself.
+    pub fn is_in_memory(&self, fd: Fd) -> Result<bool> {
+        Ok(matches!(self.file(fd)?.object.map_source(self, false)?, crate::file::MapSource::Bytes(_)))
+    }
+
     pub fn fsync(&self, fd: Fd, data_only: bool) -> Result<()> {
         self.file(fd)?.object.sync(data_only)
     }
