@@ -336,3 +336,16 @@ impl Senders {
         env.new_object("android/app/ActivityManager$PendingIntentInfo", "(Ljava/lang/String;IZI)V", arguments)
     }
 }
+
+/// Sends a `PendingIntent` with what `fill` puts into its extras.
+pub(crate) fn fire(env: &Env, intent: Ref, fill: impl FnOnce(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
+    let extras = env.new_object("android/content/Intent", "()V", ())?;
+    fill(extras)?;
+    let types = "()Landroid/app/Application;";
+    let context: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    let types = "(Landroid/content/Context;ILandroid/content/Intent;)V";
+    let sent = env.call::<()>(intent, "send", types, (context, 0, extras));
+    // The app has canceled it.
+    env.ignore(sent);
+    Ok(())
+}

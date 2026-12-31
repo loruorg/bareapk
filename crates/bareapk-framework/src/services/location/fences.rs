@@ -79,7 +79,7 @@ impl Locations {
             crossed.collect()
         };
         for (intent, entering) in crossed {
-            super::send(env, intent.get(env), |extras| {
+            super::fire(env, intent.get(env), |extras| {
                 let types = "(Ljava/lang/String;Z)Landroid/content/Intent;";
                 // `LocationManager.KEY_PROXIMITY_ENTERING`.
                 env.call::<Ref>(extras, "putExtra", types, (env.new_string("entering")?, entering)).map(drop)

@@ -1,11 +1,14 @@
 //! `IConnectivityManager`: one network, which is that of the host, or none. Apps hear when it comes and goes.
 
+use std::sync::Arc;
+
 use bareapk_control::{Failure, FailureKind, Network, OpenPort, OpenPorts};
 use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::broadcasts::put_int;
+use super::activity::pending::fire;
 use super::{Context, needs};
 use crate::java;
 
@@ -23,13 +26,21 @@ const AVAILABLE: i32 = 2;
 const LOST: i32 = 4;
 const UNAVAILABLE: i32 = 5;
 
+/// Where the news go.
+#[derive(Clone)]
+enum To {
+    /// `Messenger` of the app.
+    Messenger(Arc<Global>),
+    /// `PendingIntent`, which hears only once.
+    Intent(Arc<Global>),
+}
+
 /// Somebody who wants to hear of networks.
 struct Listener {
     number: i32,
     /// `NetworkRequest`.
     request: Global,
-    /// `Messenger` of the app.
-    messenger: Global,
+    to: To,
     /// If it has been told of the network.
     told: bool,
 }
@@ -176,7 +187,7 @@ impl Connectivity {
 
     fn listen(&self, env: &Env, wanted: Ref, messenger: Ref) -> Result<Ref, Thrown> {
         // `NetworkRequest.Type.LISTEN`.
-        add(env, wanted, 1, messenger, 0)
+        add(env, wanted, 1, To::Messenger(Arc::new(env.global(messenger))), 0)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -198,7 +209,31 @@ impl Connectivity {
             WANTS => needs::check(env, &session, &["CHANGE_NETWORK_STATE", "WRITE_SETTINGS"])?,
             _ => {}
         }
-        add(env, wanted, kind, messenger, timeout)
+        add(env, wanted, kind, To::Messenger(Arc::new(env.global(messenger))), timeout)
+    }
+
+    fn listen_later(&self, env: &Env, wanted: Ref, intent: Ref) -> Result<Ref, Thrown> {
+        add(env, wanted, 1, To::Intent(Arc::new(env.global(intent))), 0)
+    }
+
+    fn request_later(&self, env: &Env, wanted: Ref, intent: Ref) -> Result<Ref, Thrown> {
+        needs::check(env, &crate::session::session(env), &["CHANGE_NETWORK_STATE", "WRITE_SETTINGS"])?;
+        // `NetworkRequest.Type.REQUEST`.
+        add(env, wanted, 3, To::Intent(Arc::new(env.global(intent))), 0)
+    }
+
+    fn release_later(&self, env: &Env, intent: Ref) -> Result<(), Thrown> {
+        let hub = env.vm().extension::<Hub>();
+        let known: Vec<(i32, To)> = hub.0.lock().all.iter().map(|l| (l.number, l.to.clone())).collect();
+        for (number, to) in known {
+            // An intent is another object each time, and its class knows which ones are equal.
+            if let To::Intent(own) = to
+                && env.call::<bool>(own.get(env), "equals", "(Ljava/lang/Object;)Z", (intent,))?
+            {
+                hub.0.lock().all.retain(|l| l.number != number);
+            }
+        }
+        Ok(())
     }
 
     fn release(&self, env: &Env, request: Ref) -> Result<(), Thrown> {
@@ -209,7 +244,7 @@ impl Connectivity {
 }
 
 /// Adds a listener and tells it of the network if that fits.
-fn add(env: &Env, wanted: Ref, kind: i32, messenger: Ref, timeout: i32) -> Result<Ref, Thrown> {
+fn add(env: &Env, wanted: Ref, kind: i32, to: To, timeout: i32) -> Result<Ref, Thrown> {
     let hub = env.vm().extension::<Hub>();
     let number = {
         let mut hub = hub.0.lock();
@@ -226,8 +261,7 @@ fn add(env: &Env, wanted: Ref, kind: i32, messenger: Ref, timeout: i32) -> Resul
     let wanted = if wanted.is_null() { capabilities(env)? } else { wanted };
     let types = "(Landroid/net/NetworkCapabilities;IILandroid/net/NetworkRequest$Type;)V";
     let request = env.new_object("android/net/NetworkRequest", types, (wanted, -1, number, kind))?;
-    let listener =
-        Listener { number, request: env.global(request), messenger: env.global(messenger), told: false };
+    let listener = Listener { number, request: env.global(request), to, told: false };
     hub.0.lock().all.push(listener);
     let fits = is_online(env.vm().os()) && fits(env, request)?;
     if fits {
@@ -256,10 +290,27 @@ fn tell(env: &Env, number: i32, what: i32) -> Result<(), Thrown> {
         let mut hub = hub.0.lock();
         hub.all.iter_mut().find(|l| l.number == number).map(|l| {
             l.told = what == AVAILABLE;
-            (l.request.get(env), l.messenger.get(env))
+            (l.request.get(env), l.to.clone())
         })
     };
-    let Some((request, messenger)) = found else { return Ok(()) };
+    let Some((request, to)) = found else { return Ok(()) };
+    let messenger = match to {
+        To::Messenger(messenger) => messenger.get(env),
+        To::Intent(_) if what != AVAILABLE => return Ok(()),
+        To::Intent(intent) => {
+            // It hears of a network once.
+            hub.0.lock().all.retain(|l| l.number != number);
+            return fire(env, intent.get(env), |extras| {
+                let types = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
+                let put = |name: &str, object: Ref| {
+                    let name = env.new_string(&format!("android.net.extra.{name}"))?;
+                    env.call::<Ref>(extras, "putExtra", types, (name, object)).map(drop)
+                };
+                put("NETWORK", network(env)?)?;
+                put("NETWORK_REQUEST", request)
+            });
+        }
+    };
     let message: Ref = env.call_static("android/os/Message", "obtain", "()Landroid/os/Message;", ())?;
     env.set_field(message, "what", what)?;
     let data = env.new_object("android/os/Bundle", "()V", ())?;
@@ -373,6 +424,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("listenForNetwork", C::listen)
         .method("requestNetwork", C::request)
         .method("releaseNetworkRequest", C::release)
+        .method("pendingListenForNetwork", C::listen_later)
+        .method("pendingRequestForNetwork", C::request_later)
+        .method("releasePendingNetworkRequest", C::release_later)
         .method("isActiveNetworkMetered", |_: &C, _: &Env| false)
         .method("isDefaultNetworkActive", |_: &C, env: &Env| is_online(env.vm().os()))
         .method("isNetworkSupported", |_: &C, _: &Env, kind: i32| kind == TYPE_WIFI)

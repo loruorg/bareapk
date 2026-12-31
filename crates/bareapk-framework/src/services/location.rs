@@ -12,6 +12,7 @@ use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::activity::pending::fire;
 use super::{Context, alarm, satellites};
 use crate::java;
 use crate::session::Session;
@@ -165,19 +166,6 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
 fn provider(env: &Env, name: &str) -> Result<&'static str, Thrown> {
     let known = PROVIDERS.into_iter().find(|p| *p == name);
     known.ok_or_else(|| env.throw_argument(&format!("provider \"{name}\" does not exist")))
-}
-
-/// Sends a `PendingIntent` with what `fill` puts into its extras.
-fn send(env: &Env, intent: Ref, fill: impl FnOnce(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
-    let extras = env.new_object("android/content/Intent", "()V", ())?;
-    fill(extras)?;
-    let types = "()Landroid/app/Application;";
-    let context: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
-    let types = "(Landroid/content/Context;ILandroid/content/Intent;)V";
-    let sent = env.call::<()>(intent, "send", types, (context, 0, extras));
-    // The app has canceled it.
-    env.ignore(sent);
-    Ok(())
 }
 
 /// Lets an app set the position, if a person has chosen it for that in the options for developers.
@@ -361,7 +349,7 @@ impl Locations {
                     (location,),
                 )?;
             }
-            Receiver::Intent(intent) => send(env, intent.get(env), |extras| {
+            Receiver::Intent(intent) => fire(env, intent.get(env), |extras| {
                 let types = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
                 // `LocationManager.KEY_LOCATION_CHANGED`.
                 env.call::<Ref>(extras, "putExtra", types, (env.new_string("location")?, location)).map(drop)
@@ -546,7 +534,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerGnssNmeaCallback", |l: &L, env: &Env, reader: Ref| l.read(env, reader))
         .method("unregisterGnssNmeaCallback", |l: &L, env: &Env, reader: Ref| l.stop_reading(env, reader))
         .method("requestPendingIntentFlush", |_: &L, env: &Env, _name: String, intent: Ref, code: i32| {
-            send(env, intent, |extras| {
+            fire(env, intent, |extras| {
                 let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
                 // `LocationManager.KEY_FLUSH_COMPLETE`.
                 env.call::<Ref>(extras, "putExtra", types, (env.new_string("flushComplete")?, code)).map(drop)

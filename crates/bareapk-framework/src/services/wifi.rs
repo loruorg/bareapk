@@ -9,6 +9,8 @@ use super::network::{addresses, is_online};
 const ENABLED: i32 = 3;
 /// `WifiManager.WIFI_AP_STATE_DISABLED`.
 const HOTSPOT_OFF: i32 = 11;
+/// `WifiManager.addNetwork` says no with this number.
+const NO_NETWORK: i32 = -1;
 /// `WifiManager.LocalOnlyHotspotCallback.ERROR_GENERIC`.
 const HOTSPOT_ERROR: i32 = 2;
 const MBPS: i32 = 100;
@@ -77,6 +79,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // The host has its own hotspot. The app hears of the failure at once.
         .method("startLocalOnlyHotspot", |_: &(), _: &Env| HOTSPOT_ERROR)
         .method("startScan", |_: &(), _: &Env| false)
+        // An app cannot add one, as since Android 10.
+        .method("addOrUpdateNetwork", |_: &(), _: &Env| NO_NETWORK)
+        .method("enableNetwork", |_: &(), _: &Env| false)
+        .method("disableNetwork", |_: &(), _: &Env| false)
+        .method("removeNetwork", |_: &(), _: &Env| false)
+        .method("disconnect", |_: &(), _: &Env| false)
+        .method("reconnect", |_: &(), _: &Env| false)
+        .method("reassociate", |_: &(), _: &Env| false)
         .method("calculateSignalLevel", |_: &(), _: &Env, _rssi: i32| 4)
         .method("acquireWifiLock", |_: &(), _: &Env| true)
         .method("releaseWifiLock", |_: &(), _: &Env| true)

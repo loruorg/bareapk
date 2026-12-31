@@ -164,9 +164,21 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getPorts", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
         "auth" => service
             .method("canAuthenticate", |_: &(), _: &Env| NO_HARDWARE)
+            // `BiometricAuthenticator.TYPE_NONE` stands for all kinds.
+            .method(
+                "authenticate",
+                |_: &(), env: &Env, _token: Ref, _session: i64, _user: i32, receiver: Ref| {
+                    env.call::<()>(receiver, "onError", "(III)V", (0, NO_HARDWARE, 0))?;
+                    Ok::<_, Thrown>(0i64)
+                },
+            )
             .method("hasEnrolledBiometrics", never)
             .method("getAuthenticatorIds", |_: &(), env: &Env| env.new_array::<i64>(0)),
         "fingerprint" => service
+            .method("authenticate", |_: &(), env: &Env, _token: Ref, _operation: i64, receiver: Ref| {
+                env.call::<()>(receiver, "onError", "(II)V", (NO_HARDWARE, 0))?;
+                Ok::<_, Thrown>(0i64)
+            })
             .method("isHardwareDetected", never)
             .method("isHardwareDetectedDeprecated", never)
             .method("hasEnrolledFingerprints", never)
@@ -201,9 +213,12 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("isCallerCurrentAlwaysOnVpnLockdownApp", never)
             .method("isVpnLockdownEnabled", never),
         "trust" => service.method("isDeviceLocked", never).method("isDeviceSecure", never),
-        "midi" => service.method("getDevices", |_: &(), env: &Env| {
-            env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
-        }),
+        "midi" => service
+            .method("getDevices", |_: &(), env: &Env| {
+                env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
+            })
+            .method("registerListener", no)
+            .method("unregisterListener", no),
         "country_detector" => service.method("addCountryListener", no).method("removeCountryListener", no),
         "statusbar" => service
             .method("requestTileServiceListeningState", |_: &(), env: &Env, name: Ref| {
