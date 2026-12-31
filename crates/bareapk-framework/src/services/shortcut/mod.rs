@@ -73,7 +73,7 @@ struct State {
 pub(crate) struct Shortcuts {
     session: Arc<Session>,
     state: Mutex<State>,
-    /// Held by whoever writes the file, so the end of the process waits until it is whole.
+    /// Held by whoever makes the file, so the end of the process waits for the newest one.
     file: Mutex<()>,
 }
 

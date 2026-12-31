@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Context;
 use crate::callback::callback;
+use crate::kept;
 use crate::session::Session;
 
 const FILE: &str = "traffic.json";
@@ -63,14 +64,11 @@ pub(crate) struct History {
 struct Slot(OnceLock<Arc<History>>);
 
 fn history(vm: &Vm, session: &Session) -> Arc<History> {
-    let make = || {
-        let file = session.options.profile.join(FILE);
-        // A damaged file loses numbers that only a statistic shows.
-        let hours = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        let state = State { hours: hours.unwrap_or_default(), seen: Traffic::default() };
-        Arc::new(History { file, state: Mutex::new(state) })
+    // A damaged file loses numbers that only a statistic shows.
+    let make = |file, hours| {
+        Arc::new(History { file, state: Mutex::new(State { hours, seen: Traffic::default() }) })
     };
-    vm.extension::<Slot>().0.get_or_init(make).clone()
+    kept::slot(&vm.extension::<Slot>().0, || session.options.profile.join(FILE), make).clone()
 }
 
 /// Writes the traffic of this session to the profile.
@@ -110,10 +108,7 @@ impl History {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
         add(&mut state.hours, now, more);
         state.seen = total;
-        // Without room for the file, the numbers of this session are gone after it.
-        if let Ok(text) = serde_json::to_vec(&state.hours) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &state.hours);
     }
 
     /// The hours that begin in a span of time.

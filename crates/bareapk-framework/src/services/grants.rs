@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Context;
 use crate::java;
+use crate::kept;
 
 const FILE: &str = "grants.json";
 
@@ -29,10 +30,7 @@ impl Grants {
     fn change(&self, change: impl FnOnce(&mut Vec<Grant>)) {
         let mut all = self.all.lock();
         change(&mut all);
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*all) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*all);
     }
 
     fn take(&self, env: &Env, uri: Ref, mode: i32) -> Result<(), Thrown> {
@@ -72,7 +70,7 @@ impl Grants {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let file = context.session.options.profile.join(FILE);
-    let all = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    let all = kept::read(&file);
     context
         .service(Grants { file, all: Mutex::new(all) })
         .method("takePersistableUriPermission", Grants::take)

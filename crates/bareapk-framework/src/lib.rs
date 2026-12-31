@@ -13,6 +13,7 @@ mod guest;
 mod image;
 mod instrument;
 mod java;
+mod kept;
 mod launch;
 mod linker;
 mod made;
