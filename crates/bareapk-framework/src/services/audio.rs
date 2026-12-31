@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
+use super::disturb::disturb;
 use crate::natives::media::{self, microphone};
 use crate::session::Session;
 
@@ -30,6 +31,8 @@ fn loss(gain: i32) -> i32 {
 
 /// `AudioManager.RINGER_MODE_NORMAL`.
 const RINGER_NORMAL: i32 = 2;
+/// `AudioManager.RINGER_MODE_SILENT`.
+const RINGER_SILENT: i32 = 0;
 /// `AudioManager.SCO_AUDIO_STATE_*`: the sound of a headset for calls.
 const HEADSET_OFF: i32 = 0;
 const HEADSET_FAILED: i32 = -1;
@@ -185,6 +188,8 @@ impl Audio {
     }
 
     fn set_ringer(&self, env: &Env, mode: i32) -> Result<(), Thrown> {
+        let was_silent = self.ringer.load(Ordering::Relaxed) == RINGER_SILENT;
+        disturb(env).check_ringer(env, mode == RINGER_SILENT, was_silent)?;
         if self.ringer.swap(mode, Ordering::Relaxed) == mode || !broadcasts::exist(env.vm()) {
             return Ok(());
         }

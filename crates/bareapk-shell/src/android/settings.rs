@@ -278,8 +278,13 @@ pub(super) fn notification(env: &mut Env, arguments: &[String]) -> Done {
             env.device.set_setting("secure", LISTENERS, Some(&new.join(":")));
             Ok(0)
         }
+        ["allow_dnd" | "disallow_dnd" | "set_dnd", _, ..] => of_service(env, "notification", arguments),
         [other, ..] => env.fail(255, format!("Unknown command: {other}")),
-        [] => env.fail(255, "usage: cmd notification allow_listener|disallow_listener COMPONENT"),
+        [] => env.fail(
+            255,
+            "usage: cmd notification allow_listener|disallow_listener COMPONENT, allow_dnd|disallow_dnd PACKAGE or \
+             set_dnd on|priority|alarms|off",
+        ),
     }
 }
 

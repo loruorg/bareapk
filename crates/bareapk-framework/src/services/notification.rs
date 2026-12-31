@@ -7,6 +7,7 @@ use bareapk_control::{Event, NotificationInfo};
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::disturb::disturb;
 use super::{Context, listeners, toast};
 use crate::java;
 use crate::natives::os::looper;
@@ -461,8 +462,32 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("deleteNotificationChannelGroup", |m: &M, _: &Env, _: Ref, id: Option<String>| {
             m.all.groups.lock().retain(|(known, _)| Some(known) != id.as_ref());
         })
-        .method("getZenMode", |_: &M, _: &Env| 0)
-        .method("isNotificationPolicyAccessGranted", |_: &M, _: &Env| false)
+        .method("getZenMode", |_: &M, env: &Env| disturb(env).mode())
+        .method("isNotificationPolicyAccessGranted", |_: &M, env: &Env| disturb(env).is_allowed())
+        .method("isNotificationPolicyAccessGrantedForPackage", |m: &M, env: &Env, package: String| {
+            package == m.session.app.package() && disturb(env).is_allowed()
+        })
+        .method("setInterruptionFilter", |_: &M, env: &Env, _: Ref, filter: i32| {
+            disturb(env).set_filter(env, filter)
+        })
+        .method("getNotificationPolicy", |_: &M, env: &Env| disturb(env).policy(env, true))
+        .method("getConsolidatedNotificationPolicy", |_: &M, env: &Env| disturb(env).policy(env, false))
+        .method("setNotificationPolicy", |_: &M, env: &Env, _: Ref, policy: Ref| {
+            disturb(env).set_policy(env, policy)
+        })
+        .method("getZenRules", |_: &M, env: &Env| disturb(env).rules(env))
+        .method("getAutomaticZenRule", |_: &M, env: &Env, id: String| disturb(env).rule(env, &id))
+        .method("addAutomaticZenRule", |_: &M, env: &Env, rule: Ref| disturb(env).add_rule(env, rule))
+        .method("updateAutomaticZenRule", |_: &M, env: &Env, id: String, rule: Ref| {
+            disturb(env).update_rule(env, &id, rule)
+        })
+        .method("removeAutomaticZenRule", |_: &M, env: &Env, id: String| {
+            disturb(env).remove_rules(env, Some(&id))
+        })
+        .method("removeAutomaticZenRules", |_: &M, env: &Env| disturb(env).remove_rules(env, None))
+        .method("setAutomaticZenRuleState", |_: &M, env: &Env, id: String, condition: Ref| {
+            disturb(env).set_applies(env, &id, condition)
+        })
         .method("areBubblesAllowed", |_: &M, _: &Env| false)
         .method("canUseFullScreenIntent", |_: &M, _: &Env| true)
         .method(

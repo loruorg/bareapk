@@ -17,6 +17,7 @@ pub(crate) mod bound;
 pub(crate) mod clipboard;
 pub(crate) mod content;
 mod discovery;
+pub(crate) mod disturb;
 pub(crate) mod display;
 mod effects;
 mod enabled;
