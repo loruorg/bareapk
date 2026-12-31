@@ -1,0 +1,38 @@
+import type { EngineError, Missing } from "./engine";
+
+/** Bytes as a visitor reads them. */
+export const megabytes = (bytes: number) => {
+  const value = bytes / 1_000_000;
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)}\u00a0MB`;
+};
+
+const lacks: Record<Missing, string> = {
+  webassembly: "WebAssembly",
+  threads: "threads for WebAssembly",
+  isolation: "memory that threads can share",
+  simd: "the vector instructions of WebAssembly",
+  memory: "enough memory for one page",
+  canvas: "a canvas that a thread can draw on",
+};
+
+export const missingText = (missing: Missing[]) => {
+  const names = [...new Set(missing.map((name) => lacks[name]))];
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  return `This browser cannot run the app here, because it lacks ${list}. A current Chrome, Edge, Firefox or Safari can. In the window is a recording.`;
+};
+
+/** What happened, and what the visitor can do. `app` is the name of the app or of the file. */
+export function errorText({ kind, detail }: EngineError, app: string): string {
+  switch (kind) {
+    case "network":
+      return "The download stopped. Check your connection and go on. What is here already is not loaded again.";
+    case "memory":
+      return `This browser has too little memory left for ${app}. Close other tabs and try again.`;
+    case "apk":
+      return `${app} is no APK, or it is damaged (${detail}).`;
+    case "needs":
+      return `${app} needs ${detail}, which BareAPK does not have in a browser. Installed on a computer it can do more.`;
+    case "crash":
+      return `${app} stopped with an error: ${detail}.`;
+  }
+}

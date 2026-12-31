@@ -1,5 +1,6 @@
 ---
 import { apps, numbers, summary, systems } from "../data/compatibility";
+import { icon } from "../data/shots";
 import { site } from "../data/site";
 import Base from "../layouts/Base.astro";
 
@@ -29,7 +30,10 @@ const mark = (value: boolean | string) =>
         {
           apps.map((app) => (
             <tr>
-              <td><a href={`https://f-droid.org/packages/${app.id}/`}>{app.name}</a></td>
+              <td class="app">
+                <img src={icon(app.id).src} width="32" height="32" alt="" loading="lazy" decoding="async" />
+                <a href={`https://f-droid.org/packages/${app.id}/`}>{app.name}</a>
+              </td>
               <td class="wide">{app.version}</td>
               <td>{mark(app.starts)}</td>
               <td>{mark(app.used)}</td>
@@ -73,6 +77,7 @@ const mark = (value: boolean | string) =>
         this. <a href="/docs/web">Without a browser</a> an app shows simple pages only.
       </li>
       <li>Apps with native code for 32-bit x86 only do not start.</li>
+      <li>Apps that need several processes do not run yet. Firefox is one of them.</li>
     </ul>
     <p>
       BareAPK is no sandbox. Native code of an app runs with the rights of your user, so open only apps that you trust.
@@ -88,6 +93,18 @@ const mark = (value: boolean | string) =>
   .page {
     max-width: calc(50rem + 2 * var(--gutter));
     padding: 2rem var(--gutter) 5rem;
+  }
+  .app {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+  }
+  .app img {
+    flex: none;
+    border-radius: 0.5rem;
+  }
+  .page td {
+    vertical-align: middle;
   }
   @media (max-width: 40rem) {
     .wide {
