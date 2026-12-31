@@ -417,6 +417,30 @@ fn inotify_tells_about_changes() {
 }
 
 #[test]
+fn the_shared_storage_ignores_case() {
+    let s = session();
+    s.mkdir("/sdcard/Download", 0o770).unwrap();
+    assert_eq!(s.mkdir("/sdcard/download", 0o770), Err(Errno::EEXIST));
+    put(&s, "/sdcard/download/Song.Mp3", "la");
+    assert_eq!(get(&s, "/sdcard/DOWNLOAD/song.mp3").unwrap(), "la");
+    assert_eq!(names(&s, "/sdcard/download"), ["Song.Mp3"]);
+    put(&s, "/sdcard/Download/song.mp3", "li");
+    assert_eq!(names(&s, "/sdcard/Download"), ["Song.Mp3"]);
+    // Another case is another name, also for a folder that has something in it.
+    s.rename("/sdcard/Download/Song.Mp3", "/sdcard/Download/SONG.mp3").unwrap();
+    assert_eq!(names(&s, "/sdcard/Download"), ["SONG.mp3"]);
+    s.rename("/sdcard/Download", "/sdcard/DownLoad").unwrap();
+    assert!(names(&s, "/sdcard").contains(&"DownLoad".to_owned()));
+    assert_eq!(get(&s, "/sdcard/Download/song.mp3").unwrap(), "li");
+    s.unlink("/sdcard/download/song.MP3").unwrap();
+    s.rmdir("/sdcard/DOWNLOAD").unwrap();
+    assert_eq!(s.stat("/sdcard/DownLoad").unwrap_err(), Errno::ENOENT);
+    // The files of an app keep their case.
+    put(&s, &format!("{APP}/a"), "1");
+    assert_eq!(s.stat(format!("{APP}/A")).unwrap_err(), Errno::ENOENT);
+}
+
+#[test]
 fn the_shared_storage_counts_its_changes() {
     let s = session();
     s.mkdir("/sdcard/DCIM", 0o770).unwrap();

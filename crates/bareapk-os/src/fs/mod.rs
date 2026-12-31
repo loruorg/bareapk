@@ -1,5 +1,6 @@
 //! The files that guests see: mounts, path lookup and the calls that take a path.
 
+mod case;
 pub(crate) mod host;
 pub(crate) mod memory;
 pub(crate) mod meta;
