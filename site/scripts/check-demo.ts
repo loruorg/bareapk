@@ -328,6 +328,15 @@ try {
   check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "java.lang.Error: no" }), crash);
   await go();
   await tab.mouse.click(60, 60);
+  await tab.keyboard.press("k");
+  const killed = await ended();
+  check(
+    "an app that kills itself",
+    same(killed, { by: "error", kind: "crash", detail: "java.lang.Error: why" }),
+    killed,
+  );
+  await go();
+  await tab.mouse.click(60, 60);
   await tab.keyboard.press("p");
   const panic = await ended();
   check("a panic", same(panic, { by: "error", kind: "crash", detail: "the key for a panic" }), panic);

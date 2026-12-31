@@ -58,7 +58,8 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
   on("pointermove", (event) => {
     const id = fingers.get(event.pointerId);
     if (id !== undefined) {
-      for (const step of event.getCoalescedEvents?.() ?? [event]) pointer(step, "move", id);
+      const steps = event.getCoalescedEvents?.() ?? [];
+      for (const step of steps.length > 0 ? steps : [event]) pointer(step, "move", id);
     } else if (event.pointerType === "mouse") {
       send({ request: "hover", at: at(event) });
     }

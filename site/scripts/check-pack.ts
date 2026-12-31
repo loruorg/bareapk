@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Proves a pack of `demo-files.ts` as a visitor uses it: the first app of the list draws, its buttons take a tap, and a swipe
- * over its middle changes the picture. It says how long the start took and how much the browser loaded.
+ * Proves a pack of `demo-files.ts` as a visitor uses it: the first app of the list draws, its buttons take a tap, a swipe over
+ * its middle changes the picture, and it lives through a mouse that moves over it, the wheel and two fingers. It says how long the start took and how much the browser loaded.
  *
  *   node scripts/check-pack.ts FOLDER [chromium|firefox|webkit] [--browser PROGRAM] [--from URL] [--tap TEXT]... [--photos FOLDER]
  *
@@ -20,8 +20,8 @@ import { type Kind, openLab } from "./lab.ts";
 const COLORS = 8;
 /** This part of all pixels changes at least when an app follows a finger, more than without one. */
 const CHANGED = 0.02;
-/** How long an app may need until it shows a button. */
-const PATIENCE = 10_000;
+/** How long an app may need until it shows a button, or a picture that no longer moves. */
+const PATIENCE = 20_000;
 
 interface Node {
   readonly text?: string;
@@ -73,7 +73,7 @@ let photos = 0;
 if (values.photos) mkdirSync(values.photos, { recursive: true });
 
 /** Takes a photo of the page: the number of its colors, and the part of its pixels that is not as in the photo before it. */
-async function look(name: string): Promise<{ colors: number; changed: number }> {
+async function look(name?: string): Promise<{ colors: number; changed: number }> {
   const phone = tab.locator("#phone");
   // WebKit gives the picture before this one when nobody has looked for a while.
   if (kind === "webkit") {
@@ -81,7 +81,8 @@ async function look(name: string): Promise<{ colors: number; changed: number }> 
     await tab.waitForTimeout(200);
   }
   const shot = await phone.screenshot();
-  if (values.photos) writeFileSync(join(values.photos, `${kind}-${++photos}-${name.replace(/\W+/g, "-")}.png`), shot);
+  if (values.photos && name)
+    writeFileSync(join(values.photos, `${kind}-${++photos}-${name.replace(/\W+/g, "-")}.png`), shot);
   return tab.evaluate(async (base64) => {
     const bytes = Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0));
     const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
@@ -111,6 +112,46 @@ async function placeOf(text: string): Promise<{ x: number; y: number }> {
   }
 }
 
+/** Waits until the app has loaded all it needs for its picture and moves nothing. */
+async function rest(): Promise<number> {
+  const until = Date.now() + PATIENCE;
+  let { changed } = await look();
+  while (Date.now() < until) {
+    await tab.waitForTimeout(700);
+    ({ changed } = await look());
+    if (changed === 0) break;
+  }
+  return changed;
+}
+
+/** Two fingers that go apart. No browser of Playwright has a call for them, so the page itself makes the events. */
+const pinch = () =>
+  tab.evaluate(async () => {
+    const canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    // Fingers that are not real cannot be captured.
+    canvas.setPointerCapture = () => {};
+    const box = canvas.getBoundingClientRect();
+    const tell = (type: string, id: number, x: number) =>
+      canvas.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 100 + id,
+          pointerType: "touch",
+          isPrimary: id === 0,
+          clientX: box.left + x,
+          clientY: box.top + 360,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    for (const [id, x] of [150, 210].entries()) tell("pointerdown", id, x);
+    for (let i = 1; i <= 10; i++) {
+      tell("pointermove", 0, 150 - i * 8);
+      tell("pointermove", 1, 210 + i * 8);
+      await new Promise((done) => setTimeout(done, 16));
+    }
+    for (const [id, x] of [70, 290].entries()) tell("pointerup", id, x);
+  });
+
 /** A percentage for people. */
 const share = (part: number) => `${(part * 100).toFixed(1)}%`;
 
@@ -137,19 +178,18 @@ try {
     [parts, app.url, values.from] as const,
   );
   check("the app starts", true, `${Math.round(took)} ms, ${megabytes()}`);
-  // The first picture of an app can be the one before its content.
+  // The first picture of an app can be the one before its content, and this one can move for ever.
   await tab.waitForTimeout(2500);
   const { colors } = await look("start");
   check("it draws", colors >= COLORS, `${colors} colors`);
   for (const text of values.tap) {
     const { x, y } = await placeOf(text);
     await tab.mouse.click(x, y);
-    await tab.waitForTimeout(3000);
+    await tab.waitForTimeout(700);
     const { changed } = await look(text);
     check(`a tap on "${text}" changes the picture`, changed >= CHANGED, `${share(changed)} of it`);
   }
-  await tab.waitForTimeout(1000);
-  const quiet = await look("before");
+  const quiet = await rest();
   await tab.mouse.move(110, 360);
   await tab.mouse.down();
   await tab.mouse.move(270, 370, { steps: 12 });
@@ -159,13 +199,27 @@ try {
   await tab.waitForTimeout(700);
   const after = await look("swiped");
   const changed = Math.max(held.changed, after.changed);
-  check(
-    "a swipe changes it",
-    changed >= quiet.changed + CHANGED,
-    `${share(changed)}, without a finger ${share(quiet.changed)}`,
-  );
+  check("a swipe changes it", changed >= quiet + CHANGED, `${share(changed)}, without a finger ${share(quiet)}`);
+  for (const [x, y] of [
+    [20, 20],
+    [180, 200],
+    [180, 660],
+    [340, 40],
+    [180, 360],
+  ] as const) {
+    await tab.mouse.move(x, y, { steps: 5 });
+    await tab.waitForTimeout(60);
+  }
+  await tab.mouse.wheel(0, 300);
+  await tab.waitForTimeout(200);
+  await tab.mouse.wheel(0, -300);
+  await tab.mouse.move(390, 800);
+  await pinch();
+  await tab.waitForTimeout(700);
+  const pinched = await look("pinched");
+  console.log(`      two fingers changed ${share(pinched.changed)} of the picture`);
   const end = await tab.evaluate(() => window.end);
-  check("it still runs", end === undefined, end ?? megabytes());
+  check("it still runs after a hover, the wheel and two fingers", end === undefined, end ?? megabytes());
   await tab.evaluate(() => window.session.stop());
 } catch (error) {
   check("no error", false, error);

@@ -1,16 +1,8 @@
 /** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
 
-import {
-  type App,
-  type End,
-  type Engine,
-  EngineError,
-  type ErrorKind,
-  type Missing,
-  type Options,
-  type Session,
-} from "../engine.ts";
+import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
 import { atOnce, download, type Parts } from "./download.ts";
+import { crashOf, errorOf, type Failure } from "./ends.ts";
 import type { Area, Field } from "./field.ts";
 import { type GlPage, openGl } from "./gl/page.ts";
 import type { Failed } from "./gl/shared.ts";
@@ -31,12 +23,6 @@ const BASE_DENSITY = 160;
 const SIZE_REST = 150;
 /** Steps that the progress of a start has. */
 const STEPS = 3;
-
-interface Failure {
-  kind: string;
-  message: string;
-  abi?: string;
-}
 
 type FromSession =
   | { type: "ready" }
@@ -126,12 +112,6 @@ function displayOf(canvas: HTMLCanvasElement) {
   };
 }
 
-function errorOf(failure: Failure): EngineError {
-  const kinds: Record<string, ErrorKind> = { missing_abi: "needs", unsupported: "needs", invalid_request: "apk" };
-  const kind = kinds[failure.kind] ?? "crash";
-  return new EngineError(kind, failure.abi ? `machine code for ${failure.abi}` : failure.message);
-}
-
 /** Workers that begin with the click, so that they wait for the program and not the program for them. */
 class Crew {
   readonly #idle: { worker: Worker; problem: string }[] = [];
@@ -185,6 +165,8 @@ class Running implements Session {
   #tellFirst: () => void = () => {};
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
+  /** What the app said last about an exception that nobody caught. */
+  #trace = "";
 
   constructor(
     options: Options,
@@ -374,9 +356,13 @@ class Running implements Session {
       case "pointer":
         this.#canvas.style.cursor = cursors[String(event.shape)] ?? "default";
         return;
+      case "log":
+        if (event.tag === "AndroidRuntime") this.#trace = String(event.message);
+        return;
       case "ended": {
-        const [first = "the app stopped"] = String(event.trace ?? "").split("\n");
-        this.#finish(event.reason === "crashed" ? new EngineError("crash", first) : "app");
+        // An app that ends itself after an exception has a code that is not 0.
+        const isGood = event.reason !== "crashed" && !event.code;
+        this.#finish(isGood ? "app" : crashOf(String(event.trace ?? this.#trace)));
         return;
       }
     }
