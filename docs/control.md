@@ -176,10 +176,11 @@ you want. Then answer with `answer_install` and the number. With an `error`, the
 ## An app in a window
 
 Start with `window` and the app has a window on this computer. You can still control it. The size of the screen follows the
-window. Three more options of the start change how the window behaves:
+window. More options of the start change the window:
 
 | Option | Meaning |
 |---|---|
+| `title` | the title of the window in place of the name of the app, for example for a second copy of it. Task bars on Linux and Windows show it too |
 | `fixed_screen` | the screen keeps `width`, `height` and `density`, and the window scales the picture |
 | `follow_theme` | the app changes between light and dark together with this computer |
 | `host_notifications` | the notifications of the app come as notifications of this computer |
@@ -222,8 +223,9 @@ bareapk run chat.apk --profile anna
 bareapk run chat.apk --profile ben
 ```
 
-One session at a time uses a profile. While it runs, another start with this profile waits up to 2 seconds for its end and then fails
-with `invalid_request` and the text `this profile is in use by another session`. After a crash or a kill the profile is free at once.
+One session at a time uses a profile. While it runs, another start with this profile fails after 2 seconds with `invalid_request` and
+the text `this profile is in use by another session`. When the first session is ending already, the start waits up to 12 seconds until it
+has saved everything. After a crash or a kill the profile is free at once.
 
 The first starts of an app leave files that make the next ones faster, and all profiles use them. When your program installs an
 app now and opens it later, make these files at once:

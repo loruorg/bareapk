@@ -144,10 +144,14 @@ impl Compositor {
         let _ = tool("swaymsg", &self.folder).arg("--quiet").arg("--").arg(order).status();
     }
 
+    fn ask(&self, question: &str) -> Option<Value> {
+        let answer = tool("swaymsg", &self.folder).args(["--raw", "--type", question]).output().ok()?;
+        serde_json::from_slice(&answer.stdout).ok()
+    }
+
     /// Outputs and windows.
     fn tree(&self) -> Option<Value> {
-        let answer = tool("swaymsg", &self.folder).args(["--raw", "--type", "get_tree"]).output().ok()?;
-        serde_json::from_slice(&answer.stdout).ok()
+        self.ask("get_tree")
     }
 }
 
@@ -197,9 +201,13 @@ impl Desk for Compositor {
 
     /// The compositor gives one to each program that it starts, as if the window with the focus had started it.
     fn activation_token(&self) -> Option<String> {
+        let version = self.ask("get_version")?;
+        // Before, a window only gets a mark for such a token.
+        if (version["major"].as_u64()?, version["minor"].as_u64()?) < (1, 10) {
+            return None;
+        }
         let file = self.folder.path().join("token");
         self.order(&format!("exec printenv XDG_ACTIVATION_TOKEN > {}", file.display()));
-        // Old versions start programs without a token.
         let read = || fs::read_to_string(&file).ok().filter(|token| token.ends_with('\n'));
         wait_for("an activation token", read).ok().map(|token| token.trim().to_owned())
     }

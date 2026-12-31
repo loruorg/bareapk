@@ -164,6 +164,9 @@ struct Run {
     /// ID of a shortcut to open instead of the main activity.
     #[arg(long, value_name = "ID", conflicts_with = "activity")]
     shortcut: Option<String>,
+    /// Title of the window in place of the name of the app.
+    #[arg(long, conflicts_with = "headless")]
+    title: Option<String>,
     /// Show no window. The app is then silent.
     #[arg(long)]
     headless: bool,
@@ -283,12 +286,15 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Session => {
             let served = session::serve(std::io::stdin(), std::io::stdout(), engine::start);
-            bareapk_framework::wait_for_saves(std::time::Duration::from_secs(5));
+            bareapk_framework::wait_for_saves(LAST_SAVES);
             served?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
+
+/// How long the last files of a session may take to get to the disk.
+const LAST_SAVES: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
     let app = AppPackage::inspect(files, icon)?;
@@ -344,6 +350,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(id) = run.shortcut {
         app = app.shortcut(id);
     }
+    if let Some(title) = run.title {
+        app = app.title(title);
+    }
     if run.sound || run.mute {
         app = app.sound(run.sound);
     }
@@ -381,6 +390,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         }),
         _ => {}
     });
+    bareapk_framework::wait_for_saves(LAST_SAVES);
     let reason = match reason {
         // The user can get the libraries for the processor type of the app at once.
         Err(failure) if setup::can_add(&failure, run.accept_license) => {

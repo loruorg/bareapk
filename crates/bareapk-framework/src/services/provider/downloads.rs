@@ -15,7 +15,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, open_flags};
-use super::rows::{answer, ask, failed, text_of, values_of};
+use super::rows::{answer, ask, failed, make_tables, open_base, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::java;
 use crate::session::Session;
@@ -261,8 +261,8 @@ impl Downloads {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
         let file = session.options.profile.join("downloads.db");
         let open = |path: &str| -> bareapk_sql::Result<Connection> {
-            let mut base = Connection::open(path)?;
-            base.execute(TABLES)?;
+            let mut base = open_base(path)?;
+            make_tables(&mut base, TABLES)?;
             Ok(base)
         };
         // A damaged file loses only the list.
