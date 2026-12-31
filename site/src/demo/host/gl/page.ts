@@ -1,5 +1,6 @@
 /** The OpenGL surfaces of an app in the page: a canvas and a worker for each context. */
 
+import { Hired } from "../hired.ts";
 import type { Failed, FromPainter, GlMessage, Place, ToPainter } from "./shared.ts";
 
 export interface GlPage {
@@ -12,7 +13,7 @@ export interface GlPage {
 
 interface Surface {
   readonly canvas: HTMLCanvasElement;
-  readonly worker: Worker;
+  readonly worker: Hired<ToPainter, FromPainter>;
 }
 
 /** Shows what apps draw with OpenGL inside of `under`, an element with the size of the screen that lies below it. */
@@ -25,14 +26,17 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
   room.append(screen);
   under.append(room);
 
-  const hire = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "opengl" });
+  const hire = () =>
+    new Hired<ToPainter, FromPainter>(
+      () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "opengl" }),
+    );
   // Its script comes while the app starts, so the first context does not wait for it.
-  let spare: Worker | undefined = hire();
+  let spare: Surface["worker"] | undefined = hire();
 
   const close = (context: number): void => {
     const surface = surfaces.get(context);
     surfaces.delete(context);
-    surface?.worker.terminate();
+    surface?.worker.end();
     surface?.canvas.remove();
   };
 
@@ -47,16 +51,18 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
     screen.append(canvas);
     const worker = spare ?? hire();
     spare = undefined;
-    worker.onmessage = ({ data }: MessageEvent<FromPainter>) => {
-      close(context);
-      if (data.type !== "ended") fail(data);
-    };
-    worker.onerror = (event) => {
-      close(context);
-      fail({ type: "failed", text: event.message || "the script for OpenGL did not load" });
-    };
+    worker.listen({
+      hear(message) {
+        close(context);
+        if (message.type !== "ended") fail(message);
+      },
+      fail(text) {
+        close(context);
+        fail({ type: "failed", text });
+      },
+    });
     const own = canvas.transferControlToOffscreen();
-    worker.postMessage({ type: "start", canvas: own, memory } satisfies ToPainter, [own]);
+    worker.send({ type: "start", canvas: own, memory }, [own]);
     const surface = { canvas, worker };
     surfaces.set(context, surface);
     return surface;
@@ -80,7 +86,7 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
         return;
       }
       const { worker } = surface ?? make(message.context) ?? {};
-      worker?.postMessage({ type: "port", port: message.port } satisfies ToPainter, [message.port]);
+      worker?.send({ type: "port", port: message.port }, [message.port]);
     },
     shape(width, height) {
       screen.style.height = "auto";
@@ -89,7 +95,7 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
     },
     stop() {
       for (const context of [...surfaces.keys()]) close(context);
-      spare?.terminate();
+      spare?.end();
       spare = undefined;
       room.remove();
     },

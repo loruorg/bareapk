@@ -48,6 +48,8 @@ let isSlow = false;
 const late: ServerResponse[] = [];
 /** Files whose connection breaks the next time in the middle, with their size. */
 const breaks = new Map<string, number>();
+/** Scripts of workers that do not come the next time. */
+const absent = new Set<string>();
 /** What the browser has asked the server for. */
 const requests: string[] = [];
 const lab = await openLab({
@@ -64,6 +66,12 @@ const lab = await openLab({
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1000 });
       reply.write("half of it");
       setTimeout(() => reply.destroy(), 50);
+      return true;
+    }
+    const script = [...absent].find((name) => path.startsWith(`/host/${name}`));
+    if (script) {
+      absent.delete(script);
+      reply.writeHead(503).end();
       return true;
     }
     const size = breaks.get(path);
@@ -376,6 +384,17 @@ try {
   for (const reply of late) reply.destroy();
   started = await go();
   check("a start after that", "ms" in started, started);
+  await tab.evaluate(async () => {
+    await window.session.stop();
+    // This one has not given itself to a worker yet.
+    const canvas = document.getElementById("canvas");
+    canvas?.replaceWith(canvas.cloneNode());
+  });
+  for (const script of ["page-worker.ts", "screen-worker.ts", "gl/worker.ts"]) absent.add(script);
+  const next = await go();
+  check("scripts of workers that do not come at first", "ms" in next && absent.size === 0, [next, ...absent]);
+  await tab.mouse.click(180, 360);
+  await shows("and the app draws", 180, 360, green);
   console.log(`that start took ${"ms" in started ? started.ms : "?"} ms`);
 } finally {
   await lab.close();
