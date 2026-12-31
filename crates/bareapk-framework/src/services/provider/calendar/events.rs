@@ -6,8 +6,9 @@ use bareapk_sql::Value;
 use bareapk_vm::{Env, Thrown};
 
 use super::instances::{Event, JavaClocks};
-use super::rule::{DAY, date_of};
+use super::rule::DAY;
 use super::{Calendar, Kind, Row, set, text_of};
+use crate::dates::date_of;
 
 /// `Events.STATUS_CANCELED`.
 const CANCELED: i64 = 2;

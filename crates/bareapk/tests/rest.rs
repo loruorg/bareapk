@@ -6,7 +6,7 @@ mod common;
 
 use std::time::Duration;
 
-use bareapk::{App, LogLevel, MemoryPart, MemoryReport};
+use bareapk::{App, LogLevel, MemoryPart};
 use common::{Session, start, until};
 
 /// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
@@ -15,21 +15,21 @@ type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
 const LIMITS: [Limit; 2] = [("changed", 9.0, |p| p.dirty), ("resident", 17.0, |p| p.resident)];
 
+/// The report says that the app rests or sleeps before all of the work for it is done.
+const WORK: Duration = Duration::from_millis(500);
+
 fn wait_for_rest(app: &App) {
     let before = app.memory().unwrap().rests;
     until("the app rests", || app.memory().unwrap().rests > before);
-    // The count comes first, then the work.
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(WORK);
 }
 
 #[test]
 fn a_still_app_is_small() {
     let Some(Session { app, _folder }) = start("hello", "id=open") else { return };
-    let mut report = MemoryReport::default();
-    until("the runtime sleeps", || {
-        report = app.memory().unwrap();
-        report.asleep
-    });
+    until("the runtime sleeps", || app.memory().unwrap().asleep);
+    std::thread::sleep(WORK);
+    let report = app.memory().unwrap();
     let mut over = Vec::new();
     for (name, limit, of) in LIMITS {
         let megabytes = report.parts.iter().map(of).sum::<u64>() as f64 / f64::from(1 << 20);
