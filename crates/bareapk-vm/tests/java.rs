@@ -475,8 +475,15 @@ fn noted() {
             all.lock().unwrap().push(r.text);
         }
     };
-    // Better code comes as soon as the first one has counted enough.
-    let jit = Jit { explain: true, report: Some(Arc::new(report)), bytes: u32::MAX, ..Jit::default() };
+    // The better code comes as soon as the first one has counted enough, and the program waits for it.
+    let jit = Jit {
+        explain: true,
+        report: Some(Arc::new(report)),
+        wait: true,
+        young: 0,
+        bytes: u32::MAX,
+        ..Jit::default()
+    };
     let only = &["Notes", "ShortLived"];
     if check("noted", &Mode { jit: Some(jit), is_harried: true, only, ..Mode::default() }).is_none() {
         return;
