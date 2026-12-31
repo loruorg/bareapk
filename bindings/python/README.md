@@ -23,7 +23,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 Each app is a process with its own data folder, so many apps can run at the same time. `runtime.start(apk, profile="work")`
 keeps the data of two copies of one app apart.
 
-This is version 0.1.0, and its interface can still change. Apps that need Google Play services or Play Integrity do not work.
+The interface can still change before version 1.0. Apps that need Google Play services or Play Integrity do not work.
 [Compatibility](https://bareapk.com/compatibility) lists the tested apps.
 
 Website and documentation: [bareapk.com](https://bareapk.com). Source: [github.com/loruorg/bareapk](https://github.com/loruorg/bareapk).
