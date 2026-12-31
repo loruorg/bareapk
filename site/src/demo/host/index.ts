@@ -25,7 +25,7 @@ const BASE_DENSITY = 160;
 const SIZE_REST = 150;
 /** Steps that the progress of a start has. */
 const STEPS = 3;
-/** Seconds after which a start without any word from the program has failed. The slowest phones say something each second. */
+/** Seconds after which a start without any word from the program has failed. On a computer an app is not silent for one. */
 const SILENCE = 30;
 
 type FromSession =
