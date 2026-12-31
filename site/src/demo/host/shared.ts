@@ -28,6 +28,8 @@ export const word = {
   still: 10,
   /** Workers that have begun, busy or not. */
   begun: 11,
+  /** The state of the memory: `untouched`, `filling` or `filled`. */
+  memory: 12,
   /** Two words for each thread in the queue. */
   queue: 16,
   /** The state of each file. */

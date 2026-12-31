@@ -159,12 +159,15 @@ function secret(): string | undefined {
   const folders = values.file.map((pair) => resolve(pair.slice(pair.indexOf("=") + 1)));
   const platform = platformFolder();
   if (!platform) return "it has no platform folder";
-  const { sources, packages } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<
+  const { sources, packages, parts } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<
     string,
     unknown
   >;
   const isMade = Array.isArray(sources) && sources.length > 0 && !(Array.isArray(packages) && packages.length > 0);
   if (!isMade) return `${platform} is not made from open sources`;
+  const known = new Set(["image.json", ...(Array.isArray(parts) ? parts : [])]);
+  const added = readdirSync(platform).find((name) => !known.has(name));
+  if (added) return `${platform} has "${added}", which is not in the list of its parts`;
   const root = dirname(realpathSync(platform));
   const other = readdirSync(root).find((name) => !MADE.has(name));
   if (other) return `${root} has files of another origin, such as ${other}`;

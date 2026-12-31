@@ -29,6 +29,7 @@ pub use here::{card, everywhere, everywhere as on_devices};
 use page::Painter;
 use remote::Remote;
 #[cfg(not(feature = "draw"))]
+#[allow(unused_imports)] // As above.
 pub use web::{everywhere, on_devices};
 
 /// All memory of the test.

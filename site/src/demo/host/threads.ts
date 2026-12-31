@@ -9,13 +9,15 @@ import { Views } from "./memory.ts";
 import { type Kit, lock, type Post, QUEUE, unlock, word } from "./shared.ts";
 import { type Call, Ended, wasi } from "./wasi.ts";
 
-/** The first thread has no argument of its own. */
-export const MAIN = 0;
+/** Nobody has put the data of the program into the memory. */
+const untouched = 0;
+const filling = 1;
+const filled = 2;
 /** WASI allows no more. */
 const LAST_THREAD = 2 ** 29 - 1;
 
 /** Puts a thread into the queue. False when too many wait there. */
-export function enqueue(words: Int32Array, thread: number, argument: number): boolean {
+function enqueue(words: Int32Array, thread: number, argument: number): boolean {
   lock(words, word.queueLock);
   const end = Atomics.load(words, word.queueEnd);
   const isFull = end - Atomics.load(words, word.queueStart) >= QUEUE;
@@ -48,7 +50,12 @@ function dequeue(words: Int32Array): { thread: number; argument: number } {
   return next;
 }
 
-/** The life of a worker. It returns only when a thread has ended the program. */
+/**
+ * The life of a worker. It returns only when a thread has ended the program.
+ *
+ * The first instance puts the data of the program into the memory. Only that one also has the values of the first thread that
+ * other threads do not see, so it has to run that thread itself. The others wait until the memory is ready.
+ */
 export function serve(kit: Kit, post: Post): void {
   const words = new Int32Array(kit.words);
   const views = new Views(kit.memory);
@@ -60,6 +67,8 @@ export function serve(kit: Kit, post: Post): void {
     return thread;
   };
   try {
+    const isFirst = Atomics.compareExchange(words, word.memory, untouched, filling) === untouched;
+    if (!isFirst) Atomics.wait(words, word.memory, filling);
     const instance: WebAssembly.Instance = new WebAssembly.Instance(kit.module, {
       env: { memory: kit.memory },
       wasi: { "thread-spawn": spawn },
@@ -77,14 +86,16 @@ export function serve(kit: Kit, post: Post): void {
     };
     if (bareapk_screen) Atomics.store(words, word.screen, bareapk_screen());
     Atomics.add(words, word.begun, 1);
+    if (isFirst) {
+      Atomics.store(words, word.memory, filled);
+      Atomics.notify(words, word.memory);
+      _start();
+      post({ type: "exit", turn: turn(), code: 0 });
+      return;
+    }
     for (;;) {
       Atomics.add(words, word.free, 1);
       const { thread, argument } = dequeue(words);
-      if (thread === MAIN) {
-        _start();
-        post({ type: "exit", turn: turn(), code: 0 });
-        return;
-      }
       wasi_thread_start(thread, argument);
     }
   } catch (error) {
