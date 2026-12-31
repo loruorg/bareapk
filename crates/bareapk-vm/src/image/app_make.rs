@@ -5,6 +5,8 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
+use bareapk_os::patiently;
+
 use super::app::{AppRoots, HEADS, Plan, PlannedFile, code_of, file_in, key_of, newer};
 use super::format::{self, Code, Key, Kind};
 use super::make::{MakeError, remove_old};
@@ -164,16 +166,18 @@ fn add_code(
     let work = || {
         let Some(name) = make(env, loader, methods, &own, key)? else { return Ok(None) };
         let path = code_of(to, &name.digest);
-        std::fs::rename(&own, &path).map_err(|e| e.to_string())?;
+        // The name says what is in it, so the same code from another maker does the same service.
+        let size = |file: &Path| file.metadata().map(|m| m.len()).ok();
+        let is_there = || size(&path).is_some_and(|len| size(&own) == Some(len));
+        patiently(|| std::fs::rename(&own, &path).or_else(|e| if is_there() { Ok(()) } else { Err(e) }))
+            .map_err(|e| e.to_string())?;
         env.vm().map_ahead(Part::App, &path, key, Some(name)).map_err(|e| e.to_string())?;
         env.vm().enter_ahead(Part::App);
         Ok(Some(name))
     };
     let made = work().map_err(|e: String| wrong(format!("no machine code: {e}")));
-    if made.is_err() {
-        // The error above counts. The file has a name that nobody opens.
-        let _ = std::fs::remove_file(&own);
-    }
+    // It is gone when it got its name. Else it has one that nobody opens, and the error above counts.
+    let _ = std::fs::remove_file(&own);
     made
 }
 

@@ -13,6 +13,7 @@ use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Failure, FailureKind};
 use bareapk_native::Abi;
+use bareapk_os::patiently;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
@@ -396,12 +397,12 @@ fn unpack(parts: &[Part], abi: &str, all: bool, made: &Path) -> Result<Option<Pa
         let content = archive.read(&library.entry).map_err(refused)?;
         std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
     }
-    if let Err(error) = std::fs::rename(&partial, &done) {
-        let _ = std::fs::remove_dir_all(&partial);
-        if !done.is_dir() {
-            return Err(fail(error));
-        }
-    }
+    // Another session can have been faster.
+    let named =
+        patiently(|| std::fs::rename(&partial, &done).or_else(|e| if done.is_dir() { Ok(()) } else { Err(e) }));
+    // It is gone when it got its name.
+    let _ = std::fs::remove_dir_all(&partial);
+    named.map_err(fail)?;
     Ok(Some(done))
 }
 
@@ -440,17 +441,18 @@ fn place(parts: &[Part], files: &[PathBuf], made: &Path, dir: &str) -> Result<Ve
                 let folder = made.join(part.version_code.to_string());
                 let file = folder.join(&name);
                 let size = part.archive.data().len() as u64;
-                if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
+                let is_there = || std::fs::metadata(&file).is_ok_and(|m| m.len() == size);
+                if !is_there() {
                     std::fs::create_dir_all(&folder).map_err(&fail)?;
                     // Another session can have a file with the right name open, or write it now.
                     let own = folder.join(format!("{name}.{}.new", std::process::id()));
                     std::fs::write(&own, part.archive.data()).map_err(&fail)?;
-                    if let Err(error) = std::fs::rename(&own, &file) {
-                        let _ = std::fs::remove_file(&own);
-                        if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
-                            return Err(fail(error));
-                        }
-                    }
+                    let named = patiently(|| {
+                        std::fs::rename(&own, &file).or_else(|e| if is_there() { Ok(()) } else { Err(e) })
+                    });
+                    // It is gone when it got its name.
+                    let _ = std::fs::remove_file(&own);
+                    named.map_err(&fail)?;
                 }
                 file
             }
