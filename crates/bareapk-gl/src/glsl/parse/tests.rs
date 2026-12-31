@@ -126,9 +126,31 @@ fn wrong_programs_are_refused() {
         "#version 300 es\nuniform B { highp vec4 x; } B; void main() {}",
         "#version 300 es\nstruct S { highp float x[2]; }; in S s; void main() {}",
         "precision highp float; void main() { int x = 5 % 2; }",
+        "#version 310 es\nlayout(std430) uniform; void main() {}",
+        "#version 310 es\nuniform highp atomic_uint a; void main() {}",
+        "#version 310 es\nlayout(binding = 99) uniform highp atomic_uint; void main() {}",
+        "#version 320 es\nprecision highp float; struct S { vec4 x; }; in S s; out vec4 c;\n\
+         void main() { c = interpolateAtCentroid(s.x); }",
     ];
     for text in whole {
         assert!(fragment(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_barrier_stands_alone() {
+    let shader = |text: &str| {
+        let head = "#version 320 es\nlayout(vertices = 3) out;\n";
+        compile(&format!("{head}{text}"), Stage::TessControl, 320)
+    };
+    assert!(shader("void main() { barrier(); { barrier(); } }").is_ok());
+    for text in [
+        "void main() { if (gl_InvocationID == 0) barrier(); }",
+        "void main() { for (;;) { barrier(); break; } }",
+        "void main() { return; barrier(); }",
+        "void f() { barrier(); } void main() { f(); }",
+    ] {
+        assert!(shader(text).is_err(), "{text}");
     }
 }
 
