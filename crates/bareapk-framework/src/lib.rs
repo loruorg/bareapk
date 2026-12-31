@@ -40,7 +40,7 @@ use std::sync::Arc;
 use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
 use bareapk_vm::Registry;
 
-pub use bareapk_os::wait_for_saves;
+pub use bareapk_os::{patiently, wait_for_saves};
 pub use engine::again::App;
 pub use engine::{Runtime, Settings};
 pub use image::{FORMAT as IMAGE_FORMAT, RULES as IMAGE_RULES};

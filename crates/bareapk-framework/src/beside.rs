@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use bareapk_apk::res::Config;
 use bareapk_control::{Failure, FailureKind};
-use bareapk_os::{HostFolder, Mount, Os};
+use bareapk_os::{HostFolder, Mount, Os, patiently};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::image::{Image, Library};
@@ -52,9 +52,9 @@ pub(crate) fn keep(profile: &Path, package: &str, files: &[PathBuf]) -> Result<(
     }
     let done = own.join(FILES);
     if done.exists() {
-        std::fs::remove_dir_all(&done).map_err(no_room)?;
+        patiently(|| std::fs::remove_dir_all(&done)).map_err(no_room)?;
     }
-    std::fs::rename(&partial, &done).map_err(no_room)
+    patiently(|| std::fs::rename(&partial, &done)).map_err(no_room)
 }
 
 /// Removes a package with its data. Gives false if there is none.
