@@ -45,7 +45,7 @@ type Runtime struct {
 
 	mu      sync.Mutex
 	last    uint64
-	waiting map[uint64]chan message
+	waiting map[uint64]*queue
 	apps    map[string]*stream
 	closed  bool
 }
@@ -55,7 +55,44 @@ type message struct {
 	Result json.RawMessage `json:"result"`
 	Error  *Error          `json:"error"`
 	App    string          `json:"app"`
-	Event  *Event          `json:"event"`
+	// Request is the number of a request that takes long. The message has an event of it.
+	Request uint64          `json:"request"`
+	Event   json.RawMessage `json:"event"`
+}
+
+// queue keeps the messages for a request until its caller takes them, so that a slow caller does not hold back the others.
+type queue struct {
+	mu       sync.Mutex
+	messages []message
+	more     chan struct{}
+}
+
+func (q *queue) put(received message) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.messages = append(q.messages, received)
+	select {
+	case q.more <- struct{}{}:
+	default:
+	}
+}
+
+func (q *queue) next(ctx context.Context) (message, error) {
+	for {
+		q.mu.Lock()
+		if len(q.messages) > 0 {
+			received := q.messages[0]
+			q.messages = q.messages[1:]
+			q.mu.Unlock()
+			return received, nil
+		}
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return message{}, ctx.Err()
+		case <-q.more:
+		}
+	}
 }
 
 // stream keeps the events of an app until somebody reads them.
@@ -112,7 +149,7 @@ func Open(options *Options) (*Runtime, error) {
 		command: command,
 		input:   input,
 		done:    make(chan struct{}),
-		waiting: map[uint64]chan message{},
+		waiting: map[uint64]*queue{},
 		apps:    map[string]*stream{},
 	}
 	go runtime.read(output)
@@ -140,25 +177,31 @@ func (r *Runtime) read(output io.Reader) {
 		if json.Unmarshal(line, &received) != nil {
 			continue
 		}
-		if received.Event != nil {
-			r.stream(received.App).put(received.Event)
+		if received.App != "" {
+			var event Event
+			if json.Unmarshal(received.Event, &event) == nil {
+				r.stream(received.App).put(&event)
+			}
 			continue
 		}
 		r.mu.Lock()
-		waiting := r.waiting[received.ID]
-		delete(r.waiting, received.ID)
+		waiting := r.waiting[received.Request]
+		if received.Request == 0 {
+			waiting = r.waiting[received.ID]
+			delete(r.waiting, received.ID)
+		}
 		r.mu.Unlock()
 		if waiting != nil {
-			waiting <- received
+			waiting.put(received)
 		}
 	}
 	r.mu.Lock()
 	r.closed = true
 	waiting, apps := r.waiting, r.apps
-	r.waiting = map[uint64]chan message{}
+	r.waiting = map[uint64]*queue{}
 	r.mu.Unlock()
-	for _, answer := range waiting {
-		answer <- message{Error: errEnded}
+	for _, messages := range waiting {
+		messages.put(message{Error: errEnded})
 	}
 	for _, events := range apps {
 		events.put(nil)
@@ -166,7 +209,24 @@ func (r *Runtime) read(output io.Reader) {
 }
 
 func (r *Runtime) ask(ctx context.Context, method string, params any, result any) error {
-	answer := make(chan message, 1)
+	return r.follow(ctx, method, params, nil, result)
+}
+
+// call does something that needs no app. When ctx ends, a setup ends too.
+func (r *Runtime) call(ctx context.Context, method string, arguments map[string]any, options any, onEvent func(SetupEvent), result any) error {
+	if err := join(&arguments, options); err != nil {
+		return err
+	}
+	err := r.follow(ctx, method, arguments, onEvent, result)
+	if method == "setup" && ctx.Err() != nil {
+		_, _ = r.CancelSetup(context.Background())
+	}
+	return err
+}
+
+// follow sends a request, gives its events to onEvent and waits for the answer.
+func (r *Runtime) follow(ctx context.Context, method string, params any, onEvent func(SetupEvent), result any) error {
+	messages := &queue{more: make(chan struct{}, 1)}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -176,20 +236,28 @@ func (r *Runtime) ask(ctx context.Context, method string, params any, result any
 	id := r.last
 	line, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
 	if err == nil {
-		r.waiting[id] = answer
+		r.waiting[id] = messages
 		_, err = r.input.Write(append(line, '\n'))
 	}
 	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		r.mu.Lock()
-		delete(r.waiting, id)
-		r.mu.Unlock()
-		return ctx.Err()
-	case received := <-answer:
+	for {
+		received, err := messages.next(ctx)
+		if err != nil {
+			r.mu.Lock()
+			delete(r.waiting, id)
+			r.mu.Unlock()
+			return err
+		}
+		if received.Request != 0 {
+			var event SetupEvent
+			if onEvent != nil && json.Unmarshal(received.Event, &event) == nil {
+				onEvent(event)
+			}
+			continue
+		}
 		if received.Error != nil {
 			return received.Error
 		}
@@ -230,19 +298,19 @@ type App struct {
 	ID string
 }
 
+// join adds the optional arguments to the others. Those without a value stay away.
+func join(arguments *map[string]any, options any) error {
+	text, err := json.Marshal(options)
+	// No options, or a nil pointer in the interface, are "null", which would erase the map.
+	if err != nil || string(text) == "null" {
+		return err
+	}
+	return json.Unmarshal(text, arguments)
+}
+
 func (app *App) act(ctx context.Context, action string, arguments map[string]any, options any, result any) error {
-	if options != nil {
-		// The optional arguments join the others. Those without a value stay away.
-		text, err := json.Marshal(options)
-		if err != nil {
-			return err
-		}
-		// A nil pointer in the interface is "null", which would erase the map.
-		if string(text) != "null" {
-			if err := json.Unmarshal(text, &arguments); err != nil {
-				return err
-			}
-		}
+	if err := join(&arguments, options); err != nil {
+		return err
 	}
 	return app.runtime.ask(ctx, "act", map[string]any{"app": app.ID, "action": action, "arguments": arguments}, result)
 }

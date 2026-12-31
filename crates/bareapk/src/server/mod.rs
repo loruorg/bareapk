@@ -48,6 +48,12 @@ pub async fn serve(
     let token = token(runtime.data_folder())?;
     let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(failed)?;
     let address = listener.local_addr().map_err(failed)?;
+    let setups = runtime.clone();
+    let stop = async move {
+        stop.await;
+        // The answer of a setup would keep its connection open until the end of the download.
+        setups.cancel_setup();
+    };
     let shared = Arc::new(Shared { sessions: Sessions::new(runtime), token, address });
     let app = rest::routes()
         .merge(mcp::routes())

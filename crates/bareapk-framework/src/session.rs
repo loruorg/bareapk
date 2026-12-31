@@ -240,9 +240,7 @@ impl Session {
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
-            for stop in std::mem::take(&mut *self.helpers.lock()) {
-                stop();
-            }
+            self.stop_helpers();
             self.host.event(Event::Ended(reason));
         }
     }
@@ -263,6 +261,13 @@ impl Session {
         for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
             let _ = std::fs::remove_file(file);
         }
+        // So does what pages have stored, once their browser is gone.
+        self.stop_helpers();
+        if let Err(e) = std::fs::remove_dir_all(crate::web::folder(profile))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.log_error("ActivityManager", &format!("cannot delete what pages have stored: {e}"));
+        }
         let erased = crate::files::remove_all(vm.os(), &self.app.data_dir());
         self.end(ExitReason::Stopped);
         erased
@@ -273,10 +278,13 @@ impl Session {
         self.helpers.lock().push(Box::new(stop));
         if self.has_ended() {
             // It ended a moment ago and does not look again.
-            for stop in std::mem::take(&mut *self.helpers.lock()) {
-                stop();
-            }
+            self.stop_helpers();
         }
+    }
+
+    fn stop_helpers(&self) {
+        let all = std::mem::take(&mut *self.helpers.lock());
+        all.into_iter().for_each(|stop| stop());
     }
 
     /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
