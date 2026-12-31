@@ -414,6 +414,49 @@ fn a_compute_shader_writes_a_picture() {
 }
 
 #[test]
+fn an_image_has_the_format_of_its_texture() {
+    everywhere(31, |app| {
+        let run = |app: &mut App, body: &str| {
+            let program = gl!(app, glCreateProgram()) as u32;
+            let text = format!("#version 310 es\nlayout(local_size_x = 8, local_size_y = 8) in;\n{body} }}");
+            let shader = app.shader(COMPUTE_SHADER, &text);
+            gl!(app, glAttachShader(program, shader));
+            app.link(program);
+            gl!(app, glUseProgram(program));
+            gl!(app, glDispatchCompute(1, 1, 1));
+            gl!(app, glMemoryBarrier(u32::MAX));
+        };
+        let picture = |app: &mut App, unit: u32, format: u32| {
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, format, 8, 8));
+            gl!(app, glBindImageTexture(unit, texture, 0, false, 0, 0x88ba, format));
+            texture
+        };
+        // Engines write one format into all their shaders, and bind pictures with others.
+        picture(app, 0, 0x881a);
+        let last = picture(app, 1, RGBA8);
+        run(
+            app,
+            "layout(rgba32f, binding = 0) writeonly uniform highp image2D to; void main() {\n\
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy); imageStore(to, p, vec4(p.x < 4 ? 2.0 : 0.5, 0.25, 0.0, 1.0));",
+        );
+        run(
+            app,
+            "layout(rgba32f, binding = 0) readonly uniform highp image2D from;\n\
+            layout(rgba32f, binding = 1) writeonly uniform highp image2D to; void main() {\n\
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy); imageStore(to, p, imageLoad(from, p) * 0.5);",
+        );
+        app.check();
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, last, 0));
+        app.expect(1, 1, [255, 32, 0, 128]);
+        app.expect(6, 6, [64, 32, 0, 128]);
+    });
+}
+
+#[test]
 fn points_know_their_numbers() {
     everywhere(30, |app| {
         let vertex = "in vec2 at; flat out int number; void main() { number = gl_VertexID; gl_PointSize = 8.0;\n\
@@ -496,5 +539,92 @@ fn a_part_of_a_texture_comes_from_a_buffer() {
             assert_eq!(out[y * 16..][..8], [9; 8], "row {y}");
             assert_eq!(out[y * 16 + 8..][..8], bytes[y * 16 + 8..][..8], "row {y}");
         }
+    });
+}
+
+#[test]
+fn a_part_of_a_texture_ends_with_its_buffer() {
+    everywhere(30, |app| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        let old: Vec<u8> = (0..64).collect();
+        gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 4, 4, 0, RGBA, UNSIGNED_BYTE, &old[..]));
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(0x88ec, buffer));
+        gl!(app, glPixelStorei(0x0cf2, 4));
+        gl!(app, glPixelStorei(0x0cf5, 1));
+        let new: Vec<u8> = (100..164).collect();
+        gl!(app, glBufferData(0x88ec, 64, &new[..], 0x88e0));
+        // Two of the four columns. The last one ends with the last byte of the buffer.
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 2, 0, 2, 4, RGBA, UNSIGNED_BYTE, 8u32));
+        app.check();
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        gl!(app, glBindBuffer(0x88ec, 0u32));
+        let mut out = [0u8; 64];
+        gl!(app, glReadPixels(0, 0, 4, 4, RGBA, UNSIGNED_BYTE, &mut out));
+        app.check();
+        let wanted: Vec<u8> = (0..64).map(|i| if i % 16 < 8 { old[i] } else { new[i] }).collect();
+        assert_eq!(out[..], wanted[..], "{}", app.name);
+    });
+}
+
+#[test]
+fn layers_have_a_depth_with_a_point() {
+    everywhere(30, |app| {
+        whole(
+            app,
+            "precision highp sampler2DArray; uniform sampler2DArray deep; void main() { color = vec4(texture(deep, vec3(uv, uv.x < 0.5 ? 0.0 : 1.0)).r * 0.5 + 0.25, 0, 0, 1); }",
+        );
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D_ARRAY, texture));
+        gl!(app, glTexParameteri(TEXTURE_2D_ARRAY, TEXTURE_MIN_FILTER, NEAREST as i32));
+        gl!(app, glTexParameteri(TEXTURE_2D_ARRAY, TEXTURE_MAG_FILTER, NEAREST as i32));
+        // What lies outside of 0 to 1 is cut.
+        let depths: Vec<f32> = [[0.25f32, 0.25, -0.5, -0.5], [0.75, 0.75, 1.5, 1.5]].concat();
+        gl!(app, glTexImage3D(TEXTURE_2D_ARRAY, 0, 0x8cac, 2, 2, 2, 0, DEPTH_COMPONENT, FLOAT, &depths[..]));
+        app.check();
+        draw(app);
+        app.expect(10, 10, [96, 0, 0, 255]);
+        app.expect(50, 10, [159, 0, 0, 255]);
+        app.expect(10, 40, [64, 0, 0, 255]);
+        app.expect(50, 40, [191, 0, 0, 255]);
+    });
+}
+
+#[test]
+fn a_shader_reads_many_blocks() {
+    everywhere(31, |app| {
+        let list =
+            |f: &dyn Fn(usize) -> String, by: &str, count| (0..count).map(f).collect::<Vec<_>>().join(by);
+        let uniforms =
+            list(&|i| format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};"), "\n", 16);
+        let storage = list(
+            &|i| format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};"),
+            "\n",
+            12,
+        );
+        let sum = list(&|i| format!("u{i}"), " + ", 16) + " + " + &list(&|i| format!("s{i}"), " + ", 12);
+        let fragment = format!(
+            "#version 310 es\nprecision highp float; out vec4 color;\n{uniforms}\n{storage}\nvoid main() {{ color = {sum}; color.a = 1.0; }}"
+        );
+        app.program(&WHOLE.replace("300 es", "310 es"), &fragment);
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
+        // Each block has a number of its own, so that one in a wrong place changes the sum.
+        let mut all = vec![0f32; 64 * 28];
+        (0..28).for_each(|i| all[64 * i + i % 3] = (1 << (i / 3)) as f32 / 1024.0);
+        gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
+        for i in 0..28u32 {
+            let (target, binding) =
+                if i < 16 { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - 16) };
+            gl!(app, glBindBufferRange(target, binding, buffer, i * 256, 16));
+        }
+        app.check();
+        draw(app);
+        // The sums are 1023, 511 and 511 of 1024.
+        app.expect(20, 20, [255, 127, 127, 255]);
     });
 }

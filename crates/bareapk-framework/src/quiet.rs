@@ -9,7 +9,7 @@ use bareapk_vm::Vm;
 
 use crate::natives::media;
 use crate::natives::os::looper;
-use crate::services::shortcut;
+use crate::services::{activity, shortcut};
 use crate::{natives, screen, session};
 
 /// How often the frames of an app are counted while it works.
@@ -20,6 +20,8 @@ const FEW: u32 = 3;
 const LONGEST: u32 = 5;
 /// The daemons of Java have freed the native objects that a collection has found after this time.
 const DAEMONS: Duration = Duration::from_millis(300);
+/// An app that nobody sees has stopped its activities and given up most of its pictures after this time.
+const STOPPED: Duration = Duration::from_millis(500);
 /// The runtime sleeps this long after the rest. When it wakes up it sleeps again after the same time, and after twice as long
 /// each further time, up to a minute.
 const NAP: Duration = Duration::from_millis(250);
@@ -45,6 +47,8 @@ pub(crate) struct Quiet {
     naps: Naps,
     /// Packs more tightly.
     long: Rest,
+    /// Gives the graphics card back when nobody sees the app.
+    unseen: Rest,
     /// How often the session has rested, and how often it only gave pages of files back.
     pub rests: AtomicU32,
     pub releases: AtomicU32,
@@ -122,6 +126,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         nap: Rest::after(NAP, run(sleep)),
         naps: Naps::default(),
         long: Rest::after(LONG_REST, run(pack_tightly)),
+        unseen: Rest::after(STOPPED, run(leave_unseen)),
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
@@ -129,6 +134,13 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
     // Apps forget to keep their players, and a phone in use collects so rarely that they play to the end.
     let of = Arc::downgrade(vm);
     vm.keep_garbage_while(move || of.upgrade().is_some_and(|vm| media::is_playing(&vm)));
+}
+
+/// Notes that nobody sees the app any more.
+pub(crate) fn unseen(vm: &Arc<Vm>) {
+    if let Some(quiet) = screen::of(vm).quiet.get() {
+        quiet.unseen.used();
+    }
 }
 
 impl Quiet {
@@ -273,11 +285,26 @@ fn sleep(vm: &Arc<Vm>) {
     }
 }
 
+/// On some systems a card costs a program more memory than all else, so the app keeps it only while somebody sees it.
+fn leave_unseen(vm: &Arc<Vm>) {
+    if activity::is_unseen(vm) {
+        leave_card(vm);
+    }
+}
+
+/// The window lets go of the card first, because it cannot show pictures of a card that is gone.
+fn leave_card(vm: &Arc<Vm>) {
+    if screen::has_card(vm) && session::of(vm).is_none_or(|session| session.host.leave_card()) {
+        screen::of(vm).rest_cards();
+        screen::leave_card(vm);
+    }
+}
+
 /// For what the app does not use in a long rest.
 fn pack_tightly(vm: &Arc<Vm>) {
-    let has_window = session::of(vm).is_some_and(|session| session.options.window);
-    if !has_window {
-        screen::leave_card(vm);
+    // Somebody can still see a window, and then the next picture should not wait.
+    if !session::of(vm).is_some_and(|session| session.options.window) {
+        leave_card(vm);
     }
     vm.squeeze();
     vm.os().memory().pack();

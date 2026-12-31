@@ -365,6 +365,10 @@ impl EngineHost for Relay {
     fn rest(&self) -> bool {
         self.is_over() || self.host.rest()
     }
+
+    fn leave_card(&self) -> bool {
+        self.is_over() || self.host.leave_card()
+    }
 }
 
 #[cfg(test)]
@@ -406,6 +410,10 @@ mod tests {
         fn rest(&self) -> bool {
             false
         }
+
+        fn leave_card(&self) -> bool {
+            false
+        }
     }
 
     #[test]
@@ -414,6 +422,7 @@ mod tests {
         let relay = Relay { host: host.clone(), keeper: Weak::new(), own: OnceLock::new() };
         assert_eq!((relay.window(), relay.beat()), (Some(SIZE), Some(BEAT)));
         assert_eq!((relay.present_scene(&()), relay.pass(), relay.rest()), (true, true, false));
+        assert!(!relay.leave_card());
         let picture = OwnPicture { context: 1, left: 0.0, top: 0.0, width: 1.0, height: 1.0 };
         relay.place_own(&[picture; 2]);
         assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 2);

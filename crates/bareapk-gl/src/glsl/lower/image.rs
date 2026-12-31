@@ -10,12 +10,12 @@ use super::memory::{Memory, Spot};
 use super::module::Access;
 use super::{COUNTERS, Lowered, STORAGE, driver};
 use crate::glsl::builtin::{AtomicOp, BarrierKind, CounterOp, Function};
-use crate::glsl::link::IMAGE_HEAD;
+use crate::glsl::link::{IMAGE_HEAD, ImageSlot};
 use crate::glsl::tree::Expr;
 use crate::glsl::types::{Dim, Image, Scalar, Type};
 
 /// The format of an image from the number that OpenGL has for it.
-pub fn storage_format(gl: u32) -> Option<StorageFormat> {
+fn storage_format(gl: u32) -> Option<StorageFormat> {
     Some(match gl {
         0x8814 => StorageFormat::Rgba32Float,
         0x881a => StorageFormat::Rgba16Float,
@@ -248,9 +248,8 @@ impl Writer<'_, '_> {
             return Ok(*known);
         }
         let own = &self.m.linked.images[slot as usize];
-        // An image that is only written needs no format in the text. The unit of the program has it then.
-        let gl = if own.format != 0 { own.format } else { default_format(ty.scalar) };
-        let format = storage_format(gl).ok_or("an image has an unknown format")?;
+        let other = self.m.options.images.iter().find(|(i, _)| *i == slot).map(|(_, format)| *format);
+        let format = other.or_else(|| format_of(own)).ok_or("an image has an unknown format")?;
         let mut access = StorageAccess::LOAD | StorageAccess::STORE;
         if own.readonly {
             access.remove(StorageAccess::STORE);
@@ -400,10 +399,13 @@ impl Writer<'_, '_> {
     }
 }
 
-fn default_format(scalar: Scalar) -> u32 {
-    match scalar {
-        Scalar::Int => 0x8d82,
-        Scalar::Uint => 0x8d70,
-        _ => 0x8058,
+/// The format of an image for the shader.
+pub fn format_of(image: &ImageSlot) -> Option<StorageFormat> {
+    // An image that is only written needs no format in the text. The unit of the program has it then.
+    match (image.format, image.ty.scalar) {
+        (0, Scalar::Int) => Some(StorageFormat::Rgba32Sint),
+        (0, Scalar::Uint) => Some(StorageFormat::Rgba32Uint),
+        (0, _) => Some(StorageFormat::Rgba8Unorm),
+        (name, _) => storage_format(name),
     }
 }

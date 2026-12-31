@@ -17,8 +17,8 @@ mod sample;
 mod stages;
 mod texture;
 
-pub use image::storage_format;
-use naga::{Module, ResourceBinding};
+pub use image::format_of;
+use naga::{Module, ResourceBinding, StorageFormat};
 pub use pass::{PLACE as PASSED_PLACE, passed};
 pub use stages::{
     Between, GIVEN, HEAD, INNER, LAYER, MADE, OUTER, PATCH, POINT_SIZE, POSITION, STAGES, STARTS, STRIP,
@@ -41,6 +41,9 @@ pub struct Options {
     pub by_hand: u64,
     /// Orders of components for samplers whose textures lack a setting for it.
     pub swizzles: Vec<(u32, [Component; 4])>,
+    /// Images whose texture has another format than the shader says. The shader works on that format then, as it does on the
+    /// cards of phones.
+    pub images: Vec<(u32, StorageFormat)>,
     /// Colors that the framebuffer has with another type of number than the shader: one bit for each. They are not written.
     pub dropped: u8,
     /// Colors between 0 and 1 that are multiplied by factors of the back end: one bit for each.

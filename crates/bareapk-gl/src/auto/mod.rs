@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex, RwLock, RwLockReadGuard};
 
-use self::load::Load;
+use self::load::{IS_DEAR, Load};
 pub use self::objects::of_device;
 use self::objects::{AnyCounter, AnyFence, AnyProgram, Picture, counter_on, picture, program_on};
 use crate::alive::Alive;
@@ -141,7 +141,7 @@ fn images_on(all: &[Stored]) -> Vec<Stored> {
 
 impl Auto {
     pub fn new(soft: Soft, patience: Duration, open: Open) -> Self {
-        let load = Load::new(soft.spent(), soft.busy());
+        let load = Load::new(soft.spent(), soft.busy(), IS_DEAR);
         let wish = Mutex::new(Wish { load, patience, asked: false, opened: Arc::default(), late: 0 });
         Self {
             soft,
@@ -245,7 +245,8 @@ impl Auto {
         if self.move_to(&self.soft).is_ok() {
             self.news.lock().push(format!("{} draws again", self.soft.name()));
             *now = None;
-            let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy()), self.patience / AGAIN);
+            let (load, patience) =
+                (Load::new(self.soft.spent(), self.soft.busy(), IS_DEAR), self.patience / AGAIN);
             *self.wish.lock() = Wish { load, patience, asked: false, opened: Arc::default(), late: 0 };
         }
     }
@@ -367,6 +368,10 @@ impl Device for Auto {
 
     fn rest(&self) {
         self.now().rest();
+    }
+
+    fn has_card(&self) -> bool {
+        self.now.read().is_some()
     }
 
     fn leave(&self) {
