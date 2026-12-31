@@ -188,25 +188,38 @@ impl Settings {
 
     /// Answers a question to a table with a `Cursor`.
     fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
-        const TABLE: &str = "CREATE TABLE settings (_id INTEGER PRIMARY KEY, name TEXT, value TEXT)";
         let (uri, query) = (Uri::read(env, uri)?, Query::read(env, columns, bundle)?);
         let (table, name) = Self::target(env, &uri)?;
-        let fill = || -> bareapk_sql::Result<Connection> {
-            let mut base = Connection::open(":memory:")?;
-            base.execute(TABLE)?;
-            for (name, value) in self.all(table) {
-                let row = [Value::from(name.as_str()), Value::from(value.as_str())];
-                base.query("INSERT INTO settings (name, value) VALUES (?, ?)", &row)?;
-            }
-            Ok(base)
-        };
-        let base = Mutex::new(fill().map_err(|e| failed(env, &e))?);
-        let own = match name {
-            Some(name) => Condition::new("name = ?", vec![Value::from(name)]),
-            None => Condition::default(),
-        };
-        let (condition, values) = own.with(&query);
+        let base = Mutex::new(self.as_database(table).map_err(|e| failed(env, &e))?);
+        let (condition, values) = named(name).with(&query);
         answer(env, &base, "settings", &condition, &values, &query)
+    }
+
+    /// The values of a table as rows, for conditions in SQL.
+    fn as_database(&self, table: &str) -> bareapk_sql::Result<Connection> {
+        let mut base = Connection::open(":memory:")?;
+        base.execute("CREATE TABLE settings (_id INTEGER PRIMARY KEY, name TEXT, value TEXT)")?;
+        for (name, value) in self.all(table) {
+            let row = [Value::from(name.as_str()), Value::from(value.as_str())];
+            base.query("INSERT INTO settings (name, value) VALUES (?, ?)", &row)?;
+        }
+        Ok(base)
+    }
+
+    /// Gives the values that an address and a condition name another content, or takes them away. Gives their number.
+    fn replace(&self, env: &Env, uri: Ref, bundle: Ref, value: Option<&str>) -> Result<i32, Thrown> {
+        let (uri, query) = (Uri::read(env, uri)?, Query::read(env, Ref::NULL, bundle)?);
+        let (table, name) = Self::target(env, &uri)?;
+        check_write(env, table)?;
+        let (condition, values) = named(name).with(&query);
+        let find = || self.as_database(table)?.query(&format!("SELECT name FROM settings{condition}"), &values);
+        let rows = find().map_err(|e| failed(env, &e))?;
+        for row in &rows {
+            let name = row[0].to_text().text().into_owned();
+            self.set(table, &name, value);
+            changed(env, table, &name)?;
+        }
+        Ok(rows.len() as i32)
     }
 
     /// Sets the value that `ContentValues` have, and gives its address.
@@ -220,6 +233,11 @@ impl Settings {
         changed(env, table, &name)?;
         Uri::object(env, &format!("content://settings/{table}/{name}"))
     }
+}
+
+/// The condition for the value that an address names.
+fn named(name: Option<&str>) -> Condition {
+    name.map_or_else(Condition::default, |name| Condition::new("name = ?", vec![Value::from(name)]))
 }
 
 fn mime(env: &Env, uri: Ref) -> Result<String, Thrown> {
@@ -307,6 +325,13 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
         })
         .method("insert", |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref, values: Ref| {
             s.insert(env, source, uri, values)
+        })
+        .method("update", |s: &Arc<Settings>, env: &Env, _: Ref, uri: Ref, values: Ref, bundle: Ref| {
+            let value = text_of(&values_of(env, values)?, "value");
+            s.replace(env, uri, bundle, value.as_deref())
+        })
+        .method("delete", |s: &Arc<Settings>, env: &Env, _: Ref, uri: Ref, bundle: Ref| {
+            s.replace(env, uri, bundle, None)
         })
         .method("getType", |_: &Arc<Settings>, env: &Env, _: Ref, uri: Ref| mime(env, uri))
         .method("openFile", no_file)
