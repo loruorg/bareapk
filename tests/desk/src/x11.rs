@@ -1,7 +1,13 @@
 //! An X server without a screen, alone or with a window manager.
 
+use std::any::Any;
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
@@ -26,6 +32,55 @@ pub struct Server {
     /// The window manager and its name.
     manager: Option<(&'static str, Running)>,
     _process: Running,
+}
+
+/// Opens and closes windows on a thread of its own.
+struct Crowd {
+    ends: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Crowd {
+    /// How many of them are open at a time.
+    const SIZE: usize = 3;
+
+    fn new(display: &str) -> Option<Self> {
+        let (x, screen) = x11rb::connect(Some(display)).ok()?;
+        let (root, screen) = (x.setup().roots[screen].root, x.setup().roots[screen].clone());
+        let ends = Arc::new(AtomicBool::new(false));
+        let over = Arc::clone(&ends);
+        let work = move || {
+            let size = (screen.width_in_pixels, screen.height_in_pixels);
+            // No window manager moves these.
+            let look = CreateWindowAux::new().override_redirect(1);
+            let mut open = VecDeque::new();
+            while !over.load(Ordering::Relaxed) {
+                let Ok(id) = x.generate_id() else { return };
+                let class = WindowClass::INPUT_OUTPUT;
+                let _ = x.create_window(0, id, root, 0, 0, size.0, size.1, 0, class, 0, &look);
+                let _ = x.map_window(id);
+                open.push_back(id);
+                if open.len() > Self::SIZE
+                    && let Some(old) = open.pop_front()
+                {
+                    let _ = x.destroy_window(old);
+                }
+                // The server has done all of it before the next round.
+                let _ = x.get_input_focus().map(|answer| answer.reply());
+                std::thread::sleep(Duration::from_micros(300));
+            }
+            // The windows go with the connection.
+        };
+        Some(Self { ends, thread: std::thread::Builder::new().spawn(work).ok() })
+    }
+}
+
+impl Drop for Crowd {
+    fn drop(&mut self) {
+        self.ends.store(true, Ordering::Relaxed);
+        // A thread that has failed has no windows either.
+        let _ = self.thread.take().map(JoinHandle::join);
+    }
 }
 
 struct Shown<'a> {
@@ -134,6 +189,10 @@ impl Desk for Server {
     fn window(&self, title: &str) -> Option<Box<dyn Window + '_>> {
         let id = self.find(&self.children(self.root), title)?;
         Some(Box::new(Shown { server: self, id }))
+    }
+
+    fn crowd(&self) -> Option<Box<dyn Any>> {
+        Some(Box::new(Crowd::new(&self.display)?))
     }
 
     fn screen(&self) -> Option<Picture> {

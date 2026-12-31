@@ -32,7 +32,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup target add "$TARGET"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --profile dist --target "$TARGET" -p bareapk -p bareapk-ffi
+      - run: cargo build --profile dist --target "$TARGET" -p bareapk
+      # Without the kind `rlib`, the libraries hold only what the C interface needs. The file names what the static one links.
+      - run: cargo rustc --profile dist --target "$TARGET" -p bareapk-ffi --crate-type cdylib,staticlib -- --print native-static-libs="$PWD/static-libraries.txt"
       # Apple silicon runs only signed programs, and one with the hardened runtime needs the entitlement for code made at run time.
       - name: Sign
         if: runner.os == 'macOS'
@@ -44,16 +46,33 @@ jobs:
       - run: cargo xtask licenses "target/$TARGET/dist/THIRD-PARTY.txt" "$TARGET"
       - name: Pack
         run: |
-          out="target/$TARGET/dist"; name="bareapk-$VERSION-$TARGET"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
-          mkdir -p "pack/$name/include" "pack/$name/lib" release
-          cp "$out/bareapk$exe" "$out/THIRD-PARTY.txt" LICENSE NOTICE README.md "pack/$name/"
-          cp crates/bareapk-ffi/include/bareapk.h "pack/$name/include/"
+          out="target/$TARGET/dist"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          program="bareapk-$VERSION-$TARGET"; library="bareapk-c-$VERSION-$TARGET"
+          mkdir -p "pack/$program" "pack/$library/include" "pack/$library/lib" release release-c
+          cp "$out/bareapk$exe" "$out/THIRD-PARTY.txt" LICENSE NOTICE README.md "pack/$program/"
+          cp "$out/THIRD-PARTY.txt" LICENSE NOTICE crates/bareapk-ffi/README.md "pack/$library/"
+          cp crates/bareapk-ffi/include/bareapk.h "pack/$library/include/"
+          cp static-libraries.txt "pack/$library/lib/"
           for file in libbareapk_ffi.so libbareapk_ffi.dylib libbareapk_ffi.a bareapk_ffi.dll bareapk_ffi.dll.lib bareapk_ffi.lib; do
-            [ -f "$out/$file" ] && cp "$out/$file" "pack/$name/lib/"
+            [ -f "$out/$file" ] && cp "$out/$file" "pack/$library/lib/"
           done
-          if [ "$RUNNER_OS" = Windows ]; then (cd pack && 7z a -bso0 "../release/$name.zip" "$name")
-          else tar -C pack -czf "release/$name.tar.gz" "$name"; fi
-          "pack/$name/bareapk$exe" --version || [ "$TARGET" = x86_64-apple-darwin ]
+          case $RUNNER_OS in
+            Linux) strip --strip-debug "pack/$library/lib/libbareapk_ffi.a" ;;
+            macOS) strip -S "pack/$library/lib/libbareapk_ffi.a" ;;
+          esac
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd pack && 7z a -bso0 "../release/$program.zip" "$program" && 7z a -bso0 "../release-c/$library.zip" "$library")
+          else
+            tar -C pack -czf "release/$program.tar.gz" "$program"; tar -C pack -czf "release-c/$library.tar.gz" "$library"
+          fi
+          "pack/$program/bareapk$exe" --version || [ "$TARGET" = x86_64-apple-darwin ]
+      - name: A C program links the static library
+        if: runner.os != 'Windows'
+        run: |
+          arch=; [ "$RUNNER_OS" = macOS ] && { arch="-arch ${TARGET%%-*}"; arch=${arch/aarch64/arm64}; }
+          library="pack/bareapk-c-$VERSION-$TARGET"
+          # shellcheck disable=SC2046,SC2086
+          cc $arch -std=c11 -I"$library/include" bindings/c/test.c "$library/lib/libbareapk_ffi.a" $(cat "$library/lib/static-libraries.txt") -o c-test
       - uses: actions/setup-python@v6
         with: { python-version: "3.13" }
       - name: Python wheel
@@ -70,11 +89,22 @@ jobs:
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           mkdir -p npm && cp "target/$TARGET/dist/"{"bareapk$exe",THIRD-PARTY.txt} LICENSE NOTICE npm/
           node bindings/javascript/scripts/platform.mjs "$NPM" "bareapk$exe" npm
+      # A person waits for each download.
+      - name: No package is larger than 40 MB
+        run: |
+          tar -czf npm.tar.gz npm
+          for file in release/* release-c/* wheels/* npm.tar.gz; do
+            size=$(wc -c < "$file"); echo "$((size / 1000000)) MB  $file"
+            [ "$size" -lt 40000000 ] || { echo "::error::$file is larger than 40 MB"; exit 1; }
+          done
+          ls -l "pack/bareapk-c-$VERSION-$TARGET/lib"
       - uses: actions/attest-build-provenance@v3
         if: github.ref_type == 'tag'
-        with: { subject-path: release/* }
+        with: { subject-path: "release*/*" }
       - uses: actions/upload-artifact@v7
         with: { name: "release-${{ inputs.target }}", path: release/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "release-c-${{ inputs.target }}", path: release-c/* }
       - uses: actions/upload-artifact@v7
         with: { name: "wheel-${{ inputs.target }}", path: wheels/* }
       - uses: actions/upload-artifact@v7

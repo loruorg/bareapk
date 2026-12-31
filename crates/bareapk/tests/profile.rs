@@ -33,7 +33,9 @@ impl Fixture {
 fn is_in_use(start: Result<App>) -> bool {
     let Err(failure) = start else { return false };
     assert_eq!(failure.kind, FailureKind::InvalidRequest, "{failure}");
-    assert_eq!(failure.message, "this profile is in use by another session");
+    let text = "this profile is in use by another session. A second copy of the app needs a profile of its own, for example \
+                `profile: \"two\"`";
+    assert_eq!(failure.message, text);
     true
 }
 
@@ -114,7 +116,7 @@ fn the_next_session_waits_for_a_slow_end() {
         old.join().unwrap();
     });
     assert!(begin.elapsed() > Duration::from_secs(3), "the old session ended at once");
-    // The mark of the old session says nothing about the new one.
+    // The end of the old session says nothing about the new one.
     let app = fixture.start("work").unwrap();
     assert!(is_in_use(fixture.start("work")));
     app.info().unwrap();
