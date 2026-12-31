@@ -5,6 +5,8 @@
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
 
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -163,6 +165,16 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
 }
 
+/// For work beside a program. A panic there means that the heap can be damaged. The program would go on and crash at another
+/// place, and nobody would see the message. So the process ends with it.
+fn or_end(work: impl FnOnce()) {
+    let Err(why) = catch_unwind(AssertUnwindSafe(work)) else { return };
+    let text = why.downcast_ref::<String>().map(String::as_str).or(why.downcast_ref::<&str>().copied());
+    // `eprintln` keeps the text back until the test is over.
+    let _ = writeln!(std::io::stderr(), "beside the program: {}", text.unwrap_or("a panic without a text"));
+    std::process::abort();
+}
+
 /// What a [`Harrier`] does again and again.
 type Again = Box<dyn FnMut(&Arc<Vm>) + Send>;
 
@@ -183,7 +195,7 @@ impl Harrier {
             std::thread::spawn(move || {
                 while !done.load(Relaxed) {
                     std::thread::sleep(Duration::from_millis(3));
-                    work(&vm);
+                    or_end(|| work(&vm));
                 }
             })
         };
@@ -244,7 +256,7 @@ impl Lullaby {
                 pause = (start.elapsed() * 3).max(Duration::from_millis(5));
             }
         };
-        Lullaby { is_done, thread: Some(std::thread::spawn(work)) }
+        Lullaby { is_done, thread: Some(std::thread::spawn(|| or_end(work))) }
     }
 }
 
