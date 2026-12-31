@@ -235,7 +235,7 @@ impl Lullaby {
                     assert!(after < before);
                 }
                 // An app that never stops is packed while it works. The steps take much longer than a sleep.
-                if rounds % 8 == 7 {
+                if rounds % 3 == 2 {
                     let (before, after) = vm.pack_in_steps();
                     assert!(after <= before);
                     PACKED.fetch_add(before - after, Relaxed);
