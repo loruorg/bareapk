@@ -217,6 +217,17 @@ fn method_set(m: &'static Method) -> Set {
         .unwrap_or_default()
 }
 
+impl Method {
+    /// Whether the method has `@CriticalNative`. Its code gets the arguments alone, without the environment and the class. Only
+    /// static methods without objects can have it.
+    pub fn is_critical_native(&self) -> bool {
+        const NAME: &[u8] = b"Ldalvik/annotation/optimization/CriticalNative;";
+        let dex = dex(self.class());
+        let set = dex.and_then(|d| d.annotations(&self.class().def()?).ok()?.method(self.index).ok());
+        self.is_static() && !self.shorty().contains(&b'L') && find(set.unwrap_or_default(), dex, NAME).is_some()
+    }
+}
+
 fn parameter_sets(m: &'static Method) -> Vec<Set> {
     let m = proxy_origin(m).unwrap_or(m);
     dex(m.class())

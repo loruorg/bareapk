@@ -373,6 +373,7 @@ impl Jni {
 fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64) -> NativeCode {
     let shorty = method.shorty().to_vec();
     let is_static = method.is_static();
+    let is_critical = method.is_critical_native();
     let wide = process.abi().is_wide();
     NativeCode::raw(move |env, method, words| {
         let before = env.locals().len();
@@ -382,8 +383,10 @@ fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64)
             } else {
                 (Ref::from_offset(words[0]), &words[1..])
             };
-            w.integer(rt.env.get().copied().unwrap_or(0));
-            w.integer(refs::local(env, this));
+            if !is_critical {
+                w.integer(rt.env.get().copied().unwrap_or(0));
+                w.integer(refs::local(env, this));
+            }
             call::pass(env, w, &shorty[1..], words);
         };
         let r = run(&process, env, function, setup, None);

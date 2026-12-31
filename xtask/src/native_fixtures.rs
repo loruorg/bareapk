@@ -183,7 +183,7 @@ fn run_kind(kind: &Kind, names: &[String]) -> Result<(), String> {
 }
 
 /// The library of `Jni.java` for the guest, and its classes. `Jni.expected` is what the JVM of a computer prints with the same
-/// library: `java -Djava.library.path=... Jni`.
+/// library: `java -Djava.library.path=... Jni`. Its last line comes from a phone, because no other JVM knows `@CriticalNative`.
 fn build_jni(
     kind: &Kind,
     root: &Path,
@@ -200,7 +200,7 @@ fn build_jni(
     let tools = Tools::find()?;
     let mut javac = Command::new(tools.java.join("javac"));
     javac.args(["-nowarn", "-g", "--release", "17", "-encoding", "UTF-8", "-d"]);
-    execute(javac.arg(&classes).arg(folder.join("Jni.java")))?;
+    execute(javac.arg(&classes).args(["Jni.java", "CriticalNative.java"].map(|f| folder.join(f))))?;
     make_dex(&tools, &classes, out)?;
     println!("a library and its classes in {}", out.display());
     Ok(())
