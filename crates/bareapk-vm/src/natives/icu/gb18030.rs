@@ -20,10 +20,8 @@ const RANGES: [(u32, u32, [u8; 4]); 14] = [
 
 /// The place of a code in the order of all codes with four bytes. None if a byte cannot be in such a code.
 fn place([a, b, c, d]: [u8; 4]) -> Option<u32> {
-    let is_code = (0x81..=0xfe).contains(&a)
-        && b.is_ascii_digit()
-        && (0x81..=0xfe).contains(&c)
-        && d.is_ascii_digit();
+    let is_code =
+        (0x81..=0xfe).contains(&a) && b.is_ascii_digit() && (0x81..=0xfe).contains(&c) && d.is_ascii_digit();
     let digits = [(a, 0x81, 1), (b, 0x30, 10), (c, 0x81, 126), (d, 0x30, 10)];
     is_code.then(|| digits.iter().fold(0, |sum, (byte, first, count)| sum * count + u32::from(byte - first)))
 }

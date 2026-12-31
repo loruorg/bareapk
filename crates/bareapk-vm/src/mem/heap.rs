@@ -452,7 +452,7 @@ impl Heap {
 
     pub fn free_native(&self, bytes: usize) {
         let rest = |all: usize| Some(all.saturating_sub(bytes));
-        let _ = self.registered.fetch_update(Relaxed, Relaxed, rest);
+        let _ = self.registered.try_update(Relaxed, Relaxed, rest);
     }
 
     /// Allocates `size` bytes of zeros, a multiple of 8, and marks the start of an object. None at the limit.

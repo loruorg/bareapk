@@ -520,7 +520,7 @@ fn put(env: &Env, b: Ref, data: &[u8]) -> Result<(), Thrown> {
 fn finish_aead(env: &Env, done: Option<Vec<u8>>, room: i32, seal: bool) -> Result<Vec<u8>, Thrown> {
     match done {
         Some(d) if d.len() > room.max(0) as usize => {
-            Err(env.throw("javax/crypto/ShortBufferWithoutStackTraceException", "output is too small"))
+            Err(env.throw("com/android/org/conscrypt/ShortBufferWithoutStackTraceException", "output is too small"))
         }
         Some(d) => Ok(d),
         None if seal => Err(throw_runtime(env, "EVP_AEAD_CTX_seal")),
