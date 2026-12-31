@@ -31,12 +31,11 @@ export const summary =
   `${count("starts")} of ${apps.length} apps from F-Droid start and show their first screen. ` +
   `${count("used")} of them pass a script that uses them from start to end.`;
 
-const { first_ms, very_first_ms, memory_mb } = data.numbers;
+const n = data.numbers;
 export const numbers =
-  `Median of the ${apps.length} apps on a Ryzen 9 8945HX with Linux: ` +
-  `${known<number>(first_ms as number | null, "the first picture")} ms to the first picture for an app that was opened before, ` +
-  `${known<number>(very_first_ms as number | null, "the very first start")} ms for the very first start, and ` +
-  `${known<number>(memory_mb as number | null, "the memory")} MB of memory at rest.`;
+  `On a ${n.machine}, without a network, the median of these apps shows its first picture ${n.very_first_ms} ms after its ` +
+  `very first start and ${n.later_ms} ms after later starts. While it is open it uses ${n.memory_mb} MB of memory, ` +
+  `${n.own_mb} MB of them its own. ${n.many} sessions of one app use ${n.many_mb} MB together at rest.`;
 
 export const systems = {
   linux: known<string>(data.systems.linux, "Linux"),

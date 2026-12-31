@@ -20,12 +20,18 @@ for (const file of files) {
       fail(`dead link ${href}`);
   }
 }
-// The README has the same sentence about apps as the site.
-const home = readFileSync(join(root, "index.html"), "utf8");
-const summary = home.match(/\d+ of \d+ apps from F-Droid[^.]*\. \d+ of them[^.]*\./)?.[0];
-if (!summary) problems.push("index.html: no sentence about the tested apps");
-else if (!readFileSync("../README.md", "utf8").replace(/\s+/g, " ").includes(summary))
-  problems.push(`../README.md does not have this sentence: ${summary}`);
+// The README has the same sentences about apps and numbers as the site.
+const plain = (text) => text.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+const page = plain(readFileSync(join(root, "compatibility.html"), "utf8"));
+const readme = plain(readFileSync("../README.md", "utf8"));
+for (const sentence of [
+  /\d+ of \d+ apps from F-Droid.*? from start to end\./,
+  /On a [^.]*?without a network.*? at rest\./,
+]) {
+  const text = page.match(sentence)?.[0];
+  if (!text) problems.push(`compatibility.html: nothing fits ${sentence}`);
+  else if (!readme.includes(text)) problems.push(`../README.md does not have: ${text}`);
+}
 for (const page of ["llms.txt", "sitemap.xml", "docs/install.md"])
   if (!existsSync(join(root, page))) problems.push(`${page} is not built`);
 if (problems.length) {
