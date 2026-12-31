@@ -224,7 +224,9 @@ impl Method {
         const NAME: &[u8] = b"Ldalvik/annotation/optimization/CriticalNative;";
         let dex = dex(self.class());
         let set = dex.and_then(|d| d.annotations(&self.class().def()?).ok()?.method(self.index).ok());
-        self.is_static() && !self.shorty().contains(&b'L') && find(set.unwrap_or_default(), dex, NAME).is_some()
+        self.is_static()
+            && !self.shorty().contains(&b'L')
+            && find(set.unwrap_or_default(), dex, NAME).is_some()
     }
 }
 
