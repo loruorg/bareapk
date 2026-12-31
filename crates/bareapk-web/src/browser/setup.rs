@@ -30,9 +30,24 @@ impl Core {
             (state.size, state.settings.wide_viewport || state.settings.text_zoom != 100)
         };
         let (width, height) = css_size(size);
-        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_phone,
+        let mut metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_phone,
             "screenWidth": width, "screenHeight": height });
+        // The browser has one scale for all pages, from its start. The device can get another density later, and then the
+        // page is drawn with that and laid into a view that has the size in units of the browser.
+        let start = self.host.density();
+        let factor = f64::from(size.density / start.max(0.1));
+        let is_other = size.density != start;
+        if is_other {
+            metrics["deviceScaleFactor"] = size.density.into();
+            metrics["scale"] = factor.into();
+            metrics["dontSetVisibleSize"] = true.into();
+        }
         place.send("Emulation.setDeviceMetricsOverride", metrics);
+        if is_other {
+            let units = |css: u32| (f64::from(css) * factor).ceil();
+            let view = json!({ "width": units(width), "height": units(height) });
+            place.send("Emulation.setVisibleSize", view);
+        }
     }
 
     pub(super) fn apply_settings(&self, place: &Place) {
