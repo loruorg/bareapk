@@ -8,7 +8,7 @@ import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
 
-/** Plays three tones at once, one through each way that an app has, while other threads collect garbage all the time. */
+/** Plays four tones at once, one through each way that an app has, while other threads collect garbage all the time. */
 public class Steady extends Activity {
     private static final int RATE = 48000;
     /** 10 ms. */
@@ -24,13 +24,18 @@ public class Steady extends Activity {
         System.loadLibrary("steady");
     }
 
-    private static native boolean start();
+    /** `lateBlock` is the number of frames that machine code makes at once when it shall be late, or 0. */
+    private static native boolean start(int lateBlock);
 
-    /** Turns of the app for both libraries. */
+    /** Turns of the app for the callback, the buffers and the writes of machine code. */
     private static native int[] stop();
 
     long seconds() {
         return 1;
+    }
+
+    int lateBlock() {
+        return 0;
     }
 
     private static void log(String text) {
@@ -48,7 +53,7 @@ public class Steady extends Activity {
             Thread track = new Thread(this::play, "track");
             Thread garbage = new Thread(this::collect, "garbage");
             track.start();
-            log("machine code " + start());
+            log("machine code " + start(lateBlock()));
             garbage.start();
             Thread.sleep(seconds() * 1000);
             ended = true;
@@ -59,6 +64,7 @@ public class Steady extends Activity {
             log("track " + (frames >= RATE / 2 ? "ok" : frames + " frames"));
             log("aaudio " + (made[0] >= 50 ? "ok" : made[0] + " turns"));
             log("opensl " + (made[1] >= 50 ? "ok" : made[1] + " turns"));
+            log("writes " + (made[2] >= 50 ? "ok" : made[2] + " turns"));
             log("done");
         } catch (Throwable t) {
             log("failed: " + t);

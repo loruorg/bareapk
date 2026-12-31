@@ -3,4 +3,5 @@ Steady: priority -16 then 0
 Steady: track ok
 Steady: aaudio ok
 Steady: opensl ok
+Steady: writes ok
 Steady: done
