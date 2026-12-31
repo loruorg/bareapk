@@ -23,6 +23,7 @@ async function runs(demo: HTMLElement, stage: Stage): Promise<boolean> {
   const engine = await pick(demo);
   if (!engine) return false;
   const ready = mountDemo(demo, stage, engine.engine, engine.own);
+  document.documentElement.classList.toggle("offers-demo", ready);
   if (ready) for (const id of ["film", "controls"]) document.getElementById(id)?.setAttribute("hidden", "");
   return ready;
 }

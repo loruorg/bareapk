@@ -1,7 +1,9 @@
 ---
 import { cube } from "../data/cube";
+import { atOnce } from "../demo/host/download.ts";
 import { takesFiles } from "../demo/mode";
 import { FOLDER, offer } from "../demo/pack";
+import { readyText } from "../demo/texts";
 
 interface Props {
   standIn: boolean;
@@ -9,6 +11,7 @@ interface Props {
 const { standIn } = Astro.props;
 const files = takesFiles || standIn;
 const pack = standIn ? undefined : offer(cube.id);
+const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum + part.wire, 0) : 0;
 ---
 
 {pack && <link rel="preconnect" href={FOLDER} crossorigin="anonymous" />}
@@ -19,7 +22,7 @@ const pack = standIn ? undefined : offer(cube.id);
     <button class="plain" type="button" data-demo="back" hidden>Back key</button>
   </div>
   <progress data-demo="bar" max="1" value="0" aria-label="Download" hidden></progress>
-  <p role="status" data-demo="say"></p>
+  <p role="status" data-demo="say">{pack && readyText(size)}</p>
   <a class="plain" href="/docs/install" data-demo="install" hidden>Install BareAPK</a>
   <p data-demo="own">
     <a href={cube.source}>{cube.name} {cube.version}</a> is an open source puzzle under the{" "}
@@ -33,6 +36,14 @@ const pack = standIn ? undefined : offer(cube.id);
   {pack && <p data-demo="papers"><a href="/licenses">Licenses and sources</a> of the files that it loads</p>}
   {files && <input type="file" accept=".apk,application/vnd.android.package-archive" data-demo="file" hidden />}
 </div>
+
+{pack && (
+  <script is:inline>
+    // Before the first picture, so that nothing jumps. A browser that cannot run the demo gets the film a moment later.
+    document.getElementById("demo").hidden = false;
+    document.documentElement.classList.add("offers-demo");
+  </script>
+)}
 
 <style>
   .demo {
