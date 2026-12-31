@@ -36,7 +36,7 @@ impl Locations {
             accuracy: 0.0,
         };
         let radius: f32 = env.call(fence, "getRadius", "()F", ())?;
-        let ends: i64 = env.call(fence, "getExpirationRealtimeMs", "()J", ())?;
+        let ends: i64 = env.field(fence, "mExpirationRealtimeMs")?;
         let intent = Arc::new(env.global(intent));
         let new = Fence { center, radius: radius.into(), ends, intent, is_inside: false };
         // One intent can stand for many places, but only once for each.
