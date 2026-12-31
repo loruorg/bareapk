@@ -8,17 +8,17 @@ use crate::{Env, Vm};
 
 /// The thread for finalizers is done with so many in a few hundredths of a second. An app that makes fewer never waits.
 const MANY: u64 = 20_000;
-/// The longest wait after a collection. A finalizer that never returns must not stop the app.
-const SHORT: Duration = Duration::from_millis(100);
-/// The same for a thread that gets no memory otherwise.
-const LONG: Duration = Duration::from_millis(500);
+/// The longest wait after a collection. Without a wait to the end, a loop would get further ahead with each collection.
+const LONGEST: Duration = Duration::from_secs(2);
+/// A finalizer that takes longer than this can be stuck, and must not stop the app.
+const STUCK: Duration = Duration::from_millis(100);
 
 impl Vm {
     /// Lets the threads that free things catch up when they are far behind. For a thread that needs new memory often.
     pub(crate) fn catch_up(&self, env: &Env) {
         let all = &self.finalizers;
         if all.waiting() > MANY {
-            all.wait(env, MANY / 2, SHORT);
+            all.wait(env, MANY / 2);
         }
         // Another thread has been asked for a complete collection long before this.
         let limit = self.native_limit();
@@ -26,7 +26,7 @@ impl Vm {
             self.collect_beside(env, Some(self.gc_count()));
             let start = Instant::now();
             env.blocking(|| {
-                while self.native_bytes() > limit && start.elapsed() < SHORT {
+                while self.native_bytes() > limit && start.elapsed() < STUCK {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });
@@ -64,11 +64,11 @@ impl Finalizers {
 
     /// Waits until all have run. False if none did, so a collection finds nothing more.
     pub fn finish(&self, env: &Env) -> bool {
-        self.waiting() > 0 && self.wait(env, 0, LONG)
+        self.waiting() > 0 && self.wait(env, 0)
     }
 
     /// True if there was some progress.
-    fn wait(&self, env: &Env, rest: u64, limit: Duration) -> bool {
+    fn wait(&self, env: &Env, rest: u64) -> bool {
         let before = self.done.load(Acquire);
         // Nobody waits for himself, or again for one that does not move.
         if self.thread.load(Relaxed) == u64::from(env.tid()) || self.stuck.load(Relaxed) == before + 1 {
@@ -76,13 +76,18 @@ impl Finalizers {
         }
         env.blocking(|| {
             let start = Instant::now();
-            while self.waiting() > rest && start.elapsed() < limit {
+            let (mut last, mut since) = (before, start);
+            while self.waiting() > rest && since.elapsed() < STUCK && start.elapsed() < LONGEST {
                 std::thread::sleep(Duration::from_millis(1));
+                let done = self.done.load(Acquire);
+                if done != last {
+                    (last, since) = (done, Instant::now());
+                }
             }
         });
-        let moved = self.done.load(Acquire) != before;
+        let done = self.done.load(Acquire);
         // Zero says that nobody is stuck.
-        self.stuck.store(if moved { 0 } else { before + 1 }, Relaxed);
-        moved
+        self.stuck.store(if done == before { done + 1 } else { 0 }, Relaxed);
+        done != before
     }
 }
