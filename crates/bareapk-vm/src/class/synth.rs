@@ -242,10 +242,14 @@ fn finish_parts(
             };
             origin.access & keep | access::FINAL
         };
-        let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
-        let (params, ret) = m.types();
-        let shorty = vm.keep_slice(&shorty_of(&params, ret));
-        let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name(), descriptor));
+        let (letters, hash) = match m {
+            Member::Of(origin) => (origin.letters(), origin.hash),
+            Member::Own(own) => {
+                let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
+                (vm.keep_slice(&shorty_of(&own.params, own.ret)), hash::method(own.name, descriptor))
+            }
+        };
+        let mut method = link::new_method(letters, flags, i as u32, hash);
         method.access |= super::mflag::REPLACED;
         let known = last.filter(|(same, _)| std::ptr::eq(*same, code)).map(|(_, at)| at);
         let Some(at) = known.or_else(|| vm.space().add_native(code)) else {
