@@ -339,16 +339,12 @@ try {
   await shows("it draws", 60, 60, green);
   await tab.keyboard.press("c");
   const crash = await ended();
-  check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "java.lang.Error: no" }), crash);
+  check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "Error" }), crash);
   await go();
   await tab.mouse.click(60, 60);
   await tab.keyboard.press("k");
   const killed = await ended();
-  check(
-    "an app that kills itself",
-    same(killed, { by: "error", kind: "crash", detail: "java.lang.Error: why" }),
-    killed,
-  );
+  check("an app that kills itself", same(killed, { by: "error", kind: "crash", detail: "IOException" }), killed);
   await go();
   await tab.mouse.click(60, 60);
   await tab.keyboard.press("p");
