@@ -214,15 +214,24 @@ impl Classes {
         Ok(out)
     }
 
-    /// Puts the classes that `is_wanted` names into as few DEX files as possible, and gives their paths.
-    pub fn merge(
+    /// The names of the classes that are not in a set, each with the bytes of its own DEX file, sorted.
+    pub fn others<'a>(&'a self, chosen: &'a BTreeSet<String>) -> impl Iterator<Item = (&'a str, u64)> + 'a {
+        let size = |file: &str| self.archive.find(file).map_or(0, |entry| entry.len);
+        let others = self.names.iter().filter(|(class, _)| !chosen.contains(*class));
+        others.map(move |(class, file)| (class.as_str(), size(file)))
+    }
+
+    /// Puts classes into as few DEX files as possible in the folder `to`, and gives their paths. Several threads can do this at
+    /// the same time, each for another folder.
+    pub fn merge<'a>(
         &self,
         tools: &Tools,
         work: &Path,
         to: &Path,
-        is_wanted: impl Fn(&str) -> bool,
+        classes: impl Iterator<Item = &'a str>,
     ) -> Result<Vec<PathBuf>> {
-        let parts = work.join("parts");
+        let name = to.file_name().and_then(|name| name.to_str()).ok_or("the folder has no name")?;
+        let parts = work.join(format!("parts-{name}"));
         for folder in [&parts, &to.to_owned()] {
             if folder.exists() {
                 std::fs::remove_dir_all(folder)?;
@@ -230,13 +239,14 @@ impl Classes {
             std::fs::create_dir_all(folder)?;
         }
         let mut inputs = Vec::new();
-        for (_, file) in self.names.iter().filter(|(class, _)| is_wanted(class)) {
+        for class in classes {
+            let file = self.names.get(class).ok_or_else(|| format!("there is no class {class}"))?;
             let path = parts.join(format!("{}.dex", inputs.len()));
             std::fs::write(&path, self.archive.read_name(file)?)?;
             inputs.push(path);
         }
         // The command line would be too long.
-        let list = work.join("parts.txt");
+        let list = parts.join("list.txt");
         std::fs::write(&list, inputs.iter().map(|path| format!("{}\n", path.display())).collect::<String>())?;
         let helpers = ("--globals", &*work.join(HELPERS));
         d8(tools, &[], helpers, &[PathBuf::from(format!("@{}", list.display()))], to)?;

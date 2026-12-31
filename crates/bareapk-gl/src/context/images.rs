@@ -11,15 +11,8 @@ use crate::gl;
 use crate::limits;
 use crate::pixels::convert::{self, Outside};
 use crate::pixels::format::{self, Base, Class, Compressed, Format, Internal};
+pub use crate::pixels::outside::strides;
 use crate::pixels::unpack;
-
-/// Bytes from one row to the next, and from one picture to the next.
-pub fn strides(store: &super::state::Store, o: Outside, width: u32, height: u32) -> (usize, usize) {
-    let length = if store.row_length > 0 { store.row_length } else { width } as usize;
-    let row = (length * o.bytes()).next_multiple_of(store.alignment as usize);
-    let rows = if store.image_height > 0 { store.image_height } else { height } as usize;
-    (row, row * rows)
-}
 
 /// Checks the words for the pixels of the app.
 fn check_words(format: u32, ty: u32, version: u32) -> Gl<()> {

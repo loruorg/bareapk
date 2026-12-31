@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::constants as egl;
-use super::{Context, DISPLAY, Done, Egl, Slot, Surface};
+use super::display::Slot;
+use super::{DISPLAY, Done, Egl, Stopped, Surface};
 use crate::api::{Args, Function, Stop};
-use crate::context::DefaultFramebuffer;
+use crate::context::{Context, DefaultFramebuffer};
 
 /// What a thread has.
 struct Current {
@@ -29,15 +30,6 @@ impl Drop for Current {
 thread_local! {
     static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
     static ERROR: RefCell<i32> = const { RefCell::new(egl::SUCCESS) };
-}
-
-/// Why a function of OpenGL did nothing.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Stopped {
-    /// The thread has no context.
-    NoContext,
-    /// An address is wrong.
-    Fault { argument: usize, needed: usize },
 }
 
 /// Whether this thread draws into a surface.

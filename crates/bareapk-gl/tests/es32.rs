@@ -174,13 +174,13 @@ fn colors_mix_with_equations_of_their_own() {
             app.expect(40, 10, [204, 102, 51, 255]);
         }
         gl!(app, glBlendEquationSeparate(MULTIPLY, MULTIPLY));
-        assert_eq!(app.context.take_error(), INVALID_ENUM);
+        assert_eq!(app.take_error(), INVALID_ENUM);
         // The shader must say that it knows the equation.
         let other = "layout(blend_support_screen) out; out vec4 result; void main() { result = vec4(1); }";
         program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, other)]);
         gl!(app, glBlendEquation(MULTIPLY));
         gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
-        assert_eq!(app.context.take_error(), INVALID_OPERATION);
+        assert_eq!(app.take_error(), INVALID_OPERATION);
     });
 }
 
@@ -206,14 +206,11 @@ fn messages_and_names_are_kept() {
     };
     // Without the switch nothing is written.
     gl!(app, glEnable(0));
-    assert_eq!((app.context.take_error(), number(&mut app, MESSAGES)), (0x500, 0));
+    assert_eq!((app.take_error(), number(&mut app, MESSAGES)), (0x500, 0));
     gl!(app, glEnable(DEBUG_OUTPUT));
     gl!(app, glEnable(0));
     gl!(app, glPushDebugGroup(APPLICATION, 7, -1, c"part"));
-    assert_eq!(
-        (app.context.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)),
-        (0x500, 2, 2)
-    );
+    assert_eq!((app.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)), (0x500, 2, 2));
     let (mut kinds, mut ids, mut lengths, mut text) = ([0u32; 4], [0u32; 4], [0i32; 4], [0u8; 64]);
     let count = gl!(app, glGetDebugMessageLog(4, 64, 0, &mut kinds, &mut ids, 0, &mut lengths, &mut text));
     assert_eq!((count, kinds[0], kinds[1], ids[1]), (2, 0x824c, PUSH_GROUP, 7));
@@ -221,19 +218,19 @@ fn messages_and_names_are_kept() {
     // What a group switches off comes back at its end.
     gl!(app, glDebugMessageControl(DONT_CARE, DONT_CARE, DONT_CARE, 0, 0, false));
     gl!(app, glEnable(0));
-    assert_eq!((app.context.take_error(), number(&mut app, MESSAGES)), (0x500, 0));
+    assert_eq!((app.take_error(), number(&mut app, MESSAGES)), (0x500, 0));
     gl!(app, glPopDebugGroup());
     app.check();
     assert_eq!((number(&mut app, MESSAGES), number(&mut app, DEPTH)), (1, 1));
     gl!(app, glPopDebugGroup());
-    assert_eq!(app.context.take_error(), 0x504);
+    assert_eq!(app.take_error(), 0x504);
     gl!(app, glDebugMessageCallback(0x1234u64, 5));
     gl!(app, glDebugMessageInsert(APPLICATION, 0x824c, 9, NOTIFICATION, 2, c"okay"));
-    let (function, messages) = app.context.take_messages().expect("a message");
+    let (function, messages) = app.context().take_messages().expect("a message");
     assert_eq!((function, messages[0].id, &*messages[0].text), ((0x1234, 5), 9, "ok"));
     let texture = app.object("glGenTextures");
     gl!(app, glObjectLabel(TEXTURE, texture, -1, c"wall"));
-    assert_eq!(app.context.take_error(), 0x501, "the number has no texture yet");
+    assert_eq!(app.take_error(), 0x501, "the number has no texture yet");
     gl!(app, glBindTexture(TEXTURE_2D, texture));
     gl!(app, glObjectLabel(TEXTURE, texture, -1, c"wall"));
     let mut name = [1u8; 3];

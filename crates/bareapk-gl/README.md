@@ -20,6 +20,23 @@ BAREAPK_GL_SOFT_ONLY=1 cargo test -p bareapk-gl     # without the graphics card
 BAREAPK_GL=dx12 cargo test -p bareapk-gl            # or vulkan, metal
 ```
 
+Without the feature `draw`, the crate has no graphics card, no compiler for shaders and no dependency on them. Then `remote` writes
+the calls as numbers into memory, and somebody else runs them, such as a page with WebGL 2:
+
+```toml
+bareapk-gl = { version = "0.1", default-features = false }
+```
+
+The same scenes run there. The first command builds them for a browser, and the second one draws them in Chromium:
+
+```bash
+cargo test -p bareapk-gl --no-default-features --target wasm32-wasip1-threads --test es2 --test es3 --no-run
+node site/scripts/check-gl.ts target/wasm32-wasip1-threads/debug/build/bareapk-gl/*/out/*.wasm
+```
+
+`remote` has version 3.0 without contexts that share objects, without images of EGL and without `SurfaceTexture`. WebGL also refuses
+the constant color and its alpha in one blend, wide lines, and queries inside of the frame that asks them.
+
 What does not work yet:
 
 - `glCopyImageSubData` from a compressed format that the card does not have to a plain one.

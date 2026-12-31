@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 
 use super::{Content, Part, Picture};
 use crate::gl::Gl;
+use crate::session::Session;
 use crate::sheet::Sheet;
 
 /// Gives memory of the card back while nobody draws.
@@ -19,10 +20,25 @@ pub(crate) fn rest(vm: &Vm) {
     }
 }
 
+/// Lets the processor draw in place of the card, until the app draws much again.
+pub(crate) fn leave_card(vm: &Vm) {
+    if let Some(gl) = vm.known_extension::<Gl>() {
+        gl.egl.leave_card();
+    }
+}
+
 /// Copies a picture into memory.
 pub(super) fn copy(frame: &Frame) -> Picture {
     Picture { width: frame.width, height: frame.height, pixels: frame.pixels() }
 }
+
+/// All pictures have their pixels here.
+pub(super) fn is_hole(_: &Frame) -> bool {
+    false
+}
+
+/// The host has no picture of its own.
+pub(super) fn tell(_: &Session, _: &[Part], _: (u32, u32)) {}
 
 /// The parts for a graphics card that puts them together. None when no part is on one.
 pub(super) fn scene(parts: &[Part], (width, height): (u32, u32)) -> Option<Scene> {

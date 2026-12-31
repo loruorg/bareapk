@@ -1,0 +1,31 @@
+/** What the threads of the program, the page and the workers with WebGL tell each other. */
+
+/** Words at the start of a block of calls. The Rust side has the same list in `remote/stream.rs`. */
+export const head = { done: 0, words: 1, result: 2, next: 4, calls: 5 } as const;
+
+/** Where the page shows the picture of a context, in parts of the whole screen from 0 to 1. */
+export interface Place {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** From a thread of the program to the page. */
+export type GlMessage =
+  /** A thread uses a context for the first time. Its blocks come through the port. */
+  | { type: "open"; context: number; port: MessagePort }
+  | { type: "place"; context: number; place: Place | undefined }
+  /** The app wants OpenGL, and this browser cannot draw it. */
+  | { type: "missing" };
+
+/** From the page to the worker of a context. */
+export type ToPainter =
+  | { type: "start"; canvas: OffscreenCanvas; memory: WebAssembly.Memory }
+  | { type: "port"; port: MessagePort };
+
+/** Why nothing more comes from a context: the browser has no WebGL 2 for a worker, or something broke. */
+export type Failed = { type: "missing" } | { type: "failed"; text: string };
+
+/** From the worker of a context to the page. */
+export type FromPainter = { type: "ended" } | Failed;

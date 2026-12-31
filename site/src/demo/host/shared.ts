@@ -1,5 +1,7 @@
 /** What the page and the threads of the program share. A thread that waits sees no messages, so all of it is in shared memory. */
 
+import type { GlMessage } from "./gl/shared.ts";
+
 /** Places in the shared words. */
 export const word = {
   /** Threads that wait for a worker, as a count that a worker takes from. */
@@ -61,6 +63,8 @@ export interface Kit {
   readonly start: number;
   /** Whether the program may write files outside of its memory. */
   readonly takesFiles: boolean;
+  /** Whether the page draws what apps ask of OpenGL. */
+  readonly hasGl: boolean;
 }
 
 /** Messages of a worker to the page. Those with a turn have an order between workers. */
@@ -74,10 +78,12 @@ export type FromThread =
   | { type: "sound"; turn: number; at: number }
   /** A file that is not here yet. */
   | { type: "load"; file: number }
+  /** Something for the OpenGL surfaces of the page. */
+  | { type: "gl"; message: GlMessage }
   | { type: "exit"; turn: number; code: number }
   | { type: "crash"; turn: number; text: string };
 
-export type Post = (message: FromThread) => void;
+export type Post = (message: FromThread, transfer?: Transferable[]) => void;
 
 export function wordsFor(files: number): SharedArrayBuffer {
   return new SharedArrayBuffer(4 * (word.files + files));

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 #[cfg_attr(any(target_os = "linux", target_os = "android"), path = "linux.rs")]
 #[cfg_attr(target_vendor = "apple", path = "macos.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod rtkit;
