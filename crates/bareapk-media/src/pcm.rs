@@ -46,6 +46,22 @@ impl Sample {
             Sample::F32 => out.extend(v.to_ne_bytes()),
         }
     }
+
+    /// The same sound with 16 bits in a sample. Of longer whole numbers, the lower bits are left out.
+    pub fn to_16_bits(self, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() / self.size() * Sample::I16.size());
+        for b in data.chunks_exact(self.size()) {
+            match self {
+                Sample::I24 => out.extend(i16::from_le_bytes([b[1], b[2]]).to_ne_bytes()),
+                Sample::I32 => {
+                    let whole = i32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+                    out.extend(((whole >> 16) as i16).to_ne_bytes());
+                }
+                _ => Sample::I16.write(self.read(b), &mut out),
+            }
+        }
+        out
+    }
 }
 
 /// Places of channels, as Android numbers them in the mask of a track.
@@ -106,6 +122,19 @@ pub fn two_channels(mask: u32) -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_samples_become_16_bits() {
+        let bytes = |all: &[i16]| all.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<u8>>();
+        assert_eq!(Sample::U8.to_16_bits(&[0, 128, 255]), bytes(&[-32768, 0, 32512]));
+        assert_eq!(Sample::I16.to_16_bits(&bytes(&[-3, 7])), bytes(&[-3, 7]));
+        // -1 of 24 bits is still -1. The half sample at the end has no value.
+        assert_eq!(Sample::I24.to_16_bits(&[255, 255, 255, 255, 1, 2, 9]), bytes(&[-1, 0x201]));
+        let long: Vec<u8> = [i32::MIN, 0x1_ffff].iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(Sample::I32.to_16_bits(&long), bytes(&[i16::MIN, 1]));
+        let real: Vec<u8> = [-0.5f32, 2.0].iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(Sample::F32.to_16_bits(&real), bytes(&[-16384, i16::MAX]));
+    }
 
     #[test]
     fn samples_survive_the_way_through_floats() {
