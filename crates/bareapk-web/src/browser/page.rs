@@ -64,6 +64,8 @@ pub(super) struct State {
     pub place: Option<Place>,
     pub settings: Settings,
     pub size: Size,
+    /// How often the browser has heard of a size.
+    pub sizes: u32,
     /// Pictures of another size that came since this one is wanted.
     pub old_sizes: u32,
     pub is_visible: bool,
@@ -321,10 +323,21 @@ impl Core {
     /// Asks for one picture.
     fn capture(&self, place: &Place) {
         let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
+        let sizes = self.state.lock().sizes;
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
-            let at = page.state.lock().scroll;
+            let (at, is_set_back) = {
+                let state = page.state.lock();
+                (state.scroll, state.sizes != sizes)
+            };
+            // The browser changes the size for the picture, and then it sets back the one from before the question.
+            if is_set_back {
+                page.when_there(|me, place| {
+                    me.apply_size(place);
+                    me.cast(place);
+                });
+            }
             let file = outcome.ok().and_then(|mut o| match o["data"].take() {
                 Value::String(file) => Some(file),
                 _ => None,
@@ -384,7 +397,8 @@ impl Core {
         // Parts of a pixel of the page count as one.
         let more = size.density.ceil() as u32 + 1;
         let fits = |own: u32, wanted: u32| own + 2 >= wanted && own <= wanted + more;
-        if state.old_sizes >= TRIES || fits(bitmap.width(), size.width) && fits(bitmap.height(), size.height) {
+        if state.old_sizes >= TRIES || fits(bitmap.width(), size.width) && fits(bitmap.height(), size.height)
+        {
             return false;
         }
         state.old_sizes += 1;
