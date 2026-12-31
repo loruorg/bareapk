@@ -19,7 +19,7 @@ use super::{
     Shared, blocking,
     sessions::{Running, StartApp},
 };
-use crate::actions;
+use crate::{actions, methods, setup::SetupEvent};
 
 type App = State<Arc<Shared>>;
 
@@ -54,6 +54,7 @@ pub(super) fn routes() -> Router<Arc<Shared>> {
         .route("/v1/apps/{id}", get(info).delete(stop))
         .route("/v1/apps/{id}/events", get(events))
         .route("/v1/apps/{id}/{action}", post(act))
+        .route("/v1/{method}", post(run_method))
 }
 
 pub(super) async fn health() -> Json<Value> {
@@ -101,6 +102,34 @@ async fn act(
     })
 }
 
+/// Something without an app. One that takes long answers with its events, and ends when the client goes away.
+async fn run_method(State(shared): App, Path(name): Path<String>, bytes: Bytes) -> Result<Response, Problem> {
+    let method = methods::find(&name)?;
+    let arguments = if bytes.is_empty() { Value::Null } else { body(&bytes)? };
+    if !method.has_events {
+        let answer = blocking(move || method.run(shared.sessions.runtime(), arguments, &mut |_| true));
+        return Ok(Json(answer.await?).into_response());
+    }
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+    methods::run_later(method, shared.sessions.runtime().clone(), arguments, move |event| {
+        sender.blocking_send(event).is_ok()
+    });
+    // A request that cannot be done has a status, as others have.
+    let first = match receiver.recv().await {
+        Some(SetupEvent::Failed { error }) => return Err(error.into()),
+        first => first,
+    };
+    let events = tokio_stream::iter(first).chain(ReceiverStream::new(receiver));
+    Ok(send_events(events).into_response())
+}
+
+fn send_events<T: serde::Serialize + Send + 'static>(
+    events: impl Stream<Item = T> + Send + 'static,
+) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
+    let events = events.filter_map(|event| sse::Event::default().json_data(event).ok()).map(Ok);
+    Sse::new(events).keep_alive(sse::KeepAlive::default())
+}
+
 /// Events as server-sent events. The stream ends when the app ends.
 async fn events(
     State(shared): App,
@@ -117,7 +146,5 @@ async fn events(
             }
         }
     });
-    let stream =
-        ReceiverStream::new(receiver).filter_map(|event| sse::Event::default().json_data(event).ok()).map(Ok);
-    Ok(Sse::new(stream).keep_alive(sse::KeepAlive::default()))
+    Ok(send_events(ReceiverStream::new(receiver)))
 }

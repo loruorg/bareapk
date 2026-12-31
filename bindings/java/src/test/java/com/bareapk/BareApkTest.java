@@ -24,16 +24,18 @@ class BareApkTest {
 
     @BeforeEach
     void start() throws Exception {
+        Path apk = Files.createFile(folder.resolve("test.apk"));
+        runtime = new Runtime(options().data(folder).image(folder));
+        app = runtime.start(new StartOptions(apk).width(720).height(1280));
+    }
+
+    private static Runtime.Options options() {
         String suffix = System.getProperty("os.name").startsWith("Windows") ? ".exe" : "";
         Path target = Path.of(Optional.ofNullable(System.getenv("CARGO_TARGET_DIR")).orElse("../../target"), "debug").toAbsolutePath();
-        Path apk = Files.createFile(folder.resolve("test.apk"));
-        runtime = new Runtime(new Runtime.Options()
+        return new Runtime.Options()
                 .program(target.resolve("bareapk" + suffix))
-                .data(folder)
-                .image(folder)
                 .argument("--session-program")
-                .argument(target.resolve("bareapk-test-session" + suffix).toString()));
-        app = runtime.start(new StartOptions(apk).width(720).height(1280));
+                .argument(target.resolve("bareapk-test-session" + suffix).toString());
     }
 
     @AfterEach
@@ -71,6 +73,35 @@ class BareApkTest {
         app.close();
         app.close();
         assertThrows(BareApkException.class, () -> app.info());
+    }
+
+    @Test
+    void whatNeedsNoApp() {
+        PlatformStatus status = runtime.platform(new Methods.PlatformOptions().abi("x86_64"));
+        assertEquals("missing", status.reason());
+        assertEquals(false, status.installed());
+        assertEquals(false, runtime.cancelSetup());
+        assertEquals(false, runtime.forget("/no/such.apk"));
+        assertEquals("invalid_request", assertThrows(BareApkException.class, () -> runtime.inspect("/no/such.apk")).kind());
+        assertEquals("invalid_request", assertThrows(BareApkException.class, () -> runtime.setup(false)).kind());
+    }
+
+    @Test
+    void eventsOfASetup() throws Exception {
+        // A platform without files is enough for a setup that finds nothing to do.
+        Path place = Files.createDirectories(folder.resolve("data/platforms/android-34"));
+        Files.writeString(place.resolve("image.json"), "{\"version\":1,\"rules\":1000,\"api\":34,\"release\":\"14\",\"abis\":[\"arm64-v8a\"]}");
+        List<String> kinds = new java.util.ArrayList<>();
+        try (Runtime own = new Runtime(options().data(folder.resolve("data")))) {
+            PlatformStatus status = own.setup(true, new Methods.SetupOptions(), event -> {
+                kinds.add(event.kind());
+                // The consumer can use the runtime.
+                assertEquals(true, own.platform().installed());
+            });
+            assertEquals(List.of("prepare", "finished"), kinds);
+            assertEquals(true, status.installed());
+            assertEquals(0, status.downloadSize());
+        }
     }
 
     @Test

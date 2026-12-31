@@ -1,6 +1,6 @@
 // The tests use the built-in test app. Build it with `cargo build -p bareapk --all-features`.
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -11,12 +11,9 @@ const target = join(process.env.CARGO_TARGET_DIR ?? join(import.meta.dirname, ".
 const folder = mkdtempSync(join(tmpdir(), "bareapk-"));
 const apk = join(folder, "test.apk");
 writeFileSync(apk, "");
-const runtime = new Runtime({
-  program: join(target, `bareapk${suffix}`),
-  data: folder,
-  image: folder,
-  args: ["--session-program", join(target, `bareapk-test-session${suffix}`)],
-});
+const program = join(target, `bareapk${suffix}`);
+const args = ["--session-program", join(target, `bareapk-test-session${suffix}`)];
+const runtime = new Runtime({ program, data: folder, image: folder, args });
 after(() => runtime.close());
 const start = () => runtime.start(apk, { width: 720, height: 1280, density: 320 });
 
@@ -54,6 +51,29 @@ test("events and errors", async () => {
   for await (const event of app.events()) kinds.push(event.event);
   assert.deepEqual(kinds, ["started", "activity", "first_frame", "ended"]);
   await assert.rejects(app.info(), BareApkError);
+});
+
+test("what needs no app", async () => {
+  const status = await runtime.platform({ abi: "x86_64" });
+  assert.deepEqual([status.installed, status.reason, status.abis], [false, "missing", []]);
+  assert.equal((await runtime.cancelSetup()).cancelled, false);
+  assert.equal((await runtime.forget("/no/such.apk")).forgotten, false);
+  const invalid = (error) => error instanceof BareApkError && error.kind === "invalid_request";
+  await assert.rejects(runtime.inspect(apk, { iconSize: 48 }), invalid);
+  await assert.rejects(runtime.setup(false), invalid);
+});
+
+test("events of a setup", async () => {
+  // A platform without files is enough for a setup that finds nothing to do.
+  const data = mkdtempSync(join(tmpdir(), "bareapk-"));
+  mkdirSync(join(data, "platforms/android-34"), { recursive: true });
+  const info = { version: 1, rules: 1000, api: 34, release: "14", abis: ["arm64-v8a"] };
+  writeFileSync(join(data, "platforms/android-34/image.json"), JSON.stringify(info));
+  await using own = new Runtime({ program, data, args });
+  const kinds = [];
+  const status = await own.setup(true, {}, (event) => kinds.push(event.event));
+  assert.deepEqual(kinds, ["prepare", "finished"]);
+  assert.deepEqual([status.installed, status.api, status.downloadSize, status.setup], [true, 34, 0, null]);
 });
 
 test("a program that is not there", async () => {

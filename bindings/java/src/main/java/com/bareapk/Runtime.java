@@ -13,13 +13,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.Consumer;
 
 /** Starts apps. Closing it stops all of them. */
-public final class Runtime implements AutoCloseable {
+public final class Runtime extends Methods implements AutoCloseable {
     /** How to run the {@code bareapk} program. */
     public static final class Options {
         private String program = "bareapk";
@@ -50,7 +49,7 @@ public final class Runtime implements AutoCloseable {
 
     private final Process process;
     private final OutputStream input;
-    private final Map<Long, CompletableFuture<Object>> waiting = new HashMap<>();
+    private final Map<Long, BlockingQueue<Object>> waiting = new HashMap<>();
     private final Map<String, BlockingQueue<Optional<Event>>> events = new ConcurrentHashMap<>();
     private final Thread reader;
     private long last;
@@ -92,11 +91,16 @@ public final class Runtime implements AutoCloseable {
     }
 
     Object ask(String method, Map<String, Object> parameters) {
-        CompletableFuture<Object> answer = new CompletableFuture<>();
+        return ask(method, parameters, null);
+    }
+
+    @Override
+    Object ask(String method, Map<String, Object> parameters, Consumer<SetupEvent> onEvent) {
+        BlockingQueue<Object> messages = new LinkedBlockingQueue<>();
         synchronized (this) {
             if (closed) throw ended();
             long id = ++last;
-            waiting.put(id, answer);
+            waiting.put(id, messages);
             Map<String, Object> message = Map.of("id", id, "method", method, "params", parameters);
             try {
                 input.write((Json.write(message) + "\n").getBytes(StandardCharsets.UTF_8));
@@ -105,12 +109,31 @@ public final class Runtime implements AutoCloseable {
                 throw ended();
             }
         }
+        while (true) {
+            Object message = take(messages);
+            Object event = Json.field(message, "event");
+            if (event == null) {
+                Object error = Json.field(message, "error");
+                if (error == null) return Json.field(message, "result");
+                throw BareApkException.read(error);
+            }
+            // The consumer runs here and not in the thread that reads, so it can use the runtime.
+            if (onEvent != null) onEvent.accept(SetupEvent.read(event));
+        }
+    }
+
+    private static Object take(BlockingQueue<Object> messages) {
+        boolean interrupted = false;
         try {
-            return answer.join();
-        } catch (CompletionException error) {
-            // The exception of the reader thread has its stack, not that of the caller.
-            BareApkException cause = (BareApkException) error.getCause();
-            throw new BareApkException(cause.kind(), cause.getMessage());
+            while (true) {
+                try {
+                    return messages.take();
+                } catch (InterruptedException error) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -124,30 +147,29 @@ public final class Runtime implements AutoCloseable {
         } catch (IOException error) {
             // The program is gone, which the end of the input says too.
         }
-        List<CompletableFuture<Object>> open;
+        List<BlockingQueue<Object>> open;
         synchronized (this) {
             closed = true;
             open = List.copyOf(waiting.values());
             waiting.clear();
         }
-        open.forEach(answer -> answer.completeExceptionally(ended()));
+        Map<String, Object> end = Map.of("error", Map.of("kind", ended().kind(), "message", ended().getMessage()));
+        open.forEach(messages -> messages.add(end));
         events.values().forEach(queue -> queue.add(Optional.empty()));
     }
 
     private void receive(Object message) {
-        Object event = Json.field(message, "event");
-        if (event != null) {
-            events(Json.text(message, "app")).add(Optional.of(Event.read(event)));
+        String app = Json.text(message, "app");
+        if (app != null) {
+            events(app).add(Optional.of(Event.read(Json.field(message, "event"))));
             return;
         }
-        CompletableFuture<Object> answer;
+        BlockingQueue<Object> messages;
         synchronized (this) {
-            answer = waiting.remove(Json.number(message, "id"));
+            long request = Json.number(message, "request");
+            messages = request == 0 ? waiting.remove(Json.number(message, "id")) : waiting.get(request);
         }
-        if (answer == null) return;
-        Object error = Json.field(message, "error");
-        if (error == null) answer.complete(Json.field(message, "result"));
-        else answer.completeExceptionally(new BareApkException(Json.text(error, "kind"), Json.text(error, "message")));
+        if (messages != null) messages.add(message);
     }
 
     /** Stops all apps and the program. */

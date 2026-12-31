@@ -43,6 +43,7 @@ mod stream;
 mod sysinfo;
 mod usage;
 mod wait;
+mod waits;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU32;
@@ -51,6 +52,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 
 pub use actor::{Actor, act_as};
+pub use behind::{save, wait_for_saves};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
 pub use clock::{NANOS, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
@@ -69,6 +71,7 @@ pub use remote::Remote;
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use usage::{Usage, usage};
 pub use wait::{Task, deadline_after};
+pub use waits::watch_waits;
 
 /// Gets the number of the signal and the report when guest code crashes.
 pub type CrashLog = Box<dyn Fn(i32, &str) + Send + Sync>;
