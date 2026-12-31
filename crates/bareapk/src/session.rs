@@ -15,7 +15,10 @@ use bareapk_control::{
     FromController, FromSession, Payload, Receiver, Reply, Request, Sender, SessionOptions,
 };
 
-use crate::{lock::Lock, window};
+use crate::{
+    lock::{self, Lock},
+    window,
+};
 
 /// Starts an engine. `bareapk_framework::start` is the real one.
 pub type StartEngine = fn(SessionOptions, Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure>;
@@ -165,6 +168,7 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
         bareapk_mem::empty_thread_cache();
         bareapk_mem::trim_stack();
         let result = ended.recv().unwrap_or(Ok(()));
+        lock::ending();
         if !controller.ended.load(Ordering::Acquire) {
             let _ = engine.handle(Request::Stop);
             controller.event(Event::Ended(ExitReason::Stopped));
@@ -283,7 +287,9 @@ pub fn run_here(
             return Err(failure);
         }
         // The engine keeps the other end for as long as it lives.
-        let _ = tell.send(ended.recv().unwrap_or(ExitReason::Stopped));
+        let reason = ended.recv().unwrap_or(ExitReason::Stopped);
+        lock::ending();
+        let _ = tell.send(reason);
         Ok(())
     };
     if options.window {
