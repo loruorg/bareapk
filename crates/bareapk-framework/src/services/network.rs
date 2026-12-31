@@ -212,8 +212,8 @@ impl Connectivity {
         add(env, wanted, kind, To::Messenger(Arc::new(env.global(messenger))), timeout)
     }
 
-    fn listen_later(&self, env: &Env, wanted: Ref, intent: Ref) -> Result<Ref, Thrown> {
-        add(env, wanted, 1, To::Intent(Arc::new(env.global(intent))), 0)
+    fn listen_later(&self, env: &Env, wanted: Ref, intent: Ref) -> Result<(), Thrown> {
+        add(env, wanted, 1, To::Intent(Arc::new(env.global(intent))), 0).map(drop)
     }
 
     fn request_later(&self, env: &Env, wanted: Ref, intent: Ref) -> Result<Ref, Thrown> {
