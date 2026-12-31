@@ -611,6 +611,10 @@ same result, and tests compare them with single instructions and random programs
   find a function by its name when it is first called (`HostLibrary::rest`).
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
+- A signal handler runs on its own thread at the next jump of guest code, or in the middle of a system call. When the thread is in Java
+  code or in a function of the host that waits, another thread of the host runs the handler with its stack and registers
+  (`deputy.rs`). The thread waits for that before it goes back to guest code. Collectors that stop all threads with signals
+  need this, such as those of Mono and Unity.
 
 ### Programs beside the app
 
