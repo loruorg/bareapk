@@ -19,6 +19,7 @@ use crate::java;
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
+use crate::services::roles::roles;
 use crate::services::{input_method, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
@@ -326,6 +327,11 @@ impl Device for Runtime {
         let (package, op, mode) = (package.to_owned(), op.to_owned(), mode.map(str::to_owned));
         let done = self.on_main(move |env| app_ops(env).command(env, &package, &op, mode.as_deref()));
         done.map_err(|e| e.message)
+    }
+
+    fn role(&self, words: &[String]) -> Result<String, String> {
+        let words = words.to_vec();
+        self.on_main(move |env| roles(env).command(env, &words)).map_err(|e| e.message)
     }
 
     fn reset_app_ops(&self, package: Option<&str>) {

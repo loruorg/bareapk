@@ -187,6 +187,11 @@ pub trait Device: Send + Sync {
         Ok(String::new())
     }
 
+    /// `cmd role` with these words. Gives the text for the terminal.
+    fn role(&self, _words: &[String]) -> Result<String, String> {
+        Ok(String::new())
+    }
+
     /// Forgets the modes that somebody has set, for one package or for all.
     fn reset_app_ops(&self, _package: Option<&str>) {}
 

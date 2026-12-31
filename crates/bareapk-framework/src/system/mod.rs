@@ -13,6 +13,7 @@ mod keys;
 pub(crate) mod permissions;
 mod places;
 mod print;
+mod roles;
 mod settings;
 mod share;
 mod sounds;
@@ -59,7 +60,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 14] = [
+static SCREENS: [Screen; 15] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -186,6 +187,15 @@ static SCREENS: [Screen; 14] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Roles",
+        label: "Default app",
+        theme: DIALOG,
+        icon: None,
+        open: roles::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -240,6 +250,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         keys::ACTION => 6,
         admin::ACTION => 11,
         sounds::ACTION => 13,
+        roles::ACTION | roles::OF_MESSAGES => 14,
         _ if settings::has(action) => 2,
         _ => return None,
     };

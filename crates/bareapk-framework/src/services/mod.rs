@@ -40,6 +40,7 @@ mod policy;
 pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
+pub(crate) mod roles;
 mod search;
 pub(crate) mod shortcut;
 mod sms;

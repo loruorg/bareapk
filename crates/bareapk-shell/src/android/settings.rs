@@ -84,6 +84,19 @@ pub(super) fn device_config(env: &mut Env, arguments: &[String]) -> Done {
     Ok(0)
 }
 
+/// `cmd role add-role-holder ROLE PACKAGE`, `get-role-holders ROLE` and others.
+pub(super) fn role(env: &mut Env, arguments: &[String]) -> Done {
+    let mut words = arguments.to_vec();
+    // The device has one user.
+    if let Some(at) = words.iter().position(|word| word == "--user") {
+        words.drain(at..(at + 2).min(words.len()));
+    }
+    match env.device.role(&words) {
+        Ok(text) => env.print(text).map(|()| 0),
+        Err(why) => env.fail(255, format!("Error: {}", why.lines().next().unwrap_or_default())),
+    }
+}
+
 /// `appops set PACKAGE OPERATION allow`, `get`, `reset`.
 pub(super) fn app_ops(env: &mut Env, arguments: &[String]) -> Done {
     let mut words: Vec<&str> = arguments.iter().map(String::as_str).filter(|word| *word != "--uid").collect();

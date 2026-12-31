@@ -76,7 +76,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
                 env.new_object("android/os/Bundle", "()V", ())
             })
             .method("hasRestrictionsProvider", never),
-        "role" => service.method("isRoleAvailable", never).method("isRoleHeld", never),
         "usb" => service
             .method("getDeviceList", no)
             .method("getCurrentAccessory", nothing)
