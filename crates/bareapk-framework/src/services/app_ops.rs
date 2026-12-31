@@ -137,6 +137,12 @@ impl AppOps {
         })
     }
 
+    /// If somebody has forbidden the app to work while nobody sees it, as the settings of a phone let a person do.
+    pub fn is_restricted(&self, env: &Env) -> Result<bool, Thrown> {
+        let op: i32 = env.static_field(MANAGER, "OP_RUN_ANY_IN_BACKGROUND")?;
+        Ok(self.mode(env, op, FIRST_APP, None)? != ALLOWED)
+    }
+
     /// `SyncNotedAppOp` for an operation that an app wants to do.
     fn note(&self, env: &Env, op: i32, uid: i32, package: Option<&str>) -> Result<Ref, Thrown> {
         let mode = self.present(env, op, uid, package)?;

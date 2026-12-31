@@ -17,6 +17,7 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
 use super::accessibility;
+use super::app_ops::app_ops;
 use super::package::{info, providers_of};
 use super::provider;
 use crate::instrument;
@@ -413,6 +414,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getMemoryInfo", M::memory_info)
         .method("getProcessMemoryInfo", M::process_memory)
         // The app is in front, and no other one runs.
+        .method("isBackgroundRestricted", |_: &M, env: &Env| app_ops(env).is_restricted(env))
         .method("killBackgroundProcesses", |_: &M, _: &Env| {})
         .method("getConfiguration", M::configuration)
         .method("getCurrentUser", M::user)
@@ -468,7 +470,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             senders(env).unwatch(env, sender, end)
         })
         .method("getMemoryTrimLevel", |_: &M, _: &Env| 0)
-        .method("isBackgroundRestricted", |_: &M, _: &Env| false)
         .method("setRenderThread", |_: &M, _: &Env| {})
         .method("setProcessImportant", |_: &M, _: &Env| {})
         .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
