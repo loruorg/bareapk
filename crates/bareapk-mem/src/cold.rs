@@ -76,6 +76,8 @@ struct Piece {
     /// It has pages of a file, changed or not. Such a piece comes back before anybody uses it.
     is_mapped: bool,
     is_closed: bool,
+    /// [`Cold::squeeze`] was there.
+    is_squeezed: bool,
     bytes: Box<[u8]>,
 }
 
@@ -216,6 +218,28 @@ impl Cold {
         })
     }
 
+    /// Makes the packed bytes smaller, for pieces that nobody has used for long. Returns their size before and after.
+    pub fn squeeze(&self) -> (usize, usize) {
+        let (mut sizes, mut next) = ((0, 0), 0);
+        let mut bytes = Vec::with_capacity(PIECE);
+        // One piece at a time, so that no fault has to wait for all of them.
+        while self.0.change(|state, inner| {
+            let first = inner.pieces.partition_point(|piece| piece.start < next);
+            let is_new = |piece: &&mut Piece| piece.is_closed && !piece.is_squeezed;
+            let (piece, room) = (inner.pieces[first..].iter_mut().find(is_new), &mut inner.room);
+            let (Some(piece), Some(Rooms { words: room, .. })) = (piece, room) else { return (state, false) };
+            (next, piece.is_squeezed) = (piece.start + 1, true);
+            sizes.0 += piece.bytes.len();
+            bytes.clear();
+            if words::squeeze(&piece.bytes, &mut bytes, room) && bytes.len() < piece.bytes.len() {
+                piece.bytes = bytes.as_slice().into();
+            }
+            sizes.1 += piece.bytes.len();
+            (state, true)
+        }) {}
+        sizes
+    }
+
     /// Frees the packed bytes of pieces that are back.
     pub fn forget(&self) {
         self.0.change(|state, inner| {
@@ -342,7 +366,17 @@ impl Inner {
                         let (from, to) = (own.base.max(start), (own.base + PIECE).min(start + len));
                         let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(from, to));
                         let (start, len) = (from, to - from);
-                        new.push(Piece { start, len, pages, differences, is_mapped, is_closed: true, bytes });
+                        let (is_closed, is_squeezed) = (true, false);
+                        new.push(Piece {
+                            start,
+                            len,
+                            pages,
+                            differences,
+                            is_mapped,
+                            is_closed,
+                            is_squeezed,
+                            bytes,
+                        });
                     }
                 }
                 None => {
@@ -782,6 +816,9 @@ mod tests {
             cold.open();
             let count = cold.packed().len();
             assert!(count > 15);
+            let (from, to) = cold.squeeze();
+            assert!(to <= from && from > 0, "{from} bytes became {to}");
+            assert_eq!(cold.squeeze(), (0, 0), "once is enough");
             *p.add(10) ^= 1;
             assert_eq!(cold.packed().len(), count - 1);
             assert!(cold.close(parts()).is_none(), "one piece is not worth it");
@@ -848,8 +885,10 @@ mod tests {
                 closed += usize::from(unsafe { cold.close(all(vec![(p, LEN)])) }.is_some());
                 cold.open();
                 drop(guard);
-                if round % 10 == 0 {
-                    cold.forget();
+                match round % 10 {
+                    0 => cold.forget(),
+                    3 | 6 | 9 => _ = cold.squeeze(),
+                    _ => {}
                 }
                 std::thread::sleep(std::time::Duration::from_micros(300));
             }

@@ -137,7 +137,8 @@ collection. Then the changed pages of class data, of the Java heap and of the li
 the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
 places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
 others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
-again stays packed. The next sleep packs only the pieces that came back.
+again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds gets a second,
+tighter form, which takes too much time for each sleep.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first

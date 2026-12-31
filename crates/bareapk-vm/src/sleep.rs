@@ -212,6 +212,13 @@ impl Vm {
         }
     }
 
+    /// Packs what is still packed a second time, which takes time and saves another quarter. For an app that rests for long.
+    pub fn squeeze(&self) {
+        if let Some(cold) = self.cold() {
+            cold.squeeze();
+        }
+    }
+
     /// Whether the runtime sleeps and its memory is packed.
     pub fn is_packed(&self) -> bool {
         self.cold().is_some_and(Cold::is_closed)

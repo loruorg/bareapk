@@ -27,6 +27,8 @@ const NAP: Duration = Duration::from_millis(250);
 const LAST_NAP: u32 = 8;
 /// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
 const LONG_NAP: Duration = Duration::from_secs(5);
+/// What an app does not use for so long after the first sleep is packed more tightly. That takes too much time for each sleep.
+const LONG_REST: Duration = Duration::from_secs(30);
 
 pub(crate) struct Quiet {
     frames: Frames,
@@ -39,6 +41,8 @@ pub(crate) struct Quiet {
     /// The runtime sleeps again.
     nap: Rest,
     naps: Naps,
+    /// Packs more tightly.
+    long: Rest,
     /// How often the session has rested, and how often it only gave pages of files back.
     pub rests: AtomicU32,
     pub releases: AtomicU32,
@@ -115,6 +119,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         busy: AtomicU32::new(0),
         nap: Rest::after(NAP, run(sleep)),
         naps: Naps::default(),
+        long: Rest::after(LONG_REST, run(|vm| vm.squeeze())),
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
@@ -142,6 +147,7 @@ fn check(vm: &Arc<Vm>) {
     let Some(quiet) = screen.quiet.get() else { return };
     if !quiet.frames.check() {
         quiet.naps.0.store(0, Relaxed);
+        quiet.long.put_off();
         quiet.check.used_a_little(DELAY);
         vm.forget_sleep();
         let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
@@ -236,6 +242,7 @@ fn sleep(vm: &Arc<Vm>) {
     };
     let tries = quiet.naps.0.load(Relaxed);
     if vm.sleep(again.clone()).is_some() {
+        quiet.long.used_a_little(LONG_REST);
         bareapk_mem::release_pages();
         release_libraries(vm);
         return;
