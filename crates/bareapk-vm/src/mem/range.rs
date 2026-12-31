@@ -6,9 +6,9 @@
 use std::fs::File;
 use std::io;
 
-use super::layout::{CODE_RUN, GUARD, GUESTS_START, RESERVED};
 #[cfg(target_vendor = "apple")]
 use super::layout::CODE_END;
+use super::layout::{CODE_RUN, GUARD, GUESTS_START, RESERVED};
 use super::sys;
 
 /// What a session may do with a mapped file. It never changes the file.
@@ -53,8 +53,9 @@ impl Range {
             .map_err(|e| io::Error::other(format!("a second runtime with 32-bit code: {e}")))?;
         #[cfg(target_vendor = "apple")]
         // SAFETY: the part belongs to the runtime, and nobody uses it yet.
-        if !unsafe { sys::replace_with_code(range.base().add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize) }
-        {
+        if !unsafe {
+            sys::replace_with_code(range.base().add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize)
+        } {
             return Err(io::Error::other("another thread took the addresses for code"));
         }
         Ok(range)
