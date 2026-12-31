@@ -247,6 +247,7 @@ export function mountDemo(
   root.hidden = false;
   stage.open = stage.alone = false;
   show({ kind: "ready", again: false });
+  if (root.classList.contains("pressed")) press();
   if (still.matches) peel.restore();
   else peek(stage);
   return true;

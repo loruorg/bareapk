@@ -1,8 +1,6 @@
 import { cube } from "./data/cube";
 import { mountDemo } from "./demo/demo";
 import type { Engine } from "./demo/engine";
-import { engineFor } from "./demo/host/index.ts";
-import { FOLDER, offer } from "./demo/pack";
 import { mount, peek, type Stage } from "./peel/stage";
 
 /** The first view: the peel, and what is in the window under it. */
@@ -38,6 +36,9 @@ async function pick(demo: HTMLElement): Promise<Pick | undefined> {
     const { standIn } = await import("./demo/stand-in");
     return { engine: standIn, own: { url: new URL("/cube.apk", location.href), name: cube.name, size: 303_000 } };
   }
+  // A page that shows the film does not need the engine and its long list of files.
+  if (demo.hidden) return undefined;
+  const [{ engineFor }, { FOLDER, offer }] = await Promise.all([import("./demo/host/index.ts"), import("./demo/pack")]);
   const pack = offer(cube.id);
   if (!pack) return undefined;
   const folder = new URL(FOLDER, location.href);

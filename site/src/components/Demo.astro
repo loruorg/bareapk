@@ -39,9 +39,14 @@ const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum
 
 {pack && (
   <script is:inline>
-    // Before the first picture, so that nothing jumps. A browser that cannot run the demo gets the film a moment later.
-    document.getElementById("demo").hidden = false;
-    document.documentElement.classList.add("offers-demo");
+    {
+      // Before the first picture, so that nothing jumps. A browser that cannot run the demo gets the film a moment later.
+      const demo = document.getElementById("demo");
+      demo.hidden = false;
+      // A click before the scripts are here counts as soon as they are.
+      demo.querySelector('[data-demo="main"]').addEventListener("click", () => demo.classList.add("pressed"), { once: true });
+      document.documentElement.classList.add("offers-demo");
+    }
   </script>
 )}
 
