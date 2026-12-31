@@ -467,7 +467,7 @@ func (app *App) ShowWindow(ctx context.Context, options *ShowWindowOptions) erro
 	return app.act(ctx, "show_window", arguments, options, nil)
 }
 
-// Inspect: What an APK file is, without starting it: package, name, version, permissions and icon.
+// Inspect: What an APK file is, without starting it: package, name, version, permissions, signers and icon.
 func (r *Runtime) Inspect(ctx context.Context, apk string, options *InspectOptions) (AppPackage, error) {
 	arguments := map[string]any{"apk": apk}
 	var result AppPackage
