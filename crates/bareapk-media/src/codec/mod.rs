@@ -11,7 +11,6 @@ mod sound;
 mod vpx;
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use encode::{Coded, SoundEncoder, sound_encoder};
 pub use nal::{BitReader, start_codes, to_start_codes};
@@ -112,8 +111,7 @@ pub type Result<T> = std::result::Result<T, BadMedia>;
 /// Runs a decoder on data that nobody has checked. A fault inside of it is an error of the stream.
 pub(crate) fn guard<T>(name: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     // The callers make a new decoder after an error, so a half finished state is never used again.
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|_| Err(BadMedia(format!("the {name} decoder has failed"))))
+    bareapk_mem::attempt(f).unwrap_or_else(|| Err(BadMedia(format!("the {name} decoder has failed"))))
 }
 
 /// Makes the decoder for a stream of sound. `config` are the packets that come before the first one, as Android gives them in
