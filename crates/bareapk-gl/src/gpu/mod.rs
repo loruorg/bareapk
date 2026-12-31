@@ -28,6 +28,8 @@ pub use self::present::Presenter;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
 use self::work::{Start, Work};
+use crate::alive::Alive;
+use crate::auto::of_device;
 use crate::device::tools::Tools;
 use crate::device::{
     Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory, Program,
@@ -48,18 +50,20 @@ pub struct Gpu {
     me: Weak<Gpu>,
     card: Held<Card>,
     work: Held<Mutex<Work>>,
-    tools: Tools,
+    tools: Mutex<Arc<Tools>>,
     samplers: Held<Mutex<HashMap<SamplerKey, (u64, wgpu::Sampler)>>>,
     /// Black pictures for textures that are not complete.
     blacks: Mutex<HashMap<Sampler, Option<Arc<CardTexture>>>>,
     usages: Mutex<HashMap<wgpu::TextureFormat, wgpu::TextureUsages>>,
     /// Memory for pictures on their way to the processor.
     viewer: Mutex<Option<view::Viewer>>,
+    /// Those with a copy in the memory of the card.
+    buffers: Mutex<Alive<Buffer>>,
 }
 
 /// The graphics card that has a picture in its memory. None for a picture of another back end.
 pub fn card_of(texture: &Arc<dyn Texture>) -> Option<Arc<Gpu>> {
-    texture::own(texture).map(|t| t.gpu.clone())
+    texture::own(&of_device(texture)).map(|t| t.gpu.clone())
 }
 
 /// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
@@ -70,15 +74,20 @@ pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
         me: me.clone(),
         card: Held::new(card),
         work: Held::new(Mutex::new(Work::new())),
-        tools: Tools::default(),
+        tools: Mutex::default(),
         samplers: Held::default(),
         blacks: Mutex::default(),
         usages: Mutex::default(),
         viewer: Mutex::default(),
+        buffers: Mutex::default(),
     }))
 }
 
 impl Gpu {
+    fn tools(&self) -> Arc<Tools> {
+        self.tools.lock().clone()
+    }
+
     /// Whether the card can use a format in this way.
     fn allows(&self, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> bool {
         let known = |f: &wgpu::TextureFormat| {
@@ -236,7 +245,7 @@ impl Device for Arc<Gpu> {
         }) && clear.stencil.is_none_or(|s| s.1 == 255);
         // The depth and the stencil of a picture are cleared together, or not at all, when one of them has no attachment.
         if !whole || !full {
-            return self.tools.clear(self, target, clear);
+            return self.tools().clear(self, target, clear);
         }
         let mut start =
             Start { depth: clear.depth, stencil: clear.stencil.map(|s| s.0.into()), ..Start::default() };
@@ -270,7 +279,7 @@ impl Device for Arc<Gpu> {
 
     fn blit(&self, blit: &Blit<'_>) {
         let _open = exit::enter();
-        self.tools.blit(self, blit);
+        self.tools().blit(self, blit);
     }
 
     fn counter(&self) -> Arc<dyn Counter> {
@@ -304,6 +313,16 @@ impl Device for Arc<Gpu> {
         }
         // Buffers for data on its way to the card go when the card has it.
         let _ = self.card.device.poll(wgpu::PollType::Poll);
+    }
+
+    fn leave(&self) {
+        let _open = exit::enter();
+        self.finish();
+        self.leave_buffers();
+        // These have the card, and the card has them, so it would never go.
+        self.blacks.lock().clear();
+        *self.tools.lock() = Arc::default();
+        self.rest();
     }
 
     fn take_errors(&self) -> Vec<String> {

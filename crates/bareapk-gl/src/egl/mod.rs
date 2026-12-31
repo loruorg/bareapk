@@ -117,6 +117,14 @@ impl Egl {
         }
     }
 
+    /// Gives up the graphics card, too, if nothing is lost with it. This is for an app that has rested for long and that nobody
+    /// looks at. A card that works for a window has to stay.
+    pub fn leave_card(&self) {
+        if let Some(device) = self.running_device() {
+            device.leave();
+        }
+    }
+
     /// The end of the app. Its threads do not call anything of this any more.
     pub fn finish(&self) {
         if let Some(shelf) = &self.shelf {

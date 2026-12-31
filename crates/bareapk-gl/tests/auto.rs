@@ -43,6 +43,46 @@ fn moves_after_much_work() {
     app.expect(500, 500, RED_PIXEL);
 }
 
+/// A card of its own, which nobody has any more after the way back. So its driver can give up the memory.
+#[test]
+fn a_card_goes_when_the_app_rests() {
+    let Some(gpu) = bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref()) else { return };
+    let (weak, once) = (Arc::downgrade(&gpu), std::sync::Mutex::new(Some(gpu)));
+    let take = move || once.lock().unwrap().take().map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
+    let device = Arc::new(Auto::new(open(Settings::default()), Duration::from_secs(1000), Arc::new(take)));
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    let vertex = "#version 310 es\nin vec4 at; void main() { gl_Position = at; }";
+    let fragment = "#version 310 es\nprecision mediump float; uniform sampler2D map; out vec4 color;\n\
+        void main() { color = texture(map, vec2(0.5)); }";
+    let program = app.program(vertex, fragment);
+    let at = app.attribute(program, "at") as u32;
+    // The card gets a buffer, a texture that is not complete, and one that is.
+    let (buffer, texture) = (app.object("glGenBuffers"), app.object("glGenTextures"));
+    let corners = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0];
+    gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+    gl!(app, glBufferData(ARRAY_BUFFER, 24, &corners, STATIC_DRAW));
+    gl!(app, glEnableVertexAttribArray(at));
+    gl!(app, glVertexAttribPointer(at, 2, FLOAT, false, 0, 0));
+    assert!(device.move_now());
+    gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+    app.expect(9, 9, [0, 0, 0, 255]);
+    gl!(app, glBindTexture(TEXTURE_2D, texture));
+    gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST));
+    gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, &[0u8, 255, 0, 255]));
+    gl!(app, glScissor(0, 0, 32, 64));
+    gl!(app, glEnable(SCISSOR_TEST));
+    app.clear([1.0, 0.0, 0.0, 1.0]);
+    gl!(app, glDisable(SCISSOR_TEST));
+    app.expect(9, 9, RED_PIXEL);
+    device.leave();
+    assert!(weak.upgrade().is_none(), "somebody still has the card");
+    app.expect(9, 9, RED_PIXEL);
+    app.expect(40, 9, [0, 0, 0, 255]);
+    gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+    app.expect(9, 9, [0, 255, 0, 255]);
+    assert!(!device.move_now(), "it was there only once");
+}
+
 #[test]
 fn the_end_waits_for_a_card_that_opens() {
     let opened = Arc::new(AtomicBool::new(false));

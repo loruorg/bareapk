@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 
 use super::view::Viewer;
 use super::{Gpu, exit};
+use crate::auto::of_device;
 use crate::device::tools::Shown;
 use crate::device::{Clear, Description, Device, Kind, Rect, Region, Target, Texture};
 use crate::pixels::format::Format;
@@ -80,7 +81,7 @@ impl Composer {
             .pieces
             .iter()
             .map(|p| match &p.source {
-                Source::Card(frame) => Some(frame.picture.clone()),
+                Source::Card(frame) => Some(of_device(&frame.picture)),
                 Source::Memory(pixels) => self.upload(pixels),
             })
             .collect();
@@ -93,9 +94,9 @@ impl Composer {
         let inside = Rect::new(place.left as i32, place.top as i32, place.width as i32, place.height as i32);
         let scale = [place.width as f32 / scene.width as f32, place.height as f32 / scene.height as f32];
         for (piece, picture) in scene.pieces.iter().zip(&pictures) {
-            let device: &dyn Device = &self.gpu;
+            let (device, tools): (&dyn Device, _) = (&self.gpu, self.gpu.tools());
             if piece.dim > 0.0 {
-                self.gpu.tools.darken(device, target, piece.dim.min(1.0), inside);
+                tools.darken(device, target, piece.dim.min(1.0), inside);
             }
             let Some(picture) = picture else { continue };
             let (from, opaque, own) = match &piece.source {
@@ -108,7 +109,7 @@ impl Composer {
             let smooth = scale != [1.0, 1.0] || own != size;
             let corners = [x(left), y(top), x(left + size.0 as f32), y(top + size.1 as f32)];
             let shown = Shown { picture, from, alpha: piece.alpha.clamp(0.0, 1.0), opaque, smooth };
-            self.gpu.tools.show(device, target, &shown, corners, inside);
+            tools.show(device, target, &shown, corners, inside);
         }
     }
 
