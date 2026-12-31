@@ -27,7 +27,7 @@ struct Part {
 impl Part {
     /// Writes a range back to the file. `start` is the address of the part.
     fn save(&self, start: usize, at: usize, len: usize) -> Result<()> {
-        let Some((file.clone(), offset, most)) = &self.file else { return Ok(()) };
+        let Some((file, offset, most)) = &self.file else { return Ok(()) };
         let (from, end) = (at - start, (at + len - start).min(*most));
         if from >= end {
             return Ok(());
