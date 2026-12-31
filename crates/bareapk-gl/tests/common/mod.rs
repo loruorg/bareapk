@@ -21,10 +21,10 @@ use bareapk_gl::api::Memory;
 use bareapk_gl::context::Context;
 
 #[cfg(feature = "draw")]
+use here::Mover;
+#[cfg(feature = "draw")]
 #[allow(unused_imports)] // Each test uses a part of them.
 pub use here::{card, everywhere, everywhere as on_devices};
-#[cfg(feature = "draw")]
-use here::Mover;
 #[cfg(feature = "draw")]
 use page::Painter;
 use remote::Remote;

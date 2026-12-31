@@ -42,7 +42,8 @@ export function glCalls(kit: Kit, post: Post): Record<string, Call> {
      * that side breaks, the page ends the whole program.
      */
     gl_wait: (block: number): number => {
-      Atomics.wait(words, at(block) + head.done, 0);
+      const done = at(block) + head.done;
+      Atomics.wait(words, done, 0);
       return 1;
     },
 
