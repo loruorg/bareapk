@@ -7,6 +7,7 @@ use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
+use super::shared::Shared;
 use super::{Errno, Result, Table};
 use crate::abi::{GUEST_PAGE, PROT_WRITE};
 use crate::own_files::{self, Keeper};
@@ -15,16 +16,7 @@ pub struct Host {
     pub native_code: bool,
     /// What the allocator gave: the length of each part by its start, and how much of it is unmapped.
     parts: BTreeMap<usize, (usize, usize)>,
-    shared: Vec<Shared>,
-}
-
-/// A shared mapping of a file.
-struct Shared {
-    start: usize,
-    len: usize,
-    /// How much of it is unmapped.
-    gone: usize,
-    _keeper: Keeper,
+    shared: Shared<Keeper>,
 }
 
 fn layout(len: usize) -> Result<Layout> {
@@ -47,7 +39,7 @@ fn read_full(file: &File, mut to: &mut [u8], mut at: u64) -> Result<()> {
 
 impl Host {
     pub fn new(_end: usize) -> Host {
-        Host { native_code: false, parts: BTreeMap::new(), shared: Vec::new() }
+        Host { native_code: false, parts: BTreeMap::new(), shared: Shared::new() }
     }
 
     pub fn page_size(&self) -> usize {
@@ -78,7 +70,7 @@ impl Host {
             _ => Errno::ENOMEM,
         })?;
         Ok(found.map(|(at, keeper)| {
-            self.shared.push(Shared { start: at, len, gone: 0, _keeper: keeper });
+            self.shared.add(at, len, keeper);
             at
         }))
     }
@@ -141,12 +133,7 @@ impl Host {
 
     /// `table` no longer has the range. The allocator gets a part back when all of it is unmapped.
     pub fn unmap(&mut self, _table: &Table, at: usize, len: usize) -> Result<()> {
-        let is_in = |s: &Shared| s.start <= at && at + len <= s.start + s.len;
-        if let Some(i) = self.shared.iter().position(is_in) {
-            self.shared[i].gone += len;
-            if self.shared[i].gone >= self.shared[i].len {
-                self.shared.swap_remove(i);
-            }
+        if self.shared.release(at, len) {
             return Ok(());
         }
         let Some((start, part)) = self.part_of(at, len) else { return Err(Errno::EINVAL) };
