@@ -44,7 +44,12 @@ const count = desk.length;
     top: calc(var(--drop) * 2.25rem);
     width: calc(360px * var(--k));
     height: calc(720px * var(--k));
+    /* The button that closes a window is never under the next window. */
+    z-index: calc(10 - var(--i));
     touch-action: pan-y;
+  }
+  :global([data-os="mac"]) .spot {
+    z-index: var(--i);
   }
   :global(.live) .spot {
     cursor: grab;
@@ -99,7 +104,15 @@ const count = desk.length;
       margin-left: 0;
     }
     .area {
-      --k: 0.36;
+      --k: 0.4;
+    }
+    /* A finger needs one large button more than three small ones. */
+    .spot :global(:is(.min, .max)) {
+      display: none;
+    }
+    .spot :global(button.close) {
+      width: 62px;
+      height: 40px;
     }
   }
 </style>

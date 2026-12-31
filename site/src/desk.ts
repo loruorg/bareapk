@@ -12,7 +12,7 @@ export function mountDesk(desk: HTMLElement) {
   if (!area || !count || !status || !again || !pause) return;
   const spots = [...area.querySelectorAll<HTMLElement>(".spot")].map((element) => ({ element, x: 0, y: 0 }));
   const still = matchMedia("(prefers-reduced-motion: reduce)");
-  let top = spots.length;
+  let top = 2 * spots.length;
   let open = 1;
 
   desk.classList.add("live");

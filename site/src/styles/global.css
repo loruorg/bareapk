@@ -114,6 +114,9 @@ pre {
   text-decoration: none;
   transition: transform 0.3s var(--ease);
 }
+.button[hidden] {
+  display: none;
+}
 .button:active {
   transform: scale(0.97);
 }

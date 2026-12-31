@@ -41,6 +41,25 @@ import Logo from "./Logo.astro";
     .more {
       display: none;
     }
+    .home {
+      gap: 0.45rem;
+      font-size: 1.3rem;
+    }
+    nav a {
+      padding: 0.7rem 0.6rem;
+    }
+    nav {
+      margin-right: -0.6rem;
+    }
+  }
+  @media (max-width: 22rem) {
+    nav a {
+      padding: 0.7rem 0.45rem;
+      font-size: 1rem;
+    }
+    nav {
+      margin-right: -0.45rem;
+    }
   }
   nav a:hover {
     text-decoration-color: currentcolor;

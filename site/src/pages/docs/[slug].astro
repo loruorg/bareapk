@@ -35,6 +35,11 @@ const near = [pages[at - 1], pages[at + 1]];
           {pages.map(({ id, data }) => <a href={`/docs/${id}`} aria-current={id === page.id ? "page" : undefined}>{data.title}</a>)}
         </nav>
       </details>
+      <script is:inline>
+        // Before the first picture, so that nothing jumps. A phone shows the text first.
+        document.querySelector(".menu form").hidden = false;
+        document.querySelector(".pages").open = !matchMedia("(max-width: 56rem)").matches;
+      </script>
     </div>
     <article class="text">
       <h1>{page.data.title}</h1>
@@ -261,14 +266,11 @@ const near = [pages[at - 1], pages[at + 1]];
   const form = document.querySelector<HTMLFormElement>(".menu form");
   if (form) mountSearch(form);
 
-  // A phone shows the text first. Without this script the list of pages is open.
-  const pages = document.querySelector<HTMLDetailsElement>(".pages");
-  const narrow = matchMedia("(max-width: 56rem)");
-  const fold = () => {
-    if (pages) pages.open = !narrow.matches;
-  };
-  narrow.addEventListener("change", fold);
-  fold();
+  // A wide page has no button for the list of pages.
+  matchMedia("(max-width: 56rem)").addEventListener("change", ({ matches }) => {
+    const pages = document.querySelector<HTMLDetailsElement>(".pages");
+    if (pages) pages.open = !matches;
+  });
 
   for (const pre of document.querySelectorAll<HTMLElement>("article pre")) {
     const button = document.createElement("button");

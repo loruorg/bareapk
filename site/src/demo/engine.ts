@@ -45,6 +45,11 @@ export interface Options {
   apk: URL | File;
   dark: boolean;
   onProgress(progress: Progress): void;
+  /**
+   * Comes with the first picture and with each other size, in pixels of the app. An app that turns the device gets a wide
+   * picture. The canvas keeps the shape of the picture and leaves the rest empty, or the page gives it the new shape.
+   */
+  onSize?(size: { width: number; height: number }): void;
   /** Ends a download or a start. The promise then rejects with the reason of the signal. */
   signal: AbortSignal;
 }

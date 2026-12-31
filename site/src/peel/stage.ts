@@ -24,7 +24,9 @@ export interface Stage {
   readonly still: MediaQueryList;
   /** Takes the phone off or puts it back, with motion only if the visitor wants it. */
   bare(off: boolean): void;
-  /** The scroll and the first look peel only while this is true. The demo switches it off: there the bytes do it. */
+  /** The visitor can pull the phone off. In the demo the bytes do it. */
+  open: boolean;
+  /** The first look and the scroll take the phone off by themselves, until the visitor decides. */
   alone: boolean;
 }
 
@@ -65,6 +67,8 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
   };
   const colors = () => {
     const probe = document.createElement("i");
+    // A transition would answer with the color before.
+    probe.style.transition = "none";
     element.append(probe);
     const read = (name: string) => {
       probe.style.color = `var(${name})`;
@@ -89,6 +93,7 @@ export async function mount(element: HTMLElement): Promise<Stage | undefined> {
     element,
     peel,
     still,
+    open: true,
     alone: true,
     bare(off) {
       if (!still.matches) peel.to(off ? 1 : 0);
@@ -150,7 +155,7 @@ function pull(stage: Stage, canvas: HTMLCanvasElement) {
   element.addEventListener("pointerdown", (down) => {
     if (down.button !== 0 || (down.target as Element).closest("button, a")) return;
     const what = under(down);
-    if (!what || (what === "phone" && !stage.alone)) return;
+    if (!what || (what === "phone" && !stage.open)) return;
     down.preventDefault();
     element.setPointerCapture(down.pointerId);
     element.classList.add("grabbing");
@@ -165,7 +170,7 @@ function pull(stage: Stage, canvas: HTMLCanvasElement) {
       if (what === "peel") {
         peel.drag(nowX, nowY);
         // A strong pull also takes more of the phone off.
-        if (stage.alone && !peel.done && far > 60)
+        if (stage.open && !peel.done && far > 60)
           peel.to(Math.max(peel.goal / TURNS, Math.min(1, start / TURNS + (far - 60) / 420)), 5);
         return;
       }
@@ -176,7 +181,7 @@ function pull(stage: Stage, canvas: HTMLCanvasElement) {
       element.removeEventListener("pointermove", move);
       element.classList.remove("grabbing");
       peel.release();
-      if (!stage.alone || peel.done) return;
+      if (!stage.open || peel.done) return;
       // A click takes the phone off. After a pull it goes on, or back when the pull was short.
       peel.to(far < 6 || peel.goal / TURNS > 0.42 ? 1 : PEEK);
     };

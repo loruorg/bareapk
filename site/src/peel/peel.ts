@@ -245,7 +245,7 @@ export class Peel {
     if (this.turns < TURNS - 0.0001 || this.#loose) return;
     this.turns = TURNS;
     this.#loose = true;
-    this.#rope.push(520, -520);
+    this.#rope.push(460, -120);
   }
 
   #pins(hinge: { x: number; y: number }): Pin[] {
@@ -311,23 +311,32 @@ export class Peel {
     context.beginPath();
     context.roundRect(x, y, width, height, width * CORNER);
     context.clip();
+    const at = now.x * width;
     context.beginPath();
     context.moveTo(x, y + this.#edge(0));
     if (now.x < 1) {
-      context.lineTo(x + now.x * width, y + (now.turn + now.x) * band);
-      context.lineTo(x + now.x * width, y + (now.turn - 1 + now.x) * band);
+      context.lineTo(x + at, y + (now.turn + now.x) * band);
+      context.lineTo(x + at, y + (now.turn - 1 + now.x) * band);
       context.lineTo(x + width, y + now.turn * band);
     } else context.lineTo(x + width, y + (now.turn + 1) * band);
-    context.lineTo(x + width + 9, y + height + 9);
-    context.lineTo(x - 9, y + height + 9);
-    context.lineTo(x - 9, y + this.#edge(0));
+    context.lineTo(x + width, y + height);
+    context.lineTo(x, y + height);
     context.save();
     context.clip();
     context.drawImage(strip.phone, x, y, width, height);
     context.restore();
-    // The flesh in the cut.
+    // The flesh in the cut, but not at the knife, where the strip is still one piece with the phone.
     context.strokeStyle = strip.flesh;
     context.lineWidth = 5;
+    context.beginPath();
+    if (now.x > 0) {
+      context.moveTo(x, y + now.turn * band);
+      context.lineTo(x + at, y + (now.turn + now.x) * band);
+    }
+    if (now.turn > 0 && now.x < 1) {
+      context.moveTo(x + at, y + (now.turn - 1 + now.x) * band);
+      context.lineTo(x + width, y + now.turn * band);
+    }
     if (this.turns > 0) context.stroke();
     context.restore();
   }

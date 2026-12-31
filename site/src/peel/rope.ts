@@ -5,6 +5,8 @@ const POINTS = 18;
 const NECK = 6;
 const STEP = 1 / 120;
 const GRAVITY = 2600;
+/** Fastest way up of a free coil, in pixels a second. A tight coil would jump over the whole page when it gets free. */
+const HOP = 620;
 
 export interface Room {
   floor: number;
@@ -115,7 +117,8 @@ export class Rope {
     for (const point of this.points) {
       const lies = point.y >= room.floor - 0.5;
       const x = (point.x - point.oldX) * (lies ? (wind > 0 ? 0.96 : 0.86) : 0.988);
-      const y = (point.y - point.oldY) * 0.988;
+      const free = pins.length === 0 ? -HOP * STEP : Number.NEGATIVE_INFINITY;
+      const y = Math.max(free, (point.y - point.oldY) * 0.988);
       point.oldX = point.x;
       point.oldY = point.y;
       point.x += x + wind;

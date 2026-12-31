@@ -40,7 +40,6 @@ export function mountSearch(form: HTMLFormElement) {
   if (!input || !list || !status) return;
   let parts: Promise<Part[]> | undefined;
   let chosen = -1;
-  form.hidden = false;
 
   const load = () => {
     parts ??= fetch("/docs/search.json").then((answer) => {
