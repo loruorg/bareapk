@@ -544,7 +544,9 @@ fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
         "--password-store=basic",
         "--use-mock-keychain",
         "--use-fake-ui-for-media-stream",
-        "--in-process-gpu",
+        // Every phone has WebGL. Without a graphics card, the browser draws it on the processor. Its process for graphics has
+        // a sandbox, so it must not be a part of the main one.
+        "--enable-unsafe-swiftshader",
         "--renderer-process-limit=1",
         OFF,
     ];
