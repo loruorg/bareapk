@@ -286,8 +286,27 @@ impl ActivityManager {
         id: i32,
         notification: Ref,
         flags: i32,
+        kind: i32,
     ) -> Result<(), Thrown> {
-        services(env).set_foreground(env, token, id, notification, flags)
+        services(env).set_foreground(env, token, id, notification, flags, kind)
+    }
+
+    /// The app begins again as on the day of its installation. As on a phone, that ends its process.
+    fn clear_data(&self, env: &Env, package: String) -> Result<bool, Thrown> {
+        if package != self.session.app.package() {
+            let text = format!("no permission to clear the data of {package}");
+            return Err(env.throw("java/lang/SecurityException", &text));
+        }
+        self.session.app.forget_permissions();
+        // All threads of the app stop for it, also the one that asks.
+        let (session, vm) = (self.session.clone(), env.vm().clone());
+        let work = move || {
+            if let Err(error) = session.erase(&vm) {
+                let text = format!("cannot clear the data: {}", error.message());
+                session.log_error("ActivityManager", &text);
+            }
+        };
+        Ok(std::thread::Builder::new().name("clear data".into()).spawn(work).is_ok())
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -492,6 +511,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // It hears of intents of other programs, which cannot send any here.
         .method("registerStrictModeCallback", |_: &M, _: &Env| {})
         .method("setProcessImportant", |_: &M, _: &Env| {})
+        .method("clearApplicationUserData", M::clear_data)
+        .method("getForegroundServiceType", |_: &M, env: &Env, _name: Ref, token: Ref| {
+            services(env).foreground_kind(env, token)
+        })
+        .method("setProcessStateSummary", |_: &M, _: &Env| {})
+        .method("setActivityLocusContext", |_: &M, _: &Env| {})
         .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
         .method("getLaunchedFromPackage", |m: &M, _: &Env| m.session.app.package().to_owned())
         .build(env)

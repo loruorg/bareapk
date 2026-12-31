@@ -42,6 +42,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isHeadlessSystemUserMode", |_: &(), _: &Env| false)
         .method("getUserRestrictions", empty)
         .method("getApplicationRestrictions", empty)
+        .method("getApplicationRestrictionsForUser", empty)
+        .method("isAdminUser", |_: &(), _: &Env| true)
         .method("hasUserRestriction", |_: &(), _: &Env| false)
         .build(env)
 }

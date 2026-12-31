@@ -15,6 +15,38 @@ fn never(_: &(), _: &Env) -> bool {
 /// `StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED`.
 const TILE_ALREADY_ADDED: i32 = 1;
 
+/// `UsageStatsManager.STANDBY_BUCKET_ACTIVE`: a person uses the app.
+const ACTIVE_BUCKET: i32 = 10;
+const NO_WALLPAPER: i32 = -1;
+
+/// The size that a wallpaper would need to fill the screen in each orientation.
+fn long_side(env: &Env) -> i32 {
+    let (width, height) = crate::session::session(env).device.state().size();
+    width.max(height) as i32
+}
+
+/// `PersistableBundle` with the values of the platform for a carrier that says nothing.
+fn usual_carrier(env: &Env) -> Result<Ref, Thrown> {
+    let class = "android/telephony/CarrierConfigManager";
+    env.call_static(class, "getDefaultConfig", "()Landroid/os/PersistableBundle;", ())
+}
+
+/// A `PersistableBundle` with only these keys of another one.
+fn some_of(env: &Env, all: Ref, keys: Ref) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/os/PersistableBundle", "()V", ())?;
+    for key in java::strings(env, keys)? {
+        let key = env.new_string(&key)?;
+        let value: Ref = env.call(all, "get", "(Ljava/lang/String;)Ljava/lang/Object;", (key,))?;
+        if !value.is_null() {
+            env.call::<()>(out, "putObject", "(Ljava/lang/String;Ljava/lang/Object;)V", (key, value))?;
+        }
+    }
+    Ok(out)
+}
+
+/// `GameManager.GAME_MODE_STANDARD`.
+const STANDARD_GAME: i32 = 1;
+
 /// Nothing here knows what a text means. A view waits for the answer after each long press, so it gets this one at once.
 fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Result<(), Thrown> {
     if callback.is_null() { Ok(()) } else { env.call(callback, "onFailure", "()V", ()) }
@@ -43,7 +75,11 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("onCreateTextClassificationSession", no)
             .method("onDestroyTextClassificationSession", no),
         "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
-        "game" => service.method("isAngleEnabled", never).method("notifyGraphicsEnvironmentSetup", no),
+        "game" => service
+            .method("isAngleEnabled", never)
+            .method("notifyGraphicsEnvironmentSetup", no)
+            .method("getGameMode", |_: &(), _: &Env| STANDARD_GAME)
+            .method("setGameState", no),
         "textservices" => service
             .method("getCurrentSpellChecker", nothing)
             .method("getCurrentSpellCheckerSubtype", nothing)
@@ -79,8 +115,26 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getServiceStateForSubscriber", nothing)
             .method("getSignalStrength", nothing)
             .method("hasIccCard", never)
+            // The numbers that work without a card.
+            .method("isEmergencyNumber", |_: &(), _: &Env, number: String| {
+                matches!(number.as_str(), "112" | "911")
+            })
             .method("isUserDataEnabled", never)
             .method("isDataEnabled", never),
+        // A device without a card has the usual values.
+        "carrier_config" => service
+            .method("getConfigForSubIdWithFeature", |_: &(), env: &Env| usual_carrier(env))
+            .method(
+                "getConfigSubsetForSubIdWithFeature",
+                |_: &(), env: &Env, _card: i32, _package: Ref, _feature: Ref, keys: Ref| {
+                    some_of(env, usual_carrier(env)?, keys)
+                },
+            )
+            .method("getDefaultCarrierServicePackageName", |_: &(), _: &Env| ""),
+        "usagestats" => service
+            .method("getAppStandbyBucket", |_: &(), _: &Env| ACTIVE_BUCKET)
+            .method("isAppInactive", never)
+            .method("isAppStandbyEnabled", never),
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
@@ -110,6 +164,11 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("hasEnrolledFingerprintsDeprecated", never),
         "wallpaper" => service
             .method("isWallpaperSupported", never)
+            .method("getWidthHint", |_: &(), env: &Env| long_side(env))
+            .method("getHeightHint", |_: &(), env: &Env| long_side(env))
+            .method("getWallpaperIdForUser", |_: &(), _: &Env| NO_WALLPAPER)
+            .method("setDimensionHints", no)
+            .method("setDisplayPadding", no)
             .method("isSetWallpaperAllowed", never)
             .method("getWallpaperInfo", nothing)
             .method("getWallpaperInfoWithFlags", nothing)
@@ -179,15 +238,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getCameraVendorTagDescriptor", nothing)
             .method("getCameraVendorTagCache", nothing)
             .method("notifyDisplayConfigurationChange", no),
-        "media_router" => service
-            .method("registerClientAsUser", no)
-            .method("unregisterClient", no)
-            .method("registerClientGroupId", no)
-            .method("getState", nothing)
-            .method("setDiscoveryRequest", no)
-            .method("setSelectedRoute", no)
-            .method("isPlaybackActive", never)
-            .method("getSystemRoutes", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
         _ => service,
     }
 }

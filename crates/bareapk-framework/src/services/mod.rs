@@ -33,6 +33,7 @@ mod launcher;
 pub(crate) mod listeners;
 pub(crate) mod locale;
 pub(crate) mod location;
+mod media_router;
 mod media_session;
 mod names;
 mod needs;

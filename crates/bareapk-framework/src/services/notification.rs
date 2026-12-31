@@ -475,6 +475,18 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getNotificationChannel", |m: &M, env: &Env, _: Ref, _: i32, _: Ref, id: Option<String>| {
             m.all.channels.get(env, id)
         })
+        // A channel for one conversation exists only when the app has made it, and the one for all stands for it.
+        .method(
+            "getConversationNotificationChannel",
+            |m: &M,
+             env: &Env,
+             _package: Ref,
+             _user: i32,
+             _target: Ref,
+             id: Option<String>,
+             _parent: bool,
+             _talk: Ref| m.all.channels.get(env, id),
+        )
         .method("getNotificationChannels", |m: &M, env: &Env| m.all.channels.list(env))
         .method("getNotificationChannelGroup", |m: &M, env: &Env, _: Ref, id: Option<String>| {
             m.all.channels.get_group(env, id)
