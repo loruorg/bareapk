@@ -66,7 +66,7 @@ fn volume_infos(_: &(), env: &Env) -> Result<Ref, Thrown> {
 fn free_bytes(env: &Env) -> i64 {
     // A host that does not tell it has no limit that the app would hear of.
     let Ok(facts) = env.vm().os().statfs("/data") else { return i64::MAX };
-    (facts.bavail.saturating_mul(facts.bsize)).min(i64::MAX as u64) as i64
+    facts.bavail.saturating_mul(facts.bsize).min(i64::MAX as u64) as i64
 }
 
 /// Makes the folders that an app may have on the shared volume.
