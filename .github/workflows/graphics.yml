@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: graphics-${{ github.ref }}
+  # Each run on main has its own group, so a newer push never cancels it.
+  group: graphics-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:

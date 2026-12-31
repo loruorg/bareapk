@@ -13,6 +13,7 @@ keywords = ["android", "linux", "syscalls", "vfs", "emulation"]
 categories = ["emulators", "os"]
 
 [dependencies]
+bareapk-mem.workspace = true
 parking_lot.workspace = true
 polling.workspace = true
 socket2.workspace = true
