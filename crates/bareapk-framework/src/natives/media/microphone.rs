@@ -50,7 +50,7 @@ pub(crate) fn is_muted(vm: &Vm) -> bool {
 
 /// True when the app has the permission for the microphone.
 pub(crate) fn is_allowed(vm: &Vm) -> bool {
-    session::of(vm).is_some_and(|s| s.app.has_permission(PERMISSION))
+    session::of(vm).is_some_and(|s| s.may(PERMISSION))
 }
 
 impl Microphone {

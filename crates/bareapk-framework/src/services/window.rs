@@ -9,8 +9,8 @@ use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
-use super::Context;
 use super::activity::sleep;
+use super::{Context, accessibility};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -19,12 +19,14 @@ use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::screen::{self, Shown};
 use crate::session::Session;
+use crate::timeline::Part;
 use focus::Front;
 pub(crate) use focus::Touched;
 
 const SESSION: &str = "android/view/IWindowSession";
-/// Results of `addToDisplay`: the app is visible and the device has a touch screen.
-const ADDED: i32 = 0x1 | 0x2;
+/// Results of `addToDisplay`: `ADD_FLAG_IN_TOUCH_MODE` and `ADD_FLAG_APP_VISIBLE`.
+const IN_TOUCH_MODE: i32 = 0x1;
+const APP_VISIBLE: i32 = 0x2;
 /// `RELAYOUT_RES_FIRST_TIME` and `RELAYOUT_RES_SURFACE_CHANGED`.
 const FIRST_TIME: i32 = 0x1;
 const SURFACE_CHANGED: i32 = 0x2;
@@ -78,6 +80,8 @@ struct Window {
     in_front: bool,
     requested_types: i32,
     has_surface: bool,
+    /// The app has drawn its first picture on the surface.
+    is_drawn: bool,
     /// `IWindowId`, once the app has asked for it.
     id: Option<Arc<Global>>,
 }
@@ -106,6 +110,17 @@ impl Style {
     }
 }
 
+/// A window that a person sees.
+pub(crate) struct Seen {
+    /// `IWindow`.
+    pub window: Ref,
+    /// `WindowManager.LayoutParams`.
+    pub params: Ref,
+    /// Left, top, right and bottom on the screen.
+    pub frame: Frame,
+    pub focused: bool,
+}
+
 #[derive(Default)]
 struct Slot(std::sync::OnceLock<Arc<Windows>>);
 
@@ -123,6 +138,8 @@ pub(crate) struct Windows {
     away: AtomicBool,
     /// A visible window wants the screen to stay on.
     awake: AtomicBool,
+    /// The user works with keys. Views show which one of them has the focus then.
+    by_keys: AtomicBool,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -136,6 +153,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             left: AtomicBool::new(false),
             away: AtomicBool::new(false),
             awake: AtomicBool::new(false),
+            by_keys: AtomicBool::new(false),
         })
     };
     slot.0.get_or_init(make).clone()
@@ -226,6 +244,7 @@ impl Windows {
         attached: Ref,
         scale: Ref,
     ) -> Result<i32, Thrown> {
+        self.session.timeline.end(Part::Activity);
         let state = self.session.device.state();
         fill_insets(env, &state, requested_types, insets)?;
         let way = if channel.is_null() {
@@ -261,6 +280,7 @@ impl Windows {
             in_front: false,
             requested_types,
             has_surface: false,
+            is_drawn: false,
             id: None,
         };
         let mut list = self.list.lock();
@@ -272,7 +292,7 @@ impl Windows {
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
         list.insert(at, new);
-        Ok(ADDED)
+        Ok(APP_VISIBLE | if self.is_touched() { IN_TOUCH_MODE } else { 0 })
     }
 
     fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Result<R, Thrown> {
@@ -306,6 +326,7 @@ impl Windows {
         _controls: Ref,
         _extra: Ref,
     ) -> Result<i32, Thrown> {
+        self.session.timeline.end(Part::Measure);
         let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
         let (layer, first, types, params) = self.with(env, window, |w| {
@@ -316,6 +337,7 @@ impl Windows {
             w.visible = visible;
             let first = visible && !w.has_surface;
             w.has_surface = visible;
+            w.is_drawn &= visible && !first;
             // Without parameters, those from before still hold.
             (w.layer.clone(), first, w.requested_types, w.params.clone())
         })?;
@@ -469,6 +491,46 @@ impl Windows {
         if self.awake.swap(awake, Ordering::Relaxed) != awake {
             self.session.host.event(Event::KeepAwake { on: awake });
         }
+        if let Some(services) = accessibility::of(env.vm()) {
+            // The window is on the screen, whatever a service makes of it.
+            env.ignore(services.windows_changed(env));
+        }
+    }
+
+    /// The app has drawn a window for the first time, or after a change.
+    fn finish_drawing(&self, env: &Env, window: Ref, transaction: Ref) -> Result<(), Thrown> {
+        let (is_first, activity) = self.with(env, window, |w| {
+            let is_first = !std::mem::replace(&mut w.is_drawn, w.has_surface);
+            (is_first, (w.kind == BASE).then(|| w.token.get(env)))
+        })?;
+        // Changes that the window wanted to come together with its picture.
+        if !transaction.is_null() {
+            env.call::<()>(transaction, "apply", "()V", ())?;
+        }
+        if is_first && let Some(services) = accessibility::of(env.vm()) {
+            env.ignore(services.windows_changed(env));
+        }
+        match activity {
+            Some(token) if is_first => super::activity::stack(env).entered(env, token),
+            _ => Ok(()),
+        }
+    }
+
+    /// The windows that a person sees, the highest first. One without transparent parts that fills the screen hides all
+    /// below it. The views of a window without a picture could not say yet what is in it.
+    pub fn seen(&self, env: &Env) -> Result<Vec<Seen>, Thrown> {
+        let (width, height) = self.session.device.state().size();
+        let mut out = Vec::new();
+        for w in self.list.lock().iter().rev().filter(|w| w.visible && w.is_drawn) {
+            let params = w.params.get(env);
+            out.push(Seen { window: w.object.get(env), params, frame: w.frame, focused: w.focused });
+            let (left, top, right, bottom) = w.frame;
+            let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
+            if fills && OPAQUE.contains(&env.field::<i32>(params, "format")?) {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// What the bars of the system look like: the window with the focus says which are there, and the one that fills the
@@ -618,9 +680,8 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
                 },
             )
             .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
-            .method("finishDrawing", |_: &W, env: &Env, _window: Ref, transaction: Ref| {
-                // Changes that the window wanted to come together with its picture.
-                if transaction.is_null() { Ok(()) } else { env.call(transaction, "apply", "()V", ()) }
+            .method("finishDrawing", |w: &W, env: &Env, window: Ref, transaction: Ref| {
+                w.finish_drawing(env, window, transaction)
             })
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
@@ -643,6 +704,8 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
 struct Manager {
     windows: Arc<Windows>,
     session: Mutex<Option<Arc<Global>>>,
+    /// The app has switched the lock screen off.
+    unlocked: AtomicBool,
 }
 
 impl Manager {
@@ -675,11 +738,30 @@ impl Manager {
     fn configuration(&self, env: &Env) -> Result<Ref, Thrown> {
         self.windows.session.device.configuration(env)
     }
+
+    /// The device has no lock screen, so this only changes the answer of [`Self::exit_keyguard`].
+    fn set_keyguard(&self, env: &Env, off: bool) -> Result<(), Thrown> {
+        if !self.windows.session.may("android.permission.DISABLE_KEYGUARD") {
+            return Err(env.throw("java/lang/SecurityException", "Requires DISABLE_KEYGUARD permission"));
+        }
+        self.unlocked.store(off, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Only an app that has switched the lock screen off may leave it for good.
+    fn exit_keyguard(&self, env: &Env, callback: Ref) -> Result<(), Thrown> {
+        let was_off = self.unlocked.swap(false, Ordering::Relaxed);
+        if callback.is_null() {
+            Ok(())
+        } else {
+            env.call(callback, "onKeyguardExitResult", "(Z)V", (was_off,))
+        }
+    }
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
-    let value = M { windows: windows(env), session: Mutex::default() };
+    let value = M { windows: windows(env), session: Mutex::default(), unlocked: AtomicBool::new(false) };
     let density = |m: &M, _: &Env| m.state().display.density as i32;
     context
         .service(value)
@@ -708,10 +790,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
-        .method("isInTouchMode", |_: &M, _: &Env| true)
-        // Only the system and tests of a device can change it.
-        .method("setInTouchMode", |_: &M, _: &Env| {})
-        .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
+        .method("disableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, true))
+        .method("reenableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, false))
+        .method("exitKeyguardSecurely", M::exit_keyguard)
+        // It never locks, so there is nothing to tell.
+        .method("addKeyguardLockedStateListener", |_: &M, _: &Env| {})
+        .method("removeKeyguardLockedStateListener", |_: &M, _: &Env| {})
+        .method("isInTouchMode", |m: &M, _: &Env| m.windows.is_touched())
+        .method("setInTouchMode", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
+        .method("setInTouchModeOnAllDisplays", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
+        // Windows do not move in, and input knows each change of their list at once.
+        .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         // The screen has no blur behind windows.

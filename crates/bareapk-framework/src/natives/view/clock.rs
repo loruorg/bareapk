@@ -1,7 +1,7 @@
 //! `DisplayEventReceiver`: tells an app when to draw its next frame.
 //!
-//! The ticks are the refreshes of the host's screen when the host says them, else they lie on a grid from the start of the
-//! runtime. The thread of the clock sleeps while nobody asks for a tick.
+//! The ticks are the refreshes of the host's screen when the host says them. Else they have the distance of the display's
+//! refresh rate while somebody draws. The thread of the clock sleeps while nobody asks for a tick.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -37,7 +37,7 @@ struct Clock {
     session: Option<Arc<Session>>,
     /// Nanoseconds between two frames.
     interval: AtomicI64,
-    /// The last tick.
+    /// Time of the last tick.
     last: AtomicI64,
     waiting: Mutex<Waiting>,
     asked: Condvar,
@@ -84,34 +84,51 @@ impl Clock {
 
     /// The time of the next tick.
     fn next(&self) -> i64 {
-        let now = self.os.monotonic_nanos();
+        let (now, last) = (self.os.monotonic_nanos(), self.last.load(Ordering::Relaxed));
         let Some(beat) = self.session.as_ref().and_then(|s| s.host.beat()) else {
-            let interval = self.interval.load(Ordering::Relaxed);
-            return (now / interval + 1) * interval;
+            // Nobody waits for a beat while the screen stands still. The first frame after that starts a new beat at once.
+            return (last + self.interval.load(Ordering::Relaxed)).max(now);
         };
         let interval = beat.interval.as_nanos() as i64;
         self.interval.store(interval, Ordering::Relaxed);
         let tick = now + beat.until.as_nanos() as i64;
         // Small errors of both clocks must not make two ticks from one refresh.
-        if tick - self.last.load(Ordering::Relaxed) < interval / 2 { tick + interval } else { tick }
+        if tick - last < interval / 2 { tick + interval } else { tick }
+    }
+
+    /// Sleeps until the next tick that somebody waits for, and gives its time. None at the end of the session.
+    fn sleep(&self) -> Option<i64> {
+        let mut waiting = self.waiting.lock();
+        loop {
+            if waiting.ended {
+                return None;
+            }
+            if waiting.receivers.is_empty() && waiting.calls.is_empty() {
+                self.asked.wait(&mut waiting);
+                continue;
+            }
+            let next = self.next();
+            let first = waiting.calls.iter().map(|(after, ..)| *after).min();
+            // Whoever draws wants the next one. A call can be for a later time.
+            let tick = if waiting.receivers.is_empty() { first.map_or(next, |f| f.max(next)) } else { next };
+            let (left, interval) = (tick - self.os.monotonic_nanos(), self.interval.load(Ordering::Relaxed));
+            if left > interval {
+                // A sleep is more exact, but it hears of nothing new.
+                self.asked.wait_for(&mut waiting, Duration::from_nanos((left - interval) as u64));
+                continue;
+            }
+            drop(waiting);
+            if left > 0 {
+                std::thread::sleep(Duration::from_nanos(left as u64));
+            }
+            self.last.store(tick, Ordering::Relaxed);
+            return Some(tick);
+        }
     }
 
     fn run(&self) {
         let mut frame = 0;
-        loop {
-            {
-                let mut waiting = self.waiting.lock();
-                while waiting.receivers.is_empty() && waiting.calls.is_empty() && !waiting.ended {
-                    self.asked.wait(&mut waiting);
-                }
-                if waiting.ended {
-                    return;
-                }
-            }
-            let tick = self.next();
-            let wait = tick - self.os.monotonic_nanos();
-            std::thread::sleep(Duration::from_nanos(wait.max(0) as u64));
-            self.last.store(tick, Ordering::Relaxed);
+        while let Some(tick) = self.sleep() {
             let interval = self.interval.load(Ordering::Relaxed);
             frame += 1;
             let (due, calls) = {
@@ -226,8 +243,9 @@ fn schedule(_: &Env, handle: Peer<Handle>) {
 fn latest(env: &Env, handle: Peer<Handle>) -> Result<Ref, Thrown> {
     let clock = &handle.0.clock;
     let interval = clock.interval.load(Ordering::Relaxed);
-    let last = clock.last.load(Ordering::Relaxed);
-    let time = last + (clock.os.monotonic_nanos() - last) / interval * interval;
+    // The beat goes on for those who ask, also when nobody heard it.
+    let now = clock.os.monotonic_nanos();
+    let time = now - (now - clock.last.load(Ordering::Relaxed)).max(0) % interval;
     let out = env.new_object("android/view/DisplayEventReceiver$VsyncEventData", "()V", ())?;
     fill(env, out, time, interval, 0)?;
     Ok(out)

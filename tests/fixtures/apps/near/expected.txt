@@ -1,0 +1,7 @@
+Near: registered true
+Near: search _bareapktest._tcp
+Near: found _bareapktest._tcp.
+Near: resolved true ._bareapktest._tcp port 4711 true blue
+Near: taken back
+Near: lost
+Near: stopped _bareapktest._tcp

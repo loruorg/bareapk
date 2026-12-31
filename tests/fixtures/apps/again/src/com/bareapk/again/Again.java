@@ -21,9 +21,19 @@ public class Again extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if ("install".equals(getIntent().getAction()) || "break".equals(getIntent().getAction())) {
-            install("break".equals(getIntent().getAction()));
-            return;
+        String action = String.valueOf(getIntent().getAction());
+        switch (action) {
+            case "break":
+                install(null);
+                return;
+            case "install":
+                install(getPackageCodePath());
+                return;
+            case "other":
+                install("/system/framework/framework-res.apk");
+                return;
+            default:
+                break;
         }
         SharedPreferences kept = getPreferences(MODE_PRIVATE);
         if (kept.getBoolean("done", false)) {
@@ -45,8 +55,8 @@ public class Again extends Activity {
         }
     }
 
-    /** Installs the app itself once more, as one that brings its own updates. */
-    private void install(boolean broken) {
+    /** Installs an APK, or a file that is none. */
+    private void install(String file) {
         registerReceiver(new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -63,9 +73,8 @@ public class Again extends Activity {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams wish =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        wish.setAppPackageName(getPackageName());
         try (PackageInstaller.Session session = installer.openSession(installer.createSession(wish))) {
-            byte[] apk = broken ? new byte[100] : Files.readAllBytes(Paths.get(getPackageCodePath()));
+            byte[] apk = file == null ? new byte[100] : Files.readAllBytes(Paths.get(file));
             try (OutputStream out = session.openWrite("base.apk", 0, apk.length)) {
                 out.write(apk);
                 session.fsync(out);

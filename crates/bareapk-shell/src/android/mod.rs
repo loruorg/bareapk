@@ -5,6 +5,7 @@ mod content;
 mod dumpsys;
 mod input;
 mod install;
+mod instrument;
 mod intent;
 mod logcat;
 mod pm;

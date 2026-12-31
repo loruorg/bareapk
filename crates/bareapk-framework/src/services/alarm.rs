@@ -105,7 +105,7 @@ fn alarms(env: &Env) -> Arc<Alarms> {
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
-/// The longest sleep. The clock of the wall can be set in the meantime.
+/// The longest sleep before an alarm by the clock of the wall, which can be set in the meantime.
 const MOST_SLEEP: i64 = 60_000;
 
 impl Alarms {
@@ -122,9 +122,15 @@ impl Alarms {
             let left = |a: &Alarm| a.time - Self::now(&vm, a.wall);
             let due: Vec<Alarm> = list.alarms.iter().filter(|a| left(a) <= 0).cloned().collect();
             if due.is_empty() {
-                let sleep = list.alarms.iter().map(left).min().unwrap_or(MOST_SLEEP).clamp(1, MOST_SLEEP);
+                let next = list.alarms.iter().map(|a| (left(a), a.wall)).min();
                 drop(vm);
-                self.changed.wait_for(&mut list, Duration::from_millis(sleep as u64));
+                match next {
+                    None => self.changed.wait(&mut list),
+                    Some((left, wall)) => {
+                        let sleep = if wall { left.min(MOST_SLEEP) } else { left };
+                        self.changed.wait_for(&mut list, Duration::from_millis(sleep.max(1) as u64));
+                    }
+                }
                 continue;
             }
             for alarm in &due {

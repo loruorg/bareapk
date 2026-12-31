@@ -1,9 +1,10 @@
 //! Themes, and the attributes of a view: from its XML, its style, the default style and the theme, in this order.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use super::hash::IdHasher;
 use super::manager::{AssetManager, Bag, Cookie, Selected, is_id};
 use super::value::{EMPTY, Value, kind};
 use super::xml::Parser;
@@ -47,7 +48,7 @@ fn is_undefined(value: Value) -> bool {
 /// The values of a theme. An app has a theme for each context, and most of them are equal, so they share their values.
 fn share(entries: Vec<ThemeEntry>) -> Arc<[ThemeEntry]> {
     static KNOWN: Mutex<Vec<(u64, Weak<[ThemeEntry]>)>> = Mutex::new(Vec::new());
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = IdHasher::default();
     entries.hash(&mut hasher);
     let hash = hasher.finish();
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);

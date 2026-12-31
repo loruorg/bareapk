@@ -4,6 +4,7 @@ mod apk_assets;
 mod chunk;
 pub mod config;
 mod dynamic;
+mod hash;
 mod manager;
 mod pool;
 mod table;

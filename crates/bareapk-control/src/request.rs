@@ -89,6 +89,14 @@ pub enum Request {
     Stats,
     /// What the memory is used for.
     Memory,
+    /// Answers [`Event::InstallApp`](crate::Event::InstallApp).
+    InstallAnswer {
+        /// Number of the question.
+        number: u32,
+        /// Why the other app is not installed. Without it, it is.
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// One finger.
     Pointer {
         /// Down, move, up or cancel.
@@ -168,6 +176,9 @@ pub enum Request {
     Icon {
         /// Width and height in pixels.
         size: u32,
+        /// The ID of a shortcut, for its icon. One without an icon has that of the app.
+        #[serde(default)]
+        shortcut: Option<String>,
     },
     /// The present picture. The reply has PNG bytes as its payload, or RGBA pixels.
     Screenshot {
@@ -276,6 +287,13 @@ pub enum Request {
         /// Its tag, when it has one.
         #[serde(default)]
         tag: Option<String>,
+    },
+    /// What the app offers to open from outside, as a phone shows it when a person presses the icon of the app.
+    Shortcuts,
+    /// Opens a shortcut.
+    OpenShortcut {
+        /// Its ID.
+        id: String,
     },
     /// Runs a line in the shell of the device.
     Shell {
@@ -421,7 +439,7 @@ pub struct OpenPort {
 }
 
 /// What a session uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[allow(missing_docs)]
 pub struct Stats {
     /// Memory of the process that only it uses, in bytes.
@@ -437,6 +455,22 @@ pub struct Stats {
     /// Frames that came too late.
     pub janky_frames: u64,
     pub threads: u32,
+    /// The parts of the start until the first picture, in their order.
+    #[serde(default)]
+    pub start: Vec<StartPart>,
+}
+
+/// A part of the start of an app.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct StartPart {
+    pub name: String,
+    /// How long it took, in milliseconds.
+    pub ms: f64,
+    /// Processor time of all threads in that time, in milliseconds.
+    pub cpu_ms: f64,
+    /// How often a page of memory was not there when a thread touched it.
+    pub page_faults: u64,
 }
 
 /// The memory of a session by purpose. All numbers are bytes.
@@ -509,6 +543,17 @@ pub struct NotificationInfo {
     pub ongoing: bool,
 }
 
+/// A shortcut of an app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutInfo {
+    /// Names it in requests.
+    pub id: String,
+    /// Its name.
+    pub label: String,
+    /// A longer name, for a place with more room.
+    pub long_label: Option<String>,
+}
+
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "reply")]
@@ -548,6 +593,11 @@ pub enum Reply {
     Notifications {
         /// Newest first.
         items: Vec<NotificationInfo>,
+    },
+    /// Answer to [`Request::Shortcuts`].
+    Shortcuts {
+        /// In the order in which a person sees them.
+        items: Vec<ShortcutInfo>,
     },
     /// Answer to [`Request::Shell`].
     Shell {

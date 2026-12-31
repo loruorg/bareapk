@@ -123,8 +123,58 @@ unsafe fn compare_texts(a: usize, b: usize, most: usize) -> i32 {
     0
 }
 
+/// A function with its arguments in registers, for guests whose addresses are those of this program.
+pub type Entry = unsafe extern "C" fn(u64, u64, u64) -> u64;
+
+impl Function {
+    /// The function alone. Whoever calls it guards against a fault, and what it writes must be memory of the guest.
+    pub fn entry(self) -> Entry {
+        macro_rules! entries {
+            ($($name:ident)*) => {
+                match self {
+                    $(Function::$name => {
+                        unsafe extern "C" fn run(x: u64, y: u64, n: u64) -> u64 {
+                            // SAFETY: as the caller of `entry` promises.
+                            unsafe { call(Function::$name, [x, y, n]) }
+                        }
+                        run
+                    })*
+                }
+            };
+        }
+        entries! {
+            Move Fill Compare Find FindLast Length LengthUpTo CompareTexts CompareTextsUpTo FindInText CopyText
+        }
+    }
+}
+
+/// The first place of a byte in a range, or zero.
+///
+/// # Safety
+/// As for [`search`].
+#[inline(always)]
+unsafe fn find(x: usize, byte: u8, n: usize) -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    let end = x.saturating_add(n);
+    // The last part of the range ends the search too.
+    let last = (end - 1) & !(PART - 1);
+    let mut part = x & !(PART - 1);
+    // SAFETY: each part begins at a multiple of its size, so it lies in one page, and the range has some of its bytes.
+    let look = |part: usize| bits(unsafe { &*(part as *const [u8; PART]) }, |b| b == byte);
+    let mut found = look(part) >> (x - part) << (x - part);
+    while found == 0 && part < last {
+        part += PART;
+        found = look(part);
+    }
+    let at = part + found.trailing_zeros() as usize;
+    if found != 0 && at < end { at as u64 } else { 0 }
+}
+
 /// # Safety
 /// The caller guards against a fault. What the function writes must be memory of the guest.
+#[inline(always)]
 unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
     let [x, y, n] = a.map(|v| v as usize);
     // SAFETY: as the caller promises, and as the C library demands of its callers.
@@ -161,29 +211,13 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
                 }
                 0
             }
-            Function::Find => {
-                if n == 0 {
-                    return 0;
-                }
-                let (byte, end) = (y as u8, x.saturating_add(n));
-                // The last part of the range ends the search too.
-                let last = (end - 1) & !(PART - 1);
-                let mut part = x & !(PART - 1);
-                let mut found =
-                    bits(&*(part as *const [u8; PART]), |b| b == byte) >> (x - part) << (x - part);
-                while found == 0 && part < last {
-                    part += PART;
-                    found = bits(&*(part as *const [u8; PART]), |b| b == byte);
-                }
-                let at = part + found.trailing_zeros() as usize;
-                if found != 0 && at < end { at as u64 } else { 0 }
-            }
+            Function::Find => find(x, y as u8, n),
             Function::FindLast => {
                 let byte = y as u8;
                 (0..n).rev().find(|i| *((x + i) as *const u8) == byte).map_or(0, |i| (x + i) as u64)
             }
             Function::Length => length(x) as u64,
-            Function::LengthUpTo => match call(Function::Find, [x as u64, 0, y as u64]) {
+            Function::LengthUpTo => match find(x, 0, y) {
                 0 => y as u64,
                 at => at - x as u64,
             },

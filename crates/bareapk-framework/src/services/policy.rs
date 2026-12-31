@@ -57,7 +57,7 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
 pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let session = context.session.clone();
     let check = move |_: &(), _: &Env, name: Option<String>| {
-        if name.is_some_and(|n| session.app.has_permission(&n)) { GRANTED } else { DENIED }
+        if name.is_some_and(|n| session.may(&n)) { GRANTED } else { DENIED }
     };
     context
         .service(())
@@ -67,20 +67,27 @@ pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Th
         .build(env)
 }
 
-/// The serial number, which only programs of the system get. Old apps with a permission for the phone get a word without one.
-pub(super) fn identifiers(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let session = context.session.clone();
-    let serial = move |_: &(), env: &Env| {
-        let app = &session.app;
-        if app.manifest.target_sdk < 29 && app.has_permission("android.permission.READ_PHONE_STATE") {
-            return env.new_string("unknown");
-        }
-        let uid = env.vm().os().getuid();
-        let text =
-            format!("getSerial: The user {uid} does not meet the requirements to access device identifiers.");
-        Err(env.throw("java/lang/SecurityException", &text))
-    };
-    context.service(()).method("getSerial", serial.clone()).method("getSerialForPackage", serial).build(env)
+/// `Build.getSerial`: no app gets the number of the device. Old apps that may read the state of the phone hear that it is
+/// unknown, and all others hear why they may not ask.
+fn serial_number(session: &Session, env: &Env) -> Result<&'static str, Thrown> {
+    const Q: i32 = 29;
+    let is_old = session.app.manifest.target_sdk < Q;
+    if is_old && session.may("android.permission.READ_PHONE_STATE") {
+        return Ok("unknown");
+    }
+    let user = env.vm().os().getuid();
+    let text =
+        format!("getSerial: The user {user} does not meet the requirements to access device identifiers.");
+    Err(env.throw("java/lang/SecurityException", &text))
+}
+
+pub(super) fn serial_numbers(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    type S = Arc<Session>;
+    context
+        .service(context.session.clone())
+        .method("getSerial", |s: &S, env: &Env| serial_number(s, env))
+        .method("getSerialForPackage", |s: &S, env: &Env| serial_number(s, env))
+        .build(env)
 }
 
 fn noted(env: &Env, op: i32, package: Ref) -> Result<Ref, Thrown> {
@@ -119,7 +126,7 @@ pub(super) fn app_ops(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn platform_compat(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let off: HashSet<i64> = super::activity::disabled_changes(context.session).into_iter().collect();
+    let off: HashSet<i64> = context.session.disabled_changes().iter().copied().collect();
     let is_on = |off: &HashSet<i64>, _: &Env, change: i64| !off.contains(&change);
     context
         .service(off)

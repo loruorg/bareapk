@@ -1,5 +1,5 @@
 //! A session whose process is replaced: an app that ends its process while an activity of another process waits, and an update
-//! of the app. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
+//! of the app, and its tests. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock, Weak};
@@ -15,9 +15,10 @@ use parking_lot::{Condvar, Mutex};
 
 use super::shell::run_command;
 use super::{Runtime, Settings};
-use crate::launch::{Begin, Waiting};
+use crate::instrument::Tests;
+use crate::launch::{Begin, Cause};
 use crate::services::activity;
-use crate::session::{Session, Update, Updater};
+use crate::session::{Prepared, Session, Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
 const MOST: usize = 6;
@@ -125,14 +126,46 @@ impl App {
     pub(super) fn update(&self, apks: Vec<std::path::PathBuf>) -> Result<(), String> {
         let old = self.runtime();
         // The activity that the session was started with can be gone.
-        let options = SessionOptions { apks, activity: None, ..old.session.options.clone() };
-        if old.session.has_ended() || !self.keeper.replace(&old, options, None) {
+        let options = SessionOptions { apks, activity: None, shortcut: None, ..old.session.options.clone() };
+        if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Update) {
             return Err("INSTALL_FAILED_INTERNAL_ERROR: the app is not running".into());
         }
         if self.runtime().session.has_ended() {
             Err("INSTALL_FAILED_INTERNAL_ERROR: the new version does not start".into())
         } else {
             Ok(())
+        }
+    }
+}
+
+impl App {
+    /// Ends the process and starts one with tests, which tell `tests` what they do.
+    pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
+        let old = self.runtime();
+        let options = old.session.options.clone();
+        if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Tests(tests)) {
+            return Err("the app is not running".into());
+        }
+        Ok(())
+    }
+
+    /// Ends the process of a session and starts the app as from the home screen. If another process is on its way already, that
+    /// one is enough.
+    pub(super) fn restart(&self, own: &Session) -> Result<(), String> {
+        let old = {
+            let now = self.keeper.now.lock();
+            let now = now.as_ref().ok_or("the app has not started yet")?;
+            if now.starting || !std::ptr::eq(&*now.runtime.session, own) {
+                return Ok(());
+            }
+            now.runtime.clone()
+        };
+        let options = SessionOptions { activity: None, shortcut: None, ..old.session.options.clone() };
+        // It says no only when another call was faster, or when the host has no thread left.
+        if self.keeper.replace(&old, options, Cause::Restart) || self.keeper.is_starting() {
+            Ok(())
+        } else {
+            Err("the host refuses a thread for the new process".into())
         }
     }
 }
@@ -170,7 +203,7 @@ impl Keeper {
             }
             now.starts.push(Instant::now());
         }
-        self.replace(old, old.session.options.clone(), Some(waiting))
+        self.replace(old, old.session.options.clone(), Cause::Activity(waiting))
     }
 
     fn is_starting(&self) -> bool {
@@ -178,12 +211,7 @@ impl Keeper {
     }
 
     /// Lets another runtime take the place of one. Gives false if one is being replaced already.
-    fn replace(
-        self: &Arc<Self>,
-        old: &Runtime,
-        mut options: SessionOptions,
-        waiting: Option<Waiting>,
-    ) -> bool {
+    fn replace(self: &Arc<Self>, old: &Runtime, mut options: SessionOptions, cause: Cause) -> bool {
         let set = |starting: bool| {
             self.now.lock().as_mut().map(|now| std::mem::replace(&mut now.starting, starting))
         };
@@ -198,7 +226,7 @@ impl Keeper {
                 (state.display, state.orientation, state.theme);
             options.locale = Some(state.locale);
             let os = old.vm.os();
-            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), waiting };
+            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;
@@ -228,7 +256,7 @@ impl Keeper {
 struct Link(Weak<Keeper>);
 
 impl Updater for Link {
-    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Prepared, String> {
         let app = App::inside(&self.0).ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
         super::device::prepare(&app.runtime(), files, downgrade)
     }
@@ -236,6 +264,10 @@ impl Updater for Link {
     fn run(&self, update: Update) -> Result<(), String> {
         let app = App::inside(&self.0).ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
         app.update(update.files)
+    }
+
+    fn restart(&self, own: &Session) -> Result<(), String> {
+        App::inside(&self.0).ok_or("the session has ended")?.restart(own)
     }
 }
 
@@ -261,6 +293,10 @@ impl Relay {
     fn go_on(&self, own: &Runtime, reason: &ExitReason) -> bool {
         if self.keeper.upgrade().is_some_and(|keeper| keeper.is_starting()) {
             return true;
+        }
+        // Tests that end their process say so to the one who started them. The app itself starts again.
+        if own.session.tests.is_some() && !matches!(reason, ExitReason::Stopped) {
+            return own.session.restart().is_ok();
         }
         matches!(reason, ExitReason::Finished { .. }) && self.keeper.upgrade().is_some_and(|k| k.follow(own))
     }

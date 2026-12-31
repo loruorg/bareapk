@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use super::Context;
 use super::sync::{self, Syncs};
 use crate::java;
+use crate::session::Session;
 
 /// `ContentResolver.NOTIFY_SYNC_TO_NETWORK` and `NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS`.
 const TO_NETWORK: i32 = 1;
@@ -23,6 +24,7 @@ struct Observer {
 }
 
 struct Content {
+    session: Arc<Session>,
     observers: Mutex<Vec<Observer>>,
     syncs: Arc<Syncs>,
 }
@@ -105,7 +107,11 @@ pub(crate) fn changed(env: &Env, uri: Ref) -> Result<(), Thrown> {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type C = Content;
-    let value = C { observers: Mutex::default(), syncs: Syncs::new(env, context.session)? };
+    let value = C {
+        session: context.session.clone(),
+        observers: Mutex::default(),
+        syncs: Syncs::new(env, context.session)?,
+    };
     context
         .service(value)
         .method("registerContentObserver", register)
@@ -113,6 +119,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             c.observers.lock().retain(|o| o.object.get(env) != object);
         })
         .method("notifyChange", notify)
+        .method("onDbCorruption", |c: &C, _: &Env, tag: String, message: String, trace: String| {
+            c.session.log_error(&tag, &format!("{message}\n{trace}"));
+        })
         .method("sync", |c: &C, env: &Env, wanted: Ref| sync::sync(&c.syncs, env, wanted))
         .method("syncAsUser", |c: &C, env: &Env, wanted: Ref| sync::sync(&c.syncs, env, wanted))
         .method("requestSync", |c: &C, env: &Env, account: Ref, authority: Option<String>, extras: Ref| {

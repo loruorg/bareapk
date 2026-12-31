@@ -114,7 +114,7 @@ fn android_commands_reach_the_session() {
     assert_eq!(ask("am start -n com.example/.Missing").0, 1);
     assert_eq!(ask("am start -n org.other/.Main").2.lines().next(), None);
     assert_eq!(ask("pm path com.example").1, "package:/data/app/com.example/base.apk\n");
-    assert_eq!(ask("pm list packages -3").1, "package:com.example\n");
+    assert_eq!(ask("pm list packages -3").1, "package:com.example\npackage:com.example.test\n");
     let window = "  mCurrentFocus=Window{1 u0 com.example/com.example.Main}\n";
     assert_eq!(ask("dumpsys window windows | grep -E mCurrentFocus").1, window);
     let log = "02-29 12:34:58.000 E/AndroidRuntime(";
@@ -175,6 +175,38 @@ fn updates_come_in_all_forms() {
     assert_eq!(run("pm install /none.apk", ""), failure(missing));
     assert_eq!(run("pm install-commit 5", ""), failure("INSTALL_FAILED_INVALID_APK: session 5 has no files"));
     assert_eq!(run("ls -A /data/local/tmp/.install", ""), (0, String::new()));
+}
+
+#[test]
+fn tests_of_a_package_run_and_report() {
+    let run = |command: &str| run_on(Plain::new(None), command, "");
+    let list = "instrumentation:com.example.test/com.example.test.Runner (target=com.example)\n";
+    assert_eq!(run("pm list instrumentation com.example").1, list);
+    assert_eq!(run("pm list instrumentation org.other").1, "");
+    assert_eq!(run("pm list packages -3").1, "package:com.example\npackage:com.example.test\n");
+    assert_eq!(run("pm path com.example.test").1, "package:/data/app/com.example.test/base.apk\n");
+
+    let raw = "INSTRUMENTATION_STATUS: class=a.B\nINSTRUMENTATION_STATUS_CODE: 1\n\
+               INSTRUMENTATION_RESULT: stream=OK (1 test)\nINSTRUMENTATION_CODE: -1\n";
+    assert_eq!(
+        run("am instrument -w -r -e class a.B com.example.test/.Runner"),
+        (0, raw.into(), String::new())
+    );
+    // A name without a class is enough when there is one class only, and nobody waits without `-w`.
+    let pretty = "INSTRUMENTATION_STATUS: a=b\nINSTRUMENTATION_STATUS_CODE: 1\nOK (1 test)\n";
+    assert_eq!(run("am instrument -w -e a b com.example.test").1, pretty);
+    assert_eq!(run("am instrument com.example.test").1, "");
+    let (code, out, errors) = run("am instrument -w com.example/.Runner");
+    assert_eq!(code, 1);
+    assert!(
+        out.contains(
+            "Unable to find instrumentation info for: ComponentInfo{com.example/com.example.Runner}"
+        )
+    );
+    assert_eq!(errors, "android.util.AndroidException: INSTRUMENTATION_FAILED: com.example/.Runner\n");
+
+    assert_eq!(run("pm uninstall com.example.test"), (0, "Success\n".into(), String::new()));
+    assert_eq!(run("pm uninstall org.other").1, "Failure [not installed for 0]\n");
 }
 
 #[test]

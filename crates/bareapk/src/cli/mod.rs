@@ -1,8 +1,9 @@
 mod memory;
 mod setup;
+mod timing;
 
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{ExitCode, Stdio},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -150,6 +151,9 @@ struct Run {
     /// Activity to open in place of the main one.
     #[arg(long)]
     activity: Option<String>,
+    /// ID of a shortcut to open instead of the main activity.
+    #[arg(long, value_name = "ID", conflicts_with = "activity")]
+    shortcut: Option<String>,
     /// Show no window. The app is then silent.
     #[arg(long)]
     headless: bool,
@@ -174,6 +178,9 @@ struct Run {
     /// Let adb connect to the app on this port of 127.0.0.1. Without a number it takes a free one.
     #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "0")]
     adb: Option<u16>,
+    /// Print how long each part of the start took, and stop the app after its first picture.
+    #[arg(long)]
+    timing: bool,
     /// Print the log of the app from this level: verbose, debug, info, warn, error.
     #[arg(long, value_name = "LEVEL", value_parser = level)]
     log: Option<LogLevel>,
@@ -314,6 +321,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(activity) = run.activity {
         app = app.activity(activity);
     }
+    if let Some(id) = run.shortcut {
+        app = app.shortcut(id);
+    }
     if run.sound || run.mute {
         app = app.sound(run.sound);
     }
@@ -323,10 +333,10 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(port) = run.adb {
         app = app.adb(port);
     }
-    let (level, headless) = (run.log, run.headless);
+    let (level, headless, timing) = (run.log, run.headless, run.timing);
     let known = Mutex::new(Vec::new());
     // The app runs in this process. Nobody else controls it, and a second process would only take memory.
-    let reason = session::run_here(app.options()?, start, move |event| match event {
+    let reason = session::run_here(app.options()?, start, move |event, running| match event {
         Event::Log(line) if level.is_some_and(|level| line.level >= level) => {
             println!("{} {}: {}", line.level.letter(), line.tag, line.message);
         }
@@ -334,10 +344,21 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         Event::OpenUrl { url } if headless => eprintln!("The app opens {url}"),
         Event::OpenPorts { ports } => tell_ports(&known, ports),
         Event::OpenApp { path } => {
-            if let Err(failure) = open_another(&path) {
+            if let Err(failure) = open_another(&[path]) {
                 eprintln!("error: {failure}");
             }
         }
+        Event::InstallApp { number, files, .. } => running.later(move |engine| {
+            let error = open_another(&files).err().map(|failure| failure.message);
+            // An app that has ended meanwhile needs no answer.
+            let _ = engine.handle(Request::InstallAnswer { number, error });
+        }),
+        Event::FirstFrame { .. } if timing => running.later(|engine| {
+            if let Ok((Reply::Stats(stats), _)) = engine.handle(Request::Stats) {
+                timing::print(&stats.start);
+            }
+            let _ = engine.handle(Request::Stop);
+        }),
         _ => {}
     });
     let reason = match reason {
@@ -386,12 +407,12 @@ fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn E
 }
 
 /// Runs another app beside this one, with the same platform and data.
-fn open_another(apk: &Path) -> Result<()> {
+fn open_another(files: &[PathBuf]) -> Result<()> {
     let failed = |error| Failure::new(FailureKind::Internal, format!("cannot open another app: {error}"));
     let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
     // The options before the command are the same for every app.
     command.args(std::env::args_os().skip(1).take_while(|argument| argument != "run"));
-    command.arg("run").arg(apk).stdin(Stdio::null()).spawn().map_err(failed)?;
+    command.arg("run").args(files).stdin(Stdio::null()).spawn().map_err(failed)?;
     Ok(())
 }
 
