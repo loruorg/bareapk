@@ -273,7 +273,10 @@ impl Session {
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
         for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
-            let _ = std::fs::remove_file(file);
+            // An empty one is the same as none, and it takes the place of a text that is still on its way.
+            if bareapk_os::on_its_way(&file).is_some() || file.exists() {
+                bareapk_os::save(file, Vec::new());
+            }
         }
         // So does what pages have stored, once their browser is gone.
         self.stop_helpers();

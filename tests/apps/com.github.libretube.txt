@@ -23,11 +23,39 @@ serve https://pipedapi.kavin.rocks/search application/json
 serve https://pipedapi.kavin.rocks/suggestions application/json
 | ["tulip","tulips"]
 
+# The same film again and again, or a slow computer is at its end before the script.
 serve https://films.example.org/roses.m3u8 application/vnd.apple.mpegurl
 | #EXTM3U
 | #EXT-X-VERSION:7
 | #EXT-X-TARGETDURATION:30
 | #EXT-X-PLAYLIST-TYPE:VOD
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-DISCONTINUITY
 | #EXTINF:30.0,
 | roses.mp4
 | #EXT-X-ENDLIST
@@ -36,6 +64,8 @@ serve https://films.example.org/roses.mp4 video/mp4
 |~ fragments 320 180 30000
 # The feed of a subscription comes from another server.
 allow java.net.ConnectException
+# A film never rests.
+restless
 
 > start
 > wait_for text=Change instance

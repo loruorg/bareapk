@@ -17,6 +17,7 @@ use bareapk_os::patiently;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
+use crate::kept;
 use crate::made::Made;
 use crate::permission;
 use crate::services::package::Filters;
@@ -82,15 +83,11 @@ struct Decisions {
 impl Decisions {
     fn read(profile: &Path) -> Self {
         let file = profile.join(DECISIONS);
-        let text = std::fs::read(&file).unwrap_or_default();
-        Self { answers: serde_json::from_slice(&text).unwrap_or_default(), file }
+        Self { answers: kept::read(&file), file }
     }
 
     fn save(&self) {
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&self.answers) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &self.answers);
     }
 }
 
@@ -103,8 +100,7 @@ struct Switches {
 impl Switches {
     fn read(profile: &Path) -> Self {
         let file = profile.join(SWITCHES);
-        let text = std::fs::read(&file).unwrap_or_default();
-        Self { states: serde_json::from_slice(&text).unwrap_or_default(), file }
+        Self { states: kept::read(&file), file }
     }
 }
 
@@ -311,10 +307,7 @@ impl InstalledApp {
         } else {
             all.states.insert(class, state);
         }
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&all.states) {
-            let _ = std::fs::write(&all.file, text);
-        }
+        kept::write(&all.file, &all.states);
     }
 
     pub fn has_permission(&self, name: &str) -> bool {
