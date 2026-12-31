@@ -49,8 +49,8 @@ export function mountDemo(
   stage: Stage,
   engine: Engine,
   own: { url: URL; name: string; size: number },
-  /** Plays the recording of the page's own app, for a browser that cannot show it. */
-  film: () => void,
+  /** Plays the recording of the page's own app, for a browser that cannot run or show it, or takes it away again. */
+  film: (plays: boolean) => void,
 ) {
   const { element, peel, still } = stage;
   const parts = find(root, element);
@@ -118,7 +118,7 @@ export function mountDemo(
       case "closed":
         return `${state.app} has closed itself.`;
       case "error":
-        return errorText(state.error, state.app);
+        return errorText(state.error, state.app, !(last instanceof File));
     }
   };
 
@@ -147,12 +147,13 @@ export function mountDemo(
 
   /** Before the first picture or after it. */
   const fail = (error: EngineError, app: string) => {
+    if (error.kind === "crash") console.error(error.message);
     show({ kind: "error", error, app });
-    if (error.kind !== "picture" || last instanceof File) return;
+    if (last instanceof File || !["crash", "picture"].includes(error.kind)) return;
     // The recording is below the canvases of the app.
     element.classList.remove("live", "wide");
     stage.bare(false);
-    film();
+    film(true);
   };
 
   const start = async (apk: URL | File): Promise<void> => {
@@ -161,6 +162,7 @@ export function mountDemo(
     const app = nameOf(apk);
     const control = new AbortController();
     running = control;
+    film(false);
     stage.open = stage.alone = false;
     element.classList.toggle("other", apk instanceof File);
     element.classList.remove("live", "wide");
@@ -174,8 +176,13 @@ export function mountDemo(
         under: parts.under,
         apk,
         dark: matchMedia("(prefers-color-scheme: dark)").matches,
-        onProgress: progress,
-        onSize: turn,
+        // The engine can still have a message on its way when the start is over.
+        onProgress: (now) => {
+          if (running === control) progress(now);
+        },
+        onSize: (size) => {
+          if (running === control || session) turn(size);
+        },
         signal: control.signal,
       });
       bringIntoView();
