@@ -95,7 +95,8 @@ pub fn exception(events: &[Value], allowed: &[String]) -> Option<String> {
     let mut texts = lines.filter_map(|e| Some((e["tag"].as_str()?, e["message"].as_str()?)));
     // The platform waits in vain for the first drawing of a window. When the first picture of the app took that long too, the
     // computer was busy, and the drawing came later.
-    let is_slow = |e: &Value| e["event"] == "first_frame" && e["after_ms"].as_u64().is_some_and(|ms| ms > SLOW);
+    let is_slow =
+        |e: &Value| e["event"] == "first_frame" && e["after_ms"].as_u64().is_some_and(|ms| ms > SLOW);
     let is_busy = events.iter().any(is_slow);
     let hangs = |tag: &str, message: &str| {
         !is_busy && tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive")

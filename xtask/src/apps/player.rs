@@ -263,7 +263,9 @@ impl<'a> Player<'a> {
 
     fn do_action(&mut self, action: &str, arguments: &Value) -> Outcome {
         let mut arguments = arguments.clone();
-        if matches!(action, "wait_for" | "wait_for_idle" | "tap" | "long_press") && arguments.get("timeout_ms").is_none() {
+        if matches!(action, "wait_for" | "wait_for_idle" | "tap" | "long_press")
+            && arguments.get("timeout_ms").is_none()
+        {
             arguments["timeout_ms"] = json!(self.patience.as_millis() as u64);
         }
         self.act(action, &arguments).map_err(|e| text(&e))
@@ -353,9 +355,7 @@ impl<'a> Player<'a> {
         let running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
         self.app = running["id"].as_str().map(str::to_owned);
         // An app without a window shows no picture, so only its end is a failure here.
-        let first = self
-            .driver
-            .event(from, START, |e| e["event"] == "first_frame" || e["event"] == "ended");
+        let first = self.driver.event(from, START, |e| e["event"] == "first_frame" || e["event"] == "ended");
         match first {
             Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
             Some(_) => Ok(running),
