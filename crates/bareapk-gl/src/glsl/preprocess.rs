@@ -1,8 +1,9 @@
 //! `#define`, `#if`, `#version` and the other lines that start with `#`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
+use super::names::Names;
 use super::token::{self, Kind, Token};
 use super::{Failure, Stage};
 
@@ -61,7 +62,8 @@ pub struct Processed {
 
 struct Processor {
     version: u32,
-    macros: HashMap<Arc<str>, Macro>,
+    /// Without those that say that an extension exists, see [`has_extension`].
+    macros: Names<Arc<str>, Macro>,
     extensions: Vec<&'static str>,
     warnings: Vec<Failure>,
     /// What `#line` has changed: added to the line of a token, and the number of the text.
@@ -84,7 +86,7 @@ pub fn process(text: &str, stage: Stage) -> Result<Processed, Failure> {
     let lines = token::lines(text)?;
     let mut p = Processor {
         version: 100,
-        macros: HashMap::new(),
+        macros: Names::default(),
         extensions: Vec::new(),
         warnings: Vec::new(),
         line_shift: 0,
@@ -123,9 +125,6 @@ impl Processor {
         // Every version tells a fragment shader that `highp` works.
         if stage == Stage::Fragment || self.version >= 300 {
             one("GL_FRAGMENT_PRECISION_HIGH", 1);
-        }
-        for name in EXTENSIONS {
-            one(name, 1);
         }
     }
 
@@ -262,7 +261,7 @@ impl Processor {
     }
 
     fn is_defined(&self, name: &str) -> bool {
-        self.macros.contains_key(name) || matches!(name, "__LINE__" | "__FILE__")
+        self.macros.contains_key(name) || matches!(name, "__LINE__" | "__FILE__") || has_extension(name)
     }
 
     fn set_line(&mut self, line: u32, rest: &[Token]) -> Result<(), Failure> {
@@ -365,6 +364,10 @@ impl Processor {
 
     /// Puts the text of macros in the place of their names.
     fn expand(&self, tokens: Vec<Token>) -> Result<Vec<Token>, Failure> {
+        // Most lines have none.
+        if !tokens.iter().filter_map(Token::name).any(|n| self.is_defined(n)) {
+            return Ok(tokens);
+        }
         self.expand_for(tokens, false)
     }
 
@@ -392,6 +395,7 @@ impl Processor {
             let number = match &*name {
                 "__LINE__" => Some((i64::from(token.line) + self.line_shift) as i32),
                 "__FILE__" => Some(self.source),
+                name if has_extension(name) => Some(1),
                 _ => None,
             };
             if let Some(v) = number {
@@ -471,6 +475,11 @@ impl Processor {
         }
         Ok(value != 0)
     }
+}
+
+/// Whether the name is a macro with the value 1, which says that the extension exists.
+fn has_extension(name: &str) -> bool {
+    name.starts_with("GL_") && EXTENSIONS.contains(&name)
 }
 
 fn is_reserved(name: &str) -> bool {

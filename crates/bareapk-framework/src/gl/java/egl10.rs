@@ -56,11 +56,10 @@ impl<'a, 'b> Call<'a, 'b> {
     }
 
     /// Writes one number into the array that follows.
-    fn give(&mut self, r: Done<i32>) -> Answer {
+    fn give(&mut self, r: Done<impl Into<Option<i32>>>) -> Answer {
         let to = self.words.object();
         let ok = r.is_ok();
-        let value = self.gl.egl.answer(r);
-        if ok {
+        if let Some(value) = self.gl.egl.answer(r.map(Into::into)) {
             put(self.env, to, 0, &[value])?;
         }
         Ok(ok.into())

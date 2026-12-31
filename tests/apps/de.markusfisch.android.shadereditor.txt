@@ -6,4 +6,5 @@ sha256 84d735ffb3db71fae52e5bec33f9c558ced92ce7ced5ed6360e76ca8bf68013a
 > wait_for text=Default
 > colors {"least":200}
 > picture code
+> wait {"ms":4000}
 > rate {"ms":2000,"least":20}

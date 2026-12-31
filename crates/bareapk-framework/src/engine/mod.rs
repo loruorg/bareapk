@@ -177,6 +177,7 @@ impl Runtime {
             process.end();
         }
         guest::end(&self.vm);
+        crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
     }
 
