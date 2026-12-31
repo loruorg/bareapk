@@ -86,9 +86,8 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
         ("ro.build.tags", TAGS),
-        ("ro.system.build.fingerprint", &fingerprint),
-        ("ro.system.build.type", "user"),
-        ("ro.system.build.tags", TAGS),
+        ("ro.build.user", "bareapk"),
+        ("ro.build.host", "bareapk"),
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
         ("fw.revocable_fd", "true"),
         ("ro.debuggable", "0"),
@@ -112,9 +111,22 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("dalvik.vm.heapsize", "512m"),
         ("dalvik.vm.heapgrowthlimit", "256m"),
     ];
-    for (name, value) in own {
+    let mut set = |name: &str, value: &str| {
         out.retain(|(k, _)| k != name);
         out.push((name.to_owned(), value.to_owned()));
+    };
+    own.into_iter().for_each(|(name, value)| set(name, value));
+    // Each part of the system says the same. An app that finds two makers takes the device for a changed one.
+    for part in ["bootimage", "odm", "product", "system", "system_ext", "vendor"] {
+        for (name, value) in [("fingerprint", fingerprint.as_str()), ("type", "user"), ("tags", TAGS)] {
+            set(&format!("ro.{part}.build.{name}"), value);
+        }
+        for name in ["brand", "manufacturer", "model"] {
+            set(&format!("ro.product.{part}.{name}"), "BareAPK");
+        }
+        for name in ["device", "name"] {
+            set(&format!("ro.product.{part}.{name}"), "bareapk");
+        }
     }
     out
 }
