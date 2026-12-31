@@ -293,6 +293,7 @@ fn platform_files() {
                             let code = dex.code(m.code_off).unwrap();
                             let name = || dex.method_name(m.index).unwrap();
                             code.check(&dex).unwrap_or_else(|e| panic!("{}: {e}", name()));
+                            code.live_at(0, false).unwrap_or_else(|e| panic!("{}: {e}", name()));
                             if let Some(d) = dex.debug_info(code.debug_info_off).unwrap() {
                                 d.positions().unwrap_or_else(|e| panic!("{}: {e}", name()));
                                 d.locals().unwrap_or_else(|e| panic!("{}: {e}", name()));
