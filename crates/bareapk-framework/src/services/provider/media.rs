@@ -697,15 +697,16 @@ impl Provider for Media {
     }
 
     /// All parts of a batch are one change.
-    fn together(&self, env: &Env, begins: bool) -> Result<(), Thrown> {
-        let number = if begins {
-            let sql = format!("SELECT {}", schema::NEXT);
-            self.sql(env, &sql, &[])?[0][0].to_int()
-        } else {
-            0
-        };
+    fn together(
+        &self,
+        env: &Env,
+        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
+    ) -> Result<Ref, Thrown> {
+        let number = self.sql(env, &format!("SELECT {}", schema::NEXT), &[])?[0][0].to_int();
         self.batch.store(number, Ordering::Relaxed);
-        Ok(())
+        let result = changes();
+        self.batch.store(0, Ordering::Relaxed);
+        result
     }
 
     fn open(&self, env: &Env, uri: &Uri, mode: &str) -> Result<Fd, Thrown> {

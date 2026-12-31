@@ -22,7 +22,26 @@ use doclist::Documents;
 pub(crate) use functions::register;
 use query::{Found, Phrase};
 use tables::Tables;
-use tokenizer::Tokenizer;
+use tokenizer::{Diacritics, Tokenizer};
+
+/// A word of a text in small letters and without the marks of its letters, and its place in the text in bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The words of a text, in a form in which a search can compare them.
+pub fn words(text: &str) -> Vec<Word> {
+    let cut = Tokenizer::Unicode { diacritics: Diacritics::RemoveAll, more: Vec::new(), less: Vec::new() };
+    let word = |t: tokenizer::Token| Word {
+        text: String::from_utf8_lossy(&t.text).into_owned(),
+        start: t.start,
+        end: t.end,
+    };
+    cut.tokens(text).into_iter().map(word).collect()
+}
 
 /// What the `CREATE VIRTUAL TABLE` says.
 #[derive(Clone, Debug, Default)]

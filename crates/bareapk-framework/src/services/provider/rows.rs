@@ -1,13 +1,15 @@
 //! Tables of a database in the profile, as content providers show them.
 
+use std::cell::Cell;
 use std::path::Path;
 
 use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Thrown};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, ReentrantMutex};
 
 use super::Query;
 use crate::java;
+use crate::natives::database;
 
 /// `ContentValues` as names in small letters and values.
 pub(super) type Row = Vec<(String, Value)>;
@@ -155,14 +157,20 @@ fn is_plain(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-pub(super) struct Store(Mutex<Connection>);
+pub(super) struct Store {
+    base: Mutex<Connection>,
+    /// Belongs to the thread that changes something, and says if a transaction runs.
+    changing: ReentrantMutex<Cell<bool>>,
+}
 
 impl Store {
     /// Opens a file and makes the tables that it lacks. `upgrades` has the statements that lead an older file to each layout.
     /// They run for a new file too. The file keeps the number of its layout as `user_version`.
     pub fn open(env: &Env, file: &Path, tables: &str, upgrades: &[(i64, &str)]) -> Result<Self, Thrown> {
+        let locale = database::locale(env)?;
         let opened = env.blocking(|| {
             let mut base = Connection::open(&file.to_string_lossy())?;
+            database::add_functions(&mut base, env.vm(), &locale)?;
             let layout = base.query("PRAGMA user_version", &[])?[0][0].to_int();
             let newer: Vec<_> = upgrades.iter().filter(|(to, _)| *to > layout).collect();
             for (to, change) in newer {
@@ -172,11 +180,58 @@ impl Store {
             base.execute(tables)?;
             Ok(base)
         });
-        opened.map(|base| Self(Mutex::new(base))).map_err(|e| failed(env, &e))
+        let store = |base| Self { base: Mutex::new(base), changing: ReentrantMutex::default() };
+        opened.map(store).map_err(|e| failed(env, &e))
     }
 
     pub fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
-        ask(env, &self.0, |base| base.query(sql, values)).map_err(|e| failed(env, &e))
+        ask(env, &self.base, |base| base.query(sql, values)).map_err(|e| failed(env, &e))
+    }
+
+    /// The first row of an answer.
+    pub fn first(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Option<Vec<Value>>, Thrown> {
+        Ok(self.sql(env, sql, values)?.into_iter().next())
+    }
+
+    /// Some columns with their names. `from` begins with the table.
+    pub fn rows(&self, env: &Env, columns: &[&str], from: &str, values: &[Value]) -> Result<Vec<Row>, Thrown> {
+        let rows = self.sql(env, &format!("SELECT {} FROM {from}", columns.join(", ")), values)?;
+        let named =
+            |row: Vec<Value>| columns.iter().map(|c| (*c).to_owned()).zip(row).collect::<Vec<_>>();
+        Ok(rows.into_iter().map(named).collect())
+    }
+
+    /// Runs changes that belong together as one transaction. An exception takes all of them back. A change inside of
+    /// another one belongs to it. `finish` runs once at the end, and hears if everything went well.
+    pub fn change<R>(
+        &self,
+        env: &Env,
+        work: impl FnOnce() -> Result<R, Thrown>,
+        finish: impl Fn(bool) -> Result<(), Thrown>,
+    ) -> Result<R, Thrown> {
+        let runs = env.blocking(|| self.changing.lock());
+        if runs.get() {
+            return work();
+        }
+        self.sql(env, "BEGIN IMMEDIATE", &[])?;
+        runs.set(true);
+        let result = work().and_then(|result| {
+            finish(true)?;
+            self.sql(env, "COMMIT", &[])?;
+            Ok(result)
+        });
+        runs.set(false);
+        if result.is_err() {
+            // The caller hears the first reason. A transaction that is over already has nothing to take back.
+            let _ = ask(env, &self.base, |base| base.query("ROLLBACK", &[]));
+            finish(false)?;
+        }
+        result
+    }
+
+    /// If this thread is inside of [`change`](Self::change), where it sees what is not finished yet.
+    pub fn is_changing(&self) -> bool {
+        self.changing.is_owned_by_current_thread()
     }
 
     /// Answers a question to a table or view with a `Cursor`.
@@ -192,7 +247,7 @@ impl Store {
         let (condition, values) = own.with(query);
         let order = query.order.clone().filter(|o| !o.trim().is_empty()).unwrap_or_else(|| order.to_owned());
         let query = Query { order: Some(order), limit: query.limit.or(limit), ..query.clone() };
-        answer(env, &self.0, table, &condition, &values, &query)
+        answer(env, &self.base, table, &condition, &values, &query)
     }
 
     /// Adds a row and gives its number.
@@ -208,7 +263,7 @@ impl Store {
             format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(", "))
         };
         let values: Vec<Value> = row.iter().map(|(_, v)| v.clone()).collect();
-        let result = ask(env, &self.0, |base| base.query(&sql, &values).map(|_| base.last_insert_rowid()));
+        let result = ask(env, &self.base, |base| base.query(&sql, &values).map(|_| base.last_insert_rowid()));
         result.map_err(|e| failed(env, &e))
     }
 

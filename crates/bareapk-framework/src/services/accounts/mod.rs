@@ -37,6 +37,13 @@ struct Accounts {
     all: Mutex<Vec<Account>>,
 }
 
+/// If the device has an account.
+pub(super) fn has_account(session: &Session, name: &str, kind: &str) -> bool {
+    let read = std::fs::read(session.options.profile.join(FILE)).ok();
+    let all: Option<Vec<Account>> = read.and_then(|text| serde_json::from_slice(&text).ok());
+    all.is_some_and(|all| all.iter().any(|a| a.name == name && a.kind == kind))
+}
+
 /// Name and type of an `android.accounts.Account`.
 fn read(env: &Env, account: Ref) -> Result<(String, String), Thrown> {
     let part = |name: &str| java::text_field(env, account, name).map(Option::unwrap_or_default);
@@ -165,6 +172,7 @@ impl Accounts {
         };
         if removed {
             super::sync::account_removed(env, &name, &kind)?;
+            super::provider::forget_account(env, &self.session, &name, &kind)?;
             self.changed(env)?;
         }
         Ok(removed)

@@ -92,9 +92,13 @@ pub(crate) trait Provider: Send + Sync + 'static {
         self.insert(env, uri, values)
     }
 
-    /// Several changes that belong together begin, or have ended.
-    fn together(&self, _env: &Env, _begins: bool) -> Result<(), Thrown> {
-        Ok(())
+    /// Runs several changes that belong together.
+    fn together(
+        &self,
+        _env: &Env,
+        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
+    ) -> Result<Ref, Thrown> {
+        changes()
     }
 
     /// Gives the number of changed rows.
@@ -269,7 +273,7 @@ impl Transport {
     fn check(&self, env: &Env, writes: bool, uri: &Uri) -> Result<(), Thrown> {
         let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
         let may = is_from_shell()
-            || crate::session::session(env).app.has_permission(needed)
+            || crate::session::session(env).may(needed)
             || !writes && is_granted(env, &uri.text);
         if may {
             return Ok(());
@@ -355,7 +359,9 @@ impl Transport {
     }
 
     fn open(&self, env: &Env, _: Ref, uri: Ref, mode: Option<String>) -> Result<Ref, Thrown> {
-        let fd = self.0.open(env, &Uri::read(env, uri)?, mode.as_deref().unwrap_or("r"))?;
+        let (uri, mode) = (Uri::read(env, uri)?, mode.as_deref().unwrap_or("r"));
+        self.check(env, mode.contains('w'), &uri)?;
+        let fd = self.0.open(env, &uri, mode)?;
         file_object(env, fd)
     }
 
@@ -380,10 +386,7 @@ impl Transport {
 
     /// Runs operations one after the other. They ask a `ContentProvider`, and one stands in for this provider.
     fn run_all(&self, env: &Env, _: Ref, _authority: Ref, operations: Ref) -> Result<Ref, Thrown> {
-        self.0.together(env, true)?;
-        let results = Self::run_each(env, operations);
-        self.0.together(env, false)?;
-        results
+        self.0.together(env, &mut || Self::run_each(env, operations))
     }
 
     fn run_each(env: &Env, operations: Ref) -> Result<Ref, Thrown> {
@@ -459,6 +462,18 @@ pub(crate) fn wait_for_reminders(env: &Env, session: &Arc<Session>) -> Result<()
     }
 }
 
+/// An account is gone, and with it the people and dates that belong to it.
+pub(crate) fn forget_account(env: &Env, session: &Arc<Session>, name: &str, kind: &str) -> Result<(), Thrown> {
+    let has = |file: &str| session.options.profile.join(file).exists();
+    if has(contacts::FILE) {
+        contacts::forget_account(env, session, name, kind)?;
+    }
+    if has(calendar::FILE) {
+        calendar::calendar(env, session)?.forget_account(env, name, kind)?;
+    }
+    Ok(())
+}
+
 /// The providers that run, by their authority.
 #[derive(Default)]
 struct Running(Mutex<HashMap<String, Arc<Global>>>);
@@ -476,7 +491,7 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         "downloads" => publish(env, authority, Box::new(downloads::Downloads::new(env, session)?))?,
         "media" => publish(env, authority, Box::new(media::Media::new(env, session)?))?,
         contacts::AUTHORITY | "contacts" => {
-            publish(env, authority, Box::new(contacts::Contacts::new(env, session)?))?
+            publish(env, authority, Box::new(contacts::contacts(env, session)?))?
         }
         calendar::AUTHORITY => {
             publish(env, authority, Box::new(calendar::Shown(calendar::calendar(env, session)?)))?

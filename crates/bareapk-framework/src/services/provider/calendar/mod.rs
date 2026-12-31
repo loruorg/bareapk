@@ -403,6 +403,21 @@ impl Calendar {
         Ok(())
     }
 
+    /// The calendars of an account go when the account does.
+    pub(super) fn forget_account(
+        self: &Arc<Self>,
+        env: &Env,
+        name: &str,
+        kind: &str,
+    ) -> Result<(), Thrown> {
+        let own = [Value::from(name), Value::from(kind)];
+        for table in ["calendars", "colors", "sync_state"] {
+            let sql = format!("DELETE FROM {table} WHERE account_name = ? AND account_type = ?");
+            self.sql(env, &sql, &own)?;
+        }
+        self.changed(env)
+    }
+
     /// The answer of the owner of a calendar is the one of the event.
     fn note_own_answer(&self, env: &Env, event: i64) -> Result<(), Thrown> {
         let sql = "UPDATE events SET selfAttendeeStatus = coalesce((SELECT a.attendeeStatus FROM attendees \
@@ -592,6 +607,14 @@ impl Provider for Shown {
         }
         own.changed(env)?;
         Uri::object(env, &format!("content://{AUTHORITY}/{}/{id}", uri.path.join("/")))
+    }
+
+    fn together(
+        &self,
+        env: &Env,
+        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
+    ) -> Result<Ref, Thrown> {
+        self.0.store.change(env, changes, |_| Ok(()))
     }
 
     fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {

@@ -21,6 +21,7 @@ mod write;
 
 pub use connection::{Column, Connection, Flags, Interrupt, Statement};
 pub use error::{Error, OnConflict, Result, code};
+pub use fts::{Word, words};
 pub use func::Aggregate;
 pub use number::short_text;
 pub use value::{Affinity, Collation, Str, Value};
