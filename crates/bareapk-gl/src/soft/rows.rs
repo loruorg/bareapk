@@ -31,9 +31,19 @@ pub struct Rows<'a> {
     varyings: &'a [Varying],
 }
 
+/// Where the texels of a shape come from.
+struct Texels {
+    near: Flat,
+    /// The next smaller level, and how much of it is in the color, of 256.
+    far: Option<(Flat, u32)>,
+    format: Format,
+    /// The plane of each coordinate.
+    place: [[f64; 3]; 2],
+}
+
 /// What all pixels of a shape have in common.
 struct Look {
-    texels: Option<(Flat, Format, [f64; 3], [f64; 3])>,
+    texels: Option<Texels>,
     order: Option<Order>,
     by: [u32; 4],
     /// The color without a texture.
@@ -109,6 +119,19 @@ fn tint(row: &mut [u32], by: [u32; 4]) {
     for p in row {
         let part = |shift: u32, by: u32| (((*p >> shift & 255) * by + 128) >> 8) << shift;
         *p = part(0, r) | part(8, g) | part(16, b) | part(24, a);
+    }
+}
+
+/// Mixes the colors of two rows. `part` is how much of the second one counts, of 256.
+#[inline(always)]
+fn mix(row: &mut [u32], other: &[u32], part: u32) {
+    for (a, b) in row.iter_mut().zip(other) {
+        // Two bytes at a time, with room between them.
+        let two = |shift: u32| {
+            let (a, b) = (*a >> shift & 0x00ff_00ff, *b >> shift & 0x00ff_00ff);
+            (a * (256 - part) + b * part + 0x0080_0080) >> 8 & 0x00ff_00ff
+        };
+        *a = two(0) | two(8) << 8;
     }
 }
 
@@ -214,8 +237,8 @@ impl<'a> Rows<'a> {
         Some(own.map(|v| v / f64::from(shape.w[0])))
     }
 
-    /// The number for a component, when it is the same in the whole shape and lies between 0 and 1.
-    fn number(&self, planes: &[Plane], shape: &Shape, product: &Product) -> Option<f64> {
+    /// The value of a product, when it is the same in the whole shape.
+    fn value(&self, planes: &[Plane], shape: &Shape, product: &Product) -> Option<f64> {
         let mut all = 1.0;
         for f in &product.factors {
             all *= match f {
@@ -234,7 +257,12 @@ impl<'a> Rows<'a> {
                 }
             };
         }
-        (0.0..=1.000_01).contains(&all).then_some(all)
+        Some(all)
+    }
+
+    /// The number for a component. A byte has it only between 0 and 1.
+    fn number(&self, planes: &[Plane], shape: &Shape, product: &Product) -> Option<f64> {
+        self.value(planes, shape, product).filter(|v| (0.0..=1.000_01).contains(v))
     }
 
     /// Whether a shape stands upright in front of the eye. Most of these shapes can be drawn here.
@@ -263,7 +291,12 @@ impl<'a> Rows<'a> {
         if let (Some((_, [u, v])), Some(sight)) = (self.plain.texture, self.sight) {
             let (u, v) = (self.plane(planes, shape, u)?, self.plane(planes, shape, v)?);
             let slope = |i: usize| [u[i] as f32, v[i] as f32, 0.0];
-            texels = Some((sight.flat_level(slope(1), slope(2))?, sight.format(), u, v));
+            let bias = match &self.plain.bias {
+                Some(bias) => self.value(planes, shape, bias)?,
+                None => 0.0,
+            };
+            let (near, far) = sight.flat_levels(slope(1), slope(2), bias as f32);
+            texels = Some(Texels { near, far, format: sight.format(), place: [u, v] });
         }
         let color = by.iter().rev().fold(0, |all, v| all << 8 | ((v * 255 + 128) >> 8));
         Some(Look { texels, order: order(channels), by, color })
@@ -360,10 +393,16 @@ impl<'a> Rows<'a> {
         let new = &mut row[..count];
         match &look.texels {
             None => new.fill(look.color),
-            Some((flat, format, u, v)) => {
+            Some(Texels { near, far, format, place: [u, v] }) => {
                 let (dx, dy) = (f64::from(x - shape.origin.0), f64::from(y - shape.origin.1));
                 let at = |p: &[f64; 3]| p[0] + p[1] * dx + p[2] * dy;
-                flat.row_of(*format, [at(u), at(v)], [u[1], v[1]], new);
+                near.row_of(*format, [at(u), at(v)], [u[1], v[1]], new);
+                if let Some((far, part)) = far {
+                    let mut row = [0u32; ROW];
+                    let small = &mut row[..count];
+                    far.row_of(*format, [at(u), at(v)], [u[1], v[1]], small);
+                    mix(new, small, *part);
+                }
                 if let Some(order) = &look.order {
                     put_in_order(new, order);
                 }
@@ -451,8 +490,11 @@ mod tests {
         let rows: [&[u32]; 3] = [&[0xff01_80fe, 0xff00_0000], &[0xff01_80fe, 0xfe00_0000], &[0, 0x0001_0203]];
         let mut copies = 0;
         for (source, target) in factors.iter().flat_map(|s| targets.map(|t| (*s, t))) {
-            let mix =
-                Mix::new(&Blend { source: [source; 2], target: [target; 2], equation: [BlendEquation::Add; 2] });
+            let mix = Mix::new(&Blend {
+                source: [source; 2],
+                target: [target; 2],
+                equation: [BlendEquation::Add; 2],
+            });
             let mix = mix.unwrap();
             for new in rows.iter().filter(|r| mix.is_copy(r)) {
                 let mut row = [[9, 200, 77, 130], [255, 1, 0, 255]];
@@ -463,6 +505,22 @@ mod tests {
         }
         // The full row, once for each source that takes it and each target that then vanishes.
         assert_eq!(copies, 4);
+    }
+
+    #[test]
+    fn two_rows_are_mixed_by_their_parts() {
+        let start = [0xff80_00ff, 0x0000_0000];
+        for (part, wanted) in
+            [(0, start), (128, [0xc060_8080, 0x807f_8080]), (256, [0x8040_ff00, 0xffff_ffff])]
+        {
+            let mut row = start;
+            mix(&mut row, &[0x8040_ff00, 0xffff_ffff], part);
+            let near = row
+                .iter()
+                .zip(wanted)
+                .all(|(a, b)| a.to_le_bytes().iter().zip(b.to_le_bytes()).all(|(a, b)| a.abs_diff(b) <= 1));
+            assert!(near, "{part}: {row:x?}");
+        }
     }
 
     #[test]

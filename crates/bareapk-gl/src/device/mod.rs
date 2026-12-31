@@ -494,8 +494,8 @@ pub trait Device: Send + Sync {
     fn fence(&self) -> Arc<dyn Fence>;
     /// Starts all work that waits.
     fn flush(&self);
-    /// The same at the end of a picture that a window shows.
-    fn flush_picture(&self) {
+    /// The same at the end of a picture that a window shows. `large` tells that a person sees little else.
+    fn flush_picture(&self, _large: bool) {
         self.flush();
     }
     /// Waits for all work.
@@ -507,6 +507,10 @@ pub trait Device: Send + Sync {
     /// Gives up all that comes back, also what takes long. What only this back end has goes to the memory of the processor.
     fn leave(&self) {
         self.rest();
+    }
+    /// Texts about changes that somebody who reads the log wants to know, such as another device.
+    fn take_news(&self) -> Vec<String> {
+        Vec::new()
     }
     /// Texts about commands that the system below has refused. Each of them is a fault of this crate.
     fn take_errors(&self) -> Vec<String> {

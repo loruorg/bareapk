@@ -225,6 +225,11 @@ impl Context {
         self.device.take_errors()
     }
 
+    /// Texts for the log about changes of the device since the last question.
+    pub fn take_news(&self) -> Vec<String> {
+        self.device.take_news()
+    }
+
     /// Says how pixels that come from the app lie in memory, and returns what was set before.
     pub fn replace_unpack(&mut self, store: Store) -> Store {
         std::mem::replace(&mut self.state.unpack, store)

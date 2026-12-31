@@ -73,6 +73,7 @@ pub struct Auto {
     patience: Duration,
     wish: Mutex<Wish>,
     known: Mutex<Known>,
+    news: Mutex<Vec<String>>,
 }
 
 /// How much the app needs the card.
@@ -142,7 +143,15 @@ impl Auto {
     pub fn new(soft: Soft, patience: Duration, open: Open) -> Self {
         let load = Load::new(soft.spent(), soft.busy());
         let wish = Mutex::new(Wish { load, patience, asked: false, opened: Arc::default(), late: 0 });
-        Self { soft, now: RwLock::default(), open, patience, wish, known: Mutex::default() }
+        Self {
+            soft,
+            now: RwLock::default(),
+            open,
+            patience,
+            wish,
+            known: Mutex::default(),
+            news: Mutex::default(),
+        }
     }
 
     fn now(&self) -> Now<'_> {
@@ -166,13 +175,14 @@ impl Auto {
         Ok(())
     }
 
-    /// The card, if there is one, when the app has drawn so much that it is worth it. `shows` is for the end of a picture.
-    fn wanted(&self, shows: bool) -> Option<Arc<dyn Device>> {
+    /// The card, if there is one, when the app has drawn so much that it is worth it. `shows` is for the end of a picture, and
+    /// tells whether that is a large one.
+    fn wanted(&self, shows: Option<bool>) -> Option<Arc<dyn Device>> {
         let mut wish = self.wish.lock();
         let at = Instant::now();
         wish.load.look(at, self.soft.spent());
-        if shows {
-            wish.load.show(at, self.soft.busy());
+        if let Some(large) = shows {
+            wish.load.show(at, self.soft.busy(), large);
         }
         if wish.load.wants_card(wish.patience) && !std::mem::replace(&mut wish.asked, true) {
             // The app goes on while the driver starts.
@@ -205,10 +215,10 @@ impl Auto {
 
     /// Moves to the card if it is time for it. True when the card works now.
     pub fn look_for_card(&self) -> bool {
-        self.look(false)
+        self.look(None)
     }
 
-    fn look(&self, shows: bool) -> bool {
+    fn look(&self, shows: Option<bool>) -> bool {
         if self.now.read().is_some() {
             return true;
         }
@@ -216,6 +226,7 @@ impl Auto {
         let mut now = self.now.write();
         // A picture that the card cannot take keeps everything here. It can be gone at the next look.
         if now.is_none() && self.move_to(&*card).is_ok() {
+            self.news.lock().push(format!("{} draws now", card.name()));
             *now = Some(card);
         }
         now.is_some()
@@ -232,6 +243,7 @@ impl Auto {
         card.finish();
         card.leave();
         if self.move_to(&self.soft).is_ok() {
+            self.news.lock().push(format!("{} draws again", self.soft.name()));
             *now = None;
             let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy()), self.patience / AGAIN);
             *self.wish.lock() = Wish { load, patience, asked: false, opened: Arc::default(), late: 0 };
@@ -327,13 +339,13 @@ impl Device for Auto {
     }
 
     fn flush(&self) {
-        if self.look(false) {
+        if self.look(None) {
             self.now().flush();
         }
     }
 
-    fn flush_picture(&self) {
-        if self.look(true) {
+    fn flush_picture(&self, large: bool) {
+        if self.look(Some(large)) {
             self.now().flush();
         }
     }
@@ -360,6 +372,10 @@ impl Device for Auto {
     fn leave(&self) {
         self.come_back();
         self.now().rest();
+    }
+
+    fn take_news(&self) -> Vec<String> {
+        std::mem::take(&mut self.news.lock())
     }
 
     fn take_errors(&self) -> Vec<String> {

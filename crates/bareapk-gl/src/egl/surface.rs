@@ -51,6 +51,10 @@ pub trait Window: Send + Sync {
     fn show(&self, frame: Frame, paced: bool);
     /// Tells two windows apart.
     fn number(&self) -> u64;
+    /// Whether a person sees little else than this window.
+    fn is_large(&self) -> bool {
+        false
+    }
 }
 
 pub enum Place {
@@ -344,7 +348,7 @@ impl Surface {
             own.touched = false;
             // Only the color can stay after a frame, and only when the app has asked for it.
             self.device.discard(&target, u8::from(target.samples > 1 && !own.preserve), true, true);
-            self.device.flush_picture();
+            self.device.flush_picture(window.is_large());
             own.fences.push(self.device.fence());
             let waits = if own.fences.len() > AHEAD { Some(own.fences.remove(0)) } else { None };
             let (width, height) = own.size;
