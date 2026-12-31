@@ -698,7 +698,9 @@ impl Context {
         // One texel of the plain side is one block of the other one.
         let [columns, rows, layers] =
             [size[0].div_ceil(from_block.0), size[1].div_ceil(from_block.1), size[2]];
-        let edge = |i: usize, len: u32| if to_block.0 > 1 { len.min(to.size[i].saturating_sub(target[i])) } else { len };
+        let edge = |i: usize, len: u32| {
+            if to_block.0 > 1 { len.min(to.size[i].saturating_sub(target[i])) } else { len }
+        };
         let new = [edge(0, columns * to_block.0), edge(1, rows * to_block.1), layers];
         if !from.has(source, size) || !to.has(target, new) {
             return fail(gl::INVALID_VALUE);
@@ -718,7 +720,9 @@ impl Context {
             _ if is_packed(&from) && !matches!(old_format, Format::Compressed(_)) => {
                 // Two names of one kind of block differ only in the curve of the colors.
                 if from.internal.format != to.internal.format {
-                    self.tell("glCopyImageSubData needs the blocks of a texture that is not kept in blocks".into());
+                    self.tell(
+                        "glCopyImageSubData needs the blocks of a texture that is not kept in blocks".into(),
+                    );
                     return fail(gl::INVALID_OPERATION);
                 }
                 to.store.write(region, &from.store.read(at));

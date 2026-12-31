@@ -383,8 +383,10 @@ fn blocks_come_from_plain_texels() {
         }
         gl!(app, glCopyImageSubData(plain, TEXTURE_2D, 0, 0, 0, 0, blocks, TEXTURE_2D, 0, 0, 0, 0, 2, 1, 1));
         app.check();
-        let vertex = "in vec2 at; out vec2 uv; void main() { uv = at * 0.5 + 0.5; gl_Position = vec4(at, 0, 1); }";
-        let fragment = "in vec2 uv; out vec4 result; uniform sampler2D map; void main() { result = texture(map, uv); }";
+        let vertex =
+            "in vec2 at; out vec2 uv; void main() { uv = at * 0.5 + 0.5; gl_Position = vec4(at, 0, 1); }";
+        let fragment =
+            "in vec2 uv; out vec4 result; uniform sampler2D map; void main() { result = texture(map, uv); }";
         let p = program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, fragment)]);
         let at = app.attribute(p, "at");
         app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
