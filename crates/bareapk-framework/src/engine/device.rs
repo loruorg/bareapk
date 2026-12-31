@@ -11,7 +11,7 @@ use bareapk_apk::manifest::Manifest;
 use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
-use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Os};
 use bareapk_shell::{
     ActivityState, App as AppInfo, Content, Device, Executable, Report, Row, Stopper, Tests as Asked,
@@ -153,6 +153,10 @@ impl Device for App {
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
         self.handle(request)
+    }
+
+    fn views_in_use(&self) -> Result<Option<ViewNode>, Failure> {
+        Device::views_in_use(&self.runtime())
     }
 
     fn app(&self) -> AppInfo {

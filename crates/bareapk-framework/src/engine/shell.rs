@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Os};
@@ -12,8 +12,8 @@ use bareapk_shell::{ActivityState, App, Content, Device, Executable, Row, Shell,
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::Runtime;
 use super::programs::{self, SIGKILL};
+use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
@@ -273,6 +273,10 @@ impl Device for Runtime {
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
         self.handle(request)
+    }
+
+    fn views_in_use(&self) -> Result<Option<ViewNode>, Failure> {
+        views::read_in_use(self)
     }
 
     fn app(&self) -> App {
