@@ -202,9 +202,11 @@ impl<'a> Entry<'a> {
         match self.method {
             0 if stored.len() == to.len() => to.copy_from_slice(stored),
             8 => {
-                let parts = std::iter::once(stored);
-                let made = miniz_oxide::inflate::decompress_slice_iter_to_slice(to, parts, false, true);
-                if made != Ok(to.len()) {
+                /// Less than zero for data without a header.
+                const RAW: zlib_rs::InflateConfig = zlib_rs::InflateConfig { window_bits: -15 };
+                let size = to.len();
+                let (made, code) = zlib_rs::decompress_slice(to, stored, RAW);
+                if code != zlib_rs::ReturnCode::Ok || made.len() != size {
                     return Err(ZipError::Data);
                 }
             }
@@ -254,6 +256,43 @@ mod tests {
         end[10] = names.len() as u8;
         data.extend(end);
         data
+    }
+
+    /// An archive with one entry of these packed bytes, and the entry.
+    fn unpacked(packed: &[u8], size: usize) -> Result<Vec<u8>, ZipError> {
+        let archive = [&b"PK\x03\x04"[..], &[0; 26], packed].concat();
+        let entry = Entry {
+            method: 8,
+            compressed: packed.len() as u64,
+            flags: 0,
+            time: 0,
+            crc: 0,
+            size: size as u64,
+            header: 0,
+            name: b"",
+            extra: b"",
+            comment: b"",
+        };
+        let mut to = vec![1; size];
+        entry.unpack(&archive, &mut to).map(|()| to)
+    }
+
+    #[test]
+    fn entries_have_exactly_their_size() {
+        let text: Vec<u8> = (0..200_000u32).flat_map(|n| (n / 7).wrapping_mul(n).to_le_bytes()).collect();
+        for len in [0, 1, 300, text.len()] {
+            let text = &text[..len];
+            for level in [0, 1, 6, 9] {
+                let packed = miniz_oxide::deflate::compress_to_vec(text, level);
+                assert!(unpacked(&packed, len).is_ok_and(|t| t == text), "{len} {level}");
+                assert!(unpacked(&packed, len + 1).is_err(), "{len} {level}: too short");
+                assert!(len == 0 || unpacked(&packed, len - 1).is_err(), "{len} {level}: too long");
+                assert!(unpacked(&packed[..packed.len() - 1], len).is_err(), "{len} {level}: cut off");
+                // Some tools leave bytes behind the end.
+                assert!(unpacked(&[&packed[..], b"more"].concat(), len).is_ok_and(|t| t == text));
+            }
+        }
+        assert!(unpacked(&[7; 40], 100).is_err());
     }
 
     #[test]
