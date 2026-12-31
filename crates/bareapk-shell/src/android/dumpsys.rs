@@ -8,7 +8,7 @@ use crate::device::ActivityState;
 use crate::io::{Done, Stop};
 use crate::run::Env;
 
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 16] = [
     "activity",
     "alarm",
     "battery",
@@ -23,8 +23,39 @@ const NAMES: [&str; 15] = [
     "notification",
     "package",
     "power",
+    "user",
     "window",
 ];
+
+/// The one user of the device, who is its owner.
+const USERS: &str = "Current user: 0
+Users:
+  UserInfo{0:Owner:4c13} serialNo=0 isPrimary=true
+    Type: android.os.usertype.full.SYSTEM
+    Flags: 19475 (ADMIN|FULL|INITIALIZED|MAIN|PRIMARY|SYSTEM)
+    State: RUNNING_UNLOCKED
+    Created: <unknown>
+    Has profile owner: false
+    Restrictions:
+      none
+    Effective restrictions:
+      none
+
+  Device owner id:-10000
+  Device managed: false
+
+  Max users: 1 (limit reached: true)
+  Supports switchable users: false
+
+  User types (1 types):
+    android.os.usertype.full.SYSTEM:
+        mName: android.os.usertype.full.SYSTEM
+        mBaseType: FULL|SYSTEM
+        mEnabled: true
+        mMaxAllowed: 1
+        mMaxAllowedPerParent: -1
+
+";
 
 pub(super) fn dumpsys(env: &mut Env, arguments: &[String]) -> Done {
     let mut arguments = arguments;
@@ -137,6 +168,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             )
         }
         "notification" => notifications(env),
+        "user" => USERS.to_owned(),
         "deviceidle" => "  mState=ACTIVE\n  mLightState=ACTIVE\n".to_owned(),
         _ => String::new(),
     };
