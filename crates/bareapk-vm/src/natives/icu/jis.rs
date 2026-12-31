@@ -54,7 +54,7 @@ pub(super) fn decode(table: &Table, b: &[u8], set: &mut u8) -> Step {
 fn switch(to: u8, set: &mut u8, out: &mut Vec<u8>) {
     if *set != to {
         *set = to;
-        out.extend(ESCAPES.iter().find(|(_, s)| *s == to).map_or(TO_ASCII, |(e, _)| e));
+        out.extend(ESCAPES.iter().find(|(_, s)| *s == to).map_or(TO_ASCII, |(e, _)| *e));
     }
 }
 

@@ -207,7 +207,7 @@ impl Table {
         })
     }
 
-    fn decode(&self, b: &[u8], state: &mut u8) -> Step {
+    pub fn decode(&self, b: &[u8], state: &mut u8) -> Step {
         let (mut s, mut offset) = (usize::from(*state), 0usize);
         for (i, byte) in b.iter().enumerate() {
             let Some(entry) = self.states.get(s).map(|t| t[usize::from(*byte)]) else {
@@ -437,6 +437,7 @@ impl Kind {
     pub fn encode(&self, c: char, state: &mut State, out: &mut Vec<u8>) -> bool {
         match self {
             Kind::Utf8 => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            Kind::Cesu8 if c.is_ascii() => out.push(c as u8),
             Kind::Cesu8 => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
                     out.extend(bareapk_dex::mutf8::encode([*unit]));
