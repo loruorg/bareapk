@@ -70,7 +70,16 @@ pub(super) fn register(reg: &mut Registry) {
     track::register(reg);
     visualizer::register(reg);
     // These look for fields and methods in the platform, which is not necessary here.
-    for class in ["MediaRecorder", "MediaPlayer", "MediaExtractor", "MediaCodec", "MediaMetadataRetriever"] {
+    let classes = [
+        "MediaRecorder",
+        "MediaPlayer",
+        "MediaExtractor",
+        "MediaCodec",
+        "MediaMetadataRetriever",
+        "MediaSync",
+        "MediaDescrambler",
+    ];
+    for class in classes {
         nothing(reg, &format!("android/media/{class}"), &[("native_init", "()V")]);
     }
 }
