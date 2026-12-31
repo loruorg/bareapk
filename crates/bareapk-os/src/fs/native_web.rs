@@ -64,9 +64,7 @@ fn asked(ask: impl FnOnce(*mut libc::stat) -> i32) -> Result<HostStat> {
 pub fn stat(path: &Path, follow: bool) -> Result<HostStat> {
     let name = name(path)?;
     // SAFETY: the name is a C string, and the place for the answer is valid.
-    asked(|to| unsafe {
-        if follow { libc::stat(name.as_ptr(), to) } else { libc::lstat(name.as_ptr(), to) }
-    })
+    asked(|to| unsafe { if follow { libc::stat(name.as_ptr(), to) } else { libc::lstat(name.as_ptr(), to) } })
 }
 
 pub fn stat_file(file: &File) -> Result<HostStat> {

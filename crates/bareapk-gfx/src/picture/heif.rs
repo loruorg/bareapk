@@ -134,11 +134,7 @@ impl Container<'_> {
 
 /// Decodes the parts of a grid on all processors.
 fn decode_all(file: &Container<'_>, parts: &[u32]) -> Result<Vec<Frame>, String> {
-    let threads = if cfg!(target_family = "wasm") {
-        1
-    } else {
-        std::thread::available_parallelism().map_or(1, usize::from).min(8)
-    };
+    let threads = bareapk_mem::processors().min(8);
     if threads == 1 || parts.len() == 1 {
         return parts.iter().map(|p| file.frame(*p)).collect();
     }

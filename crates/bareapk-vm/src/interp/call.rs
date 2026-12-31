@@ -7,6 +7,7 @@ use bareapk_dex::access;
 
 use super::frame::{ENTRY, Frame};
 use crate::class::at;
+use crate::class::dexfile::NoCode;
 use crate::class::{Class, Kind, Method, dotted, flag, mflag, mutf8_str, source_name};
 use crate::object::Ref;
 use crate::registry::{Ahead, NativeCode};
@@ -91,7 +92,12 @@ impl Env {
         let Some(file) = m.class().file() else {
             return Err(self.throw("java/lang/InternalError", &format!("{} has no code", m.full_name())));
         };
-        let code = file.dex.code(m.code_off).map_err(verify)?;
+        let read = || file.code(m.code_off);
+        let code = if file.has_parts() { self.blocking(read) } else { read() };
+        let code = code.map_err(|error| match error {
+            NoCode::Damaged(error) => verify(error),
+            NoCode::Missing(text) => self.throw("java/lang/InternalError", &text),
+        })?;
         code.check(&file.dex).map_err(verify)?;
         if code.ins != u16::from(m.ins) {
             let error =

@@ -75,10 +75,7 @@ impl Pool {
     /// The pool of this process, with a thread for each fast core up to eight.
     pub fn global() -> &'static Pool {
         static POOL: OnceLock<Pool> = OnceLock::new();
-        POOL.get_or_init(|| {
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-            Pool::new(cores.clamp(1, 8) - 1)
-        })
+        POOL.get_or_init(|| Pool::new(bareapk_mem::processors().min(8) - 1))
     }
 
     /// Threads that work at the same time, with the caller.

@@ -1,11 +1,14 @@
 //! A DEX file that classes are loaded from, with tables for what its indexes stand for.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
-use bareapk_dex::{Dex, Error};
+use bareapk_dex::{Code, Dex, Error};
 
 use super::at::Later;
+use super::boot::BootFile;
+use super::parts::Parts;
 use super::{Class, Field, Method};
 use crate::mem::space::{HEAP_START, Space};
 use crate::mem::sys;
@@ -206,11 +209,22 @@ impl<T> From<(u32, u32)> for List<T> {
 pub struct DexFile {
     /// Its bytes lie in the memory range of the runtime, and stay there.
     pub(crate) dex: Dex<'static>,
+    /// The name in the folder of the platform. Empty for the files of apps.
+    pub(crate) name: String,
     /// The path that apps see.
     pub(crate) location: String,
     /// The number in the session, from 1. Zero until the runtime has the file.
     number: AtomicU32,
     tables: &'static Tables,
+    /// The code that `dex` does not have.
+    parts: Option<Arc<Parts>>,
+}
+
+/// Why a method has no code to run.
+pub(crate) enum NoCode {
+    Damaged(Error),
+    /// The part with the code is not there.
+    Missing(String),
 }
 
 impl DexFile {
@@ -222,6 +236,11 @@ impl DexFile {
     pub(crate) fn new(space: &Space, dex: Dex<'static>, location: &str) -> Result<DexFile, Error> {
         let no_memory = |_| Error::Invalid { what: "no memory for the tables of a file", offset: 0 };
         Ok(DexFile::with(Tables::new(space, &dex).map_err(no_memory)?, dex, location))
+    }
+
+    pub(crate) fn of_boot(space: &Space, file: BootFile) -> Result<DexFile, Error> {
+        let BootFile { dex, name, location, parts } = file;
+        Ok(DexFile { name, parts, ..DexFile::new(space, dex, &location)? })
     }
 
     /// A file whose tables have a certain place, for the maker of app classes.
@@ -244,18 +263,38 @@ impl DexFile {
     /// The boot files with the tables that a start image has between `next` and `end`. None if it is not for these files.
     pub(crate) fn ahead(
         space: &Space,
-        files: Vec<(Dex<'static>, String)>,
+        files: Vec<BootFile>,
         mut next: u32,
         end: u32,
     ) -> Option<Vec<DexFile>> {
-        let with = |(dex, location): (Dex<'static>, String)| {
-            Some(DexFile::with(Tables::ahead(space, &dex, &mut next, end)?, dex, &location))
+        let with = |BootFile { dex, name, location, parts }| {
+            let tables = Tables::ahead(space, &dex, &mut next, end)?;
+            Some(DexFile { name, parts, ..DexFile::with(tables, dex, &location) })
         };
         files.into_iter().map(with).collect()
     }
 
     fn with(tables: &'static Tables, dex: Dex<'static>, location: &str) -> DexFile {
-        DexFile { dex, location: location.to_string(), number: AtomicU32::new(0), tables }
+        let (location, number) = (location.to_string(), AtomicU32::new(0));
+        DexFile { dex, name: String::new(), location, number, tables, parts: None }
+    }
+
+    /// The code item at an offset. If the file has parts, this can wait for a server.
+    pub(crate) fn code(&self, off: u32) -> Result<Code<'static>, NoCode> {
+        let code = self.dex.code(off).map_err(NoCode::Damaged)?;
+        match &self.parts {
+            Some(parts) if code.insns.is_empty() => parts.code(off).map_err(NoCode::Missing),
+            _ => Ok(code),
+        }
+    }
+
+    pub(crate) fn has_parts(&self) -> bool {
+        self.parts.is_some()
+    }
+
+    /// Whether the code item at an offset lies in a part.
+    pub(crate) fn lacks(&self, off: u32) -> bool {
+        self.has_parts() && self.dex.code(off).is_ok_and(|code| code.insns.is_empty())
     }
 
     pub(crate) fn number(&self) -> u32 {
