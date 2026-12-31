@@ -37,17 +37,20 @@ fn is_from_same(old: &Signature, new: &Signature) -> bool {
     (all_in(&before, &now) && all_in(&now, &before)) || (!before.is_empty() && all_in(&before, &new.lineage))
 }
 
-/// If a version may take the place of the app. An error is the reason of the package manager against it.
-fn check(own: &Runtime, base: &Part, downgrade: bool) -> Result<(), String> {
-    let (app, api) = (&own.session.app, own.session.device.api);
+/// If a version may be installed, in the place of `old` if there is one. An error is the reason of the package manager against
+/// it.
+fn check(own: &Runtime, base: &Part, old: Option<&InstalledApp>, downgrade: bool) -> Result<(), String> {
+    let api = own.session.device.api;
     if base.min_sdk > api as i32 {
         return Err(format!(
             "INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #{} (current version is #{api})",
             base.min_sdk
         ));
     }
+    let Some(app) = old else { return Ok(()) };
     let present = app.manifest.version_code;
-    if i64::from(base.version_code as u32) < present && !downgrade && !Device::app(own).debuggable {
+    let may_go_back = downgrade || app.manifest.application.debuggable;
+    if i64::from(base.version_code as u32) < present && !may_go_back {
         return Err(format!(
             "INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code {} is older than current {present}",
             base.version_code
@@ -98,17 +101,65 @@ fn keep(own: &Runtime, apks: &[String]) -> std::io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// The name of a version and of its app. Without a name there is a number, or the package.
-fn names_of(base: &Part) -> (String, String) {
+/// If a package defines permissions or groups that belong to somebody with another key, or a permission for a group that nobody
+/// has.
+fn check_permissions(own: &Runtime, base: &Part, new: &Manifest) -> Result<(), String> {
+    /// Since Android 12 the rules for groups hold, too.
+    const ANDROID_12: i32 = 31;
+    let signature = sign::signers(&base.archive, own.session.device.api).ok();
+    let others: Vec<_> =
+        own.session.packages().into_iter().filter(|other| other.package() != new.package).collect();
+    let is_foreign = |other: &InstalledApp| match (&other.signature, &signature) {
+        (Some(other), Some(own)) => !is_from_same(other, own),
+        _ => false,
+    };
+    let owner = |name: &str, list: fn(&Manifest) -> &[Permission]| {
+        let has = |other: &&Arc<InstalledApp>| list(&other.manifest).iter().any(|p| p.name == name);
+        others.iter().find(has)
+    };
+    let package = &new.package;
+    for permission in &new.defined_permissions {
+        let name = &permission.name;
+        if let Some(other) = owner(name, |m| &m.defined_permissions).filter(|other| is_foreign(other)) {
+            return Err(format!(
+                "INSTALL_FAILED_DUPLICATE_PERMISSION: Package {package} attempting to redeclare permission {name} already owned by {}",
+                other.package()
+            ));
+        }
+    }
+    if new.target_sdk < ANDROID_12 {
+        return Ok(());
+    }
+    for group in &new.permission_groups {
+        let name = &group.name;
+        if let Some(other) = owner(name, |m| &m.permission_groups).filter(|other| is_foreign(other)) {
+            return Err(format!(
+                "INSTALL_FAILED_DUPLICATE_PERMISSION_GROUP: Package {package} attempting to redeclare permission group {name} already owned by {}",
+                other.package()
+            ));
+        }
+    }
+    let is_known = |group: &str| {
+        group.starts_with("android.permission-group.")
+            || new.permission_groups.iter().any(|own| own.name == group)
+            || owner(group, |m| &m.permission_groups).is_some()
+    };
+    for permission in &new.defined_permissions {
+        if let Some(group) = permission.group.as_deref().filter(|group| !is_known(group)) {
+            return Err(format!(
+                "INSTALL_FAILED_BAD_PERMISSION_GROUP: Package {package} attempting to declare permission {} in non-existing group {group}",
+                permission.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn manifest_of(base: &Part) -> Option<Manifest> {
     let mut assets = AssetManager::new();
     let own = ApkAssets::from_archive(base.archive.clone(), None, Usage::default());
-    let manifest = own.ok().and_then(|own| {
-        assets.set_apks(vec![Arc::new(own)]);
-        Manifest::read(&mut assets, 0).ok()
-    });
-    let label = manifest.as_ref().and_then(|m| m.application.attributes.text(LABEL));
-    let version = manifest.and_then(|m| m.version_name).unwrap_or_else(|| base.version_code.to_string());
-    (version, label.unwrap_or_else(|| base.package.clone()))
+    assets.set_apks(vec![Arc::new(own.ok()?)]);
+    Manifest::read(&mut assets, 0).ok()
 }
 
 /// Checks another version of the app, or another app, and keeps its files in the profile.
@@ -117,11 +168,18 @@ pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result
     let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
     let base = bundle.parts.iter().find(|p| p.split.is_none());
     let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
-    let (version, label) = names_of(base);
+    check(own, base, own.session.package(&base.package).as_deref(), downgrade)?;
+    // Without texts there is a number, or the package.
+    let manifest = manifest_of(base);
+    if let Some(manifest) = &manifest {
+        check_permissions(own, base, manifest)?;
+    }
     if base.package != own.session.app.package() {
+        let label = manifest.and_then(|m| m.application.attributes.text(LABEL));
+        let label = label.unwrap_or_else(|| base.package.clone());
         return Ok(Prepared::Other(Other { files, package: base.package.clone(), label }));
     }
-    check(own, base, downgrade)?;
+    let version = manifest.and_then(|m| m.version_name).unwrap_or_else(|| base.version_code.to_string());
     Ok(Prepared::Update(Update { files, version }))
 }
 
