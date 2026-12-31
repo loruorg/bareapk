@@ -8,7 +8,7 @@ use std::time::Duration;
 use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
-use crate::Stopper;
+use crate::{Stopper, Tasks};
 
 /// The app of the device, as the package manager knows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +51,27 @@ pub struct App {
     pub permissions: Vec<(String, bool)>,
     /// Class names of its tests, with the packages that they are for.
     pub tests: Vec<(String, String)>,
+}
+
+/// What a film of the screen is like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilmSize {
+    /// Pixels in a row.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// Bits in a second.
+    pub bits: u32,
+}
+
+/// A film that is made.
+pub trait Film: Send {
+    /// Adds a picture with red, green, blue and alpha for each pixel, at a time in microseconds. Without a file, the result
+    /// has the bytes of the stream.
+    fn add(&mut self, width: u32, height: u32, pixels: Vec<u8>, time: i64) -> Result<Vec<u8>, String>;
+
+    /// Writes the end of the file.
+    fn finish(self: Box<Self>) -> Result<(), String>;
 }
 
 /// An activity that exists, the highest first.
@@ -214,6 +235,12 @@ pub trait Device: Send + Sync {
 
     /// Writes a line to the log.
     fn log(&self, level: LogLevel, tag: &str, text: &str);
+
+    /// The commands that go on until somebody ends them.
+    fn tasks(&self) -> Tasks;
+
+    /// Begins a film, in H.264. With a file it is an MP4, which the caller closes. Else it is a stream.
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String>;
 
     /// The processes that a debugger can ask, by their numbers.
     fn processes_with_java(&self) -> Vec<i32> {

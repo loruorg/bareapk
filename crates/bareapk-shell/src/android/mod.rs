@@ -9,6 +9,7 @@ mod instrument;
 mod intent;
 mod logcat;
 mod pm;
+mod record;
 mod screen;
 mod settings;
 
@@ -19,7 +20,7 @@ use crate::builtins::Command;
 use crate::io::Done;
 use crate::run::Env;
 
-pub(crate) const NAMES: [&str; 18] = [
+pub(crate) const NAMES: [&str; 19] = [
     "am",
     "appops",
     "cmd",
@@ -34,6 +35,7 @@ pub(crate) const NAMES: [&str; 18] = [
     "pm",
     "run-as",
     "screencap",
+    "screenrecord",
     "settings",
     "svc",
     "uiautomator",
@@ -56,6 +58,7 @@ pub(crate) fn find(name: &str) -> Option<Command> {
         "pm" => pm::pm,
         "run-as" => run_as,
         "screencap" => screen::screencap,
+        "screenrecord" => record::record,
         "settings" => settings::settings,
         "svc" => settings::svc,
         "uiautomator" => screen::uiautomator,

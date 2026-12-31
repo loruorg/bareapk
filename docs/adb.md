@@ -40,7 +40,7 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
+The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
 file and text commands.
 
 These commands show what the app does in a state that is rare on your desk:
@@ -52,6 +52,9 @@ These commands show what the app does in a state that is rare on your desk:
 | `cmd notification set_dnd priority`, `off` | Do not disturb is on or off |
 | `dumpsys battery set level 5` | the battery is nearly empty |
 | `cmd appops set <package> <operation> ignore` | an operation such as `CAMERA` gives nothing |
+
+`screenrecord /sdcard/film.mp4` films the app in H.264, without sound, until Ctrl-C, `killall -INT screenrecord` or the time limit
+of 180 seconds. `adb exec-out screenrecord --output-format=h264 -` gives the stream alone.
 
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 

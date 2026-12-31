@@ -7,8 +7,10 @@ use std::time::Duration;
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::MFD_CLOEXEC;
-use bareapk_os::{Errno, Os};
-use bareapk_shell::{ActivityState, App, Content, Device, Executable, Row, Shell, Stopper, Streams, User};
+use bareapk_os::{Errno, Fd, Os};
+use bareapk_shell::{
+    ActivityState, App, Content, Device, Executable, Film, FilmSize, Row, Shell, Stopper, Streams, Tasks, User,
+};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -278,6 +280,14 @@ impl Runtime {
 }
 
 impl Device for Runtime {
+    fn tasks(&self) -> Tasks {
+        self.vm.extension::<Tasks>().as_ref().clone()
+    }
+
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
+        crate::natives::media::film::begin(self.vm.os(), size, file)
+    }
+
     fn os(&self) -> Arc<Os> {
         self.vm.os().clone()
     }

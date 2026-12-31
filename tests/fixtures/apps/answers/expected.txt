@@ -24,3 +24,6 @@ Answers: near true
 Answers: no test IllegalArgumentException gps provider is not a test provider
 Answers: near false
 Answers: last 53.0 true
+> {"request": "shell", "command": "screenrecord --time-limit 1 --bit-rate 2M /data/local/tmp/film.mp4 && head -c 8 /data/local/tmp/film.mp4 | tail -c 4"}
+< "code":0
+< "output":"ftyp"

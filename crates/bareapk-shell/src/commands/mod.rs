@@ -5,6 +5,7 @@ mod files;
 mod find;
 mod grep;
 mod list;
+mod processes;
 pub(crate) mod regular;
 mod sed;
 mod sums;
@@ -55,7 +56,8 @@ const TABLE: &[(&str, Command)] = &[
     ("head", text::head),
     ("hostname", |env, _| env.print("localhost\n").map(|()| 0)),
     ("id", system::id),
-    ("kill", system::kill),
+    ("kill", processes::kill),
+    ("killall", processes::killall),
     ("ln", files::ln),
     ("ls", list::ls),
     ("md5sum", sums::md5),
@@ -65,10 +67,11 @@ const TABLE: &[(&str, Command)] = &[
     ("mv", files::mv),
     ("nproc", system::nproc),
     ("od", sums::od),
-    ("pgrep", system::pgrep),
-    ("pidof", system::pgrep),
+    ("pgrep", processes::pgrep),
+    ("pidof", processes::pidof),
+    ("pkill", processes::pkill),
     ("printenv", system::printenv),
-    ("ps", system::ps),
+    ("ps", processes::ps),
     ("readlink", files::readlink),
     ("realpath", files::realpath),
     ("restorecon", |_, _| Ok(0)),

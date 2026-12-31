@@ -12,9 +12,10 @@ use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_os::{Errno, Os};
+use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, App as AppInfo, Content, Device, Executable, Report, Row, Stopper, Tests as Asked,
+    ActivityState, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row, Stopper, Tasks,
+    Tests as Asked,
 };
 
 use super::Runtime;
@@ -262,6 +263,14 @@ pub(crate) fn uninstall(own: &Runtime, package: &str) -> Result<(), String> {
 }
 
 impl Device for App {
+    fn tasks(&self) -> Tasks {
+        App::tasks(self)
+    }
+
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
+        Device::film(&self.runtime(), size, file)
+    }
+
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
         Device::execute(&self.runtime(), program, stopper)
     }

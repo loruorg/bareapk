@@ -11,8 +11,10 @@ use bareapk_control::{
     Failure, FailureKind, LogLevel, LogLine, NextStart, Orientation, Payload, Reply, Request, SessionInfo,
     ViewNode,
 };
-use bareapk_os::{Errno, HostFolder, Mount, Os, OsConfig};
-use bareapk_shell::{ActivityState, App, Content, Device, Executable, Report, Row, Stopper, Tests};
+use bareapk_os::{Errno, Fd, HostFolder, Mount, Os, OsConfig};
+use bareapk_shell::{
+    ActivityState, App, Content, Device, Executable, Film, FilmSize, Report, Row, Stopper, Tasks, Tests,
+};
 use parking_lot::Mutex;
 
 /// The name and the text of a file.
@@ -29,6 +31,29 @@ pub struct Plain {
     pub installed: Mutex<Vec<(Vec<File>, bool)>>,
     /// The screen does not follow activities.
     stubborn: AtomicBool,
+    tasks: Tasks,
+}
+
+/// Writes how many pictures came.
+struct Counted {
+    os: Arc<Os>,
+    size: FilmSize,
+    file: Fd,
+    pictures: usize,
+}
+
+impl Film for Counted {
+    fn add(&mut self, width: u32, height: u32, pixels: Vec<u8>, _: i64) -> Result<Vec<u8>, String> {
+        assert_eq!((width, height, pixels.len()), (2, 1, 8));
+        self.pictures += 1;
+        Ok(Vec::new())
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), String> {
+        let FilmSize { width, height, bits } = self.size;
+        let text = format!("{width}x{height} {bits} {}", if self.pictures > 1 { "many" } else { "one" });
+        self.os.write(self.file, text.as_bytes()).map(drop).map_err(|e| e.message().to_owned())
+    }
 }
 
 impl Plain {
@@ -67,11 +92,21 @@ impl Plain {
             asked: Mutex::default(),
             installed: Mutex::default(),
             stubborn: AtomicBool::new(false),
+            tasks: Tasks::default(),
         })
     }
 }
 
 impl Device for Plain {
+    fn tasks(&self) -> Tasks {
+        self.tasks.clone()
+    }
+
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
+        let file = file.ok_or("no stream")?;
+        Ok(Box::new(Counted { os: self.os.clone(), size, file, pictures: 0 }))
+    }
+
     fn log_stacks(&self) {}
 
     fn execute(&self, program: Executable, _: &Stopper) -> Result<i32, Errno> {
