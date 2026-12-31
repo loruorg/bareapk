@@ -61,6 +61,8 @@ mod names;
 mod pad;
 mod pkcs7;
 mod sign;
+// Many facts are only of interest to a connection.
+#[cfg_attr(not(feature = "tls"), allow(dead_code))]
 mod tls;
 mod x509;
 

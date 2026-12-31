@@ -12,6 +12,7 @@ mod profile;
 mod start_classes;
 mod survey;
 mod version;
+mod web_platform;
 mod web_roots;
 mod window;
 
@@ -66,6 +67,11 @@ const COMMANDS: &[Command] = &[
         "version",
         "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
         version::run,
+    ),
+    (
+        "web-platform",
+        "Make the platform files of the web demo from open sources: `web-platform FOLDER [LIST...]`. Alone it prints its options.",
+        web_platform::run,
     ),
     (
         "web-roots",

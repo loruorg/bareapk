@@ -17,6 +17,8 @@ mod java;
 mod screen;
 #[cfg(target_os = "wasi")]
 mod session;
+#[cfg(target_os = "wasi")]
+mod sound;
 
 /// The allocator of the C library makes threads wait for each other.
 #[cfg(target_os = "wasi")]

@@ -11,7 +11,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Machine } from "../machine.ts";
-import { filesOf } from "./files.ts";
+import { digestOf, filesOf } from "./files.ts";
 import { framesOf, type Start, startOf, toBytes } from "./frames.ts";
 import { hand } from "./hand.ts";
 
@@ -24,6 +24,7 @@ async function begin({ options }: Start): Promise<Machine> {
   const machine = new Machine(
     {
       program: { module: await WebAssembly.compile(bytes), bytes },
+      digest: digestOf(bytes),
       files: [
         ...filesOf(IMAGE, options.image).filter(({ name }) => name !== `${IMAGE}/${PROGRAM}`),
         ...apks.flatMap(({ path, name }) => filesOf(name, path)),

@@ -15,11 +15,21 @@ export interface Part {
   readonly later?: boolean;
 }
 
+/** An app as its makers have released it. */
+export interface AppPart extends Part {
+  /** The text of its license, beside it. */
+  readonly license?: string;
+}
+
 export interface Parts {
-  readonly program: Part & { readonly memory: { readonly initial: number; readonly maximum: number } };
+  readonly program: Part & {
+    readonly memory: { readonly initial: number; readonly maximum: number };
+    /** Names exactly this program. A start image fits no other one. */
+    readonly digest: string;
+  };
   readonly files: readonly Part[];
-  /** Apps that the page offers. Each one is the file as its makers have released it. */
-  readonly apps: readonly Part[];
+  /** Apps that the page offers. */
+  readonly apps: readonly AppPart[];
 }
 
 export interface Loaded {
@@ -28,12 +38,12 @@ export interface Loaded {
   readonly apk: { size: number; data: SharedArrayBuffer };
 }
 
-async function ask(url: URL, signal: AbortSignal): Promise<Response> {
+async function ask(url: URL, signal?: AbortSignal): Promise<Response> {
   let answer: Response;
   try {
-    answer = await fetch(url, { signal });
+    answer = await fetch(url, { signal: signal ?? null });
   } catch (error) {
-    if (signal.aborted) throw signal.reason;
+    if (signal?.aborted) throw signal.reason;
     throw new EngineError(
       "network",
       `${url.pathname} did not arrive (${error instanceof Error ? error.message : error})`,
@@ -44,39 +54,29 @@ async function ask(url: URL, signal: AbortSignal): Promise<Response> {
   return answer;
 }
 
-/** Reads an answer into shared memory. `count` hears how many bytes have come. */
-async function read(answer: Response, into: Uint8Array | undefined, count: (bytes: number) => void): Promise<number> {
+/** Reads an answer into shared memory, or gives its pieces. `count` hears how many bytes have come. */
+async function read(
+  answer: Response,
+  into: Uint8Array | ((piece: Uint8Array) => void) | undefined,
+  count: (bytes: number) => void,
+): Promise<void> {
+  const room = into instanceof Uint8Array ? into : undefined;
   let at = 0;
   const reader = answer.body?.getReader();
   try {
     for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
-      if (into && at + next.value.length > into.length)
-        throw new EngineError("network", "a file is longer than its size");
-      into?.set(next.value, at);
-      at += next.value.length;
-      count(next.value.length);
+      const piece = next.value;
+      if (room && at + piece.length > room.length) throw new EngineError("network", "a file is longer than its size");
+      room?.set(piece, at);
+      if (typeof into === "function") into(piece);
+      at += piece.length;
+      count(piece.length);
     }
   } catch (error) {
     if (error instanceof EngineError) throw error;
     throw new EngineError("network", `the connection broke (${error instanceof Error ? error.message : error})`);
   }
-  if (into && at !== into.length) throw new EngineError("network", `a file has ${at} bytes and not ${into.length}`);
-  return at;
-}
-
-async function whole(
-  answer: Response,
-  count: (bytes: number) => void,
-): Promise<{ size: number; data: SharedArrayBuffer }> {
-  const pieces: Uint8Array[] = [];
-  const reader = answer.body?.getReader();
-  let size = 0;
-  for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
-    pieces.push(next.value);
-    size += next.value.length;
-    count(next.value.length);
-  }
-  return { size, data: join(pieces, size) };
+  if (room && at !== room.length) throw new EngineError("network", `a file has ${at} bytes and not ${room.length}`);
 }
 
 function join(pieces: readonly Uint8Array[], size: number): SharedArrayBuffer {
@@ -101,10 +101,27 @@ export async function download(
   signal: AbortSignal,
   tell: (loaded: number, total: number) => void,
 ): Promise<Loaded> {
-  // The size of the APK is known when its answer begins, so nothing is told before that.
+  const failed = new AbortController();
+  try {
+    return await all(parts, folder, apk, AbortSignal.any([signal, failed.signal]), tell);
+  } catch (error) {
+    // One file is missing, so nobody needs the others.
+    failed.abort();
+    throw signal.aborted ? signal.reason : error;
+  }
+}
+
+async function all(
+  parts: Parts,
+  folder: URL,
+  apk: URL | File,
+  signal: AbortSignal,
+  tell: (loaded: number, total: number) => void,
+): Promise<Loaded> {
+  // The size of an APK that is not in the list is known when its answer begins, so nothing is told before that.
   const answer = apk instanceof File ? undefined : await ask(apk, signal);
-  const packed = answer?.headers.get("Content-Encoding");
-  const apkSize = packed ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
+  const isPacked = answer?.headers.has("Content-Encoding") ?? false;
+  const apkSize = isPacked ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
   const total = atOnce(parts).reduce((sum, part) => sum + part.wire, apkSize);
   let loaded = 0;
   tell(0, total);
@@ -114,15 +131,14 @@ export async function download(
   };
 
   const file = async (part: Part): Promise<MachineFile> => {
+    const { name, size } = part;
+    const url = new URL(part.url, folder);
     if (part.later) {
-      const load = async (into: Uint8Array) => {
-        await read(await ask(new URL(part.url, folder), signal), into, () => {});
-      };
-      return { name: part.name, size: part.size, load };
+      return { name, size, load: async (into) => void (await read(await ask(url), into, () => {})) };
     }
-    const data = new SharedArrayBuffer(part.size);
-    await read(await ask(new URL(part.url, folder), signal), new Uint8Array(data), counted(part.wire, part.size));
-    return { name: part.name, size: part.size, data };
+    const data = new SharedArrayBuffer(size);
+    await read(await ask(url, signal), new Uint8Array(data), counted(part.wire, size));
+    return { name, size, data };
   };
   const program = async () => {
     const { url, wire, size } = parts.program;
@@ -133,9 +149,11 @@ export async function download(
     return module;
   };
   const app = async () => {
-    if (answer) return whole(answer, counted(apkSize, apkSize || 1));
-    const bytes = new Uint8Array(await (apk as File).arrayBuffer());
-    return { size: bytes.length, data: join([bytes], bytes.length) };
+    const pieces: Uint8Array[] = [];
+    if (answer) await read(answer, (piece) => pieces.push(piece), counted(apkSize, apkSize || 1));
+    else pieces.push(new Uint8Array(await (apk as File).arrayBuffer()));
+    const size = pieces.reduce((sum, piece) => sum + piece.length, 0);
+    return { size, data: join(pieces, size) };
   };
   const [module, files, own] = await Promise.all([program(), Promise.all(parts.files.map(file)), app()]);
   tell(total, total);

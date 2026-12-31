@@ -4,6 +4,8 @@ import type { FromPainter, GlMessage, Place, ToPainter } from "./shared.ts";
 
 export interface GlPage {
   hear(message: GlMessage): void;
+  /** The size of the screen of the app. It can have another shape than the page has for it, and then it lies in the middle. */
+  shape(width: number, height: number): void;
   /** Ends all workers and takes the canvases out of the page. */
   stop(): void;
 }
@@ -28,6 +30,12 @@ export function hasWebGl(): boolean {
 /** Shows what apps draw with OpenGL inside of `under`, an element with the size of the screen that lies below it. */
 export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (text: string) => void): GlPage {
   const surfaces = new Map<number, Surface>();
+  const room = document.createElement("div");
+  room.style.cssText = "position: absolute; inset: 0; container-type: size; display: grid; place-items: center";
+  const screen = document.createElement("div");
+  screen.style.cssText = "position: relative; width: 100%; height: 100%";
+  room.append(screen);
+  under.append(room);
 
   const close = (context: number): void => {
     const surface = surfaces.get(context);
@@ -40,7 +48,7 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (te
     const canvas = document.createElement("canvas");
     // It is there when the app says where.
     canvas.style.cssText = "position: absolute; display: none";
-    under.append(canvas);
+    screen.append(canvas);
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "opengl" });
     worker.onmessage = ({ data }: MessageEvent<FromPainter>) => {
       close(context);
@@ -78,8 +86,14 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (te
       const { worker } = surface ?? make(message.context);
       worker.postMessage({ type: "port", port: message.port } satisfies ToPainter, [message.port]);
     },
+    shape(width, height) {
+      screen.style.height = "auto";
+      screen.style.aspectRatio = `${width} / ${height}`;
+      screen.style.width = `min(100cqw, 100cqh * ${width / height})`;
+    },
     stop() {
       for (const context of [...surfaces.keys()]) close(context);
+      room.remove();
     },
   };
 }

@@ -3,7 +3,8 @@
  * and the keyboard of a phone work.
  */
 
-import type { Send, Size } from "./input.ts";
+import type { Send } from "./input.ts";
+import { placeOf, type Size } from "./place.ts";
 
 export interface Area {
   left: number;
@@ -65,10 +66,10 @@ export class Field {
     const isOurs = document.activeElement === this.#canvas || document.activeElement === this.element;
     if (area) {
       // The window of an input method opens beside this place.
-      const scale = this.#canvas.clientWidth / size.width;
+      const { left, top, scale } = placeOf(this.#canvas, size);
       const { style } = this.element;
-      style.left = `${this.#canvas.offsetLeft + area.left * scale}px`;
-      style.top = `${this.#canvas.offsetTop + area.top * scale}px`;
+      style.left = `${this.#canvas.offsetLeft + left + area.left * scale}px`;
+      style.top = `${this.#canvas.offsetTop + top + area.top * scale}px`;
       style.width = `${Math.max((area.right - area.left) * scale, 1)}px`;
       style.height = `${Math.max((area.bottom - area.top) * scale, 1)}px`;
     }

@@ -13,10 +13,12 @@ import {
 import { atOnce, download, type Parts } from "./download.ts";
 import type { Area, Field } from "./field.ts";
 import { type GlPage, hasWebGl, openGl } from "./gl/page.ts";
-import { listen, type Size } from "./input.ts";
+import { listen } from "./input.ts";
 import { Machine, type MachineEnd } from "./machine.ts";
+import type { Size } from "./place.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
 import type { FromThread, Kit } from "./shared.ts";
+import { Sound } from "./sound.ts";
 
 /** `hello` has 13 threads at rest. More workers come when an app wants them. */
 const WORKERS = 14;
@@ -138,12 +140,16 @@ class Running implements Session {
   readonly #gl: GlPage | undefined;
   readonly #canvas: HTMLCanvasElement;
   readonly #field: Field;
+  readonly #sound: Sound;
   readonly #over = new AbortController();
   readonly #answers = new Map<number, (body: Extract<FromSession, { type: "answer" }>["body"]) => void>();
   #ask = 0;
+  /** Orders that wait for each other. */
+  #steps = Promise.resolve();
   #end: (end: End) => void = () => {};
   #picture: Size | undefined;
   #isShown = false;
+  #hasName = false;
   #tellFirst: () => void = () => {};
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
@@ -152,12 +158,14 @@ class Running implements Session {
     options: Options,
     parts: Parts,
     loaded: Awaited<ReturnType<typeof download>>,
+    sound: Sound,
     step: () => void,
     hear?: Hear,
   ) {
     const { canvas, under, dark } = options;
     const hasGl = hasWebGl();
     this.#canvas = canvas;
+    this.#sound = sound;
     this.ended = new Promise((resolve) => {
       this.#end = resolve;
     });
@@ -167,6 +175,7 @@ class Running implements Session {
     this.#machine = new Machine(
       {
         program: { module: loaded.module, limits: parts.program.memory },
+        digest: parts.program.digest,
         files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
         args: ["bareapk", "session"],
         workers: WORKERS,
@@ -187,6 +196,7 @@ class Running implements Session {
           this.#hear(JSON.parse(text) as FromSession, step);
         },
         gl: (message) => this.#gl?.hear(message),
+        sound: (at) => this.#sound.play(this.#machine.kit.memory, at),
         output: (stream, bytes) => {
           if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);
         },
@@ -194,6 +204,8 @@ class Running implements Session {
     );
     const memory = this.#machine.kit.memory;
     this.#gl = hasGl ? openGl(under, memory, (text) => this.#finish(new EngineError("crash", text))) : undefined;
+    // An app can turn the device, and then its picture has another shape than the canvas.
+    canvas.style.objectFit = "contain";
     this.#screen = Screen.of(canvas);
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
@@ -202,6 +214,8 @@ class Running implements Session {
         return;
       }
       this.#picture = message;
+      this.#gl?.shape(message.width, message.height);
+      options.onSize?.({ width: message.width, height: message.height });
       this.#checkFirst();
     });
     void this.#machine.ended.then((end) => this.#machineEnded(end));
@@ -216,6 +230,7 @@ class Running implements Session {
         locale: navigator.language,
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         network: { mode: "off" },
+        sound: true,
         asked_at: Math.round((performance.timeOrigin + performance.now()) * 1000),
       },
       frames: null,
@@ -244,8 +259,21 @@ class Running implements Session {
   }
 
   pause(paused: boolean): void {
-    this.#screen.look(!paused);
-    void this.ask({ request: paused ? "pause" : "resume" });
+    this.#sound.pause(paused);
+    this.#steps = this.#steps.then(async () => {
+      if (paused) {
+        // The app hears that nobody sees it before its threads stop.
+        await this.ask({ request: "visible", visible: false });
+        await this.ask({ request: "pause" });
+        this.#screen.look(false);
+      } else {
+        this.#screen.look(true);
+        await this.ask({ request: "resume" });
+        await this.ask({ request: "visible", visible: true });
+        // Pictures that nobody saw are lost.
+        await this.ask({ request: "redraw" });
+      }
+    });
   }
 
   async stop(): Promise<void> {
@@ -259,12 +287,13 @@ class Running implements Session {
     this.#screen.leave();
     this.#machine.stop();
     this.#gl?.stop();
+    this.#sound.stop();
     this.#answers.clear();
     this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });
   }
 
   #checkFirst(): void {
-    if (this.#picture && this.#isShown) this.#tellFirst();
+    if (this.#picture && this.#isShown && this.#hasName) this.#tellFirst();
   }
 
   #hear(message: FromSession, step: () => void): void {
@@ -272,9 +301,12 @@ class Running implements Session {
       case "ready":
         step();
         void this.ask({ request: "info" }).then((body) => {
-          if (!("Ok" in body)) return;
-          const { label, package: name, version_name } = body.Ok;
-          this.app = { label: String(label), package: String(name), version: String(version_name) };
+          if ("Ok" in body) {
+            const { label, package: name, version_name } = body.Ok;
+            this.app = { label: String(label), package: String(name), version: String(version_name) };
+          }
+          this.#hasName = true;
+          this.#checkFirst();
         });
         return;
       case "refused":
@@ -332,8 +364,11 @@ class Running implements Session {
       clearTimeout(timer);
       timer = setTimeout(() => {
         const now = displayOf(this.#canvas);
-        if (now.width === last.width && now.height === last.height) return;
+        const isKnown = ({ width, height }: Size) => width === now.width && height === now.height;
+        if (isKnown(last)) return;
         last = now;
+        // The page has followed an app that turned the device.
+        if (this.#picture && isKnown(this.#picture)) return;
         void this.ask({ request: "resize", ...now });
       }, SIZE_REST);
     });
@@ -374,16 +409,19 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
     async start(options) {
       const { apk, onProgress, signal } = options;
       signal.throwIfAborted();
-      const loaded = await download(parts, folder, apk, signal, (done, total) =>
-        onProgress({ step: "download", loaded: done, total }),
-      );
-      signal.throwIfAborted();
+      // This is still in the click of the visitor.
+      const sound = new Sound();
       let steps = 0;
       const step = () => onProgress({ step: "start", loaded: Math.min(++steps, STEPS), total: STEPS });
       let running: Running;
       try {
-        running = new Running(options, parts, loaded, step, hear);
+        const loaded = await download(parts, folder, apk, signal, (done, total) =>
+          onProgress({ step: "download", loaded: done, total }),
+        );
+        signal.throwIfAborted();
+        running = new Running(options, parts, loaded, sound, step, hear);
       } catch (error) {
+        sound.stop();
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
         throw error;
       }

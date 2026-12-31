@@ -26,9 +26,14 @@ interface Tools {
   session: Session & { ask(body: Asked): Promise<unknown> };
   control: AbortController;
   progress: Progress[];
+  sizes: string[];
   asked: Asked[];
   ended: Told | undefined;
   go(apk: string): Promise<Started>;
+  /** Hears what goes to the loudspeaker. */
+  speaker: AnalyserNode | undefined;
+  toneNow(): number;
+  gapsIn(time: number): Promise<number>;
 }
 declare const window: Tools & Window;
 
@@ -53,6 +58,12 @@ const lab = await openLab({
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1 }).end("x");
       return true;
     }
+    if (path === "/demo/broken.apk") {
+      reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1000 });
+      reply.write("half of it");
+      setTimeout(() => reply.destroy(), 50);
+      return true;
+    }
     if (isSlow && path.endsWith(".wasm")) late.push(reply);
     return isSlow && path.endsWith(".wasm");
   },
@@ -68,10 +79,42 @@ function check(name: string, isRight: boolean, more: unknown = ""): void {
 
 tab.on("pageerror", (error) => check("no error in the page", false, error.message));
 await tab.evaluate((list) => {
+  const connect = AudioNode.prototype.connect as (this: AudioNode, to: AudioNode) => AudioNode;
+  AudioNode.prototype.connect = function (this: AudioNode, to: AudioNode) {
+    if (to instanceof AudioDestinationNode) {
+      window.speaker = new AnalyserNode(this.context, { fftSize: 8192 });
+      connect.call(this, window.speaker);
+    }
+    return connect.call(this, to);
+  } as typeof AudioNode.prototype.connect;
+  window.toneNow = () => {
+    const { speaker } = window;
+    if (!speaker) return 0;
+    const levels = new Float32Array(speaker.frequencyBinCount);
+    speaker.getFloatFrequencyData(levels);
+    const loudest = levels.indexOf(Math.max(...levels));
+    return loudest <= 0 ? 0 : (loudest * speaker.context.sampleRate) / speaker.fftSize;
+  };
+  // A tone never stays near zero for as long as a gap does.
+  window.gapsIn = async (time) => {
+    const samples = new Float32Array(8192);
+    let gaps = 0;
+    for (const end = performance.now() + time; performance.now() < end; ) {
+      await new Promise((resolve) => setTimeout(resolve, 170));
+      window.speaker?.getFloatTimeDomainData(samples);
+      let quiet = 0;
+      for (const sample of samples) {
+        quiet = Math.abs(sample) < 0.001 ? quiet + 1 : 0;
+        if (quiet === 32) gaps++;
+      }
+    }
+    return gaps;
+  };
   window.engine = window.engineFor(list, new URL("/demo/", location.href));
   window.asked = [];
   window.go = async (apk) => {
     window.progress = [];
+    window.sizes = [];
     window.ended = undefined;
     window.control = new AbortController();
     const start = performance.now();
@@ -83,6 +126,7 @@ await tab.evaluate((list) => {
         dark: true,
         signal: window.control.signal,
         onProgress: (progress) => window.progress.push(progress),
+        onSize: ({ width, height }) => window.sizes.push(`${width} x ${height}`),
       })) as Tools["session"];
       const ask = session.ask.bind(session);
       session.ask = (body) => {
@@ -156,6 +200,23 @@ try {
   const all = { Ok: { read: later?.size, reply: "done", size: later?.size, sum: 0 } };
   check("it comes when the program reads it", wasAsked() && same(read, all), read);
 
+  await tab.evaluate(() => window.session.ask({ request: "beep" }));
+  let tone = 0;
+  for (let i = 0; i < 30 && Math.abs(tone - 440) > 15; i++) {
+    await tab.waitForTimeout(100);
+    tone = await tab.evaluate(() => window.toneNow());
+  }
+  if ((await tab.evaluate(() => window.speaker?.context.currentTime)) === 0) {
+    console.log("skip  the sound: this browser finds no loudspeaker, so its clock stands still");
+  } else {
+    check("a tone of 440 Hz goes to the loudspeaker", Math.abs(tone - 440) <= 15, tone);
+    const gaps = await tab.evaluate(() => window.gapsIn(1500));
+    check("it has no gaps", gaps === 0, gaps);
+  }
+  await tab.evaluate(() => window.session.ask({ request: "quiet" }));
+  await tab.waitForTimeout(500);
+  check("the loudspeaker rests after it", await tab.evaluate(() => window.speaker?.context.state === "suspended"));
+
   await tab.mouse.move(180, 360);
   await tab.mouse.down();
   await shows("a finger is down there", 180, 360, red);
@@ -179,6 +240,19 @@ try {
   await tab.waitForTimeout(150);
   check("then the wheel moves the page", (await tab.evaluate(() => scrollY)) > 0);
   await tab.evaluate(() => scrollTo(0, 0));
+
+  await tab.evaluate(() => window.session.ask({ request: "turn" }));
+  await shows("a wide picture keeps its shape", 180, 200, white);
+  await shows("and lies in the middle", 340, 360, ground);
+  const sizes = await tab.evaluate(() => window.sizes);
+  check("the page hears each size", same(sizes, ["720 x 1440", "1440 x 720"]), sizes);
+  await asked();
+  await tab.mouse.click(180, 200);
+  const beside = (await asked()).filter((body) => body.request === "pointer");
+  check("a tap beside it is no tap", beside.length === 0, beside);
+  await tab.mouse.click(180, 360);
+  await shows("a tap on it", 180, 360, green);
+  await tab.evaluate(() => window.session.ask({ request: "turn" }));
 
   await tab.mouse.click(60, 60);
   await tab.keyboard.press("e");
@@ -250,6 +324,8 @@ try {
   check("a file that is no APK", "error" in started && started.error === "apk", started);
   started = await go("missing.apk");
   check("a file that is not there", "error" in started && started.error === "network", started);
+  started = await go("broken.apk");
+  check("a connection that breaks", "error" in started && started.error === "network", started);
   isSlow = true;
   const stopped = go();
   await tab.waitForTimeout(500);

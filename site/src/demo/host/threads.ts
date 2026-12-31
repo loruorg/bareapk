@@ -27,6 +27,7 @@ export function enqueue(words: Int32Array, thread: number, argument: number): bo
   }
   unlock(words, word.queueLock);
   if (isFull) return false;
+  Atomics.sub(words, word.free, 1);
   Atomics.add(words, word.waiting, 1);
   Atomics.notify(words, word.waiting, 1);
   return true;
@@ -55,7 +56,7 @@ export function serve(kit: Kit, post: Post): void {
   const spawn = (argument: number): number => {
     const thread = Atomics.add(words, word.lastThread, 1) + 1;
     if (thread > LAST_THREAD || !enqueue(words, thread, argument)) return -6;
-    if (Atomics.load(words, word.waiting) > Atomics.load(words, word.idle)) post({ type: "grow" });
+    if (Atomics.load(words, word.free) < 0) post({ type: "grow" });
     return thread;
   };
   try {
@@ -77,9 +78,8 @@ export function serve(kit: Kit, post: Post): void {
     if (bareapk_screen) Atomics.store(words, word.screen, bareapk_screen());
     Atomics.add(words, word.begun, 1);
     for (;;) {
-      Atomics.add(words, word.idle, 1);
+      Atomics.add(words, word.free, 1);
       const { thread, argument } = dequeue(words);
-      Atomics.sub(words, word.idle, 1);
       if (thread === MAIN) {
         _start();
         post({ type: "exit", turn: turn(), code: 0 });

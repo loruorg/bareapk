@@ -35,13 +35,21 @@ class CardPainter implements Painter {
   /** Not every browser reads shared memory here. Then the changed part goes through a copy. */
   #copies = false;
   #isNew = true;
+  #texture: WebGLTexture | undefined;
+  /** Belongs to this side until the next one comes. */
+  #last: { memory: Uint8Array; picture: Buffer } | undefined;
 
   constructor(canvas: OffscreenCanvas, gl: WebGL2RenderingContext) {
     this.#canvas = canvas;
     this.#gl = gl;
     this.#prepare();
     canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
-    canvas.addEventListener("webglcontextrestored", () => this.#prepare());
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.#texture = undefined;
+      this.#prepare();
+      // An app that stands still gives no new picture.
+      if (this.#last) this.paint(this.#last.memory, this.#last.picture);
+    });
   }
 
   #prepare(): void {
@@ -59,13 +67,16 @@ class CardPainter implements Painter {
 
   paint(memory: Uint8Array, picture: Buffer): void {
     const gl = this.#gl;
+    this.#last = { memory, picture };
     if (gl.isContextLost()) return;
     const { width, height } = picture;
     if (this.#isNew || width !== this.#canvas.width || height !== this.#canvas.height) {
       this.#canvas.width = width;
       this.#canvas.height = height;
       gl.viewport(0, 0, width, height);
-      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      if (this.#texture) gl.deleteTexture(this.#texture);
+      this.#texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.#texture);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
       for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
         gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
