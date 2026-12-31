@@ -95,7 +95,9 @@ fn vm_runtime(reg: &mut Registry) {
     })
     .method("bootClassPath", "()Ljava/lang/String;", |env: &Env, _: Ref| boot_jars(env.vm()).join(":"))
     .method("classPath", "()Ljava/lang/String;", |env: &Env, _: Ref| env.vm().options.class_path.clone())
-    .method("getFinalizerTimeoutMs", "()J", |_: &Env, _: Ref| 10_000i64)
+    // The watchdog ends an app whose finalizer takes longer. A phone gives it 10 s, but no other program takes its processor away
+    // for that long.
+    .method("getFinalizerTimeoutMs", "()J", |_: &Env, _: Ref| 60_000i64)
     .method("getTargetHeapUtilization", "()F", |_: &Env, _: Ref| 0.75f32)
     .method("nativeSetTargetHeapUtilization", "(F)V", |_: &Env, _: Ref, _: f32| ())
     .method("is64Bit", "()Z", |env: &Env, _: Ref| is_wide(env.vm().os()))

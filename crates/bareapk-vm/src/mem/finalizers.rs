@@ -1,10 +1,10 @@
-//! Threads that make objects with finalizers must not get far ahead of the one thread that runs those. The dead objects live on
-//! until then, so a fast loop would fill the heap with them.
+//! Threads that make objects with finalizers or native memory must not get far ahead of those that free them. The dead objects
+//! live on until then, so a fast loop would fill the heap, or the memory outside of it.
 
 use std::sync::atomic::{AtomicU64, Ordering::*};
 use std::time::{Duration, Instant};
 
-use crate::Env;
+use crate::{Env, Vm};
 
 /// The thread for finalizers is done with so many in a few hundredths of a second. An app that makes fewer never waits.
 const MANY: u64 = 20_000;
@@ -12,6 +12,27 @@ const MANY: u64 = 20_000;
 const SHORT: Duration = Duration::from_millis(100);
 /// The same for a thread that gets no memory otherwise.
 const LONG: Duration = Duration::from_millis(500);
+
+impl Vm {
+    /// Lets the threads that free things catch up when they are far behind. For a thread that needs new memory often.
+    pub(crate) fn catch_up(&self, env: &Env) {
+        let all = &self.finalizers;
+        if all.waiting() > MANY {
+            all.wait(env, MANY / 2, SHORT);
+        }
+        // Another thread has been asked for a complete collection long before this.
+        let limit = self.native_limit();
+        if self.native_bytes() > limit * 2 {
+            self.collect_beside(env, Some(self.gc_count()));
+            let start = Instant::now();
+            env.blocking(|| {
+                while self.native_bytes() > limit && start.elapsed() < SHORT {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+        }
+    }
+}
 
 /// Counts since the start of the runtime.
 #[derive(Default)]
@@ -39,13 +60,6 @@ impl Finalizers {
 
     fn waiting(&self) -> u64 {
         self.dead.load(Relaxed).saturating_sub(self.done.load(Acquire))
-    }
-
-    /// Lets the thread catch up when it is far behind. For a thread that needs new memory often.
-    pub fn catch_up(&self, env: &Env) {
-        if self.waiting() > MANY {
-            self.wait(env, MANY / 2, SHORT);
-        }
     }
 
     /// Waits until all have run. False if none did, so a collection finds nothing more.

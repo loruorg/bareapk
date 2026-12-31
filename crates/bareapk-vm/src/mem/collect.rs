@@ -112,7 +112,7 @@ impl Vm {
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && (self.heap().wants_full() || self.wants_full_for_natives()) {
+        if extent == Extent::Young && (self.heap().wants_full() || self.native_bytes() > self.native_limit()) {
             self.heap().activity.ask_for_full();
         }
     }
@@ -171,7 +171,7 @@ impl Vm {
     }
 
     /// Memory outside of the heap that ends with an object, or with the finalizer that waits for it.
-    fn native_bytes(&self) -> usize {
+    pub(super) fn native_bytes(&self) -> usize {
         self.heap().registered.load(Relaxed) + self.native_objects() * crate::peers::BYTES
     }
 
@@ -185,13 +185,13 @@ impl Vm {
         self.peers.kinds()
     }
 
-    /// True if much more native memory is there than the app needs. Its objects are small, so the heap alone does not show
-    /// it, and a collection of new objects never frees one that was alive at the last collection.
-    fn wants_full_for_natives(&self) -> bool {
+    /// With more native memory than this, it is time for a complete collection. The objects that it belongs to are small, so the
+    /// heap alone does not show it, and a collection of new objects never frees one that was alive at the last collection.
+    pub(super) fn native_limit(&self) -> usize {
         const LEAST: usize = 16 << 20;
         let now = self.native_bytes();
         let least = self.heap().least_native.fetch_min(now, Relaxed).min(now);
-        now > least + least / 2 + LEAST
+        least + least / 2 + LEAST
     }
 
     /// Waits until no other collection works.
