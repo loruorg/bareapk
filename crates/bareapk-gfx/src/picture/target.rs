@@ -217,7 +217,10 @@ mod tests {
             let options = DecodeOptions { unpremultiplied, ..DecodeOptions::default() };
             let mut sizes = vec![(info.width, info.height)];
             if !unpremultiplied {
-                sizes.extend([(info.width * 2, info.height), (info.width.div_ceil(2), info.height.div_ceil(2))]);
+                sizes.extend([
+                    (info.width * 2, info.height),
+                    (info.width.div_ceil(2), info.height.div_ceil(2)),
+                ]);
             }
             for (width, height) in sizes {
                 let target = Target { width, height, crop: None };

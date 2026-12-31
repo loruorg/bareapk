@@ -496,7 +496,10 @@ impl Windows {
         let (shown, awake) = {
             let list = self.list.lock();
             let visible = || list.iter().filter(|w| w.visible);
-            (visible().map(show).chain(shadow).collect(), visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0))
+            (
+                visible().map(show).chain(shadow).collect(),
+                visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0),
+            )
         };
         let screen = screen::of(env.vm());
         screen.bars.set_look(self.look());

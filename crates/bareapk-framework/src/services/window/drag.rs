@@ -22,7 +22,7 @@ const EXITED: i32 = 6;
 const FLAG_OPAQUE: i32 = 1 << 9;
 const FLAG_NO_FINGER: i32 = 1 << 10;
 /// How much of the shadow hides what is below it.
-const ALPHA: f32 = 0.7071;
+const ALPHA: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// A window that has not answered a drop after this time does not take it.
 const PATIENCE: i64 = 5000;
 

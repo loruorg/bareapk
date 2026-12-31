@@ -86,8 +86,7 @@ impl Stack {
         env.set_field(out, "topActivity", name(top)?)?;
         env.set_field(out, "topActivityInfo", top.info.get(env))?;
         // Others see no extras.
-        let intent: Ref =
-            env.call(base.intent.get(env), "cloneFilter", "()Landroid/content/Intent;", ())?;
+        let intent: Ref = env.call(base.intent.get(env), "cloneFilter", "()Landroid/content/Intent;", ())?;
         env.set_field(out, "baseIntent", intent)?;
         let count = task.members.len() as i32;
         for (field, value) in [

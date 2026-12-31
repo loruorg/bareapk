@@ -16,8 +16,6 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::sleep;
-use home::is_home;
-pub(super) use infos::TASK;
 use crate::java;
 use crate::launch::Waiting;
 use crate::natives::os::{binder, looper};
@@ -25,6 +23,8 @@ use crate::services::alarm;
 use crate::services::package::info;
 use crate::services::{shortcut, window};
 use crate::session::Session;
+use home::is_home;
+pub(super) use infos::TASK;
 
 const PROCESS_STATE_TOP: i32 = 2;
 /// Milliseconds after which a phone no longer waits until a new activity rests.
