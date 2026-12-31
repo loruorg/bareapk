@@ -12,8 +12,8 @@ use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::page::*;
 
-/// Far more than a page needs, also when the browser of a small computer starts for the first time.
-pub const PATIENCE: Duration = Duration::from_secs(60);
+/// Longer than the engine itself waits for the first answer of a browser. A computer without free memory needs so long.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 /// One test after the other. A browser for each of them at the same time is too much for a small computer.
 static TURN: Mutex<()> = Mutex::new(());
