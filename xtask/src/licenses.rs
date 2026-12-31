@@ -73,7 +73,8 @@ fn texts(folder: &Path) -> Result<Vec<String>, String> {
     }
     files.sort();
     let read = |path: &std::path::PathBuf| {
-        let bytes = std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let bytes =
+            std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         Ok(String::from_utf8_lossy(&bytes).replace("\r\n", "\n").trim().to_owned())
     };
     files.iter().map(read).collect()
