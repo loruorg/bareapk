@@ -10,9 +10,14 @@ homepage.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+bareapk-control.workspace = true
+parking_lot.workspace = true
+
 [target.'cfg(target_os = "wasi")'.dependencies]
 bareapk-os.workspace = true
 bareapk-vm.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true

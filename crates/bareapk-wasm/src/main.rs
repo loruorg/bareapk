@@ -4,6 +4,10 @@
 
 #[cfg(target_os = "wasi")]
 mod java;
+// Its tests run on all systems.
+#[cfg(any(test, target_os = "wasi"))]
+#[cfg_attr(target_os = "wasi", expect(dead_code, reason = "the host of the engine uses it"))]
+mod screen;
 
 #[cfg(target_os = "wasi")]
 fn main() -> std::process::ExitCode {
