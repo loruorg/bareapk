@@ -488,6 +488,26 @@ mod tests {
             Ok(Box::new(Short(over)))
         });
         assert!((2.5..12.0).contains(&short), "{short}");
+        // It stands still for 2 s and goes on. Nobody opens another one, and the app does not wait for it.
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let mixer = Mixer::over(
+            |_, mut fill, _| {
+                OPENED.fetch_add(1, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    for turn in 0..500 {
+                        fill(&mut [[0.0; 2]; BLOCK]);
+                        std::thread::sleep(if turn == 20 { Duration::from_secs(2) } else { TICK });
+                    }
+                });
+                Ok(Box::new(Short(Arc::default())))
+            },
+            audible(),
+        );
+        let t = mixer.stream(options(16_000, 1600));
+        t.start();
+        assert_eq!(t.write(&frames(48_000, 100), None), 192_000);
+        assert!(t.state.lock().is_heard);
+        assert_eq!(OPENED.load(Ordering::Relaxed), 1);
     }
 
     #[test]
