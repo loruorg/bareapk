@@ -177,9 +177,14 @@ impl Harrier {
         let again = |mut work: Again| {
             let (vm, done) = (vm.clone(), is_done.clone());
             std::thread::spawn(move || {
+                let mut last = Duration::ZERO;
                 while !done.load(Relaxed) {
-                    std::thread::sleep(Duration::from_millis(3));
+                    // The program gets at least half of the time. With less, a thread that wakes up can wait for seconds until
+                    // it runs, and programs that wait for a time fail.
+                    std::thread::sleep(last.max(Duration::from_millis(3)));
+                    let start = Instant::now();
                     work(&vm);
+                    last = start.elapsed();
                 }
             })
         };
