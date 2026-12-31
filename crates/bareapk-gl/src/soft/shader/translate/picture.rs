@@ -1,6 +1,6 @@
 //! Questions to textures and images.
 
-use naga::{Expression, ImageQuery, SampleLevel, ShaderStage};
+use naga::{Expression, ImageDimension, ImageQuery, SampleLevel, ShaderStage, TypeInner};
 
 use super::{E, Made, Translator, Value};
 use crate::soft::shader::code::{
@@ -83,7 +83,14 @@ impl Translator<'_> {
                         Look::Size
                     }
                     ImageQuery::NumLevels => Look::Levels,
-                    ImageQuery::NumLayers => Look::Layers,
+                    ImageQuery::NumLayers if stored => Look::StoredLayers,
+                    ImageQuery::NumLayers => {
+                        if matches!(self.inner(*image), TypeInner::Image { dim: ImageDimension::Cube, .. }) {
+                            Look::Cubes
+                        } else {
+                            Look::Layers
+                        }
+                    }
                     ImageQuery::NumSamples => Look::Samples,
                 };
                 (*image, look)

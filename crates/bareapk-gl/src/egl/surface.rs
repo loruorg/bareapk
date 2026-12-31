@@ -91,7 +91,7 @@ impl State {
     /// Nothing fits any more after this.
     fn resize(&mut self, size: (u32, u32)) {
         self.size = size;
-        (self.target, self.depth, self.repeats) = (None, None, false);
+        (self.target, self.depth, self.front, self.repeats) = (None, None, None, false);
         self.ring.clear();
     }
 }
@@ -132,6 +132,12 @@ impl Surface {
 
     pub fn preserves(&self) -> bool {
         self.state.lock().preserve
+    }
+
+    /// The next picture starts with the last one that was shown.
+    pub fn repeats_front(&self) -> bool {
+        let own = self.state.lock();
+        own.preserve && own.front.is_some()
     }
 
     pub fn set_interval(&self, interval: i32) {

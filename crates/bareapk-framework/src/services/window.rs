@@ -308,16 +308,11 @@ impl Windows {
         Ok(APP_VISIBLE | if self.is_touched() { IN_TOUCH_MODE } else { 0 })
     }
 
-    fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Result<R, Thrown> {
+    /// None for a window that was removed. What the app still wanted for it changes nothing, as on a phone: a picture can
+    /// become ready after the end of its window.
+    fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Option<R> {
         // Each call brings the same object, because both sides are in one process.
-        let mut list = self.list.lock();
-        match list.iter_mut().find(|w| w.object.get(env) == window) {
-            Some(window) => Ok(run(window)),
-            None => {
-                drop(list);
-                Err(env.throw_argument("the window was not added, or it was removed"))
-            }
-        }
+        self.list.lock().iter_mut().find(|w| w.object.get(env) == window).map(run)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -342,7 +337,7 @@ impl Windows {
         self.session.timeline.end(Part::Measure);
         let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
-        let (layer, first, types, params) = self.with(env, window, |w| {
+        let known = self.with(env, window, |w| {
             w.style = style.unwrap_or(w.style);
             if !params.is_null() {
                 w.params = Arc::new(env.global(params));
@@ -353,7 +348,8 @@ impl Windows {
             w.is_drawn &= visible && !first;
             // Without parameters, those from before still hold.
             (w.layer.clone(), first, w.requested_types, w.params.clone())
-        })?;
+        });
+        let Some((layer, first, types, params)) = known else { return Ok(0) };
         let state = self.session.device.state();
         fill_insets(env, &state, types, insets)?;
         if !config.is_null() {
@@ -361,13 +357,13 @@ impl Windows {
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
             env.call::<()>(config, "setConfiguration", text, (current, current))?;
         }
-        if visible && self.with(env, window, |w| w.style.flags & FLAG_TURN_SCREEN_ON != 0)? {
+        if visible && self.with(env, window, |w| w.style.flags & FLAG_TURN_SCREEN_ON != 0) == Some(true) {
             sleep::wake(env, false)?;
         }
         let mut result = 0;
         let params = params.get(env);
         let frame = compute_frames(env, &state, params, insets, (width, height), types, frames)?;
-        self.with(env, window, |w| w.frame = frame)?;
+        self.with(env, window, |w| w.frame = frame);
         if place(env, &layer, frame, params)? {
             result |= SURFACE_CHANGED;
         }
@@ -407,13 +403,14 @@ impl Windows {
 
     /// The configuration that a window is told now: the present one, unless its activity is being made again.
     fn report_config(&self, env: &Env, window: Ref) -> Result<Ref, Thrown> {
-        let (token, known) = self.with(env, window, |w| (w.token.get(env), w.config.clone()))?;
-        if self.is_held(env, token) {
+        if let Some((token, known)) = self.with(env, window, |w| (w.token.get(env), w.config.clone()))
+            && self.is_held(env, token)
+        {
             return Ok(known.get(env));
         }
         let config = self.session.device.configuration(env)?;
         let kept = Arc::new(env.global(config));
-        self.with(env, window, |w| w.config = kept)?;
+        self.with(env, window, |w| w.config = kept);
         Ok(config)
     }
 
@@ -462,7 +459,7 @@ impl Windows {
             let frames = env.new_object("android/window/ClientWindowFrames", "()V", ())?;
             let frame = compute_frames(env, &state, params.get(env), insets, state.size(), types, frames)?;
             place(env, &layer, frame, params.get(env))?;
-            self.with(env, window, |w| w.frame = frame)?;
+            self.with(env, window, |w| w.frame = frame);
             let config = self.report_config(env, window)?;
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
             let merged = env.new_object("android/util/MergedConfiguration", text, (config, config))?;
@@ -480,7 +477,7 @@ impl Windows {
         self.with(env, window, |w| {
             w.style = style.unwrap_or(w.style);
             w.visible = visibility == VISIBLE;
-        })?;
+        });
         self.changed(env);
         Ok(())
     }
@@ -517,10 +514,11 @@ impl Windows {
 
     /// The app has drawn a window for the first time, or after a change.
     fn finish_drawing(&self, env: &Env, window: Ref, transaction: Ref) -> Result<(), Thrown> {
-        let (is_first, activity) = self.with(env, window, |w| {
+        let known = self.with(env, window, |w| {
             let is_first = !std::mem::replace(&mut w.is_drawn, w.has_surface);
             (is_first, (w.kind == BASE).then(|| w.token.get(env)))
-        })?;
+        });
+        let Some((is_first, activity)) = known else { return Ok(()) };
         // Changes that the window wanted to come together with its picture.
         if !transaction.is_null() {
             env.call::<()>(transaction, "apply", "()V", ())?;
@@ -590,8 +588,10 @@ impl Windows {
 
     /// `IWindowId`, by which the app tells windows apart.
     fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
-        if let Some(known) = self.with(env, window, |w| w.id.clone())? {
-            return Ok(known.get(env));
+        match self.with(env, window, |w| w.id.clone()) {
+            Some(Some(known)) => return Ok(known.get(env)),
+            Some(None) => {}
+            None => return Ok(Ref::NULL),
         }
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
         let (own, about) = (self.clone(), env.global(window));
@@ -608,7 +608,7 @@ impl Windows {
             })
         })?;
         let kept = Arc::new(env.global(id));
-        self.with(env, window, |w| w.id = Some(kept))?;
+        self.with(env, window, |w| w.id = Some(kept));
         Ok(id)
     }
 

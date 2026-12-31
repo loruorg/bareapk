@@ -66,6 +66,8 @@ pub struct State {
     pub mipmap_hint: u32,
     pub derivative_hint: u32,
     pub patch_vertices: u32,
+    /// What the app says about the place of its shapes. Nothing here needs to know it.
+    pub bounding_box: [f32; 8],
 }
 
 impl Default for State {
@@ -108,6 +110,7 @@ impl Default for State {
             mipmap_hint: gl::DONT_CARE,
             derivative_hint: gl::DONT_CARE,
             patch_vertices: 3,
+            bounding_box: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
         }
     }
 }

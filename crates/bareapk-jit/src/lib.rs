@@ -184,11 +184,11 @@ impl Keeper {
         match *self {}
     }
 
-    pub fn has_news(&self, _: &Vm) -> bool {
+    pub fn has_news(&self, _: &bareapk_vm::Env) -> bool {
         match *self {}
     }
 
-    pub fn notes_of_start(&self, _: &Vm) -> String {
+    pub fn notes_of_start(&self, _: &bareapk_vm::Env) -> String {
         match *self {}
     }
 }

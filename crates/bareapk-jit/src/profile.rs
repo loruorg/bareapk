@@ -111,13 +111,16 @@ fn descriptor(class: &Class) -> String {
     String::from_utf8_lossy(class.descriptor()).into_owned()
 }
 
-/// Writes a list with these methods and what their code has seen, the reverse of [`read`].
-pub fn write(vm: &Vm, methods: &[&'static Method], seen: &HashMap<u32, Arc<Feedback>>) -> String {
-    let known: HashMap<u32, &Method> = vm.linked_methods().into_iter().map(|m| (m.number(), m)).collect();
+/// Writes a list with these methods and what their code has seen, the reverse of [`read`]. Collections go on meanwhile.
+pub fn write(env: &Env, methods: &[&'static Method], seen: &HashMap<u32, Arc<Feedback>>) -> String {
+    let all = env.vm().linked_methods();
+    env.safepoint();
+    let known: HashMap<u32, &Method> = all.into_iter().map(|m| (m.number(), m)).collect();
     let (mut out, mut class) = (String::new(), None);
     // Newer DEX files can have spaces in names, and this format cannot.
     let is_plain = |m: &Method| !m.name().contains(' ') && !descriptor(m.class()).contains(' ');
     for m in methods.iter().filter(|m| is_plain(m)) {
+        env.safepoint();
         if class != Some(m.class().number()) {
             class = Some(m.class().number());
             out += &descriptor(m.class());

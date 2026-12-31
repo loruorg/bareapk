@@ -10,9 +10,10 @@ mod window;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use bareapk_gl::api::{Lent, Memory, Stop};
-use bareapk_gl::auto::{Auto, PATIENCE};
+use bareapk_gl::auto::{Auto, PATIENCE, finish_opening};
 use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
 use bareapk_gl::egl::{DISPLAY, Egl};
@@ -52,14 +53,26 @@ fn open(software: bool) -> Option<Arc<dyn Device>> {
 
 /// The state, which the first call makes.
 pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
-    let software = crate::session::of(vm).is_some_and(|s| s.options.software_graphics);
     vm.extension_or(|| {
-        let egl = Egl::new(Box::new(move || open(software)));
+        let session = crate::session::of(vm);
+        let software = session.as_ref().is_some_and(|s| s.options.software_graphics);
+        let mut egl = Egl::new(Box::new(move || open(software)));
+        if let Some(session) = session {
+            egl = egl.with_file(session.options.profile.join("app").join("shaders"));
+        }
         // On a phone the views draw with OpenGL too, so the display is there before the app asks for it and never ends.
         let _ = egl.initialize(DISPLAY);
         let guest = guest::Tables::default();
         Gl { egl, vm: Arc::downgrade(vm), arrays: Mutex::default(), guest }
     })
+}
+
+/// The end of the app, after its last thread.
+pub(crate) fn end(vm: &Arc<Vm>, limit: Duration) {
+    if let Some(gl) = vm.known_extension::<Gl>() {
+        gl.egl.finish();
+        finish_opening(limit);
+    }
 }
 
 impl Gl {

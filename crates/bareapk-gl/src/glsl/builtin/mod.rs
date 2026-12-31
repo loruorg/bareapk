@@ -6,7 +6,10 @@ mod variables;
 pub use texture::{TextureCall, TextureOp, resolve as resolve_texture};
 pub use variables::{Variable, constant, variable};
 
+use std::sync::LazyLock;
+
 use super::Stage;
+use super::names::Names;
 use super::types::{Dim, Image, Scalar, Shape, Type};
 
 /// Functions that work on numbers, for each component where nothing else is said.
@@ -354,6 +357,21 @@ impl Scope<'_> {
     }
 }
 
+/// The first line and the number of lines for each name.
+static PLACES: LazyLock<Names<&str, (usize, usize)>> = LazyLock::new(|| {
+    let mut all = Names::<&str, (usize, usize)>::default();
+    for (i, line) in TABLE.iter().enumerate() {
+        all.entry(line.0).or_insert((i, 0)).1 += 1;
+    }
+    all
+});
+
+/// The lines of the table for a name that a shader can use.
+fn lines<'a>(name: &str, scope: &'a Scope<'_>) -> impl Iterator<Item = &'static Line> + use<'a> {
+    let (first, count) = PLACES.get(name).copied().unwrap_or_default();
+    TABLE[first..first + count].iter().filter(|l| scope.allows(l.1, l.4))
+}
+
 /// Compares an argument with a letter of the table. `size` is that of the capital letters so far.
 fn fits(letter: char, ty: &Type, size: &mut Option<u8>) -> bool {
     let Some(shape) = ty.shape().filter(|s| !s.is_matrix()) else { return false };
@@ -390,7 +408,7 @@ fn result_of(letter: char, size: u8) -> Type {
 
 /// Whether the language has a function of this name, with any arguments.
 pub fn is_function(name: &str, scope: &Scope<'_>) -> bool {
-    TABLE.iter().any(|l| l.0 == name && scope.allows(l.1, l.4))
+    lines(name, scope).next().is_some()
         || matches!(name, "matrixCompMult")
         || (scope.version >= 300 && matches!(name, "outerProduct" | "transpose" | "determinant" | "inverse"))
         || texture::is_function(name, scope)
@@ -399,8 +417,7 @@ pub fn is_function(name: &str, scope: &Scope<'_>) -> bool {
 
 /// Finds the function for a call. None when there is none with these arguments.
 pub fn resolve(name: &str, args: &[Type], scope: &Scope<'_>) -> Option<Found> {
-    let lines = TABLE.iter().filter(|l| l.0 == name && scope.allows(l.1, l.4));
-    for (_, _, result, wanted, math) in lines {
+    for (_, _, result, wanted, math) in lines(name, scope) {
         let (mut size, mut writes, mut count, mut next_written) = (None, 0, 0, false);
         let mut good = true;
         for letter in wanted.chars() {

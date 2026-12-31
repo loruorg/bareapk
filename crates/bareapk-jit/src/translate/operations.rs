@@ -26,6 +26,9 @@ impl Translator<'_> {
             return Some(self.b.ins().load(I32, env, self.env, layout::ENV_PEER));
         }
         let a = args[0];
+        if op == Op::Read(b'J') {
+            return self.read_long(n, method, args, call);
+        }
         if let Some(done) = self.unsafe_operation(op, args) {
             return done;
         }
@@ -98,6 +101,34 @@ impl Translator<'_> {
         let start = self.b.ins().select(args[1], object, zero);
         let at = self.b.ins().iadd(start, args[2]);
         Some(self.atomic(op, letter, args[1], at, &args[3..]))
+    }
+
+    /// `Unsafe.getLong` of an object. The field `Class.methods` has nothing in memory, and only the native method knows its
+    /// value.
+    fn read_long(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        args: &[Value],
+        call: &Call,
+    ) -> Option<Value> {
+        let (plain, special, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(special);
+        let result = self.b.append_block_param(next, I64);
+        let field = i64::from(self.vm.class_methods_offset());
+        let is_special = self.b.ins().icmp_imm_s(IntCC::Equal, args[2], field);
+        self.b.ins().brif(is_special, special, &[], plain, &[]);
+        self.b.switch_to_block(special);
+        self.b.seal_block(special);
+        let made = self.call_native(n, method, call, args)?;
+        self.b.ins().jump(next, &[made.into()]);
+        self.b.switch_to_block(plain);
+        self.b.seal_block(plain);
+        let read = self.unsafe_operation(Op::Read(b'J'), args)??;
+        self.b.ins().jump(next, &[read.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Some(result)
     }
 
     /// Reads or changes a variable in one step.
