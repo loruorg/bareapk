@@ -265,7 +265,15 @@ impl Device for Arc<Gpu> {
             }
             start.colors[i] = Some(wgpu::Color { r: v[0], g: v[1], b: v[2], a: v[3] });
         }
-        self.work.lock().pass(self, target, Some(&start), None);
+        let deep = target.deep().and_then(|a| texture::own(&a.texture));
+        if deep.is_some_and(|t| t.clear_later(start.depth, start.stencil)) {
+            (start.depth, start.stencil) = (None, None);
+            if start.colors.iter().all(Option::is_none) {
+                return;
+            }
+        }
+        let is_deep = deep.is_some_and(CardTexture::is_made);
+        self.work.lock().pass(self, target, Some(&start), None, is_deep);
     }
 
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {

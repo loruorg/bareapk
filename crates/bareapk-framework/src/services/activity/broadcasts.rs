@@ -10,6 +10,7 @@ use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
 use crate::services::needs::is_system;
@@ -511,6 +512,7 @@ impl Broadcasts {
         let thread = self.stack.thread(env);
         let info = info.get(env);
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
+        apart::note(env, Part::Receiver, info)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let name = info::name_of(env, info)?;
         let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";

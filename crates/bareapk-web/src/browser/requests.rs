@@ -82,6 +82,8 @@ struct Paused {
     #[serde(default)]
     response_headers: Vec<Header>,
     redirected_request_id: Option<String>,
+    /// The name of the whole trip. That of a document is the one of its navigation.
+    network_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -284,6 +286,10 @@ impl Core {
         let is_document = paused.resource_type == "Document";
         let is_main_frame = is_document && paused.frame_id == place.target;
         let is_redirect = paused.redirected_request_id.is_some();
+        let trip = paused.network_id.as_deref().filter(|_| is_main_frame);
+        if trip.is_some_and(|trip| self.state.lock().trips.is_over(trip)) {
+            return fail(&place, &paused.request_id, LoadError::Aborted);
+        }
         if paused.resource_type == "Other" && is_own_icon(&paused.request.url) {
             return fail(&place, &paused.request_id, LoadError::Blocked);
         }

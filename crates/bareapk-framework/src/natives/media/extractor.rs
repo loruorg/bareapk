@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bareapk_media::codec::Codec;
 use bareapk_media::container::{Container, Packet, Seek, Source, open};
+use bareapk_media::pcm::Sample;
 use bareapk_os::user;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
@@ -16,6 +17,9 @@ const CLASS: &str = "android/media/MediaExtractor";
 const CONTEXT: &str = "mNativeContext";
 /// `SAMPLE_FLAG_SYNC`.
 const SYNC: i32 = 1;
+/// `AudioFormat.ENCODING_PCM_16BIT`.
+const PCM_16: i32 = 2;
+const WAV: &str = "audio/x-wav";
 
 /// The packets of a file, with one that waits for each chosen stream.
 pub(crate) struct Reader {
@@ -35,12 +39,32 @@ impl Reader {
     fn load(&mut self, n: usize) -> Option<Packet> {
         // A damaged end is an end.
         let packet = self.file.read(n).ok().flatten()?;
-        let vorbis = self.file.tracks()[n].codec == Some(Codec::Vorbis);
-        Some(Packet {
+        let data = match (self.file.tracks()[n].codec, self.changed_sample(n)) {
             // The decoder of the platform wants the length of the page behind each packet. -1 is "not known".
-            data: if vorbis { [packet.data, (-1i32).to_ne_bytes().to_vec()].concat() } else { packet.data },
-            ..packet
-        })
+            (Some(Codec::Vorbis), _) => [packet.data, (-1i32).to_ne_bytes().to_vec()].concat(),
+            (_, Some(sample)) => sample.to_16_bits(&packet.data),
+            _ => packet.data,
+        };
+        Some(Packet { data, ..packet })
+    }
+
+    /// The samples of a WAV file, if they are not those that an app gets. The system gives it 16 bits, whatever the file has.
+    fn changed_sample(&self, n: usize) -> Option<Sample> {
+        match self.file.tracks()[n].codec {
+            Some(Codec::Pcm(sample)) if sample != Sample::I16 && self.file.mime() == WAV => Some(sample),
+            _ => None,
+        }
+    }
+
+    /// What an app hears about a stream.
+    pub fn format(&self, n: usize) -> Format {
+        let track = &self.file.tracks()[n];
+        let mut format = Format::of_track(n, track);
+        if let Some(sample) = self.changed_sample(n) {
+            format.int("pcm-encoding", PCM_16);
+            format.int("max-input-size", track.longest / sample.size() * Sample::I16.size());
+        }
+        format
     }
 
     pub fn select(&mut self, n: usize) {
@@ -206,7 +230,7 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("getTrackFormatNative", "(I)Ljava/util/Map;", |env: &Env, this: Ref, n: i32| {
             let n = check(env, this, n)?;
-            let format = with(env, this, Format::default(), |r| Format::of_track(n, &r.file.tracks()[n]))?;
+            let format = with(env, this, Format::default(), |r| r.format(n))?;
             format.to_map(env)
         })
         .method("getFileFormatNative", "()Ljava/util/Map;", |env: &Env, this: Ref| {
@@ -258,4 +282,41 @@ pub(super) fn register(reg: &mut Registry) {
             ("native_setLogSessionId", "(Ljava/lang/String;)V"),
         ],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A WAV file with one channel and 8000 frames in a second.
+    fn wav(kind: u8, bits: u8, data: &[u8]) -> Reader {
+        let rate = 8000 * u32::from(bits) / 8;
+        let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+        file.extend([kind, 0, 1, 0]);
+        file.extend([8000u32.to_le_bytes(), rate.to_le_bytes(), [bits / 8, 0, bits, 0]].concat());
+        file.extend(b"data");
+        file.extend((data.len() as u32).to_le_bytes());
+        file.extend(data);
+        let mut reader = Reader::new(open(Arc::new(file)).unwrap());
+        reader.select(0);
+        reader
+    }
+
+    #[test]
+    fn an_app_gets_16_bits_of_each_wav_file() {
+        for (kind, bits) in [(1, 8), (1, 16), (1, 24), (1, 32), (3, 32)] {
+            let mut reader = wav(kind, bits, &vec![0; 1500 * usize::from(bits) / 8]);
+            let format = reader.format(0);
+            assert_eq!(format.get_int("pcm-encoding"), Some(2), "{bits}");
+            assert_eq!(format.get_int("bits-per-sample"), Some(bits.into()));
+            let first = reader.current().unwrap().1;
+            // Silence is in the middle of samples without a sign, and 0 is the lowest one.
+            let quiet = if bits == 8 { i16::MIN } else { 0 };
+            assert_eq!(first.data, quiet.to_ne_bytes().repeat(1024));
+            assert_eq!(format.get_int("max-input-size"), Some(first.data.len() as i32));
+            assert!(reader.advance());
+            let (_, last) = reader.current().unwrap();
+            assert_eq!((last.time, last.data.len()), (128_000, 476 * 2));
+        }
+    }
 }

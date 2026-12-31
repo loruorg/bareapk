@@ -370,13 +370,10 @@ pub fn own(texture: &Arc<dyn Texture>) -> Option<&SoftTexture> {
 /// A copy of some levels of a picture that belongs to a card. Blocks become texels.
 pub fn copy_of(from: &dyn Texture, first: u32, levels: u32) -> Result<Arc<dyn Texture>, OutOfMemory> {
     let mut d = Description { samples: 1, target: false, storage: false, ..from.description().clone() };
-    let blocks = match d.format {
-        Format::Compressed(c) => {
-            d.format = c.unpacked(false);
-            Some(c)
-        }
-        _ => None,
-    };
+    let (blocks, srgb) = (d.format.compressed(), d.format.is_srgb());
+    if let Some(c) = blocks {
+        d.format = c.unpacked(srgb);
+    }
     let made = SoftTexture::new(d.clone())?;
     for level in first..first.saturating_add(levels).min(d.levels) {
         let region = Region { level, at: [0; 3], size: d.size(level) };
@@ -387,7 +384,7 @@ pub fn copy_of(from: &dyn Texture, first: u32, levels: u32) -> Result<Arc<dyn Te
         };
         let [width, height, _] = region.size.map(|v| v as usize);
         let pictures = texels.chunks_exact(c.size(width, height).max(1));
-        let texels: Vec<u8> = pictures.flat_map(|p| unpack(c, width, height, p, false, false)).collect();
+        let texels: Vec<u8> = pictures.flat_map(|p| unpack(c, width, height, p, srgb, false)).collect();
         made.write(region, &texels);
     }
     Ok(Arc::new(made))

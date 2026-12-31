@@ -661,7 +661,9 @@ impl Core {
         let params = json!({ "url": content::to_browser(url), "transitionType": "typed" });
         place.ask("Page.navigate", params, move |outcome| {
             let Some(me) = me.upgrade() else { return };
-            let is_last = me.state.lock().trips.finish(number);
+            let given_up = outcome.as_ref().ok().filter(|answer| !answer["errorText"].is_null());
+            let name = given_up.and_then(|answer| answer["loaderId"].as_str());
+            let is_last = me.state.lock().trips.finish(number, name);
             match outcome {
                 Ok(answer) if answer["errorText"].is_null() => then(&next),
                 // Another order has taken its place.
