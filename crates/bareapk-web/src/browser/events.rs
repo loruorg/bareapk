@@ -398,6 +398,8 @@ impl Core {
             "Page.javascriptDialogOpening" => self.dialog(place, value),
             "Page.fileChooserOpened" => self.choose_files(place, value),
             "Network.requestWillBeSent" => self.sent(&place, value),
+            // It is no request that waits for an answer from here.
+            "Network.webSocketCreated" => self.host.relay.want(value["url"].as_str().unwrap_or_default()),
             "Network.responseReceived" => self.responded(value),
             "Network.loadingFailed" => self.failed(value),
             "Network.loadingFinished" => {

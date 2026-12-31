@@ -456,7 +456,9 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   `Host::end` asks it to close, and after 2 seconds it kills the group of its processes, on Windows their job. A session that is
   killed cannot do that. Then the controller does it with the number in `web/browser.pid` (`browser/process.rs`).
 - The browser must ask nobody by itself. Arguments that turn off updates and accounts are not enough, so the addresses for
-  both lead to a closed port. The test `a_browser_asks_nobody_by_itself` has a proxy that hears everything.
+  both lead to a closed port, and the relay refuses the servers of the makers of browsers unless a page has asked for them
+  (`browser/makers.rs`). The tests `a_browser_asks_nobody_by_itself` and `no_browser_asks_its_maker` have a proxy that hears
+  everything.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every

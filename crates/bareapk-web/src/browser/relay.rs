@@ -15,6 +15,7 @@ use parking_lot::{Condvar, Mutex};
 use polling::Poller;
 
 use super::loopback::{Loopback, Stream};
+use super::makers::Wanted;
 use super::way::{Guard, REFUSED, Way, Words, authority};
 use crate::url::{host_and_port, is_loopback};
 
@@ -48,6 +49,7 @@ struct Shared {
     /// A connection has gone.
     gone: Condvar,
     device: Mutex<Option<Arc<dyn Loopback>>>,
+    wanted: Wanted,
     /// Why the last connection to a server failed. The browser hears only that there is none.
     failures: Mutex<HashMap<String, (Words, Instant)>>,
 }
@@ -140,6 +142,7 @@ impl Relay {
             lines: Mutex::new(lines),
             gone: Condvar::new(),
             device: Mutex::default(),
+            wanted: Wanted::default(),
             failures: Mutex::default(),
         };
         Relay { port: Mutex::default(), word, shared: Arc::new(shared) }
@@ -152,6 +155,11 @@ impl Relay {
 
     pub fn set_device(&self, device: Arc<dyn Loopback>) {
         *self.shared.device.lock() = Some(device);
+    }
+
+    /// A page asks for an address, so the browser may connect to its server.
+    pub fn want(&self, url: &str) {
+        self.shared.wanted.add(url);
     }
 
     pub fn device(&self) -> Option<Arc<dyn Loopback>> {
@@ -310,8 +318,12 @@ impl Shared {
             };
             return self.carry(browser, server, &head, &rest, None);
         }
-        let (way, ticket) = self.enter();
         let host = head.host.trim_matches(['[', ']']);
+        if !self.wanted.allows(host) {
+            // Nobody waits for the answer but the browser itself.
+            return refuse(browser, "502 Bad Gateway", "");
+        }
+        let (way, ticket) = self.enter();
         // A proxy for the web takes such a request as it is, and some of them make no tunnels to this port.
         let proxy = way.web_proxy().filter(|_| !head.is_tunnel);
         let opened = match proxy {

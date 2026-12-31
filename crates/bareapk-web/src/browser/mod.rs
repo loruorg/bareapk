@@ -17,6 +17,7 @@ mod home;
 mod input;
 mod late;
 mod loopback;
+mod makers;
 mod origins;
 mod page;
 mod pipe;

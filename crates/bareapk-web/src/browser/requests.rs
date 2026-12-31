@@ -211,12 +211,18 @@ pub(super) fn asked(place: Place, params: &RawValue, load: Option<super::Service
         return place.send("Fetch.continueRequest", json!({ "requestId": id }));
     }
     let is_network = matches!(scheme(&request.url).as_deref(), Some("http" | "https"));
+    let url = request.url.clone();
     let reply = Box::new(move |decision| match decision {
         Decision::Respond(response) => fulfill(&place, &id, &response),
         Decision::Fail(error) => fail(&place, &id, error),
         // Files of the computer are never for a page.
         Decision::Continue if !is_network => fail(&place, &id, LoadError::FileNotFound),
-        Decision::Continue => place.send("Fetch.continueRequest", json!({ "requestId": id })),
+        Decision::Continue => {
+            if let Some(host) = place.link.host.upgrade() {
+                host.relay.want(&url);
+            }
+            place.send("Fetch.continueRequest", json!({ "requestId": id }));
+        }
     });
     match load {
         Some(load) => load(request, reply),
@@ -436,6 +442,7 @@ impl Core {
             Decision::Continue if is_offline => refuse(LoadError::Offline),
             Decision::Continue => {
                 if let Some(me) = me.upgrade() {
+                    me.host.relay.want(&url);
                     me.emit(Event::Resource { url });
                 }
                 let mut params = json!({ "requestId": id });

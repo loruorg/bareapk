@@ -124,6 +124,19 @@ fn a_change_cuts_the_old_way() {
     assert!(heard.recv_timeout(SECOND).is_err(), "something went directly after the change");
 }
 
+#[test]
+fn makers_of_browsers_wait_for_a_page() {
+    let (port, told) = listen("HTTP/1.1 200 OK\r\n\r\n");
+    let relay = Relay::new(proxy(port));
+    assert!(all(ask(&relay, "CONNECT update.googleapis.com:443")).starts_with("HTTP/1.1 502 "));
+    assert!(all(ask(&relay, "GET http://edge.microsoft.com/a")).starts_with("HTTP/1.1 502 "));
+    assert!(told.try_recv().is_err());
+    relay.want("https://update.googleapis.com/x");
+    let line = ask(&relay, "CONNECT update.googleapis.com:443");
+    assert!(told.recv_timeout(20 * SECOND).unwrap().starts_with("CONNECT update.googleapis.com:443 "));
+    drop(line);
+}
+
 /// A proxy that takes the connection and then says nothing holds up nobody.
 #[test]
 fn a_change_does_not_wait_for_a_silent_proxy() {

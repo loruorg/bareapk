@@ -15,10 +15,11 @@ Nothing else contacts a server. What an app sends is up to the app.
 ## The browser for web pages
 
 Apps can show web pages, and BareAPK draws them with the Chrome, Chromium, Edge or Brave of your computer
-([Web pages in apps](web.md)). At each start, such a browser asks its maker for updates, for accounts and for the time. BareAPK
-turns that off. It also stops the browser from connecting to the server of a page before the app has allowed the page.
+([Web pages in apps](web.md)). By itself, such a browser asks its maker for updates, accounts, dictionaries and more. BareAPK
+turns that off, and it refuses what is left: a server of Google, Microsoft or Brave is reached only when a page has asked for it.
+The browser also cannot connect to the server of a page before the app has allowed the page.
 
-The browser has one way out, a port on `127.0.0.1` that belongs to the app and has a password. It cannot look up names by
+For that, the browser has one way out, a port on `127.0.0.1` that belongs to the app and has a password. It cannot look up names by
 itself.
 
 ## Behind a proxy
