@@ -172,7 +172,7 @@ impl Process {
             let library = given.remove(name).unwrap_or_else(|| HostLibrary::new(name));
             let original = self.original(name);
             if original.is_there() || !library.functions.is_empty() || !library.names.is_empty() {
-                self.add_library(library, move |p| p.names_of(&original))?;
+                self.add_library(library, move |p| p.names_of(&original).map(Exports::without_helpers))?;
             }
         }
         for library in given.into_values() {

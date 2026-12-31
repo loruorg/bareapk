@@ -129,7 +129,7 @@ jobs:
           cd try/node && npm init --yes > /dev/null && npm install --silent ./*.tgz
           cat > try.mjs <<'END'
           import { writeFile } from "node:fs/promises";
-          import { Runtime } from "bareapk";
+          import { Runtime } from "@bareapk/bareapk";
 
           const runtime = new Runtime({ data: process.env.DATA });
           const app = await runtime.start("../apks/eu.quelltext.gita_6.apk", { offline: true });

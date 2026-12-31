@@ -39,6 +39,7 @@ impl Core {
             self.go_or_load(id, form.map_or(Own::Entry(id), |body| Own::Post { body }));
         }
         if let Some(place) = place {
+            self.finish_scripts();
             place.send("Page.reload", json!({}));
         }
     }

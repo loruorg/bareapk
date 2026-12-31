@@ -7,6 +7,7 @@ mod changes;
 mod density;
 mod home;
 mod infos;
+mod task;
 mod way;
 
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use crate::launch::Waiting;
 use crate::natives::os::{binder, looper};
 use crate::services::alarm;
 use crate::services::package::info;
-use crate::services::{shortcut, window};
+use crate::services::window;
 use crate::session::Session;
 use home::is_home;
 pub(super) use infos::{TASK, describe_task};
@@ -117,6 +118,7 @@ struct Record {
 struct Records {
     list: Vec<Record>,
     next: u64,
+    origin: Option<task::Origin>,
 }
 
 pub(crate) struct Stack {
@@ -331,6 +333,11 @@ impl Stack {
             let all: Vec<u64> = self.records.lock().list.iter().map(|r| r.id).collect();
             all.into_iter().try_for_each(|id| self.finish_id(env, id, RESULT_CANCELED, None, false))?;
         }
+        if result_to.is_none()
+            && let Some(result) = self.reopen(env, intent, info, &class, flags)?
+        {
+            return Ok(result);
+        }
         let again = |mode: i32| flags & FLAG_SINGLE_TOP != 0 || mode == LAUNCH_SINGLE_TOP;
         let top = self.top();
         if let Some(id) = top
@@ -421,6 +428,7 @@ impl Stack {
         let mut records = self.records.lock();
         records.next += 1;
         let id = records.next;
+        records.note_origin(&record, flags);
         records.list.push(Record { id, ..record });
         Ok(())
     }
@@ -938,60 +946,5 @@ impl Stack {
         }
         self.settle(env)?;
         Ok(true)
-    }
-
-    /// Opens the first activity of the session.
-    pub fn open_main(&self, env: &Env) -> Result<(), Thrown> {
-        use bareapk_apk::manifest::ComponentKind::Activity;
-        let app = &self.session.app;
-        if self.session.is_update {
-            let broadcasts = super::broadcasts::broadcasts(env);
-            broadcasts.send_system(env, "android.intent.action.MY_PACKAGE_REPLACED", |_| Ok(()))?;
-        }
-        if let Some(waiting) = self.session.waiting.lock().take() {
-            let intent = java::from_parcel(env, "android/content/Intent", &waiting.intent)?;
-            let class =
-                java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
-            if let Some(component) = app.component(Activity, &class) {
-                let info = info::component(env, &self.session.app, component, 0)?;
-                let options = StartOptions { request_code: -1, ..StartOptions::default() };
-                return self.start(env, intent, info, options).map(|_| ());
-            }
-        }
-        // The icon of the app opens its main activity later.
-        let is_first = self.records.lock().next == 0;
-        if let Some(id) = self.session.options.shortcut.as_ref().filter(|_| is_first) {
-            if shortcut::open(env, id)? {
-                return Ok(());
-            }
-            self.session.log_error("ShortcutService", &format!("the app has no shortcut {id:?}"));
-        }
-        let named = self.session.options.activity.as_ref().map(|name| app.full_name(name));
-        let component = match &named {
-            Some(name) => app.component(Activity, name),
-            None => app.manifest.main_activity(),
-        };
-        let component = match (component, named) {
-            (Some(component), _) => component,
-            (None, Some(name)) => {
-                let text = format!("the app has no activity {name}");
-                return Err(env.throw("android/content/ActivityNotFoundException", &text));
-            }
-            // Widgets, tiles and other parts are on the screen of the system.
-            (None, None) => return self.open_home(env),
-        };
-        let action = env.new_string("android.intent.action.MAIN")?;
-        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
-        let category = env.new_string("android.intent.category.LAUNCHER")?;
-        let text = "(Ljava/lang/String;)Landroid/content/Intent;";
-        env.call::<Ref>(intent, "addCategory", text, (category,))?;
-        let (package, class) = (env.new_string(app.package())?, env.new_string(&component.name)?);
-        let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
-        env.call::<Ref>(intent, "setClassName", text, (package, class))?;
-        // `FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`, as the home screen has them.
-        env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_NEW_TASK | 0x0020_0000,))?;
-        let info = info::component(env, &self.session.app, component, 0)?;
-        self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
-        Ok(())
     }
 }

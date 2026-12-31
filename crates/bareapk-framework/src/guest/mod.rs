@@ -150,8 +150,9 @@ impl Library {
     }
 }
 
-pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
-    let guest = Arc::new_cyclic(|me| Guest {
+/// New tables, without any object.
+fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
+    Arc::new_cyclic(|me| Guest {
         me: me.clone(),
         vm: Arc::downgrade(vm),
         assets: Objects::default(),
@@ -180,7 +181,21 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         readers: Objects::default(),
         muxers: Objects::default(),
         sources: Objects::default(),
-    });
+    })
+}
+
+/// What a program of the app gets, which runs in a process of its own. The names that it has for objects are its own too, and
+/// functions that need Java are not there.
+pub(crate) fn libraries_of_program(vm: &Arc<Vm>) -> Vec<HostLibrary> {
+    let guest = tables(vm);
+    let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
+    let android =
+        misc::register(looper::register(fonts::register(buffer::register(library("libandroid.so")))));
+    [android, buffer::register(library("libnativewindow.so"))].map(|l| l.library).into()
+}
+
+pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
+    let guest = tables(vm);
     let _ = vm.extension::<Slot>().0.set(guest.clone());
     let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
     let android = library("libandroid.so");

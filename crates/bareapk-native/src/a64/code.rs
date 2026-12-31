@@ -8,7 +8,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use bareapk_os::fault::{Action, Context, Fault, add_handler};
+use bareapk_os::fault::{Action, Context, Fault, Kind, add_handler};
 use parking_lot::{Mutex, RwLock};
 
 #[cfg(target_arch = "aarch64")]
@@ -90,9 +90,9 @@ impl Targets {
         self.0[0].pc = u64::MAX;
     }
 
-    /// The place of a guest address.
-    pub fn at(&mut self, pc: u64) -> &mut Target {
-        &mut self.0[(pc >> 2) as usize % TARGETS]
+    /// The place of a guest address, where translated code looks for it.
+    pub fn at(&mut self, guest: Abi, pc: u64) -> &mut Target {
+        &mut self.0[host::index(guest, pc)]
     }
 }
 
@@ -526,6 +526,13 @@ impl Code {
         true
     }
 
+    /// Where the translation is that begins at an address of the guest.
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub fn words_of(&self, pc: u64) -> Option<Range<u64>> {
+        let entry = self.find(pc)?;
+        self.state.lock().regions.range(..=entry).next_back().map(|(_, i)| i.range.clone())
+    }
+
     /// Runs the translation at `entry`. Returns the reason why it stopped.
     pub fn enter(&self, cpu: &mut Cpu, entry: u64, targets: &Targets) -> u32 {
         cpu.targets = (&raw const *targets) as u64;
@@ -554,6 +561,12 @@ fn on_fault(context: &mut Context<'_>, fault: &Fault) -> Action {
     let pc = fault.pc as u64;
     // Translated code holds no lock. Other threads hold this one for a short time only.
     let state = code.state.lock();
+    let is_access =
+        matches!(fault.kind, Kind::Unmapped | Kind::Denied | Kind::Bus) && fault.address != fault.pc;
+    let is_ours = |a: &Arena| (a.base as u64..a.base as u64 + a.used as u64).contains(&pc);
+    if !is_access && state.arenas.iter().any(is_ours) && host::sees_new_code(fault.pc) {
+        return Action::Resume;
+    }
     let Some((start, i)) = state.regions.range(..=pc).next_back().filter(|(_, i)| i.range.contains(&pc))
     else {
         #[cfg(target_arch = "x86_64")]
@@ -572,6 +585,7 @@ fn on_fault(context: &mut Context<'_>, fault: &Fault) -> Action {
     if !host::recover(context, &i.recovery.notes, i.entry, (pc - start) as u32, cpu) {
         return Action::Pass;
     }
-    CAME_FROM_CODE.set(true);
+    // Only an access comes before the first change that its instruction makes, so only then the instruction can run again.
+    CAME_FROM_CODE.set(is_access || cfg!(target_arch = "x86_64"));
     Action::Unwind
 }

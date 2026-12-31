@@ -764,6 +764,14 @@ z
 x
 z
 ====
+mkdir -p t3/in t4; echo 1 > t3/x; echo 2 > t3/in/y; cp -r t3/. t4/; ls t4; cat t4/in/y; cd t3; cp -a . ../t5; ls ../t5; cd ..; rm -r t3 t4 t5
+---- 0
+in
+x
+2
+in
+x
+====
 mkdir t5; echo abc > t5/f; stat -c '%s %F %n' t5/f; chmod 640 t5/f; stat -c '%a' t5/f; chmod u+x,o+r t5/f; stat -c '%A' t5/f; stat -c %F t5; rm -r t5
 ---- 0
 4 regular file t5/f
