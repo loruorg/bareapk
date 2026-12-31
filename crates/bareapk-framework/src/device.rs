@@ -16,6 +16,7 @@ mod value {
     pub const HIDDEN_YES: i32 = 2;
     pub const NAVIGATION_NONE: i32 = 1;
     pub const UI_NORMAL: i32 = 1;
+    pub const UI_CAR: i32 = 3;
     pub const UI_DAY: i32 = 0x10;
     pub const UI_NIGHT: i32 = 0x20;
     /// Neither a wide range of colours nor of brightness.
@@ -55,6 +56,8 @@ pub(crate) struct State {
     pub sequence: i32,
     /// If the screen has the bars of a phone.
     pub system_bars: bool,
+    /// An app has said that the device is in a car.
+    pub in_car: bool,
 }
 
 /// Left, top, right and bottom in pixels of the screen.
@@ -200,7 +203,8 @@ impl State {
     }
 
     fn ui_mode(&self) -> i32 {
-        value::UI_NORMAL | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
+        let kind = if self.in_car { value::UI_CAR } else { value::UI_NORMAL };
+        kind | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
     }
 
     /// The configuration for resources that are read before the app runs.
@@ -252,6 +256,7 @@ impl Device {
             position: None,
             sequence: 1,
             system_bars: options.system_bars,
+            in_car: false,
         };
         Self { state: RwLock::new(state), api }
     }
@@ -369,6 +374,7 @@ mod tests {
             position: None,
             sequence: 1,
             system_bars: false,
+            in_car: false,
         }
     }
 

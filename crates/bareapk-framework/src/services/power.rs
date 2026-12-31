@@ -1,9 +1,7 @@
-//! Power, heat and the mode of the user interface.
+//! Power and heat.
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use bareapk_control::Theme;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
@@ -80,58 +78,6 @@ pub(super) fn thermal(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerThermalStatusListener", |_: &(), _: &Env| true)
         .method("unregisterThermalStatusListener", |_: &(), _: &Env| true)
         .method("getThermalHeadroom", |_: &(), _: &Env| f32::NAN)
-        .build(env)
-}
-
-/// The file with the theme that the app has chosen for itself.
-pub(crate) fn theme_file(profile: &Path) -> PathBuf {
-    profile.join("theme.txt")
-}
-
-/// The theme that the app has chosen for itself, now or in an earlier session.
-pub(crate) fn kept_theme(profile: &Path) -> Option<Theme> {
-    match std::fs::read_to_string(theme_file(profile)).unwrap_or_default().trim() {
-        "light" => Some(Theme::Light),
-        "dark" => Some(Theme::Dark),
-        _ => None,
-    }
-}
-
-fn keep_theme(profile: &Path, theme: Option<Theme>) {
-    let file = theme_file(profile);
-    // A profile that cannot be written loses this only at its next start.
-    let _ = match theme {
-        Some(Theme::Light) => std::fs::write(file, "light"),
-        Some(Theme::Dark) => std::fs::write(file, "dark"),
-        None => std::fs::remove_file(file),
-    };
-}
-
-/// `UiModeManager.MODE_NIGHT_NO` and `MODE_NIGHT_YES`.
-pub(super) fn ui_mode(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    type S = Arc<Session>;
-    let night = |s: &S, _: &Env| if s.device.state().is_dark() { 2 } else { 1 };
-    // 1 and 2 are light and dark for this app. Any other number takes its wish back.
-    let own = |s: &S, env: &Env, mode: i32| {
-        let wish = match mode {
-            1 => Some(Theme::Light),
-            2 => Some(Theme::Dark),
-            _ => None,
-        };
-        if wish != s.device.state().app_theme {
-            keep_theme(&s.options.profile, wish);
-        }
-        super::activity::stack(env).change_device(env, |state| state.app_theme = wish)
-    };
-    context
-        .service(context.session.clone())
-        .method("getCurrentModeType", |_: &S, _: &Env| 1)
-        .method("getNightMode", night)
-        // `MODE_NIGHT_CUSTOM_TYPE_UNKNOWN`: the theme follows no plan.
-        .method("getNightModeCustomType", |_: &S, _: &Env| -1)
-        .method("setApplicationNightMode", own)
-        .method("getContrast", |_: &S, _: &Env| 0.0f32)
-        .method("addCallback", |_: &S, _: &Env| {})
         .build(env)
 }
 

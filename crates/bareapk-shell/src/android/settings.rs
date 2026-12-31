@@ -58,18 +58,31 @@ pub(super) fn ui_mode(env: &mut Env, arguments: &[String]) -> Done {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words[..] {
         ["night", mode @ ("yes" | "no" | "auto")] => {
-            let theme = if mode == "yes" { Theme::Dark } else { Theme::Light };
-            if order(env, "uimode", Request::SetTheme { theme })? != 0 {
+            // With `auto` the sun decides, and the device does not know where it is.
+            let (number, theme) = match mode {
+                "yes" => ("2", Some(Theme::Dark)),
+                "no" => ("1", Some(Theme::Light)),
+                _ => ("0", None),
+            };
+            if let Some(theme) = theme
+                && order(env, "uimode", Request::SetTheme { theme })? != 0
+            {
                 return Ok(1);
             }
-            env.device.set_setting("secure", "ui_night_mode", Some(if mode == "yes" { "2" } else { "1" }));
+            env.device.set_setting("secure", "ui_night_mode", Some(number));
             env.print(format!("Night mode: {mode}\n"))?;
             Ok(0)
         }
         ["night"] => {
             let mode =
                 env.device.settings("secure").into_iter().find(|(n, _)| n == "ui_night_mode").map(|(_, v)| v);
-            env.print(format!("Night mode: {}\n", if mode.as_deref() == Some("2") { "yes" } else { "no" }))?;
+            let mode = match mode.as_deref() {
+                Some("0") => "auto",
+                Some("2") => "yes",
+                Some("3") => "custom",
+                _ => "no",
+            };
+            env.print(format!("Night mode: {mode}\n"))?;
             Ok(0)
         }
         _ => env.fail(255, "usage: cmd uimode night [yes|no|auto]"),

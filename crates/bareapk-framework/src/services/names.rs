@@ -118,7 +118,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("time_detector", "android/app/timedetector/ITimeDetectorService"),
     plain("time_zone_detector", "android/app/timezonedetector/ITimeZoneDetectorService"),
     plain("trust", "android/app/trust/ITrustManager"),
-    made("uimode", "android/app/IUiModeManager", super::power::ui_mode),
+    made("uimode", "android/app/IUiModeManager", super::ui_mode::make),
     made("uri_grants", "android/app/IUriGrantsManager", super::grants::make),
     plain("usagestats", "android/app/usage/IUsageStatsManager"),
     plain("usb", "android/hardware/usb/IUsbManager"),

@@ -50,6 +50,7 @@ mod tag;
 pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;
+pub(crate) mod ui_mode;
 mod user;
 pub(crate) mod widgets;
 mod wifi;

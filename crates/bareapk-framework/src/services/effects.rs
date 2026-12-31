@@ -78,6 +78,7 @@ pub(super) fn follow(env: &Env, table: &str, name: &str) {
             let Some(orientation) = turned(env) else { return Ok(()) };
             stack(env).change_device(env, |state| state.orientation = orientation)
         },
+        ("secure", super::ui_mode::CONTRAST) => super::ui_mode::contrast_changed,
         ("global", "animator_duration_scale") => |env| {
             const CLASS: &str = "android/animation/ValueAnimator";
             env.call_static::<()>(CLASS, "setDurationScale", "(F)V", (speed(env, 2),))
