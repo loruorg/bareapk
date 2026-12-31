@@ -12,7 +12,7 @@ use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
     Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, Target, Topology,
-    Vertices,
+    Vertices, Wrap,
 };
 use crate::glsl::Stage;
 use crate::glsl::link::{SamplerSlot, Stages};
@@ -136,6 +136,9 @@ impl Gpu {
                 _ if smooth && !s.multisample => Sample::Smooth,
                 _ => Sample::Rough,
             };
+            if !s.multisample && lacks_border(given, order, self.card.features) {
+                options.by_hand |= 1 << i;
+            }
             let kind = SlotKind {
                 dimension,
                 sample,
@@ -215,6 +218,13 @@ impl Gpu {
         let own = work.stream.put(self, &uniforms, 256);
         let mut numbers = numbers(r, draw);
         numbers[driver::INSTANCE as usize..][..4].copy_from_slice(&instance.to_le_bytes());
+        if !self.card.features.contains(wgpu::Features::TEXTURE_COMPONENT_SWIZZLE) {
+            // The shader puts the components into their order, those of the border, too.
+            for (i, s) in r.samplers.iter().enumerate() {
+                let at = (driver::TEXTURES + driver::TEXTURE_SIZE * i as u32) as usize + 16;
+                numbers[at..][..16].copy_from_slice(bytemuck::cast_slice(&s.state.border));
+            }
+        }
         numbers[driver::TINT as usize..][..16].copy_from_slice(bytemuck::cast_slice(&tint));
         numbers.resize(numbers.len().next_multiple_of(16), 0);
         let given = work.stream.put(self, &numbers, 256);
@@ -839,6 +849,15 @@ impl Gpu {
 }
 
 /// Whether a draw writes into the levels that it reads. OpenGL has no result for that, and the card refuses it.
+/// Whether the color of the border is none of those that a card has.
+fn lacks_border(s: &Sampled, order: [Channel; 4], features: wgpu::Features) -> bool {
+    let known = [[0.0; 4], [0.0, 0.0, 0.0, 1.0], [1.0; 4]].map(|c: [f32; 4]| c.map(f32::to_bits));
+    s.state.wrap.contains(&Wrap::Border)
+        && !(features.contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER)
+            && order == Channel::PLAIN
+            && known.contains(&s.state.border))
+}
+
 fn is_target(target: Option<&Target>, t: &CardTexture, first: u32, levels: u32) -> bool {
     let Some(target) = target else { return false };
     let all = target.colors.iter().flatten().chain(&target.depth).chain(&target.stencil);

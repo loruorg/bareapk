@@ -98,6 +98,7 @@ impl Web {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,
             is_offline,
+            time_zone: env.vm().os().property("persist.sys.timezone"),
             fonts: Some(session.options.image.join("fonts")),
             authorities: trust::authorities(env, &session.options.image),
             app: Some(session.app.manifest.package.clone()),

@@ -12,11 +12,12 @@ use super::raster::{
 use super::rows::Rows;
 use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
+use super::shader::frame::Frame;
 use super::shader::{Compile, Machine, Shader};
 use super::stages::{Made, Stages};
 use super::vertex::{self, Capture, Fed, HEAD, Listed, Varying};
 use crate::device::driver::MOST_POINT;
-use crate::device::{Culled, Draw, Rect};
+use crate::device::{Compare, Culled, Draw, Rect};
 use crate::glsl::Stage;
 use crate::glsl::link::Linked;
 use crate::glsl::lower::{Options, lower};
@@ -112,10 +113,15 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> R
         let fed = vertex::feed(&mut locks, d.attributes, shaders.vertices.first());
         let listed = vertex::list(d.topology, &d.vertices, d.restart);
         let flat: Vec<bool> = varyings.iter().map(|v| v.flat).collect();
+        // Some engines switch the tests on for every draw, also where nothing can fail or change.
+        let deep = d.raster.depth.filter(|test| *test != Compare::Always || d.raster.depth_write);
         let side = |i: usize| Tests {
-            depth: depth.zip(d.raster.depth),
+            depth: depth.zip(deep),
             depth_write: d.raster.depth_write,
-            stencil: stencil.zip(d.raster.stencil).map(|(s, sides)| (s, sides[i], d.stencil_reference[i])),
+            stencil: stencil
+                .zip(d.raster.stencil)
+                .map(|(s, sides)| (s, sides[i], d.stencil_reference[i]))
+                .filter(|(_, side, _)| !side.is_idle()),
         };
         let mut scene = Scene {
             pool,
@@ -352,14 +358,27 @@ impl Scene<'_> {
         let rows = self.rows();
         let mut painter = None;
         for shape in &self.shapes {
-            if shape.bounds.intersect(area).is_empty()
-                || rows.as_ref().is_some_and(|r| r.draw(&self.planes, shape, area))
-            {
+            if shape.bounds.intersect(area).is_empty() {
                 continue;
             }
-            let painter = painter.get_or_insert_with(|| Painter::new(self, samples));
-            painter.start(shape);
-            cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
+            let mut started = false;
+            let mut rest = |area: &Rect| {
+                let painter = painter.get_or_insert_with(|| Painter::new(self, samples));
+                if !std::mem::replace(&mut started, true) {
+                    painter.start(shape);
+                }
+                cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
+            };
+            let done = rows.as_ref().is_some_and(|r| {
+                if four {
+                    r.draw_groups(&self.planes, shape, area, &mut rest)
+                } else {
+                    r.draw(&self.planes, shape, area)
+                }
+            });
+            if !done {
+                rest(area);
+            }
         }
         if let Some(painter) = painter {
             self.passed.fetch_add(painter.passed, Ordering::Relaxed);
@@ -370,13 +389,22 @@ impl Scene<'_> {
     /// The short way for draws that only put colors into one picture.
     fn rows(&self) -> Option<Rows<'_>> {
         let (d, plain) = (self.d, self.shader?.plain.as_ref()?);
-        let tests = self.tests.iter().any(|t| t.depth.is_some() || t.stencil.is_some());
-        let one = d.target.samples <= 1 && d.raster.sample_mask & 1 != 0;
-        if tests || !one || self.counts || self.paints[1..].iter().any(Option::is_some) {
+        let raster = d.raster;
+        // All samples of a pixel must have the same fate.
+        let alike = if d.target.samples > 1 {
+            let each = raster.each_sample || self.varyings.iter().any(|v| v.each);
+            raster.sample_mask & 15 == 15 && !raster.alpha_to_coverage && !each
+        } else {
+            raster.sample_mask & 1 != 0
+        };
+        let has_stencil = self.tests.iter().any(|t| t.stencil.is_some());
+        if has_stencil || !alike || self.counts || self.paints[1..].iter().any(Option::is_some) {
             return None;
         }
         let paint = self.paints[0].as_ref()?;
-        Rows::new(plain, &self.bound.pictures, paint, &self.bound.parts[..], self.varyings)
+        let [front, _] = &self.tests;
+        let depth = front.depth.map(|(surface, test)| (surface, front.depth_write, test));
+        Rows::new(plain, &self.bound.pictures, paint, depth, &self.bound.parts[..], self.varyings)
     }
 }
 
@@ -384,9 +412,12 @@ impl Scene<'_> {
 struct Painter<'a> {
     scene: &'a Scene<'a>,
     samples: &'a [(i64, i64)],
-    inputs: Box<[Lanes; input::COUNT]>,
-    outputs: Box<[Lanes; output::COUNT]>,
+    inputs: Vec<Lanes>,
+    outputs: Vec<Lanes>,
+    #[expect(dead_code, reason = "only the frame knows where it is")]
     memory: Vec<Lanes>,
+    /// Points to the three lists above, which stay where they are. None without a shader.
+    frame: Option<Frame>,
     machine: Machine,
     /// The numbers that the shader reads, with their place among the planes.
     read: Vec<(usize, Varying)>,
@@ -439,21 +470,26 @@ impl<'a> Painter<'a> {
         let alike =
             raster.sample_mask & 15 == 15 && !(raster.alpha_to_coverage || own_mask || each || reads[2]);
         let mut marked: Vec<Surface> = Vec::new();
-        let [front, _] = &scene.tests;
-        let tested = [front.depth.map(|d| d.0), front.stencil.map(|s| s.0)];
+        let tested = scene.tests.iter().flat_map(|t| [t.depth.map(|d| d.0), t.stencil.map(|s| s.0)]);
         let painted = scene.paints.iter().flatten().map(|p| *p.surface());
-        for surface in painted.chain(tested.into_iter().flatten()).filter(|s| s.marks.is_some()) {
+        for surface in painted.chain(tested.flatten()).filter(|s| s.marks.is_some()) {
             // Depth and stencil share a picture.
             if marked.iter().all(|m| m.at != surface.at) {
                 marked.push(surface);
             }
         }
+        let mut inputs = vec![[0; 4]; input::COUNT];
+        let mut outputs = vec![[0; 4]; output::COUNT];
+        let mut memory = vec![[0; 4]; memory];
+        let lists = (inputs.as_mut_ptr(), outputs.as_mut_ptr(), memory.as_mut_ptr());
+        let frame = scene.shader.map(|s| scene.bound.frame(s, lists.0, lists.1, lists.2));
         Self {
             scene,
             samples,
-            inputs: Box::new([[0; 4]; input::COUNT]),
-            outputs: Box::new([[0; 4]; output::COUNT]),
-            memory: vec![[0; 4]; memory],
+            inputs,
+            outputs,
+            memory,
+            frame,
             machine,
             read,
             early,
@@ -579,10 +615,10 @@ impl<'a> Painter<'a> {
             let mask = |i: usize| coverage.iter().enumerate().fold(0, |all, (s, c)| all | (c[i] & 1) << s);
             self.inputs[input::COVERAGE as usize] = [0, 1, 2, 3].map(mask);
         }
-        let (inputs, outputs) = (self.inputs.as_ptr(), self.outputs.as_mut_ptr());
-        let frame = scene.bound.frame(shader, inputs, outputs, self.memory.as_mut_ptr());
-        // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
-        unsafe { shader.run(&mut self.machine, &frame, 0) };
+        if let Some(frame) = &self.frame {
+            // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
+            unsafe { shader.run(&mut self.machine, frame, 0) };
+        }
         self.finish(shader, tests, x, y, coverage, z);
     }
 

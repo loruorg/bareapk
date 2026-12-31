@@ -42,8 +42,8 @@ fn answer_links(all: &mut Map<String, Value>) -> bool {
     let url = format!("{LINKS}%s");
     let mut own = all.get("custom_handlers").and_then(Value::as_object).cloned().unwrap_or_default();
     let known = own.get(LIST).and_then(Value::as_array).cloned().unwrap_or_default();
-    let is_known = |name: &&str| known.iter().any(|h| h["protocol"] == **name && h["url"] == *url);
-    if PROGRAMS.iter().all(|name| is_known(name)) {
+    let is_known = |name: &str| known.iter().any(|h| h["protocol"] == *name && h["url"] == *url);
+    if PROGRAMS.into_iter().all(is_known) {
         return false;
     }
     let handler = |name: &str| json!({ "protocol": name, "url": url, "title": "BareAPK", "default": true });

@@ -28,7 +28,7 @@ pub use self::passed::Passed;
 use self::pool::Pool;
 pub use self::shader::Compile;
 use self::shader::Shader;
-use self::texture::{SoftTexture, own};
+use self::texture::{SoftTexture, own, tick};
 pub use self::texture::{copy_of, moved as moved_texture};
 use crate::device::tools::Tools;
 use crate::device::{
@@ -277,7 +277,7 @@ impl Device for Soft {
     fn clear(&self, target: &Target, clear: &Clear) {
         let _clock = self.clock();
         let _work = self.work.lock();
-        clear::clear(target, clear);
+        clear::clear(&self.pool, target, clear);
     }
 
     fn draw(&self, d: &Draw<'_>) -> Result<(), String> {
@@ -305,7 +305,11 @@ impl Device for Soft {
 
     fn blit(&self, blit: &Blit<'_>) {
         let start = clock::own();
-        if clear::copy(blit) {
+        let done = {
+            let _work = self.work.lock();
+            clear::copy(&self.pool, blit)
+        };
+        if done {
             drop(Clock(&self.spent, start));
         } else {
             // This draws, and draws count their time.
@@ -323,7 +327,19 @@ impl Device for Soft {
         Arc::new(Done)
     }
 
-    fn flush(&self) {}
+    fn flush(&self) {
+        /// Bytes for one moment, so that no frame waits long.
+        const MOST: usize = 1 << 22;
+        if tick() {
+            let mut seen = 0;
+            for picture in self.pictures() {
+                seen += picture.rest_if_idle();
+                if seen > MOST {
+                    break;
+                }
+            }
+        }
+    }
 
     fn finish(&self) {}
 

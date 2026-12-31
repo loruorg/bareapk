@@ -150,10 +150,13 @@ pub enum Look {
     Size,
     Levels,
     Layers,
+    /// Six layers of the picture are one cube.
+    Cubes,
     Samples,
     /// The same for pictures that a shader writes.
     StoredFetch,
     StoredSize,
+    StoredLayers,
     Store,
 }
 
