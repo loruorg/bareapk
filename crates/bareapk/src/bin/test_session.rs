@@ -324,6 +324,10 @@ fn png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, Failure> {
 }
 
 fn main() -> ExitCode {
+    // A setup asks the program of the sessions for a start image. This app needs none.
+    if std::env::args().nth(1).is_some_and(|command| command == "prepare") {
+        return ExitCode::SUCCESS;
+    }
     match bareapk::session::serve(std::io::stdin(), std::io::stdout(), start) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
