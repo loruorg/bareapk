@@ -1,0 +1,38 @@
+# Your hiking companion and GPS track manager. Open source, no trackers.
+apk trailence.org_30000.apk
+sha256 2ef98a793cd366c0e88ea228e7f62ecc0eacb3ed6b970dc986e80d529353d86d
+file Download/walk.gpx
+| <?xml version="1.0"?><gpx version="1.1" creator="script" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>Walk to the mill</name></metadata>
+| <trk><name>Walk to the mill</name><trkseg><trkpt lat="52.500" lon="13.2500"><ele>40</ele><time>2026-05-01T10:00:00Z</time></trkpt><trkpt lat="52.501" lon="13.2505"><ele>41</ele><time>2026-05-01T10:01:00Z</time></trkpt><trkpt lat="52.502" lon="13.2510"><ele>42</ele><time>2026-05-01T10:02:00Z</time></trkpt><trkpt lat="52.503" lon="13.2515"><ele>43</ele><time>2026-05-01T10:03:00Z</time></trkpt><trkpt lat="52.504" lon="13.2520"><ele>44</ele><time>2026-05-01T10:04:00Z</time></trkpt><trkpt lat="52.505" lon="13.2525"><ele>45</ele><time>2026-05-01T10:05:00Z</time></trkpt><trkpt lat="52.506" lon="13.2530"><ele>46</ele><time>2026-05-01T10:06:00Z</time></trkpt><trkpt lat="52.507" lon="13.2535"><ele>47</ele><time>2026-05-01T10:07:00Z</time></trkpt><trkpt lat="52.508" lon="13.2540"><ele>48</ele><time>2026-05-01T10:08:00Z</time></trkpt><trkpt lat="52.509" lon="13.2545"><ele>49</ele><time>2026-05-01T10:09:00Z</time></trkpt><trkpt lat="52.510" lon="13.2550"><ele>50</ele><time>2026-05-01T10:10:00Z</time></trkpt><trkpt lat="52.511" lon="13.2555"><ele>51</ele><time>2026-05-01T10:11:00Z</time></trkpt></trkseg></trk></gpx>
+
+> start
+> wait_for text=Try it now
+> picture start
+> tap text=Try it now
+> wait_for text=My trails
+> wait {"ms":1000}
+> picture inside
+> tap text=Import
+> wait {"ms":1500}
+> picture import
+> tap class=Button
+> wait {"ms":1500}
+> picture files
+> tap text=Computer/
+> tap text=Download/
+> tap text=walk.gpx
+> wait {"ms":3000}
+> picture imported
+> tap text=Walk to the mill
+> wait {"ms":3000}
+> picture trail
+> press_key back
+> wait {"ms":1000}
+> tap text=menu
+> wait {"ms":1000}
+> picture menu
+> stop
+> start
+> wait_for text=My trails
+> wait {"ms":1500}
+> picture again

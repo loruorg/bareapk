@@ -68,6 +68,8 @@ struct State {
     listeners: Vec<Arc<Global>>,
     held: Vec<Held>,
     last: i32,
+    /// Somebody outside of the session reads the views.
+    is_read: bool,
 }
 
 pub(crate) struct Accessibility {
@@ -191,6 +193,16 @@ impl Accessibility {
         self.open(env, TOOL, client)
     }
 
+    /// Tells the app that somebody reads its views. Toolkits that paint their widgets by themselves describe them only then.
+    /// True if the app has not known it.
+    pub fn read(&self, env: &Env) -> Result<bool, Thrown> {
+        let is_new = !std::mem::replace(&mut self.state.lock().is_read, true) && !self.runs();
+        if is_new {
+            self.tell_state(env)?;
+        }
+        Ok(is_new)
+    }
+
     /// If each window on the screen has opened its way for services.
     pub fn sees_windows(&self, env: &Env) -> Result<bool, Thrown> {
         self.windows.are_open(env)
@@ -214,7 +226,8 @@ impl Accessibility {
 
     /// `AccessibilityManager` switches the events of all views on and off with this.
     fn flags(&self) -> i32 {
-        if self.state.lock().running.is_empty() { 0 } else { ENABLED }
+        let state = self.state.lock();
+        if state.running.is_empty() && !state.is_read { 0 } else { ENABLED }
     }
 
     fn tell_state(&self, env: &Env) -> Result<(), Thrown> {
