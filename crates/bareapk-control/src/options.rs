@@ -125,6 +125,9 @@ pub struct SessionOptions {
     /// Show a window on the host. Without it the session is headless.
     #[serde(default)]
     pub window: bool,
+    /// Title of the window. Without it the window has the name of the app.
+    #[serde(default)]
+    pub title: Option<String>,
     /// Keep the size and density of the screen in a window, and scale its picture. Without it the screen gets the size and
     /// density of the window, so that each pixel of the app is one of the host.
     #[serde(default)]
@@ -187,6 +190,7 @@ impl SessionOptions {
             activity: None,
             shortcut: None,
             window: false,
+            title: None,
             fixed_screen: false,
             follow_theme: false,
             host_notifications: false,

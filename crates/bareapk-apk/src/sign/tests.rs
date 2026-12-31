@@ -44,6 +44,28 @@ fn signers_and_older_keys() {
 }
 
 #[test]
+fn a_new_key_may_follow_an_old_one() {
+    let of = |name: &str| verify(&open(name), 34).unwrap();
+    let (old, new, rotated, two) = (of("v1-rsa"), of("v1-ec"), of("v3-rotated"), of("v2-two"));
+    assert!(old.is_same(&old) && rotated.is_same(&new) && !old.is_same(&new) && !two.is_same(&old));
+    assert!(rotated.may_replace(&old) && rotated.may_replace(&new) && new.may_replace(&rotated));
+    assert!(!old.may_replace(&rotated) && !new.may_replace(&old) && !old.may_replace(&two));
+    assert_eq!(rotated.older().collect::<Vec<_>>(), old.present().collect::<Vec<_>>());
+    assert_eq!((new.older().count(), rotated.present().count(), two.present().count()), (0, 1, 2));
+    let print = fingerprint(old.present().next().unwrap());
+    assert!(print.len() == 64 && print.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{print}");
+    assert_eq!(&fingerprint(b"")[..16], "e3b0c44298fc1c14");
+}
+
+#[test]
+fn all_apks_come_from_one_maker() {
+    let (rsa, ec, rotated) = (open("v1-rsa"), open("v1-ec"), open("v3-rotated"));
+    assert_eq!(verify_all([&rotated, &ec], 34).unwrap().lineage.len(), 2);
+    assert!(verify_all([&ec, &rsa], 34).unwrap_err().to_string().contains("other signers"));
+    assert!(verify_all([], 34).is_err());
+}
+
+#[test]
 fn a_changed_file_is_refused() {
     for name in ["v1-rsa", "v2-ec384", "v3-ec521", "v3-verity", "v31-rotated"] {
         let good = open(name);
