@@ -452,6 +452,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
+- Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.
+  `Host::end` asks it to close, and after 2 seconds it kills the group of its processes, on Windows their job. A session that is
+  killed cannot do that. Then the controller does it with the number in `web/browser.pid` (`browser/process.rs`).
+- The browser must ask nobody by itself. Arguments that turn off updates and accounts are not enough, so the addresses for
+  both lead to a closed port. The test `a_browser_asks_nobody_by_itself` has a proxy that hears everything.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
