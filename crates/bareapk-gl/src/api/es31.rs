@@ -204,7 +204,10 @@ pub const FUNCTIONS: &[Function] = &[
     function("glFramebufferTexture", "iiii", 'v', |c, a| {
         done(c.framebuffer_layer(a.u(0), a.u(1), a.u(2), a.i(3), None))
     }),
-    function("glPrimitiveBoundingBox", "ffffffff", 'v', NOTHING),
+    function("glPrimitiveBoundingBox", "ffffffff", 'v', |c, a| {
+        c.state.bounding_box = std::array::from_fn(|i| a.f(i));
+        Ok(0)
+    }),
     function("glGetGraphicsResetStatus", "", 'i', NOTHING),
     function("glReadnPixels", "iiiiiiip", 'v', |c, a| {
         let (area, o) = ([a.i(0), a.i(1), a.i(2), a.i(3)], Outside { format: a.u(4), ty: a.u(5) });

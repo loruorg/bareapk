@@ -1,0 +1,46 @@
+# Turn your camera and photos into live ASCII art.
+apk site.aroy.phosphor_9.apk
+sha256 e8e4a9951be425671a7a5c4fd39c5b14d8a540414d13172ae3c2039e4d7555fd
+
+> start
+> wait_for text=Camera offline
+> picture start
+> tap text=Dismiss
+> gone text=Dismiss
+> tap text=Open settings
+> wait_for text=Character size
+> picture settings
+> tap text=EFFECTS
+> wait {"ms":800}
+> picture effects
+> tap text=COLOR
+> wait {"ms":800}
+> picture color
+> tap text=Close editor
+> gone text=Character size
+> tap text=VIDEO
+> wait {"ms":800}
+> picture video
+
+> rotate landscape
+> wait_for text=Capture mode
+> wait {"ms":1200}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Capture mode
+> wait {"ms":1200}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Capture mode
+> wait {"ms":1200}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Capture mode
+> wait {"ms":1200}
+> picture large
+
+> stop
+> start
+> wait_for text=Camera offline

@@ -1,6 +1,8 @@
 # A game about closed loops of color.
 apk paper.loop2_32.apk
 sha256 68efbdcfe4f23d8f4ef434df890698ab04d9a9cb569113f697f2b786065055d5
+# Android says this about every game whose engine starts for more than a second.
+allow SurfaceSyncGroup
 
 > start
 > colors {"least":30,"ms":30000}

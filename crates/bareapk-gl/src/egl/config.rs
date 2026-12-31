@@ -120,6 +120,17 @@ pub fn choose(wishes: &[(i32, i32)]) -> Option<Vec<Config>> {
     if wishes.iter().any(|w| first.get(w.0).is_none() && w.0 != egl::MATCH_NATIVE_PIXMAP) {
         return None;
     }
+    // Some names have only a few values.
+    let is_yes_or_no = |v| matches!(v, 0 | 1 | ANY);
+    let is_wrong = |(what, v): &(i32, i32)| match *what {
+        egl::BIND_TO_TEXTURE_RGB | egl::BIND_TO_TEXTURE_RGBA | egl::NATIVE_RENDERABLE => !is_yes_or_no(*v),
+        egl::COLOR_BUFFER_TYPE => !matches!(*v, egl::RGB_BUFFER | egl::LUMINANCE_BUFFER | ANY),
+        egl::TRANSPARENT_TYPE => !matches!(*v, egl::NONE | egl::TRANSPARENT_RGB | ANY),
+        _ => false,
+    };
+    if wishes.iter().any(is_wrong) {
+        return None;
+    }
     // Everything else counts only as one number.
     let id = wish(egl::CONFIG_ID, ANY);
     if id != ANY {

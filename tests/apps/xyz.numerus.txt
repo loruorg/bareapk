@@ -1,0 +1,39 @@
+# Train oral comprehension of numbers in foreign languages with real speech clips.
+apk xyz.numerus_2.apk
+sha256 b05637a50c539607fd3c137feb5df1d6461db7dc77913707b837cb58d9054be0
+# It draws the number in white in both themes, so only the dark one shows it.
+
+> start
+> set_theme dark
+> wait_for desc=Repeat
+> wait {"ms":3000}
+> picture start
+> tap desc=Repeat
+> type_text {"selector":"id=edit_text_input","text":"42"}
+> picture typed
+> tap desc=Check
+> wait {"ms":1500}
+> picture check
+> tap desc=More options
+> tap text=German
+> wait {"ms":1500}
+> picture german
+
+# The film takes the whole width, and nothing scrolls.
+> rotate landscape
+> wait_for text=Numerus
+> picture landscape
+> rotate portrait
+> set_theme light
+> wait_for desc=Repeat
+> picture light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Repeat
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Repeat
+> picture large
+
+> stop
+> start
+> wait_for desc=Repeat

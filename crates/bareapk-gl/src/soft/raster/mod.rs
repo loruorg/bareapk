@@ -8,13 +8,13 @@ pub mod pixel;
 mod shape;
 
 pub use clip::{Corner, clip, is_inside, is_outside};
-pub use shape::{Plane, Shape, line, point, triangle};
+pub use shape::{Edge, Plane, Shape, line, point, triangle};
 
 use super::shader::code::{Lanes, TRUE};
 use crate::device::Rect;
 
 /// Steps between two pixels.
-const STEPS: i64 = 256;
+pub const STEPS: i64 = 256;
 /// Pixels along one side of a block that is tested as a whole.
 const BLOCK: i32 = 8;
 

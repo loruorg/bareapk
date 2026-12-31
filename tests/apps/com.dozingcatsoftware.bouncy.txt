@@ -8,4 +8,5 @@ sha256 ffda0d9cb0b1b2aa58be9559dda891c4fa24391bc481d297a8e3d96c31f62721
 > tap_at {"x":300,"y":2000}
 > wait {"ms":1500}
 > picture ball
+> tap_at {"x":300,"y":2000}
 > rate {"ms":2000,"least":20}

@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use super::{Context, ShaderOrProgram, fail, positive};
 use crate::api::{Args, Gl, Stop};
 use crate::gl;
+use crate::glsl::shelf::Shelf;
 use crate::glsl::{self, Shader, Stage};
 
 pub struct ShaderObject {
@@ -49,13 +50,17 @@ fn kind_of(stage: Stage) -> u32 {
 
 impl ShaderObject {
     /// Reads the text. Errors go to the log.
-    fn compile(&self, version: u32) {
+    fn compile(&self, version: u32, shelf: Option<&Shelf>) {
         let mut own = self.inner.lock();
         let newest = match version {
             0..=20 => 100,
             v => v * 10,
         };
-        match glsl::compile(&own.source, self.stage, newest) {
+        let read = match shelf {
+            Some(shelf) => shelf.compile(&own.source, self.stage, newest),
+            None => glsl::compile(&own.source, self.stage, newest),
+        };
+        match read {
             Ok(shader) => {
                 own.log = shader.warnings.iter().map(|w| format!("WARNING: {w}\n")).collect();
                 own.compiled = Some(Arc::new(shader));
@@ -132,7 +137,7 @@ impl Context {
     pub(crate) fn compile_shader(&mut self, name: u32) -> Gl<()> {
         let object = self.shader(name)?;
         if let ShaderOrProgram::Shader(shader) = &*object {
-            shader.compile(self.version);
+            shader.compile(self.version, self.shelf.as_deref());
             let own = shader.inner.lock();
             if own.compiled.is_none() {
                 let text = format!("a shader has an error: {}", own.log.trim_end());

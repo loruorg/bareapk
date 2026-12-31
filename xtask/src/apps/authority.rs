@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use md5::{Digest, Md5};
 use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
 use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
@@ -151,14 +153,26 @@ impl Authority {
         // Android finds a certificate by this number of the name of its owner.
         let sum = Md5::digest(name(NAME));
         let number = u32::from_le_bytes([sum[0], sum[1], sum[2], sum[3]]);
+        let text = pem(&self.own);
         for folder in [CERTIFICATES, FOR_PAGES].map(|name| to.join(name)) {
             let file = folder.join(format!("{number:08x}.0"));
             std::fs::create_dir_all(&folder)
-                .and_then(|()| std::fs::write(&file, &self.own))
+                .and_then(|()| std::fs::write(&file, &text))
                 .map_err(fail(&file))?;
         }
         Ok(())
     }
+}
+
+/// The form of the files on a phone. Java also reads others, but machine code does not.
+fn pem(certificate: &[u8]) -> String {
+    let text = BASE64_STANDARD.encode(certificate);
+    let mut out = "-----BEGIN CERTIFICATE-----\n".to_owned();
+    for line in text.as_bytes().chunks(64) {
+        out.extend(line.iter().map(|b| char::from(*b)));
+        out.push('\n');
+    }
+    out + "-----END CERTIFICATE-----\n"
 }
 
 /// Copies a folder with links to its files, or with copies on a disk without links.
@@ -186,6 +200,14 @@ mod tests {
         let head = |size: usize| element(OCTET_STRING, &[&vec![0; size]])[1..].to_vec();
         assert_eq!([head(127)[0], head(128)[0], head(255)[0]], [127, 0x81, 0x81]);
         assert_eq!(head(256)[..3], [0x82, 1, 0]);
+    }
+
+    #[test]
+    fn writes_certificates_as_text() {
+        let text = pem(&[7; 50]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1..3].iter().map(|l| l.len()).collect::<Vec<_>>(), [64, 4]);
+        assert_eq!((lines[0], lines[3]), ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"));
     }
 
     #[test]
