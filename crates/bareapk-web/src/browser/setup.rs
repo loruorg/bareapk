@@ -30,7 +30,10 @@ impl Core {
             (state.size, state.settings.wide_viewport || state.settings.text_zoom != 100)
         };
         let (width, height) = css_size(size);
-        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_phone,
+        // Without a scale of its own, a page has exactly the one with which the browser has started. The device can get
+        // another density later.
+        let scale = if size.density == self.host.density() { 0.0 } else { size.density.max(0.5) };
+        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": scale, "mobile": is_phone,
             "screenWidth": width, "screenHeight": height });
         place.send("Emulation.setDeviceMetricsOverride", metrics);
     }
