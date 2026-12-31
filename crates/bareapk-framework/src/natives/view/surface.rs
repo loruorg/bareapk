@@ -94,6 +94,14 @@ pub(crate) type Taker = Arc<dyn Fn(Frame) + Send + Sync>;
 /// The Rust side of a `SurfaceControl`.
 pub(crate) struct Control(pub Arc<Layer>);
 
+/// The layer behind a `SurfaceControl`.
+pub(crate) fn layer_of(env: &Env, control: Ref) -> Result<Arc<Layer>, Thrown> {
+    let raw = env.field::<i64>(control, "mNativeObject")?;
+    let control = Peer::<Control>::from_raw(env, raw);
+    let text = "Invalid SurfaceControl, mNativeObject is null. Have you called release() already?";
+    control.map(|c| c.0.clone()).ok_or_else(|| env.throw_state(text))
+}
+
 /// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
 #[derive(Clone)]
 pub(crate) struct Target {

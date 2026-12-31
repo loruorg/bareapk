@@ -194,7 +194,7 @@ impl Accessibility {
     }
 
     /// Tells the app that somebody reads its views. Toolkits that paint their widgets by themselves describe them only then.
-    /// True if the app has not known it. No events are asked for, because they would cost time and nobody hears them.
+    /// True if the app has not known it.
     pub fn read(&self, env: &Env) -> Result<bool, Thrown> {
         let is_new = !std::mem::replace(&mut self.state.lock().is_read, true) && !self.runs();
         if is_new {
@@ -322,8 +322,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .service(accessibility(env))
         .method("addClient", |a: &A, env: &Env, client: Ref| {
             a.state.lock().listeners.push(Arc::new(env.global(client)));
-            // The state is in the low half, and the kinds of events that somebody wants are in the high one.
-            i64::from(a.flags()) | if a.runs() { -1i64 << 32 } else { 0 }
+            // The state is in the high half, and the kinds of events that somebody wants are in the low one. A service says
+            // later which ones it takes, so these are all.
+            i64::from(a.flags()) << 32 | i64::from(u32::MAX)
         })
         .method("removeClient", |a: &A, env: &Env, client: Ref| {
             a.state.lock().listeners.retain(|l| l.get(env) != client);

@@ -175,6 +175,11 @@ impl Config {
         score(self) - score(other)
     }
 
+    /// If a variant for this language can match here. One without a language can.
+    pub(crate) fn speaks(&self, language: Code) -> bool {
+        language == [0; 2] || same_language(language, self.language)
+    }
+
     pub(super) fn locale_matches(&self, settings: &Self) -> bool {
         if !self.has_locale() {
             return true;

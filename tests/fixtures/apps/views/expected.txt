@@ -17,6 +17,7 @@ Views: text Zoë at 0 0 3
 > {"request":"pointer","action":"down","id":0,"x":540,"y":798}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":798}
 Views: pressed with Zoë
+Views: toast shown
 > {"request":"key","action":"press","code":67}
 Views: text Zo at 2 1 0
 > {"request":"pointer","action":"down","id":0,"x":540,"y":966}

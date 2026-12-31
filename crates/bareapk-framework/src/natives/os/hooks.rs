@@ -55,25 +55,23 @@ pub(super) fn register(reg: &mut Registry) {
             ("nativeGetTimers", "([Landroid/content/res/ResourceTimer$Timer;Z)I"),
         ],
     );
-    // A manager of 0 means that the device takes no hints, which apps expect.
+    // Each device has the manager. One that takes no hints gives no sessions, which apps expect.
     nothing(
         reg,
         "android/os/PerformanceHintManager",
         &[
-            ("nativeAcquireManager", "()J"),
             ("nativeCloseSession", "(J)V"),
             ("nativeCreateSession", "(J[IJ)J"),
+            ("nativeGetThreadIds", "(J)[I"),
             ("nativeReportActualWorkDuration", "(JJ)V"),
             ("nativeSendHint", "(JI)V"),
             ("nativeSetThreads", "(J[I)V"),
             ("nativeUpdateTargetWorkDuration", "(JJ)V"),
         ],
     );
-    reg.class("android/os/PerformanceHintManager").method(
-        "nativeGetPreferredUpdateRateNanos",
-        "(J)J",
-        |_: &Env, _manager: i64| -1i64,
-    );
+    reg.class("android/os/PerformanceHintManager")
+        .method("nativeAcquireManager", "()J", |_: &Env| 1i64)
+        .method("nativeGetPreferredUpdateRateNanos", "(J)J", |_: &Env, _manager: i64| -1i64);
     reg.class("org/apache/harmony/dalvik/ddmc/DdmServer").method("nativeSendChunk", "(I[BII)V", send_chunk);
     nothing(
         reg,

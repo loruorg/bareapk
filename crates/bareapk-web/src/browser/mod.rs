@@ -208,11 +208,11 @@ impl Host {
         !options.is_offline && options.proxy.is_none()
     }
 
-    /// The network of the device has changed. Pages feel at once whether there is one. A browser that runs keeps its proxy.
     pub(super) fn time_zone(&self) -> Option<String> {
         self.options.lock().time_zone.clone()
     }
 
+    /// The network of the device has changed. Pages feel at once whether there is one. A browser that runs keeps its proxy.
     pub fn set_network(&self, proxy: Option<String>, is_offline: bool) {
         {
             let mut options = self.options.lock();

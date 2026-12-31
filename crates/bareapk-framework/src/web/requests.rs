@@ -243,7 +243,10 @@ fn try_open(env: &Env, open: impl FnOnce() -> Result<Ref, Thrown>) -> Result<Opt
         Ok(Ref::NULL) => Ok(None),
         Ok(stream) => read_stream(env, stream),
         Err(thrown) => {
-            env.catch(thrown);
+            let why = env.describe(env.catch(thrown));
+            let text = format!("Unable to open a file of a page: {}", why.lines().next().unwrap_or_default());
+            let log = &crate::session::session(env).log;
+            log.write(0, bareapk_control::LogLevel::Error, "AndroidProtocolHandler".into(), text);
             Ok(None)
         }
     }

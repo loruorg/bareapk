@@ -11,10 +11,27 @@ fn print_list(title: &str, counts: HashMap<&str, u32>, all: u32, lines: usize) {
     }
 }
 
-/// The stacks have the outermost method first.
-pub fn print(stacks: &HashMap<Vec<String>, u32>) {
+/// The ways to the first method with `word` in its name.
+fn print_ways(stacks: &HashMap<Vec<String>, u32>, all: u32, word: &str) {
+    const STEPS: usize = 9;
+    let mut ways = HashMap::<String, u32>::new();
+    for (stack, count) in stacks {
+        if let Some(at) = stack.iter().position(|name| name.contains(word)) {
+            let way: Vec<&str> =
+                stack[at.saturating_sub(STEPS)..=at].iter().rev().map(String::as_str).collect();
+            *ways.entry(way.join("\n                by ")).or_default() += count;
+        }
+    }
+    print_list(word, ways.iter().map(|(way, count)| (way.as_str(), *count)).collect(), all, 20);
+}
+
+/// The stacks have the outermost method first. With `word`, only the ways to a method with that in its name.
+pub fn print(stacks: &HashMap<Vec<String>, u32>, word: Option<&str>) {
     let all = stacks.values().sum();
     println!("{all} looks at the main thread");
+    if let Some(word) = word {
+        return print_ways(stacks, all, word);
+    }
     let (mut inner, mut whole) = (HashMap::<&str, u32>::new(), HashMap::<&str, u32>::new());
     for (stack, count) in stacks {
         if let Some(last) = stack.last() {
