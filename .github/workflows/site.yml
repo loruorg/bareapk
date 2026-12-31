@@ -4,9 +4,9 @@ name: site
 on:
   push:
     branches: [main]
-    paths: [site/**, docs/**, README.md, .github/workflows/site.yml]
+    paths: [site/**, docs/**, README.md, bindings/javascript/package.json, .github/workflows/site.yml]
   pull_request:
-    paths: [site/**, docs/**, README.md, .github/workflows/site.yml]
+    paths: [site/**, docs/**, README.md, bindings/javascript/package.json, .github/workflows/site.yml]
   workflow_dispatch:
 
 permissions:
