@@ -131,9 +131,23 @@ const KEYWORDS: &str = " const uniform layout centroid flat smooth break continu
     if else in out inout true false invariant discard return struct precision highp mediump lowp buffer shared \
     attribute varying void ";
 
-/// Words that no shader may use as names.
-static OWN_WORDS: LazyLock<Words> =
-    LazyLock::new(|| [RESERVED, KEYWORDS].iter().flat_map(|list| list.split_ascii_whitespace()).collect());
+/// Those of both lists that version 1.00 does not know, so its shaders may use them as names.
+const LATER: &str = " layout centroid smooth case coherent restrict readonly writeonly resource atomic_uint \
+    noperspective patch sample subroutine common partition active filter image1D iimage1D uimage1D image1DArray \
+    iimage1DArray uimage1DArray sampler1DArray sampler1DArrayShadow isampler1D isampler1DArray usampler1D \
+    usampler1DArray isampler2DRect usampler2DRect buffer shared ";
+
+/// Those that only version 3.10 and later ones know.
+const LATEST: &str = " buffer shared ";
+
+fn words(lists: &[&'static str]) -> Words {
+    lists.iter().flat_map(|list| list.split_ascii_whitespace()).collect()
+}
+
+/// Words that no shader may use as names, and those that only later versions have.
+static OWN_WORDS: LazyLock<Words> = LazyLock::new(|| words(&[RESERVED, KEYWORDS]));
+static LATER_WORDS: LazyLock<Words> = LazyLock::new(|| words(&[LATER]));
+static LATEST_WORDS: LazyLock<Words> = LazyLock::new(|| words(&[LATEST]));
 
 impl Parser {
     fn scope(&self) -> Scope<'_> {
@@ -197,7 +211,7 @@ impl Parser {
         let name = name.clone();
         let is_type = Type::from_word(&name, self.version).is_some() || self.is_future_type(&name);
         let is_late = &*name == "precise" && self.has_precise();
-        if OWN_WORDS.contains(&*name) || is_type || is_late {
+        if self.is_own_word(&name) || is_type || is_late {
             return self.fail(format!("'{name}' is a word of the language and cannot be a name"));
         }
         if name.len() > 1024 {
@@ -205,6 +219,16 @@ impl Parser {
         }
         self.at += 1;
         Ok(name)
+    }
+
+    /// Whether the version of the shader keeps a word for itself.
+    fn is_own_word(&self, word: &str) -> bool {
+        let is_free = match self.version {
+            ..300 => LATER_WORDS.contains(word),
+            300..310 => LATEST_WORDS.contains(word),
+            _ => false,
+        };
+        !is_free && OWN_WORDS.contains(word)
     }
 
     fn has_precise(&self) -> bool {

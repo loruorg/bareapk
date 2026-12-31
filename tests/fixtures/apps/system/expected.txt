@@ -29,6 +29,12 @@ Screens: asked 7 android.permission.CAMERA 0
 < "code":0
 Screens: explain false
 Screens: asked 7 android.permission.CAMERA 0
+> {"request": "shell", "command": "pm revoke com.bareapk.systemtest android.permission.ACCESS_BACKGROUND_LOCATION; am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a always >/dev/null"}
+< "code":0
+Screens: option Allow all the time
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'ALLOW ALL THE TIME'"}
+< "code":0,"output":""
+Screens: asked 8 android.permission.ACCESS_BACKGROUND_LOCATION 0
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a open >/dev/null"}
 < "code":0
 > {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Download/'"}

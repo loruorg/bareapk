@@ -86,6 +86,7 @@ impl Parser {
     }
 
     fn declaration_or_expression(&mut self, out: &mut Vec<Statement>) -> Parsed<()> {
+        // Some of these words are names in older versions.
         let qualified = matches!(
             self.word(),
             "const"
@@ -105,7 +106,7 @@ impl Parser {
                 | "buffer"
                 | "shared"
                 | "precise"
-        );
+        ) && self.find(self.word()).is_none();
         // A type with a bracket behind it is a value, as in `vec4(1.0)`.
         let constructs = self.starts_type() && self.word() != "struct" && {
             let mut ahead = 1;

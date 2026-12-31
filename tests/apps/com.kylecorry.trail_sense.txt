@@ -1,0 +1,87 @@
+# Helps on a hike: beacons, paths, weather and the sun.
+apk com.kylecorry.trail_sense_150.apk
+sha256 e3d135c67a349c8c784f4e7d13317546b019886cddb10ea8a1e63e59f6fb92f2
+
+# The app ends its own work for a daily copy when it starts.
+allow fh5
+
+> start
+> wait_for text=Explore
+> tap text=Next
+> wait_for text=User Guide
+> tap text=Next
+> wait_for text=Privacy and location
+> tap text=Next
+> tap text=I Agree
+> set_location {"latitude":52.52,"longitude":13.405,"altitude":35}
+> wait_for text~=compass
+> tap text=Next
+> tap text=OK
+> gone id=alertTitle
+> wait_for text~=52.52
+> picture main
+> tap text=Astronomy
+> wait_for text~=Sun
+> picture astronomy
+> tap text=Tools
+> wait_for text=Flashlight
+> picture tools
+
+# A beacon with a name and a place.
+> scroll_to text=Beacons
+> tap text=Beacons
+> wait_for text=No beacons
+> tap id=create_btn
+> tap text=Beacon
+> wait_for text=Create beacon
+> type_text {"selector":"id=text_input","text":"Rose garden"}
+> type_text {"selector":"id=utm","text":"52.5300, 13.4100"}
+> type_text {"selector":"id=comment","text":"Water it"}
+> picture form
+> tap id=toolbar_right_button
+> wait_for text=Rose garden
+> picture beacons
+> tap text=Navigation
+> wait_for text~=52.52
+> picture navigation
+
+# Settings: another unit and the theme of the device.
+> tap text=Tools
+> tap id=settings_btn
+> tap text=Units
+> tap text=Distance
+> tap text~=Meters
+> wait_for text~=Meters
+> picture units
+> press_key back
+> wait_for text=Units
+
+# The map draws the ground with its heights by itself.
+> tap text=Map
+> tap text=OK
+> wait {"ms":2500}
+> picture map
+> stop
+
+# The beacon stays.
+> start
+> wait_for text~=52.52
+> tap text=Tools
+> scroll_to text=Beacons
+> tap text=Beacons
+> wait_for text=Rose garden
+
+> rotate landscape
+> wait_for text=Rose garden
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Rose garden
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Rose garden
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Rose garden
+> picture large

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 use super::ui::{self, Answer, Dialog};
 use crate::java;
@@ -10,12 +10,25 @@ use crate::permission::is_dangerous;
 
 const NAMES: &str = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
 const RESULTS: &str = "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS";
+/// Apps ask for it after the other permissions of the location, and phones have an answer of its own for it.
+const ALWAYS: &str = "android.permission.ACCESS_BACKGROUND_LOCATION";
+/// The answer that allows it. Apps get it from `PackageManager.getBackgroundPermissionOptionLabel` for their explanations.
+const ALL_THE_TIME: &str = "Allow all the time";
+
+/// The text comes from the app for permissions, whose package a session does not have.
+pub(crate) fn register(reg: &mut Registry) {
+    reg.class("android/app/ApplicationPackageManager").replace(
+        "getBackgroundPermissionOptionLabel",
+        "()Ljava/lang/CharSequence;",
+        |env: &Env, _: Ref| env.new_string(ALL_THE_TIME),
+    );
+}
 
 /// What the group of a permission is called in the resources of the platform: `permgroupdesc_` and this.
 fn group(permission: &str) -> Option<&'static str> {
     let short = permission.rsplit('.').next()?;
     Some(match short {
-        "ACCESS_FINE_LOCATION" | "ACCESS_COARSE_LOCATION" | "ACCESS_BACKGROUND_LOCATION" => "location",
+        "ACCESS_FINE_LOCATION" | "ACCESS_COARSE_LOCATION" => "location",
         "CAMERA" => "camera",
         "RECORD_AUDIO" => "microphone",
         "READ_CONTACTS" | "WRITE_CONTACTS" | "GET_ACCOUNTS" => "contacts",
@@ -95,12 +108,15 @@ fn ask(
         return ui::finish(env, activity, result(env, &all)?);
     };
     let session = crate::session::session(env);
+    let is_always = names.iter().any(|name| name == ALWAYS);
     let what = match group {
+        _ if is_always => ui::text(env, activity, "permlab_accessBackgroundLocation")?,
         Some(group) => ui::text(env, activity, &format!("permgroupdesc_{group}"))?,
         None => names.join(", "),
     };
     let question = format!("Allow {} to {what}?", session.app.label);
-    let (yes, no) = (ui::text(env, activity, "allow")?, ui::text(env, activity, "deny")?);
+    let yes = if is_always { ALL_THE_TIME.into() } else { ui::text(env, activity, "allow")? };
+    let no = ui::text(env, activity, "deny")?;
     let dialog = Dialog { title: &question, yes: Some(&yes), no: Some(&no), ..Dialog::default() };
     ui::dialog(env, activity, &dialog, move |env, answer| {
         for name in &names {
