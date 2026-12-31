@@ -1,0 +1,194 @@
+{
+  "systems": {
+    "linux": "Ubuntu 26.04 on x86-64 and 24.04 on arm64: six apps, each started twice, on every release. Windows open with X11 and with Wayland.",
+    "windows": "Windows Server 2025 on x86-64 and Windows 11 on arm64: six apps, each started twice, on every release.",
+    "macos": "macOS 26: six apps, each started twice, on every release."
+  },
+  "numbers": {
+    "machine": "Ryzen 9 7900X with Debian 13",
+    "very_first_ms": 36,
+    "later_ms": 26,
+    "memory_mb": 9,
+    "own_mb": 4,
+    "many": 50,
+    "many_mb": 152
+  },
+  "apps": [
+    { "name": "ADBKeyBoard", "package": "com.android.adbkeyboard", "version": "2.0", "starts": true, "used": true },
+    {
+      "name": "AIPOS Password Manager",
+      "package": "com.aipos.aipospm",
+      "version": "1.8.0",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "AlwaysOn",
+      "package": "io.github.domi04151309.alwayson",
+      "version": "3.10.0",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "Arabic for AnySoftKeyboard",
+      "package": "com.anysoftkeyboard.languagepack.arabic",
+      "version": "5.1.6158",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Automation", "package": "com.jens.automation2", "version": "1.8.8", "starts": true, "used": true },
+    { "name": "Bhagavad Gita", "package": "eu.quelltext.gita", "version": "1.5", "starts": true, "used": true },
+    {
+      "name": "Bribri for AnySoftKeyboard",
+      "package": "com.anysoftkeyboard.languagepack.bribri",
+      "version": "5.1.6158",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "CIFS Documents Provider",
+      "package": "com.wa2c.android.cifsdocumentsprovider",
+      "version": "2.5.0",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "Circuit Trainer",
+      "package": "org.secuso.privacyfriendlycircuittraining",
+      "version": "1.2.4",
+      "starts": true,
+      "used": true
+    },
+    { "name": "CleanSlate", "package": "com.destructo.botox", "version": "1.1.0", "starts": true, "used": true },
+    {
+      "name": "Dahdidahdit",
+      "package": "com.paddlesandbugs.dahdidahdit",
+      "version": "1.19.0",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Dodge", "package": "com.dozingcatsoftware.dodge", "version": "1.5.1", "starts": true, "used": true },
+    { "name": "DroidTR IME", "package": "org.droidtr.keyboard", "version": "7.7.3", "starts": true, "used": true },
+    { "name": "DSub", "package": "github.daneren2005.dsub", "version": "5.5.3", "starts": true, "used": true },
+    { "name": "EncryptionApp", "package": "com.encrypt.bwt", "version": "10", "starts": true, "used": true },
+    { "name": "Epistolaire", "package": "re.indigo.epistolaire", "version": "0.5.1", "starts": true, "used": true },
+    {
+      "name": "Escape Launcher",
+      "package": "com.geecee.escapelauncher",
+      "version": "2.3.1-foss",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Friend Alert", "package": "xyz.crucitti.friendalert", "version": "1.2.0", "starts": true, "used": true },
+    { "name": "Fruit Radar", "package": "eu.quelltext.mundraub", "version": "1.236", "starts": true, "used": true },
+    { "name": "GeoKrety Logger", "package": "pl.nkg.geokrety", "version": "0.9.0 beta", "starts": true, "used": true },
+    { "name": "GitFox", "package": "com.gitlab.terrakok.gitfox", "version": "1.7.3", "starts": true, "used": true },
+    {
+      "name": "GPS Locker",
+      "package": "com.github.mrrar.gps_locker",
+      "version": "0.1.1",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "Headphone detector for Vanilla Music",
+      "package": "ch.blinkenlights.android.vanillaplug",
+      "version": "1.7",
+      "starts": true,
+      "used": true
+    },
+    { "name": "hEARtest", "package": "org.woheller69.audiometry", "version": "2.3", "starts": true, "used": true },
+    { "name": "huggingAssist", "package": "org.woheller69.hugassist", "version": "2.3", "starts": true, "used": true },
+    {
+      "name": "Icelandic for AnySoftKeyboard",
+      "package": "com.anysoftkeyboard.languagepack.icelandic",
+      "version": "5.1.6158",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "IsPhoneEncrypted",
+      "package": "name.seguri.android.isphoneencrypted",
+      "version": "1.0.0",
+      "starts": true,
+      "used": true
+    },
+    { "name": "JPortal", "package": "in.codelif.jportal.android", "version": "0.2.6", "starts": true, "used": true },
+    { "name": "jQuarks", "package": "com.oF2pks.jquarks", "version": "1.0-24", "starts": true, "used": true },
+    { "name": "LaunchTime", "package": "com.quaap.launchtime", "version": "0.8.6", "starts": true, "used": true },
+    {
+      "name": "Little Music Player",
+      "package": "com.martinmimigames.littlemusicplayer",
+      "version": "2.13",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "LLCrop (lossless)",
+      "package": "de.k3b.android.lossless_jpg_crop",
+      "version": "1.3.0.230218",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Lobste.rs", "package": "com.nikhiljha.lobstersapp", "version": "0.0.3", "starts": true, "used": true },
+    { "name": "LocalShare", "package": "com.defname.localshare", "version": "0.2.10", "starts": true, "used": true },
+    { "name": "MicroPinner", "package": "de.dotwee.micropinner", "version": "2.2.0", "starts": true, "used": true },
+    {
+      "name": "Nextcloud Photo Widget",
+      "package": "io.github.an_dr_eas_k.ncphotowidget",
+      "version": "3.0",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "Open Chaos Chess",
+      "package": "dev.corruptedark.openchaoschess",
+      "version": "1.9.9",
+      "starts": true,
+      "used": true
+    },
+    {
+      "name": "Pie Launcher",
+      "package": "de.markusfisch.android.pielauncher",
+      "version": "1.29.0",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Pipes", "package": "com.sidhant.pipes", "version": "1.0.1", "starts": true, "used": true },
+    { "name": "PriceGrab", "package": "com.mablanco.pricegrab", "version": "0.1.17", "starts": true, "used": true },
+    { "name": "Ringdroid", "package": "org.thayyil.ringdroid", "version": "3.2.2", "starts": true, "used": true },
+    {
+      "name": "SeniorPath",
+      "package": "io.github.ukpratik.seniorpath",
+      "version": "1.0.11",
+      "starts": true,
+      "used": true
+    },
+    { "name": "ShellMS", "package": "com.android.shellms", "version": "1.5", "starts": true, "used": true },
+    { "name": "SoundBored", "package": "com.bri1.soundbored2", "version": "2.3", "starts": true, "used": true },
+    {
+      "name": "Tableau de bord Rolling",
+      "package": "fr.bux.rollingdashboard",
+      "version": "2.2",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Traffic Light", "package": "com.leekleak.trafficlight", "version": "4.0", "starts": true, "used": true },
+    { "name": "Vault", "package": "com.arsvechkarev.vault", "version": "1.0.4", "starts": true, "used": true },
+    {
+      "name": "VocableTrainer Beta",
+      "package": "vocabletrainer.heinecke.aron.vocabletrainer",
+      "version": "0.8.2",
+      "starts": true,
+      "used": true
+    },
+    { "name": "Volume Icon", "package": "org.koitharu.volumeicon", "version": "1.4", "starts": true, "used": true },
+    {
+      "name": "WebInspector",
+      "package": "com.agatamessina.webinspector",
+      "version": "1.0.3",
+      "starts": true,
+      "used": true
+    }
+  ]
+}

@@ -1,9 +1,10 @@
 ---
-import { type CollectionEntry, getCollection, render } from "astro:content";
+import { type CollectionEntry, render } from "astro:content";
+import { docs } from "../../data/pages";
 import Base from "../../layouts/Base.astro";
 
 export async function getStaticPaths() {
-  const pages = (await getCollection("docs")).sort((a, b) => a.data.order - b.data.order);
+  const pages = await docs();
   return pages.map((page) => ({ params: { slug: page.id }, props: { page, pages } }));
 }
 
@@ -15,12 +16,12 @@ const { page, pages } = Astro.props;
 const { Content } = await render(page);
 ---
 
-<Base title={`${page.data.title} - BareAPK docs`} description={page.data.description} reading>
+<Base title={`${page.data.title} - BareAPK docs`} description={page.data.description} reading markdown={`/docs/${page.id}.md`}>
   <div class="docs">
     <nav aria-label="Documentation">
       {pages.map(({ id, data }) => <a href={`/docs/${id}`} aria-current={id === page.id ? "page" : undefined}>{data.title}</a>)}
     </nav>
-    <article>
+    <article class="text">
       <h1>{page.data.title}</h1>
       <Content />
     </article>
@@ -55,54 +56,6 @@ const { Content } = await render(page);
   nav a[aria-current] {
     background: var(--ink);
     color: var(--ground);
-  }
-  article h1 {
-    margin-bottom: 1.75rem;
-    font-size: clamp(2.5rem, 5vw, 3.75rem);
-  }
-  article :global(h2) {
-    margin: 3.25rem 0 1rem;
-    font-size: 1.85rem;
-  }
-  article :global(h3) {
-    margin: 2rem 0 0.75rem;
-    font-size: 1.3rem;
-  }
-  article :global(:is(p, ul, ol, table, pre)) {
-    margin-bottom: 1.15rem;
-  }
-  article :global(:is(ul, ol)) {
-    padding-left: 1.3rem;
-  }
-  article :global(li) {
-    margin-bottom: 0.4rem;
-  }
-  article :global(table) {
-    display: block;
-    overflow-x: auto;
-    border-spacing: 0;
-    font-size: 1.0625rem;
-    line-height: 1.45;
-  }
-  article :global(:is(th, td)) {
-    padding: 0.5rem 1.5rem 0.5rem 0;
-    text-align: left;
-    vertical-align: top;
-  }
-  article :global(th) {
-    font-weight: 700;
-  }
-  article :global(:not(pre) > code) {
-    font-weight: 550;
-  }
-  article :global(pre) {
-    overflow-x: auto;
-    padding: 1.25rem 1.4rem;
-    border-radius: 1.1rem;
-    background: var(--code) !important;
-    font-size: 0.95rem;
-    line-height: 1.6;
-    tab-size: 4;
   }
   @media (max-width: 56rem) {
     .docs {

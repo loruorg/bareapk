@@ -62,7 +62,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 ## Platform image
 
 The first platform is Android 14 (API 34), package `system-images;android-34;default`. Nothing in the runtime may assume
-that number: ask the image. The user downloads the package from Google and accepts its licence. This repository and its
+that number: ask the image. The user downloads the package from Google and accepts its license. This repository and its
 releases never contain platform files.
 
 ```
@@ -83,7 +83,7 @@ image/
   lib/x86_64/           the same, when that package was added
   lib/armeabi-v7a/      the same for 32-bit Arm, from Android 7, the last platform that has them
   etc/                  build.prop, permissions, sysconfig, compatconfig, public libraries, root certificates
-  licenses/NOTICE.txt   licences of the software in the package
+  licenses/NOTICE.txt   licenses of the software in the package
 ```
 
 The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
@@ -103,7 +103,7 @@ older folders do not have. A start with a smaller number, or without a file or f
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
-- The heap range starts at an offset that small integers, colours and resource IDs do not hit. But a half of an address
+- The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
@@ -470,7 +470,7 @@ A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare
   own, and so has each row when a mask changes the blur from row to row. The lists stay until the uniforms change or the
   session rests.
 - A program that only moves or scales a picture is drawn as that picture.
-- The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
+- The last program of an image filter gives its colors directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
 
 ## Web pages

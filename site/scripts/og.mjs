@@ -8,7 +8,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, reducedMotion: "reduce" });
 await page.goto(base);
 await page.addStyleTag({
-  content: `header, figcaption, .how, footer, .pitch p, .pitch .button { display: none !important }
+  content: `header, figcaption, .how, .use, .works, footer, .pitch p, .pitch .code, .pitch .button, astro-dev-toolbar { display: none !important }
     .hero { height: 630px; padding: 0 4.5rem !important; grid-template-columns: 1.1fr 1fr !important }
     h1 { font-size: 88px !important } .peel { --w: 14.2rem !important; translate: 1rem 0 }`,
 });

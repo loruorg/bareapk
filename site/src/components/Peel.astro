@@ -1,17 +1,13 @@
----
-import NotesApp from "./NotesApp.astro";
----
-
 <figure class="peel" id="peel">
-  <div class="stage" aria-hidden="true">
+  <div class="stage">
     <div class="half left"></div>
     <div class="half right"></div>
     <div class="app">
-      <div class="bar">
+      <div class="bar" aria-hidden="true">
         <div class="phone-bar"><span>9:41</span><i></i></div>
-        <div class="window-bar"><i></i><i></i><i></i><span>Market list</span></div>
+        <div class="window-bar"><i></i><i></i><i></i><span>Pipes</span></div>
       </div>
-      <NotesApp />
+      <img src="/pipes.webp" width="720" height="1354" fetchpriority="high" draggable="false" alt="The puzzle game Pipes from F-Droid, running in BareAPK" />
     </div>
   </div>
   <figcaption>
@@ -82,9 +78,16 @@ import NotesApp from "./NotesApp.astro";
     grid-template-rows: auto 1fr;
     overflow: hidden;
     border-radius: calc(2.2rem - var(--t) * 1.2rem);
-    background: var(--pith);
-    color: var(--skin);
+    background: var(--app);
+    color: var(--app-ink);
     transform: translateY(calc(var(--t) * -1.5rem));
+  }
+  .app img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top;
+    pointer-events: none;
   }
   .bar {
     display: grid;
