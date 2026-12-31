@@ -1,9 +1,11 @@
 //! `Runtime.exec` and `ProcessBuilder`: programs that the app starts, with pipes to the app.
 
+use std::sync::Arc;
+
 use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::{O_CLOEXEC, O_RDONLY};
 use bareapk_os::{Errno, Fd, Os};
-use bareapk_vm::{Env, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 
 use crate::engine::programs;
 
@@ -74,16 +76,28 @@ fn is_machine_code(os: &Os, path: &str) -> bool {
 }
 
 /// Starts a program. A text without a first line that names its interpreter is one for the shell.
-fn run(env: &Env, mut program: Program) -> Result<i32, Errno> {
-    let result = programs::start(env.vm(), program.clone());
+fn run(vm: &Arc<Vm>, mut program: Program) -> Result<i32, Errno> {
+    let result = programs::start(vm, program.clone());
     let path = &program.call.path;
     let from = if path.starts_with('/') { String::new() } else { format!("{}/", program.folder) };
-    if result != Err(Errno::ENOEXEC) || is_machine_code(env.vm().os(), &format!("{from}{path}")) {
+    if result != Err(Errno::ENOEXEC) || is_machine_code(vm.os(), &format!("{from}{path}")) {
         return result;
     }
     let script = std::mem::replace(&mut program.call.path, SHELL.to_owned());
     drop(program.call.arguments.splice(..1, [SHELL.to_owned(), script]));
-    programs::start(env.vm(), program)
+    programs::start(vm, program)
+}
+
+/// The path of a program, for one that starts in `folder`.
+fn find(vm: &Arc<Vm>, name: String, folder: &str) -> Result<String, Errno> {
+    if !vm.os().stat(folder).is_ok_and(|s| s.is_dir()) {
+        return Err(Errno::ENOENT);
+    }
+    // A name with a slash counts from the folder of the program.
+    if name.contains('/') {
+        return Ok(name);
+    }
+    crate::engine::shell::of_app(vm).and_then(|shell| shell.find(&name)).ok_or(Errno::ENOENT)
 }
 
 #[allow(clippy::too_many_arguments)] // The method has them.
@@ -114,16 +128,8 @@ fn start(
         .into_iter()
         .next()
         .unwrap_or_else(|| String::from_utf8_lossy(&os.getcwd()).into_owned());
-    if !os.stat(&folder).is_ok_and(|s| s.is_dir()) {
-        return Err(fail(Errno::ENOENT));
-    }
-    // A name with a slash counts from the folder of the program.
-    let path = if name.contains('/') {
-        name
-    } else {
-        let shell = crate::engine::shell::of_app(env.vm()).ok_or_else(|| fail(Errno::ENOENT))?;
-        shell.find(&name).ok_or_else(|| fail(Errno::ENOENT))?
-    };
+    // Nobody else waits while the disk is slow.
+    let path = env.blocking(|| find(env.vm(), name, &folder)).map_err(fail)?;
     let fds = env.elements::<i32>(fds)?;
     let mut pipes = Pipes { os: &os, own: Vec::new(), app: Vec::new() };
     let streams = if same_error { 2 } else { 3 };
@@ -133,7 +139,8 @@ fn start(
         files.extend(files.last().copied());
     }
     let call = Call { path, arguments: words, environment };
-    let started = made.and_then(|()| run(env, Program { call, folder, files, user: None }));
+    let program = Program { call, folder, files, user: None };
+    let started = made.and_then(|()| env.blocking(|| run(env.vm(), program)));
     let pid = match started {
         Ok(pid) => pid,
         Err(e) => {
