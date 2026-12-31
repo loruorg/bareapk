@@ -685,7 +685,7 @@ impl Socket for InetSocket {
                 o.link = Link::None;
             }
             drop(o);
-            return self.end.shutdown(how);
+            return self.end.shutdown(how, self.tcp);
         };
         let how = match how {
             SHUT_RD => std::net::Shutdown::Read,

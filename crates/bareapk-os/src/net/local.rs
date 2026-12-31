@@ -51,6 +51,9 @@ struct State {
     ended: bool,
     /// The other side has cut the connection off.
     reset: bool,
+    /// The owner reads no more than what is there.
+    read_done: bool,
+    /// Nothing more goes into the inbox, and whoever sends gets an error.
     read_shut: bool,
     write_shut: bool,
     peer: Weak<Endpoint>,
@@ -93,6 +96,7 @@ impl Endpoint {
                 limit: LIMIT,
                 ended: false,
                 reset: false,
+                read_done: false,
                 read_shut: false,
                 write_shut: false,
                 peer: Weak::new(),
@@ -305,7 +309,7 @@ impl Endpoint {
                 s.reset = false;
                 return Attempt::Done(Err(Errno::ECONNRESET));
             }
-            if s.ended || s.read_shut {
+            if s.ended || s.read_done {
                 return Attempt::Done(Ok(nothing));
             }
             return Attempt::Again(None);
@@ -370,14 +374,16 @@ impl Endpoint {
         Attempt::Done(Ok(Incoming { len: n, from, rights, credentials: true, flags: out }))
     }
 
-    pub fn shutdown(&self, how: i32) -> Result<()> {
+    /// `is_tcp` is for a connection whose sender never hears that the other side only stops to read: TCP has no message for it.
+    pub fn shutdown(&self, how: i32, is_tcp: bool) -> Result<()> {
         let peer = {
             let mut s = self.state.lock();
             let is_open = s.connected || s.backlog.is_some();
             // Linux does the work before it gives the error, and programs wake a thread that receives datagrams with it.
             if is_open || self.flavor == Flavor::Datagram {
-                s.read_shut |= how != SHUT_WR;
+                s.read_done |= how != SHUT_WR;
                 s.write_shut |= how != SHUT_RD;
+                s.read_shut |= s.read_done && (!is_tcp || s.write_shut || s.backlog.is_some());
             }
             if !is_open {
                 drop(s);
@@ -401,6 +407,7 @@ impl Endpoint {
     pub fn close(&self, cut: bool) {
         let (peer, unread, waiting) = {
             let mut s = self.state.lock();
+            s.read_done = true;
             s.read_shut = true;
             s.write_shut = true;
             let unread = !s.inbox.is_empty();
@@ -449,10 +456,10 @@ impl Endpoint {
         if let Some((_, waiting)) = &s.backlog {
             return if waiting.is_empty() { 0 } else { POLLIN | POLLRDNORM };
         }
-        if !s.inbox.is_empty() || s.ended || s.read_shut || s.reset {
+        if !s.inbox.is_empty() || s.ended || s.read_done || s.reset {
             ready |= POLLIN | POLLRDNORM;
         }
-        if s.ended || s.read_shut {
+        if s.ended || s.read_done {
             ready |= POLLRDHUP;
         }
         if s.reset {
@@ -670,7 +677,7 @@ impl Socket for UnixSocket {
     }
 
     fn shutdown(&self, how: i32) -> Result<()> {
-        self.end.shutdown(how)
+        self.end.shutdown(how, false)
     }
 
     fn take_error(&self) -> Option<Errno> {
