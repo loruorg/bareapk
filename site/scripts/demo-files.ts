@@ -7,15 +7,27 @@
  * `--later '/image/*.parts/*'` marks files that a browser loads only when the program asks for them.
  * `--app some.apk,LICENSE` puts the license of an app beside it.
  * `--quick` is for tests: it packs in seconds, and the files are larger.
+ * A pack may be published only when its platform folder comes from `cargo xtask web-platform` and each app has its license. Others
+ * are for tests, and `demo-upload.ts` refuses them.
  * The files go to `--out`, and the list to `src/demo/parts.json`. The names never repeat with other bytes, so a server may tell
  * browsers to keep them for ever. All files except the apps are Brotli, so the server must send `Content-Encoding: br` for them.
  */
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { brotliCompressSync, constants } from "node:zlib";
 import type { Part, Parts } from "../src/demo/host/download.ts";
@@ -91,11 +103,36 @@ function startImage(platform: string, folder: string): [string, string][] {
   return made;
 }
 
+/** What stands beside the platform folder that is made from sources. */
+const MADE = new Set(["platform", "rest", "licenses"]);
+
+/**
+ * Why this pack must stay on this computer, or nothing. Platform files of others may not be published, so a folder counts as open
+ * only when the tool that makes it from sources has said so in it.
+ */
+function secret(): string | undefined {
+  const folders = values.file.map((pair) => resolve(pair.slice(pair.indexOf("=") + 1)));
+  const platform = folders.find((path) => existsSync(join(path, "image.json")));
+  if (!platform) return "it has no platform folder";
+  const { sources, packages } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<string, unknown>;
+  const isMade = Array.isArray(sources) && sources.length > 0 && !(Array.isArray(packages) && packages.length > 0);
+  if (!isMade) return `${platform} is not made from open sources`;
+  const root = dirname(realpathSync(platform));
+  const other = readdirSync(root).find((name) => !MADE.has(name));
+  if (other) return `${root} has files of another origin, such as ${other}`;
+  const stranger = folders.find((path) => !realpathSync(path).startsWith(root + sep));
+  if (stranger) return `${stranger} is not from the folder of the platform`;
+  const bare = values.app.find((pair) => !pair.includes(","));
+  return bare ? `${bare} has no license beside it` : undefined;
+}
+
 const isLater = (name: string) => values.later.some((pattern) => matchesGlob(name, pattern));
 const bytes = readFileSync(program);
 const made = mkdtempSync(join(tmpdir(), "bareapk-start-"));
 const image = values.start ? startImage(values.start.replace(/\/$/, ""), made) : [];
+const why = secret();
 const list: Parts = {
+  isOpen: why === undefined,
   program: {
     name: "program",
     ...put("bareapk.wasm", bytes, true),
@@ -127,4 +164,5 @@ console.log(
 console.log(
   `when asked    ${megabytes(later, "size")} MB, ${megabytes(later, "wire")} MB packed, ${later.length} files`,
 );
+console.log(why ? `only for tests: ${why}` : "may be published");
 for (const app of list.apps) console.log(`${app.name} ${megabytes([app], "size")} MB as ${app.url}`);
