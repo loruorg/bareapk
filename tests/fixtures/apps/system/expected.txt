@@ -66,6 +66,7 @@ Screens: resolves true
 < CAMERA: granted=false
 > {"request": "shell", "command": "input keyevent BACK"}
 < "code":0
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a nobody >/dev/null"}
 < "code":0
 Screens: nobody
