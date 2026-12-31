@@ -61,6 +61,8 @@ struct State {
     /// None while a thread has it.
     idle: Option<Context>,
     destroyed: bool,
+    /// It had a surface before.
+    has_viewport: bool,
 }
 
 struct Surface {
@@ -227,7 +229,7 @@ impl Egl {
         if context.ask(names::CREATE, &[3, alpha, depth, stencil, samples]) == 0 {
             return Err(egl::BAD_ALLOC);
         }
-        let state = Mutex::new(State { idle: Some(context), destroyed: false });
+        let state = Mutex::new(State { idle: Some(context), destroyed: false, has_viewport: false });
         let slot = Slot { number, config, client_version: wish.client_version, state };
         let name = u64::from(self.next());
         self.contexts.lock().insert(name, Arc::new(slot));
@@ -383,6 +385,10 @@ impl Egl {
             {
                 let (width, height) = surface.follow();
                 context.tell(names::SIZE, &[width, height]);
+                // The first surface sets the viewport to its size.
+                if !std::mem::replace(&mut c.slot.state.lock().has_viewport, true) {
+                    context.set_view(width, height);
+                }
             }
             (c.draw, c.read) = ((draw, surface), read);
         });

@@ -93,6 +93,13 @@ impl Context {
         before
     }
 
+    pub(super) fn set_view(&mut self, width: u32, height: u32) {
+        for name in ["glViewport", "glScissor"] {
+            let set = super::functions::find(name).expect("the list has it");
+            self.numbers(set, &[0, 0, width, height]);
+        }
+    }
+
     /// Runs one of the functions between the two sides that has only numbers.
     pub(super) fn tell(&mut self, name: &str, numbers: &[u32]) {
         self.numbers(between(name), numbers);

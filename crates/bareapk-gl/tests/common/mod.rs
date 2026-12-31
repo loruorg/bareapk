@@ -1,21 +1,35 @@
 //! A small app: it calls OpenGL by the names of the functions, as Java and machine code do.
 #![allow(dead_code)] // Each test uses a part of this file.
 
+#[cfg(feature = "draw")]
+mod here;
+#[cfg(feature = "draw")]
 mod page;
 mod remote;
+#[cfg(not(feature = "draw"))]
+mod web;
 
-use std::sync::{Arc, OnceLock};
+#[cfg(feature = "draw")]
+use std::sync::Arc;
 
-use bareapk_gl::api::{self, Args, Memory};
-use bareapk_gl::auto::{Auto, PATIENCE as WORK};
-use bareapk_gl::context::{Context, DefaultFramebuffer, Shared};
-use bareapk_gl::device::{Attachment, Description, Device, Kind, Target, next_target_number};
-use bareapk_gl::format::{Base, Format};
-use bareapk_gl::gpu::Gpu;
-use bareapk_gl::soft::{Compile, Settings};
+#[cfg(feature = "draw")]
+use bareapk_gl::api;
+#[cfg(feature = "draw")]
+use bareapk_gl::api::Args;
+use bareapk_gl::api::Memory;
+#[cfg(feature = "draw")]
+use bareapk_gl::auto::Auto;
+#[cfg(feature = "draw")]
+use bareapk_gl::context::Context;
 
+#[cfg(feature = "draw")]
+#[allow(unused_imports)] // Each test uses a part of them.
+pub use here::{card, everywhere};
+#[cfg(feature = "draw")]
 use page::Painter;
 use remote::Remote;
+#[cfg(not(feature = "draw"))]
+pub use web::everywhere;
 
 /// All memory of the test.
 struct Everything;
@@ -106,24 +120,17 @@ impl Argument for &std::ffi::CStr {
     }
 }
 
-struct Offscreen(Arc<Target>, [u8; 6]);
-
-impl DefaultFramebuffer for Offscreen {
-    fn target(&self) -> Option<Arc<Target>> {
-        Some(self.0.clone())
-    }
-
-    fn bits(&self) -> [u8; 6] {
-        self.1
-    }
-}
-
 /// Who draws for an app.
 enum Back {
     /// The context itself.
+    #[cfg(feature = "draw")]
     Here(Box<Context>),
-    /// Somebody else, who gets the calls as numbers.
+    /// Somebody else in this program, who gets the calls as numbers.
+    #[cfg(feature = "draw")]
     There(Remote, Arc<Painter>),
+    /// The page that this program runs in.
+    #[cfg(not(feature = "draw"))]
+    Page(Remote),
 }
 
 pub struct App {
@@ -131,6 +138,7 @@ pub struct App {
     pub name: String,
     pub size: (u32, u32),
     /// A device that moves to another one, and the calls that need pixels before it does.
+    #[cfg(feature = "draw")]
     mover: Option<(Arc<Auto>, u32)>,
 }
 
@@ -238,50 +246,8 @@ pub mod words {
 use words::*;
 
 impl App {
-    /// An app with a window of this size, with a depth and a stencil.
-    pub fn new(device: Arc<dyn Device>, version: u32, width: u32, height: u32) -> Self {
-        let picture = |format, base| {
-            let description = Description {
-                kind: Kind::D2,
-                format,
-                width,
-                height,
-                depth: 1,
-                levels: 1,
-                samples: 1,
-                target: true,
-                storage: false,
-            };
-            let texture = device.texture(description).expect("memory for a picture");
-            Attachment { texture, level: 0, layer: 0, layers: 1, base }
-        };
-        let depth = picture(Format::Depth32Stencil8, Base::DepthStencil);
-        let target = Target {
-            colors: vec![Some(picture(Format::Rgba8, Base::Rgba))],
-            depth: Some(depth.clone()),
-            stencil: Some(depth),
-            width,
-            height,
-            samples: 1,
-            number: next_target_number(),
-        };
-        let name = device.name();
-        let mut context = Context::new(device, Arc::new(Shared::default()), version);
-        let surface: Arc<dyn DefaultFramebuffer> = Arc::new(Offscreen(Arc::new(target), [8, 8, 8, 8, 24, 8]));
-        context.attach(Some(surface.clone()), Some(surface));
-        Self { back: Back::Here(Box::new(context)), name, size: (width, height), mover: None }
-    }
-
-    /// The same app, but its calls travel before somebody draws.
-    fn travelling(self) -> Self {
-        let Back::Here(context) = self.back else { return self };
-        let painter = Arc::new(Painter::new(*context));
-        let remote = Remote::new(painter.clone(), None);
-        let name = format!("{}, on the way", self.name);
-        Self { back: Back::There(remote, painter), name, ..self }
-    }
-
     /// The context of an app that draws here.
+    #[cfg(feature = "draw")]
     pub fn context(&mut self) -> &mut Context {
         match &mut self.back {
             Back::Here(context) => context,
@@ -289,16 +255,13 @@ impl App {
         }
     }
 
-    /// An app whose device changes in the middle of its work.
-    fn moving(to: Arc<dyn Device>, version: u32, after: u32) -> Self {
-        let soft = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
-        let device = Arc::new(Auto::new(soft, WORK, Arc::new(move || Some(to.clone()))));
-        let mut app = Self::new(device.clone(), version, 64, 48);
-        app.name = format!("{}, moved", app.name);
-        app.mover = Some((device, after));
-        app
+    #[cfg(not(feature = "draw"))]
+    pub fn call(&mut self, name: &str, args: &[u64]) -> u64 {
+        let Back::Page(remote) = &self.back;
+        remote.call(name, args).unwrap_or_else(|| panic!("no function {name} in the page"))
     }
 
+    #[cfg(feature = "draw")]
     pub fn call(&mut self, name: &str, args: &[u64]) -> u64 {
         let f = api::find(name).unwrap_or_else(|| panic!("no function {name}"));
         assert_eq!(f.args.len(), args.len(), "arguments of {name}");
@@ -328,7 +291,11 @@ impl App {
 
     pub fn take_notes(&mut self) -> Vec<String> {
         match &mut self.back {
+            #[cfg(not(feature = "draw"))]
+            Back::Page(remote) => remote.take_notes(),
+            #[cfg(feature = "draw")]
             Back::Here(context) => context.take_notes(),
+            #[cfg(feature = "draw")]
             Back::There(remote, painter) => [remote.take_notes(), painter.with(|c| c.take_notes())].concat(),
         }
     }
@@ -419,76 +386,6 @@ impl App {
         let [r, g, b, a] = color;
         gl!(self, glClearColor(r, g, b, a));
         gl!(self, glClear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT));
-    }
-}
-
-/// The graphics card. A program has one device for all of its contexts, also here.
-pub fn card() -> Option<&'static Arc<Gpu>> {
-    static CARD: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
-    CARD.get_or_init(|| bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref())).as_ref()
-}
-
-/// Says what the card has found wrong when a scene fails. One wrong command stops all of its batch.
-struct Report<'a>(&'a Arc<Gpu>);
-
-impl Drop for Report<'_> {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!("the card says: {:#?}", self.0.take_errors());
-        }
-    }
-}
-
-/// Runs a scene on every back end of this computer.
-pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
-    watch();
-    for (compile, threads) in [(Compile::Always, 4), (Compile::Never, 1)] {
-        let soft = bareapk_gl::soft::open(Settings { threads: Some(threads), compile });
-        let mut app = App::new(Arc::new(soft), version, 64, 48);
-        eprintln!("on {}, shaders are compiled: {compile:?}", app.name);
-        scene(&mut app);
-        app.check();
-    }
-    for after in [0, 1] {
-        let to = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
-        let mut app = App::moving(Arc::new(to), version, after);
-        eprintln!("on {} after {after} calls", app.name);
-        scene(&mut app);
-        app.check();
-    }
-    // Somebody else has version 3.0 at most.
-    if (20..=30).contains(&version) {
-        let soft = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
-        let mut app = App::new(Arc::new(soft), version, 64, 48).travelling();
-        eprintln!("on {}", app.name);
-        scene(&mut app);
-        app.check();
-    }
-    if std::env::var_os("BAREAPK_GL_SOFT_ONLY").is_some() {
-        return;
-    }
-    match card() {
-        Some(gpu) => {
-            let mut app = App::new(Arc::new(gpu.clone()), version, 64, 48);
-            eprintln!("on {}", app.name);
-            let _report = Report(gpu);
-            scene(&mut app);
-            app.check();
-            // The scenes share the card, so a wrong call of another one can show here.
-            let errors = gpu.take_errors();
-            assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
-            let mut app = App::moving(Arc::new(gpu.clone()), version, 1);
-            eprintln!("on {} to {}", app.name, gpu.name());
-            scene(&mut app);
-            app.check();
-            let errors = gpu.take_errors();
-            assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
-        }
-        None => {
-            let named = std::env::var("BAREAPK_GL");
-            assert!(named.is_err(), "there is no graphics card for BAREAPK_GL={named:?}");
-            eprintln!("no graphics card, so the scene does not run on one");
-        }
     }
 }
 

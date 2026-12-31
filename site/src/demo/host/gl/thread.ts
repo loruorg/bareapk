@@ -10,7 +10,7 @@ const PATIENCE = 30_000;
 
 export function glCalls(kit: Kit, post: Post): Record<string, Call> {
   const ports = new Map<number, MessagePort>();
-  let words = new Int32Array(kit.memory.buffer);
+  let words: Int32Array = new Int32Array(kit.memory.buffer);
   const at = (address: number): number => {
     const index = address >>> 2;
     if (index >= words.length) words = new Int32Array(wholeOf(kit.memory));

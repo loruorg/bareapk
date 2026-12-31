@@ -48,5 +48,29 @@ libc = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"], optional = true }
 
+[[test]]
+name = "auto"
+required-features = ["draw"]
+
+[[test]]
+name = "compressed"
+required-features = ["draw"]
+
+[[test]]
+name = "es1"
+required-features = ["draw"]
+
+[[test]]
+name = "es32"
+required-features = ["draw"]
+
+[[test]]
+name = "samples"
+required-features = ["draw"]
+
+[[example]]
+name = "speed"
+required-features = ["draw"]
+
 [lints]
 workspace = true

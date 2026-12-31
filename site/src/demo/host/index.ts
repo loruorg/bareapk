@@ -12,6 +12,7 @@ import {
 } from "../engine.ts";
 import { atOnce, download, type Parts } from "./download.ts";
 import type { Area, Field } from "./field.ts";
+import { type GlPage, hasWebGl, openGl } from "./gl/page.ts";
 import { listen, type Size } from "./input.ts";
 import { Machine, type MachineEnd } from "./machine.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
@@ -134,6 +135,7 @@ class Running implements Session {
   readonly first: Promise<void>;
   readonly #machine: Machine;
   readonly #screen: Screen;
+  readonly #gl: GlPage | undefined;
   readonly #canvas: HTMLCanvasElement;
   readonly #field: Field;
   readonly #over = new AbortController();
@@ -153,7 +155,8 @@ class Running implements Session {
     step: () => void,
     hear?: Hear,
   ) {
-    const { canvas, dark } = options;
+    const { canvas, under, dark } = options;
+    const hasGl = hasWebGl();
     this.#canvas = canvas;
     this.ended = new Promise((resolve) => {
       this.#end = resolve;
@@ -167,6 +170,7 @@ class Running implements Session {
         files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
         args: ["bareapk", "session"],
         workers: WORKERS,
+        hasGl,
       },
       {
         hand(hear, fail) {
@@ -182,11 +186,14 @@ class Running implements Session {
           hear?.(text, payload);
           this.#hear(JSON.parse(text) as FromSession, step);
         },
+        gl: (message) => this.#gl?.hear(message),
         output: (stream, bytes) => {
           if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);
         },
       },
     );
+    const memory = this.#machine.kit.memory;
+    this.#gl = hasGl ? openGl(under, memory, (text) => this.#finish(new EngineError("crash", text))) : undefined;
     this.#screen = Screen.of(canvas);
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
@@ -251,6 +258,7 @@ class Running implements Session {
     this.#over.abort();
     this.#screen.leave();
     this.#machine.stop();
+    this.#gl?.stop();
     this.#answers.clear();
     this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });
   }

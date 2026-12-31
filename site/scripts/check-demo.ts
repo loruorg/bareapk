@@ -78,7 +78,7 @@ await tab.evaluate((list) => {
     try {
       const session = (await window.engine.start({
         canvas: document.getElementById("canvas") as HTMLCanvasElement,
-        under: document.getElementById("under") as HTMLCanvasElement,
+        under: document.getElementById("under") as HTMLElement,
         apk: new URL(apk, new URL("/demo/", location.href)),
         dark: true,
         signal: window.control.signal,

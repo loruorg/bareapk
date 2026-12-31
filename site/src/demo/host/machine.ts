@@ -167,7 +167,8 @@ export class Machine {
         while (this.#end && Atomics.load(this.#words, word.waiting) > this.#free()) this.#grow();
         return;
       case "gl":
-        return this.#surroundings.gl?.(message.message);
+        this.#surroundings.gl?.(message.message);
+        return;
       case "load":
         void this.#load(message.file);
         return;

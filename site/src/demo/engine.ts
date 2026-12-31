@@ -1,7 +1,7 @@
 /** What the page needs from the engine for the browser. The module is loaded only after the visitor asks for it. */
 
 /** Things a browser can lack. The page has one sentence for each. */
-export type Missing = "webassembly" | "threads" | "isolation" | "simd" | "memory" | "canvas" | "webgl";
+export type Missing = "webassembly" | "threads" | "isolation" | "simd" | "memory" | "canvas";
 
 export type ErrorKind =
   /** A file did not arrive. The same call can work a moment later. */
@@ -10,7 +10,7 @@ export type ErrorKind =
   | "memory"
   /** The file is no APK, or it is damaged. */
   | "apk"
-  /** The app needs something that the engine for the browser does not have. `detail` names it. */
+  /** The app needs something that this browser or the engine for it does not have. `detail` names it, such as "WebGL 2". */
   | "needs"
   /** The app or the engine stopped with an error. */
   | "crash";
@@ -37,8 +37,11 @@ export interface Progress {
 export interface Options {
   /** The page owns its size in CSS. The engine sets `width` and `height` and follows changes of the size. */
   canvas: HTMLCanvasElement;
-  /** Lies under `canvas`, with the same size, for what an app draws with OpenGL. */
-  under: HTMLCanvasElement;
+  /**
+   * An empty element below `canvas`, with the same place and size. The engine puts the canvases for OpenGL into it and
+   * takes them out at the end.
+   */
+  under: HTMLElement;
   apk: URL | File;
   dark: boolean;
   onProgress(progress: Progress): void;
