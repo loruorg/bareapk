@@ -409,7 +409,7 @@ impl Media {
         if let Some(row) = rows.first() {
             return Ok(Some(row[0].to_int()));
         }
-        let Ok(stat) = env.vm().os().stat(path) else { return Ok(None) };
+        let Ok(stat) = env.disk(|os| os.stat(path)) else { return Ok(None) };
         let file = Found { path: path.to_owned(), size: stat.size, changed: stat.mtime.sec };
         let mime = mime_of(env, path)?;
         let asked = [(path, schema::media_type(&mime), file.changed)];
@@ -567,11 +567,11 @@ impl Provider for Media {
         if let ["audio", "albumart", id] = uri.parts().get(1..).unwrap_or_default() {
             let album: i64 = id.parse().map_err(|_| missing())?;
             let cover = self.album_cover(env, album)?.ok_or_else(missing)?;
-            return files::unnamed(env.vm().os(), &cover).map_err(|_| missing());
+            return env.disk(|os| files::unnamed(os, &cover)).map_err(|_| missing());
         }
         let path = self.path_of(env, uri)?.ok_or_else(missing)?;
         *self.compared.lock() = None;
-        env.vm().os().open(&path, open_flags(mode), 0o660).map_err(|_| missing())
+        env.disk(|os| os.open(&path, open_flags(mode), 0o660)).map_err(|_| missing())
     }
 
     /// Pictures for sounds, albums and films.
@@ -593,7 +593,8 @@ impl Provider for Media {
             _ => return Ok(None),
         };
         let missing = || env.throw("java/io/FileNotFoundException", &format!("No picture for {uri}"));
-        files::unnamed(env.vm().os(), &picture.ok_or_else(missing)?).map(Some).map_err(|_| missing())
+        let picture = picture.ok_or_else(missing)?;
+        env.disk(|os| files::unnamed(os, &picture)).map(Some).map_err(|_| missing())
     }
 
     fn call(&self, env: &Env, method: &str, argument: Option<String>, _extras: Ref) -> Result<Ref, Thrown> {

@@ -206,13 +206,14 @@ fn copies(env: &Env, uris: Ref) -> Result<Vec<PathBuf>, Thrown> {
         let path = address
             .strip_prefix("file://")
             .and_then(|p| String::from_utf8(bareapk_web::url::decode_percent(p.as_bytes())?).ok());
-        if let Some(host) = path.as_deref().and_then(|p| env.vm().os().host_path(p)) {
+        if let Some(host) = path.as_deref().and_then(|p| env.disk(|os| os.host_path(p))) {
             out.push(host);
             continue;
         }
         let Some((name, body)) = super::requests::read_uri(env, item)? else { continue };
         let file = folder.join(format!("{}-{name}", out.len()));
-        let is_written = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, body)).is_ok();
+        let write = || std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, body));
+        let is_written = env.blocking(write).is_ok();
         if is_written {
             out.push(file);
         }

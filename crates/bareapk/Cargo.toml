@@ -30,6 +30,10 @@ name = "control"
 required-features = ["test-engine"]
 
 [[test]]
+name = "profile"
+required-features = ["test-engine"]
+
+[[test]]
 name = "window"
 required-features = ["test-engine"]
 
@@ -42,6 +46,7 @@ bareapk-control.workspace = true
 bareapk-adb.workspace = true
 bareapk-apk.workspace = true
 bareapk-framework.workspace = true
+bareapk-gfx.workspace = true
 bareapk-gl.workspace = true
 bareapk-image.workspace = true
 bareapk-mem.workspace = true

@@ -118,8 +118,16 @@ pub(crate) fn write_packet(
 type Slot = Mutex<Option<Box<dyn Output>>>;
 type M = Peer<Slot>;
 
+/// Works with the file of a muxer, if it has one. An app writes from several threads, and the disk can take long. So a thread that
+/// has the lock, or waits for it, holds no collection up.
+fn with<R>(env: &Env, muxer: &M, f: impl FnOnce(&mut dyn Output) -> R) -> Result<R, Thrown> {
+    let done = env.blocking(|| muxer.lock().as_mut().map(|file| f(&mut **file)));
+    done.ok_or_else(|| env.throw_state("Muxer has been released!"))
+}
+
 fn set_up(env: &Env, descriptor: Ref, kind: i32) -> Result<M, Thrown> {
-    match begin(env.vm().os(), env.field::<i32>(descriptor, "descriptor")?, kind) {
+    let fd = env.field::<i32>(descriptor, "descriptor")?;
+    match env.blocking(|| begin(env.vm().os(), fd, kind)) {
         Ok(file) => Ok(Peer::new(env, Mutex::new(Some(file)))),
         Err(Refusal::File) => Err(env.throw("java/io/IOException", "the file cannot be written")),
         Err(Refusal::Kind) => {
@@ -131,9 +139,8 @@ fn set_up(env: &Env, descriptor: Ref, kind: i32) -> Result<M, Thrown> {
 
 fn add(env: &Env, muxer: M, names: Ref, values: Ref) -> Result<i32, Thrown> {
     let track = stream_of(&Format::from_arrays(env, names, values)?);
-    let mut slot = muxer.lock();
-    let Some(file) = slot.as_mut() else { return Err(env.throw_state("Muxer has been released!")) };
-    file.add(track).map(|n| n as i32).map_err(|_| env.throw_state("Failed to add the track to the muxer"))
+    let added = with(env, &muxer, |file| file.add(track))?;
+    added.map(|n| n as i32).map_err(|_| env.throw_state("Failed to add the track to the muxer"))
 }
 
 #[allow(clippy::too_many_arguments)] // Java code gives them all.
@@ -150,9 +157,7 @@ fn write(
     let bytes = super::buffer_bytes(env, buffer, start, size)?;
     let bad = || env.throw("java/lang/IllegalArgumentException", "Invalid argument");
     let (bytes, track) = (bytes.ok_or_else(bad)?, usize::try_from(track).map_err(|_| bad())?);
-    let mut slot = muxer.lock();
-    let Some(file) = slot.as_mut() else { return Err(env.throw_state("Muxer has been released!")) };
-    if env.blocking(|| write_packet(&mut **file, track, bytes, time, flags as u32)) {
+    if with(env, &muxer, |file| write_packet(file, track, bytes, time, flags as u32))? {
         Ok(())
     } else {
         Err(env.throw_state("writeSampleData returned an error"))
@@ -160,16 +165,18 @@ fn write(
 }
 
 fn stop(env: &Env, muxer: M) -> Result<(), Thrown> {
-    let file = muxer.lock().take();
-    let done = env.blocking(|| file.map(|f| f.finish()).transpose());
+    let done = env.blocking(|| {
+        let file = muxer.lock().take();
+        file.map(|f| f.finish()).transpose()
+    });
     done.map(|_| ()).map_err(|_| env.throw_state("Error during stop(), muxer would have stopped already"))
 }
 
 pub(super) fn register(reg: &mut Registry) {
     reg.class(CLASS)
         .method("nativeSetup", "(Ljava/io/FileDescriptor;I)J", set_up)
-        .method("nativeRelease", "(J)V", |_: &Env, muxer: M| {
-            muxer.lock().take();
+        .method("nativeRelease", "(J)V", |env: &Env, muxer: M| {
+            env.blocking(|| drop(muxer.lock().take()));
             muxer.free();
         })
         // The Java side knows the order of the calls.
@@ -177,14 +184,10 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeStop", "(J)V", stop)
         .method("nativeAddTrack", "(J[Ljava/lang/String;[Ljava/lang/Object;)I", add)
         .method("nativeWriteSampleData", "(JILjava/nio/ByteBuffer;IIJI)V", write)
-        .method("nativeSetOrientationHint", "(JI)V", |_: &Env, muxer: M, degrees: i32| {
-            if let Some(file) = muxer.lock().as_mut() {
-                file.set_rotation(degrees.rem_euclid(360) as u32);
-            }
+        .method("nativeSetOrientationHint", "(JI)V", |env: &Env, muxer: M, degrees: i32| {
+            with(env, &muxer, |file| file.set_rotation(degrees.rem_euclid(360) as u32))
         })
-        .method("nativeSetLocation", "(JII)V", |_: &Env, muxer: M, north: i32, east: i32| {
-            if let Some(file) = muxer.lock().as_mut() {
-                file.set_location(north as f32 / 10_000.0, east as f32 / 10_000.0);
-            }
+        .method("nativeSetLocation", "(JII)V", |env: &Env, muxer: M, north: i32, east: i32| {
+            with(env, &muxer, |file| file.set_location(north as f32 / 10_000.0, east as f32 / 10_000.0))
         });
 }

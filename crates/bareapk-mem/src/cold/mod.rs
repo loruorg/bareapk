@@ -26,8 +26,8 @@ const PIECE: usize = 64 << 10;
 /// Less than this is not worth the time: when all is open, and when most is packed already.
 const WORTH: usize = 256 << 10;
 const WORTH_MORE: usize = 64 << 10;
-/// While others go on, so many pieces are packed at once. Whoever touches one of them waits about a millisecond. The pages of
-/// the packer itself must be worth it.
+/// While others go on, so many pieces are packed at once. Whoever touches one of them waits until that is done. The pages
+/// of the packer itself must be worth it.
 const SOME: usize = 16;
 const WORTH_SOME: usize = 16 << 10;
 

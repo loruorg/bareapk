@@ -71,17 +71,18 @@ fn free_bytes(env: &Env) -> i64 {
 
 /// Makes the folders that an app may have on the shared volume.
 fn make_folders(_: &(), env: &Env, _package: Ref, path: String) -> Result<(), Thrown> {
-    let os = env.vm().os();
-    let mut end = 0;
-    while let Some(next) = path[end..].find('/') {
-        end += next + 1;
-        let part = &path[..end - 1];
-        if part.len() > SHARED.len() {
-            // A folder that exists is fine. For any other error the app finds no folder, as on a phone.
-            let _ = os.mkdirat(AT_FDCWD, part.as_bytes(), 0o770);
+    env.disk(|os| {
+        let mut end = 0;
+        while let Some(next) = path[end..].find('/') {
+            end += next + 1;
+            let part = &path[..end - 1];
+            if part.len() > SHARED.len() {
+                // A folder that exists is fine. For any other error the app finds no folder, as on a phone.
+                let _ = os.mkdirat(AT_FDCWD, part.as_bytes(), 0o770);
+            }
         }
-    }
-    let _ = os.mkdirat(AT_FDCWD, path.trim_end_matches('/').as_bytes(), 0o770);
+        let _ = os.mkdirat(AT_FDCWD, path.trim_end_matches('/').as_bytes(), 0o770);
+    });
     Ok(())
 }
 

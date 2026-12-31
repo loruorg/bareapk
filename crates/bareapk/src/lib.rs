@@ -23,9 +23,12 @@
 
 pub mod actions;
 mod app;
+mod drawable;
 pub mod engine;
 mod host;
 mod key;
+mod lock;
+pub mod methods;
 mod package;
 mod picture;
 pub mod platform;
@@ -34,6 +37,7 @@ mod runtime;
 mod selector;
 pub mod server;
 pub mod session;
+pub mod setup;
 mod window;
 
 pub use app::{App, Element, Events};

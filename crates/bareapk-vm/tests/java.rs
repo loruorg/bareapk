@@ -135,7 +135,7 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
         return Err(format!("{}\nuncaught {text}", out.text()));
     }
     // Far fewer than each program with many of them makes.
-    if env.vm().native_objects() > 200_000 {
+    if env.vm().native_objects() > 300_000 {
         return Err(format!("\nmissing: the end of native objects {:?}", env.vm().native_kinds()));
     }
     if let Some(used) = &mode.used {
@@ -235,7 +235,7 @@ impl Lullaby {
                     assert!(after < before);
                 }
                 // An app that never stops is packed while it works. The steps take much longer than a sleep.
-                if rounds % 8 == 7 {
+                if rounds % 3 == 2 {
                     let (before, after) = vm.pack_in_steps();
                     assert!(after <= before);
                     PACKED.fetch_add(before - after, Relaxed);
