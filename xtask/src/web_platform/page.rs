@@ -4,16 +4,18 @@ use std::path::Path;
 use std::process::Command;
 
 use super::sources::{
-    FRAMEWORK, ICU, JAR, JAR_LICENSE, LIBCORE, REPOSITORIES, ROBOTO, Repository, TAG, TIME_ZONES,
+    FRAMEWORK, ICU, JAR, JAR_LICENSE, LIBCORE, NOTO, REPOSITORIES, ROBOTO, Repository, TAG, TIME_ZONES,
 };
 use super::{Result, folder};
 use crate::java_fixtures::execute;
 
+/// The way from the sources to the classes, for the archive.
+const BUILD: &str = include_str!("build.txt");
 /// The archive with the sources of the core classes.
 const ARCHIVE: &str = "core-sources.tar.gz";
 
 /// What is made of which source: names of files, their content, and the source.
-const FILES: [(&str, &str, &[&Repository]); 9] = [
+const FILES: [(&str, &str, &[&Repository]); 10] = [
     ("`framework/*.dex`", "the core classes `java.*`, `javax.*`, `jdk.*` and `sun.*`", &[&LIBCORE]),
     (
         "`framework/resources.jar`",
@@ -23,6 +25,7 @@ const FILES: [(&str, &str, &[&Repository]); 9] = [
     ("`etc/build.prop`", "names and numbers, written for this demo", &[]),
     ("`etc/fonts.xml`", "the list of fonts, without those that are not here", &[&FRAMEWORK]),
     ("`fonts/Roboto-Regular.ttf`", "font, changed: only its weight can vary", &[&ROBOTO]),
+    ("`fonts/Noto*.ttf`", "fonts for emoji and symbols", &[&NOTO]),
     ("`fonts/DroidSansMono.ttf`", "font", &[&FRAMEWORK]),
     ("`icu/icudt72l.dat`", "rules for languages, only those for English", &[&ICU]),
     ("`input/`", "layout of the keyboard", &[&FRAMEWORK]),
@@ -46,10 +49,8 @@ fn page() -> String {
     out += &format!(
         "\n## Sources of the core classes\n\n\
          The core classes are under the GNU General Public License, version 2, with the Classpath Exception. \
-         [{ARCHIVE}]({ARCHIVE}) has exactly the sources that they were compiled from, and the license.\n\n\
-         To build the files again, clone [BareAPK](https://github.com/loruorg/bareapk) and run \
-         `cargo xtask web-platform FOLDER`. The command needs a JDK (`JAVA_HOME`) and the Android build tools \
-         (`ANDROID_HOME`), and it gets the sources by itself.\n"
+         [{ARCHIVE}]({ARCHIVE}) has exactly the sources that they were compiled from, the license, and `BUILD.txt` with the way to \
+         build them.\n"
     );
     out
 }
@@ -69,13 +70,10 @@ pub fn make(sources: &Path, to: &Path) -> Result<()> {
     }
     // The archive of a commit is always the same.
     let mut git = Command::new("git");
-    git.arg("-C").arg(sources.join(LIBCORE.name)).args([
-        "archive",
-        "--format=tar.gz",
-        "--prefix=libcore/",
-        "-o",
-    ]);
-    git.arg(std::path::absolute(to.join(ARCHIVE))?).arg(LIBCORE.commit).arg("--");
+    git.arg("-C").arg(sources.join(LIBCORE.name));
+    git.args(["archive", "--format=tar.gz", "--prefix=libcore/"]);
+    git.arg(format!("--add-virtual-file=libcore/BUILD.txt:{BUILD}"));
+    git.arg("-o").arg(std::path::absolute(to.join(ARCHIVE))?).arg(LIBCORE.commit).arg("--");
     execute(git.args(LIBCORE.folders).args(LIBCORE.texts))?;
     Ok(())
 }
