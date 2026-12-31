@@ -17,7 +17,15 @@ struct Needs {
     methods: &'static [(&'static [&'static str], &'static [&'static str])],
 }
 
-static TABLE: [Needs; 11] = [
+static TABLE: [Needs; 12] = [
+    Needs {
+        interface: "com/android/internal/telephony/ICarrierConfigLoader",
+        who: "getCarrierConfig: ",
+        methods: &[(
+            &["READ_PHONE_STATE"],
+            &["getConfigForSubIdWithFeature", "getConfigSubsetForSubIdWithFeature"],
+        )],
+    },
     Needs {
         interface: "android/os/IPowerManager",
         who: "",
