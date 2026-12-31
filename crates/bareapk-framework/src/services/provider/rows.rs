@@ -157,6 +157,25 @@ fn is_plain(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Opens the file of a provider, or makes it. Its commits do not wait for the disk, because the main thread of an app asks a provider
+/// too. After a power cut the last changes can be missing, but the file is whole.
+pub(super) fn open_base(path: &str) -> bareapk_sql::Result<Connection> {
+    without_waits(Connection::open(path)?)
+}
+
+fn without_waits(mut base: Connection) -> bareapk_sql::Result<Connection> {
+    base.query("PRAGMA journal_mode = WAL", &[])?;
+    base.query("PRAGMA synchronous = NORMAL", &[])?;
+    Ok(base)
+}
+
+/// Makes tables with one commit for all of them.
+pub(super) fn make_tables(base: &mut Connection, tables: &str) -> bareapk_sql::Result<()> {
+    base.execute("BEGIN")?;
+    base.execute(tables)?;
+    base.execute("COMMIT")
+}
+
 pub(super) struct Store {
     base: Mutex<Connection>,
     /// Belongs to the thread that changes something, and says if a transaction runs.
@@ -169,15 +188,16 @@ impl Store {
     pub fn open(env: &Env, file: &Path, tables: &str, upgrades: &[(i64, &str)]) -> Result<Self, Thrown> {
         let locale = database::locale(env)?;
         let opened = env.blocking(|| {
-            let mut base = Connection::open(&file.to_string_lossy())?;
+            let mut base = open_base(&file.to_string_lossy())?;
             database::add_functions(&mut base, env.vm(), &locale)?;
             let layout = base.query("PRAGMA user_version", &[])?[0][0].to_int();
-            let newer: Vec<_> = upgrades.iter().filter(|(to, _)| *to > layout).collect();
-            for (to, change) in newer {
+            for (to, change) in upgrades.iter().filter(|(to, _)| *to > layout) {
+                base.execute("BEGIN")?;
                 base.execute(change)?;
                 base.execute(&format!("PRAGMA user_version = {to}"))?;
+                base.execute("COMMIT")?;
             }
-            base.execute(tables)?;
+            make_tables(&mut base, tables)?;
             Ok(base)
         });
         let store = |base| Self { base: Mutex::new(base), changing: ReentrantMutex::default() };
@@ -302,7 +322,79 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use bareapk_sql::{File, Flags, HostFiles, OpenMode, Vfs};
+
     use super::*;
+
+    /// The files of the computer, with a count of the waits for the disk.
+    struct Counted(Arc<AtomicUsize>);
+
+    struct CountedFile(Arc<dyn File>, Arc<AtomicUsize>);
+
+    impl Vfs for Counted {
+        fn open(&self, path: &str, mode: OpenMode) -> std::io::Result<Arc<dyn File>> {
+            Ok(Arc::new(CountedFile(HostFiles.open(path, mode)?, self.0.clone())))
+        }
+
+        fn delete(&self, path: &str) -> std::io::Result<()> {
+            HostFiles.delete(path)
+        }
+
+        fn exists(&self, path: &str) -> bool {
+            HostFiles.exists(path)
+        }
+
+        fn full_path(&self, path: &str) -> String {
+            HostFiles.full_path(path)
+        }
+    }
+
+    impl File for CountedFile {
+        fn read(&self, at: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(at, buffer)
+        }
+
+        fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.write(at, bytes)
+        }
+
+        fn set_len(&self, len: u64) -> std::io::Result<()> {
+            self.0.set_len(len)
+        }
+
+        fn len(&self) -> std::io::Result<u64> {
+            self.0.len()
+        }
+
+        fn sync(&self) -> std::io::Result<()> {
+            self.1.fetch_add(1, Relaxed);
+            self.0.sync()
+        }
+    }
+
+    #[test]
+    fn a_change_does_not_wait_for_the_disk() {
+        let folder = std::env::temp_dir().join(format!("bareapk-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.db").to_string_lossy().into_owned();
+        let waits = Arc::new(AtomicUsize::new(0));
+        let base = Connection::open_with(Arc::new(Counted(waits.clone())), &file, Flags::default()).unwrap();
+        let mut base = without_waits(base).unwrap();
+        make_tables(&mut base, "CREATE TABLE a (n INTEGER); CREATE TABLE b (n INTEGER);").unwrap();
+        let before = waits.load(Relaxed);
+        for n in 0..20 {
+            base.query("INSERT INTO a VALUES (?)", &[Value::Int(n)]).unwrap();
+        }
+        assert_eq!(waits.load(Relaxed), before);
+        drop(base);
+        let mut again = open_base(&file).unwrap();
+        assert_eq!(again.query("SELECT count(*) FROM a", &[]).unwrap()[0][0], Value::Int(20));
+        drop(again);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_collection_does_not_wait_for_a_database() {
