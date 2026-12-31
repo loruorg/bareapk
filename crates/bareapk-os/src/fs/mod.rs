@@ -381,7 +381,7 @@ impl Os {
             Ok(new) if new.object.stat()?.ino == file.object.stat()?.ino => Ok(new),
             _ => match file.object.map_source(self, false)? {
                 crate::file::MapSource::Host(host) => {
-                    let object = host::HostFile::unnamed(host.try_clone()?, file.object.stat()?);
+                    let object = host::HostFile::unnamed(host.clone(), file.object.stat()?);
                     if flags & O_TRUNC != 0 {
                         object.set_len(0)?;
                     }

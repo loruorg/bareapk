@@ -5,6 +5,7 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::sync::Arc;
 
 use super::{Errno, Result, Table};
 use crate::abi::{GUEST_PAGE, PROT_WRITE};
@@ -20,7 +21,7 @@ struct Part {
     /// How much of it is unmapped.
     gone: usize,
     /// The file that gets what is written, its place there, and how much of the file is mapped.
-    file: Option<(File, u64, usize)>,
+    file: Option<(Arc<File>, u64, usize)>,
 }
 
 impl Part {
@@ -86,11 +87,10 @@ impl Host {
     }
 
     /// Notes where changes of a mapping go. The end of the file is the end of them.
-    fn keep_file(&mut self, at: usize, len: usize, file: &File, offset: u64) -> Result<()> {
+    fn keep_file(&mut self, at: usize, len: usize, file: &Arc<File>, offset: u64) -> Result<()> {
         let left = file.metadata()?.len().saturating_sub(offset);
         let most = usize::try_from(left).unwrap_or(usize::MAX).min(len);
-        let file = file.try_clone()?;
-        self.parts.get_mut(&at).ok_or(Errno::ENODEV)?.file = Some((file, offset, most));
+        self.parts.get_mut(&at).ok_or(Errno::ENODEV)?.file = Some((file.clone(), offset, most));
         Ok(())
     }
 
@@ -99,7 +99,7 @@ impl Host {
         hint: usize,
         len: usize,
         prot: i32,
-        file: &File,
+        file: &Arc<File>,
         offset: u64,
         shared: bool,
     ) -> Result<usize> {
@@ -130,7 +130,7 @@ impl Host {
         at: usize,
         len: usize,
         prot: i32,
-        file: &File,
+        file: &Arc<File>,
         offset: u64,
         shared: bool,
     ) -> Result<()> {
