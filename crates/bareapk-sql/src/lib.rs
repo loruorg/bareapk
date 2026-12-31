@@ -24,4 +24,4 @@ pub use error::{Error, OnConflict, Result, code};
 pub use func::Aggregate;
 pub use number::short_text;
 pub use value::{Affinity, Collation, Str, Value};
-pub use vfs::{File, HostFiles, OpenMode, Vfs};
+pub use vfs::{File, HostFiles, OpenMode, Vfs, watch_waits};

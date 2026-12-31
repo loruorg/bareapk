@@ -32,7 +32,7 @@ impl Resources {
 
 /// The address of a resource, or null.
 fn find(env: &Env, name: Ref) -> Result<Ref, Thrown> {
-    let resources = env.vm().extension_or(|| Resources::open(env.vm().os()));
+    let resources = env.vm().extension_or(|| env.blocking(|| Resources::open(env.vm().os())));
     if !resources.has(&env.string(name)?) {
         return Ok(Ref::NULL);
     }

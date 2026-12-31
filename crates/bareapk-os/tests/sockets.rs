@@ -614,8 +614,11 @@ fn a_connection_through_a_proxy_has_a_port_at_once() {
 #[test]
 fn a_proxy_that_is_not_there() {
     let s = session();
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let p = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port: gone, user: None };
+    // It has a port and does not listen, so each system refuses a connection, and no other test gets the port meanwhile.
+    let silent = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    silent.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+    let port = silent.local_addr().unwrap().as_socket().unwrap().port();
+    let p = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port, user: None };
     s.set_network_policy(NetworkPolicy::Proxy(p));
     let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
     match s.connect(c, &inet("198.18.0.1:80")) {
