@@ -14,6 +14,16 @@ Webkit: state 2 2 https://bareapk.test/kept
 Webkit: empty null null
 Webkit: headers "GET own header"
 Webkit: post "POST"
+Webkit: resend false
+Webkit: resend true
+Webkit: resent "POST"
+Webkit: unused key 8 0
+Webkit: unused key 8 1
+Webkit: unused key 12 1
+Webkit: unused key 10 1
+Webkit: unused key 16 0
+Webkit: unused key 16 1
+Webkit: typed "3"
 Webkit: hit 2 123
 Webkit: hit 4 a@b.c
 Webkit: hit 3 Berlin
@@ -52,6 +62,7 @@ Webkit: scripts off quiet
 Webkit: content from a provider
 Webkit: can zoom truefalse
 Webkit: zoomed 2 2.0true
+Webkit: offer com.test a@b.c x
 Webkit: server /first "from localhost"
 Webkit: features truetruefalse
 Webkit: dark 1 false

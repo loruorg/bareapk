@@ -6,7 +6,7 @@ use bareapk_vm::{Env, Kind, Ref, This, Thrown, Vm};
 use bareapk_web::page::*;
 
 use super::view::{Slot, View};
-use super::{delegate, editing, messages, objects, on_main, questions, requests};
+use super::{delegate, editing, keys, messages, objects, on_main, questions, requests};
 
 /// Hears a page for a view. Everything goes to the main thread in its order.
 pub(super) struct Ear {
@@ -96,6 +96,7 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
                 known.wanted = None;
                 (known.is_loading, known.progress) = (true, known.progress.min(99));
             }
+            view.set(env, Slot::Icon, Ref::NULL)?;
             let parameters = format!("{TEXT}Landroid/graphics/Bitmap;");
             tell(env, view, Slot::Client, "onPageStarted", &parameters, |v| {
                 Ok(vec![v, text(&url)?, Ref::NULL])
@@ -152,6 +153,7 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
         }
         Event::Icon(file) => {
             let bitmap = requests::bitmap(env, &file)?;
+            view.set(env, Slot::Icon, bitmap)?;
             tell(env, view, Slot::ChromeClient, "onReceivedIcon", "Landroid/graphics/Bitmap;", |v| {
                 Ok(vec![v, bitmap])
             })
@@ -206,8 +208,16 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             // The first size of a document is also the moment of its first picture.
             new_picture(env, view)
         }
+        Event::ZoomRange(least, most) => {
+            view.known.lock().zoom_range = Some((least, most));
+            Ok(())
+        }
         Event::Scale(scale) => {
-            let old = std::mem::replace(&mut view.known.lock().scale, scale);
+            let old = {
+                let mut known = view.known.lock();
+                known.next_scale = None;
+                std::mem::replace(&mut known.scale, scale)
+            };
             let (client, Some(object)) = (view.get(env, Slot::Client)?, view.java(env)) else {
                 return Ok(());
             };
@@ -237,6 +247,17 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
         Event::Fullscreen(on) => questions::fullscreen(env, view, on),
         Event::Selected(words) => super::selecting::changed(env, view, words),
         Event::Editing(field) => editing::changed(env, view, field),
+        Event::KeyDone { id, is_used } => keys::done(env, view, id, is_used),
+        Event::LoginOffer { realm, account, arguments } => {
+            tell(env, view, Slot::Client, "onReceivedLoginRequest", &[TEXT; 3].concat(), |v| {
+                let account = account.as_deref().map_or(Ok(Ref::NULL), text)?;
+                Ok(vec![v, text(&realm)?, account, text(&arguments)?])
+            })
+        }
+        Event::Certificate(der) => {
+            let own = der.map_or(Ok(Ref::NULL), |der| questions::der_certificate(env, &der))?;
+            view.set(env, Slot::Certificate, own)
+        }
         Event::Closed => {
             let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
                 return Ok(());
