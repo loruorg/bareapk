@@ -80,7 +80,7 @@ async function serverOf(
 export async function openLab(options: LabOptions): Promise<Lab> {
   const { folder, kind = "chromium", size = { width: 400, height: 860 } } = options;
   const parts = JSON.parse(readFileSync(join(folder, "parts.json"), "utf8")) as Parts;
-  const apps = new Set(parts.apps.map((app) => app.url));
+  const plain = new Set([...parts.apps, ...parts.papers].map((part) => part.url));
   const send = (reply: ServerResponse, type: string, body: Uint8Array, more: Record<string, string> = {}) => {
     reply.writeHead(200, { ...headers, "Content-Type": type, "Content-Length": body.length, ...more });
     reply.end(body);
@@ -98,7 +98,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
       return true;
     }
     const type = name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
-    return send(reply, type, readFileSync(file), apps.has(name) ? {} : { "Content-Encoding": "br" });
+    return send(reply, type, readFileSync(file), plain.has(name) ? {} : { "Content-Encoding": "br" });
   });
   const players: Record<Kind, BrowserType> = { chromium, firefox, webkit };
   let browser: Browser | undefined;

@@ -15,6 +15,7 @@ use crate::class::boot::open_boot_files;
 use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
+use crate::class::rest::Rest;
 use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::{Ahead, Part};
 use crate::compiled::evict::Evictions;
@@ -251,6 +252,8 @@ pub struct Vm {
     pub(crate) linker: OnceLock<Box<dyn NativeLinker>>,
     /// How many DEX files the table of the session has. Java code has their numbers, which start at 1.
     dex_files: Mutex<usize>,
+    /// Classes of the platform beside its boot files. See [`Vm::rest`].
+    rest: OnceLock<Option<Rest>>,
     pub(crate) host_memory: HostMemory,
     pub(crate) target_sdk: AtomicI32,
     pub(crate) api_level: OnceLock<Option<i32>>,
@@ -417,6 +420,7 @@ impl Vm {
             missing: Mutex::default(),
             linker: OnceLock::new(),
             dex_files: Mutex::default(),
+            rest: OnceLock::new(),
             host_memory: HostMemory::default(),
             target_sdk: AtomicI32::new(0),
             api_level: OnceLock::new(),
@@ -727,6 +731,18 @@ impl Vm {
         self.space.tables().set_file(number, file);
         *count = number;
         Some(file)
+    }
+
+    /// The classes that the platform has beside its boot files, if it has any.
+    pub(crate) fn rest(&self) -> Option<&Rest> {
+        let open = || match Rest::of(&self.options.image) {
+            Ok(rest) => rest,
+            Err(error) => {
+                self.note_missing(&format!("the classes in `rest`: {error}"));
+                None
+            }
+        };
+        self.rest.get_or_init(open).as_ref()
     }
 
     /// Leaves out numbers of DEX files, so that the next one gets this number or a higher one.
