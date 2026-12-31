@@ -114,6 +114,21 @@ fn large_objects_waste_no_addresses() {
     assert_eq!(heap.lock().high, high + (8 << 20));
 }
 
+/// A note for a static field must lead to its class, wherever that lies.
+#[test]
+fn objects_of_an_app_are_found_from_their_end() {
+    let heap = heap();
+    heap.fill_app_part().unwrap();
+    for size in (0..400).map(|i| 200 + i % 7 * 136) {
+        let at = heap.alloc_immortal(size).unwrap();
+        assert!(at >= APP_OBJECTS);
+        let last = at + size - 8;
+        let (mut found, note) = (Vec::new(), last & !511);
+        heap.each_object_between(note, note + 512, |o| found.push(o));
+        assert!(found.contains(&at) && heap.find_object(last) == Some(at), "{at:#x} with {size} bytes");
+    }
+}
+
 /// Threads go on while the sweep looks at what is alive.
 #[test]
 fn the_limit_counts_what_no_sweep_has_seen() {

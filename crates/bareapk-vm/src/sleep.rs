@@ -153,8 +153,8 @@ impl Vm {
         Awake(self.sleep.helpers.clone())
     }
 
-    /// Packs memory of a runtime that never sleeps, because its app works all the time. The threads stand still for a millisecond
-    /// again and again, and what they use comes back at once. Returns the bytes before and after.
+    /// Packs memory of a runtime that never sleeps, because its app works all the time. The threads stand still for a moment again
+    /// and again, and what they use comes back at once. Returns the bytes before and after.
     pub fn pack_in_steps(&self) -> (usize, usize) {
         let mut sizes = (0, 0);
         let Some(cold) = self.cold_or_new() else { return sizes };
