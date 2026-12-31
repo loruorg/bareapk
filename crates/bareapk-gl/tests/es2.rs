@@ -333,7 +333,8 @@ fn lines_are_one_pixel_wide() {
         gl!(app, glVertexAttrib4f(color, 1.0, 1.0, 1.0, 1.0));
         // A box whose lines go through the middles of pixels.
         let (x, y) = (20.5 / 32.0 - 1.0, 10.5 / 24.0 - 1.0);
-        app.floats(at, 2, &[x, y, -x, y, -x, -y, x, -y]);
+        let corners = [x, y, -x, y, -x, -y, x, -y];
+        app.floats(at, 2, &corners);
         gl!(app, glDrawArrays(LINE_LOOP, 0, 4));
         app.expect(30, 10, WHITE);
         app.expect(20, 24, WHITE);
