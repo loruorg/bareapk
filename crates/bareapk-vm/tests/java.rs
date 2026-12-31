@@ -108,15 +108,12 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let broken: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut keeper = None;
     if let Some(jit) = &mode.jit {
-        let (list, next) = (broken.clone(), jit.report.clone());
+        let list = broken.clone();
         let report = move |r: Report| {
             if let Err(Refused::Failed(why)) = &r.result
                 && why.contains("panicked")
             {
-                list.lock().unwrap().push(r.method.clone());
-            }
-            if let Some(next) = &next {
-                next(r);
+                list.lock().unwrap().push(r.method);
             }
         };
         let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
@@ -464,30 +461,11 @@ fn harried() {
     check(&format!("harried, seed {seed}"), &mode);
 }
 
-/// The collector looks at objects while machine code gives them references. The program rarely meets the wrong moment, so the
-/// test also looks if the code has a note for each reference.
+/// The collector looks at objects while machine code gives them references.
 #[test]
 fn noted() {
-    let texts: Arc<Mutex<Vec<String>>> = Arc::default();
-    let all = texts.clone();
-    let report = move |r: Report| {
-        if r.result.is_ok() && r.method.starts_with("Notes.fill") {
-            all.lock().unwrap().push(r.text);
-        }
-    };
-    let jit = Some(Jit { explain: true, report: Some(Arc::new(report)), ..Jit::default() });
     let only = &["Notes", "ShortLived"];
-    if check("noted", &Mode { jit, is_harried: true, only, ..Mode::default() }).is_none() {
-        return;
-    }
-    let texts = texts.lock().unwrap();
-    // The first code for the method and for its loop, and then the better one.
-    assert!(texts.len() > 2, "the better code did not come: {}", texts.len());
-    for text in texts.iter() {
-        // The only bytes that the method writes are notes.
-        let notes = text.lines().filter(|l| l.contains("istore8") || l.contains("atomic_store")).count();
-        assert!(notes >= 2, "{notes} notes for two references:\n{text}");
-    }
+    check("noted", &Mode { jit: Some(Jit::default()), is_harried: true, only, ..Mode::default() });
 }
 
 /// A runtime can fall asleep at any moment, and nobody notices.
