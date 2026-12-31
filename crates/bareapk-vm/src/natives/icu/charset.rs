@@ -42,6 +42,8 @@ struct Inner {
     /// The state at the end of a text whose last bytes had no room. The Java code resets the converter then, makes more room
     /// and asks for the end once more.
     owed: Option<State>,
+    /// The same for the other direction.
+    owed_text: Option<State>,
     /// For malformed and unmappable input.
     on_decode: [Action; 2],
     on_encode: [Action; 2],
@@ -61,6 +63,7 @@ pub(super) fn register(reg: &mut Registry) {
                 decode: State::new(),
                 encode: State::new(),
                 owed: None,
+                owed_text: None,
                 on_decode: [Action::Replace; 2],
                 on_encode: [Action::Replace; 2],
                 replacement: vec![0xfffd],
@@ -171,6 +174,9 @@ fn decode(
     let output = env.array_range::<u16>(target, to as i32, target_end - to as i32)?;
     let mut guard = c.lock();
     let inner = &mut *guard;
+    if let Some(owed) = inner.owed_text.take().filter(|_| flush && input.is_empty()) {
+        inner.decode = owed;
+    }
     let kept = inner.decode.bytes.len();
     let mut bytes = std::mem::take(&mut inner.decode.bytes);
     bytes.resize(kept + input.len(), 0);
@@ -256,6 +262,9 @@ fn decode(
     let used = at.saturating_sub(kept);
     if at < kept {
         inner.decode.bytes = bytes[at..kept].to_vec();
+    }
+    if flush && code == NO_ROOM {
+        inner.owed_text = Some(inner.decode.clone());
     }
     env.elements::<i32>(data)?.write(0, &[used as i32, out as i32, wrong]);
     Ok(code)

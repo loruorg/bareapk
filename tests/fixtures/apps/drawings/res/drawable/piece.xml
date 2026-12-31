@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp" android:height="16dp" android:viewportWidth="16" android:viewportHeight="16">
+    <group android:name="left">
+        <path android:name="blue" android:fillColor="#0000ff" android:pathData="M0,0h8v16h-8z"/>
+        <path android:fillColor="#00ff00" android:pathData="M0,0h4v4h-4z"/>
+    </group>
+    <group android:name="right" android:translateX="8">
+        <clip-path android:pathData="M0,0h8v8h-8z"/>
+        <path android:name="red" android:fillColor="#ff0000" android:pathData="M0,0h8v16h-8z"/>
+    </group>
+</vector>

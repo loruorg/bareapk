@@ -148,6 +148,19 @@ public class Crypto {
         }
     }
 
+    static void shortTags() throws Exception {
+        SecretKeySpec key = new SecretKeySpec(bytes(16, 5), "AES");
+        for (int bits : new int[] {96, 104, 112, 120, 128}) {
+            GCMParameterSpec spec = new GCMParameterSpec(bits, bytes(12, 6));
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, key, spec);
+            System.out.print(c.getOutputSize(20) + " ");
+            byte[] sealed = c.doFinal(bytes(20, 1));
+            c.init(Cipher.DECRYPT_MODE, key, spec);
+            System.out.println(hex(sealed) + " " + Arrays.equals(c.doFinal(sealed), bytes(20, 1)));
+        }
+    }
+
     static void derivation() throws Exception {
         for (String name : new String[] {"PBKDF2WithHmacSHA1", "PBKDF2WithHmacSHA256", "PBKDF2WithHmacSHA512"}) {
             SecretKeyFactory f = SecretKeyFactory.getInstance(name);
@@ -171,6 +184,7 @@ public class Crypto {
         macs();
         ciphers();
         sealedCiphers();
+        shortTags();
         derivation();
     }
 }

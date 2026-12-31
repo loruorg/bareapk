@@ -249,11 +249,20 @@ fn udp_inside_the_session() {
     s.connect(b, &from).unwrap();
     s.write(b, b"pong!").unwrap();
     assert_eq!(s.recvfrom(a, &mut buf[..2], MSG_TRUNC).unwrap().0, 5);
+    // A connected socket hears only its partner.
+    let c = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    assert_eq!(s.sendto(c, b"stranger", 0, Some(&to)).unwrap(), 8);
+    assert_eq!(s.recvfrom(b, &mut buf, MSG_DONTWAIT).unwrap_err(), Errno::EAGAIN);
+    assert_eq!(s.sendto(a, b"friend", 0, Some(&to)).unwrap(), 6);
+    assert_eq!(s.recvfrom(b, &mut buf, 0).unwrap().0, 6);
+    assert_eq!(s.sendto(a, &[0; 65_508], 0, Some(&to)), Err(Errno::EMSGSIZE));
+    assert_eq!(s.sendto(a, &[0; 65_507], 0, Some(&to)), Ok(65_507));
+    // One that has a partner can shut down.
+    assert_eq!((s.shutdown(b, SHUT_WR), s.shutdown(c, SHUT_WR)), (Ok(()), Err(Errno::ENOTCONN)));
     assert_eq!(s.sendto(a, b"lost", 0, Some(&inet("127.0.0.1:9"))).unwrap(), 4);
     assert_eq!(s.write(a, b"x"), Err(Errno::EDESTADDRREQ));
 }
 
-/// An echo server on the real network address of this computer, or `None` without a network.
 #[test]
 fn shutdown_wakes_who_waits_for_a_datagram() {
     let s = session();
@@ -267,6 +276,26 @@ fn shutdown_wakes_who_waits_for_a_datagram() {
     });
 }
 
+/// TCP cannot tell the other side that somebody stops to read. Unix sockets do.
+#[test]
+fn a_reader_that_stops_does_not_stop_the_writer() {
+    let s = session();
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("127.0.0.1:0")).unwrap();
+    s.listen(l, 1).unwrap();
+    let a = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.connect(a, &inet(&format!("127.0.0.1:{}", port(&s, l)))).unwrap();
+    let b = s.accept(l, 0).unwrap().0;
+    s.shutdown(b, SHUT_RD).unwrap();
+    assert_eq!(s.read(b, &mut [0; 8]), Ok(0));
+    assert_eq!(s.write(a, b"still").unwrap(), 5);
+
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    s.shutdown(b, SHUT_RD).unwrap();
+    assert_eq!(s.write(a, b"gone"), Err(Errno::EPIPE));
+}
+
+/// An echo server on the real network address of this computer, or `None` without a network.
 fn echo(s: &Os) -> Option<SocketAddr> {
     let ip: IpAddr = s.interfaces().get(1)?.addresses.first()?.0;
     let l = TcpListener::bind((ip, 0)).ok()?;

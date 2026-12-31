@@ -70,7 +70,8 @@ pub(super) fn run_command(shell: &Shell, command: &str) -> (i32, String) {
 /// The engine for code that runs inside of the app. None before the session is ready.
 pub(crate) fn engine(vm: &Arc<Vm>) -> Option<Runtime> {
     let session = crate::session::of(vm)?;
-    Some(Runtime { session, vm: vm.clone(), keeper: None, fingers: Arc::default(), frozen: Arc::default() })
+    let (fingers, frozen, next_start) = Default::default();
+    Some(Runtime { session, vm: vm.clone(), keeper: None, fingers, frozen, next_start })
 }
 
 /// The shell for programs that the app starts itself. None before the session is ready.

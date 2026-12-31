@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bareapk_apk::bundle::{Bundle, Device as BundleDevice, Part};
 use bareapk_apk::crc32_more;
@@ -15,6 +16,7 @@ use bareapk_native::Abi;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
+use crate::made::Made;
 use crate::permission;
 use crate::services::package::Filters;
 
@@ -28,6 +30,8 @@ pub(crate) struct InstalledApk {
 
 pub(crate) struct InstalledApp {
     pub manifest: Manifest,
+    /// Where the files that sessions make out of the app are.
+    pub made: Made,
     /// The base first.
     pub apks: Vec<InstalledApk>,
     /// Guest folder of the APKs.
@@ -153,8 +157,8 @@ pub(crate) struct Chosen {
 }
 
 impl Chosen {
-    /// Opens the files of an app and chooses the parts for this device.
-    pub fn open(files: &[PathBuf], profile: &Path, image: &Image, config: &Config) -> Result<Self, Failure> {
+    /// Opens the files of an app and chooses the parts for this device. Parts of an archive go into the folder `made`.
+    pub fn open(files: &[PathBuf], made: &Path, image: &Image, config: &Config) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
         let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
         // The libraries for old 32-bit Arm processors run on newer ones.
@@ -194,7 +198,7 @@ impl Chosen {
             folder_text(&package),
             folder_text(&format!("{package}/{version}"))
         );
-        let apks = place(&parts, files, profile, &dir)?;
+        let apks = place(&parts, files, made, &dir)?;
         Ok(Self { parts, package, apks, dir, abi })
     }
 }
@@ -205,6 +209,7 @@ impl InstalledApp {
         chosen: Chosen,
         files: &[PathBuf],
         profile: &Path,
+        made: Made,
         image: &Image,
         config: &Config,
         grant_all: bool,
@@ -239,7 +244,7 @@ impl InstalledApp {
 
         let extract = manifest.application.extract_native_libs.unwrap_or(true);
         let unpacked = match &abi {
-            Some(abi) => unpack(&parts, abi, extract, profile)?,
+            Some(abi) => unpack(&parts, abi, extract, &made.path)?,
             None => None,
         };
         let libraries = libraries(&manifest, image)?;
@@ -264,6 +269,7 @@ impl InstalledApp {
         Ok(Self {
             label: label.unwrap_or_else(|| manifest.package.clone()),
             manifest,
+            made,
             apks,
             dir,
             abi,
@@ -415,16 +421,17 @@ impl InstalledApp {
     }
 }
 
-fn no_room(profile: &Path) -> impl Fn(std::io::Error) -> Failure {
-    let folder = profile.display().to_string();
+fn no_room(folder: &Path) -> impl Fn(std::io::Error) -> Failure {
+    let folder = folder.display().to_string();
     move |error| {
         Failure::new(FailureKind::Internal, format!("cannot write files of the app to {folder}: {error}"))
     }
 }
 
 /// Unpacks libraries as the installer of a device does: all of them if the app wants that, else those that cannot be mapped
-/// from the APK. The name of the folder has a sum over the libraries, so a new version of the app gets a new folder.
-fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option<PathBuf>, Failure> {
+/// from the APK. The name of the folder has a sum over the libraries, so a new version of the app gets a new folder. Another
+/// session of the app can do the same at this moment.
+fn unpack(parts: &[Part], abi: &str, all: bool, made: &Path) -> Result<Option<PathBuf>, Failure> {
     let mut wanted = Vec::new();
     let mut sum = crc32_more(0, abi.as_bytes());
     for part in parts {
@@ -439,25 +446,45 @@ fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option
     if wanted.is_empty() {
         return Ok(None);
     }
-    let fail = no_room(profile);
-    let folder = profile.join("app").join("lib");
+    let fail = no_room(made);
+    let folder = made.join("lib");
     let done = folder.join(format!("{abi}-{sum:08x}"));
     if done.is_dir() {
         return Ok(Some(done));
     }
-    // Libraries of versions before this one.
-    if folder.exists() {
-        std::fs::remove_dir_all(&folder).map_err(&fail)?;
-    }
     // Only a complete folder gets the name that the next start looks for.
-    let partial = folder.join(format!("partial-{}", std::process::id()));
+    let partial = folder.join(format!("{PARTIAL}{}", std::process::id()));
+    remove_others(&folder, &format!("{abi}-"), &done);
     std::fs::create_dir_all(&partial).map_err(&fail)?;
     for (archive, library) in wanted {
         let content = archive.read(&library.entry).map_err(refused)?;
         std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
     }
-    std::fs::rename(&partial, &done).map_err(&fail)?;
+    if let Err(error) = std::fs::rename(&partial, &done) {
+        let _ = std::fs::remove_dir_all(&partial);
+        if !done.is_dir() {
+            return Err(fail(error));
+        }
+    }
     Ok(Some(done))
+}
+
+/// The start of the name of a folder that is not complete.
+const PARTIAL: &str = "partial-";
+
+/// Removes the libraries of versions before this one, and what a session has left that did not come to its end.
+fn remove_others(folder: &Path, start: &str, wanted: &Path) {
+    const LONG: Duration = Duration::from_secs(60 * 60);
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for old in entries.filter(|e| e.path() != wanted) {
+        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        let is_old = age.is_some_and(|age| age > LONG);
+        if old.file_name().to_str().is_some_and(|n| n.starts_with(start) || n.starts_with(PARTIAL) && is_old)
+        {
+            // It costs only space until the next version comes.
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
 }
 
 /// The file of a part that does not lie in an archive.
@@ -465,21 +492,29 @@ fn own_file<'a>(part: &Part, files: &'a [PathBuf]) -> Option<&'a PathBuf> {
     files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == part.file))
 }
 
-/// Puts parts that lie in an archive into the profile, because the device needs a file for each.
-fn place(parts: &[Part], files: &[PathBuf], profile: &Path, dir: &str) -> Result<Vec<InstalledApk>, Failure> {
-    let fail = no_room(profile);
+/// Puts parts that lie in an archive into the folder `made`, because the device needs a file for each.
+fn place(parts: &[Part], files: &[PathBuf], made: &Path, dir: &str) -> Result<Vec<InstalledApk>, Failure> {
+    let fail = no_room(made);
     let mut out = Vec::new();
     for part in parts {
         let name = part.installed_name();
         let file = match own_file(part, files) {
             Some(file) => file.clone(),
             None => {
-                let folder = profile.join("app").join(part.version_code.to_string());
+                let folder = made.join(part.version_code.to_string());
                 let file = folder.join(&name);
                 let size = part.archive.data().len() as u64;
                 if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
                     std::fs::create_dir_all(&folder).map_err(&fail)?;
-                    std::fs::write(&file, part.archive.data()).map_err(&fail)?;
+                    // Another session can have a file with the right name open, or write it now.
+                    let own = folder.join(format!("{name}.{}.new", std::process::id()));
+                    std::fs::write(&own, part.archive.data()).map_err(&fail)?;
+                    if let Err(error) = std::fs::rename(&own, &file) {
+                        let _ = std::fs::remove_file(&own);
+                        if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
+                            return Err(fail(error));
+                        }
+                    }
                 }
                 file
             }

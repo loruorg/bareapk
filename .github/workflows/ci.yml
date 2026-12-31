@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Each run on main has its own group, so a newer push never cancels it.
-  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  # may cancel on main: many pushes each hour would hold the machines of all projects for hours. The run that works goes on, and
+  # only the newest one waits.
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -46,7 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # For the test that opens a window, with X11 and with Wayland.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends grim libxkbcommon-x11-0 sway xvfb
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends grim libxkbcommon-x11-0 openbox sway xvfb
       - run: cargo test --workspace --all-features --no-fail-fast
 
   riscv64:

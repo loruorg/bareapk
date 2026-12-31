@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
-use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
@@ -16,6 +16,7 @@ use crate::device::Device;
 use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
+use crate::made::Made;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
@@ -209,7 +210,7 @@ pub(crate) struct Waiting {
     pub intent: Vec<u8>,
 }
 
-/// Where the images of the app are, in the folder of its data.
+/// Where the images of the app are, in the folder of what sessions make out of it.
 fn app_images(app_folder: &Path) -> PathBuf {
     app_folder.join("image")
 }
@@ -228,13 +229,19 @@ pub(crate) fn start(
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
-    let app_folder = options.profile.join("app");
-    bareapk_vm::bring_program_ahead(&app_images(&app_folder));
+    let made = Made::of(&options);
+    // A profiler wants to read the machine code, and then the runtime has to map it in another way.
+    let ready = (settings.start_image && !settings.lists_code)
+        .then(|| {
+            let images = crate::start::images(&options.image);
+            Ready::begin(images, options.image.clone(), app_images(&made.path))
+        })
+        .flatten();
     // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
-    let natives = std::thread::Builder::new().name("natives".into()).spawn(registry).ok();
+    let natives = std::thread::Builder::new().name("natives".into()).spawn(|| Natives::from(registry())).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
-    bareapk_mem::keep_unpacked_files_in(app_folder.join("unpacked"));
+    bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
     let app_locales =
@@ -242,7 +249,7 @@ pub(crate) fn start(
     let app_theme = crate::services::ui_mode::kept_theme(&options.profile);
     device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
-    let chosen = Chosen::open(&options.apks, &options.profile, &image, &config)?;
+    let chosen = Chosen::open(&options.apks, &made.path, &image, &config)?;
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
@@ -255,8 +262,9 @@ pub(crate) fn start(
     let (give, given) = sync_channel(1);
     let start = Start {
         image: options.image.clone(),
-        app_folder,
+        app_folder: made.path.clone(),
         os: os.clone(),
+        ready,
         natives,
         settings,
         timeline: timeline.clone(),
@@ -269,6 +277,7 @@ pub(crate) fn start(
         chosen,
         &options.apks,
         &options.profile,
+        made,
         &image,
         &config,
         options.grant_permissions,
@@ -299,25 +308,26 @@ pub(crate) fn start(
 }
 
 /// A runtime that can run code now, with its compiler.
-type Ready = (Arc<Vm>, Option<Keeper>);
+type Running = (Arc<Vm>, Option<Keeper>);
 
 /// What the main thread needs, before the session is complete.
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
+    ready: Option<Ready>,
     /// None if there is no thread for them.
-    natives: Option<JoinHandle<Registry>>,
+    natives: Option<JoinHandle<Natives>>,
     /// Files that the runtime makes out of the app.
     app_folder: PathBuf,
     settings: Settings,
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
     given: Receiver<Arc<Session>>,
-    tell: SyncSender<Result<Ready, Failure>>,
+    tell: SyncSender<Result<Running, Failure>>,
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, os, natives, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, os, ready, natives, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
@@ -327,9 +337,9 @@ fn main_thread(start: Start) {
     options.app_images = Some(app_images(&app_folder));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
-    let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(registry);
+    let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());
     timeline.end(Part::Natives);
-    let env = match Vm::start(options, natives) {
+    let env = match Vm::start_ready(options, natives, ready) {
         Ok(env) => env,
         Err(error) => {
             // The caller waits for this answer, so it is there.

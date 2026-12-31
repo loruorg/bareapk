@@ -9,6 +9,7 @@ use bareapk_os::{HostFolder, Mount, Os};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::image::{Image, Library};
+use crate::made::Made;
 
 /// Folder in the profile with one folder for each package.
 const PACKAGES: &str = "packages";
@@ -97,9 +98,10 @@ pub(crate) fn read(
     let entries = std::fs::read_dir(own.join(FILES)).map_err(|e| failed("its files are missing", e))?;
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort_unstable();
-    let chosen = Chosen::open(&files, &own, image, config)?;
+    let made = Made::in_profile(&own);
+    let chosen = Chosen::open(&files, &made.path, image, config)?;
     let grant = !own.join(ASKS).exists();
-    let app = InstalledApp::install(chosen, &files, &own, image, config, grant)?;
+    let app = InstalledApp::install(chosen, &files, &own, made, image, config, grant)?;
     mount(&app, &own, os).map_err(|e| failed("its folders cannot be made", e))?;
     mount_libraries(os, image, &app).map_err(|e| failed("its libraries cannot be shown", e.message()))?;
     Ok(app)

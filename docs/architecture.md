@@ -109,13 +109,17 @@ older folders do not have. A start with a smaller number, or without a file or f
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
   the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
   writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
-  is new and alive, not on the size of the heap.
+  is new and alive, not on the size of the heap. The app goes on before the free memory between the objects is known: no thread
+  gets a part of an old block until the collector has looked at it (`mem/heap/sweep.rs`), and takes new blocks meanwhile.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it, up
+  to 0.1 s after a collection (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
+  `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
 - A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
@@ -125,7 +129,7 @@ A session has one allocator on every system, `bareapk_mem::Allocator`. A thread 
 pages go back to the system after 100 ms. Huge pages are off, because a session has many small areas.
 
 Files that nobody changes are opened as `bareapk_mem::MappedFile`, so that all sessions share them. Compressed code and
-tables of an app are unpacked once into the profile and mapped from there. The program on Linux has a fixed place above
+tables of an app are unpacked once into the folder of its made files and mapped from there. The program on Linux has a fixed place above
 4 GB, because the correction of its addresses would cost each session 2 MB.
 
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
@@ -274,7 +278,20 @@ if the app ends meanwhile. The maker writes under another name, reads the file a
 images stay, and older ones as long as a session uses them. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
-An app gets an image too, in its profile (`image/app.rs`). When the app has been quiet for a second
+What sessions make out of the files of an app lies in one folder: unpacked DEX files and libraries, translations, images and
+lists of pages. None of it depends on the data of a profile. So the sessions of all profiles share it (`framework/src/made.rs`),
+and with it the pages in the memory of the computer. The program gives a place for all apps, `apps` in its data folder. The
+folder of an app has a name from the paths, lengths and dates of its APKs. Checksums in an APK do not count, because another
+app could copy them. Each session holds a lock on the folder. One that nobody used for 30 days is removed. Without such a
+place the files are in `app` of the profile, and packages that `adb` puts beside the app always keep theirs in the profile.
+
+Each writer in the folder gives a file its name when it is complete, because sessions of the same app start at the same time.
+
+`AppBuilder::prepare` and `bareapk prepare APK` fill the folder before the first start of an app. They run the app
+without a window and a network, each time in a new profile that is gone afterwards, until `next_start` in the information
+about the session says that the next start has nothing that this one did not have.
+
+An app gets an image too (`image/app.rs`). When the app has been quiet for a second
 after its first picture, or after eight seconds, a session writes a plan: where its DEX files lie in the memory range, and
 which classes, strings and methods it has used. A process with low priority links these classes in a runtime with the start
 image, makes machine code for the methods, and writes the image. All its parts have
@@ -299,6 +316,9 @@ Each page of a mapped file costs the thread that needs it first a fault, and a s
 images, the DEX files and the program. On Linux a session that has all images writes a list of the pages that it has
 (`image/pages.rs`), and in the next start another thread brings these into the memory of the process. Pages that the
 session wrote to get their private copy in the same way. The list also has a part for all apps, beside the start image.
+The list names the start image, too. So a thread maps it, the DEX files of the platform and their machine code while the
+session still opens the files of the app, and brings their pages (`image/ready.rs`). The runtime takes this memory when the
+image is the one that it wants, and else maps its own.
 Other systems do not tell which pages a process has. There the thread brings the images as a whole.
 
 ## Natives
@@ -312,7 +332,8 @@ reg.class("android/os/SystemClock").method("uptimeMillis", "()J", uptime_millis)
 ```
 
 - A function that can throw returns `Result<T, Thrown>`. `Thrown` is proof that an exception is pending on the thread.
-- A native object behind a `long` field is a `Peer<T>`: registered, typed and checked.
+- A native object behind a `long` field is a `Peer<T>`: registered, typed and checked. One that belongs to another native object
+  ends with it (`Peer::owned`), because Java code never frees it.
 - A native method that nobody has written throws `UnsatisfiedLinkError` with its full name, and is counted.
   `bareapk run --missing` prints the list.
 
@@ -496,7 +517,7 @@ same result, and tests compare them with single instructions and random programs
   predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
-- On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `app/code` of the profile. The
+- On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `code` of the folder of its made files. The
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
   damaged, or belongs to something else, counts as missing. Code that the app has made itself is not kept.
@@ -580,9 +601,9 @@ host. `EngineHost::beat` tells the frame clock of the app when the screen of the
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
 `tests/desk` looks at the windows of other programs and uses the mouse and the keyboard. The test `window` does so with a
-built-in app, and `cargo xtask window` with an APK. On Linux they start an X server and a Wayland compositor that nobody sees
-(`Xvfb`, `sway` and `grim`). On Windows and macOS they use the desktop, so they only run where `CI` is set. What a computer
-does not have is skipped with a message.
+built-in app, and `cargo xtask window` with an APK. On Linux they start servers that nobody sees: `Xvfb` with and without
+`openbox`, and `sway`, whose pictures come from `grim`. On Windows and macOS they use the desktop, so they only run where
+`CI` is set. What a computer does not have is skipped with a message.
 
 ## Sessions and control
 

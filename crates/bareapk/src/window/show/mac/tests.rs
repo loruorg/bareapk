@@ -1,6 +1,10 @@
 //! Core Animation draws the layers into memory, as the window server draws them on the screen.
 
-use std::{ptr::NonNull, time::Duration};
+use std::{
+    cell::Cell,
+    ptr::NonNull,
+    time::{Duration, Instant},
+};
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
@@ -14,8 +18,14 @@ use super::*;
 const SIDE: usize = 64;
 const PLACE: Place = Place { left: 16, top: 8, width: 32, height: 40 };
 
+/// Far more than a slow graphics device needs for a picture.
+const PATIENCE: Duration = Duration::from_secs(10);
+
 struct Wall {
     root: Retained<CALayer>,
+    /// It says in which corner the texture begins, and that a picture is ready.
+    sign: Retained<CALayer>,
+    looks: Cell<usize>,
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
 }
@@ -42,16 +52,19 @@ impl Wall {
         let root = CALayer::new();
         root.setGeometryFlipped(true);
         root.setFrame(rect(0.0, 0.0, SIDE as f64, SIDE as f64));
-        // A sign in the first corner says how the texture lies.
         let sign = CALayer::new();
         sign.setFrame(rect(0.0, 0.0, 4.0, 4.0));
-        sign.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 1.0, 1.0)));
         root.addSublayer(&sign);
-        Some(Self { root, texture, device })
+        Some(Self { root, sign, looks: Cell::new(0), texture, device })
     }
 
     /// The colour of points, counted from the corner with the sign.
     fn look(&self, points: &[(usize, usize)]) -> Vec<[u8; 3]> {
+        // Red and blue in turn, so the sign of the last look is no sign for this one.
+        let is_red = self.looks.replace(self.looks.get() + 1) % 2 == 1;
+        CATransaction::setDisableActions(true);
+        let (red, blue) = if is_red { (1.0, 0.0) } else { (0.0, 1.0) };
+        self.sign.setBackgroundColor(Some(&CGColor::new_srgb(red, 0.0, blue, 1.0)));
         CATransaction::flush();
         // SAFETY: the texture is a target for drawing, and no time stamp is allowed.
         let renderer = unsafe {
@@ -68,8 +81,30 @@ impl Wall {
         let orders = self.device.newCommandQueue().and_then(|queue| queue.commandBuffer()).unwrap();
         orders.commit();
         orders.waitUntilCompleted();
+        let is_sign = |[r, g, b]: [u8; 3]| {
+            let (on, off) = if is_red { (r, b) } else { (b, r) };
+            on > 200 && g < 60 && off < 60
+        };
         // The renderer has a queue of its own that nobody can wait for.
-        std::thread::sleep(Duration::from_millis(200));
+        let end = Instant::now() + PATIENCE;
+        let upside_down = loop {
+            let color = self.colors();
+            let corners = [color(1, 1), color(1, SIDE - 2)];
+            if let Some(corner) = corners.iter().position(|color| is_sign(*color)) {
+                break corner == 1;
+            }
+            assert!(Instant::now() < end, "the sign is in no corner: {corners:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // Everything else can come after the sign.
+        std::thread::sleep(Duration::from_millis(50));
+        renderer.setLayer(None);
+        let color = self.colors();
+        points.iter().map(|&(x, y)| color(x, if upside_down { SIDE - 1 - y } else { y })).collect()
+    }
+
+    /// The colours of the texture as they are now.
+    fn colors(&self) -> impl Fn(usize, usize) -> [u8; 3] + use<> {
         let mut pixels = vec![[0u8; 4]; SIDE * SIDE];
         let all = MTLRegion {
             origin: MTLOrigin { x: 0, y: 0, z: 0 },
@@ -80,12 +115,10 @@ impl Wall {
             let to = NonNull::new(pixels.as_mut_ptr().cast()).unwrap();
             self.texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(to, SIDE * PIXEL, all, 0);
         }
-        renderer.setLayer(None);
-        let color = |x: usize, y: usize| <[u8; 3]>::try_from(&pixels[y * SIDE + x][..3]).unwrap();
-        let is_sign = |[r, g, b]: [u8; 3]| r < 60 && g < 60 && b > 200;
-        let upside_down = !is_sign(color(1, 1));
-        assert!(!upside_down || is_sign(color(1, SIDE - 2)), "the sign is in no corner");
-        points.iter().map(|&(x, y)| color(x, if upside_down { SIDE - 1 - y } else { y })).collect()
+        move |x, y| {
+            let [r, g, b, _] = pixels[y * SIDE + x];
+            [r, g, b]
+        }
     }
 }
 
