@@ -749,10 +749,14 @@ name = "bareapk-wasm"
 version = "0.1.0"
 dependencies = [
  "bareapk-control",
+ "bareapk-framework",
+ "bareapk-media",
+ "bareapk-mem",
  "bareapk-os",
  "bareapk-vm",
  "libc",
  "parking_lot 0.13.0",
+ "serde_json",
 ]
 
 [[package]]

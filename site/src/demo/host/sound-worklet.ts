@@ -1,4 +1,4 @@
-/** Takes the sound of the program out of its ring. The words are those of `crates/bareapk-media/src/device/web.rs`. */
+/** Takes the sound of the program out of its ring. The words are those of `crates/bareapk-wasm/src/sound.rs`. */
 
 export interface FromProgram {
   readonly memory: ArrayBufferLike;

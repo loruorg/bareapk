@@ -221,6 +221,7 @@ class Running implements Session {
         locale: navigator.language,
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         network: { mode: "off" },
+        sound: true,
         asked_at: Math.round((performance.timeOrigin + performance.now()) * 1000),
       },
       frames: null,

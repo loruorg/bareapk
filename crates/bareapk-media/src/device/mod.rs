@@ -7,6 +7,9 @@ mod pulse;
 #[cfg(target_os = "wasi")]
 mod web;
 
+#[cfg(target_os = "wasi")]
+pub use web::{Open, provide};
+
 use std::fmt;
 
 use crate::mixer::Frame;
