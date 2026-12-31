@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -12,6 +12,8 @@ use super::{Core, State};
 use crate::page::*;
 
 const SCALE: &str = "visualViewport.scale";
+/// How long a finger rests for a long click.
+const HOLD: Duration = Duration::from_millis(700);
 
 impl Core {
     /// Loads the pictures that the settings allow only now. Apps let the words of a page come first in this way.
@@ -179,10 +181,7 @@ impl Page for Core {
 
     fn zoom_by(&self, factor: f32, around: Option<(f32, f32)>) {
         self.when_there(move |me, place| {
-            let (size, density) = {
-                let state = me.state.lock();
-                (state.size, state.size.density.max(0.1))
-            };
+            let (size, density) = (me.state.lock().size, me.host.density().max(0.1));
             let (x, y) = around.unwrap_or((size.width as f32 / 2.0, size.height as f32 / 2.0));
             let params = json!({ "x": x / density, "y": y / density, "scaleFactor": factor,
                 "relativeSpeed": 8000, "gestureSourceType": "touch" });
@@ -316,20 +315,21 @@ impl Page for Core {
             NodeAction::LongClick => ("Click".into(), Value::Null),
             other => (format!("{other:?}"), Value::Null),
         };
-        let me = self.me.clone();
+        let (me, density) = (self.me.clone(), self.state.lock().size.density.max(0.1));
         self.ask_agent(format!("bareapk.act({node},{name:?},{value})"), move |at| {
             // A tap goes the way of a finger, so that the page sees what it expects.
             let (Some(x), Some(y), Some(me)) = (at[0].as_f64(), at[1].as_f64(), me.upgrade()) else { return };
-            let hold =
-                if action == NodeAction::LongClick { Duration::from_millis(700) } else { Duration::ZERO };
-            me.when_there(move |_, place| {
-                let point = json!([{ "x": x, "y": y, "id": 0 }]);
-                let touch = |kind: &str, points: &Value| {
-                    place.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points }));
-                };
-                touch("touchStart", &point);
-                std::thread::sleep(hold);
-                touch("touchEnd", &json!([]));
+            let finger = Finger { id: 0, x: x as f32 * density, y: y as f32 * density, pressure: 1.0 };
+            me.input(Input::Touch { action: TouchAction::Down, fingers: vec![finger] });
+            let up = Input::Touch { action: TouchAction::Up, fingers: Vec::new() };
+            if action != NodeAction::LongClick {
+                return me.input(up);
+            }
+            let weak = me.me.clone();
+            me.host.later.run_at(Instant::now() + HOLD, move || {
+                if let Some(me) = weak.upgrade() {
+                    me.input(up);
+                }
             });
         });
     }
