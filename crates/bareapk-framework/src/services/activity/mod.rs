@@ -384,6 +384,11 @@ impl ActivityManager {
     }
 }
 
+/// `ActivityManager.PROCESS_STATE_TOP` for the only process of the device, and `PROCESS_STATE_NONEXISTENT`.
+fn state_of(is_own: bool) -> i32 {
+    if is_own { 2 } else { 20 }
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = ActivityManager;
     let value = M { session: context.session.clone(), stack: stack(env) };
@@ -395,6 +400,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("publishContentProviders", |_: &M, _: &Env| {})
         .method("removeContentProvider", |_: &M, _: &Env| {})
         .method("refContentProvider", |_: &M, _: &Env| true)
+        // The app asks this when it finds no provider for an address, and waits many seconds for the answer.
+        .method("getMimeTypeFilterAsync", |_: &M, env: &Env, _: Ref, _: i32, callback: Ref| {
+            let out = env.new_object("android/os/Bundle", "()V", ())?;
+            env.call::<()>(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
+        })
         .method("checkPermission", M::check_permission)
         // All addresses that an app can name are its own or were chosen by a person.
         .method("checkUriPermission", M::check_address)
@@ -410,6 +420,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             instrument::finish(env, &m.session, code, results)
         })
         .method("getMyMemoryState", M::memory_state)
+        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| state_of(uid == env.vm().os().getuid() as i32))
+        .method("getPackageProcessState", |m: &M, _: &Env, package: String| {
+            state_of(m.session.package(&package).is_some())
+        })
+        .method("registerUidObserver", |_: &M, _: &Env| {})
+        .method("unregisterUidObserver", |_: &M, _: &Env| {})
         .method("getRunningAppProcesses", M::processes)
         .method("getMemoryInfo", M::memory_info)
         .method("getProcessMemoryInfo", M::process_memory)

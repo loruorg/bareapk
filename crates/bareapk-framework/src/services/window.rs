@@ -887,6 +887,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         // A window stays on its display, so its context has the configuration that it had.
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
+        .method("detachWindowContextFromWindowContainer", |_: &M, _: &Env| {})
         .method("removeRotationWatcher", |_: &M, _: &Env| {})
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method(

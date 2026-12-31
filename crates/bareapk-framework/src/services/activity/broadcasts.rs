@@ -236,7 +236,7 @@ fn actions(env: &Env, filter: Ref) -> Result<Vec<String>, Thrown> {
 }
 
 /// If only the system may send a broadcast.
-fn is_protected(env: &Env, action: &str) -> bool {
+pub(crate) fn is_protected(env: &Env, action: &str) -> bool {
     OFTEN.contains(&action)
         || (action.starts_with("android.") || action.starts_with("com.android."))
             && platform(env).is_some_and(|p| p.manifest.protected_broadcasts.iter().any(|p| p == action))

@@ -1,6 +1,6 @@
 //! Services whose answers never change on this device, because it has nothing behind them.
 
-use bareapk_vm::{Env, Ref, Service};
+use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use crate::java;
 
@@ -10,6 +10,11 @@ fn nothing(_: &(), _: &Env) -> Ref {
 }
 fn never(_: &(), _: &Env) -> bool {
     false
+}
+
+/// Nothing here knows what a text means. A view waits for the answer after each long press, so it gets this one at once.
+fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Result<(), Thrown> {
+    if callback.is_null() { Ok(()) } else { env.call(callback, "onFailure", "()V", ()) }
 }
 
 /// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.
@@ -24,6 +29,16 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
+        "textclassification" => service
+            .method("onSuggestSelection", no_idea)
+            .method("onClassifyText", no_idea)
+            .method("onGenerateLinks", no_idea)
+            .method("onDetectLanguage", no_idea)
+            .method("onSuggestConversationActions", no_idea)
+            .method("onSelectionEvent", no)
+            .method("onTextClassifierEvent", no)
+            .method("onCreateTextClassificationSession", no)
+            .method("onDestroyTextClassificationSession", no),
         "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
         "game" => service.method("isAngleEnabled", never).method("notifyGraphicsEnvironmentSetup", no),
         "textservices" => service

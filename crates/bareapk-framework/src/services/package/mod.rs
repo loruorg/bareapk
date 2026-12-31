@@ -9,6 +9,7 @@ pub(crate) mod installer;
 mod intents;
 pub(crate) mod news;
 pub(crate) mod platform;
+mod options;
 mod properties;
 pub(crate) mod uninstall;
 
@@ -546,6 +547,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstalledPackages", Packages::installed_packages)
         .method("getInstalledApplications", Packages::installed_applications)
         .method("queryIntentActivities", Packages::query_activities)
+        .method("queryIntentActivityOptions", options::query)
         .method("queryIntentReceivers", Packages::query_receivers)
         .method("queryIntentServices", Packages::query_services)
         .method("queryIntentContentProviders", Packages::query_providers)
@@ -554,6 +556,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("resolveContentProvider", Packages::resolve_provider)
         .method("queryContentProviders", Packages::query_content_providers)
         .method("checkSignatures", Packages::check_signatures)
+        .method("checkUidSignatures", |_: &Packages, _: &Env, one: i32, other: i32| {
+            if one == other { SIGNATURE_MATCH } else { SIGNATURE_NO_MATCH }
+        })
+        .method("isProtectedBroadcast", |_: &Packages, env: &Env, action: String| {
+            super::activity::broadcasts::is_protected(env, &action)
+        })
+        .method("getPackageGids", |_: &Packages, env: &Env| env.new_array::<i32>(0))
+        .method("getSharedLibraries", |_: &Packages, env: &Env| java::empty_slice(env))
         .method("getSystemAvailableFeatures", Packages::features)
         .method("hasSystemFeature", Packages::has_feature)
         .method("checkPermission", Packages::check_permission)

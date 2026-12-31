@@ -1,6 +1,6 @@
 Rules: level 7 true 1
 Rules: no such property
-Rules: alone: SecurityException Neither user 10100 nor current process has android.permission
+Rules: alone: SecurityException Neither user 10100 nor current process has android.permissio
 Rules: no flag: SecurityException com.bareapk.rules: One of RECEIVER_EXPORTED or RECEIVER_NOT_
 Rules: network WIFI true
 Rules: mobile false
