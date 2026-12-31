@@ -30,7 +30,8 @@ const FOR_X11: [Library; 6] = [
     KEYS,
     library("libxkbcommon-x11.so.0", "libxkbcommon-x11-0", "libxkbcommon-x11"),
 ];
-const FOR_WAYLAND: [Library; 2] = [library("libwayland-client.so.0", "libwayland-client0", "libwayland-client"), KEYS];
+const FOR_WAYLAND: [Library; 2] =
+    [library("libwayland-client.so.0", "libwayland-client0", "libwayland-client"), KEYS];
 
 impl Desktop {
     /// The one that the event loop takes. None when there is no desktop, which it says itself.
@@ -62,8 +63,7 @@ pub(super) fn check() -> Result<(), String> {
 fn check_for(desktop: Desktop, is_here: impl Fn(&str) -> bool) -> Result<(), String> {
     // The name without a version is there for programs that are being built, and the window takes that one too.
     let plain = |file: &str| file.find(".so").is_some_and(|end| is_here(&file[..end + 3]));
-    let missing: Vec<_> =
-        desktop.libraries().iter().filter(|l| !is_here(l.file) && !plain(l.file)).collect();
+    let missing: Vec<_> = desktop.libraries().iter().filter(|l| !is_here(l.file) && !plain(l.file)).collect();
     if missing.is_empty() {
         return Ok(());
     }
