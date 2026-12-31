@@ -105,6 +105,30 @@ impl Format {
         }
     }
 
+    /// The bits of the nearest numbers that a texel can have.
+    pub fn held(self, color: [u32; 4]) -> [u32; 4] {
+        use Format as F;
+        let limited = |low: f32| color.map(|c| f32::from_bits(c).clamp(low, 1.0).to_bits());
+        let whole = |bits: u32| {
+            let most = |i: usize| if self == F::Rgb10a2Uint { [10, 10, 10, 2][i] } else { bits };
+            std::array::from_fn(|i| match (self.class(), most(i)) {
+                (_, 32) => color[i],
+                (Class::Int, bits) => (color[i] as i32).clamp(-1 << (bits - 1), (1 << (bits - 1)) - 1) as u32,
+                (_, bits) => color[i].min((1 << bits) - 1),
+            })
+        };
+        match self {
+            F::R8Snorm | F::Rg8Snorm | F::Rgba8Snorm => limited(-1.0),
+            F::Compressed(Compressed::EacRSigned | Compressed::EacRgSigned) => limited(-1.0),
+            F::R16Float | F::Rg16Float | F::Rgba16Float | F::R32Float | F::Rg32Float | F::Rgba32Float => color,
+            F::Rg11b10Float | F::Rgb9e5 => color.map(|c| f32::from_bits(c).max(0.0).to_bits()),
+            _ if matches!(self.class(), Class::Int | Class::Uint | Class::Stencil) => {
+                whole((self.bytes() / self.components().max(1)) as u32 * 8)
+            }
+            _ => limited(0.0),
+        }
+    }
+
     /// Whether the numbers can be mixed with those beside them.
     pub fn is_filterable(self) -> bool {
         use Format as F;

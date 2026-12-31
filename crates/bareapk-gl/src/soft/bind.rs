@@ -11,10 +11,11 @@ use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
 use super::shader::frame::{Answer, Frame, Part};
 use super::shader::{Compile, Shader};
 use super::texture::{SoftTexture, own};
-use crate::device::driver::numbers;
+use crate::device::driver::{border, numbers};
 use crate::device::store::Store;
-use crate::device::{Attachment, Buffer, Channel, Contents, Draw, Pages, Range, Resources, Texture};
+use crate::device::{Attachment, Buffer, Channel, Contents, Draw, Pages, Range, Resources, SamplerState, Texture};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
+use crate::glsl::types::Scalar;
 use crate::pixels::format::Class;
 
 /// A lock on a buffer or on a picture.
@@ -201,7 +202,8 @@ impl<'a> Bound<'a> {
         });
         // The extension of version 1.00 for depth gives it as a gray.
         let gray = linked.shaders.iter().any(|s| s.version < 300);
-        for s in r.samplers {
+        for (s, slot) in r.samplers.iter().zip(&linked.samplers) {
+            let whole = slot.ty.scalar != Scalar::Float;
             let sight = s.texture.as_ref().and_then(own).map(|t| {
                 let is_target = targets.contains(&(std::ptr::from_ref(t) as usize)) && locks.has(t);
                 let (mut at, len) = locks.picture(t, false);
@@ -225,7 +227,7 @@ impl<'a> Bound<'a> {
                         s.order
                     },
                     stencil: s.stencil,
-                    state: s.state,
+                    state: SamplerState { border: border(s, whole), ..s.state },
                 }
             });
             pictures.samplers.push(sight);

@@ -143,6 +143,8 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stages: Stages) -> R
         },
         None => 0,
     };
+    // An array without a size counts as one element.
+    let whole = extent.size.max(if tail > 0 { offsets.last().map_or(0, |at| at + tail) } else { 0 });
     let first = list(linked, v.storage).len() as u32;
     // All elements have the same members, which the program sees once.
     let start = variables(linked, v.storage).len();
@@ -170,7 +172,7 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stages: Stages) -> R
         let block = Block {
             name: if is_array { format!("{name}[{i}]") } else { name.to_owned() },
             binding: v.layout.binding.map_or(0, |b| b + i),
-            size: extent.size.max(tail).next_multiple_of(if v.storage == Storage::Buffer { 4 } else { 16 }),
+            size: whole.next_multiple_of(if v.storage == Storage::Buffer { 4 } else { 16 }),
             tail,
             stages,
             members: members.clone(),
