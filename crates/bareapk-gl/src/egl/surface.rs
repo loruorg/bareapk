@@ -179,7 +179,11 @@ impl Surface {
     /// The app says that it changes only a part of the next picture. False when it is not the time for that.
     pub fn change_part(&self) -> bool {
         let mut own = self.state.lock();
-        std::mem::replace(&mut own.part, Part::Told) == Part::Asked
+        let is_time = own.part == Part::Asked;
+        if is_time {
+            own.part = Part::Told;
+        }
+        is_time
     }
 
     pub fn set_interval(&self, interval: i32) {

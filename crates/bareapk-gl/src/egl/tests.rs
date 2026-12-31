@@ -131,5 +131,5 @@ fn a_picture_is_as_old_as_it_says() {
     surface.set_preserve(false);
     draw();
     surface.rest();
-    assert_eq!([draw(), draw()], [0, 0]);
+    assert_eq!([draw(), draw()], [0, 2]);
 }
