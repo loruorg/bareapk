@@ -86,6 +86,8 @@ impl Default for OsConfig {
             }],
             folders: vec![
                 folder("/system/bin", 0o751, 0, SHELL),
+                folder("/system/app", 0o755, 0, 0),
+                folder("/system/priv-app", 0o755, 0, 0),
                 folder("/system/etc", 0o755, 0, 0),
                 folder("/system/lib64", 0o755, 0, 0),
                 folder("/vendor/lib64", 0o755, 0, SHELL),
@@ -101,6 +103,7 @@ impl Default for OsConfig {
                 folder("/storage/self", 0o755, 0, 0),
                 folder("/data", 0o771, SYSTEM, SYSTEM),
                 folder("/data/app", 0o771, SYSTEM, SYSTEM),
+                folder("/data/cache", 0o770, SYSTEM, 2001),
                 folder("/data/data", 0o771, SYSTEM, SYSTEM),
                 folder("/data/user", 0o711, SYSTEM, SYSTEM),
                 folder("/data/user_de", 0o711, SYSTEM, SYSTEM),
@@ -112,6 +115,7 @@ impl Default for OsConfig {
             links: vec![
                 link("/bin", "/system/bin"),
                 link("/etc", "/system/etc"),
+                link("/cache", "/data/cache"),
                 link("/d", "/sys/kernel/debug"),
                 link("/sdcard", "/storage/self/primary"),
                 link("/mnt/sdcard", "/storage/self/primary"),

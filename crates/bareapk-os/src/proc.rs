@@ -176,7 +176,9 @@ fn mounts(os: &Os) -> String {
         let at = if m.at.is_empty() { "/" } else { &m.at };
         let kind = m.fs.type_name();
         let access = if m.fs.read_only() { "ro" } else { "rw" };
-        let _ = writeln!(s, "{kind} {at} {kind} {access},seclabel,nosuid,nodev 0 0");
+        // An app sees no processes of others there.
+        let hidden = if kind == "proc" { ",hidepid=invisible" } else { "" };
+        let _ = writeln!(s, "{kind} {at} {kind} {access},seclabel,nosuid,nodev,noatime{hidden} 0 0");
     }
     s
 }
