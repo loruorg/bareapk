@@ -379,6 +379,7 @@ dependencies = [
  "bareapk-control",
  "bareapk-desk",
  "bareapk-framework",
+ "bareapk-gfx",
  "bareapk-gl",
  "bareapk-image",
  "bareapk-mem",

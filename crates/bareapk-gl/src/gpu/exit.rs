@@ -5,33 +5,63 @@
 
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
-use std::sync::OnceLock;
-use std::thread::ThreadId;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
-use parking_lot::{RwLock, RwLockReadGuard};
-
-static GATE: RwLock<()> = RwLock::new(());
+/// How many calls are in the driver now, or [`CLOSED`].
+static INSIDE: AtomicUsize = AtomicUsize::new(0);
+/// The program ends, and nobody may call the driver any more.
+const CLOSED: usize = 1 << (usize::BITS - 1);
 /// The thread that ends the program.
-static CLOSER: OnceLock<ThreadId> = OnceLock::new();
+static CLOSER: AtomicUsize = AtomicUsize::new(0);
 
-/// How long the end of the program waits for threads that are in the driver.
-const PATIENCE: Duration = Duration::from_secs(2);
+/// A number for this thread. The one of the standard library is gone when a program ends, as is everything else that belongs
+/// to its thread.
+fn this_thread() -> usize {
+    #[cfg(unix)]
+    #[allow(clippy::unnecessary_cast)] // It has another type on each system.
+    // SAFETY: this only reads.
+    return unsafe { libc::pthread_self() } as usize;
+    #[cfg(not(unix))]
+    1
+}
+
+/// A call of the driver, until it is dropped.
+pub struct Open(());
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        INSIDE.fetch_sub(1, SeqCst);
+    }
+}
 
 /// Everybody who calls the driver holds this. At the end of the program it returns only for the thread that ends it.
-pub fn enter() -> Option<RwLockReadGuard<'static, ()>> {
-    if CLOSER.get().is_some_and(|c| *c == std::thread::current().id()) {
+pub fn enter() -> Option<Open> {
+    if CLOSER.load(SeqCst) == this_thread() {
         return None;
     }
     // One function can call another one that enters too, also while the end waits.
-    Some(GATE.read_recursive())
+    if INSIDE.fetch_add(1, SeqCst) & CLOSED != 0 {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    Some(Open(()))
 }
 
+#[cfg(unix)]
 extern "C" fn close() {
-    if CLOSER.set(std::thread::current().id()).is_ok()
-        && let Some(all) = GATE.try_write_for(PATIENCE)
-    {
-        std::mem::forget(all);
+    /// How long the end of the program waits for threads that are in the driver, in steps of a millisecond.
+    const PATIENCE: usize = 2000;
+    if CLOSER.compare_exchange(0, this_thread(), SeqCst, SeqCst).is_err() {
+        return;
+    }
+    for _ in 0..PATIENCE {
+        if INSIDE.compare_exchange(0, CLOSED, SeqCst, SeqCst).is_ok() {
+            return;
+        }
+        // SAFETY: this only waits.
+        unsafe { libc::usleep(1000) };
     }
 }
 
@@ -42,8 +72,6 @@ pub fn watch() {
     unsafe {
         libc::atexit(close);
     }
-    #[cfg(not(unix))]
-    let _ = close;
 }
 
 /// Something that belongs to the driver. Its end is a call of the driver, wherever it happens.

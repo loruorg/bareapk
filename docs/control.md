@@ -96,7 +96,7 @@ Six more requests need no running app. The language packages have them as method
 
 | Method | Arguments | Result |
 |---|---|---|
-| `inspect` | `apk`, `splits`, `icon_size` | what the file is: `package`, `label`, `version_name`, `version_code`, `min_sdk`, `target_sdk`, `abis`, `permissions`, `main_activity` and `icon` |
+| `inspect` | `apk`, `splits`, `icon_size` | what the file is: `package`, `label`, `version_name`, `version_code`, `min_sdk`, `target_sdk`, `abis`, `permissions`, `main_activity`, `icon`, `signers`, `lineage` and `signature_error` |
 | `platform` | `abi` | whether apps can start: `installed`, `api`, `abis`, `reason`, `message`, `download_size` and `setup` |
 | `license` | | `id` and `text` of Google's license |
 | `setup` | `accept_license`, `abi` | the same as `platform`, at the end |
@@ -106,6 +106,10 @@ Six more requests need no running app. The language packages have them as method
 `inspect` reads the file and starts nothing. With `icon_size` it also draws the icon from the resources: pictures, vector graphics and
 adaptive icons. The result is a PNG with that many pixels on each side, in Base64 in JSON. An icon that needs code of the app or its
 theme is left out. The action `icon` has every icon of a running app. `bareapk info app.apk --json --icon 192` prints the same.
+
+`signers` has the SHA-256 of each signing certificate, and `lineage` those that the maker used before, oldest first. An update is from
+the same maker when it has the signers of the installed version, or when all of these are in its `lineage`. BareAPK checks that nobody
+has changed the file since. If the signature is not valid, `signers` is empty and `signature_error` has the reason.
 
 BareAPK keeps what it has made out of an APK, such as machine code, so that the next start is faster. When the user removes an app,
 call `forget` with the path that you started it with. The file can be gone already. The data of the app stays in its profiles. While
@@ -191,10 +195,11 @@ you want. Then answer with `answer_install` and the number. With an `error`, the
 ## An app in a window
 
 Start with `window` and the app has a window on this computer. You can still control it. The size of the screen follows the
-window. Three more options of the start change how the window behaves:
+window. More options of the start change the window:
 
 | Option | Meaning |
 |---|---|
+| `title` | the title of the window in place of the name of the app, for example for a second copy of it. Task bars on Linux and Windows show it too |
 | `fixed_screen` | the screen keeps `width`, `height` and `density`, and the window scales the picture |
 | `follow_theme` | the app changes between light and dark together with this computer |
 | `host_notifications` | the notifications of the app come as notifications of this computer |

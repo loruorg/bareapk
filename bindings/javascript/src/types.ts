@@ -139,6 +139,12 @@ export interface AppPackage {
   mainActivity: string | null;
   /** A PNG file. It is only there with `iconSize`, and when the resources are enough to draw it. */
   icon?: Uint8Array;
+  /** The SHA-256 of each signing certificate. It is empty without a valid signature. */
+  signers: string[];
+  /** The certificates that the maker used before, oldest first. */
+  lineage: string[];
+  /** Why the signature is not valid. */
+  signatureError: string | null;
 }
 
 /** Whether apps can start. */
