@@ -43,7 +43,8 @@ impl Speaker {
             if asked != self.known.0 {
                 self.known = (asked, Instant::now());
             }
-            if !device.is_lost() && self.known.1.elapsed() < STILL {
+            // A server that stands still does not say that the device is lost.
+            if self.known.1.elapsed() < STILL && !device.is_lost() {
                 return true;
             }
             self.device = None;

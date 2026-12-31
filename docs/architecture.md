@@ -484,7 +484,7 @@ A late thread is a gap that everybody hears, so sound waits at two places, and e
 - Between the app and the mixer: beside its own buffer, an app may give 20 to 80 ms more while its track plays. The app does not
   see this room, because `getBufferSizeInFrames` and the like tell only of its buffer.
 - Between the mixer and the loudspeaker: 20 to 80 ms in a queue without locks (`device/queue.rs`) on macOS and Windows, where the
-  system asks for the sound on a thread that must never wait. On Linux the sound server keeps it, 60 to 120 ms.
+  system asks for the sound on a thread that must never wait. On Linux the sound server keeps 40 ms.
 
 A silence after which the sound goes on within 200 ms is a gap. `Stats::sound_gaps` counts them, and the first one has a line in
 the log of the app.
