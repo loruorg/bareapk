@@ -70,6 +70,7 @@ Screens: resolves true
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a nobody >/dev/null"}
 < "code":0
 Screens: nobody
+Screens: plain text true false
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a media >/dev/null"}
 < "code":0
 Screens: not complete 1 2

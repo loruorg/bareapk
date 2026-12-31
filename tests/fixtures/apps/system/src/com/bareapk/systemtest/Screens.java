@@ -25,6 +25,7 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.security.KeyChain;
+import android.security.NetworkSecurityPolicy;
 import android.util.Log;
 import java.io.IOException;
 import java.io.InputStream;
@@ -107,6 +108,9 @@ public class Screens extends Activity {
                 } catch (android.content.ActivityNotFoundException e) {
                     log("nobody");
                 }
+                NetworkSecurityPolicy rules = NetworkSecurityPolicy.getInstance();
+                log("plain text " + rules.isCleartextTrafficPermitted("plain.test") + " "
+                        + rules.isCleartextTrafficPermitted("other.test"));
                 break;
             case "media":
                 media();
