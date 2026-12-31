@@ -29,6 +29,8 @@ unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}
 #[cold]
 #[inline(never)]
 fn fault_at_zero() {
+    // A page has no such instruction, and it runs no machine code of apps.
+    #[cfg(not(target_family = "wasm"))]
     // SAFETY: the instruction only reads a byte. The caller guards against the fault.
     unsafe {
         #[cfg(target_arch = "x86_64")]
