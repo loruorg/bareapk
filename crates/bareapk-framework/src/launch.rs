@@ -293,7 +293,7 @@ pub(crate) fn start(
 }
 
 /// A runtime that can run code now, with its compiler.
-type Ready = (Arc<Vm>, Option<Keeper>);
+type Running = (Arc<Vm>, Option<Keeper>);
 
 /// What the main thread needs, before the session is complete.
 struct Start {
@@ -308,7 +308,7 @@ struct Start {
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
     given: Receiver<Arc<Session>>,
-    tell: SyncSender<Result<Ready, Failure>>,
+    tell: SyncSender<Result<Running, Failure>>,
 }
 
 fn main_thread(start: Start) {
