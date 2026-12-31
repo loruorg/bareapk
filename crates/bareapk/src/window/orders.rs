@@ -27,7 +27,7 @@ fn join(last: &mut Request, new: &Request) -> bool {
         (Request::Pointer { action: Move, id: a, .. }, Request::Pointer { action: Move, id: b, .. })
             if a == b => {}
         (Request::Hover { at: Some(_) }, Request::Hover { at: Some(_) })
-        | (Request::Resize { .. }, Request::Resize { .. })
+        | (Request::FitWindow { .. }, Request::FitWindow { .. })
         | (Request::Compose { .. }, Request::Compose { .. })
         | (Request::Redraw, Request::Redraw) => {}
         (
