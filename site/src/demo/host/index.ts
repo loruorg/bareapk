@@ -205,7 +205,7 @@ class Running implements Session {
       },
     );
     const memory = this.#machine.kit.memory;
-    this.#gl = openGl(under, memory, (why) => this.#failGl(why));
+    this.#gl = openGl(under, memory, { fail: (why) => this.#failGl(why), seen: () => this.#checkFirst() });
     // An app can turn the device, and then its picture has another shape than the canvas.
     canvas.style.objectFit = "contain";
     this.#screen = Screen.of(canvas);
@@ -244,7 +244,9 @@ class Running implements Session {
   }
 
   #failGl(why: Failed): void {
-    this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : broken(why.text));
+    if (why.type === "missing") this.#finish(new EngineError("needs", "WebGL 2"));
+    else if (why.type === "unseen") this.#finish(new EngineError("picture", "OpenGL"));
+    else this.#finish(broken(why.text));
   }
 
   /** Loads files that the app will need, while the visitor looks at its first picture. */
@@ -312,7 +314,7 @@ class Running implements Session {
   }
 
   #checkFirst(): void {
-    if (this.#picture && this.#isShown && this.#hasName) this.#tellFirst();
+    if (this.#picture && this.#isShown && this.#hasName && this.#gl.isComplete()) this.#tellFirst();
   }
 
   #hear(message: FromSession, step: () => void): void {

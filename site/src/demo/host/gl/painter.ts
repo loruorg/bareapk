@@ -12,18 +12,25 @@ export class NoWebGl extends Error {}
 type After = "open" | "shown" | "ended";
 
 export class Painter {
-  readonly #canvas: OffscreenCanvas;
+  /** Nobody sees it. Its pictures go to the page one by one. */
+  readonly #canvas = new OffscreenCanvas(1, 1);
   readonly #call: Call;
   #names: string[] = [];
   #state: State | undefined;
   #run: (Handler | undefined)[] = [];
-  /** The size of the next frame. A canvas forgets its picture with a new size, so it gets that after the picture was shown. */
+  /** The size of the next frame. A canvas forgets its picture with a new size, so it gets that after the picture has left. */
   #size: { width: number; height: number } | undefined;
   #after: After = "open";
 
-  constructor(canvas: OffscreenCanvas, memory: WebAssembly.Memory) {
-    this.#canvas = canvas;
+  /** `lost` hears that the browser has taken the context away. */
+  constructor(memory: WebAssembly.Memory, lost: () => void) {
     this.#call = new Call(memory);
+    this.#canvas.addEventListener("webglcontextlost", lost);
+  }
+
+  /** Takes the picture of the last frame out of the canvas. */
+  take(): ImageBitmap {
+    return this.#canvas.transferToImageBitmap();
   }
 
   /** Runs a block and those behind it, up to the end of the frame. */

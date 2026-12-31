@@ -76,7 +76,8 @@ export function mountDemo(
     for (const part of extras) part.toggleAttribute("hidden", busy || runs || state.kind === "missing");
     // The reason of an error needs the place.
     if (state.kind === "error") note?.toggleAttribute("hidden", true);
-    parts.install.hidden = !(state.kind === "error" && (state.error.kind === "needs" || state.error.kind === "memory"));
+    // A program on the computer has what the browser lacks.
+    parts.install.hidden = !(state.kind === "error" && ["needs", "memory", "picture"].includes(state.error.kind));
     parts.screen.tabIndex = runs ? 0 : -1;
     parts.say.textContent = text(state);
     // A screen reader reads the bar when it wants. It would read each change of the text.
