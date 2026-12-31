@@ -57,7 +57,8 @@ impl File<'_> {
         let part = |i: u64| self.number(table.wrapping_add(4 * i)).map(u64::from);
         let (buckets, first, filter) = (part(0)?, part(1)?, part(2)?);
         let starts = table.wrapping_add(16 + filter * self.header.class.word() as u64);
-        let last = self.at(starts, 4 * buckets)?.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).max();
+        let last =
+            self.at(starts, 4 * buckets)?.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).max();
         // The symbols before the first one are those of other libraries.
         let Some(mut last) = last.map(u64::from).filter(|last| *last >= first) else { return Some(first) };
         let lists = starts.wrapping_add(4 * buckets);
