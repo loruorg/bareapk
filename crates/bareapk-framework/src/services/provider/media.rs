@@ -7,10 +7,11 @@ mod facts;
 mod lists;
 mod place;
 mod schema;
+mod sounds;
 mod write;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bareapk_os::{Fd, Os};
@@ -39,7 +40,12 @@ pub(super) struct Media {
     compared: Mutex<Option<Instant>>,
     /// Who compares the rows with the files. Others wait for the result.
     comparing: Mutex<()>,
+    /// The volume `internal` with the sounds of the device, once somebody has asked for it.
+    inside: OnceLock<Box<Media>>,
+    is_inside: bool,
 }
+
+pub(super) use sounds::USUAL as USUAL_SOUNDS;
 
 /// A file that was found.
 struct Found {
@@ -171,7 +177,36 @@ impl Media {
             base: Mutex::new(base),
             compared: Mutex::default(),
             comparing: Mutex::default(),
+            inside: OnceLock::new(),
+            is_inside: false,
         })
+    }
+
+    /// The volume that an address is about, when it is the one of the device. Its files never change.
+    fn inside(&self, env: &Env, uri: &Uri) -> Result<Option<&Media>, Thrown> {
+        if self.is_inside || uri.path.first().is_none_or(|volume| volume != "internal") {
+            return Ok(None);
+        }
+        if let Some(known) = self.inside.get() {
+            return Ok(Some(known));
+        }
+        let mut base = Connection::open(":memory:").map_err(|e| failed(env, &e))?;
+        let layout = schema::TABLES.replacen("'external_primary'", "'internal'", 1);
+        base.execute(&layout).map_err(|e| failed(env, &e))?;
+        let new = Media {
+            session: self.session.clone(),
+            base: Mutex::new(base),
+            compared: Mutex::default(),
+            comparing: Mutex::default(),
+            inside: OnceLock::new(),
+            is_inside: true,
+        };
+        let os = env.vm().os().clone();
+        let files = env.blocking(|| sounds::make(&os)).map_err(|e| env.throw_io(e.message()))?;
+        for path in files {
+            new.row_for(env, &path, None)?;
+        }
+        Ok(Some(self.inside.get_or_init(|| Box::new(new))))
     }
 
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
@@ -180,6 +215,9 @@ impl Media {
 
     /// Brings the rows in line with the files.
     fn compare(&self, env: &Env, always: bool) -> Result<(), Thrown> {
+        if self.is_inside {
+            return Ok(());
+        }
         let is_fresh = || self.compared.lock().is_some_and(|at| at.elapsed() < FRESH);
         if !always && is_fresh() {
             return Ok(());
@@ -316,7 +354,7 @@ impl Media {
             "READ_MEDIA_AUDIO",
             "MANAGE_EXTERNAL_STORAGE",
         ];
-        let may = NAMES.iter().any(|n| self.session.may(&format!("android.permission.{n}")));
+        let may = self.is_inside || NAMES.iter().any(|n| self.session.may(&format!("android.permission.{n}")));
         if may { "1" } else { "owner_package_name IS NOT NULL" }
     }
 
@@ -331,8 +369,8 @@ impl Media {
         if let Some(owner) = owner_of(uri) {
             out += &format!(" AND {owner}");
         }
-        if uri.path.first().is_some_and(|volume| volume == "internal") {
-            // A phone has its own sounds there. This one has none.
+        if !self.is_inside && uri.path.first().is_some_and(|volume| volume == "internal") {
+            // No app changes the sounds of the device.
             out += " AND 0";
         }
         if has_files(table) {
@@ -444,19 +482,22 @@ impl Provider for Media {
             Some("media_scanner") => return cursor(env, &["volume".into()], Vec::new()),
             _ => {}
         }
+        if let Some(inside) = self.inside(env, uri)? {
+            return inside.query(env, uri, query);
+        }
         let (table, id) = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
         self.compare(env, false)?;
         let (condition, values) = self.condition(uri, table, id, query);
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
-        // The device brings no sounds or pictures of its own.
-        let is_empty = uri.path.first().is_some_and(|volume| volume == "internal");
-        let limit = if is_empty { Some(0) } else { query.limit.or(limit) };
-        let query = Query { limit, ..query.clone() };
+        let query = Query { limit: query.limit.or(limit), ..query.clone() };
         answer(env, &self.base, table, &condition, &values, &query)
     }
 
     /// A song keeps its title when its number changes, for example with a new file.
     fn lasting(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        if let Some(inside) = self.inside(env, uri)? {
+            return inside.lasting(env, uri);
+        }
         let Some(("audio", Some(id))) = target(uri) else { return Ok(None) };
         if is_lasting(uri) {
             return Ok(Some(uri.text.clone()));
@@ -467,6 +508,9 @@ impl Provider for Media {
     }
 
     fn present(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        if let Some(inside) = self.inside(env, uri)? {
+            return inside.present(env, uri);
+        }
         let title = uri.parameters.iter().find(|(name, _)| name == "title").map(|(_, title)| title.as_str());
         let (Some(("audio", Some(id))), Some(title), true) = (target(uri), title, is_lasting(uri)) else {
             return Ok(Some(uri.text.clone()));
@@ -480,6 +524,9 @@ impl Provider for Media {
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        if let Some(inside) = self.inside(env, uri)? {
+            return inside.mime(env, uri);
+        }
         if uri.path.iter().any(|part| part == "albumart") {
             return Ok(Some("image/jpeg".into()));
         }
@@ -511,6 +558,9 @@ impl Provider for Media {
     }
 
     fn open(&self, env: &Env, uri: &Uri, mode: &str) -> Result<Fd, Thrown> {
+        if let Some(inside) = self.inside(env, uri)? {
+            return inside.open(env, uri, mode);
+        }
         let missing = || env.throw("java/io/FileNotFoundException", &format!("No item at {uri}"));
         // `content://media/external/audio/albumart/12`, which older apps make themselves.
         if let ["audio", "albumart", id] = uri.parts().get(1..).unwrap_or_default() {
@@ -525,7 +575,7 @@ impl Provider for Media {
 
     /// Pictures for sounds, albums and films.
     fn open_as(&self, env: &Env, uri: &Uri, mime: &str) -> Result<Option<Fd>, Thrown> {
-        if !mime.starts_with("image/") {
+        if !mime.starts_with("image/") || self.inside(env, uri)?.is_some() {
             return Ok(None);
         }
         let picture = match target(uri) {

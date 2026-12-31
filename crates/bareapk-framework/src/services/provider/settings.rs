@@ -8,6 +8,7 @@ use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::media::USUAL_SOUNDS;
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::java;
@@ -88,6 +89,10 @@ impl Settings {
                 ]),
             ],
         };
+        for (name, address) in USUAL_SOUNDS {
+            out.put("system", name, Some(address));
+            out.put("system", &format!("{name}_set"), Some("1"));
+        }
         for (name, value) in &changes {
             if let Some((table, name)) = name.split_once('/') {
                 out.put(table, name, value.as_deref());
@@ -223,6 +228,27 @@ impl Settings {
         Ok(rows.len() as i32)
     }
 
+    /// Opens the sound for calls, messages or alarms. The setting has its address, and `ringtone_cache` is the same as
+    /// `ringtone`.
+    fn sound(&self, env: &Env, session: &Arc<Session>, source: Ref, uri: Ref) -> Result<Ref, Thrown> {
+        let uri = Uri::read(env, uri)?;
+        let (table, name) = Self::target(env, &uri)?;
+        let name = name.unwrap_or_default();
+        let name = name.strip_suffix("_cache").unwrap_or(name);
+        let is_sound = table == "system" && USUAL_SOUNDS.iter().any(|(known, _)| *known == name);
+        let address = is_sound.then(|| self.get(table, name)).flatten();
+        // A person can also choose silence, and then there is no address.
+        let Some(address) = address.filter(|a| a.starts_with("content://media/")) else {
+            let text = format!("no sound is chosen for {uri}");
+            return Err(env.throw("java/io/FileNotFoundException", &text));
+        };
+        let media = super::system(env, session, "media")?.unwrap_or(Ref::NULL);
+        let types = "(Landroid/content/AttributionSource;Landroid/net/Uri;Ljava/lang/String;\
+                     Landroid/os/ICancellationSignal;)Landroid/os/ParcelFileDescriptor;";
+        let (at, mode) = (Uri::object(env, &address)?, env.new_string("r")?);
+        env.call(media, "openFile", types, (source, at, mode, Ref::NULL))
+    }
+
     /// Sets the value that `ContentValues` have, and gives its address.
     fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
         let uri = Uri::read(env, uri)?;
@@ -316,9 +342,11 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
-    // The tables have the names of sounds and pictures. There are no files behind them.
-    let no_file = |_: &Arc<Settings>, env: &Env| -> Result<Ref, Thrown> {
-        Err(env.throw("java/io/FileNotFoundException", "the device has no such sound"))
+    let own = session.clone();
+    let sound = move |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref| s.sound(env, &own, source, uri);
+    let own = sound.clone();
+    let part = move |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref| {
+        super::whole(env, own(s, env, source, uri)?)
     };
     let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
         .method("call", call)
@@ -336,9 +364,9 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             s.replace(env, uri, bundle, None)
         })
         .method("getType", |_: &Arc<Settings>, env: &Env, _: Ref, uri: Ref| mime(env, uri))
-        .method("openFile", no_file)
-        .method("openAssetFile", no_file)
-        .method("openTypedAssetFile", no_file)
+        .method("openFile", sound)
+        .method("openAssetFile", part.clone())
+        .method("openTypedAssetFile", part)
         .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

@@ -12,6 +12,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.PermissionGroupInfo;
 import android.content.pm.PermissionInfo;
+import android.media.MediaPlayer;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.CallLog;
@@ -70,6 +72,19 @@ final class Device {
                 + thrown(() -> alarms.setExact(AlarmManager.RTC, Long.MAX_VALUE, later))
                 + thrown(() -> alarms.set(AlarmManager.RTC, Long.MAX_VALUE, later))
                 + alarms.canScheduleExactAlarms() + " " + new File("/proc/stat").canRead();
+    }
+
+    /** The sounds of the device. Clocks and messengers play them. */
+    static String sounds(Context context) {
+        RingtoneManager alarms = new RingtoneManager(context);
+        alarms.setType(RingtoneManager.TYPE_ALARM);
+        Uri message = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        MediaPlayer player = MediaPlayer.create(context, message);
+        int length = player.getDuration();
+        player.release();
+        Uri call = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        return alarms.getCursor().getCount() + " " + (length > 500 && length < 700) + " "
+                + RingtoneManager.getRingtone(context, call).getTitle(context);
     }
 
     private static String thrown(Runnable work) {

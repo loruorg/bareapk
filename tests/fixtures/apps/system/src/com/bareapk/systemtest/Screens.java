@@ -24,6 +24,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
@@ -68,6 +69,7 @@ public class Screens extends Activity {
             log("permissions " + Device.permissions(this));
             log("browser " + Device.links(this));
             log("refusals " + Device.refusals(this));
+            log("sounds " + Device.sounds(this));
         } catch (PackageManager.NameNotFoundException e) {
             log("not found " + e.getMessage());
         }
@@ -166,6 +168,10 @@ public class Screens extends Activity {
             case "language":
                 getSystemService(LocaleManager.class).setApplicationLocales(LocaleList.forLanguageTags("ar"));
                 break;
+            case "sound":
+                startActivityForResult(new Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM), 8);
+                break;
             case "speed":
                 log("speed " + ValueAnimator.getDurationScale());
                 break;
@@ -183,6 +189,11 @@ public class Screens extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (data == null) {
             log("result " + request + " " + result);
+            return;
+        }
+        if (request == 8) {
+            Uri picked = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class);
+            log("sound " + picked + " " + RingtoneManager.getRingtone(this, picked).getTitle(this));
             return;
         }
         Uri uri = data.getData();

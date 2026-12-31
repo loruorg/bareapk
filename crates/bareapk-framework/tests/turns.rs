@@ -109,8 +109,9 @@ fn wake_ups(time: Duration) -> Vec<(String, u64)> {
 
 fn ask(app: &App, request: Request) -> Reply {
     use bareapk_control::Engine;
-    // The app needs a moment until it can take the first one.
-    let end = Instant::now() + Duration::from_secs(10);
+    // The app needs a moment until it can take the first one. On a computer that is busy with its disk, all its threads can
+    // stand still for many seconds.
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         match app.handle(request.clone()) {
             Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),

@@ -5,6 +5,7 @@ Screens: packages true true 1000 1 -3 0 2000 true
 Screens: permissions android 1 take pictures and videos, Camera true none
 Screens: browser true 1 true true null
 Screens: refusals SecurityException SecurityException SecurityException IllegalArgumentException SecurityException - false false
+Screens: sounds 1 true Default ringtone (Bell)
 Screens: links true {garden.example.org=0}
 Screens: no links of com.example.nobody
 > {"request": "shell", "command": "mkdir -p /tmp /sdcard/Download/Docs; echo hello > /sdcard/Download/a.txt; echo x > /sdcard/Download/b.png; pm revoke com.bareapk.systemtest android.permission.CAMERA"}
@@ -131,3 +132,8 @@ Screens: texts 1.5
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a speed >/dev/null"}
 < "code":0
 Screens: speed 0.0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a sound >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Dawn'"}
+< "code":0
+Screens: sound content://media/internal/audio/media/3 Dawn
