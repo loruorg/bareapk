@@ -17,7 +17,6 @@ use super::code::{Code, Options, Target, Targets, host, reason};
 use super::cpu::{Cpu, Stop};
 use super::interp::Interpreter;
 use super::interp::memory::MISALIGNED_ATOMIC;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use super::interp::{Flow, step};
 use crate::a32::expand::reg;
 use crate::a32::op::Line as Arm32;
