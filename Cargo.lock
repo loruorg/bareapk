@@ -743,6 +743,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-wasm"
+version = "0.1.0"
+dependencies = [
+ "bareapk-os",
+ "bareapk-vm",
+]
+
+[[package]]
 name = "bareapk-web"
 version = "0.1.0"
 dependencies = [
