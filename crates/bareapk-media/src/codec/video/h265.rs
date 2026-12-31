@@ -3,6 +3,7 @@
 use rusty_h265::Error;
 
 use super::{Times, shorten};
+use crate::codec::nal::start_codes;
 use crate::codec::picture::{Colors, Picture, PictureDecoder};
 use crate::codec::{BadMedia, Result, guard};
 
@@ -57,7 +58,7 @@ impl Decoder {
 impl PictureDecoder for Decoder {
     fn decode(&mut self, packet: &[u8], time: i64, out: &mut Vec<Picture>) -> Result<()> {
         // Units below 32 have a part of a picture.
-        if super::start_codes(packet).any(|u| u[0] >> 1 & 63 < 32) {
+        if start_codes(packet).any(|u| u[0] >> 1 & 63 < 32) {
             self.times.push(time);
         }
         guard("H.265", || {
