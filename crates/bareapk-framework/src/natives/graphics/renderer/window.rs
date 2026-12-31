@@ -303,7 +303,9 @@ impl Window {
     /// Asks for a frame at the next beat of the screen.
     fn animate_later(self: &Arc<Self>, env: &Env) {
         let before = self.state.lock().time;
-        thread::of(env).draw_at(self, clock::next_tick(env.vm(), before));
+        let tick = clock::next_tick(env.vm(), before);
+        // When the app draws at the same beat, its picture moves the animations on too, and this one would only cost time.
+        thread::of(env).draw_at(self, tick, tick + clock::interval(env.vm()) / 4);
     }
 
     /// False when nothing had to be drawn.
