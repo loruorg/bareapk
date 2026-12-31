@@ -60,7 +60,7 @@ impl Text {
 impl Kept {
     /// Code whose text comes later, with [`set_text`](Self::set_text).
     pub fn new(code: Code) -> Self {
-        Self { text: Mutex::new(Text::Plain("".into())), now: Mutex::new(Some(Arc::new(code))) }
+        Self { now: Mutex::new(Some(Arc::new(code))), ..Self::default() }
     }
 
     pub fn set_text(&mut self, text: &str) {
@@ -80,10 +80,22 @@ impl Kept {
         Ok(code)
     }
 
-    /// Frees the memory.
+    /// Frees the code. The text stays as it is.
+    pub fn drop_code(&self) {
+        *self.now.lock() = None;
+    }
+
+    /// Frees all memory that the text can bring back, and packs the text.
     pub fn forget(&self) {
         *self.now.lock() = None;
         self.text.lock().pack();
+    }
+}
+
+impl Default for Kept {
+    /// Without code. It comes from the text.
+    fn default() -> Self {
+        Self { text: Mutex::new(Text::Plain("".into())), now: Mutex::default() }
     }
 }
 

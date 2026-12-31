@@ -3,7 +3,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Scalar {
     Float,
     Int,
@@ -12,14 +14,14 @@ pub enum Scalar {
 }
 
 /// A number, a vector or a matrix. Only floats have more than one column.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Shape {
     pub scalar: Scalar,
     pub columns: u8,
     pub rows: u8,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Dim {
     D2,
     D3,
@@ -28,7 +30,7 @@ pub enum Dim {
 }
 
 /// `sampler2D` and its relatives.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Sampler {
     /// What it reads: float, int or uint.
     pub scalar: Scalar,
@@ -41,14 +43,14 @@ pub struct Sampler {
 }
 
 /// `image2D` and its relatives.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Image {
     pub scalar: Scalar,
     pub dim: Dim,
     pub array: bool,
 }
 
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Serialize, Deserialize)]
 pub struct Struct {
     pub name: Arc<str>,
     pub members: Vec<Member>,
@@ -58,7 +60,7 @@ pub struct Struct {
 
 /// `lowp`, `mediump` or `highp`, or none for types that have no precision. The code always calculates in full precision,
 /// but two shaders must agree on it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash, Serialize, Deserialize)]
 pub enum Precision {
     #[default]
     None,
@@ -78,7 +80,7 @@ impl Precision {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Member {
     pub name: Arc<str>,
     pub ty: Type,
@@ -91,7 +93,7 @@ pub struct Member {
     pub precision: Precision,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Type {
     Void,
     Value(Shape),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::constants as egl;
 use super::{Done, Egl, Frame};
-use crate::context::Context;
+use crate::context::{Context, Image};
 use crate::device::{
     Attachment, Blit, Clear, Description, Fence, Kind, Rect, Region, Target, Texture, next_target_number,
 };
@@ -18,8 +18,12 @@ pub(super) enum Sync {
 impl Egl {
     /// Keeps a picture under a name, for `glEGLImageTargetTexture2DOES`.
     pub fn add_image(&self, picture: Arc<dyn Texture>) -> u64 {
+        self.name_image(Image { picture, internal: None })
+    }
+
+    fn name_image(&self, image: Image) -> u64 {
         let name = self.next();
-        self.images.0.lock().insert(name, picture);
+        self.images.0.lock().insert(name, image);
         name
     }
 
@@ -30,12 +34,16 @@ impl Egl {
             return Err(egl::BAD_CONTEXT);
         }
         let find = |c: &mut Context| match target {
-            egl::GL_TEXTURE_2D => c.picture_of_texture(buffer as u32),
-            egl::GL_RENDERBUFFER => c.picture_of_renderbuffer(buffer as u32),
+            egl::GL_TEXTURE_2D => c.image_of_texture(buffer as u32, None),
+            egl::GL_TEXTURE_CUBE_MAP_POSITIVE_X..=egl::GL_TEXTURE_CUBE_MAP_NEGATIVE_Z => {
+                let side = (target - egl::GL_TEXTURE_CUBE_MAP_POSITIVE_X) as u32;
+                c.image_of_texture(buffer as u32, Some(side))
+            }
+            egl::GL_RENDERBUFFER => c.image_of_renderbuffer(buffer as u32),
             _ => None,
         };
-        let picture = self.with_context(find).flatten().ok_or(egl::BAD_PARAMETER)?;
-        Ok(self.add_image(picture))
+        let image = self.with_context(find).flatten().ok_or(egl::BAD_PARAMETER)?;
+        Ok(self.name_image(image))
     }
 
     /// A picture of the device with these pixels. The rows stay in their order.
@@ -121,9 +129,13 @@ impl Egl {
         self.images.0.lock().remove(&image).map(drop).ok_or(egl::BAD_PARAMETER)
     }
 
-    pub fn create_sync(&self, display: u64, kind: i32) -> Done<u64> {
+    /// `attributes` are those of the app, and `unknown` is the error for another kind.
+    pub fn create_sync(&self, display: u64, kind: i32, attributes: &[(i32, i32)], unknown: i32) -> Done<u64> {
         self.check(display)?;
         if !matches!(kind, egl::SYNC_FENCE | egl::SYNC_NATIVE_FENCE_ANDROID) {
+            return Err(unknown);
+        }
+        if kind == egl::SYNC_FENCE && !attributes.is_empty() {
             return Err(egl::BAD_ATTRIBUTE);
         }
         let fence = self.with_context(|c| c.device().fence()).ok_or(egl::BAD_MATCH)?;
@@ -141,6 +153,13 @@ impl Egl {
         let syncs = self.syncs.lock();
         let Sync::Fence(fence) = syncs.get(&sync).ok_or(egl::BAD_PARAMETER)?;
         Ok(fence.clone())
+    }
+
+    /// `eglWaitSync`: the card does all work in the order of the calls, so it never has to wait for an earlier one.
+    pub fn wait_on_card(&self, display: u64, sync: u64, flags: i32) -> Done<()> {
+        self.check(display)?;
+        self.fence(sync)?;
+        if flags == 0 { Ok(()) } else { Err(egl::BAD_PARAMETER) }
     }
 
     pub fn wait_sync(&self, display: u64, sync: u64, nanos: u64) -> Done<i32> {
