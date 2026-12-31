@@ -445,32 +445,76 @@ const STEPS: &[Step] = &[
     },
 ];
 
+/// Deletes a folder at the end, also when a test fails.
+struct Deleted(PathBuf);
+
+impl Drop for Deleted {
+    fn drop(&mut self) {
+        // A folder that stays is no reason for a panic in a test that fails already.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The start image with what the programs use, and the image of the programs.
+struct Images {
+    _folder: Deleted,
+    start: StartImages,
+    classes: PathBuf,
+}
+
+impl Images {
+    /// Runs all programs twice for it, without a start image and then with one. None without a platform.
+    fn make() -> Option<Images> {
+        let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
+        let image = check("without a start image", &mode)?;
+        let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
+        let _folder = Deleted(folder.clone());
+        let list = mode.used.take().unwrap().into_inner().unwrap().concat();
+        let start = StartImages { folder: folder.clone(), target: String::new() };
+        let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
+        options.start_images = Some(start.clone());
+        let made = bareapk_vm::image::make::make(&options, registry, &list, STEPS, None).unwrap().unwrap();
+        eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
+        let images = Images { _folder, start, classes: folder.join("app") };
+        // Nothing is compiled, but the plans have the methods that ran often.
+        mode = Mode { plans: Some(Mutex::default()), ..images.mode(Some(Jit::count())) };
+        check("start image", &mode);
+        make_app_image(&options, mode.plans.take().unwrap().into_inner().unwrap(), &images.classes);
+        assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
+        Some(images)
+    }
+
+    fn mode(&self, jit: Option<Jit>) -> Mode {
+        let (start_images, app_images) = (Some(self.start.clone()), Some(self.classes.clone()));
+        Mode { jit, start_images, app_images, ..Mode::default() }
+    }
+}
+
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
 #[test]
 fn start_image() {
-    let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
-    let Some(image) = check("without a start image", &mode) else { return };
-    let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
-    let list = mode.used.take().unwrap().into_inner().unwrap().concat();
-    let images = StartImages { folder: folder.clone(), target: String::new() };
-    let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
-    options.start_images = Some(images.clone());
-    let made = bareapk_vm::image::make::make(&options, registry, &list, STEPS, None).unwrap().unwrap();
-    eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
-    mode.start_images = Some(images);
-    let classes = folder.join("app");
-    // Nothing is compiled, but the plans have the methods that ran often.
-    let jit = Some(Jit::count());
-    mode = Mode { app_images: Some(classes.clone()), plans: Some(Mutex::default()), jit, ..mode };
-    check("start image", &mode);
-    make_app_image(&options, mode.plans.take().unwrap().into_inner().unwrap(), &classes);
+    let Some(images) = Images::make() else { return };
     // Pages that the session has not changed stay those of the files while it sleeps.
-    mode = Mode { jit: Some(Jit::default()), is_drowsy: true, ..mode };
+    let mode = Mode { is_drowsy: true, ..images.mode(Some(Jit::default())) };
     check("start image, image of the programs, compiler and short sleeps", &mode);
-    mode = Mode { jit: Some(Jit::random(std::process::id())), is_drowsy: false, is_harried: true, ..mode };
+    let mode = Mode { is_harried: true, ..images.mode(Some(Jit::random(std::process::id()))) };
     check("start image and collections all the time", &mode);
-    std::fs::remove_dir_all(&folder).unwrap();
-    assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
+}
+
+/// Runs the programs with the images in all modes until one fails, to find what happens rarely.
+#[test]
+#[ignore = "it ends only when a program fails"]
+fn images_for_hours() {
+    let Some(images) = Images::make() else { return };
+    for seed in std::process::id().. {
+        let jits = [None, Some(Jit::default()), Some(Jit::random(seed)), Some(Jit::eager())];
+        for (n, jit) in jits.into_iter().enumerate() {
+            for (is_harried, is_drowsy) in [(false, false), (true, false), (false, true)] {
+                let mode = Mode { is_harried, is_drowsy, ..images.mode(jit.clone()) };
+                check(&format!("compiler {n}, seed {seed}, harried {is_harried}, drowsy {is_drowsy}"), &mode);
+            }
+        }
+    }
 }
 
 #[test]
