@@ -60,6 +60,17 @@ impl Shared {
         None
     }
 
+    /// The code of the kernel that tells the time without a system call, for `AT_SYSINFO_EHDR`. Zero when guest code cannot run
+    /// it. A system call of direct code costs a signal, and many games ask for the time all the time.
+    pub fn clocks(&self) -> u64 {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if self.is_direct {
+            // SAFETY: it reads what the kernel has given to this process.
+            return unsafe { libc::getauxval(libc::AT_SYSINFO_EHDR) };
+        }
+        0
+    }
+
     /// Guest code in a range has changed or is gone.
     pub fn invalidate(&self, range: Range<u64>) {
         if !self.is_direct {
