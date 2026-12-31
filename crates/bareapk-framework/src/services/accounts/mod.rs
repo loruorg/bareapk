@@ -15,6 +15,7 @@ use super::bound::{self, Bound};
 use super::{Context, tag};
 use crate::callback::callback;
 use crate::java;
+use crate::kept;
 use crate::natives::os::binder;
 use crate::session::Session;
 
@@ -81,10 +82,7 @@ const BAD_ARGUMENTS: i32 = 7;
 
 impl Accounts {
     fn save(&self, all: &[Account]) {
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(all) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &all);
     }
 
     /// Changes an account and saves all. Gives false if it does not exist.
@@ -331,7 +329,7 @@ fn rename(a: &A, env: &Env, response: Ref, account: Ref, name: String) -> Result
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let file = context.session.options.profile.join(FILE);
-    let all = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    let all = kept::read(&file);
     let service: Service<A> =
         context.service(Arc::new(Accounts { session: context.session.clone(), file, all: Mutex::new(all) }));
     service

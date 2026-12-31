@@ -105,6 +105,11 @@ impl Flow {
         }
     }
 
+    /// Whether a picture is wanted that nobody has asked for yet.
+    pub fn is_awaited(&self) -> bool {
+        self.wish.is_some()
+    }
+
     /// The picture that shows is the present one.
     pub fn is_right(&mut self) {
         self.tries = 0;

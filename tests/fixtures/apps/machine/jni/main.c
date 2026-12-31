@@ -81,6 +81,59 @@ static void read_assets(AAssetManager* assets) {
     LOG("no asset %p", AAssetManager_open(assets, "nothing", AASSET_MODE_BUFFER));
 }
 
+// The functions for fonts came with Android 10, so an app for older versions looks for them.
+static void* android;
+#define FIND(type, name, ...) type (*name)(__VA_ARGS__) = (type (*)(__VA_ARGS__))dlsym(android, #name)
+
+static void find_font(const char* name, const uint16_t* text, int len, int weight, int italic) {
+    FIND(void*, AFontMatcher_create, void);
+    FIND(void, AFontMatcher_setStyle, void*, uint16_t, _Bool);
+    FIND(void, AFontMatcher_setLocales, void*, const char*);
+    FIND(void*, AFontMatcher_match, void*, const char*, const uint16_t*, uint32_t, uint32_t*);
+    FIND(void, AFontMatcher_destroy, void*);
+    FIND(const char*, AFont_getFontFilePath, void*);
+    FIND(uint16_t, AFont_getWeight, void*);
+    FIND(_Bool, AFont_isItalic, void*);
+    FIND(size_t, AFont_getAxisCount, void*);
+    FIND(uint32_t, AFont_getAxisTag, void*, uint32_t);
+    FIND(float, AFont_getAxisValue, void*, uint32_t);
+    FIND(void, AFont_close, void*);
+    void* matcher = AFontMatcher_create();
+    AFontMatcher_setStyle(matcher, weight, italic);
+    AFontMatcher_setLocales(matcher, "en-US");
+    uint32_t run = 0;
+    void* font = AFontMatcher_match(matcher, name, text, len, &run);
+    int wght = 0;
+    for (size_t i = 0; i < AFont_getAxisCount(font); i++) {
+        if (AFont_getAxisTag(font, i) == 0x77676874) wght = AFont_getAxisValue(font, i);
+    }
+    LOG("font %s weight %d italic %d axis %d for %u of %d", AFont_getFontFilePath(font), AFont_getWeight(font),
+        AFont_isItalic(font), wght, run, len);
+    AFont_close(font);
+    AFontMatcher_destroy(matcher);
+}
+
+static void read_fonts(void) {
+    android = dlopen("libandroid.so", RTLD_NOW);
+    static const uint16_t WORD[] = {'T', 'u', 'l', 'i', 'p', 0xd83c, 0xdf37};
+    find_font("sans-serif", WORD, 7, 400, 0);
+    find_font("sans-serif", WORD, 5, 700, 1);
+    find_font("no such name", WORD + 5, 2, 400, 0);
+    FIND(void*, ASystemFontIterator_open, void);
+    FIND(void*, ASystemFontIterator_next, void*);
+    FIND(void, ASystemFontIterator_close, void*);
+    FIND(const char*, AFont_getFontFilePath, void*);
+    FIND(void, AFont_close, void*);
+    void* all = ASystemFontIterator_open();
+    int count = 0, there = 0;
+    for (void* font; (font = ASystemFontIterator_next(all)) != NULL; count++) {
+        there += access(AFont_getFontFilePath(font), R_OK) == 0;
+        AFont_close(font);
+    }
+    ASystemFontIterator_close(all);
+    LOG("many fonts %d, all there %d", count > 50, count == there);
+}
+
 static void describe(AConfiguration* c) {
     char language[3] = "", country[3] = "";
     AConfiguration_getLanguage(c, language);
@@ -159,6 +212,7 @@ void android_main(struct android_app* app) {
     app->onInputEvent = on_input;
     describe(app->config);
     read_assets(app->activity->assetManager);
+    read_fonts();
     LOG("files %s", strrchr(app->activity->internalDataPath, '/') + 1);
     rare_libraries(app->activity->vm);
     pthread_t thread;

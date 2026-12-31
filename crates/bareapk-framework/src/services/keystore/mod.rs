@@ -218,7 +218,8 @@ impl Level {
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let keys = Arc::new(Keys::open(&context.session.options.profile).map_err(|e| env.throw_state(&e))?);
+    let keys = env.blocking(|| Keys::open(&context.session.options.profile));
+    let keys = Arc::new(keys.map_err(|e| env.throw_state(&e))?);
     let name = format!("{KEYSTORE}IKeystoreSecurityLevel");
     let level = Context { class: "com/bareapk/service/keystore_level", interface: &name, ..*context }
         .service(Level { keys: keys.clone() })

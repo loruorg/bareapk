@@ -26,6 +26,7 @@ pub(crate) mod worker;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use bareapk_control::Network;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
@@ -51,7 +52,6 @@ pub(crate) struct Web {
     /// Runs methods that scripts call.
     pub bridge: Worker,
     pub stores: stores::Stores,
-    ports: Arc<ports::Ports>,
 }
 
 #[derive(Default)]
@@ -60,15 +60,21 @@ struct Slot(OnceLock<Arc<Web>>);
 pub(crate) fn web(env: &Env) -> Arc<Web> {
     let start = || {
         let web = Arc::new(Web::new(env));
-        let (host, ports) = (web.host.clone(), web.ports.clone());
+        let host = web.host.clone();
         // It writes into the profile, so it must be gone before anybody hears of the end.
-        web.session.at_end(move || {
-            ports.close();
-            host.end();
-        });
+        web.session.at_end(move || host.end());
         web
     };
-    env.vm().extension::<Slot>().0.get_or_init(start).clone()
+    let slot = env.vm().extension::<Slot>();
+    if let Some(web) = slot.0.get() {
+        return web.clone();
+    }
+    let web = slot.0.get_or_init(start).clone();
+    // The network can have changed while this was made.
+    if let Err(e) = network_changed(env.vm()) {
+        web.session.log_error("chromium", &format!("pages have no network: {e}"));
+    }
+    web
 }
 
 /// The folder in a profile for everything that pages store.
@@ -81,30 +87,42 @@ pub fn browser_folder(profile: &Path) -> PathBuf {
     folder(profile).join("browser")
 }
 
+/// Waits until the pages show what they have told about their parts. True if there was something to wait for.
+pub(crate) fn wait_for_pictures(vm: &Vm) -> bool {
+    /// A page that draws nothing for so long shows what it has.
+    const PATIENCE: Duration = Duration::from_secs(5);
+    vm.extension::<Slot>().0.get().is_some_and(|web| web.host.wait_for_pictures(PATIENCE))
+}
+
+/// Whether a picture of a page is on its way.
+pub(crate) fn is_drawing(vm: &Vm) -> bool {
+    vm.extension::<Slot>().0.get().is_some_and(|web| web.host.is_drawing())
+}
+
 /// The proxy for pages, and whether they have no network at all.
-fn way_out(session: &Session, network: &Network) -> (Option<String>, bool) {
+fn way_out(session: &Session) -> (Option<String>, bool) {
     // Each request of a page is looked at, but workers in the background have their own way.
     let is_offline = !session.app.has_permission("android.permission.INTERNET");
-    match network {
+    match session.network() {
         Network::Host => (None, is_offline),
         Network::Off => (None, true),
-        Network::Proxy { url } => (Some(url.clone()), is_offline),
+        Network::Proxy { url } => (Some(url), is_offline),
     }
 }
 
-/// The network of the device has changed.
-pub(crate) fn network_changed(vm: &Vm, network: &Network) {
-    if let Some(web) = vm.extension::<Slot>().0.get() {
-        let (proxy, is_offline) = way_out(&web.session, network);
-        web.host.set_network(proxy, is_offline);
-    }
+/// The network of the device has changed. Pages go only the new way after this. An error says that they have none.
+pub(crate) fn network_changed(vm: &Vm) -> Result<(), String> {
+    let slot = vm.extension::<Slot>();
+    let Some(web) = slot.0.get() else { return Ok(()) };
+    let (proxy, is_offline) = way_out(&web.session);
+    web.host.set_network(proxy, is_offline)
 }
 
 impl Web {
     fn new(env: &Env) -> Self {
         let session = crate::session::session(env);
         let folder = folder(&session.options.profile);
-        let (proxy, is_offline) = way_out(&session, &session.options.network);
+        let (proxy, is_offline) = way_out(&session);
         let options = Options {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,
@@ -118,8 +136,7 @@ impl Web {
         };
         let vm = env.vm();
         let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));
-        let ports = ports::Ports::new(vm.os());
-        host.set_loopback(ports.clone());
+        host.set_loopback(ports::Ports::new(vm.os()));
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
         let engines = Engines::new(host.clone(), move || {
             platform.get_or_init(|| texts.for_pages().map(Arc::new)).clone()
@@ -132,7 +149,6 @@ impl Web {
             requests: Worker::new(vm, "ThreadPoolForeg"),
             bridge: Worker::new(vm, "JavaBridge"),
             stores: stores::Stores::default(),
-            ports,
         }
     }
 

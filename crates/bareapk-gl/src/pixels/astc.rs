@@ -313,8 +313,11 @@ pub fn block(bytes: [u8; 16], width: usize, height: usize, srgb: bool, out: &mut
 fn unpack(b: u128, width: u32, height: u32, srgb: bool, out: &mut [[u8; 4]]) -> Option<()> {
     let bits = |at: u32, count: u32| (b >> at) as u32 & ((1u32 << count) - 1);
     if bits(0, 9) == 0x1fc {
-        // One color for the whole block.
-        if bits(9, 1) == 1 {
+        // One color for the whole block, and maybe for an area around it. The first bit after the mode is for colors with a high
+        // range, and the next two are always set.
+        let area = [12, 25, 38, 51].map(|at| bits(at, 13));
+        let has_area = area != [0x1fff; 4];
+        if bits(9, 3) != 0b110 || (has_area && (area[0] >= area[1] || area[2] >= area[3])) {
             return None;
         }
         out.fill([64, 80, 96, 112].map(|at| (bits(at, 16) >> 8) as u8));
@@ -444,6 +447,16 @@ mod tests {
         assert_eq!(out, [[10, 20, 30, 255]; 16]);
         block([0; 16], 4, 4, false, &mut out);
         assert_eq!(out, [WRONG; 16]);
+        // Without one of the bits that are always set, and with areas from 0 to 8191 and from 5 to 5.
+        let with = |change: &dyn Fn(u128) -> u128| {
+            let mut out = [[0; 4]; 16];
+            block(change(u128::from_le_bytes(bytes)).to_le_bytes(), 4, 4, false, &mut out);
+            out[0]
+        };
+        assert_eq!((with(&|b| b & !(1 << 10)), with(&|b| b & !(1 << 11))), (WRONG, WRONG));
+        let area = |low: u128| move |b: u128| b & !(0x1fff << 12 | 0x1fff << 38) | low << 12 | low << 38;
+        assert_eq!((with(&area(0)), with(&area(0x1ffe))), ([10, 20, 30, 255], [10, 20, 30, 255]));
+        assert_eq!(with(&|b| b & !(0x3ff_ffff << 12) | 5 << 12 | 5 << 25), WRONG);
     }
 
     #[test]

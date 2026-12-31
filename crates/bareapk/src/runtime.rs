@@ -5,7 +5,7 @@ use bareapk_control::{
     Display, Failure, FailureKind, Network, OpenPorts, Orientation, SessionOptions, Theme,
 };
 
-use crate::{App, AppPackage, Result, host};
+use crate::{App, Result, host, package};
 
 /// Where BareAPK keeps its platform folders and profiles, and which program runs the sessions.
 #[derive(Clone, Debug)]
@@ -243,6 +243,14 @@ impl AppBuilder {
         self
     }
 
+    /// Title of the window in place of the name of the app, for example to tell two copies of one app apart. Task bars on Linux
+    /// and Windows show it too.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.options.title = Some(title.into());
+        self
+    }
+
     /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
     /// window, so that each pixel of the app is one of the host.
     #[must_use]
@@ -316,8 +324,7 @@ impl AppBuilder {
                 }
                 // Two apps with a profile of the same name stay apart. A file that is no app gets no folder: the session
                 // refuses it and says why.
-                let package =
-                    AppPackage::read(&options.apks).map_or("unknown".to_owned(), |package| package.package);
+                let package = package::name(&options.apks).unwrap_or_else(|_| "unknown".to_owned());
                 self.runtime.data.join("profiles").join(package).join(name)
             }
         };

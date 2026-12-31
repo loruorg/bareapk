@@ -1,9 +1,11 @@
 use std::{path::Path, sync::Arc};
 
 use bareapk_apk::{
+    Bytes,
     bundle::{Bundle, Part},
     manifest::{Manifest, attr},
     res::{ApkAssets, AssetManager, Config, Usage},
+    sign::{Signature, fingerprint, verify_all},
 };
 use bareapk_control::{Failure, FailureKind};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -13,6 +15,8 @@ use crate::{Result, drawable, picture};
 
 /// The largest icon, in pixels on each side.
 const LARGEST_ICON: u32 = 1024;
+/// The Android version whose rules say which resources and which signature count.
+const SDK: u16 = crate::platform::DEFAULT_API as u16;
 
 /// What an APK file is, without starting it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -40,14 +44,47 @@ pub struct AppPackage {
     /// the resources are enough to draw it. A running app draws each icon: [`App::icon`](crate::App::icon).
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "as_base64")]
     pub icon: Option<Vec<u8>>,
+    /// The makers: the SHA-256 of each signing certificate, hexadecimal and in lower case. It is empty without a valid signature.
+    ///
+    /// A phone installs an update when it has the signers of the installed version, or when all of these are in its
+    /// [`lineage`](Self::lineage).
+    pub signers: Vec<String>,
+    /// The certificates that the maker used before, oldest first. It is empty when the key never changed.
+    pub lineage: Vec<String>,
+    /// Why the signature is not valid.
+    pub signature_error: Option<String>,
 }
 
 fn as_base64<S: Serializer>(icon: &Option<Vec<u8>>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
     icon.as_ref().map(|png| STANDARD.encode(png)).serialize(serializer)
 }
 
+/// Opens the files of an app.
+fn open(files: &[impl AsRef<Path>]) -> Result<Bundle> {
+    let name = files.first().map_or("no file".into(), |file| file.as_ref().display().to_string());
+    let bundle = Bundle::open(files).map_err(|error| cannot_read(&name, &error))?;
+    if base_of(&bundle).is_none() {
+        return Err(Failure::new(FailureKind::InvalidRequest, format!("`{name}` has no base APK")));
+    }
+    Ok(bundle)
+}
+
+fn cannot_read(name: &str, error: &bareapk_apk::Error) -> Failure {
+    Failure::new(FailureKind::InvalidRequest, format!("cannot read `{name}`: {error}"))
+}
+
+fn base_of(bundle: &Bundle) -> Option<&Part> {
+    bundle.parts.iter().find(|part| part.split.is_none())
+}
+
+/// The name of the package. This costs a start less than [`AppPackage::read`].
+pub(crate) fn name(files: &[impl AsRef<Path>]) -> Result<String> {
+    Ok(base_of(&open(files)?).map(|base| base.package.clone()).unwrap_or_default())
+}
+
 impl AppPackage {
-    /// Reads an APK and its splits, or an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
+    /// Reads an APK and its splits, or an archive with split APKs (`.apks`, `.xapk`, `.apkm`). It reads all bytes, because the
+    /// signature is for all of them.
     pub fn read(files: &[impl AsRef<Path>]) -> Result<Self> {
         Self::inspect(files, None)
     }
@@ -58,19 +95,17 @@ impl AppPackage {
             let text = format!("an icon has 1 to {LARGEST_ICON} pixels on each side");
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         }
-        let name = files.first().map_or("no file".into(), |file| file.as_ref().display().to_string());
-        let failed =
-            |error| Failure::new(FailureKind::InvalidRequest, format!("cannot read `{name}`: {error}"));
-        let bundle = Bundle::open(files).map_err(failed)?;
-        let base = bundle.parts.iter().find(|part| part.split.is_none());
-        let base = base
-            .ok_or_else(|| Failure::new(FailureKind::InvalidRequest, format!("`{name}` has no base APK")))?;
+        let bundle = open(files)?;
+        let Some(base) = base_of(&bundle) else {
+            return Err(Failure::new(FailureKind::InvalidRequest, "there is no base APK"));
+        };
+        let failed = |error| cannot_read(&base.file, &error);
         let mut assets = AssetManager::new();
         assets.set_apks(vec![Arc::new(
             ApkAssets::from_archive(base.archive.clone(), None, Usage::default()).map_err(failed)?,
         )]);
         let mut config = Config::default();
-        (config.sdk, config.density) = (34, 420);
+        (config.sdk, config.density) = (SDK, 420);
         config.set_locale("en-US");
         assets.set_config(config);
         let manifest = Manifest::read(&mut assets, 0).map_err(failed)?;
@@ -79,7 +114,12 @@ impl AppPackage {
         abis.dedup();
         let label = manifest.application.attributes.text(attr::LABEL).map(|label| label.to_string());
         let icon = manifest.application.attributes.resource(attr::ICON);
+        let signature = verify(&bundle, base);
+        let prints = |some: &mut dyn Iterator<Item = &Bytes>| some.map(|der| fingerprint(der)).collect();
         Ok(Self {
+            signers: signature.as_ref().map_or(Vec::new(), |found| prints(&mut found.present())),
+            lineage: signature.as_ref().map_or(Vec::new(), |found| prints(&mut found.older())),
+            signature_error: signature.err().map(|error| error.to_string()),
             icon: icon_size.and_then(|size| draw_icon(&bundle, base, icon, size)),
             label: label.filter(|label| !label.is_empty()).unwrap_or_else(|| manifest.package.clone()),
             version_name: manifest.version_name.unwrap_or_default(),
@@ -98,15 +138,23 @@ impl AppPackage {
     }
 }
 
+/// All APKs, the base first.
+fn in_order<'a>(bundle: &'a Bundle, base: &'a Part) -> impl Iterator<Item = &'a Part> {
+    std::iter::once(base).chain(bundle.parts.iter().filter(|part| part.split.is_some()))
+}
+
+fn verify(bundle: &Bundle, base: &Part) -> bareapk_apk::Result<Signature> {
+    verify_all(in_order(bundle, base).map(|part| &part.archive), SDK.into())
+}
+
 /// The icon from the resources of all APKs, because a split has the pictures for its density.
 fn draw_icon(bundle: &Bundle, base: &Part, id: u32, size: u32) -> Option<Vec<u8>> {
-    let splits = bundle.parts.iter().filter(|part| part.split.is_some());
-    let apks = std::iter::once(base).chain(splits);
+    let apks = in_order(bundle, base);
     let read = |part: &Part| ApkAssets::from_archive(part.archive.clone(), None, Usage::default());
     let mut assets = AssetManager::new();
     assets.set_apks(apks.map(|part| read(part).map(Arc::new)).collect::<std::result::Result<_, _>>().ok()?);
     let mut config = Config::default();
-    config.sdk = 34;
+    config.sdk = SDK;
     config.set_locale("en-US");
     assets.set_config(config);
     picture::png(size, size, &drawable::icon(&mut assets, id, size)?).ok()

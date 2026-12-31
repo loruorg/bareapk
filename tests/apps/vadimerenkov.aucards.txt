@@ -1,0 +1,57 @@
+# Large cards with a text, to show to somebody.
+apk vadimerenkov.aucards_26.apk
+sha256 b7e069d076a3e0a33db2aa64064411fc7f0df71bab01f7dd6dc9360545fee33e
+
+> start
+> tap desc=Add new card
+> wait_for text~=Your text
+> type_text Tulips
+# The tick has no name.
+> tap_at {"x":985,"y":2290}
+> wait_for text=Tulips
+> tap desc=Add new card
+> wait_for text~=Your text
+> type_text Violets
+> tap_at {"x":985,"y":2290}
+> wait_for text=Violets
+> wait_for text=Tulips
+> picture cards
+> tap text=Violets
+> gone text=Tulips
+> picture card
+> press_key back
+> wait_for text=Tulips
+
+> tap desc=Open menu
+> tap text=New category
+> wait_for text=Category name
+> type_text Garden
+> tap text=Save
+> wait_for text~=Garden
+> picture category
+> tap text=Settings
+> gone text=Tulips
+> picture settings
+> press_key back
+> wait_for text=Tulips
+
+> rotate landscape
+> wait_for text=Tulips
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Tulips
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Tulips
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Tulips
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+
+> stop
+> start
+> wait_for text=Tulips
+> wait_for text=Violets
