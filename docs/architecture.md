@@ -141,18 +141,25 @@ again after 4, 16 and at last every 32 seconds. While the app plays sound there 
 their players. An app that never stops takes the pages of files out of its memory after 3, 5, 8, 16, 32
 and then every 64 seconds.
 
-At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
-collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed in pieces of 64 KB, and
-the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
-places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
-others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
-again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds gets a second,
-tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
-(`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of the
-kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and
-nothing is packed meanwhile.
+At the end of a rest the runtime sleeps (`Vm::sleep`). This is off on macOS (`Cold::WORKS`). All threads stand still outside of
+managed code, as for a collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed
+in pieces of 64 KB, and the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the
+file is packed, and free places between objects count as zeros. The world stays stopped, and the first thread that wants to run
+managed code wakes the others. After that a piece comes back when a thread touches it, so a short job costs little, and what the
+app does not use again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds
+gets a second, tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
+(`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of
+the kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and nothing
+is packed meanwhile.
 
-An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
+Windows and macOS cannot bring a piece back in one step, so other threads could see half of it (`bareapk_mem::COMES_ALONE`).
+There all pieces come back before the first thread goes on. The memory of guest code and the images are not packed, and an app
+that never stops keeps its memory as it is.
+
+Windows has one limit for the memory that all processes may use, also when they never touch it. So large tables get their pages
+at the first use there (`bareapk_mem::commit_late`).
+
+On Linux an app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
 (`Vm::pack_in_steps`). For each step the threads stand still for a moment, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
