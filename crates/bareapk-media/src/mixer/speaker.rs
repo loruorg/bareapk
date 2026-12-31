@@ -18,8 +18,11 @@ type Coming = Receiver<Result<Box<dyn Device>, NoDevice>>;
 const PATIENCE: Duration = Duration::from_millis(300);
 /// Time between two tries to open one.
 const AGAIN: Duration = Duration::from_secs(2);
-/// One that has asked for nothing in this time stands still.
+/// One that has asked for nothing in this time stands still. The app goes on without it, and it may ask again at any moment: its
+/// thread can wait for a busy disk.
 const STILL: Duration = Duration::from_secs(1);
+/// After this time it does not come back.
+const GONE: Duration = Duration::from_secs(10);
 
 pub struct Speaker {
     device: Option<Box<dyn Device>>,
@@ -43,9 +46,13 @@ impl Speaker {
             if asked != self.known.0 {
                 self.known = (asked, Instant::now());
             }
-            // A server that stands still does not say that the device is lost.
-            if self.known.1.elapsed() < STILL && !device.is_lost() {
+            let quiet = self.known.1.elapsed();
+            if quiet < STILL && !device.is_lost() {
                 return true;
+            }
+            // A server that stands still does not say whether the device is lost, so nobody asks it.
+            if (STILL..GONE).contains(&quiet) {
+                return false;
             }
             self.device = None;
         }
