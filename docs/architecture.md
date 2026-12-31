@@ -390,10 +390,11 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor. It turns a shader
   into steps for four pixels at once. An interpreter runs the steps, and Cranelift compiles them when a shader has much to
   do. Both give the same bits.
-- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most apps
-  draw. When the app has used 15 % of a processor for some time, `auto` opens the card in a thread of its own. At the end of a
-  frame it gives all pictures to the card, and buffers, programs and counters follow when a draw needs them. There is no way
-  back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most
+  apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
+  the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
+  counters follow when a draw needs them. There is no way back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the
+  card, for tests.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
