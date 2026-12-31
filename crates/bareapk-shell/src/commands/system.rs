@@ -409,7 +409,7 @@ pub(super) fn xargs(env: &mut Env, arguments: &[String]) -> Done {
         }
         let code = match inner.run_words(&command) {
             Err(Stop::Closed) => return Err(Stop::Closed),
-            done => crate::code(done),
+            done => crate::start::code(done),
         };
         Ok(if code == 0 { 0 } else { 123 })
     };

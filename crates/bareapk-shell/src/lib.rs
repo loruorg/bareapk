@@ -1,33 +1,54 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+// What only commands need stays in the parts that a device has without them.
+#![cfg_attr(not(feature = "commands"), allow(dead_code))]
 
-mod android;
-mod builtins;
-mod commands;
+#[cfg(not(feature = "commands"))]
+mod absent;
 mod device;
-mod expand;
 mod io;
-mod number;
-mod options;
-mod parse;
-mod pattern;
-mod run;
 mod tasks;
+
+#[cfg(feature = "commands")]
+mod android;
+#[cfg(feature = "commands")]
+mod builtins;
+#[cfg(feature = "commands")]
+mod commands;
+#[cfg(feature = "commands")]
+mod expand;
+#[cfg(feature = "commands")]
+mod number;
+#[cfg(feature = "commands")]
+mod options;
+#[cfg(feature = "commands")]
+mod parse;
+#[cfg(feature = "commands")]
+mod pattern;
+#[cfg(feature = "commands")]
+mod run;
+#[cfg(feature = "commands")]
+mod start;
+#[cfg(feature = "commands")]
 mod terminal;
+#[cfg(feature = "commands")]
 mod test;
+#[cfg(feature = "commands")]
 mod time;
 
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bareapk_os::{Actor, Fd, Os, act_as};
+use bareapk_os::{Actor, Fd, Os};
 use parking_lot::Mutex;
 
+#[cfg(not(feature = "commands"))]
+pub use absent::is_command;
 pub use device::{ActivityState, App, Content, Device, Executable, Film, FilmSize, Report, Row, Tests};
-use io::{Input, Io, Output, Stop};
-use run::Env;
+use io::{Input, Output};
+#[cfg(feature = "commands")]
 pub use run::is_command;
 pub use tasks::Tasks;
 
@@ -187,62 +208,5 @@ impl Shell {
     /// A shell for a user.
     pub fn new(device: Arc<dyn Device>, user: User) -> Shell {
         Shell { device, user }
-    }
-
-    /// Runs a command line and gives its exit code.
-    pub fn run(&self, command: &str, streams: Streams) -> i32 {
-        let mut env = self.env(&streams);
-        act_as(self.user.actor(), || code(env.run_text(command)))
-    }
-
-    /// Runs a program with arguments that are not taken apart, as `exec` does.
-    pub fn exec(
-        &self,
-        arguments: &[String],
-        folder: Option<&str>,
-        values: &[(String, String)],
-        streams: Streams,
-    ) -> i32 {
-        let mut env = self.env(&streams);
-        for (name, value) in values {
-            env.export(name, value);
-        }
-        if let Some(folder) = folder {
-            env.folder = folder.to_owned();
-        }
-        act_as(self.user.actor(), || code(env.run_words(arguments)))
-    }
-
-    /// The path of a program with this name, or this path when there is one.
-    pub fn find(&self, program: &str) -> Option<String> {
-        run::find_program(&self.device.os(), program)
-    }
-
-    /// Reads commands from the input until it ends or `exit` comes.
-    pub fn interact(&self, streams: Streams) -> i32 {
-        let mut env = self.env(&streams);
-        act_as(self.user.actor(), || match streams.terminal {
-            Some(size) => terminal::interact(&mut env, size),
-            None => {
-                let done = env.follow_input();
-                code(done)
-            }
-        })
-    }
-
-    fn env(&self, streams: &Streams) -> Env {
-        let io =
-            Io { input: streams.input.clone(), output: streams.output.clone(), error: streams.error.clone() };
-        Env::new(self.device.clone(), self.user.clone(), io, streams.stop.clone())
-    }
-}
-
-/// The exit code that others see.
-fn code(done: io::Done) -> i32 {
-    match done {
-        Ok(code) | Err(Stop::Exit(code) | Stop::Return(code)) => code,
-        // 128 and the number of `SIGPIPE`.
-        Err(Stop::Closed) => 141,
-        Err(Stop::Break(_) | Stop::Continue(_)) => 0,
     }
 }
