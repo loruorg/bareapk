@@ -243,6 +243,17 @@ fn projected_nodes_lie_on_the_receiver() {
     ripple.update(|p| p.translation[0] = 1.0);
     let (_, damage) = frame(&root);
     assert!(damage.contains(&IRect::new(20, 20, 70, 70)), "{damage:?}");
+    // It goes without a change of its own.
+    let record = |color: Color| {
+        let mut rec = Recorder::new(10, 10);
+        rec.push(Op::Rect(Rect::new(2.0, 2.0, 4.0, 4.0), fill(color)));
+        button.set_list(Some(rec.finish()));
+        frame(&root).1
+    };
+    let damage = record(RED);
+    assert!(damage.contains(&IRect::new(20, 20, 70, 70)), "{damage:?}");
+    // Without a projected node a receiver is a node as any other.
+    assert_eq!(record(BLUE), IRect::new(41, 41, 45, 45));
 }
 
 #[test]
@@ -499,7 +510,7 @@ fn draw_part(root: &Arc<Node>, to: &Bitmap, part: IRect) {
 
 impl Dice {
     fn change(&mut self, p: &mut Properties) {
-        match self.roll(10) {
+        match self.roll(14) {
             0..=2 => p.translation = [self.roll(30) as f32 - 15.0, self.roll(30) as f32 * 0.5, 0.0],
             3 => p.rotation = self.roll(90) as f32,
             4 => p.scale = [0.3 + self.roll(12) as f32 * 0.1; 2],
@@ -515,7 +526,14 @@ impl Dice {
                 let blur = ImageFilter::Blur { sigma_x: 1.5, sigma_y: 1.5, edge, input: None };
                 p.effect = (self.roll(3) == 0).then(|| Arc::new(blur));
             }
-            _ => p.layer = [LayerType::None, LayerType::Hardware][self.roll(2) as usize],
+            9 => p.projection_receiver = self.roll(3) > 0,
+            10 => p.project_backwards = self.roll(3) == 0,
+            11 => p.layer = [LayerType::None, LayerType::Hardware][self.roll(2) as usize],
+            _ => {
+                let to = [self.roll(40) as i32, self.roll(40) as i32];
+                let size = 15 + self.roll(40) as i32;
+                [p.left, p.top, p.right, p.bottom] = [to[0], to[1], to[0] + size, to[1] + size];
+            }
         }
     }
 

@@ -11,6 +11,7 @@ use crate::device::store::Store;
 use crate::device::{Description, Kind, OutOfMemory, Rect, Region, Texture};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format};
+use crate::pixels::unpack::unpack;
 
 /// Where the texels of a level are.
 #[derive(Clone, Copy, Debug, Default)]
@@ -341,6 +342,32 @@ pub fn own(texture: &Arc<dyn Texture>) -> Option<&SoftTexture> {
 pub fn moved(texture: &Arc<dyn Texture>) -> Option<&Arc<dyn Texture>> {
     let any: &dyn std::any::Any = texture.as_ref();
     any.downcast_ref::<SoftTexture>()?.moved.get()
+}
+
+/// A copy of some levels of a picture that belongs to a card. Blocks become texels.
+pub fn copy_of(from: &dyn Texture, first: u32, levels: u32) -> Result<Arc<dyn Texture>, OutOfMemory> {
+    let mut d = Description { samples: 1, target: false, storage: false, ..from.description().clone() };
+    let blocks = match d.format {
+        Format::Compressed(c) => {
+            d.format = c.unpacked(false);
+            Some(c)
+        }
+        _ => None,
+    };
+    let made = SoftTexture::new(d.clone())?;
+    for level in first..first.saturating_add(levels).min(d.levels) {
+        let region = Region { level, at: [0; 3], size: d.size(level) };
+        let texels = from.read(region);
+        let Some(c) = blocks else {
+            made.write(region, &texels);
+            continue;
+        };
+        let [width, height, _] = region.size.map(|v| v as usize);
+        let pictures = texels.chunks_exact(c.size(width, height).max(1));
+        let texels: Vec<u8> = pictures.flat_map(|p| unpack(c, width, height, p, false, false)).collect();
+        made.write(region, &texels);
+    }
+    Ok(Arc::new(made))
 }
 
 #[cfg(test)]

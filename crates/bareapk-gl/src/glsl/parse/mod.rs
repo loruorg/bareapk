@@ -7,7 +7,7 @@ mod operator;
 mod qualifier;
 mod statement;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::builtin::{self, Scope};
@@ -17,7 +17,7 @@ use super::tree::{
     Expr, ExprKind, Function, FunctionId, Geometry, Layout, Packing, Shader, Storage, Tessellation, Variable,
     VariableId,
 };
-use super::types::{Scalar, Struct, Type};
+use super::types::{Precision, Scalar, Struct, Type};
 use super::{Failure, Stage};
 
 /// What a name stands for.
@@ -43,8 +43,8 @@ struct Parser {
     version: u32,
     extensions: Vec<&'static str>,
     scopes: Vec<HashMap<Arc<str>, Symbol>>,
-    /// Types that have a precision, for each scope. The name of the type is the key.
-    precisions: Vec<HashSet<String>>,
+    /// The precisions of types that have one, for each scope. The name of the type is the key.
+    precisions: Vec<HashMap<String, Precision>>,
     variables: Vec<Variable>,
     functions: Vec<Function>,
     start: Vec<(VariableId, Expr)>,
@@ -78,7 +78,7 @@ pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
         version: if own == 310 && more { 320 } else { own },
         extensions: processed.extensions,
         scopes: vec![HashMap::new()],
-        precisions: vec![HashSet::new()],
+        precisions: vec![HashMap::new()],
         variables: Vec::new(),
         functions: Vec::new(),
         start: Vec::new(),
@@ -96,6 +96,10 @@ pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
         defaults: [(false, Packing::Shared), (false, Packing::Shared)],
     };
     parser.set_precisions();
+    let middle = matches!(stage, Stage::Geometry | Stage::TessControl | Stage::TessEvaluation);
+    if middle && parser.version < 320 {
+        return parser.fail("this kind of shader needs version 3.20, or an extension for it");
+    }
     while !parser.ends() {
         parser.external()?;
     }
@@ -178,7 +182,8 @@ impl Parser {
         let name = name.clone();
         let inside = |list: &str| list.contains(&format!(" {name} "));
         let is_type = Type::from_word(&name, self.version).is_some() || self.is_future_type(&name);
-        if inside(KEYWORDS) || inside(RESERVED) || is_type {
+        let is_late = &*name == "precise" && self.has_precise();
+        if inside(KEYWORDS) || inside(RESERVED) || is_type || is_late {
             return self.fail(format!("'{name}' is a word of the language and cannot be a name"));
         }
         if name.len() > 1024 {
@@ -186,6 +191,10 @@ impl Parser {
         }
         self.at += 1;
         Ok(name)
+    }
+
+    fn has_precise(&self) -> bool {
+        self.version >= 320 || self.scope().has_either("gpu_shader5")
     }
 
     /// Whether the word is a type of a later version. Version 1.00 reserves only some of them.
@@ -207,7 +216,7 @@ impl Parser {
 
     fn open_scope(&mut self) {
         self.scopes.push(HashMap::new());
-        self.precisions.push(HashSet::new());
+        self.precisions.push(HashMap::new());
     }
 
     fn close_scope(&mut self) {
@@ -248,9 +257,12 @@ impl Parser {
             return None;
         }
         let (mut ty, storage, known) = builtin::variable(name, &self.scope())?;
-        if known == builtin::Variable::PerVertexOut
-            && let (Type::Array(of, _), Some(count)) = (&ty, self.tessellation.vertices)
-        {
+        let corners = match known {
+            builtin::Variable::PerVertexOut => self.tessellation.vertices,
+            builtin::Variable::PerVertexIn => self.geometry.input.map(|p| p.corners()),
+            _ => None,
+        };
+        if let (Type::Array(of, _), Some(count)) = (&ty, corners) {
             ty = Type::Array(of.clone(), Some(count));
         }
         let id = self.add_variable(name.into(), ty, storage, Layout::default());
@@ -296,27 +308,42 @@ impl Parser {
     }
 
     fn set_precisions(&mut self) {
-        let mut own: Vec<&str> = vec!["int", "sampler2D", "samplerCube", "samplerExternalOES", "atomic_uint"];
-        if self.stage != Stage::Fragment {
-            own.push("float");
+        let fragment = self.stage == Stage::Fragment;
+        let mut own = vec![
+            ("int", if fragment { Precision::Medium } else { Precision::High }),
+            ("sampler2D", Precision::Low),
+            ("samplerCube", Precision::Low),
+            ("samplerExternalOES", Precision::Low),
+            ("atomic_uint", Precision::High),
+        ];
+        if !fragment {
+            own.push(("float", Precision::High));
         }
-        self.precisions[0].extend(own.into_iter().map(str::to_owned));
+        self.precisions[0].extend(own.into_iter().map(|(ty, p)| (ty.to_owned(), p)));
     }
 
     /// Checks that a type without a precision word gets one from an earlier line.
     fn check_precision(&self, ty: &Type) -> Parsed<()> {
+        if self.precision_of(ty, Precision::None).is_some() {
+            return Ok(());
+        }
+        self.fail(format!("the type {} has no precision here", ty.innermost().0))
+    }
+
+    /// The precision of a variable: its own one, or that of its type. None when a precision is missing.
+    fn precision_of(&self, ty: &Type, own: Precision) -> Option<Precision> {
         let (inner, _) = ty.innermost();
         let key = match inner {
             Type::Value(s) if s.scalar == Scalar::Float => "float".to_owned(),
-            Type::Value(s) if s.scalar == Scalar::Bool => return Ok(()),
+            Type::Value(s) if s.scalar == Scalar::Bool => return Some(Precision::None),
             Type::Value(_) => "int".to_owned(),
-            Type::Void | Type::Struct(_) | Type::Array(..) => return Ok(()),
+            Type::Void | Type::Struct(_) | Type::Array(..) => return Some(Precision::None),
             _ => inner.to_string(),
         };
-        if self.precisions.iter().any(|p| p.contains(&key)) {
-            return Ok(());
+        if own != Precision::None {
+            return Some(own);
         }
-        self.fail(format!("the type {inner} has no precision here"))
+        self.precisions.iter().rev().find_map(|p| p.get(&key)).copied()
     }
 }
 

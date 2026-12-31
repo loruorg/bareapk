@@ -220,7 +220,7 @@ fn write_outside(o: Outside, v: Pixel, b: &mut [u8]) {
 /// Reads a texel. sRGB numbers stay as they are.
 pub fn read_texel(f: Format, b: &[u8]) -> Pixel {
     use Format as F;
-    let one = if matches!(f.class(), Class::Float) { float(1.0) } else { 1 };
+    let one = if matches!(f.class(), Class::Float | Class::Depth) { float(1.0) } else { 1 };
     let mut v = [0, 0, 0, one];
     let count = f.components();
     match f {

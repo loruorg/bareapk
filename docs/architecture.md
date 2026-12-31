@@ -182,7 +182,8 @@ volatile ones), because Java programs race.
 6. Code of the platform is made ahead of time, into a file that all sessions map and none of them writes to. It belongs to
    one computer: its key has the processor, the program and the platform. `crates/bareapk-jit/src/platform.txt` lists the
    methods, and `cargo xtask profile` makes this list from the runs of many apps. The image of an app has such a file too,
-   with the methods that its last sessions ran.
+   with all methods that its first session ran and those that later ones had to compile. Methods that run often get the
+   second code there, and all others the first code, because an app runs most of its methods only while it starts.
 7. Before a method is compiled, the compiler looks up what its code names, as far as the class loader knows the classes
    already. Nothing is loaded for that. What stays unknown is looked up when the code gets there.
 
@@ -259,11 +260,16 @@ if the app ends meanwhile. The maker writes under another name, reads the file a
 images stay. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
-An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
-its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
-these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
+An app gets an image too, in its profile (`image/app.rs`). When the app has been quiet for a second
+after its first picture, or after eight seconds, a session writes a plan: where its DEX files lie in the memory range, and
+which classes, strings and methods it has used. A process with low priority links these classes in a runtime with the start
+image, makes machine code for the methods, and writes the image. All its parts have
 fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
 come from the compiler's notes of the session (`Keeper::notes_of_start`).
+
+A session with an image writes a plan again when it needed many other classes. It also looks after ten seconds and after a
+minute how much the compiler had to do. If a new file with that code pays for its work within 20 sessions, it writes a plan
+(`Keeper::has_news`). So an app that uses the same code each time gets no other image after the second one.
 
 The next session with the same files at the same places maps it. When the class loader of the app defines its first class, the
 session looks if that loader finds the same classes as the maker: first in the platform, then in the files of the app. Then it

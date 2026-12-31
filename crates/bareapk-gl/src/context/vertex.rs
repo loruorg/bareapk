@@ -257,6 +257,9 @@ impl Context {
             return fail(gl::INVALID_VALUE);
         }
         self.separate()?;
+        if name != 0 && !self.shared.buffers.lock().is_taken(name) {
+            return fail(gl::INVALID_OPERATION);
+        }
         let buffer = self.find_buffer(name);
         let own = &mut self.vertices.current().bindings[i];
         (own.buffer, own.offset, own.stride) = (buffer, offset as u64, stride as u32);

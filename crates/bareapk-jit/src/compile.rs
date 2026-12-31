@@ -152,6 +152,11 @@ impl Shared {
         lock(&self.feedback).clone()
     }
 
+    /// True if code of the method has run often, so that the next one is made with more work.
+    pub fn is_often(&self, method: u32) -> bool {
+        lock(&self.feedback).contains_key(&method)
+    }
+
     /// The same settings with what other code has seen.
     pub fn with_seen(mut self, seen: HashMap<u32, Arc<Feedback>>) -> Shared {
         self.feedback = Mutex::new(seen);

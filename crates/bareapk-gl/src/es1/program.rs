@@ -222,6 +222,7 @@ impl Context {
             blend_color: s.blend_color,
             stencil_reference: s.stencil_reference.map(|v| v as u8),
             line_width: 1.0,
+            layer: None,
             capture: None,
             made: None,
             counter: counter.as_ref(),
