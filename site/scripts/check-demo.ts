@@ -58,6 +58,12 @@ const lab = await openLab({
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1 }).end("x");
       return true;
     }
+    if (path === "/demo/broken.apk") {
+      reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1000 });
+      reply.write("half of it");
+      setTimeout(() => reply.destroy(), 50);
+      return true;
+    }
     if (isSlow && path.endsWith(".wasm")) late.push(reply);
     return isSlow && path.endsWith(".wasm");
   },
@@ -318,6 +324,8 @@ try {
   check("a file that is no APK", "error" in started && started.error === "apk", started);
   started = await go("missing.apk");
   check("a file that is not there", "error" in started && started.error === "network", started);
+  started = await go("broken.apk");
+  check("a connection that breaks", "error" in started && started.error === "network", started);
   isSlow = true;
   const stopped = go();
   await tab.waitForTimeout(500);

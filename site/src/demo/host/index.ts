@@ -147,6 +147,7 @@ class Running implements Session {
   #end: (end: End) => void = () => {};
   #picture: Size | undefined;
   #isShown = false;
+  #hasName = false;
   #tellFirst: () => void = () => {};
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
@@ -283,7 +284,7 @@ class Running implements Session {
   }
 
   #checkFirst(): void {
-    if (this.#picture && this.#isShown) this.#tellFirst();
+    if (this.#picture && this.#isShown && this.#hasName) this.#tellFirst();
   }
 
   #hear(message: FromSession, step: () => void): void {
@@ -291,9 +292,12 @@ class Running implements Session {
       case "ready":
         step();
         void this.ask({ request: "info" }).then((body) => {
-          if (!("Ok" in body)) return;
-          const { label, package: name, version_name } = body.Ok;
-          this.app = { label: String(label), package: String(name), version: String(version_name) };
+          if ("Ok" in body) {
+            const { label, package: name, version_name } = body.Ok;
+            this.app = { label: String(label), package: String(name), version: String(version_name) };
+          }
+          this.#hasName = true;
+          this.#checkFirst();
         });
         return;
       case "refused":
