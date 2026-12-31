@@ -45,6 +45,8 @@ pub(super) struct Marker<'a> {
     pub found: Vec<u32>,
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
+    /// The objects that threads lead to, if somebody checks the marks later.
+    pub from_threads: Option<Vec<u32>>,
     clear_soft: bool,
     /// Small objects of the start image lie in front of this place. They live as long as the runtime.
     first: u32,
@@ -83,6 +85,7 @@ impl<'a> Marker<'a> {
             stack: Vec::new(),
             found: Vec::new(),
             code: None,
+            from_threads: None,
             clear_soft,
             first,
         }
@@ -167,6 +170,20 @@ impl<'a> Marker<'a> {
         for i in 0..count {
             self.mark(self.vm.word(start + i * 4));
         }
+    }
+
+    /// True if `work` marks an object. The marks of a marker for a check are empty afterwards.
+    pub(super) fn leads_to(&mut self, o: u32, work: impl FnOnce(&mut Self)) -> bool {
+        work(self);
+        std::mem::take(&mut self.stack).into_iter().fold(false, |found, seen| {
+            self.marks.clear(seen);
+            found || seen == o
+        })
+    }
+
+    /// Marks what an object refers to, for a check.
+    pub(super) fn scan_one(&mut self, o: u32) {
+        self.scan(o);
     }
 
     /// Marks what an object refers to.
@@ -274,8 +291,16 @@ impl<'a> Marker<'a> {
 
     fn mark_if_object(&mut self, word: u32) {
         if self.heap.is_object(word) {
-            self.mark(word);
+            self.mark_for_thread(word);
         }
+    }
+
+    /// Marks an object that a thread leads to.
+    fn mark_for_thread(&mut self, o: u32) {
+        if let Some(all) = &mut self.from_threads {
+            all.push(o);
+        }
+        self.mark(o);
     }
 
     /// Marks what the registers of an activation refer to. Registers that no code reads any more do not count. `called`
@@ -303,9 +328,9 @@ impl<'a> Marker<'a> {
 
     /// Looks for references on the stacks of a stopped thread.
     pub fn scan_thread(&mut self, env: &Env) {
-        self.mark(env.exception.get().offset());
-        self.mark(env.peer.get().offset());
-        env.each_rooted(|r| self.mark(r.offset()));
+        self.mark_for_thread(env.exception.get().offset());
+        self.mark_for_thread(env.peer.get().offset());
+        env.each_rooted(|r| self.mark_for_thread(r.offset()));
         let mut frame = env.frame.get();
         let mut called = false;
         // SAFETY: the thread is stopped, so its activations do not change.
@@ -325,7 +350,7 @@ impl<'a> Marker<'a> {
                 if (HEAP_START..HEAP_LIMIT).contains(&half)
                     && let Some(o) = self.heap.find_object(half)
                 {
-                    self.mark(o);
+                    self.mark_for_thread(o);
                 }
             }
             // The compiler can keep an address in place of a reference.
@@ -338,7 +363,7 @@ impl<'a> Marker<'a> {
             if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside)
                 && let Some(o) = self.heap.find_object(inside as u32)
             {
-                self.mark(o);
+                self.mark_for_thread(o);
             }
         }
     }
