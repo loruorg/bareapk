@@ -41,7 +41,6 @@ const objects: Readonly<Record<string, string>> = {
   glGetUniformBlockIndex: "p",
   glSamplerParameterf: "m",
   glSamplerParameteri: "m",
-  glUniformBlockBinding: "p",
   glValidateProgram: "p",
 };
 
@@ -226,6 +225,12 @@ function objectFunctions(state: State): Special {
       if (name !== 0 && !program) return state.fail(gl.INVALID_VALUE);
       state.program = program;
       gl.useProgram(program?.object ?? null);
+    },
+    glUniformBlockBinding: (call) => {
+      const program = state.programs.get(call.int());
+      if (!program) return state.fail(gl.INVALID_VALUE);
+      state.fillBlocks();
+      gl.uniformBlockBinding(program.object, call.int(), call.int());
     },
     // Work that no page has.
     glProgramParameteri: () => 0,

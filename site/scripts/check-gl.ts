@@ -2,9 +2,9 @@
  * Runs the scenes of `bareapk-gl` in a browser, where WebGL draws what the program asks of OpenGL ES:
  *
  *   cargo test -p bareapk-gl --no-default-features --target wasm32-wasip1-threads --test es2 --test es3 --no-run
- *   node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ...
+ *   node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ... [SCENE ...]
  *
- * `--card` asks Chromium for the graphics card. One line for each scene, and the exit code 1 when one is wrong.
+ * `--card` asks Chromium for the graphics card. Names of scenes choose which ones run. One line for each scene, and the exit code 1 when one is wrong.
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,8 +27,9 @@ const words = process.argv.slice(2);
 const isKind = (word: string): word is Kind => ["chromium", "firefox", "webkit"].includes(word);
 const kind = words.find(isKind) ?? "chromium";
 const files = words.filter((word) => word.endsWith(".wasm"));
+const scenes = words.filter((word) => !isKind(word) && !word.startsWith("--") && !files.includes(word));
 const card = ["--ignore-gpu-blocklist", "--use-angle=vulkan", "--enable-features=Vulkan"];
-if (files.length === 0) throw new Error("usage: node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ...");
+if (files.length === 0) throw new Error("usage: node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ... [SCENE ...]");
 
 const folder = mkdtempSync(join(tmpdir(), "bareapk-gl-"));
 writeFileSync(join(folder, "parts.json"), JSON.stringify({ files: [], apps: [] }));
@@ -64,7 +65,7 @@ try {
       let [text, failure]: [string, string | undefined] = ["", undefined];
       let surfaces: ReturnType<typeof openGl> | undefined;
       const machine = new window.Machine(
-        { program, files: [], args: ["test", ...args], workers: 4, hasGl: true },
+        { program, files: [], digest: url, args: ["test", ...args], workers: 4, hasGl: true },
         {
           hand(hear, fail): Hand {
             const worker = new Worker("/host/page-worker.ts", { type: "module" });
@@ -98,7 +99,7 @@ try {
     const { text: list } = await run(["--list"]);
     const names = [...list.matchAll(/^(\S+): test$/gm)].map(([, name = ""]) => name);
     if (names.length === 0) throw new Error(`${file} has no scenes: ${list}`);
-    for (const name of names) {
+    for (const name of names.filter((one) => scenes.length === 0 || scenes.includes(one))) {
       const { text, end, failure } = await run([name, "--exact", "--nocapture", "--test-threads=1"]);
       const isRight = !failure && end.type === "exit" && end.code === 0;
       if (!isRight) wrong++;

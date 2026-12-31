@@ -36,6 +36,15 @@ pub struct Context {
     extensions: Option<Vec<String>>,
     /// The texts for the log that nobody has read.
     notes: Vec<String>,
+    /// The other side has thrown its part away.
+    is_ended: bool,
+}
+
+impl Drop for Context {
+    /// The other side waits for the next block in the memory of the last one, so it must know that none comes.
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 /// One of the functions between the two sides.
@@ -67,6 +76,14 @@ impl Context {
             texts: HashMap::new(),
             extensions: None,
             notes: Vec::new(),
+            is_ended: false,
+        }
+    }
+
+    /// Throws away what the other side has. No call may follow.
+    pub(super) fn end(&mut self) {
+        if !std::mem::replace(&mut self.is_ended, true) {
+            self.tell(names::DESTROY, &[]);
         }
     }
 

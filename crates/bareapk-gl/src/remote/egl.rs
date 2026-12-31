@@ -105,7 +105,7 @@ impl Drop for Current {
             return;
         }
         drop(state);
-        context.tell(names::DESTROY, &[]);
+        context.end();
     }
 }
 
@@ -246,9 +246,7 @@ impl Egl {
             state.destroyed = true;
             state.idle.take()
         };
-        if let Some(mut context) = idle {
-            context.tell(names::DESTROY, &[]);
-        }
+        drop(idle);
         Ok(())
     }
 

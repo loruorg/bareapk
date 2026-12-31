@@ -20,6 +20,9 @@ export class State {
   readonly renderer: string;
   program: Program | null = null;
   arrayBuffer: WebGLBuffer | null = null;
+  /** Questions of this frame that had no answer yet. */
+  waits = 0;
+  #hasBlocks = false;
   /** Buffers for vertices and indices that are in the memory of the app. */
   readonly #hidden = new Map<number, WebGLBuffer>();
   #error = 0;
@@ -49,6 +52,25 @@ export class State {
       this.#hidden.set(number, buffer);
     }
     return buffer;
+  }
+
+  /**
+   * Puts zeros behind each place for a uniform block that has no buffer. WebGL draws nothing when one is missing, also when the
+   * shader does not read it. Devices do.
+   */
+  fillBlocks(): void {
+    if (this.#hasBlocks) return;
+    this.#hasBlocks = true;
+    const { gl } = this;
+    const before = gl.getParameter(gl.UNIFORM_BUFFER_BINDING) as WebGLBuffer | null;
+    const zeros = gl.createBuffer();
+    gl.bindBuffer(gl.UNIFORM_BUFFER, zeros);
+    gl.bufferData(gl.UNIFORM_BUFFER, Number(gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE)), gl.STATIC_DRAW);
+    const count = Number(gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS));
+    for (let i = 0; i < count; i++) {
+      if (gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, i) === null) gl.bindBufferBase(gl.UNIFORM_BUFFER, i, zeros);
+    }
+    gl.bindBuffer(gl.UNIFORM_BUFFER, before);
   }
 
   /** Notes an error that WebGL does not see, because it did not get the call. */

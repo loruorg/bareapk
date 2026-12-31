@@ -31,6 +31,8 @@ const PROGRAM_BINARY_LENGTH = 0x8741;
 const NUM_SAMPLE_COUNTS = 0x9380;
 const UNIFORM_NAME_LENGTH = 0x8a39;
 const GL_CONTEXT_LOST = 0x0507;
+/** An app that asks more often in one frame whether an answer is there does nothing else until it is. */
+const PATIENCE = 200;
 
 export function questions(state: State): Special {
   const { gl } = state;
@@ -253,7 +255,8 @@ export function questions(state: State): Special {
       // The answer comes only between two frames. An app that waits for it in the middle of one gets "seen".
       const isThere = Boolean(gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE));
       const result = isThere ? plain(gl.getQueryParameter(query, gl.QUERY_RESULT)) : [1];
-      answer(call, what === gl.QUERY_RESULT ? result : [Number(isThere)]);
+      if (!isThere) state.waits++;
+      answer(call, what === gl.QUERY_RESULT ? result : [Number(isThere || state.waits > PATIENCE)]);
     },
     glGetSynciv: (call) => {
       const sync = state.syncs.get(call.int());

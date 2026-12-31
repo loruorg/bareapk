@@ -77,6 +77,7 @@ export class Painter {
       case "showFrame":
         this.#size = { width: call.int(), height: call.int() };
         this.#after = "shown";
+        if (this.#state) this.#state.waits = 0;
         return 0;
     }
     const run = this.#run[number];

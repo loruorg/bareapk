@@ -153,16 +153,31 @@ fn textures_of_all_kinds() {
         gl!(app, glTexParameteri(TEXTURE_2D, 0x884c, 0x884e));
         gl!(app, glTexImage2D(TEXTURE_2D, 0, 0x8cac, 1, 1, 0, DEPTH_COMPONENT, FLOAT, &[0.5f32]));
         set(app, 4, TEXTURE_2D);
-        gl!(app, glTexParameteri(TEXTURE_2D, 0x8e43, RED as i32));
         gl!(app, glTexImage2D(TEXTURE_2D, 0, 0x822e, 2, 1, 0, RED, FLOAT, &[0.0f32, 0.25]));
         app.check();
         draw(app);
         app.expect(8, 20, GREEN);
         app.expect(24, 20, BLUE);
         app.expect(40, 20, [9, 80, 70, 255]);
-        // The place below 0.5 is nearer than the depth of the texture. The red number stands for green, too.
-        app.expect(56, 10, [255, 64, 64, 255]);
-        app.expect(56, 40, [0, 64, 64, 255]);
+        // The place below 0.5 is nearer than the depth of the texture.
+        app.expect(56, 10, [255, 64, 0, 255]);
+        app.expect(56, 40, [0, 64, 0, 255]);
+    });
+}
+
+#[test]
+fn a_channel_stands_for_another_one() {
+    // WebGL has no words for this.
+    on_devices(30, |app| {
+        whole(app, "uniform sampler2D red; void main() { color = texelFetch(red, ivec2(1, 0), 0); }");
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32));
+        gl!(app, glTexParameteri(TEXTURE_2D, 0x8e43, RED as i32));
+        gl!(app, glTexImage2D(TEXTURE_2D, 0, 0x822e, 2, 1, 0, RED, FLOAT, &[0.0f32, 0.25]));
+        draw(app);
+        app.expect(20, 20, [64, 64, 0, 255]);
     });
 }
 
@@ -218,7 +233,8 @@ fn a_blit_scales_and_turns() {
 
 #[test]
 fn questions_about_visibility() {
-    everywhere(30, |app| {
+    // A page has the answer only after the frame, and this app wants it before.
+    on_devices(30, |app| {
         whole(app, "uniform float far; void main() { color = vec4(1); gl_FragDepth = far; }");
         gl!(app, glEnable(DEPTH_TEST));
         let query = app.object("glGenQueries");
@@ -236,6 +252,23 @@ fn questions_about_visibility() {
             result[0]
         };
         assert_eq!((ask(app, 0.5), ask(app, 0.8), ask(app, 0.2)), (1, 0, 1), "{}", app.name);
+    });
+}
+
+#[test]
+fn a_loop_until_an_answer_is_there_ends() {
+    everywhere(30, |app| {
+        whole(app, "void main() { color = vec4(1); }");
+        let query = app.object("glGenQueries");
+        gl!(app, glBeginQuery(ANY_SAMPLES_PASSED, query));
+        draw(app);
+        gl!(app, glEndQuery(ANY_SAMPLES_PASSED));
+        let mut answer = [0u32];
+        while answer[0] == 0 {
+            gl!(app, glGetQueryObjectuiv(query, QUERY_RESULT_AVAILABLE, &mut answer));
+        }
+        gl!(app, glGetQueryObjectuiv(query, QUERY_RESULT, &mut answer));
+        assert_eq!(answer[0], 1);
     });
 }
 

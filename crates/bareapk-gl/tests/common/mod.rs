@@ -239,6 +239,7 @@ pub mod words {
     pub const DEPTH_STENCIL_ATTACHMENT: u32 = 0x821a;
     pub const ANY_SAMPLES_PASSED: u32 = 0x8c2f;
     pub const QUERY_RESULT: u32 = 0x8866;
+    pub const QUERY_RESULT_AVAILABLE: u32 = 0x8867;
     pub const MAP_READ_BIT: u32 = 1;
     pub const PRIMITIVE_RESTART_FIXED_INDEX: u32 = 0x8d69;
 }
