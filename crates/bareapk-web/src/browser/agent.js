@@ -24,7 +24,22 @@
     // The element fills the window at least, so its own box tells more about short documents.
     const own = Math.max(root.getBoundingClientRect().height, body ? body.scrollHeight : 0);
     const height = root.scrollHeight > innerHeight ? root.scrollHeight : own;
-    return [view.pageLeft, view.pageTop, view.scale, root.scrollWidth, Math.ceil(height)];
+    return [view.pageLeft, view.pageTop, view.scale, root.scrollWidth, Math.ceil(height), ...zoomRange(root)];
+  };
+  /** The smallest and the largest scale that the page allows. */
+  const zoomRange = (root) => {
+    const rules = {};
+    for (const meta of document.querySelectorAll("meta[name=viewport]")) {
+      for (const rule of meta.content.split(/[,;]/)) {
+        const [name, value] = rule.split("=");
+        if (value) rules[name.trim().toLowerCase()] = value.trim().toLowerCase();
+      }
+    }
+    if (["no", "0"].includes(rules["user-scalable"])) return [view.scale, view.scale];
+    const number = (name, usual) => Math.min(Math.max(parseFloat(rules[name]) || usual, 0.25), 5);
+    const fits = (view.width * view.scale) / Math.max(root.scrollWidth, 1);
+    const least = Math.max(number("minimum-scale", 0.25), Math.min(fits, 1));
+    return [least, Math.max(number("maximum-scale", 5), least)];
   };
   let last = "";
   const report = () => {
@@ -163,6 +178,63 @@
   const fieldSoon = () => queueMicrotask(readField);
   for (const kind of ["focusin", "focusout", "input", "change", "keyup"]) {
     addEventListener(kind, () => setTimeout(readField), { capture: true, passive: true });
+  }
+
+  // --- Addresses for other programs ---
+
+  // The browser would start a program of the computer, or ask a question that nobody can see, and then the page gets no touch
+  // any more. So such an address goes to the embedder, and never to the browser.
+  const own = ["http", "https", "file", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
+  const isForeign = (url) => {
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+    return !!scheme && !own.includes(scheme[1].toLowerCase());
+  };
+  const leave = (url, gesture) => tell("leave", [url, gesture, isMain]);
+  globalThis.navigation?.addEventListener("navigate", (event) => {
+    const url = event.destination.url;
+    if (!event.cancelable || !isForeign(url)) return;
+    event.preventDefault();
+    leave(url, event.userInitiated);
+  });
+  addEventListener("click", (event) => {
+    const link = event.composedPath().find((e) => ["a", "area"].includes(e.localName) && e.href);
+    if (event.defaultPrevented || !link || !isForeign(link.href)) return;
+    // Documents without an origin have no such event, and links for a new window neither.
+    const hasEvent = origin !== "null" && !["_blank", "_new"].includes(link.target);
+    if (globalThis.navigation && hasEvent) return;
+    event.preventDefault();
+    leave(link.href, event.isTrusted);
+  });
+
+  // --- Keys ---
+
+  /** The last key, and whether the browser does something with it when the page does not. */
+  let lastKey = null;
+  let hasUse = false;
+  const scrollsFor = (element, key) => {
+    const [side, sign] = {
+      ArrowDown: ["Top", 1], PageDown: ["Top", 1], End: ["Top", 1], " ": ["Top", 1],
+      ArrowUp: ["Top", -1], PageUp: ["Top", -1], Home: ["Top", -1], ArrowRight: ["Left", 1], ArrowLeft: ["Left", -1],
+    }[key] || [];
+    if (!side) return false;
+    const box = scrollParent(element);
+    const room = side === "Top" ? box.scrollHeight - box.clientHeight : box.scrollWidth - box.clientWidth;
+    const at = box["scroll" + side];
+    return sign < 0 ? at > 0 : at < room - 1;
+  };
+  const editing = ["Backspace", "Delete", "Enter", "Home", "End", "PageUp", "PageDown"];
+  const edits = (event) => {
+    if (event.ctrlKey || event.metaKey) return "acvxyz".includes(event.key.toLowerCase());
+    return event.key.length === 1 || event.key.startsWith("Arrow") || editing.includes(event.key);
+  };
+  for (const kind of ["keydown", "keyup"]) {
+    addEventListener(kind, (event) => {
+      const target = document.activeElement || document.documentElement;
+      const isPressed = ["Enter", " "].includes(event.key) && target.closest("a[href],button,input,select,summary");
+      lastKey = event;
+      hasUse = kind === "keydown"
+        && !!(event.key === "Tab" || (fieldOf(target) && edits(event)) || isPressed || scrollsFor(target, event.key));
+    }, { capture: true, passive: true });
   }
 
   // --- Selected words ---
@@ -410,17 +482,17 @@
 
   let found = [];
   let current = 0;
+  let findSheet = null;
   const paint = () => {
     if (!globalThis.Highlight) return;
     CSS.highlights.set("bareapk-found", new Highlight(...found));
     CSS.highlights.set("bareapk-current", new Highlight(...found.slice(current, current + 1)));
-    if (!document.getElementById("bareapk-find")) {
-      const sheet = document.createElement("style");
-      sheet.id = "bareapk-find";
-      sheet.textContent = "::highlight(bareapk-found){background:#ff0;color:#000}" +
-        "::highlight(bareapk-current){background:#ff9632;color:#000}";
-      document.documentElement.append(sheet);
-    }
+    if (findSheet) return;
+    // The rules of many pages forbid new `<style>` elements, but not this.
+    findSheet = new CSSStyleSheet();
+    findSheet.replaceSync("::highlight(bareapk-found){background-color:#ff0;color:#000}"
+      + "::highlight(bareapk-current){background-color:#ff9632;color:#000}");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, findSheet];
   };
   const showCurrent = () => {
     paint();
@@ -476,6 +548,13 @@
     }
     return document.scrollingElement;
   };
+  /** What moves when somebody scrolls the page. Some pages keep the document still and let its body scroll. */
+  const mainScroller = () => {
+    const root = document.scrollingElement || document.documentElement, body = document.body;
+    const moves = (e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1;
+    if (!body || body === root || moves(root) || !moves(body)) return root;
+    return ["auto", "scroll"].includes(getComputedStyle(body).overflowY) ? body : root;
+  };
   const setField = (field, text) => {
     field.focus();
     if (field.isContentEditable) {
@@ -514,11 +593,12 @@
       const root = { id: 0, role: "Group", text: document.title, children: parts };
       const size = document.documentElement;
       root.bounds = [0, 0, innerWidth, innerHeight];
-      root.scroll = size.scrollHeight > innerHeight + 1 || size.scrollWidth > innerWidth + 1;
+      root.scroll = size.scrollHeight > innerHeight + 1 || size.scrollWidth > innerWidth + 1
+        || mainScroller() !== document.scrollingElement;
       return strip(root);
     },
     act: (id, action, value) => {
-      const element = id ? elementOf(id) : document.scrollingElement;
+      const element = id ? elementOf(id) : mainScroller();
       if (!element) return null;
       const page = (sign) => {
         const box = scrollParent(element);
@@ -566,7 +646,8 @@
     clearFind: () => {
       found = [];
       if (globalThis.Highlight) CSS.highlights.clear();
-      document.getElementById("bareapk-find")?.remove();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== findSheet);
+      findSheet = null;
     },
     isTouchFree: () => !isTaken,
     selectAt: (x, y) => {
@@ -596,6 +677,27 @@
       if (field && !field.isContentEditable) field.select(); else document.execCommand("selectAll");
     },
     clearSelection: () => getSelection().empty(),
+    loadPictures: (urls) => {
+      const wanted = new Set(urls);
+      for (const element of document.querySelectorAll("*")) {
+        if (["img", "input"].includes(element.localName)) {
+          // The same address again makes the browser forget the failure.
+          if (wanted.has(element.currentSrc || element.src)) element.setAttribute("src", element.getAttribute("src"));
+          continue;
+        }
+        const behind = getComputedStyle(element).backgroundImage;
+        if (!behind.includes("url(")) continue;
+        const all = Array.from(behind.matchAll(/url\("(.*?)"\)/g), (found) => found[1]);
+        if (all.some((url) => wanted.has(url))) element.style.backgroundImage = behind;
+      }
+    },
+    usesKey: () => {
+      const event = lastKey;
+      lastKey = null;
+      if (event) return event.defaultPrevented || hasUse;
+      // The keys of a frame go to the frame.
+      return document.activeElement?.localName === "iframe";
+    },
     composed: () => {
       const state = composing && describeField();
       return state ? state.text.slice(...composing) : null;

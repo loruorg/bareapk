@@ -177,8 +177,10 @@ impl Translator<'_> {
         self.set_card(card, layout::CARDS_START);
     }
 
+    /// The collector can take a note away at any moment and look at the object. So each reference needs a note of its own, and
+    /// `volatile` keeps Cranelift from removing the second of two equal stores.
     fn set_card(&mut self, at: Value, offset: u32) {
-        let flags = self.flags(region::CARDS);
+        let flags = self.flags(region::CARDS).with_volatile(true);
         if self.shared.weak_stores {
             // Who sees the note must see the reference.
             let at = self.b.ins().iadd_imm_s(at, i64::from(offset));

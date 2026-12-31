@@ -38,6 +38,8 @@ struct Mode {
     is_harried: bool,
     /// The runtime falls asleep all the time.
     is_drowsy: bool,
+    /// If there are names, only these programs run.
+    only: &'static [&'static str],
 }
 
 type Failed = Box<dyn std::error::Error>;
@@ -106,12 +108,15 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let broken: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut keeper = None;
     if let Some(jit) = &mode.jit {
-        let list = broken.clone();
+        let (list, next) = (broken.clone(), jit.report.clone());
         let report = move |r: Report| {
             if let Err(Refused::Failed(why)) = &r.result
                 && why.contains("panicked")
             {
-                list.lock().unwrap().push(r.method);
+                list.lock().unwrap().push(r.method.clone());
+            }
+            if let Some(next) = &next {
+                next(r);
             }
         };
         let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
@@ -459,6 +464,32 @@ fn harried() {
     check(&format!("harried, seed {seed}"), &mode);
 }
 
+/// The collector looks at objects while machine code gives them references. The program rarely meets the wrong moment, so the
+/// test also looks if the code has a note for each reference.
+#[test]
+fn noted() {
+    let texts: Arc<Mutex<Vec<String>>> = Arc::default();
+    let all = texts.clone();
+    let report = move |r: Report| {
+        if r.result.is_ok() && r.method.starts_with("Notes.fill") {
+            all.lock().unwrap().push(r.text);
+        }
+    };
+    let jit = Some(Jit { explain: true, report: Some(Arc::new(report)), ..Jit::default() });
+    let only = &["Notes", "ShortLived"];
+    if check("noted", &Mode { jit, is_harried: true, only, ..Mode::default() }).is_none() {
+        return;
+    }
+    let texts = texts.lock().unwrap();
+    // The first code for the method and for its loop, and then the better one.
+    assert!(texts.len() > 2, "the better code did not come: {}", texts.len());
+    for text in texts.iter() {
+        // The only bytes that the method writes are notes.
+        let notes = text.lines().filter(|l| l.contains("istore8") || l.contains("atomic_store")).count();
+        assert!(notes >= 2, "{notes} notes for two references:\n{text}");
+    }
+}
+
 /// A runtime can fall asleep at any moment, and nobody notices.
 #[cfg(target_os = "linux")]
 #[test]
@@ -466,7 +497,12 @@ fn drowsy() {
     check("drowsy", &Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
     let (sleeps, faults) = (SLEEPS.load(Relaxed), Vm::sleep_faults());
     eprintln!("{sleeps} times asleep");
-    assert_eq!(faults, 0, "code outside of managed state has used memory of the runtime");
+    // `addr2line` finds the code: the number is a distance in this program.
+    let place = Vm::last_sleep_fault();
+    assert_eq!(
+        faults, 0,
+        "code outside of managed state has used memory, {place:#x} behind `last_sleep_fault`"
+    );
     assert!(sleeps > 100 || places().is_none());
 }
 
@@ -534,6 +570,7 @@ fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".expected").map(String::from))
         .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
+        .filter(|n| mode.only.is_empty() || mode.only.contains(&n.as_str()))
         .collect();
     names.sort();
     let mut results = run_all(&image, &folder, &names, mode);

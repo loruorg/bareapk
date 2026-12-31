@@ -143,21 +143,289 @@ fn a_person_uses_a_page() {
 }
 
 #[test]
-fn no_tap_is_lost() {
-    for wide in [true, false] {
-        let Some(mut s) = open(|s| s.wide_viewport = wide) else { return };
-        s.show(
-            "<style>*{margin:0}</style><input id=i style='display:block;width:200px;height:60px'>\
-             <button id=b style='width:200px;height:60px' onclick='count++'>press</button><script>count = 0</script>",
+fn a_script_of_the_app_waits_for_that_of_the_page() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["slow".into()]);
+    s.show("<script>log = []; setTimeout(() => { App.slow(); log.push('page') }, 30)</script>");
+    s.wait("call 7 slow");
+    s.evaluate("log.push('app')");
+    assert_eq!(s.evaluate("log"), "[\"page\",\"app\"]");
+}
+
+#[test]
+fn keys_without_a_use_come_back() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<input id=i><p style='height:4000px'><script>onkeydown = e => { if (e.key === 'x') e.preventDefault() }</script>",
+    );
+    s.evaluate("document.body.focus()");
+    let mut id = 0;
+    let mut press = |s: &mut book::Session, name: &str, is_used: bool| {
+        id += 1;
+        let text = if name.len() == 1 { name.to_owned() } else { String::new() };
+        let key = Key { id, is_down: true, key: name.into(), text, ..Key::default() };
+        s.page.input(Input::Key(key));
+        s.wait(&format!("key {id} {is_used}"));
+    };
+    press(&mut s, "y", false);
+    press(&mut s, "x", true);
+    press(&mut s, "ArrowUp", false);
+    press(&mut s, "ArrowRight", false);
+    press(&mut s, "ArrowDown", true);
+    s.evaluate("i.focus()");
+    press(&mut s, "y", true);
+    assert_eq!(s.evaluate("i.value"), "\"y\"");
+}
+
+/// Some pages keep the document still, and their body scrolls.
+#[test]
+fn a_long_page_scrolls_from_the_tree() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let still = "html{height:100%;overflow:hidden}body{height:100%;overflow:auto}";
+    for (style, place) in [("", "scrollY"), (still, "document.body.scrollTop")] {
+        s.show(&format!("<style>body{{margin:0}}{style}</style><p style='height:4000px'>long</p>"));
+        let (tell, told) = sync_channel(1);
+        s.page.tree(Box::new(move |t| drop(tell.send(t))));
+        let tree = told.recv_timeout(PATIENCE).unwrap();
+        assert!(tree[0].is_scrollable, "{style}");
+        s.page.act(tree[0].id, NodeAction::ScrollForward);
+        s.until(&format!("{place} > 100"), "true");
+    }
+}
+
+/// An address for another program goes to the embedder. The browser would ask a question of its own that nobody can see,
+/// and then the page would hear of no tap any more.
+#[test]
+fn the_browser_starts_no_other_program() {
+    let ways = [
+        "<a href='own://a'>",
+        "<a href='mailto:a@own.test'>",
+        "<a href='own://a' target=_blank>",
+        "<a href='own://a' onclick='event.stopPropagation()'>",
+        "<a onclick=\"location.href = 'own://a'\">",
+        "<a onclick=\"setTimeout(() => location.assign('own://a'), 20)\">",
+        "<a onclick=\"window.open('own://a')\">",
+        "<a onclick=\"document.forms[0].submit()\">",
+        "<a onclick=\"f.src = 'own://a'\">",
+        "<a onclick=\"const g = document.createElement('iframe'); g.setAttribute('src', 'own://a'); document.body.append(g)\">",
+    ];
+    let Some(mut s) = open(|_| {}) else { return };
+    s.book.taken.lock().unwrap().extend(["own:".into(), "mailto:".into()]);
+    for way in ways {
+        s.show(&format!(
+            "<style>*{{margin:0}}a,button{{display:block;height:300px;width:100%}}</style>{way}go</a>\
+             <button onclick='n++'>count</button><form action='own://a'></form><iframe id=f></iframe><script>n = 0</script>"
+        ));
+        s.tap(400.0, 300.0);
+        let line = s.wait("asks ");
+        assert!(
+            line.starts_with("asks own://a") || line.starts_with("asks mailto:a@own.test"),
+            "{way}: {line}"
         );
-        for n in 1..=15 {
-            s.tap(100.0, 60.0);
+        s.tap(400.0, 900.0);
+        s.until("n", "1");
+        std::thread::sleep(Duration::from_millis(400));
+        s.tap(400.0, 900.0);
+        s.until("n", "2");
+        let lines = s.book.lines.lock().unwrap();
+        assert!(!lines[s.seen..].iter().any(|l| l.starts_with("asks")), "{way}: {:#?}", &lines[s.seen..]);
+    }
+}
+
+/// Many pages forbid styles from others, and found words are coloured there too.
+#[test]
+fn found_words_have_a_colour() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<meta http-equiv=Content-Security-Policy content=\"style-src 'none'\"><p>needle<p>needle");
+    s.page.find("needle".into());
+    s.wait("found 0 2");
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+            let has = |wanted: u32| {
+                (0..200).any(|y| (0..200).any(|x| bitmap.pixel(x, y).is_some_and(|c| c.to_argb() == wanted)))
+            };
+            if has(0xffff_ff00) && has(0xffff_9632) {
+                break;
+            }
+        }
+        assert!(Instant::now() < end, "no found word has its colour");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// The embedder is asked about links, and never about what it has ordered itself.
+#[test]
+fn orders_are_no_questions() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for name in ["one", "two", "three"] {
+        s.book.file(&format!("https://own.test/{name}"), "text/html", &format!("<title>{name}</title>"));
+    }
+    s.book.taken.lock().unwrap().push("https://own.test".into());
+    let load = |s: &book::Session, name: &str| {
+        s.page.load(Load::Url { url: format!("https://own.test/{name}"), headers: Vec::new() });
+    };
+    for _ in 0..5 {
+        load(&s, "one");
+        load(&s, "two");
+        s.wait("finished https://own.test/two");
+        // The second one comes at the moment when the first one is there.
+        load(&s, "one");
+        s.wait("started https://own.test/one");
+        load(&s, "three");
+        s.wait("finished https://own.test/three");
+        s.until("document.title", "\"three\"");
+        s.page.reload();
+        s.wait("visited https://own.test/three true");
+        s.page.go(-1);
+        s.wait("finished https://own.test/one");
+    }
+    let lines = s.book.lines.lock().unwrap().clone();
+    assert!(!lines.iter().any(|l| l.starts_with("asks")), "{lines:#?}");
+    s.evaluate("location.href = 'https://own.test/two'");
+    s.wait("asks https://own.test/two redirect=false taken=true");
+}
+
+/// A person who types and taps, in all the ways in which apps use a page.
+#[test]
+fn no_tap_is_lost() {
+    /// Whether the page may name its width, what it calls when words come and when the button is pressed, whether words
+    /// were selected before.
+    const KINDS: [(bool, &str, &str, bool); 6] = [
+        (true, "", "", false),
+        (false, "", "", false),
+        (false, "", "App.pressed(i.value);", false),
+        (false, "", "", true),
+        (false, "", "App.pressed(i.value);", true),
+        (true, "App.slow(i.value)", "App.pressed(i.value);", false),
+    ];
+    let mut lost = Vec::new();
+    for (wide, words, press, selects) in KINDS {
+        let Some(mut s) = open(|s| s.wide_viewport = wide) else { return };
+        if !press.is_empty() {
+            s.page.add_object("App".into(), 7, vec!["pressed".into(), "slow".into()]);
+        }
+        s.show(&format!(
+            "<style>*{{margin:0;box-sizing:border-box}}input,button,p{{display:block;height:60px;width:100%}}</style>\
+             <p>Words</p><input id=i oninput='{words}'><button id=b onclick='{press}count++'>press</button>\
+             <script>count = 0</script>"
+        ));
+        if selects {
+            let (tell, told) = sync_channel(1);
+            s.page.input(Input::Touch {
+                action: TouchAction::Down,
+                fingers: vec![Finger { id: 0, x: 20.0, y: 30.0, pressure: 1.0 }],
+            });
+            s.page.select_at(20.0, 30.0, Box::new(move |is_there| tell.send(is_there).unwrap()));
+            assert!(told.recv_timeout(PATIENCE).unwrap());
+            s.page.input(Input::Touch { action: TouchAction::Cancel, fingers: vec![] });
+            s.tap(700.0, 1100.0);
+        }
+        // A person needs a moment between two things, and it matters for what the browser takes for a double tap.
+        for (n, pause) in (1..).zip([0, 330, 0, 330, 450]) {
+            s.tap(400.0, 180.0);
             s.until("document.activeElement.id", "\"i\"");
+            std::thread::sleep(Duration::from_millis(pause));
+            s.page.input(Input::Text("Zo".into()));
             s.page.input(Input::Text("ë".into()));
-            s.tap(100.0, 180.0);
-            s.until("[count, i.value.length]", &format!("[{n},{n}]"));
+            s.tap(400.0, 300.0);
+            let end = Instant::now() + Duration::from_secs(5);
+            while s.evaluate("count") != n.to_string() {
+                if Instant::now() > end {
+                    lost.push((wide, words, press, selects, pause, s.evaluate("[count, i.value]")));
+                    s.evaluate(&format!("count = {n}"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(s.evaluate("i.value"), format!("\"{}\"", "Zoë".repeat(n)));
         }
     }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A page that calls the app all the time stands still very often, and hears of each tap all the same.
+#[test]
+fn a_page_that_calls_all_the_time_gets_taps() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["tick".into()]);
+    s.show(
+        "<meta name=viewport content='width=device-width'><body style='height:100vh'><script>seen = [0, 0, 0];\
+         ['touchstart', 'touchend', 'click'].forEach((k, i) => addEventListener(k, () => seen[i]++));\
+         setInterval(() => App.tick(), 4)</script>",
+    );
+    for _ in 0..60 {
+        s.tap(400.0, 300.0);
+        std::thread::sleep(Duration::from_millis(23));
+    }
+    s.until("seen", "[60,60,60]");
+}
+
+/// While somebody uses a page, its scripts wait for objects in another way, which the rules of a page can forbid.
+#[test]
+fn calls_after_a_tap_have_their_answers() {
+    for rule in ["", "<meta http-equiv=Content-Security-Policy content=\"connect-src 'none'\">"] {
+        let Some(mut s) = open(|_| {}) else { return };
+        s.page.add_object("App".into(), 7, vec!["add".into(), "slow".into(), "fail".into()]);
+        s.show(&format!(
+            "{rule}<body style='height:100vh'><script>all = [App.add()]; onclick = () => {{\
+             all.push(App.add(1), App.slow(), App.add(1, 2)); try {{ App.fail() }} catch (e) {{ all.push(e.message) }} }}</script>"
+        ));
+        for n in 1..4 {
+            s.tap(400.0, 300.0);
+            s.until("all.length", &(1 + 4 * n).to_string());
+        }
+        let one = ",1.5,null,2.5,\"no good\"";
+        assert_eq!(s.evaluate("all"), format!("[0.5{}]", one.repeat(3)));
+    }
+}
+
+/// An app hears of an error and goes on at once, before the page with the words of the error is there.
+#[test]
+fn an_error_leaves_the_next_page_alone() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for n in 0..10 {
+        s.page.load(Load::Url { url: format!("https://gone.test/{n}"), headers: Vec::new() });
+        s.wait(&format!("error https://gone.test/{n}"));
+        s.page.load(Load::Url {
+            url: format!("data:text/html,<title>t{n}</title><p id=x>{n}"),
+            headers: Vec::new(),
+        });
+        s.wait("finished data:text/html");
+        assert_eq!(s.evaluate("x.textContent"), format!("\"{n}\""));
+    }
+}
+
+/// A page that has just come takes no gesture yet.
+#[test]
+fn a_new_page_can_be_zoomed() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for _ in 0..5 {
+        s.show("<meta name=viewport content='width=device-width'><p>zoom");
+        s.page.zoom_by(2.0, None);
+        s.until("Math.round(visualViewport.scale * 10)", "20");
+    }
+}
+
+/// The browser knows no addresses of content providers.
+#[test]
+fn a_provider_can_give_a_page() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let page = "<title>kept</title><img id=i src=one.svg><a id=a href='content://own.pages/next'>next</a>";
+    s.book.file("content://own.pages/page?x=1", "text/html", page);
+    s.book.file("content://own.pages/next", "text/html", "<title>next</title>");
+    let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    s.book.file("content://own.pages/one.svg", "image/svg+xml", picture);
+    // The page is in the browser already.
+    s.show("first");
+    s.page.load(Load::Url { url: "content://own.pages/page?x=1".into(), headers: Vec::new() });
+    s.wait("history 1 https://own.test/shown content://own.pages/page?x=1");
+    s.wait("title kept");
+    s.wait("finished content://own.pages/page?x=1");
+    s.until("i.naturalWidth", "9");
+    s.evaluate("a.click()");
+    s.wait("asks content://own.pages/next");
+    s.wait("finished content://own.pages/next");
 }
 
 /// An app can load a page before its view has a size.
@@ -185,19 +453,25 @@ fn a_page_with_a_late_size_has_pictures() {
 fn pictures_come() {
     let Some(mut s) = open(|_| {}) else { return };
     s.show("<style>*{margin:0}</style><body style='background:rgb(10,200,30)'><p style='height:2000px'>");
-    let end = Instant::now() + PATIENCE;
-    let color = loop {
-        if let Picture::Pixels { bitmap, .. } = s.page.picture()
-            && let Some(color) = bitmap.pixel(400, 600)
-            && color.to_argb() != 0xffff_ffff
-        {
-            assert_eq!((bitmap.width(), bitmap.height()), (800, 1200));
-            break color.to_argb();
-        }
-        assert!(Instant::now() < end, "no picture came");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(color, 0xff0a_c81e);
+    s.until_colour(400, 600, 0xff0a_c81e);
+}
+
+/// Apps let the words of a page come first, and allow its pictures when it has finished.
+#[test]
+fn pictures_come_when_they_may() {
+    let Some(mut s) = open(|s| s.loads_images = false) else { return };
+    let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    s.book.file("https://own.test/dir/one.svg", "image/svg+xml", picture);
+    s.book.file("https://own.test/dir/two.svg", "image/svg+xml", picture);
+    s.show(
+        "<style>div { height: 9px; background: url(two.svg) }</style><img id=i src=one.svg><div id=d></div>",
+    );
+    assert_eq!(s.evaluate("[i.naturalWidth, d.style.backgroundImage]"), "[0,\"\"]");
+    s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
+    s.until("i.naturalWidth", "9");
+    s.until("d.style.backgroundImage.includes('two.svg')", "true");
+    let lines = s.book.lines.lock().unwrap().clone();
+    assert!(!lines.iter().any(|l| l.starts_with("error")), "{lines:#?}");
 }
 
 #[test]
