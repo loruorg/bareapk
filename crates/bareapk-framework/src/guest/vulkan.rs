@@ -3,6 +3,7 @@
 use bareapk_native::{Thread, user};
 
 use super::{Answer, Guest, Library, text};
+use crate::{drawing, session};
 
 const LIBRARY: &str = "libvulkan.so";
 const VERSION_1_0: u32 = 1 << 22;
@@ -29,6 +30,13 @@ fn fail(_: &Guest, _: &mut Thread) -> Answer {
     Ok(INITIALIZATION_FAILED)
 }
 
+fn create(g: &Guest, t: &mut Thread) -> Answer {
+    if let Some(session) = g.vm().and_then(|vm| session::of(&vm)) {
+        drawing::note_vulkan(&session);
+    }
+    fail(g, t)
+}
+
 fn version(_: &Guest, t: &mut Thread) -> Answer {
     let _ = user::write(t.argument(0), VERSION_1_0);
     Ok(0)
@@ -38,7 +46,7 @@ pub(super) fn register(library: Library) -> Library {
     library.functions(&[
         ("vkGetInstanceProcAddr", address),
         ("vkGetDeviceProcAddr", |_, _| Ok(0)),
-        ("vkCreateInstance", fail),
+        ("vkCreateInstance", create),
         ("vkEnumerateInstanceExtensionProperties", fail),
         ("vkEnumerateInstanceLayerProperties", fail),
         ("vkEnumerateInstanceVersion", version),
