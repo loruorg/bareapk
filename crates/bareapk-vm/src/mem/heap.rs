@@ -814,6 +814,17 @@ impl Heap {
         }
     }
 
+    /// A small object that lies in two blocks, which must not be: nobody would find it from its second part.
+    pub(crate) fn object_in_two_blocks(&self, size: impl Fn(u32) -> u32) -> Option<u32> {
+        let mut found = None;
+        self.each_object(|o| {
+            if !self.is_large(o) && o / BLOCK != (o + size(o) - 1) / BLOCK {
+                found = Some(o);
+            }
+        });
+        found
+    }
+
     /// The parts of the range that can have objects: small ones, large ones, and those of an app with fixed places.
     pub(crate) fn used_parts(&self) -> [(u32, u32); 3] {
         let b = self.lock();
