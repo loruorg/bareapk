@@ -142,7 +142,7 @@ impl Inner {
         // The first function tells the names of all.
         if number == 0 {
             let text = String::from_utf8(words.bytes()).expect("names");
-            self.names = text.lines().map(str::to_owned).collect();
+            self.names = text.lines().filter_map(|l| l.split(' ').next()).map(str::to_owned).collect();
             return 0;
         }
         let name = self.names[number].clone();

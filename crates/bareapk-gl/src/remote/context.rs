@@ -51,7 +51,7 @@ impl Context {
     pub(super) fn new(page: Arc<dyn Page>, number: u32) -> Self {
         let mut stream = Stream::new(page, number);
         stream.begin(between(names::NAMES).number());
-        let list: Vec<_> = all().map(|f| f.name).collect();
+        let list: Vec<_> = all().map(|f| format!("{} {} {}", f.name, f.args, f.result)).collect();
         stream.put_bytes(list.join("\n").as_bytes());
         stream.end();
         Self {

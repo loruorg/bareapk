@@ -5,7 +5,7 @@ use super::names::{CREATE, DESTROY, ELEMENTS, NAMES, READ_BUFFER, SHOW, SIZE, TE
 
 /// What only the two sides of the calls know. The first one has the number 0 for ever, and tells the numbers of the others.
 pub(super) static BETWEEN: &[Function] = &[
-    // The names of all functions, in the order of their numbers.
+    // A line for each function, in the order of their numbers: its name, the letters of its arguments and of its result.
     known(NAMES, "p", 'v', Behind::Text),
     // Version, then the bits of alpha, depth and stencil, and the samples. 0 when there is no such context.
     known(CREATE, "iiiii", 'i', Behind::Nothing),
