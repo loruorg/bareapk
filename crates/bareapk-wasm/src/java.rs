@@ -1,7 +1,10 @@
 //! Runs the main method of a Java class with the platform, but without an app. For tests and measurements.
 
 use std::path::Path;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use bareapk_os::{HostFolder, Mount};
 use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
@@ -10,8 +13,9 @@ use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
 const FOLDER: &str = "/data/app/test";
 const CODE: &str = "/data/app/test/programs.dex";
 
-/// `programs` is a folder with the file `programs.dex`. The times go to the error output.
-pub fn run(image: &Path, programs: &Path, class: &str) -> Result<(), String> {
+/// `programs` is a folder with the file `programs.dex`. The times go to the error output. With `is_harried`, a thread collects
+/// garbage all the time, and each collection looks for lost objects.
+pub fn run(image: &Path, programs: &Path, class: &str, is_harried: bool) -> Result<(), String> {
     let start = Instant::now();
     let programs = vec![Mount::host(FOLDER, HostFolder::read_only(programs))];
     let os = bareapk_vm::plain_os(image, programs).map_err(|e| e.message().to_string())?;
@@ -20,14 +24,46 @@ pub fn run(image: &Path, programs: &Path, class: &str) -> Result<(), String> {
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     let started = start.elapsed();
+    let harrier = is_harried.then(|| harry(env.vm()));
     let result = call_main(&env, class);
     let text = result.map_err(|thrown| format!("uncaught {}", env.describe(env.catch(thrown))));
     env.vm().wait_for_threads(&env);
+    if let Some((is_done, thread)) = harrier {
+        is_done.store(true, Relaxed);
+        env.blocking(|| thread.join()).map_err(|_| "the collector has failed")?;
+        eprintln!("runtime 0 ms, {:?}", env.vm().gc_stats());
+    }
     eprintln!("runtime {} ms, {class} {} ms", started.as_millis(), (start.elapsed() - started).as_millis());
     for (name, count) in env.vm().missing() {
         eprintln!("missing: {name}, {count} calls");
     }
     text
+}
+
+/// Collects garbage until the flag is set. The program gets at least half of the time.
+fn harry(vm: &Arc<Vm>) -> (Arc<AtomicBool>, JoinHandle<()>) {
+    vm.check_collections();
+    let is_done = Arc::new(AtomicBool::new(false));
+    let (vm, done) = (vm.clone(), is_done.clone());
+    let work = move || {
+        let mut last = Duration::ZERO;
+        for round in 0.. {
+            if done.load(Relaxed) {
+                break;
+            }
+            std::thread::sleep(last.max(Duration::from_millis(3)));
+            let start = Instant::now();
+            let env = vm.attach("harrier", true).expect("a thread more has a place");
+            if round % 4 == 0 {
+                env.collect_garbage()
+            } else {
+                env.collect_new_garbage()
+            }
+            drop(env);
+            last = start.elapsed();
+        }
+    };
+    (is_done, std::thread::spawn(work))
 }
 
 fn call_main(env: &Env, class: &str) -> Result<(), Thrown> {

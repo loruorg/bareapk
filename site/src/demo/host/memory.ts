@@ -13,6 +13,9 @@ export class Views {
 
   #refresh(end: number): void {
     if (end <= this.#bytes.length) return;
+    // A worker that began while another thread made the memory longer still has the old length. Growing by nothing brings the
+    // present one.
+    this.#memory.grow(0);
     this.#bytes = new Uint8Array(this.#memory.buffer);
     this.#data = new DataView(this.#memory.buffer);
   }

@@ -7,6 +7,10 @@ use std::io;
 /// Granularity of [`commit`] and [`discard`].
 pub const PAGE: usize = 0x1_0000;
 
+/// Bytes of the stack for bytecode. All of it counts from the start here, so it is smaller than elsewhere.
+pub const JAVA_STACK: usize = 256 << 10;
+pub const MAIN_JAVA_STACK: usize = 1 << 20;
+
 fn layout(len: usize) -> io::Result<Layout> {
     Layout::from_size_align(len, PAGE).map_err(io::Error::other)
 }

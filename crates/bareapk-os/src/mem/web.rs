@@ -5,6 +5,7 @@ use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::sync::Arc;
 
 use super::{Errno, Result, Table};
 use crate::abi::{GUEST_PAGE, PROT_WRITE};
@@ -87,7 +88,7 @@ impl Host {
         hint: usize,
         len: usize,
         prot: i32,
-        file: &File,
+        file: &Arc<File>,
         offset: u64,
         shared: bool,
     ) -> Result<usize> {
@@ -118,7 +119,7 @@ impl Host {
         at: usize,
         len: usize,
         prot: i32,
-        file: &File,
+        file: &Arc<File>,
         offset: u64,
         shared: bool,
     ) -> Result<()> {

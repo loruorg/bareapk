@@ -68,6 +68,14 @@ pub use stack::{STACK, spawn, stack_bounds, trim_stack, with_named_stack};
 pub use store::{Unpacked, keep_unpacked_files_in, unpacked};
 pub use words::{pack_words, unpack_words};
 
+/// The number of this process. A program in a browser has none, and there it is always the same.
+#[cfg(not(target_family = "wasm"))]
+pub use std::process::id as process_id;
+#[cfg(target_family = "wasm")]
+pub fn process_id() -> u32 {
+    1
+}
+
 /// Prepares a process with the [`Allocator`]. Call it first, before there are other threads.
 ///
 /// From then on free memory goes back to the system after 100 ms. Linux can give out memory in pages of 2 MB. A session has many small areas, so most of each such page stays unused:
