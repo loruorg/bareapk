@@ -10,6 +10,7 @@ mod beat;
 mod captured;
 mod clipboard;
 mod drops;
+mod front;
 mod icon;
 mod keys;
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -55,6 +56,11 @@ enum Note {
     Icon(icon::Icon),
     /// The app draws on this graphics card, which can put its pictures into the window.
     Card(Arc<Gpu>),
+    /// The controller wants the window in front of all others.
+    Front(front::Wish),
+    /// The user has minimized the window or restored it, where winit does not tell this.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Minimized(bool),
     /// The session is over.
     Over(Result<(), Failure>),
 }
@@ -90,6 +96,14 @@ impl EngineHost for Host {
         let (width, height) = view.window;
         let follows = !view.fixed && width > 0 && height > 0;
         follows.then(|| WindowSize { width, height, density: view.density() })
+    }
+
+    fn show_window(&self, activation_token: Option<String>) -> Result<(), Failure> {
+        let gone = || Failure::new(FailureKind::Ended, "the window was closed");
+        let (tell, answer) = mpsc::channel();
+        let wish = front::Wish { activation_token, tell };
+        self.window.send_event(Note::Front(wish)).map_err(|_| gone())?;
+        answer.recv().unwrap_or_else(|_| Err(gone()))
     }
 
     fn beat(&self) -> Option<Beat> {

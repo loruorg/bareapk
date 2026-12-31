@@ -15,12 +15,13 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, HWND_TOPMOST, IsWindowVisible, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    FindWindowW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindowRect, HWND_TOPMOST, IsIconic,
+    IsWindowVisible, PostMessageW, SC_MINIMIZE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_SYSCOMMAND,
 };
 
-use crate::{Desk, Picture, Window};
+use crate::{Away, Desk, Picture, Window};
 
 /// In `wparam` of a mouse message: the left button is down.
 const LEFT_IS_DOWN: usize = 1;
@@ -175,6 +176,16 @@ impl Window for Shown {
         // The corner of the screen has room for all of it.
         // SAFETY: it takes only values.
         unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, SWP_NOACTIVATE) };
+    }
+
+    fn put_away(&self) -> Away {
+        self.post(WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        Away::Minimized
+    }
+
+    fn is_in_front(&self) -> bool {
+        // SAFETY: they take only values, and a handle that is not valid gives an answer too.
+        unsafe { GetForegroundWindow() == self.0 && IsIconic(self.0) == 0 }
     }
 
     fn close(&self) {

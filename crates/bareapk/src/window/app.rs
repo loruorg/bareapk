@@ -8,7 +8,7 @@ use std::{
 
 use bareapk_control::{
     Engine, EngineHost, Event, Failure, FailureKind, KeyAction, PointerAction, PointerShape, Reply, Request,
-    SessionInfo, SessionOptions, Theme,
+    SessionInfo, SessionOptions, Theme, WindowState,
 };
 use winit::{
     application::ApplicationHandler,
@@ -28,7 +28,9 @@ use super::{
     beat::Beats,
     captured::Captured,
     clipboard::Clipboard,
-    drops, icon,
+    drops,
+    front::Front,
+    icon,
     keys::{self, Modifiers, Shortcut},
     links,
     notices::Notices,
@@ -83,6 +85,7 @@ pub struct App {
     resize: Option<Instant>,
     end_pinch: Option<Instant>,
     hidden: bool,
+    front: Front,
     result: Option<Result<(), Failure>>,
 }
 
@@ -131,6 +134,7 @@ impl App {
             resize: None,
             end_pinch: None,
             hidden: false,
+            front: Front::default(),
             result: None,
         }
     }
@@ -436,11 +440,20 @@ impl App {
     }
 
     fn appear(&mut self) {
-        self.appear = None;
-        if let Some(window) = &self.window {
+        // An app that needed longer than the window waits has its first picture later.
+        if self.appear.take().is_some()
+            && let Some(window) = &self.window
+        {
             window.set_visible(true);
+            #[cfg(not(any(target_os = "macos", windows)))]
+            super::front::watch(window, &self.proxy);
+            self.tell(WindowState::Shown);
         }
         self.find_icon();
+    }
+
+    fn tell(&self, state: WindowState) {
+        self.controller.event(Event::Window { state });
     }
 
     /// The icon comes after the first picture, so that nobody waits for it.
@@ -500,7 +513,9 @@ impl App {
         self.opened = None;
         self.shared.orders.close();
         self.shared.screen.close();
-        self.window = None;
+        if self.window.take().is_some() {
+            self.tell(WindowState::Closed);
+        }
         let Some(thread) = self.thread.take() else { return };
         if let Some(engine) = self.engine.take()
             && !thread.is_finished()
@@ -519,6 +534,10 @@ impl App {
         if std::mem::replace(&mut self.hidden, hidden) != hidden {
             self.awake.seen(!hidden);
             self.order(Request::Visible { visible: !hidden });
+            // Until the first picture there is nothing to see.
+            if self.appear.is_none() {
+                self.tell(if hidden { WindowState::Minimized } else { WindowState::Shown });
+            }
         }
     }
 }
@@ -604,6 +623,13 @@ impl ApplicationHandler<Note> for App {
                     self.order(Request::Redraw);
                 }
             }
+            Note::Front(wish) => {
+                if let Some(window) = &self.window {
+                    self.front.want(window, self.appear.is_some(), wish);
+                }
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            Note::Minimized(minimized) => self.set_hidden(minimized),
             Note::Over(result) => {
                 self.result = Some(result);
                 events.exit();
@@ -638,6 +664,7 @@ impl ApplicationHandler<Note> for App {
                     self.captured.follow(window, focused);
                 }
                 if focused {
+                    self.front.reached();
                     self.clipboard.give_to(&self.shared.orders);
                 } else {
                     self.give_input(|p, _, mut give| p.cancel(&mut give));
@@ -693,6 +720,9 @@ impl ApplicationHandler<Note> for App {
         if due(self.resize) {
             self.settle();
         }
+        if due(self.front.end()) {
+            self.front.give_up();
+        }
         if due(self.end_pinch) {
             self.end_pinch = None;
             let density = self.density;
@@ -701,7 +731,7 @@ impl ApplicationHandler<Note> for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        let next = [self.appear, self.resize, self.end_pinch].into_iter().flatten().min();
+        let next = [self.appear, self.resize, self.end_pinch, self.front.end()].into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
