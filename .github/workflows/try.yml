@@ -50,6 +50,7 @@ jobs:
         run: |
           "$PROGRAM" --data "$DATA" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 4
           "$PROGRAM" --data "$DATA" setup --accept-license --abi armeabi-v7a 2>&1 | tr '\r' '\n' | tail -n 4
+          "$PROGRAM" --data "$DATA" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 4
       - name: Apps
         run: |
           cd try/apks
