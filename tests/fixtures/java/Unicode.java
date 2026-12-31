@@ -43,5 +43,8 @@ public class Unicode {
         // Ideographs, syllables and controls have names by rules, which differ between the two platforms.
         long names = 0; int named = 0; for (int c = 0x20; c < 0x2fa20; c++) { int t = Character.getType(c); Character.UnicodeBlock block = Character.UnicodeBlock.of(c); if (t == Character.UNASSIGNED || t == Character.CONTROL || t == Character.PRIVATE_USE || t == Character.SURROGATE || Character.isIdeographic(c) || block == Character.UnicodeBlock.HANGUL_SYLLABLES) continue; names = names * 31 + Character.getName(c).hashCode(); named++; }
         System.out.println(named + " " + names + " " + Character.getName('A') + ", " + Character.getName(0x1f600));
+        // Characters that this set has only by their order, and wrong bytes in front of good ones.
+        System.out.println(HexFormat.of().formatHex("\u20ac\ud83d\ude00\uffff".getBytes("GB18030")) + " " + new String(HexFormat.of().parseHex("9439fc368431a439"), "GB18030").codePoints().mapToObj(Integer::toHexString).toList());
+        for (String set : List.of("GB18030", "Shift_JIS", "EUC-KR")) System.out.print(new String(new byte[] {(byte) 0xd8, 0, 0x20, 'a'}, set).codePoints().mapToObj(Integer::toHexString).toList() + " "); System.out.println();
     }
 }
