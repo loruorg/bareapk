@@ -30,6 +30,9 @@ ro.build.version.security_patch=2023-11-05
 ro.build.version.min_supported_target_sdk=28
 ";
 
+/// The certificate of the platform package. An app can ask who signed it. Nobody has the key.
+const CERTIFICATE: &[u8] = include_bytes!("platform.cer");
+
 /// Files that are copied as they are, with their repository.
 const COPIES: [(&str, &str, &str); 9] = [
     (FRAMEWORK.name, "data/fonts/DroidSansMono.ttf", "fonts/DroidSansMono.ttf"),
@@ -275,10 +278,15 @@ pub fn make(tools: &Tools, jar: &Archive, code: &Code, sources: &Path, work: &Pa
     resources(tools, jar, code, work, to)?;
     class_resources(tools, jar, sources, work, to)?;
     let data = std::fs::read(sources.join(ICU.name).join("icu4c/source/stubdata/icudt72l.dat"))?;
-    write(&to.join("icu/icudt72l.dat"), &icu::shrink(&data)?)?;
+    let icu = icu::shrink(&data)?;
+    write(&to.join("icu/icudt72l.dat"), &icu.package)?;
+    for (name, table) in icu.tables {
+        write(&to.join("icu/tables").join(name), &table)?;
+    }
     let fonts = std::fs::read_to_string(sources.join(FRAMEWORK.name).join("data/fonts/fonts.xml"))?;
     let has = |file: &str| to.join("fonts").join(file).is_file();
     write(&to.join("etc/fonts.xml"), font_list(&fonts, has)?.as_bytes())?;
+    write(&to.join("etc/security/platform.cer"), CERTIFICATE)?;
     write(&to.join("etc/build.prop"), PROPERTIES.as_bytes())
 }
 

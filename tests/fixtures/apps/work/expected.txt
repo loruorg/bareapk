@@ -20,6 +20,7 @@ Work: no row
 Work: done true
 Work: status 16 404 -1 None null
 Work: charsets true true
+Work: one in d2bb true a440 true 88ea true ece9 true b0ec true
 Work: socket HELLO true
 Work: batch 2 1
 Work: result 7 -1 cat

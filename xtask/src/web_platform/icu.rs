@@ -1,4 +1,5 @@
-//! Makes the data package of ICU small: English, and almost no tables for old character sets.
+//! Makes the data package of ICU small: English, and only small tables for old character sets. The large tables become files
+//! beside it.
 
 use super::Result;
 
@@ -8,25 +9,28 @@ const STEP: usize = 16;
 /// Folders with a file for each language, and those that lie in the package itself.
 const BY_LANGUAGE: [&str; 8] = ["", "brkitr/", "coll/", "curr/", "lang/", "region/", "unit/", "zone/"];
 
-/// The table of `windows-1252`, which old pages have. The usual sets, such as UTF-8 and Latin-1, need no table.
-const OLD_PAGES: &str = "ibm-5348_P100-1997.cnv";
+/// The largest table of a character set that stays. Those of sets with 256 characters, such as `windows-1251`, are smaller. The
+/// large ones are for scripts of East Asia, and the engine gets one when an app asks for it.
+const LARGEST_TABLE: usize = 6000;
 /// The rules for names of the internet with other letters than English ones.
 const NAMES: &str = "rfc3491.spp";
 
 /// Rules for writing in other letters, and the names of all characters.
 const OF_FEW: [&str; 2] = ["translit/root.res", "unames.icu"];
 
-/// Whether an app in English can need an item. `name` is without the name of the package.
-fn is_wanted(name: &str) -> bool {
+/// Whether an app in English can need an item. `name` is without the name of the package, and `size` is in bytes.
+fn is_wanted(name: &str, size: usize) -> bool {
     let (folder, file) =
         name.rsplit_once('/').map_or(("", name), |(folder, file)| (&name[..=folder.len()], file));
     if OF_FEW.contains(&name) || name.contains("_cj") {
         return false;
     }
     let Some(base) = file.strip_suffix(".res") else {
-        // Words of languages without spaces, tables of old character sets, and checks for names that look alike.
-        return matches!(file, OLD_PAGES | NAMES)
-            || ![".cnv", ".dict", ".lstm", ".cfu", ".spp"].iter().any(|end| file.ends_with(end));
+        if file.ends_with(".cnv") {
+            return size <= LARGEST_TABLE;
+        }
+        // Words of languages without spaces, and checks for names that look alike.
+        return file == NAMES || ![".dict", ".lstm", ".cfu", ".spp"].iter().any(|end| file.ends_with(end));
     };
     if folder == "rbnf/" || folder == "translit/" {
         return matches!(base, "root" | "en" | "res_index" | "pool");
@@ -39,8 +43,14 @@ fn is_wanted(name: &str) -> bool {
     !is_language || matches!(base, "en" | "en_US" | "en_US_POSIX" | "en_001")
 }
 
+/// A package, and the large tables that were in it, each with the name of its file.
+pub struct Small {
+    pub package: Vec<u8>,
+    pub tables: Vec<(String, Vec<u8>)>,
+}
+
 /// Leaves the items out that an app in English does not need.
-pub fn shrink(data: &[u8]) -> Result<Vec<u8>> {
+pub fn shrink(data: &[u8]) -> Result<Small> {
     let word = |at: usize| -> Result<usize> {
         let bytes = data.get(at..at + 4).ok_or("the package of ICU is cut off")?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
@@ -50,7 +60,7 @@ pub fn shrink(data: &[u8]) -> Result<Vec<u8>> {
     }
     let table = usize::from(u16::from_le_bytes([data[0], data[1]]));
     let count = word(table)?;
-    let mut items = Vec::new();
+    let (mut items, mut tables) = (Vec::new(), Vec::new());
     for n in 0..count {
         let place = |n: usize| -> Result<(usize, usize)> {
             Ok((table + word(table + 4 + n * 8)?, table + word(table + 8 + n * 8)?))
@@ -60,8 +70,11 @@ pub fn shrink(data: &[u8]) -> Result<Vec<u8>> {
         let name = data.get(name_at..).and_then(|rest| rest.split(|b| *b == 0).next());
         let name = std::str::from_utf8(name.unwrap_or_default()).map_err(|e| e.to_string())?;
         let body = data.get(at..end).ok_or("an item of ICU is cut off")?;
-        if is_wanted(name.split_once('/').map_or(name, |(_, rest)| rest)) {
+        let short = name.split_once('/').map_or(name, |(_, rest)| rest);
+        if is_wanted(short, body.len()) {
             items.push((name, body));
+        } else if short.ends_with(".cnv") {
+            tables.push((short.to_owned(), body.to_vec()));
         }
     }
     let mut names = Vec::new();
@@ -87,7 +100,7 @@ pub fn shrink(data: &[u8]) -> Result<Vec<u8>> {
         out.resize(out.len().next_multiple_of(STEP), 0);
         out.extend(body);
     }
-    Ok(out)
+    Ok(Small { package: out, tables })
 }
 
 #[cfg(test)]
@@ -117,18 +130,25 @@ mod tests {
 
     #[test]
     fn english_and_the_rules_stay() {
+        // Items lie at such places, so nothing comes between this one and the next.
+        let large = [0; LARGEST_TABLE + STEP];
         let all: Vec<(&str, &[u8])> = vec![
             ("icudt72l/de.res", b"German"),
             ("icudt72l/en.res", b"English"),
-            ("icudt72l/gb18030.cnv", b"table"),
+            ("icudt72l/gb18030.cnv", &large),
+            ("icudt72l/ibm-5347_P100-1998.cnv", b"Cyrillic"),
             ("icudt72l/curr/ja.res", b"yen"),
             ("icudt72l/curr/supplementalData.res", b"rules"),
             ("icudt72l/root.res", b"all of them"),
             ("icudt72l/uprops.icu", b"properties of characters"),
         ];
         let small = shrink(&package(&all)).unwrap();
-        let left = [all[1], all[4], all[5], all[6]];
-        assert!(small == package(&left), "the package is another one than one that was made of these items");
-        assert!(shrink(&small[..40]).is_err() && shrink(b"no package").is_err());
+        let left = [all[1], all[3], all[5], all[6], all[7]];
+        assert!(
+            small.package == package(&left),
+            "the package is another one than one that was made of these items"
+        );
+        assert!(small.tables == [("gb18030.cnv".to_owned(), large.to_vec())]);
+        assert!(shrink(&small.package[..40]).is_err() && shrink(b"no package").is_err());
     }
 }
