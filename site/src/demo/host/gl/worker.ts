@@ -3,6 +3,7 @@
  * its messages only at the end of a frame. In between it waits for the next block in shared memory.
  */
 
+import type { Here } from "../hired.ts";
 import { NoWebGl, Painter } from "./painter.ts";
 import type { FromPainter, ToPainter } from "./shared.ts";
 
@@ -34,3 +35,4 @@ self.onmessage = ({ data }: MessageEvent<ToPainter>) => {
   }
   data.port.onmessage = ({ data: block }: MessageEvent<number>) => draw(block);
 };
+self.postMessage({ type: "here" } satisfies Here);

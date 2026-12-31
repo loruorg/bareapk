@@ -1,5 +1,6 @@
 /** The worker that has the canvas. It never waits, because a canvas shows its picture only when its worker has nothing to do. */
 
+import type { Here } from "./hired.ts";
 import { wholeOf } from "./memory.ts";
 import { type Painter, painterFor } from "./painter.ts";
 import { buffer, FRESH, place, screenWords, VERSION } from "./screen.ts";
@@ -134,3 +135,4 @@ self.onmessage = ({ data }: MessageEvent<ToScreen>) => {
       return;
   }
 };
+self.postMessage({ type: "here" } satisfies Here);

@@ -21,7 +21,7 @@ export interface LabOptions {
   /** More words for the command line of Chromium, such as those for the graphics card. */
   readonly words?: readonly string[];
   readonly size?: { width: number; height: number };
-  /** Changes what the server says for a file, for example to be late. True when it has answered. */
+  /** Changes what the server says for a file or a script, for example to be late. True when it has answered. */
   readonly answer?: (path: string, reply: ServerResponse) => boolean;
 }
 
@@ -91,8 +91,8 @@ export async function openLab(options: LabOptions): Promise<Lab> {
   const { server, url } = await serverOf(new URL("../src/demo", import.meta.url).pathname, kind, (request, reply) => {
     const path = request.url ?? "/";
     if (path === "/") return send(reply, "text/html", Buffer.from(page));
-    if (!path.startsWith("/demo/")) return false;
     if (options.answer?.(path, reply)) return true;
+    if (!path.startsWith("/demo/")) return false;
     const name = decodeURIComponent(path.slice("/demo/".length));
     const file = join(folder, name);
     if (name.includes("..") || !existsSync(file)) {
