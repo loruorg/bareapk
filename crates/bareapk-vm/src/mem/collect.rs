@@ -285,7 +285,9 @@ impl Vm {
         if let Some(maker) = &self.maker {
             maker.objects(self).into_iter().for_each(|o| m.mark(o));
         }
-        if !self.maker.as_ref().is_some_and(|m| m.ignores_stack.load(Relaxed)) {
+        if self.maker.as_ref().is_some_and(|m| m.ignores_stack.load(Relaxed)) {
+            env.fresh.clear();
+        } else {
             m.scan_thread(env);
         }
         others.iter().for_each(|t| m.scan_thread(t));

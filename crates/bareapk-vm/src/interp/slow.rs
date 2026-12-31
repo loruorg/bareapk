@@ -335,6 +335,8 @@ impl Env {
 
     pub(crate) fn dynamic_of(&self, insn: &Insn, args: &[u32]) -> Result<u64, Thrown> {
         let from = self.current_class();
+        // It boxes values, and makes lists of them.
+        let _scope = self.fresh.begin(true);
         match insn.code {
             0xfa | 0xfb => self.invoke_polymorphic(from, insn.index, insn.proto, args),
             0xfc | 0xfd => self.invoke_custom(from, insn.index, args),

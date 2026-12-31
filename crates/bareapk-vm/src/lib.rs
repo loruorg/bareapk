@@ -14,6 +14,7 @@ pub mod compiled;
 mod debug;
 mod env;
 mod exception;
+mod fresh;
 mod hash;
 mod hostmem;
 mod hprof;

@@ -56,6 +56,7 @@ impl NativeCode {
             // SAFETY: `data` is the `F` of this code, and the interpreter passes `ins` words.
             let (f, args) =
                 unsafe { (&*data.cast::<F>(), std::slice::from_raw_parts(args, method.ins.into())) };
+            let _scope = env.fresh.begin(true);
             f(env, method, args).unwrap_or(0)
         }
         let data = Box::into_raw(Box::new(f)).cast_const().cast();
@@ -240,6 +241,7 @@ macro_rules! into_native {
                 {
                     // SAFETY: `data` is the `F` of this code.
                     let f = unsafe { &*data.cast::<F>() };
+                    let _scope = env.fresh.begin(true);
                     let mut at = args;
                     $(
                         let wide = matches!($a::LETTER, b'J' | b'D');
