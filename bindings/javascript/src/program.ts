@@ -20,5 +20,5 @@ export const findProgram = (): string => bundledProgram() ?? file;
 
 /** What to do on a computer without the program. */
 export const ADVICE =
-  `npm has no program for ${platform}-${arch}. ` +
+  `There is no program for ${platform}-${arch}. ` +
   "Get it with `pip install bareapk` or as a download from https://bareapk.com/docs/install";

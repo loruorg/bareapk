@@ -87,5 +87,5 @@ test("the command of a computer without a program does not look for itself on th
   const command = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
   const { status, stderr } = spawnSync(process.execPath, [command, "--version"], { encoding: "utf8", timeout: 20_000 });
   assert.equal(status, 1);
-  assert.match(stderr, /npm has no program for .*pip install bareapk.*bareapk\.com/);
+  assert.match(stderr, /no program for .*pip install bareapk.*bareapk\.com/);
 });
