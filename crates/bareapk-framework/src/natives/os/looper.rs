@@ -4,7 +4,7 @@
 //! the session, such as input and the display, hands its work to a thread with [`Looper::post`].
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -66,26 +66,31 @@ enum Watch {
     Guest(GuestWatch),
 }
 
-/// A descriptor of a Java listener: its events, and those that it wants.
-type ForJava = (Fd, i32, i32);
+/// A descriptor of a Java listener: its events, those that it wants, and the number of the watch.
+type ForJava = (Fd, i32, i32, u64);
 
 /// What a poll has found.
 pub(crate) struct Found {
-    /// Descriptors with their events and who watches them.
-    ready: Vec<(Fd, i32, Watch)>,
+    /// Descriptors with their events, who watches them, and the number of the watch.
+    ready: Vec<(Fd, i32, Watch, u64)>,
     pub woken: bool,
 }
 
 pub(crate) struct Looper {
     os: Arc<Os>,
-    epoll: Fd,
+    /// The set of descriptors that wake the thread.
+    epoll: AtomicI32,
+    /// The set has a descriptor that nobody can take out of it: it was closed while a copy of it is still open.
+    stale: AtomicBool,
     wake: Fd,
     /// Set when the wake descriptor has a value, so that many wakes cost one write.
     awake: AtomicBool,
     polling: AtomicBool,
     /// When the thread began to wait and when it will go on by itself, or None while it runs.
     asleep: Mutex<Option<(Instant, Option<Instant>)>>,
-    watched: Mutex<HashMap<Fd, Watch>>,
+    /// Each watch has a number of its own, because a descriptor can come again for another file.
+    watched: Mutex<HashMap<Fd, (Watch, u64)>>,
+    last: AtomicU64,
     posts: Mutex<VecDeque<Work>>,
     /// Descriptors without a function that were ready together with others. Polls of guest code return them one by one.
     pub answers: Mutex<VecDeque<(Fd, i32, GuestWatch)>>,
@@ -106,19 +111,41 @@ pub(crate) fn main(vm: &Vm) -> Option<Arc<Looper>> {
     vm.extension::<Loopers>().main.get().cloned()
 }
 
+/// An `epoll` set with the descriptor that wakes the thread.
+fn new_set(os: &Os, wake: Fd) -> Result<Fd, Errno> {
+    let epoll = os.epoll_create(EPOLL_CLOEXEC)?;
+    os.epoll_ctl(epoll, EPOLL_CTL_ADD, wake, EpollEvent { events: POLL_IN, data: wake as u64 })?;
+    Ok(epoll)
+}
+
+/// What the kernel shall look for.
+fn event_for(fd: Fd, events: i32) -> EpollEvent {
+    let bit = |on: i32, bit: u32| if events & on != 0 { bit } else { 0 };
+    EpollEvent { events: bit(INPUT, POLL_IN) | bit(OUTPUT, POLL_OUT), data: fd as u64 }
+}
+
+impl Watch {
+    fn events(&self) -> i32 {
+        match self {
+            Self::Java(events) => *events,
+            Self::Guest(watch) => watch.events,
+        }
+    }
+}
+
 impl Looper {
     fn new(os: &Arc<Os>) -> Result<Self, Errno> {
-        let epoll = os.epoll_create(EPOLL_CLOEXEC)?;
         let wake = os.eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)?;
-        os.epoll_ctl(epoll, EPOLL_CTL_ADD, wake, EpollEvent { events: POLL_IN, data: wake as u64 })?;
         Ok(Self {
             os: os.clone(),
-            epoll,
+            epoll: AtomicI32::new(new_set(os, wake)?),
+            stale: AtomicBool::new(false),
             wake,
             awake: AtomicBool::new(false),
             polling: AtomicBool::new(false),
             asleep: Mutex::default(),
             watched: Mutex::default(),
+            last: AtomicU64::new(0),
             posts: Mutex::default(),
             answers: Mutex::default(),
         })
@@ -194,29 +221,54 @@ impl Looper {
 
     fn add(&self, fd: Fd, events: i32, watch: Watch) -> Result<(), Errno> {
         let mut watched = self.watched.lock();
-        let bit = |on: i32, bit: u32| if events & on != 0 { bit } else { 0 };
-        let event = EpollEvent { events: bit(INPUT, POLL_IN) | bit(OUTPUT, POLL_OUT), data: fd as u64 };
+        let (epoll, event) = (self.epoll.load(Ordering::Relaxed), event_for(fd, events));
         let operation = if watched.contains_key(&fd) { EPOLL_CTL_MOD } else { EPOLL_CTL_ADD };
-        match self.os.epoll_ctl(self.epoll, operation, fd, event) {
+        match self.os.epoll_ctl(epoll, operation, fd, event) {
             // The app has closed the descriptor and got its number again for another file.
-            Err(Errno::ENOENT) => self.os.epoll_ctl(self.epoll, EPOLL_CTL_ADD, fd, event)?,
+            Err(Errno::ENOENT) => {
+                self.os.epoll_ctl(epoll, EPOLL_CTL_ADD, fd, event)?;
+                self.stale.store(true, Ordering::Relaxed);
+            }
             other => other?,
         }
-        watched.insert(fd, watch);
+        watched.insert(fd, (watch, self.last.fetch_add(1, Ordering::Relaxed) + 1));
         Ok(())
     }
 
     /// Ends the watch of a descriptor. False when there was none.
     pub fn forget(&self, fd: Fd) -> Result<bool, Errno> {
-        let known = self.watched.lock().remove(&fd).is_some();
-        if known {
-            // A closed descriptor has left the set by itself.
-            match self.os.epoll_ctl(self.epoll, EPOLL_CTL_DEL, fd, EpollEvent::default()) {
-                Ok(()) | Err(Errno::EBADF | Errno::ENOENT) => {}
-                Err(e) => return Err(e),
-            }
+        self.forget_if(fd, |_| true)
+    }
+
+    /// Ends the watch of a descriptor if it is the one that `fits`, by its number.
+    fn forget_if(&self, fd: Fd, fits: impl FnOnce(u64) -> bool) -> Result<bool, Errno> {
+        let mut watched = self.watched.lock();
+        if !watched.get(&fd).is_some_and(|(_, number)| fits(*number)) {
+            return Ok(false);
         }
-        Ok(known)
+        watched.remove(&fd);
+        let epoll = self.epoll.load(Ordering::Relaxed);
+        match self.os.epoll_ctl(epoll, EPOLL_CTL_DEL, fd, EpollEvent::default()) {
+            Ok(()) => Ok(true),
+            // It is closed already. If a copy of it is open, the set still wakes the thread for it.
+            Err(Errno::EBADF | Errno::ENOENT) => {
+                self.stale.store(true, Ordering::Relaxed);
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Makes a new set out of what is watched now. Only the thread of the looper does this, before it waits.
+    fn renew(&self) {
+        let watched = self.watched.lock();
+        // Without a new set the old one still works, and wakes the thread too often.
+        let Ok(new) = new_set(&self.os, self.wake) else { return };
+        for (fd, (watch, _)) in &*watched {
+            // A closed descriptor has nothing more to tell.
+            let _ = self.os.epoll_ctl(new, EPOLL_CTL_ADD, *fd, event_for(*fd, watch.events()));
+        }
+        let _ = self.os.close(self.epoll.swap(new, Ordering::Relaxed));
     }
 
     /// Sleeps until something is ready. `None` as the time waits without an end. `blocking` runs the wait itself.
@@ -225,6 +277,10 @@ impl Looper {
         timeout: Option<Duration>,
         blocking: impl FnOnce(&mut dyn FnMut() -> usize) -> usize,
     ) -> Found {
+        if self.stale.swap(false, Ordering::Relaxed) {
+            self.renew();
+        }
+        let epoll = self.epoll.load(Ordering::Relaxed);
         let timeout = if self.posts.lock().is_empty() { timeout } else { Some(Duration::ZERO) };
         let mut events = [EpollEvent::default(); 16];
         self.polling.store(true, Ordering::Relaxed);
@@ -233,11 +289,11 @@ impl Looper {
         // An interruption is like a wake: the caller looks at its messages and comes back.
         let count = blocking(&mut || {
             let first = timeout.map_or(LONG, |timeout| timeout.min(LONG));
-            match self.os.epoll_wait(self.epoll, &mut events, Some(first)) {
+            match self.os.epoll_wait(epoll, &mut events, Some(first)) {
                 Ok(0) if timeout != Some(first) => {
                     quiet::tidy_thread();
                     let rest = timeout.map(|timeout| timeout - first);
-                    self.os.epoll_wait(self.epoll, &mut events, rest).unwrap_or(0)
+                    self.os.epoll_wait(epoll, &mut events, rest).unwrap_or(0)
                 }
                 count => count.unwrap_or(0),
             }
@@ -258,8 +314,8 @@ impl Looper {
             let bit = |on: u32, bit: i32| if event.events & on != 0 { bit } else { 0 };
             let seen =
                 bit(POLL_IN, INPUT) | bit(POLL_OUT, OUTPUT) | bit(POLL_ERR, ERROR) | bit(POLL_HUP, HANG_UP);
-            if let Some(watch) = self.watched.lock().get(&fd) {
-                found.ready.push((fd, seen, *watch));
+            if let Some((watch, number)) = self.watched.lock().get(&fd) {
+                found.ready.push((fd, seen, *watch, *number));
             }
         }
         found
@@ -273,27 +329,21 @@ impl Looper {
         mut call: impl FnMut(GuestCall) -> Result<u64, E>,
     ) -> Result<(Vec<ForJava>, bool), E> {
         let (mut java, mut called) = (Vec::new(), false);
-        for (fd, seen, watch) in found.ready {
+        for (fd, seen, watch, number) in found.ready {
             match watch {
-                Watch::Java(wanted) => java.push((fd, seen, wanted)),
+                Watch::Java(wanted) => java.push((fd, seen, wanted, number)),
                 Watch::Guest(w) if w.function == 0 => self.answers.lock().push_back((fd, seen, w)),
                 Watch::Guest(w) => {
                     called = true;
                     let arguments = vec![(fd as u64).into(), (seen as u64).into(), w.data.into()];
                     // Zero means that it wants no more calls, unless it has made a new watch itself.
-                    if call(GuestCall { function: w.function, arguments, after: None })? as i32 == 0
-                        && self.is_watched_by(fd, w)
-                    {
-                        let _ = self.forget(fd);
+                    if call(GuestCall { function: w.function, arguments, after: None })? as i32 == 0 {
+                        let _ = self.forget_if(fd, |now| now == number);
                     }
                 }
             }
         }
         Ok((java, called))
-    }
-
-    fn is_watched_by(&self, fd: Fd, watch: GuestWatch) -> bool {
-        matches!(self.watched.lock().get(&fd), Some(Watch::Guest(w)) if *w == watch)
     }
 
     /// Waits once, then runs what is due. `queue` gets the events of descriptors.
@@ -303,12 +353,14 @@ impl Looper {
         let (java, _) = self.dispatch(found, |call| run_call(env, call))?;
         // Only polls of guest code want them.
         self.answers.lock().clear();
-        for (fd, seen, before) in java {
+        for (fd, seen, before, number) in java {
             // Java has one bit for both kinds of an end.
             let seen = if seen & HANG_UP != 0 { seen & !HANG_UP | ERROR } else { seen };
             let wanted: i32 = env.call(queue, "dispatchEvents", "(II)I", (fd, seen))?;
-            if wanted != before {
-                // The app may have closed the descriptor in its listener.
+            // The app may have closed the descriptor in its listener, and may watch a new one with its number.
+            if wanted == 0 {
+                let _ = self.forget_if(fd, |now| now == number);
+            } else if wanted != before {
                 let _ = self.watch(fd, wanted);
             }
         }
@@ -335,7 +387,7 @@ fn run_call(env: &Env, call: GuestCall) -> Result<u64, Thrown> {
 
 impl Drop for Looper {
     fn drop(&mut self) {
-        for fd in [self.epoll, self.wake] {
+        for fd in [self.epoll.load(Ordering::Relaxed), self.wake] {
             // Nobody else knows these descriptors.
             let _ = self.os.close(fd);
         }
@@ -386,6 +438,32 @@ mod tests {
     use bareapk_os::OsConfig;
 
     use super::*;
+
+    #[test]
+    fn a_closed_descriptor_wakes_nobody() {
+        const SHORT: Duration = Duration::from_millis(50);
+        let os = Os::new(OsConfig::default()).unwrap();
+        let looper = Looper::new(&os).unwrap();
+        let (first, end) = os.pipe2(0).unwrap();
+        // With this copy the kernel goes on to look at the first pipe after its descriptor is closed.
+        let copy = os.dup(first).unwrap();
+        looper.watch(first, INPUT).unwrap();
+        os.write(end, b"x").unwrap();
+        let found = looper.wait(Some(Duration::from_secs(5)), |wait| wait());
+        let [(fd, seen, _, number)] = found.ready[..] else { panic!("{} descriptors", found.ready.len()) };
+        assert_eq!((fd, seen), (first, INPUT));
+
+        os.close(first).unwrap();
+        let (second, _) = os.pipe2(0).unwrap();
+        assert_eq!(second, first, "a new descriptor has the lowest free number");
+        looper.watch(second, INPUT).unwrap();
+        assert!(!looper.forget_if(second, |now| now == number).unwrap(), "that is the watch of another file");
+        let start = Instant::now();
+        assert!(looper.wait(Some(SHORT), |wait| wait()).ready.is_empty());
+        assert!(start.elapsed() >= SHORT, "it did not sleep");
+        assert!(looper.forget(second).unwrap());
+        os.close(copy).unwrap();
+    }
 
     #[test]
     fn no_wake_is_lost() {
