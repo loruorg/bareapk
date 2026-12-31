@@ -117,10 +117,12 @@ fn a_shader_can_run_for_each_sample() {
 
 /// Shapes that stand upright, one behind the other, as user interfaces draw them.
 fn layers(app: &mut App, end: &str) -> Vec<u8> {
-    let vertex = "#version 320 es\nin vec4 at; out vec2 uv; void main() { uv = at.xy * 0.5 + 0.5; gl_Position = at; }";
+    let vertex =
+        "#version 320 es\nin vec4 at; out vec2 uv; void main() { uv = at.xy * 0.5 + 0.5; gl_Position = at; }";
     let head = format!("{HEAD}in vec2 uv; uniform vec4 paint; uniform sampler2D map; out vec4 color;");
     let plain = app.program(vertex, &format!("{head} void main() {{ color = paint; {end} }}"));
-    let textured = app.program(vertex, &format!("{head} void main() {{ color = texture(map, uv) * paint; {end} }}"));
+    let textured =
+        app.program(vertex, &format!("{head} void main() {{ color = texture(map, uv) * paint; {end} }}"));
     let texture = app.object("glGenTextures");
     gl!(app, glBindTexture(TEXTURE_2D, texture));
     let texels: Vec<u8> = (0..16u8).flat_map(|i| [i * 16, 255 - i * 9, 77, 200 + i]).collect();
@@ -128,15 +130,16 @@ fn layers(app: &mut App, end: &str) -> Vec<u8> {
     gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR));
     let frame = picture(app);
     app.clear([0.1, 0.2, 0.3, 1.0]);
-    let shape = |app: &mut App, program: u32, color: [f32; 4], [x, y, right, top]: [f32; 4], lean: f32, z: f32| {
-        gl!(app, glUseProgram(program));
-        let paint = app.uniform(program, "paint");
-        gl!(app, glUniform4f(paint, color[0], color[1], color[2], color[3]));
-        let at = app.attribute(program, "at");
-        app.floats(at, 3, &[x, y, z, right, y + lean, z, x + lean, top, z, right + lean, top, z]);
-        gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
-        gl!(app, glDepthFunc(LESS));
-    };
+    let shape =
+        |app: &mut App, program: u32, color: [f32; 4], [x, y, right, top]: [f32; 4], lean: f32, z: f32| {
+            gl!(app, glUseProgram(program));
+            let paint = app.uniform(program, "paint");
+            gl!(app, glUniform4f(paint, color[0], color[1], color[2], color[3]));
+            let at = app.attribute(program, "at");
+            app.floats(at, 3, &[x, y, z, right, y + lean, z, x + lean, top, z, right + lean, top, z]);
+            gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+            gl!(app, glDepthFunc(LESS));
+        };
     gl!(app, glEnable(DEPTH_TEST));
     gl!(app, glDepthFunc(ALWAYS));
     gl!(app, glEnable(BLEND));
@@ -158,7 +161,8 @@ fn whole_groups_are_those_of_the_shader() {
         let short = layers(app, "");
         let long = layers(app, "gl_SampleMask[0] = 15;");
         // Colors of 8 bits are rounded after each step, and the shader rounds only at the end.
-        let far = short.iter().zip(&long).position(|(a, b)| a.abs_diff(*b) > 2).map(|i| (i / 4 % 64, i / 256));
+        let far =
+            short.iter().zip(&long).position(|(a, b)| a.abs_diff(*b) > 2).map(|i| (i / 4 % 64, i / 256));
         assert_eq!(far, None, "{}: the pictures differ first at this pixel", app.name);
         let colors = short.as_chunks::<4>().0.iter().collect::<std::collections::HashSet<_>>().len();
         assert!(colors > 100, "{}: only {colors} colors", app.name);

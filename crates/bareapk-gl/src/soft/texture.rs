@@ -296,7 +296,8 @@ fn halve_bytes<const N: usize>(from: &Level, to: &Level, bytes: &mut [u8]) {
             let own = &mut new[to.layer * z + to.row * y..][..len];
             let pairs = row(2 * y).zip(row(2 * y + 1));
             for (to, (a, b)) in own.as_chunks_mut::<N>().0.iter_mut().zip(pairs) {
-                let sum = |c: usize| [a[c], a[c + N], b[c], b[c + N]].iter().map(|v| u16::from(*v)).sum::<u16>();
+                let sum =
+                    |c: usize| [a[c], a[c + N], b[c], b[c + N]].iter().map(|v| u16::from(*v)).sum::<u16>();
                 *to = std::array::from_fn(|c| ((sum(c) + 2) >> 2) as u8);
             }
         }

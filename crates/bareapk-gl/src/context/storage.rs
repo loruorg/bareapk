@@ -310,9 +310,8 @@ impl Context {
         let base = internal.map_or(Base::Rgba, |i| i.base);
         let mut state = state;
         let has_depth = matches!(base, Base::Depth | Base::DepthStencil) && !own.read_stencil;
-        let is_float = internal.is_some_and(|i| {
-            matches!(i.name, crate::gl::DEPTH_COMPONENT32F | crate::gl::DEPTH32F_STENCIL8)
-        });
+        let is_float = internal
+            .is_some_and(|i| matches!(i.name, crate::gl::DEPTH_COMPONENT32F | crate::gl::DEPTH32F_STENCIL8));
         if has_depth && !is_float {
             // Depths of 24 bits are floats here, but their border has the limits of the app's format.
             state.border = state.border.map(|v| f32::from_bits(v).clamp(0.0, 1.0).to_bits());

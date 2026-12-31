@@ -49,9 +49,7 @@ impl Context {
         let region =
             Region { level: image.level, at: [0, 0, slice.unwrap_or(0)], size: [width, height, depth] };
         let known = all.iter_mut().find(|s| {
-            Arc::ptr_eq(&s.texture, texture)
-                && s.region == region
-                && s.copy.description().format == format
+            Arc::ptr_eq(&s.texture, texture) && s.region == region && s.copy.description().format == format
         });
         let copy = match known {
             Some(known) => {

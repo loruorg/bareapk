@@ -88,7 +88,9 @@ impl Fill {
         let format = self.surface.format;
         if self.fresh {
             let start = self.surface.sample(area.x, area.y, 0) as usize;
-            let end = start + self.surface.row * (area.height - 1) as usize + self.surface.pixel * area.width as usize;
+            let end = start
+                + self.surface.row * (area.height - 1) as usize
+                + self.surface.pixel * area.width as usize;
             // Without this, every page is a fault of its own.
             let page = bareapk_mem::page_size();
             let (first, last) = (start & !(page - 1), end.next_multiple_of(page));

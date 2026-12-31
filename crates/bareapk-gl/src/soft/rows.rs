@@ -184,8 +184,15 @@ impl<'a> Rows<'a> {
         };
         // Depths of 16 bits have a rounding of their own.
         let has_floats = depth.is_none_or(|(s, ..)| s.format != Format::Depth16);
-        (paint.takes_bytes() && has_floats)
-            .then_some(Self { plain, sight, paint, mix, depth, parts, varyings })
+        (paint.takes_bytes() && has_floats).then_some(Self {
+            plain,
+            sight,
+            paint,
+            mix,
+            depth,
+            parts,
+            varyings,
+        })
     }
 
     /// The plane of an input, divided by the distance, which is the same in the whole shape.
