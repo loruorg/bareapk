@@ -266,10 +266,10 @@ impl Keeper {
     }
 
     /// True if a new file for the app pays, because it saves the sessions after this one more work than it costs.
-    pub fn has_news(&self, vm: &Vm) -> bool {
+    pub fn has_news(&self, env: &Env) -> bool {
         /// So many sessions pay for the file.
         const SESSIONS: usize = 20;
-        let work = |is_often: bool| if is_often { BETTER as usize } else { 1 };
+        let (vm, work) = (env.vm(), |is_often: bool| if is_often { BETTER as usize } else { 1 });
         let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
         let often: HashSet<u32> = vm.seen_ahead(Part::App).into_iter().map(|(number, _)| number).collect();
         let saved = |(n, _): (&u32, _)| {
@@ -277,44 +277,48 @@ impl Keeper {
             let is_there = known.contains(n) && (often.contains(n) || !is_often);
             if is_there { 0 } else { work(is_often) }
         };
-        let saves: usize = self.worth_code(vm).iter().filter(|(_, m)| vm.can_have_code_ahead(m)).map(saved).sum();
+        let saves: usize = self.worth_code(env).iter().filter(|(_, m)| vm.can_have_code_ahead(m)).map(saved).sum();
         let costs = saves + known.iter().map(|n| work(often.contains(n))).sum::<usize>();
         saves >= LEAST as usize && saves * SESSIONS >= costs
     }
 
     /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
     /// for [`make_kept`](crate::ahead::make_kept).
-    pub fn notes(&self, vm: &Vm) -> String {
-        self.write_notes(vm, lock(&self.work.made).clone())
+    pub fn notes(&self, env: &Env) -> String {
+        self.write_notes(env, lock(&self.work.made).clone())
     }
 
     /// The same with the methods that the interpreter has noted several times. Most code of the start of an app ends before the
     /// compiler would pay, but costs nothing when a file has it.
-    pub fn notes_of_start(&self, vm: &Vm) -> String {
-        self.write_notes(vm, self.worth_code(vm))
+    pub fn notes_of_start(&self, env: &Env) -> String {
+        self.write_notes(env, self.worth_code(env))
     }
 
     /// The methods that have code from this session, those that the interpreter has noted several times, and in the first
     /// session of an app those that it has run several times. A method that runs rarely is slow in the interpreter too, because
     /// nothing of it is in the caches of the processor, and the way there from machine code is long.
-    fn worth_code(&self, vm: &Vm) -> BTreeMap<u32, &'static Method> {
+    fn worth_code(&self, env: &Env) -> BTreeMap<u32, &'static Method> {
         /// The interpreter notes a method about each 3 us, so this one has run for some microseconds.
         const TIMES: u32 = 3;
         /// Methods that run only once or twice, such as class initializers, are many and large.
         const RUNS: u32 = 3;
         let mut methods = lock(&self.work.made).clone();
-        let noted = vm.noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
+        // Each of the two looks through all methods, and a collection can come between.
+        let noted = env.vm().noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
         methods.extend(noted.map(|(m, _)| (m.number(), m)));
-        methods.extend(vm.ran_methods(RUNS).into_iter().map(|m| (m.number(), m)));
+        env.safepoint();
+        methods.extend(env.vm().ran_methods(RUNS).into_iter().map(|m| (m.number(), m)));
+        env.safepoint();
         methods
     }
 
-    fn write_notes(&self, vm: &Vm, mut methods: BTreeMap<u32, &'static Method>) -> String {
+    fn write_notes(&self, env: &Env, mut methods: BTreeMap<u32, &'static Method>) -> String {
+        let vm = env.vm();
         methods.extend(vm.methods_ahead(Part::App).into_iter().map(|m| (m.number(), m)));
         let mut seen = self.work.shared.all_seen();
         for (method, calls) in vm.seen_ahead(Part::App) {
             seen.entry(method).or_insert_with(|| Arc::new(calls.into_iter().collect()));
         }
-        profile::write(vm, &methods.into_values().collect::<Vec<_>>(), &seen)
+        profile::write(env, &methods.into_values().collect::<Vec<_>>(), &seen)
     }
 }
