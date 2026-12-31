@@ -22,6 +22,9 @@
   --flesh: #ffa9ba;
   --skin: #0b3b2e;
   --pith: #fff6f3;
+  /* The color of the app in the picture of the start page, and its text. */
+  --app: #e1f5fe;
+  --app-ink: #01395e;
   --ground: light-dark(var(--flesh), #082a21);
   --ink: light-dark(var(--skin), #ffb8c6);
   --ground-2: light-dark(var(--skin), var(--flesh));
@@ -119,6 +122,54 @@ pre {
   .button:hover {
     transform: translateY(-2px);
   }
+}
+.text h1 {
+  margin-bottom: 1.75rem;
+  font-size: clamp(2.5rem, 5vw, 3.75rem);
+}
+.text h2 {
+  margin: 3.25rem 0 1rem;
+  font-size: 1.85rem;
+}
+.text h3 {
+  margin: 2rem 0 0.75rem;
+  font-size: 1.3rem;
+}
+.text :is(p, ul, ol, table, pre) {
+  margin-bottom: 1.15rem;
+}
+.text :is(ul, ol) {
+  padding-left: 1.3rem;
+}
+.text li {
+  margin-bottom: 0.4rem;
+}
+.text table {
+  display: block;
+  overflow-x: auto;
+  border-spacing: 0;
+  font-size: 1.0625rem;
+  line-height: 1.45;
+}
+.text :is(th, td) {
+  padding: 0.5rem 1.5rem 0.5rem 0;
+  text-align: left;
+  vertical-align: top;
+}
+.text th {
+  font-weight: 700;
+}
+.text :not(pre) > code {
+  font-weight: 550;
+}
+.text pre {
+  overflow-x: auto;
+  padding: 1.25rem 1.4rem;
+  border-radius: 1.1rem;
+  background: var(--code) !important;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  tab-size: 4;
 }
 .skip {
   position: absolute;

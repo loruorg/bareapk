@@ -1,13 +1,97 @@
 # BareAPK
 
-Runs Android apps as normal programs on macOS, Windows and Linux. No emulator, no virtual machine, no phone to boot. Pure Rust.
+BareAPK opens an Android app as a normal program on macOS, Windows and Linux. There is no emulator, no virtual machine and no phone to boot.
 
-Website: [bareapk.com](https://bareapk.com)
+<img src="docs/images/pipes.png" width="300" alt="The puzzle game Pipes from F-Droid in BareAPK, with a level that is almost solved">
 
-This repository is new. The runtime is being built and there is no release yet.
-[docs/architecture.md](docs/architecture.md) explains the design.
+The unchanged framework of Android 14 runs on a runtime written in Rust. Each app is one process with its own data folder.
+
+Website and documentation: [bareapk.com](https://bareapk.com)
+
+## Install
+
+```sh
+npm install -g bareapk
+```
+
+`pip install bareapk` and `cargo install --locked bareapk` give you the same program. The [releases](https://github.com/loruorg/bareapk/releases)
+have it as a download for macOS, Windows and Linux, each for x86-64 and arm64.
+
+## Open your first app
+
+```sh
+bareapk setup
+curl -LO https://f-droid.org/repo/com.sidhant.pipes_22.apk
+bareapk run com.sidhant.pipes_22.apk
+```
+
+`setup` downloads about 700 MB of Android files from Google, once, after you accept Google's license. BareAPK keeps about 230 MB of them.
+
+## Use apps from a program
+
+```js
+import { Runtime } from "bareapk";
+
+const runtime = new Runtime();
+const app = await runtime.start("notes.apk");
+await app.tap("text=New note");
+await app.typeText("Buy guavas");
+const png = await app.screenshot();
+await runtime.close();
+```
+
+[The other languages](https://bareapk.com/docs/languages) are Python, Rust, Go, Java, Kotlin, C#, Ruby and C. There is also an
+[HTTP API](https://bareapk.com/docs/http-api), an [MCP server](https://bareapk.com/docs/mcp) for AI clients, and a connection for
+[adb and Android Studio](https://bareapk.com/docs/adb).
+
+## What works
+
+This is version 0.1.0. Its commands and interfaces can still change.
+
+{apps}
+
+Apps can be written in Java or Kotlin, with views or Compose, and can have native code for arm64, 32-bit Arm and x86-64. OpenGL ES works up to version 3.2.
+
+These things do not work:
+
+- Google Play services, and with them Google sign-in, Google Maps and push messages of Firebase
+- Play Integrity, so banking apps and some games refuse to run
+- video with copy protection (DRM)
+- cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
+- Vulkan: apps get OpenGL ES
+- web pages in apps on a computer without Chrome, Chromium, Edge or Brave
+
+[Compatibility](https://bareapk.com/compatibility) lists the tested apps by name and the state of each system.
+
+## Build it
+
+```sh
+git clone https://github.com/loruorg/bareapk
+cd bareapk
+cargo build --release -p bareapk
+```
+
+All code is Rust, and no dependency compiles C. [docs/architecture.md](docs/architecture.md) explains the design, and
+[CONTRIBUTING.md](CONTRIBUTING.md) has the checks that a change must pass.
+
+## Stars
+
+<a href="https://gitdebt.com/loruorg/bareapk?ref=readme">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/loruorg/bareapk/chart.svg?theme=dark&animate=1" />
+    <img alt="Cumulative GitHub stars for loruorg/bareapk over time" src="https://api.gitdebt.com/api/repos/loruorg/bareapk/chart.svg?theme=light&animate=1" />
+  </picture>
+</a>
+
+## Contributors
+
+<a href="https://gitdebt.com/loruorg/bareapk?ref=readme">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/loruorg/bareapk/stats/contributors.svg?theme=dark&animate=1" />
+    <img alt="Everyone who has landed commits in loruorg/bareapk, ranked by commit count" src="https://api.gitdebt.com/api/repos/loruorg/bareapk/stats/contributors.svg?theme=light&animate=1" />
+  </picture>
+</a>
 
 ## License
 
-[Apache-2.0](LICENSE). Android is a trademark of Google LLC. BareAPK is an independent project and has no connection
-with Google.
+[Apache-2.0](LICENSE). Android is a trademark of Google LLC. BareAPK is an independent project and has no connection with Google.

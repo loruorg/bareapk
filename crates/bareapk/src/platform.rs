@@ -1,4 +1,4 @@
-//! Installed Android platforms. The files come from Google, and the user accepts Google's licence for them.
+//! Installed Android platforms. The files come from Google, and the user accepts Google's license for them.
 
 use std::path::PathBuf;
 
@@ -49,7 +49,7 @@ impl Runtime {
 
     /// Downloads a platform from Google (about 700 MB) and installs it (about 230 MB).
     ///
-    /// `accept` gets Google's licence. It returns true when the user has read the text and agrees.
+    /// `accept` gets Google's license. It returns true when the user has read the text and agrees.
     pub fn install_platform(
         &self,
         api: u32,
@@ -102,7 +102,7 @@ impl Runtime {
             Failure::new(FailureKind::NotFound, text)
         })?;
         if !accept(package.license()) {
-            return Err(Failure::new(FailureKind::Ended, "the licence was not accepted"));
+            return Err(Failure::new(FailureKind::Ended, "the license was not accepted"));
         }
         let folder = self.data_folder().join("downloads");
         let file = bareapk_image::download(&http, package, &package.license().accept(), &folder, progress)

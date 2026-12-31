@@ -49,7 +49,7 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-/// True when the libraries that an app lacks can be added now: the failure names them, and somebody can accept the licence.
+/// True when the libraries that an app lacks can be added now: the failure names them, and somebody can accept the license.
 pub fn can_add(failure: &Failure, accept_license: bool) -> bool {
     failure.kind == FailureKind::MissingAbi && (accept_license || std::io::stdin().is_terminal())
 }
@@ -67,10 +67,10 @@ pub fn add(runtime: &Runtime, failure: &Failure, accept_license: bool) -> Result
 fn ask(license: &License) -> bool {
     println!("{}\n", license.text);
     if !std::io::stdin().is_terminal() {
-        eprintln!("Nobody can answer here. Read the licence above, then use --accept-license.");
+        eprintln!("Nobody can answer here. Read the license above, then use --accept-license.");
         return false;
     }
-    print!("These files come from Google. Do you accept this licence? [y/N] ");
+    print!("These files come from Google. Do you accept this license? [y/N] ");
     let mut answer = String::new();
     let asked = std::io::stdout().flush().and_then(|()| std::io::stdin().read_line(&mut answer));
     asked.is_ok() && matches!(answer.trim(), "y" | "Y" | "yes")

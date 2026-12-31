@@ -1,0 +1,97 @@
+---
+import { apps, numbers, summary, systems } from "../data/compatibility";
+import { site } from "../data/site";
+import Base from "../layouts/Base.astro";
+
+const mark = (value: boolean | string) =>
+  value === true ? "yes" : value === false ? "no" : value === "none" ? "no script" : "?";
+---
+
+<Base
+  title="Which Android apps work in BareAPK"
+  description="Android apps that BareAPK was tested with, by name, the state on Linux, Windows and macOS, and what does not work."
+  reading
+>
+  <article class="text page">
+    <h1>Compatibility</h1>
+    <p>
+      BareAPK {site.version} is the first release. Its commands and interfaces can still change.
+    </p>
+
+    <h2>Tested apps</h2>
+    <p>{summary}</p>
+    <p>{numbers}</p>
+    <table>
+      <thead>
+        <tr><th>App</th><th class="wide">Version</th><th>Starts</th><th>Script passes</th></tr>
+      </thead>
+      <tbody>
+        {
+          apps.map((app) => (
+            <tr>
+              <td><a href={`https://f-droid.org/packages/${app.id}/`}>{app.name}</a></td>
+              <td class="wide">{app.version}</td>
+              <td>{mark(app.starts)}</td>
+              <td>{mark(app.used)}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+
+    <h2>Systems</h2>
+    <table>
+      <thead>
+        <tr><th>System</th><th>State</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Linux with glibc 2.35 or newer</td><td>{systems.linux}</td></tr>
+        <tr><td>Windows</td><td>{systems.windows}</td></tr>
+        <tr><td>macOS on Apple silicon</td><td>{systems.macos}</td></tr>
+        <tr><td>macOS on Intel</td><td>Every release has a program for it. No app is tested there.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>What an app can use</h2>
+    <p>
+      Apps can be written in Java or Kotlin, with views or Compose. Their native code can be for arm64, 32-bit Arm
+      or x86-64, on every computer that BareAPK runs on. OpenGL ES works up to version 3.2. Sound, video, files, network,
+      notifications, widgets and location work, and your program sets the location.
+    </p>
+
+    <h2>What does not work</h2>
+    <ul>
+      <li>Google Play services are missing. So Google sign-in, Google Maps and push messages of Firebase do not work.</li>
+      <li>Play Integrity says that this is no certified device. Banking apps and some games then refuse to run.</li>
+      <li>Video with copy protection (DRM) does not play.</li>
+      <li>There is no camera. An app that asks for one is told that the device has none.</li>
+      <li>Calls do not work. An SMS fails as on a phone without a SIM card.</li>
+      <li>There are no sensors, and no Bluetooth, NFC or fingerprint reader.</li>
+      <li>Vulkan is missing. Game engines go on with OpenGL ES if the app contains that part.</li>
+      <li>
+        Web pages inside of apps need Chrome, Chromium, Edge or Brave on the computer. Firefox and Safari do not work for
+        this. <a href="/docs/web">Without a browser</a> an app shows simple pages only.
+      </li>
+      <li>Apps with native code for 32-bit x86 only do not start.</li>
+    </ul>
+    <p>
+      BareAPK is no sandbox. Native code of an app runs with the rights of your user, so open only apps that you trust.
+    </p>
+    <p>
+      Does an app not work? <a href={`${site.repo}/issues/new`}>Tell us</a> its name, where you got it, your system and
+      what <code>bareapk run app.apk --log warn</code> prints.
+    </p>
+  </article>
+</Base>
+
+<style>
+  .page {
+    max-width: calc(50rem + 2 * var(--gutter));
+    padding: 2rem var(--gutter) 5rem;
+  }
+  @media (max-width: 40rem) {
+    .wide {
+      display: none;
+    }
+  }
+</style>

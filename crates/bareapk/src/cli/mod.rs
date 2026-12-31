@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod manual;
 mod memory;
 mod setup;
 mod timing;
@@ -51,7 +53,7 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
-        /// Say that you have read Google's licence and accept it.
+        /// Say that you have read Google's license and accept it.
         #[arg(long)]
         accept_license: bool,
     },
@@ -134,7 +136,7 @@ struct Run {
     /// Time zone, for example Europe/Berlin.
     #[arg(long, value_name = "ZONE")]
     time_zone: Option<String>,
-    /// Say that you have read Google's licence and accept it. When the app needs the libraries for another processor type,
+    /// Say that you have read Google's license and accept it. When the app needs the libraries for another processor type,
     /// BareAPK then gets them without a question.
     #[arg(long)]
     accept_license: bool,

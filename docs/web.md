@@ -4,7 +4,7 @@ description: Which browser BareAPK uses for a WebView, what it keeps, and what h
 order: 8
 ---
 
-Many apps show web pages inside of their own screen, in a `WebView`. BareAPK draws simple pages itself: help, licences and
+Many apps show web pages inside of their own screen, in a `WebView`. BareAPK draws simple pages itself: help, licenses and
 other pages from the app that have no script. For all other pages it uses a browser that is installed on your computer:
 
 - Google Chrome
