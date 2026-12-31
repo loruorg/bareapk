@@ -11,7 +11,6 @@ use socket2::{Domain, Protocol, SockRef, Type};
 use super::address::{plain, shown, unspecified};
 use super::door::{self, Door};
 use super::host::{HostSocket, in_progress};
-use super::interfaces::BEHIND_PROXY;
 use super::local::{Endpoint, Flavor, run};
 use super::options::{Options, apply};
 use super::policy::{Route, connect_through};
@@ -150,7 +149,9 @@ struct Outside {
     unreported: bool,
     error: Option<Errno>,
     remote: Option<SocketAddr>,
-    /// The address of the session in the network, where that of the host socket is another one.
+    /// The connection goes through a proxy, and the address of the way there is not one of the guest.
+    is_proxied: bool,
+    /// The address that its target gives to a packet socket.
     own: Option<IpAddr>,
 }
 
@@ -315,10 +316,17 @@ impl InetSocket {
                 o.remote = Some(to);
             }
             Route::Proxy(proxy, target) => {
+                // On Linux, a socket has its own address and port as soon as `connect` has begun, and programs ask for them
+                // while the connection is on its way.
+                let interfaces = os.interfaces();
+                let mut own = interfaces.iter().flat_map(|i| &i.addresses).map(|(ip, _)| *ip);
+                let own = own.find(|ip| !ip.is_loopback()).unwrap_or(Ipv4Addr::LOCALHOST.into());
+                self.ensure_bound(os, own)?;
                 {
                     let mut o = self.outside.lock();
                     o.link = Link::Working;
                     o.remote = Some(to);
+                    o.is_proxied = true;
                 }
                 let (outside, queue, os) = (self.outside.clone(), self.end.queue.clone(), os.me.clone());
                 std::thread::Builder::new().name("proxy".to_owned()).spawn(move || {
@@ -328,7 +336,7 @@ impl InetSocket {
                     });
                     let mut o = outside.lock();
                     match made {
-                        Ok(h) => (o.link, o.own) = (Link::Host(h), Some(BEHIND_PROXY)),
+                        Ok(h) => o.link = Link::Host(h),
                         Err(e) => (o.link, o.error) = (Link::None, Some(e)),
                     }
                     drop(o);
@@ -537,13 +545,17 @@ impl Socket for InetSocket {
     }
 
     fn local_address(&self) -> Result<SockAddr> {
-        let host = if self.tcp { self.host() } else { None };
+        let (is_proxied, own) = {
+            let o = self.outside.lock();
+            (o.is_proxied, o.own)
+        };
+        let host = if self.tcp && !is_proxied { self.host() } else { None };
         let mut at = match (host.and_then(|h| h.socket.local_addr().ok()?.as_socket()), self.end.local()) {
             (Some(a), _) => plain(a),
             (None, Some(SockAddr::Inet(a))) => a,
             _ => return Ok(unspecified(self.domain).into()),
         };
-        if let Some(own) = self.outside.lock().own {
+        if let Some(own) = own {
             at.set_ip(own);
         }
         Ok(shown(at, self.domain).into())

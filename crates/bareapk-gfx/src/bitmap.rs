@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
-use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
+use parking_lot::{ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
 
 use crate::color::{Color, ColorSpace, Xform};
 use crate::gain::GainMap;
@@ -57,7 +57,7 @@ impl ImageInfo {
 }
 
 /// The memory of a bitmap, aligned to 16 bytes.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PixelBuf {
     /// Empty while the pixels rest.
     words: Box<[u128]>,
@@ -69,6 +69,7 @@ pub struct PixelBuf {
 type Origin = Arc<dyn Fn() -> Option<Bitmap> + Send + Sync>;
 
 /// Where the pixels are while they take no memory of their own.
+#[derive(Clone)]
 enum Resting {
     Packed(Box<[u8]>),
     /// They are not there at all.
@@ -158,8 +159,9 @@ pub fn rest_bitmaps() {
     };
     for memory in all {
         *memory.levels.lock() = None;
-        // A lock that is taken means that somebody uses the bitmap.
+        // Whoever draws the bitmap has a lock or the pixels themselves.
         if let Some(mut pixels) = memory.pixels.try_write()
+            && let Some(pixels) = Arc::get_mut(&mut pixels)
             && !memory.lent.load(Ordering::SeqCst)
         {
             let origin = memory.origin.lock().clone();
@@ -171,9 +173,12 @@ pub fn rest_bitmaps() {
 
 /// What all clones of a bitmap share.
 struct Memory {
-    pixels: Arc<RwLock<PixelBuf>>,
+    /// Readers take the buffer out and hold no lock, so nobody waits for them. A change makes a copy when somebody still reads.
+    pixels: Arc<RwLock<Arc<PixelBuf>>>,
     generation: AtomicU32,
-    /// Somebody has the address of the pixels, so they stay where they are.
+    /// How many times guest code has locked the pixels. Meanwhile they stay where they are, and readers get a copy.
+    locks: AtomicU32,
+    /// Guest code had the address once. It can still use it, so the pixels do not rest.
     lent: AtomicBool,
     levels: Mutex<Option<(u32, Arc<Vec<Bitmap>>)>>,
     /// How to make the pixels again, and the generation that they had.
@@ -184,11 +189,12 @@ struct Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        // Without clones nobody can have the address of the pixels or a lock.
+        // Without clones only a reader can still have the pixels.
         if self.scratch
             && let Some(pixels) = Arc::get_mut(&mut self.pixels)
+            && let Some(pixels) = Arc::get_mut(pixels.get_mut())
         {
-            let pixels = std::mem::take(pixels.get_mut());
+            let pixels = std::mem::take(pixels);
             if pixels.resting.is_none() && pixels.len >= WORTH {
                 let mut spare = SPARE.lock();
                 if spare.len() == MOST_SPARE {
@@ -206,8 +212,30 @@ impl std::fmt::Debug for Memory {
     }
 }
 
-pub type PixelsRead = ArcRwLockReadGuard<RawRwLock, PixelBuf>;
-pub type PixelsWrite = ArcRwLockWriteGuard<RawRwLock, PixelBuf>;
+/// Pixels to look at. They stay as they are when somebody changes the bitmap meanwhile.
+#[derive(Debug)]
+pub struct PixelsRead(Arc<PixelBuf>);
+
+impl PixelsRead {
+    pub fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+}
+
+/// The pixels of a bitmap for a change. Others wait for its end, so nobody may wait for another bitmap meanwhile.
+#[derive(Debug)]
+pub struct PixelsWrite(ArcRwLockWriteGuard<RawRwLock, Arc<PixelBuf>>);
+
+impl PixelsWrite {
+    pub fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        // `Bitmap::write` has made sure that nobody else has them, so this copies nothing.
+        Arc::make_mut(&mut self.0).bytes_mut()
+    }
+}
 
 /// A picture in memory. Clones share the pixels, so a display list shows later changes, as in Android.
 #[derive(Clone, Debug)]
@@ -273,8 +301,9 @@ impl Bitmap {
     fn in_memory(info: ImageInfo, pixels: PixelBuf, scratch: bool) -> Bitmap {
         let size = pixels.len;
         let memory = Arc::new(Memory {
-            pixels: Arc::new(RwLock::new(pixels)),
+            pixels: Arc::new(RwLock::new(Arc::new(pixels))),
             generation: AtomicU32::new(0),
+            locks: AtomicU32::new(0),
             lent: AtomicBool::new(false),
             levels: Mutex::default(),
             origin: Mutex::default(),
@@ -347,24 +376,30 @@ impl Bitmap {
         self.memory.generation.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Locks the pixels for reading. Several readers may hold the lock, also on one thread.
+    /// The present pixels. This waits only for somebody who changes them now.
     pub fn read(&self) -> PixelsRead {
-        let pixels = self.memory.pixels.read_arc_recursive();
+        let pixels = self.memory.pixels.read_recursive();
         if pixels.resting.is_none() {
-            return pixels;
+            return self.reader(&pixels);
         }
         drop(pixels);
-        let mut pixels = self.memory.pixels.write_arc();
-        pixels.wake();
-        ArcRwLockWriteGuard::downgrade(pixels)
+        let mut pixels = self.memory.pixels.write();
+        Arc::make_mut(&mut pixels).wake();
+        self.reader(&pixels)
     }
 
-    /// Locks the pixels for writing and counts a change.
+    fn reader(&self, pixels: &Arc<PixelBuf>) -> PixelsRead {
+        // The guest writes to locked pixels when it wants.
+        let is_locked = self.memory.locks.load(Ordering::SeqCst) > 0;
+        PixelsRead(if is_locked { Arc::new(PixelBuf::clone(pixels)) } else { pixels.clone() })
+    }
+
+    /// The pixels for a change, which is counted. Readers of before keep what they have.
     pub fn write(&self) -> PixelsWrite {
-        let mut w = self.memory.pixels.write_arc();
-        w.wake();
+        let mut pixels = self.memory.pixels.write_arc();
+        Arc::make_mut(&mut pixels).wake();
         self.notify_changed();
-        w
+        PixelsWrite(pixels)
     }
 
     /// Says how the present pixels can be made again. Then they need no memory while nobody uses them. A change of the pixels
@@ -373,11 +408,26 @@ impl Bitmap {
         *self.memory.origin.lock() = Some((self.generation(), Arc::new(again)));
     }
 
-    /// The address of the pixels, for guest code that locks them. It stays valid while a clone lives.
-    pub fn address(&self) -> *mut u8 {
+    /// The address of the pixels, for guest code that works on them until [`unlock_pixels`](Self::unlock_pixels). Until then
+    /// they stay there. Guests race with others as on a phone.
+    pub fn lock_pixels(&self) -> *mut u8 {
+        let mut pixels = self.memory.pixels.write();
         self.memory.lent.store(true, Ordering::SeqCst);
-        // The lock is only taken to read the pointer. Guests race with others as on a phone.
-        self.read().words.as_ptr() as *mut u8
+        self.memory.locks.fetch_add(1, Ordering::SeqCst);
+        // Somebody who reads now keeps the old ones. During a lock there are no such readers, so another lock moves nothing.
+        let pixels = Arc::make_mut(&mut pixels);
+        pixels.wake();
+        pixels.words.as_mut_ptr().cast()
+    }
+
+    /// The end of one lock. Guest code can have changed the pixels.
+    pub fn unlock_pixels(&self) {
+        // The number changes only under this lock.
+        let _alone = self.memory.pixels.write();
+        // An end without a lock is only a change.
+        let locks = self.memory.locks.load(Ordering::SeqCst).saturating_sub(1);
+        self.memory.locks.store(locks, Ordering::SeqCst);
+        self.notify_changed();
     }
 
     /// `Bitmap.reconfigure`: another size and format in the same memory. False when it does not fit.
@@ -615,10 +665,11 @@ mod tests {
             Bitmap::new(ImageInfo::rgba(300, 200)).unwrap(),
         );
         [&plain, &lent, &used].into_iter().for_each(half);
-        let address = lent.address();
+        let address = lent.lock_pixels();
+        lent.unlock_pixels();
+        let generation = plain.generation();
         let reader = used.read();
         let before = plain.converted(*plain.info()).unwrap();
-        let generation = plain.generation();
         // Other tests use the list at the same time, so a bitmap of theirs can hold a lock, but none of these.
         rest_bitmaps();
         assert!(packed(&plain).is_some_and(|len| len < 2000), "{:?}", packed(&plain));
@@ -626,7 +677,7 @@ mod tests {
         drop(reader);
         assert_eq!(plain.allocation(), 240_000);
         assert!(plain.same_as(&before) && packed(&plain).is_none());
-        assert_eq!((lent.address(), plain.generation()), (address, generation));
+        assert_eq!((lent.lock_pixels(), plain.generation()), (address, generation));
         rest_bitmaps();
         plain.write().bytes_mut()[0] = 1;
         assert_eq!((plain.read().bytes()[0], plain.read().bytes()[1]), (1, 7));
@@ -639,6 +690,38 @@ mod tests {
         });
         rest_bitmaps();
         assert_eq!(packed(&noise), None);
+    }
+
+    #[test]
+    fn a_reader_keeps_its_pixels() {
+        let b = Bitmap::new(ImageInfo::rgba(4, 1)).unwrap();
+        b.erase(Color::WHITE);
+        let before = b.read();
+        // The same thread changes them, and nobody waits.
+        b.erase(Color::BLACK);
+        assert_eq!((before.bytes()[0], b.read().bytes()[0]), (255, 0));
+        // Without a reader the memory stays the same.
+        drop(before);
+        let place = b.read().bytes().as_ptr();
+        b.erase(Color::WHITE);
+        assert_eq!(b.read().bytes().as_ptr(), place);
+    }
+
+    #[test]
+    fn locked_pixels_stay_in_their_place() {
+        let b = Bitmap::new(ImageInfo::rgba(4, 1)).unwrap();
+        let old = b.read();
+        let place = b.lock_pixels().cast_const();
+        assert_ne!(old.bytes().as_ptr(), place, "who reads already keeps the old ones");
+        let during = b.read();
+        assert_ne!(during.bytes().as_ptr(), place);
+        // Neither a change nor another lock moves them.
+        b.erase(Color::WHITE);
+        assert_eq!(b.lock_pixels().cast_const(), place);
+        assert_eq!((old.bytes()[0], during.bytes()[0]), (0, 0));
+        let generation = b.generation();
+        (0..3).for_each(|_| b.unlock_pixels());
+        assert_eq!((b.generation(), b.read().bytes().as_ptr()), (generation + 3, place));
     }
 
     #[test]

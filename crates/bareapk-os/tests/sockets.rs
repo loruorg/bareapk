@@ -562,6 +562,27 @@ fn a_target_gives_a_packet_socket_its_own_address() {
 }
 
 #[test]
+fn a_connection_through_a_proxy_has_a_port_at_once() {
+    let s = session();
+    let (port, thread) = proxy(ProxyKind::Http);
+    let user = Some(("u".to_owned(), "p".to_owned()));
+    let proxy = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port, user };
+    s.set_network_policy(NetworkPolicy::Proxy(proxy));
+    let ip = s.resolve("hidden.example", AF_INET).unwrap()[0];
+    let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    assert_eq!(s.connect(c, &SockAddr::Inet(SocketAddr::new(ip, 443))), Err(Errno::EINPROGRESS));
+    let own = s.getsockname(c).unwrap();
+    let SockAddr::Inet(a) = &own else { panic!() };
+    assert!(a.port() != 0 && !a.ip().is_unspecified() && !a.ip().is_loopback(), "{a}");
+    let mut p = [PollFd { fd: c, events: POLLOUT as i16, revents: 0 }];
+    assert_eq!(s.poll(&mut p, Some(Duration::from_secs(20))).unwrap(), 1);
+    assert_eq!((p[0].revents as u32, error(&s, c)), (POLLOUT, 0));
+    assert_eq!(s.getsockname(c).unwrap(), own);
+    s.close(c).unwrap();
+    assert_eq!(thread.join().unwrap(), "hidden.example:443");
+}
+
+#[test]
 fn a_proxy_that_is_not_there() {
     let s = session();
     let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();

@@ -12,9 +12,9 @@ use super::Guest;
 #[derive(Default)]
 pub(super) struct Numbers(Mutex<Vec<i64>>);
 
-/// Copies of pixels in the memory of the guest, with the number of their users. The key is the place of the originals.
+/// Copies of pixels in the memory of the guest, with the number of their users. The key is the number of the bitmap.
 #[derive(Default)]
-pub(super) struct Pixels(Mutex<HashMap<usize, (Loan, usize)>>);
+pub(super) struct Pixels(Mutex<HashMap<u64, (Loan, usize)>>);
 
 /// Texts that never change, for functions that return one.
 #[derive(Default)]
@@ -80,26 +80,24 @@ impl Guest {
 
     /// The address at which the guest can work on the pixels. It needs [`take_pixels`](Self::take_pixels) when it is done.
     pub(super) fn lend_pixels(&self, t: &Thread, bitmap: &Bitmap) -> bareapk_os::Result<u64> {
-        let place = bitmap.address();
         if t.abi().is_wide() {
-            return Ok(place as u64);
+            return Ok(bitmap.lock_pixels() as u64);
         }
         let mut all = self.pixels.0.lock();
-        if let Some((copy, users)) = all.get_mut(&place.addr()) {
+        if let Some((copy, users)) = all.get_mut(&bitmap.id()) {
             *users += 1;
             return Ok(copy.address());
         }
         let copy = t.lend(bitmap.read().bytes()[..bitmap.byte_count()].to_vec())?;
         let at = copy.address();
-        all.insert(place.addr(), (copy, 1));
+        all.insert(bitmap.id(), (copy, 1));
         Ok(at)
     }
 
     /// Takes over what the guest has changed.
     pub(super) fn take_pixels(&self, bitmap: &Bitmap) {
         let mut all = self.pixels.0.lock();
-        let place = bitmap.address().addr();
-        let Some((copy, users)) = all.get_mut(&place) else { return bitmap.notify_changed() };
+        let Some((copy, users)) = all.get_mut(&bitmap.id()) else { return bitmap.unlock_pixels() };
         // The memory belongs to the process, so it is there as long as the loan is.
         if let Ok(new) = copy.read() {
             let mut pixels = bitmap.write();
@@ -108,7 +106,7 @@ impl Guest {
         }
         *users -= 1;
         if *users == 0 {
-            all.remove(&place);
+            all.remove(&bitmap.id());
         }
     }
 }

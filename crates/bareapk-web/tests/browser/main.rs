@@ -415,6 +415,37 @@ fn a_new_page_can_be_zoomed() {
     }
 }
 
+/// A device can change its density while an app runs.
+#[test]
+fn a_page_follows_the_density() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<meta name=viewport content='width=device-width'><style>*{margin:0}</style><body style='background:rgb(10,200,30)'>\
+         <div style='width:100px;height:100px;background:rgb(200,0,0)'></div><script>at = '';\
+         ontouchstart = e => at = Math.round(e.touches[0].clientX) + ',' + Math.round(e.touches[0].clientY)</script>",
+    );
+    for (width, height, density) in [(720, 1280, 3.0), (800, 1200, 2.0), (720, 1280, 1.5)] {
+        s.page.set_size(Size { width, height, density });
+        let edge = (100.0 * density) as u32;
+        let end = Instant::now() + PATIENCE;
+        loop {
+            if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+                let is = |x: u32, wanted: u32| bitmap.pixel(x, 9).is_some_and(|c| c.to_argb() == wanted);
+                let fits = bitmap.width().abs_diff(width) <= 2 && bitmap.height().abs_diff(height) <= 2;
+                if fits && is(edge - 5, 0xffc8_0000) && is(edge + 5, 0xff0a_c81e) {
+                    break;
+                }
+            }
+            assert!(Instant::now() < end, "the page has not the density {density}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.until(&format!("Math.abs(devicePixelRatio - {density}) < 0.01"), "true");
+        s.tap(100.0 * density, 200.0 * density);
+        s.until("at", "\"100,200\"");
+        s.evaluate("at = ''");
+    }
+}
+
 /// The browser knows no addresses of content providers.
 #[test]
 fn a_provider_can_give_a_page() {

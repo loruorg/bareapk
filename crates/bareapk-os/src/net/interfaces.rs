@@ -20,7 +20,7 @@ pub struct Interface {
 }
 
 /// The address of a session behind a proxy. That of the computer is nobody's business there.
-pub(super) const BEHIND_PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 232, 2));
+const BEHIND_PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 232, 2));
 
 const UP: u32 = 1;
 const BROADCAST: u32 = 2;

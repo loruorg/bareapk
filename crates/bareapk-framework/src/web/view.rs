@@ -387,6 +387,9 @@ fn evaluate(view: &V, env: &Env, script: Option<String>, callback: Ref) {
 }
 
 fn can_go(view: &View, steps: i32) -> bool {
+    if view.is_destroyed.load(Ordering::Relaxed) {
+        return false;
+    }
     let known = view.known.lock();
     let to = known.current as i64 + i64::from(steps);
     steps == 0 || (0..known.entries.len() as i64).contains(&to)
@@ -585,11 +588,17 @@ fn loading(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
 
 fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     kind.method("getUrl", |view: &V, _: &Env| {
+        if view.is_destroyed.load(Ordering::Relaxed) {
+            return None;
+        }
         let known = view.known.lock();
         let shown = || known.entries.get(known.current).map(|e| e.url.clone());
         known.wanted.clone().or_else(shown).or_else(|| known.url.clone())
     })
     .method("getOriginalUrl", |view: &V, _: &Env| {
+        if view.is_destroyed.load(Ordering::Relaxed) {
+            return None;
+        }
         let known = view.known.lock();
         known.entries.get(known.current).map(|e| e.original_url.clone())
     })

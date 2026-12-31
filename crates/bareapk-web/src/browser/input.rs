@@ -289,7 +289,8 @@ impl Core {
     }
 
     pub(super) fn send_input(&self, place: &Place, input: Input) {
-        let density = self.state.lock().size.density.max(0.1);
+        // Places are in units of the browser, also in a page with another density.
+        let density = self.host.density().max(0.1);
         for order in orders(input, density) {
             self.state.lock().inputs.add(order);
         }
