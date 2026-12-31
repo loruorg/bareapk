@@ -215,7 +215,7 @@ impl Drop for Owned {
             let t = unsafe { Box::from_raw(t) };
             // The main thread has nobody to return to. A process ends with it.
             if t.tid() != t.os().getpid() {
-                t.detach();
+                crate::engine::at_thread_end(|| t.detach());
             }
         }
     }
