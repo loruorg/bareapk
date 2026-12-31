@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bareapk_gfx::bitmap::Bitmap;
 use parking_lot::Mutex;
@@ -133,8 +133,9 @@ pub(super) struct State {
     pub scroll: (i32, i32),
     flow: Flow,
     late: Late,
-    /// Questions for a picture that have no answer yet.
+    /// Questions for a picture that have no answer yet, and when the last one was asked.
     captures: u32,
+    captured: Option<Instant>,
     drawn: Vec<Reply<()>>,
     /// When the page has told its parts the last time. Its picture can be older.
     pub told: Option<Instant>,
@@ -336,7 +337,7 @@ impl Core {
         let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
         let sizes = {
             let mut state = self.state.lock();
-            state.captures += 1;
+            (state.captures, state.captured) = (state.captures + 1, Some(asked));
             state.sizes
         };
         let params = json!({ "format": "png", "optimizeForSpeed": true });
@@ -442,8 +443,11 @@ impl Core {
 
     /// Whether a picture is on its way that the page needs.
     pub(super) fn is_drawing(&self) -> bool {
+        /// A browser that takes longer for a picture may never have one.
+        const LONGEST: Duration = Duration::from_secs(5);
         let state = self.state.lock();
-        state.is_visible && state.size.width > 0 && (state.flow.is_awaited() || state.captures > 0)
+        let is_asked = state.captures > 0 && state.captured.is_some_and(|at| at.elapsed() < LONGEST);
+        state.is_visible && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
     }
 
     /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
