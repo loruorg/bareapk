@@ -23,5 +23,15 @@ public class Handles {
         VarHandle va = MethodHandles.arrayElementVarHandle(int[].class); int[] arr = {1, 2, 3}; va.set(arr, 1, 20); System.out.println((int) va.getAndAdd(arr, 1, 5) + Arrays.toString(arr)); try { va.get(arr, 3); } catch (ArrayIndexOutOfBoundsException e) { System.out.println("bounds"); } VarHandle bv = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN); byte[] bytes = new byte[8]; bv.set(bytes, 0, 0x01020304); System.out.println(Arrays.toString(bytes) + Integer.toHexString((int) MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN).get(bytes, 0)));
         MethodType t = MethodType.fromMethodDescriptorString("(ILjava/lang/String;)V", null); System.out.println(t + " " + t.parameterCount() + t.changeReturnType(int.class).toMethodDescriptorString() + t.wrap() + t.insertParameterTypes(1, long.class) + (t == MethodType.methodType(void.class, int.class, String.class))); MutableCallSite cs = new MutableCallSite(MethodHandles.constant(String.class, "first")); MethodHandle dyn = cs.dynamicInvoker(); String a = (String) dyn.invokeExact(); cs.setTarget(MethodHandles.constant(String.class, "second")); System.out.println(a + (String) dyn.invokeExact());
         System.out.println(MethodHandles.arrayElementGetter(int[].class).invoke(arr, 2) + " " + (int) l.unreflect(Handles.class.getDeclaredMethod("add", int.class, int.class)).invoke(h, 1, 1) + l.revealDirect(add).getName());
+        MethodType text = MethodType.methodType(String.class);
+        System.out.println((String) Low.lookup().findSpecial(Base.class, "who", text, Low.class).invokeExact(new Low()) + " " + (String) Mid.lookup().findSpecial(Base.class, "who", text, Mid.class).invokeExact((Mid) new Low()));
+        MethodHandle hi = Greeter.lookup().unreflectSpecial(Greeter.class.getMethod("hi"), Greeter.class); System.out.println(hi.bindTo(new Loud()).invokeWithArguments() + " " + new Loud().hi());
+        System.out.println((String) l.findConstructor(String.class, MethodType.methodType(void.class, char[].class)).invokeExact(new char[] {'o', 'k'}) + ((String) l.findConstructor(String.class, MethodType.methodType(void.class)).invokeExact()).length());
     }
 }
+
+class Base { String who() { return "base"; } }
+class Mid extends Base { @Override String who() { return "mid"; } static MethodHandles.Lookup lookup() { return MethodHandles.lookup(); } }
+class Low extends Mid { @Override String who() { return "low"; } static MethodHandles.Lookup lookup() { return MethodHandles.lookup(); } }
+interface Greeter { String name(); default String hi() { return "hi " + name(); } static MethodHandles.Lookup lookup() { return MethodHandles.lookup(); } }
+class Loud implements Greeter { public String name() { return "loud"; } public String hi() { return "HI"; } }

@@ -34,6 +34,8 @@ class TestBareAPK < Minitest::Test
   def test_the_rest
     with_app do |app|
       assert app.screenshot.start_with?("\x89PNG".b)
+      # The width in the header of the file.
+      assert_equal [64, 32], [app.icon(size: 64), app.icon(size: 64, shortcut: "new")].map { |png| png[16, 4].unpack1("N") }
       assert_equal "com.bareapk.test", app.info[:package]
       app.set_clipboard("copied")
       assert_equal "copied", app.get_clipboard

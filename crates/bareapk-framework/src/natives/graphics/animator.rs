@@ -104,6 +104,8 @@ fn register_animators(reg: &mut Registry) {
         .method("nSetStartDelay", "(JJ)V", |_: &Env, a: A, ms: i64| a.animator.time(|t| t.delay = ms))
         .method("nSetInterpolator", "(JJ)V", |_: &Env, a: A, curve: Peer<CurvePeer>| {
             a.animator.time(|t| t.curve = curve.0.clone());
+            // Java code makes one for each animator and gives it away here.
+            curve.free();
         })
         // Frames of the app and of animators never wait for each other here.
         .method("nSetAllowRunningAsync", "(JZ)V", |_: &Env, _: A, _: bool| {})

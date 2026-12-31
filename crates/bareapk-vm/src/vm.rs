@@ -15,7 +15,7 @@ use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
-use crate::compiled::ahead::{Ahead, Digest32, Part};
+use crate::compiled::ahead::{Ahead, Part};
 use crate::compiled::evict::Evictions;
 use crate::compiled::kept::Kept;
 use crate::compiled::listing::Listing;
@@ -27,6 +27,7 @@ use crate::image::app::AppImage;
 use crate::image::format::Key;
 use crate::image::load;
 use crate::image::make::Maker;
+use crate::image::ready::Ready;
 use crate::image::roots::Roots;
 use crate::interp::call::NativeLinker;
 use crate::known::{Known, MirrorFields};
@@ -220,6 +221,7 @@ pub struct Vm {
     pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
+    pub(crate) finalizers: crate::mem::finalizers::Finalizers,
     /// Hashes of the steps that the start image has.
     pub(crate) steps_ahead: OnceLock<&'static [u32]>,
     pub(crate) tasks: Tasks,
@@ -320,17 +322,27 @@ impl Drop for Vm {
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        Vm::start_with(options, registry, |_| ())
+        Vm::start_with(options, registry.into(), None, |_| ())
+    }
+
+    /// The same with parts that other threads have made ready.
+    pub fn start_ready(
+        options: Options,
+        natives: Natives,
+        ready: Option<Ready>,
+    ) -> Result<Attached, StartError> {
+        Vm::start_with(options, natives, ready, |_| ())
     }
 
     /// The same with something to do before the first code runs.
     pub(crate) fn start_with(
         options: Options,
-        registry: Registry,
+        natives: Natives,
+        ready: Option<Ready>,
         first: impl FnOnce(&Vm),
     ) -> Result<Attached, StartError> {
-        let natives = Arc::new(Natives::from(registry));
-        let ahead = match load::open(&options, &natives) {
+        let natives = Arc::new(natives);
+        let ahead = match load::open(&options, &natives, ready) {
             Ok(Some(memory)) => Vm::begin(options.clone(), natives.clone(), memory, None).map(Some),
             Ok(None) => Ok(None),
             Err(e) => Err(StartError::Platform(e.to_string())),
@@ -384,6 +396,7 @@ impl Vm {
             gc_workers: cores.div_ceil(2).min(4),
             live: Mutex::default(),
             pending: AtomicU32::new(0),
+            finalizers: Default::default(),
             steps_ahead: OnceLock::new(),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),
@@ -439,9 +452,7 @@ impl Vm {
         });
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
         if let Some(code) = code {
-            // The methods of the image have entries into this file, so without it the image is useless.
-            let mapped = vm.map_ahead(Part::Platform, &code.path, &code.key, Some(code.name));
-            mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
+            let _ = vm.ahead[Part::Platform as usize].set(code);
         }
         vm.read_ahead();
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
@@ -780,7 +791,6 @@ impl Vm {
         let start = move || {
             if let Ok(env) = vm.attach_java("daemon start", true) {
                 env.ignore(env.call_static::<()>("java/lang/Daemons", "start", "()V", ()));
-                env.end_thread();
             }
         };
         if let Err(e) = std::thread::Builder::new().name("daemon start".into()).spawn(start) {
@@ -874,14 +884,8 @@ pub(crate) struct Memory {
     pub roots: Option<&'static Roots>,
     /// The key of the image.
     pub key: Option<Key>,
-    /// The file with machine code that belongs to the image.
-    pub code: Option<CodeFile>,
-}
-
-pub(crate) struct CodeFile {
-    pub path: PathBuf,
-    pub key: Key,
-    pub name: Digest32,
+    /// The machine code that belongs to the image.
+    pub code: Option<Ahead>,
 }
 
 impl Memory {

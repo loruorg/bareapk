@@ -38,6 +38,8 @@ public class Walker {
         in.await();
         while (t.getState() != Thread.State.WAITING) Thread.sleep(1);
         System.out.println(Arrays.stream(t.getStackTrace()).anyMatch(e -> e.getMethodName().equals("waits")) + " " + Thread.getAllStackTraces().containsKey(t) + " " + t.getName());
+        Thread main = Thread.currentThread(), first[] = new Thread[1];
+        System.out.println(Arrays.stream(Thread.getAllStackTraces().get(main)).anyMatch(e -> e.getMethodName().equals("main")) + " " + main.getThreadGroup().enumerate(first) + " " + (first[0] == main));
         out.countDown();
         t.join();
         System.out.println(t.getStackTrace().length + " " + t.getState());

@@ -714,6 +714,9 @@ impl std::ops::Deref for Attached {
 impl Drop for Attached {
     fn drop(&mut self) {
         let vm = self.vm().clone();
+        if self.is_guest.get() && !vm.is_over() && !std::thread::panicking() {
+            self.managed(|| self.end_thread());
+        }
         self.state.store(NATIVE, SeqCst);
         vm.threads.arrived.notify_all();
         self.shared.activity.store(Activity::Ended as u8, Relaxed);

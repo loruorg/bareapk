@@ -275,13 +275,9 @@ impl Relay {
     /// The runtime of this relay, as long as it exists.
     fn runtime(&self) -> Option<Runtime> {
         let (session, vm) = self.own.get()?;
-        Some(Runtime {
-            session: session.upgrade()?,
-            vm: vm.upgrade()?,
-            keeper: None,
-            fingers: Arc::default(),
-            frozen: Arc::default(),
-        })
+        let (session, vm) = (session.upgrade()?, vm.upgrade()?);
+        let (fingers, frozen, next_start) = Default::default();
+        Some(Runtime { session, vm, keeper: None, fingers, frozen, next_start })
     }
 
     /// Another runtime has taken the place of this one, or nobody has the app any more.

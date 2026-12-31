@@ -407,7 +407,7 @@ impl Registry {
 }
 
 /// The natives of a runtime that has started. A session seldom looks at them, so they lie together and can be packed.
-pub(crate) struct Natives {
+pub struct Natives {
     /// The names of the classes, one after the other.
     names: Box<[u8]>,
     /// In the order of their names.
@@ -415,6 +415,8 @@ pub(crate) struct Natives {
     entries: Box<[Entry]>,
     /// As in [`Registry`].
     aside: BTreeSet<Vec<u8>>,
+    /// See [`digest`](Self::digest).
+    digest: u64,
 }
 
 /// Where the name of a class and its natives are.
@@ -436,7 +438,10 @@ impl From<Registry> for Natives {
             Row { name: first..names.len() as u32, entries: start..entries.len() as u32 }
         };
         let classes = lists.into_iter().map(add).collect();
-        Natives { names: names.into(), classes, entries: entries.into(), aside: registry.aside }
+        let (names, entries) = (names.into(), entries.into());
+        let mut natives = Natives { names, classes, entries, aside: registry.aside, digest: 0 };
+        natives.digest = natives.sum();
+        natives
     }
 }
 
@@ -454,17 +459,17 @@ impl Natives {
         self.classes.iter().map(|row| (self.name(row), self.list(row)))
     }
 
-    pub fn find(&self, descriptor: &[u8]) -> Option<&[Entry]> {
+    pub(crate) fn find(&self, descriptor: &[u8]) -> Option<&[Entry]> {
         let found = self.classes.binary_search_by(|row| self.name(row).cmp(descriptor)).ok()?;
         Some(self.list(&self.classes[found]))
     }
 
-    pub fn is_aside(&self, descriptor: &[u8]) -> bool {
+    pub(crate) fn is_aside(&self, descriptor: &[u8]) -> bool {
         self.aside.contains(descriptor)
     }
 
     /// The entry for a method of the boot class path.
-    pub fn entry_of(&self, m: &Method) -> Option<&Entry> {
+    pub(crate) fn entry_of(&self, m: &Method) -> Option<&Entry> {
         if !m.class().loader().is_boot() {
             return None;
         }
@@ -472,7 +477,11 @@ impl Natives {
     }
 
     /// A number that changes with the names of the natives and their marks, but not with their order.
-    pub fn digest(&self) -> u64 {
+    pub(crate) fn digest(&self) -> u64 {
+        self.digest
+    }
+
+    fn sum(&self) -> u64 {
         let mut sum = 0u64;
         for class in &self.aside {
             sum = sum.wrapping_add(u64::from(hash::add(hash::START, class)) << 32);
@@ -489,7 +498,7 @@ impl Natives {
     }
 
     /// Start and length of the pages that have nothing but entries. Only threads in managed code and the compiler read them.
-    pub fn pages(&self) -> Option<(usize, usize)> {
+    pub(crate) fn pages(&self) -> Option<(usize, usize)> {
         let page = bareapk_mem::page_size();
         let bytes = self.entries.as_ptr_range();
         let (start, end) = ((bytes.start as usize).next_multiple_of(page), bytes.end as usize / page * page);

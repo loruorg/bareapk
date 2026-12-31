@@ -84,15 +84,17 @@ enum Command {
     Actions,
     /// Print the token that clients of the HTTP API need.
     Token,
-    /// Make the start image of a platform folder. `setup` and the first app do it.
-    #[command(hide = true)]
+    /// Make the first start of an app as fast as the later ones. It runs for some seconds without a window and a network.
     Prepare {
-        platform: PathBuf,
-        /// Make the image of an app instead, from the plan that a session has written.
-        #[arg(long, value_name = "PLAN")]
+        /// An APK and its splits, or an archive with split APKs. For a platform folder this makes its start image, as `setup`
+        /// does.
+        #[arg(required = true)]
+        apk: Vec<PathBuf>,
+        /// Make the image of an app, from the plan that a session has written.
+        #[arg(long, value_name = "PLAN", hide = true)]
         app: Option<PathBuf>,
         /// For apps with 32-bit machine code.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         small: bool,
     },
     /// The process of one app. Programs start it, not people.
@@ -224,7 +226,8 @@ pub fn run() -> Result<ExitCode> {
     if let Some(image) = cli.image {
         runtime = runtime.with_image(image);
     }
-    if let Some(program) = cli.session_program {
+    // The sessions run in this program, whatever its name is.
+    if let Some(program) = cli.session_program.or_else(|| std::env::current_exe().ok()) {
         runtime = runtime.with_program(program);
     }
     match cli.command {
@@ -254,11 +257,17 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform, app, small } => {
+        Command::Prepare { apk, app, small } => {
             let addresses = if small { prepare::Addresses::Bits32 } else { prepare::Addresses::Bits64 };
-            let made = match app {
-                Some(plan) => Some(prepare::run_for_app(&platform, &plan, addresses)?),
-                None => prepare::run(&platform, addresses)?,
+            let made = match (&apk[..], app) {
+                ([platform], Some(plan)) => prepare::run_for_app(platform, &plan, addresses)?,
+                ([platform], None) if platform.is_dir() => prepare::run(platform, addresses)?,
+                ([base, splits @ ..], _) => {
+                    splits.iter().fold(runtime.app(base), |app, split| app.split(split)).prepare()?;
+                    let nothing = "Sessions on Windows use no images yet, so there was nothing to do";
+                    (!bareapk_framework::USES_START_IMAGE).then(|| nothing.into())
+                }
+                ([], _) => None,
             };
             made.iter().for_each(|made| println!("{made}"));
             Ok(ExitCode::SUCCESS)
