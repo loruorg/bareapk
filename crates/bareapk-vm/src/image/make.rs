@@ -332,15 +332,14 @@ impl Vm {
     /// The methods of the boot class path that this session has called so far, also those that the maker of its start image has
     /// called. Each line has the name of a DEX file and the offset of the code in it, for a platform without the other code.
     pub fn used_methods(&self) -> String {
-        let mut list = String::new();
-        for class in self.classes().iter().filter(|c| c.loader().is_boot()) {
-            let Some(file) = class.file() else { continue };
-            let has_run = |m: &&Method| m.code_off != 0 && m.kind() != crate::class::Kind::Slow as u8;
-            for m in class.methods().iter().filter(has_run) {
-                list.push_str(&format!("{} {}\n", file.name, m.code_off));
+        let mut used = BTreeSet::new();
+        for class in self.classes().iter() {
+            let has_run = |m: &&'static Method| m.code_off != 0 && m.kind() != crate::class::Kind::Slow as u8;
+            for m in class.methods_and_copies().filter(has_run).filter(|m| m.class().loader().is_boot()) {
+                used.extend(m.class().file().map(|file| (file.name.as_str(), m.code_off)));
             }
         }
-        list
+        used.iter().map(|(file, off)| format!("{file} {off}\n")).collect()
     }
 }
 
@@ -557,10 +556,11 @@ fn write(
     let_go(env)?;
     // The code from a part has another place in each session, so there the first call looks for it again.
     for class in vm.classes().iter() {
-        let Some(file) = class.file().filter(|f| f.has_parts()) else { continue };
-        let has_run = |m: &&Method| m.kind() == crate::class::Kind::Bytecode as u8;
-        for m in class.methods().iter().filter(has_run).filter(|m| file.lacks(m.code_off)) {
-            m.kind.store(crate::class::Kind::Slow as u8, Release);
+        let has_run = |m: &&'static Method| m.kind() == crate::class::Kind::Bytecode as u8;
+        for m in class.methods_and_copies().filter(has_run) {
+            if m.class().file().is_some_and(|file| file.lacks(m.code_off)) {
+                m.kind.store(crate::class::Kind::Slow as u8, Release);
+            }
         }
     }
     vm.heap().clear_free(|o| object_size(vm, o));

@@ -166,10 +166,27 @@ impl Env {
                 }
                 match loader.path.get().and_then(|p| p.find(descriptor)) {
                     Some((file, def)) => self.define(loader, file, def).map(Some),
+                    None if loader.is_boot() => self.load_from_rest(loader, descriptor),
                     None => Ok(None),
                 }
             }
             _ => Ok(None),
+        }
+    }
+
+    /// A class that the platform has beside its boot files.
+    fn load_from_rest(
+        &self,
+        loader: &'static Loader,
+        descriptor: &[u8],
+    ) -> Result<Option<&'static Class>, Thrown> {
+        let vm = self.vm();
+        // An image cannot have it, because its file has another place in each session.
+        let Some(rest) = vm.rest().filter(|_| vm.maker.is_none()) else { return Ok(None) };
+        match self.blocking(|| rest.find(vm, descriptor)) {
+            Ok(Some((file, def))) => self.define(loader, file, def).map(Some),
+            Ok(None) => Ok(None),
+            Err(text) => Err(self.throw("java/lang/NoClassDefFoundError", &text)),
         }
     }
 

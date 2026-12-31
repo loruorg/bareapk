@@ -15,7 +15,13 @@ const CODE: &str = "/data/app/test/programs.dex";
 
 /// `programs` is a folder with the file `programs.dex`. The times go to the error output. With `is_harried`, a thread collects
 /// garbage all the time, and each collection looks for lost objects.
-pub fn run(image: &Path, programs: &Path, class: &str, is_harried: bool) -> Result<(), String> {
+pub fn run(
+    image: &Path,
+    programs: &Path,
+    class: &str,
+    arguments: &[&str],
+    is_harried: bool,
+) -> Result<(), String> {
     let start = Instant::now();
     let programs = vec![Mount::host(FOLDER, HostFolder::read_only(programs))];
     let os = bareapk_vm::plain_os(image, programs).map_err(|e| e.message().to_string())?;
@@ -25,7 +31,7 @@ pub fn run(image: &Path, programs: &Path, class: &str, is_harried: bool) -> Resu
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     let started = start.elapsed();
     let harrier = is_harried.then(|| harry(env.vm()));
-    let result = call_main(&env, class);
+    let result = call_main(&env, class, arguments);
     let text = result.map_err(|thrown| format!("uncaught {}", env.describe(env.catch(thrown))));
     env.vm().wait_for_threads(&env);
     if let Some((is_done, thread)) = harrier {
@@ -66,7 +72,7 @@ fn harry(vm: &Arc<Vm>) -> (Arc<AtomicBool>, JoinHandle<()>) {
     (is_done, std::thread::spawn(work))
 }
 
-fn call_main(env: &Env, class: &str) -> Result<(), Thrown> {
+fn call_main(env: &Env, class: &str, arguments: &[&str]) -> Result<(), Thrown> {
     let boot = "()Ljava/lang/BootClassLoader;";
     let boot: Ref = env.call_static("java/lang/BootClassLoader", "getInstance", boot, ())?;
     let types = "(Ljava/lang/String;Ljava/lang/ClassLoader;)V";
@@ -75,7 +81,7 @@ fn call_main(env: &Env, class: &str) -> Result<(), Thrown> {
     env.call::<()>(thread, "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", (loader,))?;
     let class = env.find_class_in(loader, class)?;
     let main = env.method(class, "main", "([Ljava/lang/String;)V")?;
-    env.invoke(main, Ref::NULL, (env.new_string_array::<&str>(&[])?,))
+    env.invoke(main, Ref::NULL, (env.new_string_array(arguments)?,))
 }
 
 /// The natives of the runtime, and the few of the framework that the core libraries use.

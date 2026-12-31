@@ -9,6 +9,9 @@ pub const PAGE: usize = 0x1_0000;
 pub const JAVA_STACK: usize = 1 << 20;
 pub const MAIN_JAVA_STACK: usize = 4 << 20;
 
+/// The host can make better code of a function while it runs, and only the next call gets it.
+pub const CODE_GETS_BETTER: bool = false;
+
 /// Reserves addresses that nobody can read or write yet.
 pub fn reserve(len: usize) -> io::Result<*mut u8> {
     #[cfg(unix)]

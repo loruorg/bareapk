@@ -22,6 +22,8 @@ export interface AppPart extends Part {
 }
 
 export interface Parts {
+  /** Whether everything in it comes from open sources, so that it may be published. */
+  readonly isOpen: boolean;
   readonly program: Part & {
     readonly memory: { readonly initial: number; readonly maximum: number };
     /** Names exactly this program. A start image fits no other one. */
@@ -30,6 +32,8 @@ export interface Parts {
   readonly files: readonly Part[];
   /** Apps that the page offers. */
   readonly apps: readonly AppPart[];
+  /** Where the platform comes from, its licenses, and sources that must be there for everybody. The engine does not load them. */
+  readonly papers: readonly Part[];
 }
 
 export interface Loaded {

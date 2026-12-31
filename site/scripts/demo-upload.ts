@@ -3,7 +3,7 @@
  *
  *   node scripts/demo-upload.ts FOLDER
  *
- * FOLDER is what `demo-files.ts` has made. It needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The rules of the zone
+ * FOLDER is what `demo-files.ts` has made, from open sources only. It needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The rules of the zone
  * allow pages of other addresses to read the files, and keep them in the caches of Cloudflare.
  */
 
@@ -19,6 +19,8 @@ const types: Readonly<Record<string, string>> = {
   ".wasm": "application/wasm",
   ".apk": "application/vnd.android.package-archive",
   ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".gz": "application/gzip",
 };
 
 const [folder] = process.argv.slice(2);
@@ -27,8 +29,16 @@ if (!folder || !token || !account)
   throw new Error("usage: demo-upload.ts FOLDER, with the two variables of Cloudflare");
 const parts = JSON.parse(readFileSync(join(folder, "parts.json"), "utf8")) as Parts;
 
+// An older list says nothing about it, and then the answer is no.
+if (parts.isOpen !== true) {
+  throw new Error("this pack is only for tests. A public one needs the platform of `cargo xtask web-platform`");
+}
+
 const packed = [parts.program, ...parts.files].map((part) => ({ name: part.url, isPacked: true }));
-const plain = parts.apps.flatMap((app) => [app.url, ...(app.license ? [app.license] : [])]);
+const plain = [
+  ...parts.apps.flatMap((app) => [app.url, ...(app.license ? [app.license] : [])]),
+  ...parts.papers.map((paper) => paper.url),
+];
 const queue = [...packed, ...plain.map((name) => ({ name, isPacked: false }))];
 
 const objects = `https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${BUCKET}/objects`;
