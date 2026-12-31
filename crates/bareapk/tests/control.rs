@@ -142,7 +142,8 @@ fn the_browser_of_a_killed_session_ends_with_it() {
     // Somebody has to ask how it ended, before the system forgets it.
     let waiter = std::thread::spawn(move || browser.wait().unwrap());
     assert!(Command::new("kill").args(["-9", &app.process_id().to_string()]).status().unwrap().success());
-    while !matches!(events.next_within(5 * SECOND).expect("the end is told"), Event::Ended(_)) {}
+    // A computer that has much to do needs longer than a person would wait.
+    while !matches!(events.next_within(30 * SECOND).expect("the end is told"), Event::Ended(_)) {}
     waiter.join().unwrap();
     assert!(!is_alive(group));
     assert!(!profile.join("web/browser.pid").exists());

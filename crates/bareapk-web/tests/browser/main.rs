@@ -668,14 +668,16 @@ fn the_last_picture_shows_the_last_state() {
     );
     for round in 0..30u32 {
         let steps = round % 6;
+        // An unsharp picture changes a color a little. It must not look like that of another round.
+        let red = round * 8;
         s.evaluate(&format!(
             "(() => {{ let left = {steps}; const p = document.querySelector('p');\
-             const step = () => {{ p.style.background = left ? `rgb(${{left}},0,0)` : 'rgb({round},64,128)';\
+             const step = () => {{ p.style.background = left ? `rgb(${{left}},0,0)` : 'rgb({red},64,128)';\
              if (left--) requestAnimationFrame(step) }}; step() }})()"
         ));
         let end = Instant::now() + PATIENCE;
         let mut seen = None;
-        while seen != Some(0xff00_4080 | round << 16) {
+        while seen != Some(0xff00_4080 | red << 16) {
             assert!(Instant::now() < end, "after {steps} steps in round {round} the colour is {seen:x?}");
             std::thread::sleep(Duration::from_millis(10));
             if let Picture::Pixels { bitmap, .. } = s.page.picture() {

@@ -487,6 +487,10 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   `framework/src/web/ports.rs`.
 - The sockets of the app follow the same rule in `bareapk-os` (`net/change.rs`): `set_network_policy` waits for what is leaving the
   session at that moment, and then ends every connection to the outside.
+- The browser sends pictures of a page that moves by itself. Such a picture is only a hint: its time says when it was sent, it can show
+  less than that, and a busy browser leaves some out. The answer to a question for a picture is certain, because the page is drawn for
+  it. So a screenshot after the view tree waits for an answer, no older picture replaces one, and a still page is asked until an
+  answer confirms what shows (`browser/flow.rs`, `browser/late.rs`).
 - Requests of service workers have no page. They come through a function of the host (`Host::set_service_load`), and
   `ServiceWorkerClient` answers them.
 - Without a browser, the small engine shows every page as well as it can and says so in the log.
