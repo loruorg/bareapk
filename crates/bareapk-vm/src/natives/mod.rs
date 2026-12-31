@@ -1,6 +1,7 @@
 //! Native methods of the core libraries.
 
 mod ahead;
+mod alloc_counts;
 mod annotations;
 mod arrays;
 mod bn;

@@ -250,6 +250,7 @@ fn vm_debug(reg: &mut Registry) {
         })
         .method("dumpHprofData", "(Ljava/lang/String;I)V", dump_heap);
     super::traces::register(reg);
+    super::alloc_counts::register(reg);
 }
 
 /// `fd` counts if it is not negative, and the file belongs to the caller then.
