@@ -98,7 +98,8 @@ impl Contacts {
         query: &Query,
         cursor: Ref,
     ) -> Result<(), Thrown> {
-        let by_family = query.order.as_deref().is_some_and(|o| o.contains("sort_key_alt") || o.contains("name_alt"));
+        let by_family =
+            query.order.as_deref().is_some_and(|o| o.contains("sort_key_alt") || o.contains("name_alt"));
         let (label, key) =
             if by_family { ("phonebook_label_alt", "sort_key_alt") } else { ("phonebook_label", "sort_key") };
         let (condition, values) = condition.with(query);
@@ -111,7 +112,8 @@ impl Contacts {
         let titles: Vec<String> = rows.iter().map(|row| row[0].to_text().text().into_owned()).collect();
         let counts: Vec<i32> = rows.iter().map(|row| row[1].to_int() as i32).collect();
         add_extras(env, cursor, |extras| {
-            let key = |more: &str| env.new_string(&format!("android.provider.extra.ADDRESS_BOOK_INDEX_{more}"));
+            let key =
+                |more: &str| env.new_string(&format!("android.provider.extra.ADDRESS_BOOK_INDEX_{more}"));
             let titles = env.new_string_array(&titles)?;
             let types = "(Ljava/lang/String;[Ljava/lang/String;)V";
             env.call::<()>(extras, "putStringArray", types, (key("TITLES")?, titles))?;
@@ -138,7 +140,8 @@ impl Contacts {
                 let offers = provider.meta_data.iter().any(|m| m.name == META && is_true(m));
                 let Some(authority) = provider.authorities.first().filter(|_| offers) else { continue };
                 let names = env.new_string_array(&COLUMNS)?;
-                let cursor = ask(env, &format!("content://{authority}/directories"), names, &Query::default())?;
+                let cursor =
+                    ask(env, &format!("content://{authority}/directories"), names, &Query::default())?;
                 if cursor.is_null() {
                     continue;
                 }
@@ -153,7 +156,8 @@ impl Contacts {
                 env.call::<()>(cursor, "close", "()V", ())?;
             }
         }
-        let old = "SELECT _id, packageName, authority, accountName, accountType FROM directories WHERE _id >= ?";
+        let old =
+            "SELECT _id, packageName, authority, accountName, accountType FROM directories WHERE _id >= ?";
         let old = self.store.sql(env, old, &[Value::Int(FIRST_OF_APPS)])?;
         let is = |old: &[Value], new: &[String]| {
             old[1..].iter().zip(new).all(|(old, new)| *old.to_text().text() == **new)

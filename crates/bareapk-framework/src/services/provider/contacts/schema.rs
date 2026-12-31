@@ -298,7 +298,10 @@ mod tests {
             ("contacts", PERSON.to_owned()),
             ("strequents", format!("{PERSON}, times_used")),
             ("found_people", format!("{PERSON}, snippet")),
-            ("all_data", format!("{PERSON}, group_sourceid, mode, chat_capability, status_icon, last_time_used")),
+            (
+                "all_data",
+                format!("{PERSON}, group_sourceid, mode, chat_capability, status_icon, last_time_used"),
+            ),
             ("entities", format!("{ROW}, raw_contact_is_user_profile, deleted")),
             ("person_entities", format!("{PERSON}, {ROW}, sync4, status_label, times_used")),
             ("all_raws", "display_name_source, aggregation_mode, sync4, times_contacted, contact_id".into()),
@@ -339,7 +342,10 @@ mod tests {
         base.execute("DELETE FROM groups").unwrap();
         assert_eq!(ask(&mut base, "SELECT _id FROM data"), [["2"]]);
         base.execute("DELETE FROM raw_contacts").unwrap();
-        assert_eq!(ask(&mut base, "SELECT count(*) FROM data UNION ALL SELECT count(*) FROM statuses"), [["0"], ["0"]]);
+        assert_eq!(
+            ask(&mut base, "SELECT count(*) FROM data UNION ALL SELECT count(*) FROM statuses"),
+            [["0"], ["0"]]
+        );
     }
 
     #[test]
@@ -354,7 +360,10 @@ mod tests {
              CREATE VIEW contacts AS SELECT _id FROM raw_contacts;",
         );
         assert_eq!(ask(&mut base, "SELECT _id FROM people"), [["1"]]);
-        assert_eq!(ask(&mut base, "SELECT _id FROM raw_contacts WHERE display_name_source IS NULL"), [["1"], ["2"]]);
+        assert_eq!(
+            ask(&mut base, "SELECT _id FROM raw_contacts WHERE display_name_source IS NULL"),
+            [["1"], ["2"]]
+        );
         assert_eq!(ask(&mut base, "SELECT count(*) FROM contacts"), [["0"]]);
     }
 }

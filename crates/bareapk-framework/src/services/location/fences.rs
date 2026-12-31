@@ -40,7 +40,9 @@ impl Locations {
         let intent = Arc::new(env.global(intent));
         let new = Fence { center, radius: radius.into(), ends, intent, is_inside: false };
         // One intent can stand for many places, but only once for each.
-        self.remove_fences(env, new.intent.get(env), |old| old.center == new.center && old.radius == new.radius)?;
+        self.remove_fences(env, new.intent.get(env), |old| {
+            old.center == new.center && old.radius == new.radius
+        })?;
         self.state.lock().fences.push(new);
         self.look_at_fences(env)
     }

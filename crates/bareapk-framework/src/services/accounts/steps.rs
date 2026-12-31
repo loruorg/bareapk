@@ -55,8 +55,9 @@ pub(super) fn start_adding(
     let (own, of) = (kind.clone(), kind.clone());
     let done = move |a: &Accounts, env: &Env, answer: Ref| seal(a, env, &of, answer);
     a.with_authenticator(env, &kind, response, done, move |env, authenticator, result| {
-        let types =
-            format!("({RESPONSE}Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Landroid/os/Bundle;)V");
+        let types = format!(
+            "({RESPONSE}Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Landroid/os/Bundle;)V"
+        );
         let [token, features, options] = [0, 1, 2].map(|i: usize| kept[i].get(env));
         let args = (result, env.new_string(&own)?, token, features, options);
         env.call(authenticator, "startAddAccountSession", &types, args)
@@ -77,8 +78,7 @@ pub(super) fn start_updating(
     let of = kind.clone();
     let done = move |a: &Accounts, env: &Env, answer: Ref| seal(a, env, &of, answer);
     a.with_authenticator(env, &kind, response, done, move |env, authenticator, result| {
-        let types =
-            format!("({RESPONSE}Landroid/accounts/Account;Ljava/lang/String;Landroid/os/Bundle;)V");
+        let types = format!("({RESPONSE}Landroid/accounts/Account;Ljava/lang/String;Landroid/os/Bundle;)V");
         let [account, token, options] = [0, 1, 2].map(|i: usize| kept[i].get(env));
         env.call(authenticator, "startUpdateCredentialsSession", &types, (result, account, token, options))
     })
@@ -95,8 +95,7 @@ pub(super) fn finish(
     if session.is_null() || env.call::<bool>(session, "isEmpty", "()Z", ())? {
         return Err(env.throw_argument("sessionBundle is empty"));
     }
-    let number: i64 =
-        env.call(session, "getLong", "(Ljava/lang/String;)J", (env.new_string(SEALED)?,))?;
+    let number: i64 = env.call(session, "getLong", "(Ljava/lang/String;)J", (env.new_string(SEALED)?,))?;
     let known = a.steps.0.lock().get(&number).map(|own| own.get(env));
     let Some(own) = known else {
         return refuse(env, response, BAD_REQUEST, "failed to decrypt session bundle");
@@ -132,29 +131,36 @@ pub(super) fn is_suggested(
     let kind = read(env, account)?.1;
     let account = env.global(account);
     let to = env.global(response);
-    let own = crate::callback::callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
-        let to = to.get(env);
-        match &*call.method().name() {
-            "onResult" => {
-                let (result, key) = (call.get::<Ref>(env, 0)?, env.new_string(super::questions::RESULT)?);
-                let types = "(Ljava/lang/String;)Z";
-                if env.call::<bool>(result, "containsKey", types, (key,))? {
-                    let out = super::bundle(env, &[])?;
-                    let is_wanted = env.call(result, "getBoolean", types, (key,))?;
-                    super::put_flag(env, out, super::questions::RESULT, is_wanted)?;
-                    super::answer(env, to, out)?;
-                } else {
-                    refuse(env, to, INVALID_RESPONSE, "no result in response")?;
+    let own =
+        crate::callback::callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
+            let to = to.get(env);
+            match &*call.method().name() {
+                "onResult" => {
+                    let (result, key) = (call.get::<Ref>(env, 0)?, env.new_string(super::questions::RESULT)?);
+                    let types = "(Ljava/lang/String;)Z";
+                    if env.call::<bool>(result, "containsKey", types, (key,))? {
+                        let out = super::bundle(env, &[])?;
+                        let is_wanted = env.call(result, "getBoolean", types, (key,))?;
+                        super::put_flag(env, out, super::questions::RESULT, is_wanted)?;
+                        super::answer(env, to, out)?;
+                    } else {
+                        refuse(env, to, INVALID_RESPONSE, "no result in response")?;
+                    }
                 }
+                "onError" => refuse(env, to, call.get(env, 0)?, &call.get::<String>(env, 1)?)?,
+                _ => {}
             }
-            "onError" => refuse(env, to, call.get(env, 0)?, &call.get::<String>(env, 1)?)?,
-            _ => {}
-        }
-        Ok(bareapk_vm::Value::Void)
-    })?;
-    a.with_authenticator(env, &kind, own, |_, _, _| Ok(()), move |env, authenticator, result| {
-        let types = format!("({RESPONSE}Landroid/accounts/Account;Ljava/lang/String;)V");
-        let args = (result, account.get(env), java::text(env, Some(&status))?);
-        env.call(authenticator, "isCredentialsUpdateSuggested", &types, args)
-    })
+            Ok(bareapk_vm::Value::Void)
+        })?;
+    a.with_authenticator(
+        env,
+        &kind,
+        own,
+        |_, _, _| Ok(()),
+        move |env, authenticator, result| {
+            let types = format!("({RESPONSE}Landroid/accounts/Account;Ljava/lang/String;)V");
+            let args = (result, account.get(env), java::text(env, Some(&status))?);
+            env.call(authenticator, "isCredentialsUpdateSuggested", &types, args)
+        },
+    )
 }

@@ -71,7 +71,8 @@ fn places(packet: &str) -> Vec<(Range<usize>, Range<usize>)> {
             let open = rest.find(['"', '\'']).unwrap_or(rest.len());
             let quote = rest[open..].chars().next();
             let start = open + quote.map_or(0, char::len_utf8);
-            let close = quote.and_then(|quote| rest[start..].find(quote)).map_or(rest.len(), |end| start + end);
+            let close =
+                quote.and_then(|quote| rest[start..].find(quote)).map_or(rest.len(), |end| start + end);
             (at..at + (close + 1).min(rest.len()), at + start..at + close)
         };
         from = whole.end;
@@ -153,7 +154,9 @@ mod tests {
         assert_eq!(without_place("a <exif:GPSLatitude>5"), "a ");
         assert_eq!(without_place("a exif:GPSLatitude=\"5"), "a ");
         assert_eq!(without_place("<exif:GPSStatus/><b>c</b>"), "<b>c</b>");
-        let of = |packet: &str| places(packet).into_iter().map(|(_, at)| packet[at].to_owned()).collect::<Vec<_>>();
+        let of = |packet: &str| {
+            places(packet).into_iter().map(|(_, at)| packet[at].to_owned()).collect::<Vec<_>>()
+        };
         assert_eq!(of(PACKET), ["53,50.07N", "10,41E"]);
         assert_eq!(of("exif:GPSLatitude=\"5"), ["5"]);
         assert_eq!(of("exif:GPSLatitude"), [""]);

@@ -65,7 +65,12 @@ pub(super) fn contacts(env: &Env, session: &Arc<Session>) -> Result<Shared, Thro
 }
 
 /// Takes everything of an account away with it.
-pub(super) fn forget_account(env: &Env, session: &Arc<Session>, name: &str, kind: &str) -> Result<(), Thrown> {
+pub(super) fn forget_account(
+    env: &Env,
+    session: &Arc<Session>,
+    name: &str,
+    kind: &str,
+) -> Result<(), Thrown> {
     contacts(env, session)?.0.forget_account(env, name, kind)
 }
 
@@ -173,8 +178,8 @@ impl Contacts {
         query: &Query,
     ) -> Result<Ref, Thrown> {
         let mut query = query.clone();
-        let is_once = address.is_once
-            || address.view == "all_data" && is_set(uri, "remove_duplicate_entries");
+        let is_once =
+            address.is_once || address.view == "all_data" && is_set(uri, "remove_duplicate_entries");
         if is_once && query.group.is_empty() {
             query.group = " GROUP BY contact_id, data1".into();
         }
@@ -192,8 +197,11 @@ impl Contacts {
             self.settle(env)?;
         }
         let mut condition = Self::condition(env, uri, &address)?;
-        let asks_elsewhere = parameter(uri, "directory").and_then(|d| d.parse::<i64>().ok()).filter(|d| *d != 0);
-        if uri.path.iter().any(|part| part.ends_with("filter_enterprise")) && parameter(uri, "directory").is_none() {
+        let asks_elsewhere =
+            parameter(uri, "directory").and_then(|d| d.parse::<i64>().ok()).filter(|d| *d != 0);
+        if uri.path.iter().any(|part| part.ends_with("filter_enterprise"))
+            && parameter(uri, "directory").is_none()
+        {
             return Err(env.throw_argument("Must specify a directory"));
         }
         if let Some(directory) = asks_elsewhere {
@@ -310,7 +318,8 @@ impl Provider for Shared {
             && let Ok(id) = id.parse::<i64>()
         {
             // Apps have rows of their own kind, and an activity that shows them.
-            let row = self.0.store.first(env, "SELECT mimetype FROM data WHERE _id = ?", &[Value::Int(id)])?;
+            let row =
+                self.0.store.first(env, "SELECT mimetype FROM data WHERE _id = ?", &[Value::Int(id)])?;
             return Ok(row.map(|row| row[0].to_text().text().into_owned()));
         }
         Ok(mime(uri).map(str::to_owned))
@@ -320,11 +329,7 @@ impl Provider for Shared {
         self.0.insert(env, uri, values)
     }
 
-    fn together(
-        &self,
-        env: &Env,
-        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
-    ) -> Result<Ref, Thrown> {
+    fn together(&self, env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
         self.0.change(env, changes)
     }
 

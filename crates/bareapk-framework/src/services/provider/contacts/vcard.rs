@@ -1,8 +1,8 @@
 //! People as vCards, the files in which programs hand them to each other.
 
+use bareapk_sql::Value;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use bareapk_sql::Value;
 
 use super::super::rows::{Row, text_of};
 use super::schema::{
@@ -93,7 +93,9 @@ pub(super) fn card(rows: &[Row], with_photo: bool) -> String {
     };
     match rows.iter().find(|row| is(row, NAME)) {
         Some(name) => line(&mut out, "N", &parts(name, &["data3", "data2", "data5", "data4", "data6"])),
-        None => line(&mut out, "N", &[shown.clone(), String::new(), String::new(), String::new(), String::new()]),
+        None => {
+            line(&mut out, "N", &[shown.clone(), String::new(), String::new(), String::new(), String::new()])
+        }
     }
     line(&mut out, "FN", std::slice::from_ref(&shown));
     for row in rows {

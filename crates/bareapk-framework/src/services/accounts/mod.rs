@@ -430,14 +430,13 @@ fn rename(a: &A, env: &Env, response: Ref, account: Ref, name: String) -> Result
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let file = context.session.options.profile.join(FILE);
     let all = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-    let service: Service<A> =
-        context.service(Arc::new(Accounts {
-            session: context.session.clone(),
-            file,
-            all: Mutex::new(all),
-            own_types: OnceLock::new(),
-            steps: steps::Steps::default(),
-        }));
+    let service: Service<A> = context.service(Arc::new(Accounts {
+        session: context.session.clone(),
+        file,
+        all: Mutex::new(all),
+        own_types: OnceLock::new(),
+        steps: steps::Steps::default(),
+    }));
     service
         .method("getAccountsAsUser", |a: &A, env: &Env, kind: Option<String>| a.of_user(env, kind))
         .method("getAccountsForPackage", |a: &A, env: &Env, _package: Ref| a.list(env, None))

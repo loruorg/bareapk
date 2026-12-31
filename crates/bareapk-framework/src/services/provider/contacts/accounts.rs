@@ -114,8 +114,12 @@ impl Contacts {
         let all = env.new_object("java/util/ArrayList", "()V", ())?;
         for row in rows {
             let [name, kind] = [&row[0], &row[1]].map(|v| v.to_text().text().into_owned());
-            let given =
-                (env.new_string(&name)?, env.new_string(&kind)?, row[2].to_int() as i32, row[3].to_int() as i32);
+            let given = (
+                env.new_string(&name)?,
+                env.new_string(&kind)?,
+                row[2].to_int() as i32,
+                row[3].to_int() as i32,
+            );
             let types = "(Ljava/lang/String;Ljava/lang/String;II)V";
             java::add(env, all, env.new_object(SIM_ACCOUNT, types, given)?)?;
         }

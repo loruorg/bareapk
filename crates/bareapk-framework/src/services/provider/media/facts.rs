@@ -267,8 +267,19 @@ mod tests {
         let picture = Pictures { width: 64, height: 48, rotation: 90, ..Pictures::default() };
         let track = |duration, picture| Track { duration: Some(duration), picture, ..Track::default() };
         tell(&Film(vec![track(1_500_000, Some(picture)), track(1_499_000, None)]), &mut facts);
-        let names = ["title", "artist", "album", "track", "year", "duration", "resolution", "orientation", "datetaken"];
-        let wanted = ["Two", "<unknown>", "Tones", "2003", "2023", "1500", "64\u{d7}48", "90", "1539711603000"];
+        let names = [
+            "title",
+            "artist",
+            "album",
+            "track",
+            "year",
+            "duration",
+            "resolution",
+            "orientation",
+            "datetaken",
+        ];
+        let wanted =
+            ["Two", "<unknown>", "Tones", "2003", "2023", "1500", "64\u{d7}48", "90", "1539711603000"];
         assert_eq!(names.map(|n| get(&facts, n)), wanted);
         assert_eq!(facts.iter().filter(|(n, _)| *n == "track").count(), 1);
     }

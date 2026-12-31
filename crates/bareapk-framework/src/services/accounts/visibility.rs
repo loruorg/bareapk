@@ -54,11 +54,7 @@ pub(super) fn set_all(a: &A, env: &Env, account: Ref, map: Ref) -> Result<(), Th
     })
 }
 
-fn map<K>(
-    env: &Env,
-    all: Vec<(K, i32)>,
-    key: impl Fn(K) -> Result<Ref, Thrown>,
-) -> Result<Ref, Thrown> {
+fn map<K>(env: &Env, all: Vec<(K, i32)>, key: impl Fn(K) -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
     let out = env.new_object("java/util/LinkedHashMap", "()V", ())?;
     for (one, value) in all {
         let value: Ref =

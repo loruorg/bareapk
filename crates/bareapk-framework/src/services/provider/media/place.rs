@@ -166,7 +166,9 @@ mod tests {
         assert!(!allows("downloads", "Pictures", "image/png"));
         assert!(allows("files", "Pictures", "image/png"));
         assert!(!allows("files", "Pictures", "text/plain"));
-        assert!(allows("files", "Movies", "application/x-subrip") && allows("files", "Music", "audio/x-mpegurl"));
+        assert!(
+            allows("files", "Movies", "application/x-subrip") && allows("files", "Music", "audio/x-mpegurl")
+        );
         assert!(!allows("files", "Alarms", "application/x-subrip"));
         assert!(!allows("files", "", "text/plain"));
         assert!(allows("images", "Android/media/a.b/x", "image/png"));

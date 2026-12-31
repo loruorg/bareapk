@@ -194,9 +194,8 @@ mod tests {
 
     #[test]
     fn films_lose_their_place() {
-        let one = |name: &[u8], body: &[u8]| {
-            [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat()
-        };
+        let one =
+            |name: &[u8], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat();
         let place = one(b"\xa9xyz", b"\0\x12\x15\xc7+58.0000+011.0000/");
         let moov = one(b"moov", &[one(b"mvhd", b"1234"), one(b"udta", &place)].concat());
         for zero in [false, true] {

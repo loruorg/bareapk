@@ -77,7 +77,8 @@ fn read(arguments: &[String]) -> Result<Plan, String> {
             (name, flag) => return Err(format!("dd: unknown {name} '{flag}'")),
         }
     }
-    let bytes = |number: u64, is_bytes: bool| if is_bytes { number } else { number.saturating_mul(block as u64) };
+    let bytes =
+        |number: u64, is_bytes: bool| if is_bytes { number } else { number.saturating_mul(block as u64) };
     (plan.skip, plan.seek) = (bytes(skip, skips_bytes), bytes(seek, seeks_bytes));
     Ok(plan)
 }
@@ -174,7 +175,11 @@ pub(super) fn dd(env: &mut Env, arguments: &[String]) -> Done {
             break;
         }
         taken += length as u64;
-        if length == plan.block { whole += 1 } else { part += 1 }
+        if length == plan.block {
+            whole += 1
+        } else {
+            part += 1
+        }
         if plan.fills {
             buffer[length..].fill(0);
             length = plan.block;
@@ -213,7 +218,8 @@ mod tests {
         let blocks = plan("if=a of=b bs=4K skip=2 seek=1 count=3").unwrap();
         assert_eq!((blocks.skip, blocks.seek, blocks.count), (8192, 4096, Some(3)));
         assert!(!blocks.counts_bytes);
-        let bytes = plan("bs=4K iflag=skip_bytes,count_bytes oflag=seek_bytes skip=5 seek=6 count=7").unwrap();
+        let bytes =
+            plan("bs=4K iflag=skip_bytes,count_bytes oflag=seek_bytes skip=5 seek=6 count=7").unwrap();
         assert_eq!((bytes.skip, bytes.seek, bytes.count, bytes.block), (5, 6, Some(7), 4096));
         assert!(bytes.counts_bytes);
         assert_eq!(plan("obs=1K").unwrap().block, 1024);

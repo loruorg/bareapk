@@ -122,7 +122,8 @@ pub(super) fn snippet(name: &str, content: &str, text: &str, is_plain: bool) -> 
     // The part with most of the words that were found.
     let ends_at = |from: usize| (from + SHOWN).min(all.len());
     let count = |from: usize| all[from..ends_at(from)].iter().filter(|w| w.2).count();
-    let first = (0..all.len()).filter(|at| all[*at].2).max_by_key(|at| (count(*at), std::cmp::Reverse(*at)))?;
+    let first =
+        (0..all.len()).filter(|at| all[*at].2).max_by_key(|at| (count(*at), std::cmp::Reverse(*at)))?;
     let last = (first..ends_at(first)).rev().find(|at| all[*at].2)?;
     // They stand in its middle.
     let before = (SHOWN - (last - first + 1)).div_ceil(2);
@@ -140,7 +141,8 @@ pub(super) fn snippet(name: &str, content: &str, text: &str, is_plain: bool) -> 
     if start > 0 && start == from {
         out.push('…');
     }
-    let mut done = if start == from && start > 0 && all[start - 1].0 == at { all[start].1.start } else { shift };
+    let mut done =
+        if start == from && start > 0 && all[start - 1].0 == at { all[start].1.start } else { shift };
     for i in start..=end {
         let (_, word, is_found) = &all[i];
         out += &lines[at][done..word.start];

@@ -6,7 +6,9 @@ use super::ui::{self, Answer, Dialog};
 use crate::java;
 use crate::services::app_ops::app_ops;
 use crate::services::provider::Uri;
-use crate::services::provider::consent::{DELETE, FAVORITE, FILES, TRASH, VALUES, column_of, files_in, is_on};
+use crate::services::provider::consent::{
+    DELETE, FAVORITE, FILES, TRASH, VALUES, column_of, files_in, is_on,
+};
 
 /// The operation of an app that may do this without a question.
 const MANAGE: &str = "android:manage_media";
@@ -50,8 +52,12 @@ fn act(env: &Env, activity: Ref, action: &str, is_on: bool, files: &[Uri]) -> Re
             env.call::<i32>(resolver, "delete", types, (uri, Ref::NULL, Ref::NULL))?;
         } else if let Some(column) = column_of(action) {
             let values = env.new_object("android/content/ContentValues", "()V", ())?;
-            let value: Ref =
-                env.call_static("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", (i32::from(is_on),))?;
+            let value: Ref = env.call_static(
+                "java/lang/Integer",
+                "valueOf",
+                "(I)Ljava/lang/Integer;",
+                (i32::from(is_on),),
+            )?;
             let types = "(Ljava/lang/String;Ljava/lang/Integer;)V";
             env.call::<()>(values, "put", types, (env.new_string(column)?, value))?;
             let types =
@@ -91,12 +97,21 @@ mod tests {
     #[test]
     fn asks_about_the_files() {
         let files = |tables: &[&str]| -> Vec<Uri> {
-            tables.iter().map(|table| Uri::parse(&format!("content://media/external/{table}/media/7"))).collect()
+            tables
+                .iter()
+                .map(|table| Uri::parse(&format!("content://media/external/{table}/media/7")))
+                .collect()
         };
         let ask = |action, is_on, tables: &[&str]| question("Gallery", action, is_on, &files(tables));
         assert_eq!(ask(DELETE, false, &["images"]), "Allow Gallery to delete this photo?");
         assert_eq!(ask(TRASH, true, &["video", "video"]), "Allow Gallery to move these 2 videos to trash?");
-        assert_eq!(ask(FAVORITE, false, &["audio"]), "Allow Gallery to remove this audio file from favorites?");
-        assert_eq!(ask("create_write_request", false, &["images", "video"]), "Allow Gallery to modify these 2 items?");
+        assert_eq!(
+            ask(FAVORITE, false, &["audio"]),
+            "Allow Gallery to remove this audio file from favorites?"
+        );
+        assert_eq!(
+            ask("create_write_request", false, &["images", "video"]),
+            "Allow Gallery to modify these 2 items?"
+        );
     }
 }

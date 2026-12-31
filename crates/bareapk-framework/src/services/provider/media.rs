@@ -255,7 +255,9 @@ impl Media {
         let os = env.vm().os().clone();
         // The storage counts what the session does. Other programs of the computer are seen after a moment.
         let is_fresh = || {
-            self.compared.lock().is_some_and(|(at, count)| at.elapsed() < FRESH && count == os.storage_changes())
+            self.compared
+                .lock()
+                .is_some_and(|(at, count)| at.elapsed() < FRESH && count == os.storage_changes())
         };
         if !always && is_fresh() {
             return Ok(());
@@ -296,8 +298,10 @@ impl Media {
         let kind = |old: &Option<Known>, mime: &str| {
             if old.as_ref().is_some_and(|old| old.is_pending) { 0 } else { schema::media_type(mime) }
         };
-        let asked: Vec<_> =
-            news.iter().map(|(file, old, mime)| (file.path.as_str(), kind(old, mime), file.changed)).collect();
+        let asked: Vec<_> = news
+            .iter()
+            .map(|(file, old, mime)| (file.path.as_str(), kind(old, mime), file.changed))
+            .collect();
         let facts = env.blocking(|| facts::read_all(&os, &asked));
         let lists: Vec<String> =
             asked.iter().filter(|a| a.1 == schema::LIST).map(|(path, ..)| (*path).to_owned()).collect();
@@ -515,8 +519,13 @@ impl Media {
                 _ => 0,
             };
             if days > 0 {
-                let ends = if value.to_int() == 0 { "NULL".to_owned() } else { (now() + days * DAY).to_string() };
-                self.sql(env, &format!("UPDATE files SET date_expires = {ends} WHERE _id = ?"), &[Value::Int(id)])?;
+                let ends =
+                    if value.to_int() == 0 { "NULL".to_owned() } else { (now() + days * DAY).to_string() };
+                self.sql(
+                    env,
+                    &format!("UPDATE files SET date_expires = {ends} WHERE _id = ?"),
+                    &[Value::Int(id)],
+                )?;
             }
             self.sql(
                 env,
@@ -696,11 +705,7 @@ impl Provider for Media {
     }
 
     /// All parts of a batch are one change.
-    fn together(
-        &self,
-        env: &Env,
-        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
-    ) -> Result<Ref, Thrown> {
+    fn together(&self, env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
         let number = self.sql(env, &format!("SELECT {}", schema::NEXT), &[])?[0][0].to_int();
         self.batch.store(number, Ordering::Relaxed);
         let result = changes();
@@ -775,8 +780,8 @@ impl Provider for Media {
             }
             "is_system_gallery" => {
                 let ops = crate::services::app_ops::app_ops(env);
-                let is_one =
-                    ops.allows(env, "android:write_media_images")? && ops.allows(env, "android:write_media_video")?;
+                let is_one = ops.allows(env, "android:write_media_images")?
+                    && ops.allows(env, "android:write_media_video")?;
                 let key = env.new_string("is_system_gallery_response")?;
                 env.call::<()>(out, "putBoolean", "(Ljava/lang/String;Z)V", (key, is_one))?;
             }
@@ -821,7 +826,10 @@ mod tests {
         assert_eq!(owner("content://media/external/audio/genres/7"), None);
         assert_eq!(of("content://media/external/audio/artists/1 OR 1/albums"), None);
         assert_eq!(of("content://media/external/images/thumbnails/4"), Some((thumbs::TABLE, Some(4))));
-        assert_eq!(owner("content://media/external/video/thumbnails").as_deref(), Some("video_id IS NOT NULL"));
+        assert_eq!(
+            owner("content://media/external/video/thumbnails").as_deref(),
+            Some("video_id IS NOT NULL")
+        );
     }
 
     #[test]

@@ -242,7 +242,8 @@ impl Contacts {
         let old = "DELETE FROM joins WHERE raw_contact_id1 = ? AND raw_contact_id2 = ?";
         self.store.sql(env, old, &pair)?;
         if kind != join::AUTOMATIC {
-            let sql = format!("INSERT INTO joins (type, raw_contact_id1, raw_contact_id2) VALUES ({kind}, ?, ?)");
+            let sql =
+                format!("INSERT INTO joins (type, raw_contact_id1, raw_contact_id2) VALUES ({kind}, ?, ?)");
             self.store.sql(env, &sql, &pair)?;
         }
         self.regroup(env, &[a, b])
@@ -376,7 +377,8 @@ impl Contacts {
             let phones = format!("SELECT _id, data1 FROM data WHERE mimetype = '{PHONE}' AND digits IS NULL");
             for row in self.store.sql(env, &phones, &[])? {
                 let digits = search::digits(&row[1].to_text().text());
-                let values = [Value::from(search::tail(&digits)), Value::from(digits.as_str()), row[0].clone()];
+                let values =
+                    [Value::from(search::tail(&digits)), Value::from(digits.as_str()), row[0].clone()];
                 self.store.sql(env, "UPDATE data SET tail = ?, digits = ? WHERE _id = ?", &values)?;
             }
             old.iter().for_each(|row| self.touch(row[0].to_int(), true));

@@ -439,7 +439,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             instrument::finish(env, &m.session, code, results)
         })
         .method("getMyMemoryState", M::memory_state)
-        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| state_of(uid == env.vm().os().getuid() as i32))
+        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| {
+            state_of(uid == env.vm().os().getuid() as i32)
+        })
         .method("getPackageProcessState", |m: &M, _: &Env, package: String| {
             state_of(m.session.package(&package).is_some())
         })

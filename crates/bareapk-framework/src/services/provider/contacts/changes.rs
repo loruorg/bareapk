@@ -300,7 +300,9 @@ impl Contacts {
 
     /// A new person, or the owner of the device, who is there once.
     fn new_person(&self, env: &Env, is_profile: bool) -> Result<i64, Thrown> {
-        if is_profile && let Some(own) = self.store.first(env, "SELECT _id FROM people WHERE is_profile = 1", &[])? {
+        if is_profile
+            && let Some(own) = self.store.first(env, "SELECT _id FROM people WHERE is_profile = 1", &[])?
+        {
             return Ok(own[0].to_int());
         }
         let row = vec![("is_profile".to_owned(), Value::from(is_profile))];
@@ -473,8 +475,13 @@ impl Contacts {
         };
         let Some(found) = found else { return Ok(None) };
         let id = found[0].clone();
-        let given = |column: &str| row.iter().find(|(name, _)| name == column).map(|(_, value)| value.clone());
-        self.store.sql(env, "INSERT OR IGNORE INTO statuses (data_id) VALUES (?)", std::slice::from_ref(&id))?;
+        let given =
+            |column: &str| row.iter().find(|(name, _)| name == column).map(|(_, value)| value.clone());
+        self.store.sql(
+            env,
+            "INSERT OR IGNORE INTO statuses (data_id) VALUES (?)",
+            std::slice::from_ref(&id),
+        )?;
         for column in ["mode", "chat_capability", "im_account", "im_handle", "protocol", "custom_protocol"] {
             if let Some(value) = given(column).filter(|v| !v.is_null()) {
                 let sql = format!("UPDATE statuses SET {column} = ? WHERE data_id = ?");
@@ -484,7 +491,11 @@ impl Contacts {
         if let Some(status) = given("status") {
             let is_empty = status.is_null() || status.to_text().is_empty();
             // Without a time from the caller, only a change of an older text has one.
-            let old = self.store.first(env, "SELECT status, status_ts FROM statuses WHERE data_id = ?", &[id.clone()])?;
+            let old = self.store.first(
+                env,
+                "SELECT status, status_ts FROM statuses WHERE data_id = ?",
+                &[id.clone()],
+            )?;
             let old = old.unwrap_or_else(|| vec![Value::Null, Value::Null]);
             let time = match given("status_ts").filter(|v| !v.is_null()) {
                 Some(time) => time,
@@ -527,7 +538,8 @@ impl Contacts {
     }
 
     fn touch_status(&self, env: &Env, id: i64) -> Result<(), Thrown> {
-        let sql = "SELECT contact_id FROM status_updates WHERE presence_data_id = ? AND contact_id IS NOT NULL";
+        let sql =
+            "SELECT contact_id FROM status_updates WHERE presence_data_id = ? AND contact_id IS NOT NULL";
         let person = self.store.first(env, sql, &[Value::Int(id)])?;
         self.touch_people(person.map(|row| row[0].to_int()));
         Ok(())
@@ -647,7 +659,8 @@ impl Contacts {
     /// Follows a caller who says that two entries are the same person, or are not. Gives the number of pairs.
     pub(super) fn set_join(&self, env: &Env, row: &Row) -> Result<i32, Thrown> {
         let of = |column: &str| number(row, column);
-        let (Some(kind), Some(a), Some(b)) = (of("type"), of("raw_contact_id1"), of("raw_contact_id2")) else {
+        let (Some(kind), Some(a), Some(b)) = (of("type"), of("raw_contact_id1"), of("raw_contact_id2"))
+        else {
             return Ok(0);
         };
         if !(join::AUTOMATIC..=join::SEPARATE).contains(&kind) || a == b {
@@ -688,7 +701,8 @@ mod tests {
 
     #[test]
     fn completes_postal_addresses() {
-        let mut parts = row(&[("data4", "Main St 1"), ("data7", "Bern"), ("data9", "3011"), ("data10", "CH")]);
+        let mut parts =
+            row(&[("data4", "Main St 1"), ("data7", "Bern"), ("data9", "3011"), ("data10", "CH")]);
         complete_postal(&mut parts, &Row::new());
         assert_eq!(text_of(&parts, "data1").as_deref(), Some("Main St 1\nBern 3011\nCH"));
         let mut change = row(&[("data8", "BE")]);

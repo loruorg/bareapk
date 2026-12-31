@@ -45,7 +45,13 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
             crate::session::session(env).log_error("PackageInstaller", reason);
         }
         // `Activity.RESULT_CANCELED`.
-        let result = if !agrees { 0 } else if done.is_ok() { DONE } else { FAILED };
+        let result = if !agrees {
+            0
+        } else if done.is_ok() {
+            DONE
+        } else {
+            FAILED
+        };
         close(env, screen.get(env), result)
     })
 }

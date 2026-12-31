@@ -112,15 +112,34 @@ impl Contacts {
     /// The value of a column in the first row of an address.
     fn value(&self, env: &Env, address: &Address, column: &str, more: &str) -> Result<Option<Value>, Thrown> {
         let (condition, values) = address.condition.with(&Query::default());
-        let sql = format!("SELECT {column} FROM {}{condition} AND {column} IS NOT NULL{more} LIMIT 1", address.view);
+        let sql = format!(
+            "SELECT {column} FROM {}{condition} AND {column} IS NOT NULL{more} LIMIT 1",
+            address.view
+        );
         Ok(self.store.first(env, &sql, &values)?.map(|row| row[0].clone()))
     }
 
     /// The people behind keys as a file that other programs can read.
     pub(super) fn cards(&self, env: &Env, uri: &Uri, address: &Address) -> Result<String, Thrown> {
         const COLUMNS: [&str; 18] = [
-            "contact_id", "display_name", "mimetype", "data1", "data2", "data3", "data4", "data5", "data6",
-            "data7", "data8", "data9", "data10", "data14", "data15", "is_primary", "starred", "phonetic_name",
+            "contact_id",
+            "display_name",
+            "mimetype",
+            "data1",
+            "data2",
+            "data3",
+            "data4",
+            "data5",
+            "data6",
+            "data7",
+            "data8",
+            "data9",
+            "data10",
+            "data14",
+            "data15",
+            "is_primary",
+            "starred",
+            "phonetic_name",
         ];
         let Need::Card(keys) = &address.need else { return Ok(String::new()) };
         let with_photo = !uri.parameters.iter().any(|(name, value)| name == "no_photo" && value != "false");
@@ -171,7 +190,8 @@ impl Contacts {
                 };
                 let id = id.ok_or_else(|| missing(format!("No display photo at {uri}")))?;
                 let file = self.photos.join(id.to_string());
-                env.blocking(|| std::fs::read(file)).map_err(|_| missing(format!("No display photo at {uri}")))?
+                env.blocking(|| std::fs::read(file))
+                    .map_err(|_| missing(format!("No display photo at {uri}")))?
             }
         };
         env.disk(|os| files::unnamed(os, &bytes)).map_err(|_| missing(format!("No room for {uri}")))

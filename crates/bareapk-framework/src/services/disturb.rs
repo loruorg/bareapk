@@ -311,9 +311,7 @@ impl Disturb {
 /// `cmd notification` with these words.
 pub(crate) fn command(env: &Env, words: &[String]) -> Result<String, Thrown> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let is_own = |package: &str| {
-        session(env).packages().iter().any(|app| app.package() == package)
-    };
+    let is_own = |package: &str| session(env).packages().iter().any(|app| app.package() == package);
     match words[..] {
         [what @ ("allow_dnd" | "disallow_dnd"), package, ..] if is_own(package) => {
             disturb(env).allow(env, what == "allow_dnd")?;
@@ -344,7 +342,8 @@ mod tests {
 
     #[test]
     fn the_most_quiet_one_counts() {
-        let rule = |quiet, applies| Rule { id: String::new(), rule: Vec::new(), quiet, enabled: true, applies };
+        let rule =
+            |quiet, applies| Rule { id: String::new(), rule: Vec::new(), quiet, enabled: true, applies };
         let mut state = State::default();
         assert_eq!(state.now(), Quiet::Off);
         state.rules = vec![rule(Quiet::Priority, true), rule(Quiet::Total, false)];

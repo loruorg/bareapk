@@ -32,12 +32,7 @@ pub(super) fn explain(env: &Env, activity: Ref, action: &str) -> Result<(), Thro
 
 /// Ends the screen with the file at an address. A film without a place of its own goes back as its address, so this gives
 /// false for it.
-pub(super) fn answer(
-    env: &Env,
-    screen: &Arc<Global>,
-    action: &str,
-    file: &str,
-) -> Result<bool, Thrown> {
+pub(super) fn answer(env: &Env, screen: &Arc<Global>, action: &str, file: &str) -> Result<bool, Thrown> {
     let intent = ui::intent(env, screen.get(env))?;
     // `MediaStore.EXTRA_OUTPUT`: where the app wants the file.
     let output = java::string(env, ui::object_extra(env, intent, "output")?)?;
@@ -52,9 +47,7 @@ pub(super) fn answer(
             work::copy(env, input, to)
         };
         work::apart(env, copy, move |env, done| match done {
-            Ok(()) => {
-                ui::finish(env, screen.get(env), env.new_object("android/content/Intent", "()V", ())?)
-            }
+            Ok(()) => ui::finish(env, screen.get(env), env.new_object("android/content/Intent", "()V", ())?),
             Err(reason) => ui::toast(env, screen.get(env), &reason),
         })?;
         return Ok(true);

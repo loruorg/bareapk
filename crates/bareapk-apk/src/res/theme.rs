@@ -142,7 +142,7 @@ impl Theme {
     }
 
     /// The value of an entry, or of the attribute that it refers to.
-    fn follow(&self, mut entry: &ThemeEntry) -> Option<Selected> {
+    fn follow<'a>(&'a self, mut entry: &'a ThemeEntry) -> Option<Selected> {
         let mut flags = 0;
         for _ in 0..=MOST_ATTRIBUTES {
             flags |= entry.flags;

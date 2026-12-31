@@ -310,14 +310,16 @@ impl Calendar {
         }
         let given = text_of(&row, "duration").and_then(|text| parse_duration(&text));
         let answer = number_of(&row, "selfattendeestatus");
-        let length = given.unwrap_or_else(|| Event {
-            start: number_of(&old, "dtstart").unwrap_or_default(),
-            end: number_of(&old, "dtend"),
-            duration: text_of(&old, "duration"),
-            all_day: number_of(&old, "allday") == Some(1),
-            ..Event::default()
-        }
-        .length());
+        let length = given.unwrap_or_else(|| {
+            Event {
+                start: number_of(&old, "dtstart").unwrap_or_default(),
+                end: number_of(&old, "dtend"),
+                duration: text_of(&old, "duration"),
+                all_day: number_of(&old, "allday") == Some(1),
+                ..Event::default()
+            }
+            .length()
+        });
         let mut new = old.clone();
         new.retain(|(name, _)| {
             const OWN: [&str; 7] = ["_sync_id", "lastdate", "mutators", "rrule", "rdate", "exrule", "exdate"];

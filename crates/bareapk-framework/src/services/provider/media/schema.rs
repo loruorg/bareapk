@@ -194,7 +194,12 @@ mod tests {
     #[test]
     fn older_tables_get_the_new_columns() {
         let mut base = bareapk_sql::Connection::open(":memory:").unwrap();
-        base.execute(&TABLES.replace(", genre_id INTEGER, _modifier INTEGER DEFAULT 3", "").replace(", _id AS audio_id", "")).unwrap();
+        base.execute(
+            &TABLES
+                .replace(", genre_id INTEGER, _modifier INTEGER DEFAULT 3", "")
+                .replace(", _id AS audio_id", ""),
+        )
+        .unwrap();
         let add = "INSERT INTO files (_data, _size, media_type) VALUES ('/a.mp3', 9, 2), ('/a.png', 9, 1)";
         base.execute(add).unwrap();
         UPGRADES.iter().for_each(|(_, change)| base.execute(change).unwrap());

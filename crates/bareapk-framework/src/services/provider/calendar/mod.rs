@@ -404,12 +404,7 @@ impl Calendar {
     }
 
     /// The calendars of an account go when the account does.
-    pub(super) fn forget_account(
-        self: &Arc<Self>,
-        env: &Env,
-        name: &str,
-        kind: &str,
-    ) -> Result<(), Thrown> {
+    pub(super) fn forget_account(self: &Arc<Self>, env: &Env, name: &str, kind: &str) -> Result<(), Thrown> {
         let own = [Value::from(name), Value::from(kind)];
         for table in ["calendars", "colors", "sync_state"] {
             let sql = format!("DELETE FROM {table} WHERE account_name = ? AND account_type = ?");
@@ -609,11 +604,7 @@ impl Provider for Shown {
         Uri::object(env, &format!("content://{AUTHORITY}/{}/{id}", uri.path.join("/")))
     }
 
-    fn together(
-        &self,
-        env: &Env,
-        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
-    ) -> Result<Ref, Thrown> {
+    fn together(&self, env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
         self.0.store.change(env, changes, |_| Ok(()))
     }
 

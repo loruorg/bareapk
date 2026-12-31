@@ -32,7 +32,8 @@ fn describe(env: &Env, builder: Ref, class: &str) -> Result<(), Thrown> {
     int("setVolumeMax", audio::highest(MUSIC))?;
     int("setVolume", volume(env)?)?;
     let provider = env.new_string(PROVIDER)?;
-    env.call::<Ref>(builder, "setProviderId", &format!("(Ljava/lang/String;)L{class};"), (provider,)).map(drop)
+    env.call::<Ref>(builder, "setProviderId", &format!("(Ljava/lang/String;)L{class};"), (provider,))
+        .map(drop)
 }
 
 /// `MediaRoute2Info` of the speaker.

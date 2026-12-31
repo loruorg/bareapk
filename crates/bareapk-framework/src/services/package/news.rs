@@ -34,7 +34,12 @@ pub(crate) fn added(env: &Env, package: &str, replaces: bool) -> Result<(), Thro
     if replaces {
         tell(env, "REMOVED", package, |intent| put_flag(env, intent, "REPLACING", true))?;
     }
-    tell(env, "ADDED", package, |intent| if replaces { put_flag(env, intent, "REPLACING", true) } else { Ok(()) })?;
+    tell(
+        env,
+        "ADDED",
+        package,
+        |intent| if replaces { put_flag(env, intent, "REPLACING", true) } else { Ok(()) },
+    )?;
     if replaces { tell(env, "REPLACED", package, |_| Ok(())) } else { Ok(()) }
 }
 

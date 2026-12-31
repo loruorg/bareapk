@@ -38,7 +38,8 @@ impl Calendar {
             return Ok(Vec::new());
         }
         let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
-        let sql = "SELECT event_id, begin, alarmTime FROM calendar_alerts WHERE alarmTime > ? AND alarmTime <= ?";
+        let sql =
+            "SELECT event_id, begin, alarmTime FROM calendar_alerts WHERE alarmTime > ? AND alarmTime <= ?";
         let known: HashSet<[i64; 3]> = self
             .sql(env, sql, &[Value::Int(after), Value::Int(until)])?
             .iter()

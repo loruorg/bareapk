@@ -30,8 +30,7 @@ const PREFIXES: [&str; 18] = [
     "ADM", "CAPT", "COL", "CPT", "DR", "FR", "GEN", "HON", "LT", "MAJ", "MISS", "MR", "MRS", "MS", "PROF",
     "REV", "SGT", "SIR",
 ];
-const SUFFIXES: [&str; 12] =
-    ["CPA", "DDS", "ESQ", "I", "II", "III", "IV", "JR", "MD", "PHD", "SR", "V"];
+const SUFFIXES: [&str; 12] = ["CPA", "DDS", "ESQ", "I", "II", "III", "IV", "JR", "MD", "PHD", "SR", "V"];
 /// Words before a family name that belong to it.
 const FAMILY_PREFIXES: [&str; 20] = [
     "AL", "BIN", "DA", "DE", "DEL", "DELLA", "DER", "DI", "DOS", "DU", "EL", "LA", "LE", "LI", "MC", "SAN",
@@ -101,7 +100,11 @@ impl Name {
         if words.len() < 2 {
             // Somebody with a title is called by the family name.
             let only = text(&words);
-            if out.prefix.is_empty() { out.given = only } else { out.family = only }
+            if out.prefix.is_empty() {
+                out.given = only
+            } else {
+                out.family = only
+            }
             return out;
         }
         // `Smith, John`: the family name is before the comma.

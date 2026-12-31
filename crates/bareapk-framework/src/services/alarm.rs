@@ -104,7 +104,15 @@ pub(crate) fn after(
     let time = Alarms::now(env.vm(), false) + millis;
     let work = Work::Call(Arc::new(call));
     // The device itself does not sleep.
-    alarms(env).add(Alarm { number: 0, wall: false, time, interval: 0, flags: WAKES_FROM_IDLE, clock: None, work });
+    alarms(env).add(Alarm {
+        number: 0,
+        wall: false,
+        time,
+        interval: 0,
+        flags: WAKES_FROM_IDLE,
+        clock: None,
+        work,
+    });
 }
 
 /// The device falls asleep or wakes up.
@@ -200,7 +208,8 @@ impl Alarms {
                 continue;
             }
             let has_clock = due.iter().any(|a| a.clock.is_some());
-            let late: Vec<i64> = due.iter().map(|a| -(a.time.saturating_sub(Self::now(&vm, a.wall)))).collect();
+            let late: Vec<i64> =
+                due.iter().map(|a| -(a.time.saturating_sub(Self::now(&vm, a.wall)))).collect();
             for (alarm, late) in due.iter().zip(late) {
                 list.alarms.retain(|a| a.number != alarm.number);
                 if alarm.flags & PRIORITIZED != 0 {

@@ -284,7 +284,8 @@ mod tests {
 
     #[test]
     fn finds_texts_of_all_lengths() {
-        let texts = ["", "a", "ab", "\u{e9}\u{20ac}", &"x".repeat(127), &"x".repeat(128), &"y".repeat(33_000)];
+        let texts =
+            ["", "a", "ab", "\u{e9}\u{20ac}", &"x".repeat(127), &"x".repeat(128), &"y".repeat(33_000)];
         for flags in [0, FLAG_UTF8] {
             let mut pool = StringPool { flags, count: texts.len() as u32, ..StringPool::default() };
             let (mut offsets, mut bytes) = (vec![0; 28], Vec::new());

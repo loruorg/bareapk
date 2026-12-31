@@ -138,7 +138,8 @@ impl Provider for Single {
         if !self.may() {
             own = Condition::new("0", Vec::new());
         }
-        let number = |name: &str| uri.parameters.iter().find(|(k, _)| k == name).and_then(|(_, v)| v.parse().ok());
+        let number =
+            |name: &str| uri.parameters.iter().find(|(k, _)| k == name).and_then(|(_, v)| v.parse().ok());
         let query = Query { offset: query.offset.or(number("offset")), ..query.clone() };
         self.store.select(env, self.kind.table, &own, &query, self.kind.order, number("limit"))
     }
@@ -170,11 +171,7 @@ impl Provider for Single {
         Uri::object(env, &format!("content://{}/{}/{id}", self.kind.authority, self.kind.table))
     }
 
-    fn together(
-        &self,
-        env: &Env,
-        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
-    ) -> Result<Ref, Thrown> {
+    fn together(&self, env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
         self.store.change(env, changes, |_| Ok(()))
     }
 

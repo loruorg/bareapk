@@ -9,8 +9,8 @@ mod empty;
 mod media;
 mod messages;
 mod rows;
-mod single;
 pub(crate) mod settings;
+mod single;
 mod uri;
 
 use std::collections::HashMap;
@@ -23,11 +23,11 @@ use parking_lot::Mutex;
 
 use crate::java;
 use crate::session::Session;
-pub(crate) use media::consent;
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
     path_of as document_path,
 };
+pub(crate) use media::consent;
 pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
 pub(crate) use uri::{Uri, decode, encode, fits_mime};
 
@@ -94,11 +94,7 @@ pub(crate) trait Provider: Send + Sync + 'static {
     }
 
     /// Runs several changes that belong together.
-    fn together(
-        &self,
-        _env: &Env,
-        changes: &mut dyn FnMut() -> Result<Ref, Thrown>,
-    ) -> Result<Ref, Thrown> {
+    fn together(&self, _env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
         changes()
     }
 
@@ -464,7 +460,12 @@ pub(crate) fn wait_for_reminders(env: &Env, session: &Arc<Session>) -> Result<()
 }
 
 /// An account is gone, and with it the people and dates that belong to it.
-pub(crate) fn forget_account(env: &Env, session: &Arc<Session>, name: &str, kind: &str) -> Result<(), Thrown> {
+pub(crate) fn forget_account(
+    env: &Env,
+    session: &Arc<Session>,
+    name: &str,
+    kind: &str,
+) -> Result<(), Thrown> {
     let has = |file: &str| session.options.profile.join(file).exists();
     if has(contacts::FILE) {
         contacts::forget_account(env, session, name, kind)?;
@@ -504,9 +505,7 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         _ if messages::AUTHORITIES.contains(&authority) => {
             publish(env, authority, Box::new(messages::Telephony(messages::messages(env)?)))?
         }
-        _ if empty::has(authority) => {
-            publish(env, authority, Box::new(empty::Empty))?
-        }
+        _ if empty::has(authority) => publish(env, authority, Box::new(empty::Empty))?,
         _ => return Ok(None),
     };
     let mut all = running.0.lock();

@@ -308,9 +308,7 @@ fn of_contacts(parts: &[&str]) -> Option<Address> {
             let keys = keys.to_owned();
             at("contacts", "", Vec::new()).needs(Need::Card(keys)).file(File::Card)
         }
-        ["lookup", key] => {
-            at("contacts", by_key("_id", key)?, Vec::new()).may(Kind::Contacts, "ud")
-        }
+        ["lookup", key] => at("contacts", by_key("_id", key)?, Vec::new()).may(Kind::Contacts, "ud"),
         ["lookup", key, id] if number(id).is_some() => {
             // The number is a hint. The key counts when it finds somebody else.
             let by_key = by_key("_id", key)?;
@@ -414,7 +412,9 @@ pub(super) fn address(uri: &Uri) -> Option<Address> {
                 None => address.and("0", Vec::new()),
             }
         }
-        ["search_suggest_shortcut", key] => at("suggestions", "suggest_shortcut_id = ?", vec![Value::from(key)]),
+        ["search_suggest_shortcut", key] => {
+            at("suggestions", "suggest_shortcut_id = ?", vec![Value::from(key)])
+        }
         ["complete_name"] => at("contacts", "0", Vec::new()).needs(Need::Name),
         ["provider_status"] => at("provider_status", "", Vec::new()),
         ["photo_dimensions"] => at("photo_dimensions", "", Vec::new()),
@@ -447,9 +447,9 @@ pub(super) fn mime(uri: &Uri) -> Option<&'static str> {
     Some(match uri.parts()[..] {
         ["contacts", "as_vcard" | "as_multi_vcard", _] | ["profile", "as_vcard"] => "text/x-vcard",
         ["contacts", .., "photo" | "display_photo"] | ["display_photo", _] => "image/jpeg",
-        ["contacts", _, "data"] | ["contacts", "lookup", _, "data"] | ["contacts", "lookup", _, _, "data"] => {
-            "vnd.android.cursor.dir/data"
-        }
+        ["contacts", _, "data"]
+        | ["contacts", "lookup", _, "data"]
+        | ["contacts", "lookup", _, _, "data"] => "vnd.android.cursor.dir/data",
         ["contacts"] | ["contacts", "filter" | "strequent" | "frequent" | "starred" | "group", ..] => {
             "vnd.android.cursor.dir/contact"
         }
@@ -490,7 +490,10 @@ mod tests {
     #[test]
     fn addresses_have_views() {
         let sql = |path: &str| of(path).unwrap().condition.sql;
-        assert_eq!((of("contacts").unwrap().view, sql("contacts").as_str()), ("contacts", "is_user_profile = 0"));
+        assert_eq!(
+            (of("contacts").unwrap().view, sql("contacts").as_str()),
+            ("contacts", "is_user_profile = 0")
+        );
         assert_eq!(sql("contacts/7"), "_id = 7");
         assert_eq!(of("contacts/7/data").unwrap().view, "all_data");
         assert!(sql("contacts/lookup/0r7.0r9/3/data").contains("contact_id IN (SELECT contact_id FROM"));
@@ -529,6 +532,9 @@ mod tests {
         assert!(address.condition.sql.contains("called LIKE ?") && address.is_once);
         assert_eq!(address.condition.values.last(), Some(&Value::from("0301%")));
         assert!(of("data/phones/filter/ada").unwrap().condition.sql.contains("people"));
-        assert_eq!(mime(&Uri::parse("content://com.android.contacts/contacts/lookup/0r1/1")).unwrap(), "vnd.android.cursor.item/contact");
+        assert_eq!(
+            mime(&Uri::parse("content://com.android.contacts/contacts/lookup/0r1/1")).unwrap(),
+            "vnd.android.cursor.item/contact"
+        );
     }
 }

@@ -152,7 +152,8 @@ impl Media {
             return Ok(());
         }
         let kind = rules.kind;
-        let text = format!("MIME type {mime} cannot be inserted into {uri}; expected MIME type under {kind}/*");
+        let text =
+            format!("MIME type {mime} cannot be inserted into {uri}; expected MIME type under {kind}/*");
         Err(env.throw_argument(&text))
     }
 

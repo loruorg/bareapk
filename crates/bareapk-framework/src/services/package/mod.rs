@@ -8,8 +8,8 @@ pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
 pub(crate) mod news;
-pub(crate) mod platform;
 mod options;
+pub(crate) mod platform;
 mod properties;
 pub(crate) mod uninstall;
 
@@ -556,9 +556,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("resolveContentProvider", Packages::resolve_provider)
         .method("queryContentProviders", Packages::query_content_providers)
         .method("checkSignatures", Packages::check_signatures)
-        .method("checkUidSignatures", |_: &Packages, _: &Env, one: i32, other: i32| {
-            if one == other { SIGNATURE_MATCH } else { SIGNATURE_NO_MATCH }
-        })
+        .method(
+            "checkUidSignatures",
+            |_: &Packages, _: &Env, one: i32, other: i32| {
+                if one == other { SIGNATURE_MATCH } else { SIGNATURE_NO_MATCH }
+            },
+        )
         .method("isProtectedBroadcast", |_: &Packages, env: &Env, action: String| {
             super::activity::broadcasts::is_protected(env, &action)
         })

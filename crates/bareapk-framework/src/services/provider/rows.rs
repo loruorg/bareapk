@@ -194,10 +194,15 @@ impl Store {
     }
 
     /// Some columns with their names. `from` begins with the table.
-    pub fn rows(&self, env: &Env, columns: &[&str], from: &str, values: &[Value]) -> Result<Vec<Row>, Thrown> {
+    pub fn rows(
+        &self,
+        env: &Env,
+        columns: &[&str],
+        from: &str,
+        values: &[Value],
+    ) -> Result<Vec<Row>, Thrown> {
         let rows = self.sql(env, &format!("SELECT {} FROM {from}", columns.join(", ")), values)?;
-        let named =
-            |row: Vec<Value>| columns.iter().map(|c| (*c).to_owned()).zip(row).collect::<Vec<_>>();
+        let named = |row: Vec<Value>| columns.iter().map(|c| (*c).to_owned()).zip(row).collect::<Vec<_>>();
         Ok(rows.into_iter().map(named).collect())
     }
 

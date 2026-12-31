@@ -13,8 +13,7 @@ struct Found {
 }
 
 fn found(env: &Env, info: Ref) -> Result<Found, Thrown> {
-    let component: Ref =
-        env.call(info, "getComponentInfo", "()Landroid/content/pm/ComponentInfo;", ())?;
+    let component: Ref = env.call(info, "getComponentInfo", "()Landroid/content/pm/ComponentInfo;", ())?;
     let name: Ref = env.call(component, "getComponentName", "()Landroid/content/ComponentName;", ())?;
     Ok(Found { name: component_name(env, name)?, info })
 }
