@@ -56,13 +56,14 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
+| `bareapk-wasm` | the program for a web page: a session whose controller is the page | `framework`, `vm`, `os`, `control`, `mem` |
 
 `dex`, `apk`, `image`, `gfx`, `media` and `sql` have no knowledge of the runtime and also build for `wasm32-unknown-unknown`.
 
 ## Platform image
 
 The first platform is Android 14 (API 34), package `system-images;android-34;default`. Nothing in the runtime may assume
-that number: ask the image. The user downloads the package from Google and accepts its licence. This repository and its
+that number: ask the image. The user downloads the package from Google and accepts its license. This repository and its
 releases never contain platform files.
 
 ```
@@ -83,7 +84,7 @@ image/
   lib/x86_64/           the same, when that package was added
   lib/armeabi-v7a/      the same for 32-bit Arm, from Android 7, the last platform that has them
   etc/                  build.prop, permissions, sysconfig, compatconfig, public libraries, root certificates
-  licenses/NOTICE.txt   licences of the software in the package
+  licenses/NOTICE.txt   licenses of the software in the package
 ```
 
 The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
@@ -103,7 +104,7 @@ older folders do not have. A start with a smaller number, or without a file or f
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
-- The heap range starts at an offset that small integers, colours and resource IDs do not hit. But a half of an address
+- The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
@@ -431,8 +432,8 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most
   apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
   the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
-  counters follow when a draw needs them. There is no way back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the
-  card, for tests.
+  counters follow when a draw needs them. An app without a window comes back when it has rested for 30 s, because the
+  driver keeps 100 MB or more. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
@@ -470,8 +471,37 @@ A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare
   own, and so has each row when a mask changes the blur from row to row. The lists stay until the uniforms change or the
   session rests.
 - A program that only moves or scales a picture is drawn as that picture.
-- The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
+- The last program of an image filter gives its colors directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
+
+## Sound
+
+`AudioTrack`, players of files, `libaaudio` and `libOpenSLES` all give their sound to one mixer (`media/src/mixer`). Its thread
+runs while something plays. Without a loudspeaker the time runs on in the same way, and also while a sound server does not answer
+(`mixer/speaker.rs`).
+
+A late thread is a gap that everybody hears, so sound waits at two places, and each one keeps more when a thread was late:
+
+- Between the app and the mixer: beside its own buffer, an app may give 20 to 80 ms more while its track plays. The app does not
+  see this room, because `getBufferSizeInFrames` and the like tell only of its buffer.
+- Between the mixer and the loudspeaker: 20 to 80 ms in a queue without locks (`device/queue.rs`) on macOS and Windows, where the
+  system asks for the sound on a thread that must never wait. On Linux the sound server keeps 40 ms.
+
+A silence after which the sound goes on within 200 ms is a gap. `Stats::sound_gaps` counts them, and the first one has a line in
+the log of the app.
+
+The threads on this way run before others of the computer (`bareapk-os/src/priority`): the one of the loudspeaker, those that call
+the app for `libaaudio` and `libOpenSLES`, and each thread of the app that takes `THREAD_PRIORITY_AUDIO`. That is a class of
+service on macOS, the scheduler for multimedia on Windows, and a nice value on Linux, for which the service `rtkit` is asked when
+the program has no right to it. The host does not hear of other priorities.
+
+A session that nobody hears asks for nothing of this.
+
+No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
+code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
+
+`cargo xtask sound` counts the gaps in four tones at a sink of PipeWire that nobody hears. The app is `tests/fixtures/apps/steady`,
+which collects garbage all the time.
 
 ## Web pages
 
@@ -593,9 +623,12 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   program of the app starts them.
 - `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
   what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
-  that goes on for more than 10 seconds without a program is ended. The log names it.
-- A program has the libraries of the image. Functions of libraries that the host makes for the app, such as `libandroid.so`,
-  only report the call there.
+  of the app that goes on for more than 10 seconds without a program is ended. The log names it.
+- A program with one thread, such as a shell, keeps what is in its memory at `fork`, and gets it back afterwards
+  (`fork/memory.rs`). So its children can work for up to 10 minutes without a program of their own. The parent waits
+  meanwhile, so a pipe takes up to 64 MB from such a child without a reader.
+- A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
+  `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
 ### Other processors than arm64
 
@@ -604,6 +637,8 @@ There is one set of engines, and it runs instructions of arm64. For 32-bit Arm a
 What arm64 cannot say, such as a condition for some instructions or a call of the kernel, is a step of its own. Interpreter,
 translator and copier work on the expanded code, so a new guest ABI needs a front end and nothing else.
 
+- Programs for x86-64 know only 47 bits of an address. So all memory of such a guest lies below that, also on Linux on arm64,
+  which gives higher addresses.
 - The registers of the guest have fixed registers of arm64. The rest of those holds what the code needs beside them.
 - The front end follows the flags through a whole run of code, and computes only those that somebody reads.
 - x86-64 keeps the order of loads and of stores for other threads, and arm64 does not. So on arm64 hosts, loads and stores
@@ -646,7 +681,10 @@ because macOS wants it so, and the app runs on other threads. The two sides neve
 - After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
 
 The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
-host. `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
+host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
+Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
+(`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+`EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
@@ -688,3 +726,32 @@ does in its zygote, and what a start image can bring along.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.
+
+## In a browser
+
+`bareapk-wasm` is the engine as one program for the target `wasm32-wasip1-threads`. In the code this system is
+`cfg(target_os = "wasi")`, a third one beside Unix and Windows. Each layer that talks to the host has one file for it, and all
+other code does not know it. What a page cannot have is a feature of the crate that needs it, on by default: guest machine
+code, the compiler, the browser for web pages, sockets. `crates/bareapk-framework/src/without` has what takes their place.
+
+- The page is the host (`site/src/demo/host`). It gives threads as workers, files, the clock and a queue of messages, which are
+  those of a session process. Node runs the same host for tests and for the build of the page.
+- There is one linear memory, and nothing in it is reserved or protected. The memory range of the runtime begins at address 0, so
+  the number of an object is its address. The first 16 MB belong to the program itself. The program takes the range before it does
+  anything else (`prepare_memory`), and the allocator gets what lies behind it. `mem/web/layout.rs` has the places.
+- WebAssembly keeps local variables where nobody can read them, also not the collector. So the last step of a build is
+  `cargo xtask web-roots`: before each call that can lead to a collection, a function writes its numbers to the stack in linear
+  memory. A program without this step loses objects.
+- A panic cannot unwind there. `bareapk_mem::attempt` asks the page to call a function, and the page catches the trap.
+- The browser does not say how much stack is left. A thread counts how deep native methods and Java code have called each
+  other, and throws `StackOverflowError` at a fixed number.
+- Files are in memory (`bareapk-os/src/own_files`). The names of the downloaded ones are there from the start. A file can be marked as
+  one for later. The first thread that reads it waits until the page has it.
+- `bareapk_dex::parts` takes the code of methods that hardly any app calls out of the DEX files of the platform. Zeros take its
+  place, so all offsets stay and cost nothing when the file is compressed. `X.dex.parts` has that code in files for later. A method
+  without instructions fetches its code when it runs for the first time. `Vm::used_methods` gives the list of what a session has
+  called.
+- The start image has structures with addresses of 32 bits, so the web program makes it itself, in Node, with the command `image`.
+  Its key has a digest of the program, which the host gives in `BAREAPK_PROGRAM`.
+- Pictures go to the page through three buffers and a block of words at a fixed address (`bareapk-wasm/src/screen.rs`). Neither
+  side waits for the other.

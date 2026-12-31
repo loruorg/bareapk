@@ -1,6 +1,7 @@
 //! The way into copied code on arm64 and out of it.
 
 use std::arch::{asm, naked_asm};
+use std::cell::Cell;
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -10,8 +11,14 @@ use super::super::code::{Options, Translation};
 use super::super::cpu::{Cpu, FPSR_MASK};
 use super::super::notes::Reader;
 use super::super::region::Region;
-use super::asm::{STACK, frame, jump, slot, store};
+use super::asm::{self, STACK, frame, jump, slot, store};
 use super::emit::borrowed_of;
+use crate::abi::Abi;
+
+/// The entry for an address in the table of a thread.
+pub fn index(guest: Abi, pc: u64) -> usize {
+    asm::index(guest != Abi::Arm64, pc)
+}
 
 /// Kinds of translations of the same code.
 pub const KINDS: usize = 1;
@@ -164,6 +171,22 @@ pub fn enter(cpu: &mut Cpu, entry: u64, _way_in: u64) -> u32 {
 
 /// Copied code calls no functions, so there is nothing to do.
 pub fn fault_in_helper(_: &mut Cpu) {}
+
+/// After an exception in translated code that no access to memory has made: a processor can still have the bytes that were there
+/// before the code. True when the thread goes on where it was. The second time at the same place, the exception is real.
+pub fn sees_new_code(pc: usize) -> bool {
+    thread_local! {
+        static LAST: Cell<usize> = const { Cell::new(0) };
+    }
+    if LAST.replace(pc) == pc {
+        LAST.set(0);
+        return false;
+    }
+    #[cfg(test)]
+    super::super::broken::arrive(pc);
+    publish(pc as *const u8, 4);
+    true
+}
 
 /// Puts the registers of the guest back into the state after a fault at `at` in the code of the region that begins at `entry`.
 pub fn recover(context: &mut Context<'_>, notes: &[u8], entry: u64, at: u32, cpu: &mut Cpu) -> bool {

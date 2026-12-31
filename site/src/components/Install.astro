@@ -1,0 +1,110 @@
+---
+import { Code } from "astro:components";
+import { site } from "../data/site";
+
+const after = "bareapk setup\nbareapk run app.apk";
+const ways = [
+  { id: "pip", name: "pip", code: `pip install bareapk\n${after}` },
+  { id: "npm", name: "npm", code: `npm install -g @bareapk/bareapk\n${after}` },
+  { id: "cargo", name: "cargo", code: `cargo install --locked bareapk\n${after}` },
+  { id: "file", name: "Download", code: after },
+];
+---
+
+<div class="install" id="install">
+  <h2>Install it</h2>
+  <div class="ways" role="radiogroup" aria-label="Way to install">
+    {ways.map(({ id, name }, index) => (
+      <label><input type="radio" name="way" value={id} checked={index === 0} /><span>{name}</span></label>
+    ))}
+  </div>
+  {ways.map(({ id, code }) => (
+    <div class="code" data-way={id}>
+      {id === "file" && (
+        <p>
+          <a href={`${site.repo}/releases/latest`}>Get the file for your system</a> and unpack it into a folder of your{" "}
+          <code>PATH</code>.
+        </p>
+      )}
+      <Code code={code} lang="sh" theme="css-variables" />
+    </div>
+  ))}
+  <a class="button" href="/docs/install">How to install</a>
+</div>
+<script is:inline>
+  // Python is on most computers with macOS and Linux. On Windows a file is easier.
+  if (document.documentElement.dataset.os === "windows") document.querySelector('#install [value="file"]').checked = true;
+</script>
+
+<style>
+  h2 {
+    margin-bottom: 0.6rem;
+    font-size: 1.75rem;
+  }
+  .ways {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1.4rem;
+    margin-bottom: 0.9rem;
+  }
+  label {
+    position: relative;
+    cursor: pointer;
+  }
+  input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  label span {
+    display: block;
+    font-weight: 600;
+    line-height: 2.5rem;
+    text-decoration: underline transparent 3px;
+    text-underline-offset: 0.35em;
+  }
+  input:checked + span {
+    text-decoration-color: currentcolor;
+  }
+  input:focus-visible + span {
+    outline: 3px solid currentcolor;
+    outline-offset: 4px;
+    border-radius: 6px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    label:hover span {
+      text-decoration-color: currentcolor;
+    }
+  }
+  .code {
+    display: none;
+    max-width: 21rem;
+    margin-bottom: 1.25rem;
+  }
+  .install:has([value="pip"]:checked) [data-way="pip"],
+  .install:has([value="npm"]:checked) [data-way="npm"],
+  .install:has([value="cargo"]:checked) [data-way="cargo"],
+  .install:has([value="file"]:checked) [data-way="file"] {
+    display: block;
+  }
+  /* The longest command breaks in a narrow box. A visitor would not see that it goes on. */
+  .code :global(pre) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  @media (min-width: 60.01rem) and (max-width: 80rem) {
+    .code :global(pre) {
+      padding: 1.1rem 1rem;
+      font-size: 0.875rem;
+    }
+  }
+  .code p {
+    margin-bottom: 0.9rem;
+    font-size: 1.0625rem;
+    line-height: 1.5;
+  }
+</style>

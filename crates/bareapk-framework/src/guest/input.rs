@@ -10,7 +10,8 @@ use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::{Answer, FAILED, Guest, Library};
-use crate::natives::os::looper::{self, GuestWatch, Looper};
+use crate::code::GuestWatch;
+use crate::natives::os::looper::{self, Looper};
 use crate::natives::view::motion::{self, CURRENT, Motion, axis};
 
 /// `AKEY_EVENT_FLAG_PREDISPATCH`: the key comes before the input method has seen it.
@@ -39,14 +40,51 @@ pub(super) enum Event {
     Motion(Motion),
 }
 
+/// Events on their way to guest code, with the numbers of the Java side.
+///
+/// After a key, the next event only comes when the Java side knows that guest code is done with it. A game that looks at the
+/// state of the keys once for each picture would never see a key that is up again in the same look.
+struct Line<E> {
+    events: VecDeque<(i64, E)>,
+    /// The key that guest code has.
+    key: Option<i64>,
+}
+
+impl<E> Default for Line<E> {
+    fn default() -> Self {
+        Self { events: VecDeque::new(), key: None }
+    }
+}
+
+impl<E> Line<E> {
+    fn is_ready(&self) -> bool {
+        self.key.is_none() && !self.events.is_empty()
+    }
+
+    fn take(&mut self, is_key: impl Fn(&E) -> bool) -> Option<(i64, E)> {
+        let next = if self.key.is_none() { self.events.pop_front() } else { None };
+        self.key = self.key.or(next.as_ref().filter(|(_, event)| is_key(event)).map(|(number, _)| *number));
+        next
+    }
+
+    /// True when another event can be taken now.
+    fn is_done(&mut self, number: i64) -> bool {
+        let waited = self.key == Some(number);
+        if waited {
+            self.key = None;
+        }
+        waited && self.is_ready()
+    }
+}
+
 /// The Rust side of an `InputQueue`.
 pub(crate) struct InputQueue {
     os: Arc<Os>,
     /// The thread of the Java object, and a weak reference to it.
     looper: Arc<Looper>,
     object: Global,
-    waiting: Mutex<VecDeque<(i64, Arc<Event>)>>,
-    /// Can be read while events wait.
+    line: Mutex<Line<Arc<Event>>>,
+    /// Can be read while an event can be taken.
     signal: Fd,
     next: std::sync::atomic::AtomicI64,
 }
@@ -73,7 +111,7 @@ impl InputQueue {
         Ok(Self {
             looper: looper::of_queue(env, queue)?,
             object: env.global(object),
-            waiting: Mutex::default(),
+            line: Mutex::default(),
             next: 1.into(),
             signal,
             os,
@@ -82,16 +120,23 @@ impl InputQueue {
 
     fn send(&self, event: Event) -> i64 {
         let number = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.waiting.lock().push_back((number, Arc::new(event)));
-        // The only failure is a full counter, and then it can be read anyway.
-        let _ = self.os.write(self.signal, &1u64.to_ne_bytes());
+        let mut line = self.line.lock();
+        line.events.push_back((number, Arc::new(event)));
+        if line.is_ready() {
+            self.show();
+        }
         number
     }
 
+    fn show(&self) {
+        // The only failure is a full counter, and then it can be read anyway.
+        let _ = self.os.write(self.signal, &1u64.to_ne_bytes());
+    }
+
     fn take(&self) -> Option<(i64, Arc<Event>)> {
-        let mut waiting = self.waiting.lock();
-        let event = waiting.pop_front();
-        if waiting.is_empty() {
+        let mut line = self.line.lock();
+        let event = line.take(|event| matches!(**event, Event::Key(_)));
+        if !line.is_ready() {
             // Fails when it is empty already.
             let _ = self.os.read(self.signal, &mut [0; 8]);
         }
@@ -102,6 +147,12 @@ impl InputQueue {
     fn finish(self: &Arc<Self>, number: i64, handled: bool) {
         let own = self.clone();
         self.looper.post(move |env| {
+            {
+                let mut line = own.line.lock();
+                if line.is_done(number) {
+                    own.show();
+                }
+            }
             let queue: Ref = env.call(own.object.get(env), "get", "()Ljava/lang/Object;", ())?;
             if queue.is_null() {
                 return Ok(());
@@ -342,7 +393,7 @@ pub(super) fn register(library: Library) -> Library {
         ("AInputQueue_attachLooper", attach),
         ("AInputQueue_detachLooper", detach),
         ("AInputQueue_hasEvents", |g, t| {
-            Ok(queue(g, t, t.argument(0)).map_or(FAILED, |q| !q.waiting.lock().is_empty() as u64))
+            Ok(queue(g, t, t.argument(0)).map_or(FAILED, |q| q.line.lock().is_ready() as u64))
         }),
         ("AInputQueue_getEvent", get_event),
         ("AInputQueue_preDispatchEvent", before_input_method),
@@ -391,4 +442,30 @@ pub(super) fn register(library: Library) -> Library {
         ("AKeyEvent_getDownTime", |g, t| key(g, t, |k| k.down_time)),
         ("AKeyEvent_getEventTime", |g, t| key(g, t, |k| k.time)),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_stays_down_until_guest_code_is_done_with_it() {
+        let mut line = Line::default();
+        line.events.extend([(1, "down"), (2, "up"), (3, "touch"), (4, "touch")]);
+        let is_key = |event: &&str| *event != "touch";
+        assert_eq!(line.take(is_key), Some((1, "down")));
+        assert!(!line.is_ready());
+        assert_eq!(line.take(is_key), None);
+        // The end of another event changes nothing.
+        assert!(!line.is_done(7));
+        assert!(line.is_done(1));
+        assert_eq!(line.take(is_key), Some((2, "up")));
+        assert_eq!(line.take(is_key), None);
+        assert!(line.is_done(2));
+        // Touches do not wait for each other.
+        assert_eq!(line.take(is_key), Some((3, "touch")));
+        assert_eq!(line.take(is_key), Some((4, "touch")));
+        assert_eq!(line.take(is_key), None);
+        assert!(!line.is_done(4));
+    }
 }

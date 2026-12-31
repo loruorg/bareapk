@@ -18,6 +18,9 @@ const TABLE: &str = "resources.arsc";
 struct Opened {
     archive: Archive,
     table: Arc<Table>,
+    /// A folder with files that a small platform has beside its APK, so that a slow connection brings each one only when
+    /// somebody opens it.
+    beside: Option<PathBuf>,
 }
 
 /// A file as it was when it was opened.
@@ -71,7 +74,7 @@ fn read_table(table: Option<Bytes>, usage: Usage) -> Result<Table> {
 impl Opened {
     fn new(archive: Archive, usage: Usage) -> Result<Self> {
         let table = archive.find(TABLE).map(|entry| archive.map(&entry)).transpose()?;
-        Ok(Self { table: Arc::new(read_table(table, usage)?), archive })
+        Ok(Self { table: Arc::new(read_table(table, usage)?), archive, beside: None })
     }
 }
 
@@ -99,7 +102,13 @@ impl ApkAssets {
             return Ok(Self::of(known, path, usage));
         }
         // The lock is free meanwhile. When two threads open a file at the same time, there are two tables for once.
-        let opened = Arc::new(Opened::new(Archive::open(file)?, usage)?);
+        let mut opened = Opened::new(Archive::open(file)?, usage)?;
+        if usage.system {
+            let mut beside = file.as_os_str().to_owned();
+            beside.push(".parts");
+            opened.beside = Some(PathBuf::from(beside)).filter(|folder| folder.is_dir());
+        }
+        let opened = Arc::new(opened);
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
         open.retain(|(_, opened)| opened.strong_count() > 0);
         open.push((stamp, Arc::downgrade(&opened)));
@@ -155,17 +164,16 @@ impl ApkAssets {
         match &self.files {
             Files::Archive(opened) => {
                 let archive = &opened.archive;
-                let entry = archive.find(name).ok_or_else(|| Error::not_found("asset", name))?;
-                Ok(Asset { data: archive.read(&entry)?, mapped_at: stored_at(archive, &entry)? })
-            }
-            Files::Folder(folder) => {
-                let safe = name.split('/').all(|p| !matches!(p, "" | "." | "..") && !p.contains(['\\', ':']));
-                let path = folder.join(name);
-                if !safe || !path.is_file() {
-                    return Err(Error::not_found("asset", name));
+                match (archive.find(name), &opened.beside) {
+                    (Some(entry), _) => {
+                        Ok(Asset { data: archive.read(&entry)?, mapped_at: stored_at(archive, &entry)? })
+                    }
+                    // It has no place in the APK.
+                    (None, Some(folder)) => Ok(Asset { mapped_at: None, ..open_in(folder, name)? }),
+                    (None, None) => Err(Error::not_found("asset", name)),
                 }
-                Ok(Asset { data: crate::map_file(path)?, mapped_at: Some(0) })
             }
+            Files::Folder(folder) => open_in(folder, name),
             Files::None => Err(Error::not_found("asset", name)),
         }
     }
@@ -200,6 +208,16 @@ impl ApkAssets {
         }
         out
     }
+}
+
+/// Opens a file of a folder. No name leads out of it.
+fn open_in(folder: &Path, name: &str) -> Result<Asset> {
+    let safe = name.split('/').all(|p| !matches!(p, "" | "." | "..") && !p.contains(['\\', ':']));
+    let path = folder.join(name);
+    if !safe || !path.is_file() {
+        return Err(Error::not_found("asset", name));
+    }
+    Ok(Asset { data: crate::map_file(path)?, mapped_at: Some(0) })
 }
 
 fn stored_at(archive: &Archive, entry: &Entry) -> Result<Option<u64>> {

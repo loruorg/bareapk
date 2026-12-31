@@ -6,12 +6,12 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
-use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
 use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
+use crate::compiler::{self, Keeper};
 use crate::device::Device;
 use crate::engine::Settings;
 use crate::image::Image;
@@ -21,6 +21,7 @@ use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
+use crate::trial::{Trial, Uses};
 
 /// Where an app finds the folder of the computer that the user shares with it.
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
@@ -55,9 +56,9 @@ pub(crate) fn properties(
     let state = device.state();
     let abis = processor::own_first(&image.abis, own);
     let list = |wide: Option<bool>| {
-        let abis = abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
+        let abis = abis.iter().map(String::as_str);
         let mut names: Vec<_> =
-            abis.filter(|abi| wide.is_none_or(|w| w == abi.is_wide())).map(|abi| abi.name()).collect();
+            abis.filter(|abi| wide.is_none_or(|w| w == processor::is_wide(abi))).collect();
         // Every device with the newer 32-bit type also runs libraries for the older one.
         if names.contains(&"armeabi-v7a") {
             names.push("armeabi");
@@ -190,7 +191,15 @@ fn kernel(
     }
     let os = Os::new(config).map_err(|e| fail("the session", e))?;
     os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    if is_heard(options) {
+        os.put_sound_first();
+    }
     Ok(os)
+}
+
+/// The sound of the app goes to the loudspeaker of the computer. An app without a window is silent unless somebody asks for it.
+pub(crate) fn is_heard(options: &SessionOptions) -> bool {
+    options.sound.unwrap_or(options.window)
 }
 
 /// All native methods of a session.
@@ -204,7 +213,7 @@ pub(crate) fn registry() -> Registry {
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
-    /// None on processors that the compiler does not know.
+    /// None without a compiler.
     pub keeper: Option<Keeper>,
 }
 
@@ -256,11 +265,17 @@ pub(crate) fn start(
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
     let made = Made::of(&options);
+    let images = app_images(&made.path);
+    let trial = settings
+        .start_image
+        .then(|| Trial::begin(&made.path, &images, &crate::start::images(&options.image).folder));
+    let uses = trial.as_ref().map_or(Uses::Nothing, |trial| trial.uses);
+    let settings = Settings { start_image: uses >= Uses::Platform, ..settings };
     // A profiler wants to read the machine code, and then the runtime has to map it in another way.
     let ready = (settings.start_image && !settings.lists_code)
         .then(|| {
-            let images = crate::start::images(&options.image);
-            Ready::begin(images, options.image.clone(), app_images(&made.path))
+            let starts = crate::start::images(&options.image);
+            Ready::begin(starts, options.image.clone(), images.clone())
         })
         .flatten();
     // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
@@ -289,6 +304,7 @@ pub(crate) fn start(
     let start = Start {
         image: options.image.clone(),
         app_folder: made.path.clone(),
+        app_images: (uses == Uses::All).then_some(images),
         os: os.clone(),
         ready,
         natives,
@@ -316,6 +332,9 @@ pub(crate) fn start(
     for error in errors {
         session.log_error("PackageManager", &error);
     }
+    if let Some(trial) = trial {
+        session.set_trial(trial);
+    }
     session.follow_internet();
     let hears = Arc::downgrade(&session);
     session.os.set_port_sink(Box::new(move |ports| {
@@ -327,7 +346,9 @@ pub(crate) fn start(
     let _ = give.send(session.clone());
     // This thread has time until the runtime is ready.
     session.disabled_changes();
-    let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    let running = told.recv().map_err(|_| internal("the runtime ended while it started")).flatten();
+    // A broken image can be the reason.
+    let (vm, keeper) = running.inspect_err(|_| session.end_trial(true))?;
     // The first text needs this, and this thread has nothing else to do.
     crate::natives::text::prepare(&vm);
     Ok(Started { session, vm, keeper })
@@ -345,6 +366,8 @@ struct Start {
     natives: Option<JoinHandle<Natives>>,
     /// Files that the runtime makes out of the app.
     app_folder: PathBuf,
+    /// None for a session that makes no image of the app and uses none.
+    app_images: Option<PathBuf>,
     settings: Settings,
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
@@ -353,14 +376,14 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, os, ready, natives, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, app_images, os, ready, natives, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
     options.heap_max = LARGE_HEAP;
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(app_folder.join("dex"));
-    options.app_images = Some(app_images(&app_folder));
+    options.app_images = app_images;
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());
@@ -373,10 +396,7 @@ fn main_thread(start: Start) {
             return;
         }
     };
-    // The interpreter runs everything on processors that the compiler does not know.
-    let keeper = bareapk_jit::install(env.vm(), settings.compiler)
-        .inspect_err(|error| eprintln!("no compiler for Java code: {error}"))
-        .ok();
+    let keeper = compiler::install(env.vm(), settings.compiler);
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };

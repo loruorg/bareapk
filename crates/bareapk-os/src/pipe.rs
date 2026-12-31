@@ -16,6 +16,8 @@ use crate::wait::{Attempt, WaitQueue, wait_for};
 const PIPE_BUF: usize = 4096;
 const DEFAULT_CAPACITY: usize = 65536;
 const MAX_CAPACITY: usize = 1 << 20;
+/// What a copy of a process can write without a reader, because that is often its parent, which waits for its end.
+const CAPACITY_FOR_COPY: usize = 64 << 20;
 
 struct State {
     bytes: VecDeque<u8>,
@@ -143,7 +145,8 @@ impl FileObject for PipeEnd {
             if s.readers == 0 {
                 return Attempt::Done(if sent > 0 { Ok(sent) } else { Err(Errno::EPIPE) });
             }
-            let room = s.capacity - s.bytes.len().min(s.capacity);
+            let capacity = if io.os.is_copy { CAPACITY_FOR_COPY } else { s.capacity };
+            let room = capacity - s.bytes.len().min(capacity);
             let left = buf.len() - sent;
             if room >= left || (left > PIPE_BUF && room > 0) {
                 let n = room.min(left);

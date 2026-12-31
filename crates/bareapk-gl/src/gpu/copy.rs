@@ -124,7 +124,7 @@ impl Gpu {
                 base: Base::Depth,
             };
             let source = Source { texture: &from, level: 0, layer, opaque: false };
-            self.tools.write_depth(&me, source, &attachment, [region.at[0], region.at[1]], region.size);
+            self.tools().write_depth(&me, source, &attachment, [region.at[0], region.at[1]], region.size);
         }
     }
 
@@ -223,7 +223,7 @@ impl Gpu {
                 let attachment =
                     Attachment { texture: texture.clone(), level, layer, layers: 1, base: Base::Rgba };
                 let source = Source { texture: &texture, level: level - 1, layer, opaque: false };
-                self.tools.halve(&me, source, &attachment, size, before);
+                self.tools().halve(&me, source, &attachment, size, before);
             }
         }
     }

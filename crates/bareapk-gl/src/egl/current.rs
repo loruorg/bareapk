@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::constants as egl;
-use super::{Context, DISPLAY, Done, Egl, Slot, Surface};
+use super::display::Slot;
+use super::{DISPLAY, Done, Egl, Stopped, Surface};
 use crate::api::{Args, Function, Stop};
-use crate::context::DefaultFramebuffer;
+use crate::context::{Context, DefaultFramebuffer};
 
 /// What a thread has.
 struct Current {
@@ -31,20 +32,18 @@ thread_local! {
     static ERROR: RefCell<i32> = const { RefCell::new(egl::SUCCESS) };
 }
 
-/// Why a function of OpenGL did nothing.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Stopped {
-    /// The thread has no context.
-    NoContext,
-    /// An address is wrong.
-    Fault { argument: usize, needed: usize },
-}
-
 /// Whether this thread draws into a surface.
 pub(super) fn uses(surface: &Arc<Surface>) -> bool {
     CURRENT.with_borrow(|c| {
         c.as_ref()
             .is_some_and(|c| [&c.draw.1, &c.read.1].into_iter().flatten().any(|s| Arc::ptr_eq(s, surface)))
+    })
+}
+
+/// Whether this thread draws into a surface now.
+pub(super) fn draws_into(surface: &Arc<Surface>) -> bool {
+    CURRENT.with_borrow(|c| {
+        c.as_ref().and_then(|c| c.draw.1.as_ref()).is_some_and(|own| Arc::ptr_eq(own, surface))
     })
 }
 

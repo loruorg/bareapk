@@ -9,7 +9,6 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use bareapk_native::Argument;
 use bareapk_os::abi::{
     EFD_CLOEXEC, EFD_NONBLOCK, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD,
 };
@@ -17,6 +16,7 @@ use bareapk_os::{EpollEvent, Errno, Fd, Os};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use crate::code::{GuestCall, GuestWatch};
 use crate::quiet;
 
 /// Events as `MessageQueue.OnFileDescriptorEventListener` and `ALooper` have them.
@@ -35,27 +35,10 @@ pub(crate) const LONG: Duration = Duration::from_secs(1);
 
 type Post = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
 
-/// A function of a library of the app, with its arguments.
-pub(crate) struct GuestCall {
-    pub function: u64,
-    pub arguments: Vec<Argument>,
-    /// Runs when the function has returned.
-    pub after: Option<Box<dyn FnOnce() + Send>>,
-}
-
 /// Something that a thread does before its next message.
 pub(crate) enum Work {
     Java(Post),
     Guest(GuestCall),
-}
-
-/// A descriptor of `ALooper_addFd`. Without a function, the poll returns `ident`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GuestWatch {
-    pub ident: i32,
-    pub events: i32,
-    pub function: u64,
-    pub data: u64,
 }
 
 /// Who hears about a descriptor.
@@ -128,7 +111,7 @@ impl Watch {
     fn events(&self) -> i32 {
         match self {
             Self::Java(events) => *events,
-            Self::Guest(watch) => watch.events,
+            Self::Guest(watch) => watch.events(),
         }
     }
 }
@@ -153,6 +136,11 @@ impl Looper {
 
     /// The looper of the calling thread. Makes one if there is none.
     pub fn of_thread(vm: &Vm) -> Result<Arc<Self>, Errno> {
+        Self::of_thread_in(vm, vm.os())
+    }
+
+    /// The same for a thread of a program, whose descriptors are those of its own process.
+    pub fn of_thread_in(vm: &Vm, os: &Arc<Os>) -> Result<Arc<Self>, Errno> {
         let loopers = vm.extension::<Loopers>();
         let is_main = loopers.main.get().is_none();
         let mut threads = loopers.threads.lock();
@@ -160,7 +148,7 @@ impl Looper {
         if let Some(looper) = threads.get(&id).and_then(Weak::upgrade) {
             return Ok(looper);
         }
-        let looper = Arc::new(Self::new(vm.os())?);
+        let looper = Arc::new(Self::new(os)?);
         threads.retain(|_, l| l.strong_count() > 0);
         threads.insert(id, Arc::downgrade(&looper));
         if is_main {
@@ -216,7 +204,7 @@ impl Looper {
 
     /// `ALooper_addFd`. It takes the place of an earlier one for the same descriptor.
     pub fn watch_for_guest(&self, fd: Fd, watch: GuestWatch) -> Result<(), Errno> {
-        self.add(fd, watch.events, Watch::Guest(watch))
+        self.add(fd, watch.events(), Watch::Guest(watch))
     }
 
     fn add(&self, fd: Fd, events: i32, watch: Watch) -> Result<(), Errno> {
@@ -334,12 +322,14 @@ impl Looper {
         for (fd, seen, watch, number) in found.ready {
             match watch {
                 Watch::Java(wanted) => java.push((fd, seen, wanted, number)),
-                Watch::Guest(w) if w.function == 0 => self.answers.lock().push_back((fd, seen, w)),
-                Watch::Guest(w) => {
+                Watch::Guest(watch) => {
+                    let Some(function) = watch.call(fd, seen) else {
+                        self.answers.lock().push_back((fd, seen, watch));
+                        continue;
+                    };
                     called = true;
-                    let arguments = vec![(fd as u64).into(), (seen as u64).into(), w.data.into()];
                     // Zero means that it wants no more calls, unless it has made a new watch itself.
-                    if call(GuestCall { function: w.function, arguments, after: None })? as i32 == 0 {
+                    if call(function)? as i32 == 0 {
                         let _ = self.forget_if(fd, |now| now == number);
                     }
                 }
@@ -352,7 +342,7 @@ impl Looper {
     fn poll_once(&self, env: &Env, queue: Ref, timeout_ms: i32) -> Result<(), Thrown> {
         let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
         let found = self.wait(timeout, |wait| env.blocking(wait));
-        let (java, _) = self.dispatch(found, |call| run_call(env, call))?;
+        let (java, _) = self.dispatch(found, |call| call.run(env))?;
         // Only polls of guest code want them.
         self.answers.lock().clear();
         for (fd, seen, before, number) in java {
@@ -369,22 +359,11 @@ impl Looper {
         for work in self.take_work() {
             match work {
                 Work::Java(work) => work(env)?,
-                Work::Guest(call) => run_call(env, call).map(|_| ())?,
+                Work::Guest(call) => call.run(env).map(|_| ())?,
             }
         }
         Ok(())
     }
-}
-
-/// Runs a function of the app's libraries on a thread of Java code.
-fn run_call(env: &Env, call: GuestCall) -> Result<u64, Thrown> {
-    let jni = crate::session::session(env).jni();
-    let jni = jni.ok_or_else(|| env.throw_state("no machine code runs"))?;
-    let result = jni.call(env, call.function, |_| call.arguments);
-    if let Some(after) = call.after {
-        after();
-    }
-    result
 }
 
 impl Drop for Looper {

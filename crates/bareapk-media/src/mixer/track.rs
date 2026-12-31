@@ -15,6 +15,12 @@ use crate::pcm::{Sample, two_channels};
 
 /// A track that gets nothing for this long sleeps until the next write.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// Sound that an app may give beside its buffer while the track plays, in milliseconds: at first, and when it was late.
+const SPARE: (u32, u32) = (20, 80);
+/// A sound that begins with less than half of its buffer waits so long for more.
+const BEGIN: Duration = Duration::from_millis(20);
+/// A silence of this length is a gap in the sound. After a longer one another sound begins.
+const GAP: Duration = Duration::from_millis(200);
 
 /// The sound of a track.
 #[derive(Clone, Debug)]
@@ -152,10 +158,20 @@ pub(super) struct State {
     shapers: Vec<(i32, Shaper)>,
     /// Volume at the end of the last block, from which the next one starts, so that a change makes no noise.
     heard: [f32; 2],
+    /// Frames of the buffer of the app.
+    capacity: usize,
     /// Frames of the buffer that a writer may fill.
     limit: usize,
+    /// Frames beside the buffer. An app that was late once may be late again, and then this grows.
+    pub(super) spare: usize,
+    /// The app has filled at least the half of its room since it was late.
+    is_ahead: bool,
     /// Frames that must be there before the sound begins.
     threshold: usize,
+    /// The sound begins with less than the threshold after a short time.
+    begins_soon: bool,
+    /// Since when there are frames for a sound that has not begun.
+    waits: Option<Instant>,
     started: bool,
     /// Old frames that have played since the last start.
     played: u64,
@@ -163,12 +179,29 @@ pub(super) struct State {
     period: u64,
     next_period: u64,
     /// Since when there is nothing to play.
-    starved: Option<Instant>,
+    pub(super) starved: Option<Instant>,
     underruns: u32,
     stamp: Option<Instant>,
+    /// The last sound went to a loudspeaker.
+    pub(super) is_heard: bool,
 }
 
 impl State {
+    /// Frames that may wait now. An app that fills its buffer before the start finds the room that it knows of.
+    fn reach(&self) -> usize {
+        let plays = self.started && self.status == Status::Playing;
+        self.limit + if plays { self.spare } else { 0 }
+    }
+
+    /// Gives an app more room that comes when most of its sound has played. `silent` is how long nothing has played.
+    fn look_whether_late(&mut self, silent: Option<Duration>) {
+        let plays = self.started && self.status == Status::Playing && silent.is_none_or(|s| s < GAP);
+        if plays && self.is_ahead && 4 * self.source.ready() < self.reach() {
+            self.spare = (2 * self.spare).min(self.source.capacity - self.capacity);
+            self.is_ahead = false;
+        }
+    }
+
     /// Forgets the frames on their way to the mixer.
     fn clear(&mut self) {
         self.resampler.clear();
@@ -222,12 +255,15 @@ impl Track {
 
     fn new(o: Options, data: Data, written: usize, mixer: Weak<Shared>) -> Track {
         let capacity = o.frames.max(1);
+        let spare = |ms| (u64::from(o.format.rate) * u64::from(ms) / 1000) as usize;
+        let (first, most) =
+            if matches!(data, Data::Clip(_)) { (0, 0) } else { (spare(SPARE.0), spare(SPARE.1)) };
         let source = Source {
             data,
             sample: o.format.sample,
             size: o.format.frame_size(),
             sides: two_channels(o.format.places),
-            capacity,
+            capacity: capacity + most,
             read: 0,
             written: written as u64,
             turns: (0, 0, 0),
@@ -246,8 +282,13 @@ impl Track {
             send_level: 0.0,
             shapers: Vec::new(),
             heard: [1.0; 2],
+            capacity,
             limit: capacity,
+            spare: first,
+            is_ahead: false,
             threshold: capacity,
+            begins_soon: false,
+            waits: None,
             started: false,
             played: 0,
             marker: None,
@@ -256,6 +297,7 @@ impl Track {
             starved: None,
             underruns: 0,
             stamp: None,
+            is_heard: false,
         };
         Track {
             format: o.format,
@@ -291,6 +333,12 @@ impl Track {
         self.state.lock().send_level = level.clamp(0.0, 1.0);
     }
 
+    fn note_gap(&self) {
+        if let Some(m) = self.mixer.upgrade() {
+            m.gaps.app.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn wake_mixer(&self) {
         if let Some(m) = self.mixer.upgrade() {
             m.wake();
@@ -313,7 +361,7 @@ impl Track {
                 s.started = false;
             }
             // The time of a sound from before a pause says nothing about the sound that comes now.
-            (s.stamp, s.starved) = (None, None);
+            (s.stamp, s.starved, s.waits) = (None, None, None);
             // The first sound has its volume at once.
             s.heard = s.volume;
             s.status = Status::Playing;
@@ -376,12 +424,18 @@ impl Track {
             return 0;
         }
         loop {
-            let room = s.limit.saturating_sub(s.source.ready());
+            let room = s.reach().saturating_sub(s.source.ready());
             let count = (room * size).min((bytes.len() - done) / size * size);
             if count > 0 {
+                let silent = s.starved.map(|since| since.elapsed());
+                s.look_whether_late(silent);
                 s.source.put(&bytes[done..done + count]);
                 done += count;
+                s.is_ahead |= 2 * s.source.ready() >= s.reach();
                 if s.starved.take().is_some() && s.status == Status::Playing {
+                    if s.started && s.is_heard && silent.is_some_and(|s| s < GAP) {
+                        self.note_gap();
+                    }
                     drop(s);
                     self.wake_mixer();
                     s = self.state.lock();
@@ -397,7 +451,7 @@ impl Track {
                     false
                 }
             };
-            if late && s.limit <= s.source.ready() {
+            if late && s.reach() <= s.source.ready() {
                 return done;
             }
         }
@@ -421,6 +475,7 @@ impl Track {
         if matches!(s.source.data, Data::Clip(_)) {
             s.source.written = (data.len() / s.source.size) as u64;
             s.source.capacity = (s.source.written as usize).max(1);
+            s.capacity = s.source.capacity;
             s.source.read = s.source.read.min(s.source.written);
             s.source.data = Data::Clip(data);
         }
@@ -503,7 +558,12 @@ impl Track {
     }
 
     pub fn capacity(&self) -> usize {
-        self.state.lock().source.capacity
+        self.state.lock().capacity
+    }
+
+    /// How many frames may wait now, so that a writer finds room when fewer are left.
+    pub fn reach(&self) -> usize {
+        self.state.lock().reach()
     }
 
     pub fn limit(&self) -> usize {
@@ -513,9 +573,17 @@ impl Track {
     /// Sets how many frames of the buffer are in use, and returns what it is now.
     pub fn set_limit(&self, frames: usize) -> usize {
         let mut s = self.state.lock();
-        s.limit = frames.clamp(1, s.source.capacity);
+        s.limit = frames.clamp(1, s.capacity);
         s.threshold = s.threshold.min(s.limit);
         s.limit
+    }
+
+    /// For an app that does not fill its buffer first: the sound begins with half of the buffer, or with less after a short time. The
+    /// first frames alone would make a gap when the next ones are a little late.
+    pub fn begin_soon(&self) {
+        let mut s = self.state.lock();
+        s.threshold = (s.limit / 2).max(1);
+        s.begins_soon = true;
     }
 
     pub fn threshold(&self) -> usize {
@@ -580,9 +648,14 @@ impl Track {
             let clip = matches!(s.source.data, Data::Clip(_));
             if !s.started && !draining && !clip && s.source.ready() < s.threshold {
                 s.starved.get_or_insert(now);
-                return;
+                let has_waited =
+                    s.source.ready() > 0 && now.duration_since(*s.waits.get_or_insert(now)) >= BEGIN;
+                if !s.begins_soon || !has_waited {
+                    return;
+                }
             }
-            s.started = true;
+            s.waits = None;
+            (s.started, s.is_heard) = (true, to.heard);
             let step = f64::from(s.rate) * f64::from(s.pitch) / f64::from(RATE);
             let change = f64::from(s.speed / s.pitch);
             let before = s.source.read;

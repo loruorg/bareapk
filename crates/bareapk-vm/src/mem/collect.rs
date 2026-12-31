@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
+use super::access::InHeap;
 use super::check::Place;
 use super::heap::{BlockState, Rubbish};
 use super::mark::Marker;
@@ -221,10 +222,13 @@ impl Vm {
             return None;
         }
         let (start, busy) = (Instant::now(), self.thread_time());
+        // The thread that makes the sound waits too.
+        let hurry = self.os().hurry();
         let stopped = self.stop_world(Some(env), world);
         env.set_saved_sp(sp);
         let result = work(&stopped.others);
         drop(stopped);
+        drop(hurry);
         env.ask(crate::thread::POLL_CLEAR);
         let pause = start.elapsed();
         let us = pause.as_micros() as u64;
@@ -362,12 +366,11 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn word(&self, offset: u32) -> u32 {
         // SAFETY: the callers pass places inside of objects.
-        unsafe { std::sync::atomic::AtomicU32::from_ptr(self.space().at(offset).cast()) }.load(Relaxed)
+        unsafe { u32::load(self.space().at(offset), Relaxed) }
     }
 
     pub(crate) fn set_word(&self, offset: u32, value: u32) {
         // SAFETY: as above.
-        unsafe { std::sync::atomic::AtomicU32::from_ptr(self.space().at(offset).cast()) }
-            .store(value, Relaxed);
+        unsafe { u32::store(self.space().at(offset), value, Relaxed) }
     }
 }

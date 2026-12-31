@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tests/desk", "xtask"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -12,25 +12,25 @@ homepage = "https://bareapk.com"
 authors = ["The BareAPK authors"]
 
 [workspace.dependencies]
-bareapk-control = { path = "crates/bareapk-control", version = "0.1.0" }
-bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
-bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
-bareapk-mem = { path = "crates/bareapk-mem", version = "0.1.0" }
-bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
-bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.0" }
-bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.0" }
-bareapk-media = { path = "crates/bareapk-media", version = "0.1.0" }
-bareapk-sql = { path = "crates/bareapk-sql", version = "0.1.0" }
-bareapk-shell = { path = "crates/bareapk-shell", version = "0.1.0" }
-bareapk-adb = { path = "crates/bareapk-adb", version = "0.1.0" }
-bareapk-os = { path = "crates/bareapk-os", version = "0.1.0" }
-bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0" }
-bareapk-jit = { path = "crates/bareapk-jit", version = "0.1.0" }
-bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
-bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
-bareapk-web = { path = "crates/bareapk-web", version = "0.1.0" }
-bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
-bareapk = { path = "crates/bareapk", version = "0.1.0" }
+bareapk-control = { path = "crates/bareapk-control", version = "0.1.2" }
+bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.2" }
+bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.2" }
+bareapk-mem = { path = "crates/bareapk-mem", version = "0.1.2" }
+bareapk-image = { path = "crates/bareapk-image", version = "0.1.2" }
+bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.2", default-features = false }
+bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.2" }
+bareapk-media = { path = "crates/bareapk-media", version = "0.1.2", default-features = false }
+bareapk-sql = { path = "crates/bareapk-sql", version = "0.1.2" }
+bareapk-shell = { path = "crates/bareapk-shell", version = "0.1.2", default-features = false }
+bareapk-adb = { path = "crates/bareapk-adb", version = "0.1.2" }
+bareapk-os = { path = "crates/bareapk-os", version = "0.1.2" }
+bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.2", default-features = false }
+bareapk-jit = { path = "crates/bareapk-jit", version = "0.1.2" }
+bareapk-native = { path = "crates/bareapk-native", version = "0.1.2" }
+bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.2", default-features = false }
+bareapk-web = { path = "crates/bareapk-web", version = "0.1.2", default-features = false }
+bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.2" }
+bareapk = { path = "crates/bareapk", version = "0.1.2" }
 bareapk-desk = { path = "tests/desk" }
 
 aead = "0.6"
@@ -99,7 +99,7 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 opus-pure = "0.2.7"
-parking_lot = "0.12"
+parking_lot = "0.13"
 png = "0.18"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 pulseaudio = "0.3.2"
@@ -137,6 +137,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+wasmi = { version = "2.0.6", features = ["simd"] }
+wasmparser = { version = "0.264", default-features = false, features = ["features", "simd", "std", "validate"] }
+wat = "1"
 wayland-client = "0.31.11"
 wayland-protocols = "0.32.13"
 wayland-protocols-misc = "0.3.12"
@@ -178,6 +181,20 @@ inherits = "release"
 lto = false
 codegen-units = 64
 incremental = true
+
+# The program for a page. A visitor waits for its bytes, so only what runs all the time is made for speed. The names of the
+# functions stay for `cargo xtask web-roots`, which takes them out.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+debug = false
+
+[profile.web.package.bareapk-vm]
+opt-level = 3
+
+[profile.web.package.bareapk-gfx]
+opt-level = 3
 
 [profile.dist]
 inherits = "release"

@@ -5,6 +5,7 @@
 mod address;
 mod change;
 mod door;
+#[cfg_attr(target_os = "wasi", path = "host_web.rs")]
 mod host;
 mod inet;
 mod interfaces;
@@ -12,6 +13,8 @@ mod local;
 mod netlink;
 mod options;
 mod policy;
+#[cfg_attr(target_os = "wasi", path = "sockets_web.rs")]
+mod sockets;
 mod system;
 mod text;
 mod traffic;
@@ -64,6 +67,8 @@ pub(crate) struct Net {
     pub names: LocalNames,
     pub ports: inet::Ports,
     pub policy: policy::PolicyState,
+    // A browser has no sockets, and nobody listens to them.
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
     pub reactor: Mutex<std::sync::Weak<host::Reactor>>,
     pub known: interfaces::Known,
     pub system: system::Sockets,

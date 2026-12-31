@@ -64,18 +64,25 @@ pub(crate) struct History {
 struct Slot(OnceLock<Arc<History>>);
 
 fn history(vm: &Vm, session: &Session) -> Arc<History> {
-    // A damaged file loses numbers that only a statistic shows.
-    let make = |file, hours| {
-        Arc::new(History { file, state: Mutex::new(State { hours, seen: Traffic::default() }) })
-    };
-    kept::slot(&vm.extension::<Slot>().0, || session.options.profile.join(FILE), make).clone()
+    let file = || session.options.profile.join(FILE);
+    kept::slot(&vm.extension::<Slot>().0, file, |file, hours| Arc::new(History::new(file, hours))).clone()
 }
 
-/// Writes the traffic of this session to the profile.
+/// Writes the traffic of this session to the profile, for its end.
 pub(crate) fn save(vm: &Vm, session: &Session) {
-    if vm.os().traffic() != Traffic::default() {
-        history(vm, session).update(vm);
+    let total = vm.os().traffic();
+    if total == Traffic::default() {
+        return;
     }
+    if let Some(history) = vm.extension::<Slot>().0.get() {
+        return history.update(total);
+    }
+    // Nobody has read the file yet, and the end of a session does not wait for the disk.
+    let file = session.options.profile.join(FILE);
+    bareapk_os::work_behind(move || {
+        let hours = kept::read(&file);
+        History::new(file, hours).update(total);
+    });
 }
 
 fn add(hours: &mut Vec<Hour>, now: i64, more: Traffic) {
@@ -93,8 +100,13 @@ fn add(hours: &mut Vec<Hour>, now: i64, more: Traffic) {
 }
 
 impl History {
-    fn update(&self, vm: &Vm) {
-        let total = vm.os().traffic();
+    /// A damaged file loses numbers that only a statistic shows.
+    fn new(file: PathBuf, hours: Vec<Hour>) -> History {
+        History { file, state: Mutex::new(State { hours, seen: Traffic::default() }) }
+    }
+
+    /// Notes what the session has sent and received until now.
+    fn update(&self, total: Traffic) {
         let mut state = self.state.lock();
         let more = Traffic {
             received: total.received - state.seen.received,
@@ -113,7 +125,7 @@ impl History {
 
     /// The hours that begin in a span of time.
     fn between(&self, vm: &Vm, from: i64, to: i64) -> Vec<Hour> {
-        self.update(vm);
+        self.update(vm.os().traffic());
         let state = self.state.lock();
         state.hours.iter().filter(|h| h.start + HOUR_MS > from && h.start < to).copied().collect()
     }
@@ -248,7 +260,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             summary(env, uid, &if uid == own(env) { h.between(env.vm(), 0, i64::MAX) } else { Vec::new() })
         })
         .method("incrementOperationCount", |_: &H, _: &Env, _uid: i32, _tag: i32, _count: i32| {})
-        .method("forceUpdate", |h: &H, env: &Env| h.update(env.vm()))
+        .method("forceUpdate", |h: &H, env: &Env| h.update(env.vm().os().traffic()))
         .build(env)
 }
 

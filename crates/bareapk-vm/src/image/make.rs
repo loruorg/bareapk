@@ -20,7 +20,7 @@ use super::{AGAIN, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, dotted, flag, mutf8_str};
-use crate::compiled::ahead::{Digest32, Part};
+use crate::compiled::ahead::{self, Digest32, Part};
 use crate::mem::check::holders;
 use crate::mem::collect::Extent;
 use crate::mem::mark::object_size;
@@ -250,8 +250,14 @@ pub fn make(
     }
     let key = key::of(options, &natives().into(), target).map_err(failed)?;
     let there = format::open(&key::image_in(folder, &key), &key);
-    let has_code = |i: &format::ImageFile| i.head.code.is_none() || key::code_in(folder, &key).exists();
-    if there.is_ok_and(|mut i| has_code(&i) && i.check_contents().is_ok()) {
+    // A session refuses an image without its code, so a damaged file of either kind makes both again.
+    let has_code = |i: &format::ImageFile| {
+        i.head.code.as_ref().is_none_or(|code| {
+            let name = Digest32 { digest: code.digest, length: code.length };
+            ahead::is_whole(Part::Platform, &key::code_in(folder, &key), &key, name)
+        })
+    };
+    if there.is_ok_and(|mut i| i.check_contents().is_ok() && has_code(&i)) {
         return Ok(None);
     }
     let mut maker = Maker::default();
@@ -325,6 +331,21 @@ impl Vm {
             list.push('\n');
         }
         list
+    }
+}
+
+impl Vm {
+    /// The methods of the boot class path that this session has called so far, also those that the maker of its start image has
+    /// called. Each line has the name of a DEX file and the offset of the code in it, for a platform without the other code.
+    pub fn used_methods(&self) -> String {
+        let mut used = BTreeSet::new();
+        for class in self.classes().iter() {
+            let has_run = |m: &&'static Method| m.code_off != 0 && m.kind() != crate::class::Kind::Slow as u8;
+            for m in class.methods_and_copies().filter(has_run).filter(|m| m.class().loader().is_boot()) {
+                used.extend(m.class().file().map(|file| (file.name.as_str(), m.code_off)));
+            }
+        }
+        used.iter().map(|(file, off)| format!("{file} {off}\n")).collect()
     }
 }
 
@@ -539,6 +560,15 @@ fn write(
     let maker = vm.maker.as_ref().expect("this runtime makes an image");
     let (journal, proxies) = (&maker.journal, maker.proxies());
     let_go(env)?;
+    // The code from a part has another place in each session, so there the first call looks for it again.
+    for class in vm.classes().iter() {
+        let has_run = |m: &&'static Method| m.kind() == crate::class::Kind::Bytecode as u8;
+        for m in class.methods_and_copies().filter(has_run) {
+            if m.class().file().is_some_and(|file| file.lacks(m.code_off)) {
+                m.kind.store(crate::class::Kind::Slow as u8, Release);
+            }
+        }
+    }
     vm.heap().clear_free(|o| object_size(vm, o));
     check(env)?;
 
@@ -649,8 +679,14 @@ pub(super) fn remove_old(folder: &Path, extension: &str) {
 /// Removes what makers have left that did not come to their end. The caller has the lock of the folder, so no other one works.
 fn remove_parts(folder: &Path) {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
-    // Such a file has a name that nobody opens, so an error here costs only the space.
-    files.filter(|p| p.extension().is_some_and(|e| e == "new")).for_each(|p| _ = std::fs::remove_file(p));
+    let is_left = |p: &std::path::PathBuf| match p.extension().and_then(|e| e.to_str()) {
+        Some("new") => true,
+        // The image comes last, and nobody opens these without it.
+        Some("code" | "pages") => !p.with_extension("image").exists(),
+        _ => false,
+    };
+    // An error here costs only the space.
+    files.filter(is_left).for_each(|p| _ = std::fs::remove_file(p));
 }
 
 /// The field of an object that names something of this process: one of `numbers`, or a file.
@@ -739,4 +775,26 @@ fn check(env: &Env) -> Result<(), MakeError> {
         return Err(MakeError::Native(format!("static initializers keep {threads} threads")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_without_an_image_go() {
+        let folder = std::env::temp_dir().join(format!("bareapk-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let stays = ["a.code", "a.image", "a.pages", "b.image", "lock"];
+        for name in stays.iter().chain(&["c.code", "d.pages", "e.image.7-0.new"]) {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        remove_parts(&folder);
+        let files =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        let mut left: Vec<_> = files.collect();
+        left.sort();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, stays);
+    }
 }

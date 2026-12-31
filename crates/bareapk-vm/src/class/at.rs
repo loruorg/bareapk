@@ -11,15 +11,14 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
 use super::METHOD_SIZE;
 use super::dexfile::DexFile;
 use super::loader::Loader;
+use crate::mem::layout::start_of;
 use crate::mem::space::{SESSION_START, Space};
-
-const RANGE: usize = 1 << 32;
 
 /// The address of an offset in the range that `inside` lies in.
 #[inline(always)]
 pub(crate) fn address<T, I>(inside: &I, offset: u32) -> *const T {
     // The space has exposed its whole range, and `inside` lies in it.
-    std::ptr::with_exposed_provenance(std::ptr::from_ref(inside).addr() & !(RANGE - 1) | offset as usize)
+    std::ptr::with_exposed_provenance(start_of(std::ptr::from_ref(inside).addr()) | offset as usize)
 }
 
 /// What classes name by number, because it is different in each session.

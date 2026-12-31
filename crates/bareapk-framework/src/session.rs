@@ -7,16 +7,17 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Network, SessionOptions};
-use bareapk_native::Jni;
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
 use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::app::InstalledApp;
+use crate::code::Code;
 use crate::device::Device;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, Waiting};
 use crate::timeline::Timeline;
+use crate::trial::Trial;
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
@@ -72,6 +73,7 @@ pub(crate) struct Session {
     pub os: Arc<Os>,
     pub log: Arc<Log>,
     pub timeline: Arc<Timeline>,
+    pub code: Arc<Code>,
     disabled_changes: OnceLock<Vec<i64>>,
     shell_rights: RwLock<ShellRights>,
     /// The network of the device now. The options have that of the start.
@@ -80,8 +82,8 @@ pub(crate) struct Session {
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
-    jni: OnceLock<Arc<Jni>>,
     updater: OnceLock<Box<dyn Updater>>,
+    trial: OnceLock<Trial>,
 }
 
 /// The permissions of the shell that a test has taken for its process.
@@ -101,6 +103,12 @@ impl ShellRights {
             Self::All => true,
         }
     }
+}
+
+/// Whether a fault has ended the app. One in machine code ends it with 128 and the number of a signal: `SIGILL`, `SIGABRT`,
+/// `SIGBUS`, `SIGFPE` or `SIGSEGV`.
+fn is_crash(reason: &ExitReason) -> bool {
+    matches!(reason, ExitReason::Crashed { .. } | ExitReason::Finished { code: 132 | 134 | 135 | 136 | 139 })
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -155,14 +163,30 @@ impl Session {
             os,
             log,
             timeline,
+            code: Arc::default(),
             disabled_changes: OnceLock::new(),
             shell_rights: RwLock::default(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
-            jni: OnceLock::new(),
             updater: OnceLock::new(),
+            trial: OnceLock::new(),
         })
+    }
+
+    /// Watches the first seconds of the session, which use what earlier ones have left.
+    pub fn set_trial(&self, trial: Trial) {
+        if let Some(news) = trial.news {
+            self.log.write(0, LogLevel::Warn, "BareAPK".into(), news.into());
+        }
+        // A session has one start.
+        let _ = self.trial.set(trial);
+    }
+
+    pub fn end_trial(&self, has_crashed: bool) {
+        if let Some(trial) = self.trial.get() {
+            trial.end(has_crashed);
+        }
     }
 
     pub fn network(&self) -> Network {
@@ -262,23 +286,11 @@ impl Session {
         });
     }
 
-    pub fn set_jni(&self, jni: Arc<Jni>) {
-        // The runtime of a session has one linker for its whole life.
-        let _ = self.jni.set(jni);
-    }
-
-    pub fn jni(&self) -> Option<Arc<Jni>> {
-        self.jni.get().cloned()
-    }
-
-    /// What the machine code of the app wanted and nobody has written, with the number of calls.
-    pub fn missing_native(&self) -> Vec<(String, u64)> {
-        self.jni.get().and_then(|j| j.process()).map(|p| p.missing()).unwrap_or_default()
-    }
-
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
+            // The host can end the process when it hears of the end.
+            self.end_trial(is_crash(&reason));
             self.stop_helpers();
             self.host.event(Event::Ended(reason));
         }
@@ -290,11 +302,7 @@ impl Session {
         if let Ok(frozen) = vm.freeze() {
             std::mem::forget(frozen);
         }
-        if let Some(jni) = self.jni()
-            && let Some(process) = jni.process()
-        {
-            process.freeze();
-        }
+        self.code.freeze();
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
         for file in [crate::services::locale::file(profile), crate::services::ui_mode::theme_file(profile)] {
@@ -305,9 +313,7 @@ impl Session {
         }
         // So does what pages have stored, once their browser is gone.
         self.stop_helpers();
-        if let Err(e) = std::fs::remove_dir_all(crate::web::folder(profile))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
+        if let Err(e) = crate::web::erase(profile) {
             self.log_error("ActivityManager", &format!("cannot delete what pages have stored: {e}"));
         }
         let erased = crate::files::remove_all(vm.os(), &self.app.data_dir());

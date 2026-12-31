@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
-use bareapk_gl::egl::Frame as Drawn;
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -19,7 +18,7 @@ use super::transaction::{
     Changes, Done, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
 };
 use crate::raw::{Words, nothing};
-use crate::screen::{self, Content, Picture, Screen};
+use crate::screen::{self, Content, Frame as Drawn, Picture, Screen};
 use crate::session::{self, Session, session};
 use crate::sheet::{self, Sheet};
 
@@ -109,7 +108,7 @@ pub(crate) fn layer_of(env: &Env, control: Ref) -> Result<Arc<Layer>, Thrown> {
 pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
-    screen: Arc<Screen>,
+    pub(crate) screen: Arc<Screen>,
     /// How many `nativeRelease` calls are still to come. A locked canvas counts too.
     holders: Arc<AtomicUsize>,
 }
@@ -278,6 +277,15 @@ impl Target {
         self.layer.taker.lock().is_some() || self.layer.listener.lock().is_some()
     }
 
+    /// Whether a person sees the app in a window, and at least half of that is this surface.
+    pub fn fills_window(&self) -> bool {
+        if !self.session.options.window || self.is_off_screen() {
+            return false;
+        }
+        let area = |(width, height): (i32, i32)| i64::from(width.max(0)) * i64::from(height.max(0));
+        2 * area(self.size()) >= area(self.session.device.state().size())
+    }
+
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
@@ -303,7 +311,7 @@ impl Target {
         ((last.width, last.height) == (width, height) && Arc::strong_count(&last) <= 2).then_some(last)
     }
 
-    fn count(&self) {
+    pub(crate) fn count(&self) {
         self.layer.state.lock().frames += 1;
         if let Some(quiet) = self.screen.quiet.get() {
             quiet.frame();

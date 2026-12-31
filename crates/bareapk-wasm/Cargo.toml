@@ -1,0 +1,27 @@
+[package]
+name = "bareapk-wasm"
+description = "BareAPK as a program for a browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+bareapk-control.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+bareapk-framework = { path = "../bareapk-framework", default-features = false, features = ["gl-remote"] }
+bareapk-media.workspace = true
+bareapk-mem.workspace = true
+bareapk-os.workspace = true
+bareapk-vm.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

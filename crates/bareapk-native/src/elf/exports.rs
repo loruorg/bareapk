@@ -20,6 +20,16 @@ pub struct Exports {
     pub needed: Vec<String>,
 }
 
+impl Exports {
+    /// Leaves out the names that no app means: helpers of the compiler, which old libraries offer by mistake. Apps have their
+    /// own in another library, and the linker takes the first that it finds.
+    pub fn without_helpers(mut self) -> Exports {
+        self.functions.retain(|name| !name.starts_with("__"));
+        self.variables.retain(|v| !v.name.starts_with("__"));
+        self
+    }
+}
+
 /// Bytes to keep behind a pointer: names of keys and identifiers are shorter.
 const TARGET: u64 = 64;
 /// Larger variables are inner data of the library, and nobody outside can use them.
@@ -45,6 +55,27 @@ impl File<'_> {
         let mut b = [0; 8];
         b[..word].copy_from_slice(self.at(address, word as u64).filter(|b| b.len() == word)?);
         Some(u64::from_le_bytes(b))
+    }
+
+    fn number(&self, address: u64) -> Option<u32> {
+        Some(u32::from_le_bytes(self.at(address, 4)?.try_into().ok()?))
+    }
+
+    /// The number of symbols of a library, from its newer hash table. That one has a list for each bucket, and the last symbol
+    /// of the library is at the end of the last list.
+    fn hashed(&self, table: u64) -> Option<u64> {
+        let part = |i: u64| self.number(table.wrapping_add(4 * i)).map(u64::from);
+        let (buckets, first, filter) = (part(0)?, part(1)?, part(2)?);
+        let starts = table.wrapping_add(16 + filter * self.header.class.word() as u64);
+        let last =
+            self.at(starts, 4 * buckets)?.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).max();
+        // The symbols before the first one are those of other libraries.
+        let Some(mut last) = last.map(u64::from).filter(|last| *last >= first) else { return Some(first) };
+        let lists = starts.wrapping_add(4 * buckets);
+        while self.number(lists.wrapping_add(4 * (last - first)))? & 1 == 0 {
+            last += 1;
+        }
+        Some(last + 1)
     }
 
     fn text(&self, address: u64) -> Option<String> {
@@ -157,12 +188,13 @@ pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
 
     let needed = needed.iter().filter_map(|n| f.text(strings + n)).collect();
     let mut out = Exports { needed, ..Exports::default() };
-    // The old hash table has the number of symbols. Without it, the table of symbols ends where that of the texts begins, as
-    // all linkers write it.
+    // Only the hash tables know the number of symbols. A library without both has no names that anybody can find.
     let size = class.symbol() as u64;
-    let told =
-        get(4).and_then(|at| f.at(at + 4, 4)).and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?)));
-    let count = told.map_or(strings.saturating_sub(symbols) / size, u64::from);
+    let count = match (get(4), get(0x6fff_fef5)) {
+        (Some(old), _) => f.number(old.wrapping_add(4)).ok_or(bad)?.into(),
+        (None, Some(new)) => f.hashed(new).ok_or(bad)?,
+        (None, None) => 0,
+    };
     for i in 1..count {
         let Some(entry) = f.at(symbols + size * i, size).and_then(|e| Entry::parse(class, e)) else { break };
         let Entry { name: name_at, value, size, info, section } = entry;
@@ -212,6 +244,59 @@ mod tests {
         assert!(key.target.as_ref().unwrap().starts_with(b"width\0"));
         let number = e.variables.iter().find(|v| v.name == "number").unwrap();
         assert_eq!((&number.content[..], &number.target), (&b"widt"[..], &None));
+    }
+
+    #[test]
+    fn a_library_with_only_the_newer_hash_table_has_the_same_names() {
+        for exported in [0, 1, 40] {
+            let mut b = Builder::new(EM_AARCH64);
+            b.code = vec![0; 8 * exported + 8];
+            b.functions = (0..exported).map(|i| (format!("function_{i}"), 8 * i as u64)).collect();
+            b.data = vec![0; 16];
+            b.imports = vec![("__cxa_atexit".into(), 0), ("malloc".into(), 8)];
+            let mut file = b.build();
+            let both = read(&file).unwrap();
+            assert_eq!((both.functions.len(), both.wanted.len()), (exported, 2));
+            let header = Header::parse(&file).unwrap();
+            let dynamic = header.segments.iter().find(|s| s.kind == PT_DYNAMIC).unwrap();
+            let from = dynamic.offset as usize;
+            let tag = (from..).step_by(16).find(|&at| file[at..at + 8] == 4u64.to_le_bytes()).unwrap();
+            // A tag that nobody knows.
+            file[tag..tag + 8].copy_from_slice(&0x6000_0fffu64.to_le_bytes());
+            assert_eq!(read(&file).unwrap(), both);
+        }
+    }
+
+    #[test]
+    fn libraries_of_the_platform_do_not_export_what_they_want() {
+        let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(std::path::PathBuf::from) else {
+            eprintln!("SKIPPED: set BAREAPK_IMAGE to the platform folder to run this test");
+            return;
+        };
+        let folders = std::fs::read_dir(image.join("lib")).unwrap();
+        let files = folders.flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap());
+        for path in files.map(|file| file.unwrap().path()).filter(|path| path.is_file()) {
+            let e = read(&std::fs::read(&path).unwrap()).unwrap();
+            let own: std::collections::HashSet<&String> =
+                e.functions.iter().chain(e.variables.iter().map(|v| &v.name)).collect();
+            let both: Vec<&String> = e.wanted.iter().filter(|name| own.contains(name)).collect();
+            assert!(both.is_empty(), "{}: {both:?}", path.display());
+        }
+    }
+
+    #[test]
+    fn helpers_of_a_compiler_are_left_out() {
+        let variable = |name: &str| Variable { name: name.into(), content: vec![], target: None };
+        let all = Exports {
+            functions: ["AAsset_read", "__aeabi_uidiv", "__emutls_get_address", "_ZN1a1bEv"]
+                .map(String::from)
+                .into(),
+            variables: vec![variable("AMEDIAFORMAT_KEY_MIME"), variable("__bss_start")],
+            ..Exports::default()
+        };
+        let left = all.without_helpers();
+        assert_eq!(left.functions, ["AAsset_read", "_ZN1a1bEv"]);
+        assert_eq!(left.variables, [variable("AMEDIAFORMAT_KEY_MIME")]);
     }
 
     #[test]

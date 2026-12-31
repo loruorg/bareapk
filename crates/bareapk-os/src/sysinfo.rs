@@ -61,9 +61,25 @@ impl Os {
         Ok(self.task_or_self(tid)?.nice.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// Notes the nice value of a thread. The scheduler of the host does not hear about it.
+    /// Lets the threads that make sound run before others of the computer. It is for a session that somebody hears.
+    pub fn put_sound_first(&self) {
+        self.is_heard.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// For a work that all threads wait for: when somebody hears the app, it runs before others of the computer.
+    pub fn hurry(&self) -> Option<crate::priority::Hurry> {
+        let is_heard = self.is_heard.load(std::sync::atomic::Ordering::Relaxed);
+        is_heard.then(crate::priority::hurry).flatten()
+    }
+
+    /// Notes the nice value of a thread. The host hears of it when a thread says of itself that it makes sound, in a session that
+    /// somebody hears.
     pub fn setpriority(&self, tid: i32, nice: i32) -> Result<()> {
         self.task_or_self(tid)?.nice.store(nice.clamp(-20, 19), std::sync::atomic::Ordering::Relaxed);
+        let is_heard = self.is_heard.load(std::sync::atomic::Ordering::Relaxed);
+        if is_heard && (tid == 0 || tid == self.gettid()) {
+            crate::priority::make_urgent(nice <= crate::priority::SOUND);
+        }
         Ok(())
     }
 
@@ -307,6 +323,45 @@ mod host {
         // SAFETY: `usage` has the form that the number of the version names.
         unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) };
         usage.ri_phys_footprint
+    }
+
+    pub fn random(buf: &mut [u8]) {
+        for part in buf.chunks_mut(256) {
+            // SAFETY: the pointer and the length are those of `part`, which has the 256 bytes that are allowed at most.
+            let r = unsafe { libc::getentropy(part.as_mut_ptr().cast(), part.len()) };
+            assert!(r == 0, "the host gives no random bytes: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
+/// The memory of a program in a browser only grows, and nobody else has a part of it.
+#[cfg(target_os = "wasi")]
+mod host {
+    use super::{MemoryUse, SysInfo};
+
+    /// The most that the program can have, see `.cargo/config.toml`.
+    const MOST: u64 = 1 << 30;
+
+    fn used() -> u64 {
+        const PAGE: u64 = 1 << 16;
+        std::arch::wasm32::memory_size::<0>() as u64 * PAGE
+    }
+
+    pub fn current_cpu() -> usize {
+        0
+    }
+
+    pub fn sysinfo() -> SysInfo {
+        let free = MOST.saturating_sub(used());
+        SysInfo { total_ram: MOST, free_ram: free, available_ram: free, ..SysInfo::default() }
+    }
+
+    pub fn memory_use() -> MemoryUse {
+        MemoryUse { virtual_size: used(), resident: used(), peak: used() }
+    }
+
+    pub fn private_memory() -> u64 {
+        used()
     }
 
     pub fn random(buf: &mut [u8]) {

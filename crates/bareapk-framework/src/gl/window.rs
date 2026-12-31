@@ -5,27 +5,34 @@ use std::sync::Arc;
 use bareapk_gl::egl::{Frame, Window};
 use bareapk_os::Os;
 
-use crate::guest::window::Window as GuestWindow;
 use crate::natives::view::surface::Target;
 use crate::session::Session;
+
+type Size = Box<dyn Fn() -> (i32, i32) + Send + Sync>;
 
 /// A surface that OpenGL draws into.
 pub(super) struct SurfaceWindow {
     target: Target,
-    /// The window of machine code, which can have set another size.
-    guest: Option<Arc<GuestWindow>>,
+    /// The size of the pictures, if the app can choose another one than that of the surface.
+    size: Option<Size>,
     os: Arc<Os>,
 }
 
 impl SurfaceWindow {
-    pub fn new(target: Target, guest: Option<Arc<GuestWindow>>, session: &Session) -> Self {
-        Self { target, guest, os: session.os.clone() }
+    pub fn new(target: Target, session: &Session) -> Self {
+        Self { target, size: None, os: session.os.clone() }
+    }
+
+    /// A window of machine code can have pictures of another size than its surface.
+    #[cfg(feature = "code")]
+    pub fn with_size(self, size: impl Fn() -> (i32, i32) + Send + Sync + 'static) -> Self {
+        Self { size: Some(Box::new(size)), ..self }
     }
 }
 
 impl Window for SurfaceWindow {
     fn size(&self) -> (u32, u32) {
-        let (width, height) = self.guest.as_ref().map_or_else(|| self.target.size(), |g| g.size());
+        let (width, height) = self.size.as_ref().map_or_else(|| self.target.size(), |size| size());
         (width.max(0) as u32, height.max(0) as u32)
     }
 
@@ -41,5 +48,9 @@ impl Window for SurfaceWindow {
 
     fn number(&self) -> u64 {
         Arc::as_ptr(&self.target.layer) as u64
+    }
+
+    fn is_large(&self) -> bool {
+        self.target.fills_window()
     }
 }

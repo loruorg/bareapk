@@ -1,14 +1,19 @@
 //! `INsdManager`: what other devices offer on the local network, and what the app offers there. The computer asks and answers
 //! with multicast DNS, as a phone does.
 
+#[cfg(feature = "discovery")]
+mod daemon;
+#[cfg(not(feature = "discovery"))]
+#[path = "../without/daemon.rs"]
+mod daemon;
+
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
 use std::sync::{Arc, Weak};
 
 use bareapk_os::NetworkPolicy;
 use bareapk_vm::{Env, Global, Ref, Thrown, Value, Vm};
-use mdns_sd::{
-    IfKind, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperty, instance_name_unescaped,
-};
+use daemon::Daemon;
 use parking_lot::Mutex;
 
 use super::{Context, network};
@@ -22,10 +27,17 @@ const INFO: &str = "android/net/nsd/NsdServiceInfo";
 /// `NsdManager.FAILURE_INTERNAL_ERROR` and `FAILURE_OPERATION_NOT_RUNNING`.
 const FAILED: i32 = 0;
 const NOT_RUNNING: i32 = 5;
-/// The domain of multicast DNS.
-const DOMAIN: &str = ".local.";
-/// Name of this device on the network. The network changes it when another device has it already.
-const HOST: &str = "bareapk.local.";
+
+/// The name of an attribute, and its value if it has one.
+type Attribute = (String, Option<Vec<u8>>);
+
+/// A service of another device.
+struct Service {
+    name: String,
+    port: u16,
+    addresses: Vec<IpAddr>,
+    attributes: Vec<Attribute>,
+}
 
 /// What a request wants to know.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,21 +62,21 @@ struct Ask {
 #[derive(Default)]
 struct Search {
     /// Services by name, with what is known about each.
-    known: BTreeMap<String, Option<Arc<ResolvedService>>>,
+    known: BTreeMap<String, Option<Arc<Service>>>,
     asks: Vec<Ask>,
 }
 
-/// What a request hears.
+/// What the network has told about a service.
 #[derive(Clone)]
 enum News {
     Found(String),
-    Resolved(Arc<ResolvedService>),
+    Resolved(Arc<Service>),
     Lost(String),
 }
 
 #[derive(Default)]
 struct State {
-    daemon: Option<ServiceDaemon>,
+    daemon: Option<Daemon>,
     /// By type, for example `_http._tcp`.
     searches: HashMap<String, Search>,
     /// Services of the app by the number of the request, as the full names of the network.
@@ -82,8 +94,8 @@ pub(super) fn network_changed(vm: &Vm) {
     }
     let old = std::mem::take(&mut *vm.extension::<Hub>().0.lock());
     if let Some(daemon) = old.daemon {
-        // It ends its thread, and with it those that wait for news.
-        let _ = daemon.shutdown();
+        // With it the threads end that wait for news.
+        daemon.end();
     }
 }
 
@@ -97,9 +109,7 @@ fn plain(kind: &str) -> &str {
 fn concerns(wish: &Wish, news: &News) -> bool {
     match (wish, news) {
         (Wish::All, News::Found(_) | News::Lost(_)) => true,
-        (Wish::Address(name) | Wish::Changes(name), News::Resolved(service)) => {
-            *name == instance_name_unescaped(&service.fullname)
-        }
+        (Wish::Address(name) | Wish::Changes(name), News::Resolved(service)) => *name == service.name,
         (Wish::Changes(name), News::Lost(lost)) => name == lost,
         _ => false,
     }
@@ -114,11 +124,11 @@ fn info(env: &Env, name: &str, kind: &str) -> Result<Ref, Thrown> {
 }
 
 /// `NsdServiceInfo` with the address, the port and the attributes of a service.
-fn full_info(env: &Env, kind: &str, service: &ResolvedService) -> Result<Ref, Thrown> {
+fn full_info(env: &Env, kind: &str, service: &Service) -> Result<Ref, Thrown> {
     // The platform puts the dot in front here, and behind the type of a service that it found.
-    let out = info(env, &instance_name_unescaped(&service.fullname), &format!(".{kind}"))?;
+    let out = info(env, &service.name, &format!(".{kind}"))?;
     env.call::<()>(out, "setPort", "(I)V", (i32::from(service.port),))?;
-    let mut all: Vec<_> = service.addresses.iter().map(|a| a.to_ip_addr()).collect();
+    let mut all = service.addresses.clone();
     // Old apps read only the first one and cannot use the longer form.
     all.sort_by_key(|ip| (ip.is_loopback(), ip.is_ipv6(), *ip));
     let has_list = env.class_of(out).declared_methods().iter().any(|m| m.name() == "setHostAddresses");
@@ -128,14 +138,14 @@ fn full_info(env: &Env, kind: &str, service: &ResolvedService) -> Result<Ref, Th
     } else if let Some(ip) = all.first() {
         env.call::<()>(out, "setHost", "(Ljava/net/InetAddress;)V", (env.new_inet_address(*ip, 0)?,))?;
     }
-    for one in service.txt_properties.iter() {
-        let value = match one.val() {
+    for (key, value) in &service.attributes {
+        let value = match value {
             Some(bytes) => env.new_array_from(&bytes.iter().map(|b| *b as i8).collect::<Vec<_>>())?,
             None => Ref::NULL,
         };
         let types = "(Ljava/lang/String;[B)V";
         // A key that the platform does not allow is left out.
-        env.ignore(env.call::<()>(out, "setAttribute", types, (env.new_string(one.key())?, value)));
+        env.ignore(env.call::<()>(out, "setAttribute", types, (env.new_string(key)?, value)));
     }
     Ok(out)
 }
@@ -162,13 +172,7 @@ fn tell(env: &Env, ask: &Ask, kind: &str, news: &News) -> Result<(), Thrown> {
 
 impl Hub {
     /// Gives the news of the network to all who asked. It runs on a thread that hears them.
-    fn heard(&self, vm: &Arc<Vm>, kind: &str, event: ServiceEvent) {
-        let news = match event {
-            ServiceEvent::ServiceFound(_, name) => News::Found(instance_name_unescaped(&name)),
-            ServiceEvent::ServiceResolved(service) => News::Resolved(Arc::new(*service)),
-            ServiceEvent::ServiceRemoved(_, name) => News::Lost(instance_name_unescaped(&name)),
-            _ => return,
-        };
+    fn heard(&self, vm: &Arc<Vm>, kind: &str, news: News) {
         let asks: Vec<Ask> = {
             let mut state = self.0.lock();
             let Some(search) = state.searches.get_mut(kind) else { return };
@@ -176,8 +180,7 @@ impl Hub {
                 News::Found(name) if search.known.contains_key(name) => false,
                 News::Found(name) => search.known.insert(name.clone(), None).is_none(),
                 News::Resolved(service) => {
-                    let name = instance_name_unescaped(&service.fullname);
-                    search.known.insert(name, Some(service.clone()));
+                    search.known.insert(service.name.clone(), Some(service.clone()));
                     true
                 }
                 News::Lost(name) => search.known.remove(name).is_some(),
@@ -199,34 +202,28 @@ impl Hub {
         if state.searches.get(kind).is_some_and(|s| s.asks.is_empty()) {
             state.searches.remove(kind);
             if let Some(daemon) = &state.daemon {
-                // A search that is gone already has the same end.
-                let _ = daemon.stop_browse(&format!("{kind}{DOMAIN}"));
+                daemon.stop_search(kind);
             }
         }
     }
 
     /// The part of the computer that talks to the network. The first request starts it.
-    fn daemon(&self, env: &Env) -> Option<ServiceDaemon> {
+    fn daemon(&self, env: &Env) -> Option<Daemon> {
         if !matches!(env.vm().os().network_policy(), NetworkPolicy::Host) {
             // Multicast does not go through a proxy, and nothing leaves a session that is offline.
             return None;
         }
         let mut state = self.0.lock();
         if state.daemon.is_none() {
-            let new = match ServiceDaemon::new() {
+            let new = match Daemon::start() {
                 Ok(new) => new,
                 Err(e) => {
                     session(env).log_error("NsdService", &format!("no search on the network: {e}"));
                     return None;
                 }
             };
-            // Another session on this computer is found without a network too.
-            let _ = new.enable_interface(IfKind::LoopbackV4);
             let kept = new.clone();
-            session(env).at_end(move || {
-                // It tells other devices that the services of the app are gone, and ends its thread.
-                let _ = kept.shutdown();
-            });
+            session(env).at_end(move || kept.end());
             state.daemon = Some(new);
         }
         state.daemon.clone()
@@ -239,12 +236,12 @@ impl Hub {
             let mut state = self.0.lock();
             let is_first = !state.searches.contains_key(kind);
             if is_first {
-                let Ok(events) = daemon.browse(&format!("{kind}{DOMAIN}")) else { return Ok(false) };
+                let Some(events) = daemon.search(kind) else { return Ok(false) };
                 let (vm, own): (Weak<Vm>, String) = (Arc::downgrade(env.vm()), kind.to_owned());
                 let listen = move || {
-                    while let Ok(event) = events.recv() {
+                    for news in events {
                         let Some(vm) = vm.upgrade() else { return };
-                        vm.extension::<Hub>().heard(&vm, &own, event);
+                        vm.extension::<Hub>().heard(&vm, &own, news);
                     }
                 };
                 if std::thread::Builder::new().name("discovery".into()).spawn(listen).is_err() {
@@ -290,26 +287,17 @@ impl Hub {
         };
         let (name, kind) = (text("getServiceName")?, text("getServiceType")?);
         let port: i32 = env.call(service, "getPort", "()I", ())?;
-        let mut attributes: Vec<TxtProperty> = Vec::new();
+        let mut attributes: Vec<Attribute> = Vec::new();
         let map: Ref = env.call(service, "getAttributes", "()Ljava/util/Map;", ())?;
         java::for_each_entry(env, map, |key, value| {
-            let key = env.string(key)?;
-            attributes.push(if value.is_null() {
-                TxtProperty::from(key.as_str())
-            } else {
-                let bytes: Vec<u8> = env.read_array::<i8>(value)?.into_iter().map(|b| b as u8).collect();
-                TxtProperty::from((key, bytes))
-            });
+            let bytes =
+                |value| env.read_array::<i8>(value).map(|all| all.into_iter().map(|b| b as u8).collect());
+            let bytes = if value.is_null() { None } else { Some(bytes(value)?) };
+            attributes.push((env.string(key)?, bytes));
             Ok(())
         })?;
         let Ok(port) = u16::try_from(port) else { return Ok(false) };
-        let made = ServiceInfo::new(&format!("{}{DOMAIN}", plain(&kind)), &name, HOST, (), port, attributes);
-        let made = made.map(ServiceInfo::enable_addr_auto);
-        let done = made.and_then(|made| {
-            let full = made.get_fullname().to_owned();
-            daemon.register(made).map(|()| full)
-        });
-        match done {
+        match daemon.offer(&name, plain(&kind), port, attributes) {
             Ok(full) => {
                 self.0.lock().own.insert(key, full);
                 Ok(true)
@@ -324,7 +312,7 @@ impl Hub {
     fn take_back(&self, key: i32) -> bool {
         let mut state = self.0.lock();
         let Some(full) = state.own.remove(&key) else { return false };
-        state.daemon.as_ref().is_some_and(|daemon| daemon.unregister(&full).is_ok())
+        state.daemon.as_ref().is_some_and(|daemon| daemon.take_back(&full))
     }
 }
 

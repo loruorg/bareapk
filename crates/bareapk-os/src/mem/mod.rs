@@ -8,8 +8,12 @@
 
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
 mod rest;
+#[cfg(any(test, target_os = "wasi"))]
+mod shared;
+#[cfg_attr(target_os = "wasi", path = "window_web.rs")]
 pub mod window;
 
 use std::collections::BTreeMap;
@@ -108,6 +112,8 @@ impl Table {
     }
 
     /// The permissions that a host page needs: `None` when no guest page in it is mapped.
+    // Pages have no permissions in a browser.
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
     fn union(&self, start: usize, end: usize) -> Option<i32> {
         self.overlapping(start, end).map(|a| a.prot).reduce(|a, b| a | b)
     }
@@ -133,9 +139,14 @@ pub(crate) fn is_small(machine: &str) -> bool {
 }
 
 /// Where the addresses of a guest end. Programs for x86-64 know only 47 bits: some keep other data in the rest, and the kernel
-/// refuses a thread register above them. Linux on arm64 gives higher ones.
+/// refuses a thread register above them. Linux on arm64 gives higher ones. The last page stays free, so that the address behind a
+/// mapping is a good one too.
 fn end_of(machine: &str) -> usize {
-    if machine == "x86_64" { usize::try_from(1u64 << 47).unwrap_or(usize::MAX) } else { usize::MAX }
+    if machine == "x86_64" {
+        usize::try_from((1u64 << 47) - GUEST_PAGE as u64).unwrap_or(usize::MAX)
+    } else {
+        usize::MAX
+    }
 }
 
 fn round(len: usize) -> Result<usize> {
@@ -397,7 +408,15 @@ impl Os {
         let mut state = self.memory.state.lock();
         let State { table, host, .. } = &mut *state;
         self.memory.let_go(start, end);
+        let ended = host.end_shared(start, end - start);
+        if ended == Some(true) {
+            // The range still belongs to another mapping.
+            return Ok(());
+        }
         let gone = table.cut(start, end);
+        if ended.is_some() {
+            return Ok(());
+        }
         // Areas that share a page of the host go in one step. In two, the page could belong to another thread already when
         // it is given back for the second time.
         let mut ranges: Vec<(usize, usize)> = vec![];

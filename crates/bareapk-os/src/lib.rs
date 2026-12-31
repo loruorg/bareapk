@@ -32,9 +32,13 @@ mod futex;
 mod inotify;
 mod mem;
 pub mod net;
+#[cfg(any(target_os = "wasi", test))]
+#[cfg_attr(not(target_os = "wasi"), allow(dead_code))]
+mod own_files;
 mod parker;
 mod pipe;
 mod poll;
+pub mod priority;
 mod proc;
 mod props;
 mod remote;
@@ -43,17 +47,18 @@ mod shm;
 mod stream;
 mod sysinfo;
 mod usage;
+pub mod user;
 mod wait;
 mod waits;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
 pub use actor::{Actor, act_as};
-pub use behind::{on_its_way, save, wait_for_saves};
+pub use behind::{on_its_way, save, wait_for_saves, work_behind};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
 pub use clock::{NANOS, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
@@ -84,6 +89,8 @@ pub struct Os {
     pub(crate) identity: Identity,
     /// The app has started this process, and it is not the app itself.
     pub(crate) is_child: bool,
+    /// A copy of a process that has not started a program. Its parent waits for it.
+    pub(crate) is_copy: bool,
     pub(crate) children: Arc<child::Children>,
     pub(crate) fds: fd::FdTable,
     pub(crate) locks: Arc<fd::LockTable>,
@@ -113,6 +120,8 @@ pub struct Os {
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
     pub(crate) start_stack: AtomicU64,
+    /// Somebody hears the app, so its threads for sound run before others.
+    pub(crate) is_heard: AtomicBool,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
@@ -145,6 +154,7 @@ impl Os {
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
             is_child: false,
+            is_copy: false,
             children: Arc::default(),
             fds: fd::FdTable::default(),
             locks: Arc::default(),
@@ -172,6 +182,7 @@ impl Os {
             command_line: Mutex::new(vec![config.process_name]),
             auxv: Mutex::default(),
             start_stack: AtomicU64::new(0),
+            is_heard: AtomicBool::new(false),
             crash_log: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),

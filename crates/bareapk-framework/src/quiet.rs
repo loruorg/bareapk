@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use bareapk_mem::Rest;
 use bareapk_vm::Vm;
 
-use crate::gl::Gl;
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::shortcut;
@@ -223,9 +222,7 @@ fn give_up(vm: &Arc<Vm>) {
         }
     }
     shortcut::save_later(vm);
-    if let Some(gl) = vm.known_extension::<Gl>() {
-        gl.egl.rest();
-    }
+    screen::rest(vm);
     natives::database::release_memory(vm);
     natives::content::asset_manager::release_memory(vm);
     natives::text::release_memory(vm);
@@ -278,6 +275,10 @@ fn sleep(vm: &Arc<Vm>) {
 
 /// For what the app does not use in a long rest.
 fn pack_tightly(vm: &Arc<Vm>) {
+    let has_window = session::of(vm).is_some_and(|session| session.options.window);
+    if !has_window {
+        screen::leave_card(vm);
+    }
     vm.squeeze();
     vm.os().memory().pack();
 }

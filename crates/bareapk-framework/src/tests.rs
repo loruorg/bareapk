@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, FrameView, SessionOptions};
 use bareapk_os::{HostFolder, Mount, Remote, abi};
 use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
@@ -16,6 +16,7 @@ use crate::image::Image;
 use crate::java;
 use crate::made::Made;
 use crate::session::Session;
+use crate::trial::Trial;
 
 struct Silent;
 
@@ -26,6 +27,10 @@ impl EngineHost for Silent {
 
 /// A runtime with a session for the signed test package, without a running app. `None` when there is no image.
 pub(crate) fn runtime() -> Option<Attached> {
+    runtime_for(Arc::new(Silent))
+}
+
+fn runtime_for(host: Arc<dyn EngineHost>) -> Option<Attached> {
     let Ok(image) = std::env::var("BAREAPK_IMAGE") else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return None;
@@ -44,7 +49,7 @@ pub(crate) fn runtime() -> Option<Attached> {
     let os = bareapk_vm::plain_os(image.as_ref(), vec![Mount::host("/system/fonts", fonts)]).unwrap();
     let session = Session::new(
         options,
-        Arc::new(Silent),
+        host,
         app,
         Vec::new(),
         device,
@@ -58,6 +63,39 @@ pub(crate) fn runtime() -> Option<Attached> {
     let env = Vm::start(Options::new(image, os), registry).unwrap();
     session.attach(env.vm());
     Some(env)
+}
+
+/// Tells the test what the host hears.
+struct Ear(Mutex<Sender<Event>>);
+
+impl EngineHost for Ear {
+    fn event(&self, event: Event) {
+        self.0.lock().unwrap().send(event).unwrap();
+    }
+
+    fn present(&self, _: FrameView<'_>) {}
+}
+
+#[test]
+fn the_end_does_not_wait_for_the_disk() {
+    let (tell, told) = channel();
+    let Some(env) = runtime_for(Arc::new(Ear(Mutex::new(tell)))) else { return };
+    let app = std::env::temp_dir().join(format!("bareapk-end-{}", std::process::id()));
+    let session = crate::session::of(env.vm()).unwrap();
+    session.set_trial(Trial::begin(&app, &app.join("image"), &app.join("start")));
+    let file = app.join("trial/0.run");
+    assert!(file.exists());
+    let (release, released) = channel::<()>();
+    bareapk_os::work_behind(move || _ = released.recv_timeout(Duration::from_secs(5)));
+    let begin = Instant::now();
+    session.end(ExitReason::Stopped);
+    let heard = told.recv_timeout(Duration::from_secs(1));
+    assert_eq!(heard, Ok(Event::Ended(ExitReason::Stopped)), "after {:?}", begin.elapsed());
+    assert!(file.exists(), "the disk has not answered yet");
+    release.send(()).unwrap();
+    bareapk_os::wait_for_saves(Duration::from_secs(20));
+    assert!(!file.exists());
+    std::fs::remove_dir_all(&app).unwrap();
 }
 
 /// A disk that other programs keep busy: it answers after three seconds, or when the test is over.
@@ -159,6 +197,34 @@ fn native_methods_fit_the_platform() {
     let wrong: Vec<String> =
         Registry::check(&env).into_iter().filter(|line| line.contains("android")).collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Machine code asks for the constants of a class, also when it never uses the class itself.
+#[test]
+fn classes_with_a_native_beginning_can_be_used() {
+    let Some(env) = runtime() else { return };
+    let classes = [
+        "android/hardware/camera2/DngCreator",
+        "android/media/AudioTrack",
+        "android/media/FaceDetector",
+        "android/media/MediaCodec",
+        "android/media/MediaCrypto",
+        "android/media/MediaDescrambler",
+        "android/media/MediaDrm",
+        "android/media/MediaExtractor",
+        "android/media/MediaMetadataRetriever",
+        "android/media/MediaPlayer",
+        "android/media/MediaRecorder",
+        "android/media/MediaSync",
+    ];
+    for name in classes {
+        let begun = env.find_class(name).and_then(|class| env.initialize_class(class));
+        begun.unwrap_or_else(|thrown| panic!("{name}: {}", env.describe(env.catch(thrown))));
+    }
+    assert_eq!(
+        env.static_field::<i32>("android/media/MediaSync", "MEDIASYNC_ERROR_SURFACE_FAIL").unwrap(),
+        2
+    );
 }
 
 #[test]

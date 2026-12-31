@@ -74,6 +74,9 @@ impl Compiler<'_> {
     /// Makes the tables known in the current scope.
     pub(super) fn from(&mut self, items: &[FromItem], out: &mut Tables) -> Result<()> {
         let has_right = items.iter().any(|i| matches!(i.join, Join::Right | Join::Full));
+        let has_outer = items.iter().any(|i| i.join != Join::Inner);
+        // Conditions of inner joins that name something of a later table.
+        let mut later = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let first_source = self.scope()?.sources.len();
             let place = Place { item, is_first: i == 0, is_only: items.len() == 1, has_right };
@@ -85,7 +88,11 @@ impl Compiler<'_> {
                 on.push(self.equal_columns(&name, first_source, item.join)?);
             }
             if let Some(expr) = &item.on {
-                self.allowing(Allow::Nothing, |c| c.expr(expr))?.ex.split_and(&mut on);
+                match self.condition(expr) {
+                    Ok(value) => value.ex.split_and(&mut on),
+                    Err(_) if !has_outer && i + 1 < items.len() => later.push(expr),
+                    Err(e) => return Err(e),
+                }
             }
             if is_outer {
                 if let Some(draft) = out.drafts.last_mut() {
@@ -96,7 +103,21 @@ impl Compiler<'_> {
                 out.on.extend(on.into_iter().map(|ex| (ex, last)));
             }
         }
+        for expr in later {
+            let mut on = Vec::new();
+            self.condition(expr)?.ex.split_and(&mut on);
+            let last = out.drafts.len().saturating_sub(1);
+            out.on.extend(on.into_iter().map(|ex| (ex, last)));
+        }
         Ok(())
+    }
+
+    /// A condition after `ON`. It can use the names of results.
+    fn condition(&mut self, expr: &Expr) -> Result<Typed> {
+        self.scope()?.use_early = true;
+        let value = self.allowing(Allow::Nothing, |c| c.expr(expr));
+        self.scope()?.use_early = false;
+        value
     }
 
     /// The columns that `NATURAL` or `USING` compare.

@@ -4,8 +4,7 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_native::program::{Call, Program};
+use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
@@ -15,8 +14,8 @@ use bareapk_shell::{
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::Runtime;
 use super::programs::{self, SIGKILL};
+use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
@@ -297,6 +296,10 @@ impl Device for Runtime {
         self.handle(request)
     }
 
+    fn views_in_use(&self) -> Result<Option<ViewNode>, Failure> {
+        views::read_in_use(self)
+    }
+
     fn app(&self) -> App {
         self.describe(&self.session.app)
     }
@@ -373,7 +376,7 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::FEATURES.iter().map(|name| (*name).to_owned()).collect()
+        package::features().map(str::to_owned).collect()
     }
 
     fn keyboards(&self) -> Vec<String> {
@@ -406,10 +409,7 @@ impl Device for Runtime {
     }
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
-        let Executable { path, arguments, environment, folder, files, user } = program;
-        let call = Call { path, arguments, environment };
-        let program = Program { call, folder, files: files.to_vec(), user };
-        let pid = programs::start(&self.vm, program)?;
+        let pid = crate::code::programs::start(&self.vm, program)?;
         let os = self.vm.os().clone();
         let _hooked = stopper.then(move || {
             // It can have ended a moment ago.

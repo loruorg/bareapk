@@ -9,9 +9,12 @@ mod licenses;
 mod native_fixtures;
 mod no_c;
 mod profile;
+mod sound;
 mod start_classes;
 mod survey;
 mod version;
+mod web_platform;
+mod web_roots;
 mod window;
 
 use std::process::ExitCode;
@@ -52,6 +55,11 @@ const COMMANDS: &[Command] = &[
         profile::run,
     ),
     (
+        "sound",
+        "Listen to steady tones on Linux and count the gaps: `sound APK --program FILE`. Without an APK it prints its options.",
+        sound::run,
+    ),
+    (
         "start-classes",
         "Find the classes of the platform that a start image has: `start-classes FOLDER [JOBS]`.",
         start_classes::run,
@@ -65,6 +73,16 @@ const COMMANDS: &[Command] = &[
         "version",
         "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
         version::run,
+    ),
+    (
+        "web-platform",
+        "Make the platform files of the web demo from open sources: `web-platform FOLDER [LIST...]`. Alone it prints its options.",
+        web_platform::run,
+    ),
+    (
+        "web-roots",
+        "Let the collector see the references of a program for the web: `web-roots FROM.wasm TO.wasm`.",
+        web_roots::run,
     ),
     (
         "window",

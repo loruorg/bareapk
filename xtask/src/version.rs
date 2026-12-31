@@ -9,6 +9,7 @@ const PLACES: &[(&str, &str, &str)] = &[
     ("bindings/java/pom.xml", "<artifactId>bareapk</artifactId>\n  <version>", "<"),
     ("bindings/csharp/src/BareApk.csproj", "<Version>", "<"),
     ("bindings/ruby/bareapk.gemspec", "spec.version = \"", "\""),
+    ("README.md", "This is version ", ". Its commands"),
 ];
 
 /// `cargo xtask version 1.2.3` sets the version everywhere. `--check` fails when a place has another one than `Cargo.toml`.

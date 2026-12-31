@@ -16,6 +16,11 @@ use crate::services::{display, window};
 /// `Configuration.diff` counts from this version of the resources. Such changes never make an activity again.
 const ASSETS_CHANGED: i32 = i32::MIN;
 
+/// `ActivityInfo.CONFIG_*`.
+const SCREEN_LAYOUT: i32 = 0x100;
+const SCREEN_SIZE: i32 = 0x400;
+const SMALLEST_SCREEN_SIZE: i32 = 0x800;
+
 /// What an activity has to hear about changes of the device.
 #[derive(Default)]
 pub(super) struct Missed {
@@ -132,7 +137,7 @@ impl Stack {
         let Some((_, changes, info)) = self.with(id, taken).filter(|(all, ..)| *all != 0) else {
             return Ok(Missed::default());
         };
-        let takes: i32 = env.call(info.get(env), "getRealConfigChanged", "()I", ())?;
+        let takes = taken_by(env, info.get(env))?;
         let overrides = self.session.device.overrides(env)?;
         if changes & !takes == 0 {
             let item = Item::new(env, "ActivityConfigurationChangeItem")?.set("mConfiguration", overrides);
@@ -161,4 +166,13 @@ impl Stack {
             None => Ok(()),
         }
     }
+}
+
+/// The changes that an activity takes by itself, as its `ActivityInfo` says.
+///
+/// The screen of a phone gets another size only when somebody turns it, and then its layout and its shorter side stay. A
+/// window changes all three together. So an activity that takes another size takes these too: many games name only the size.
+pub(super) fn taken_by(env: &Env, info: Ref) -> Result<i32, Thrown> {
+    let takes: i32 = env.call(info, "getRealConfigChanged", "()I", ())?;
+    Ok(if takes & SCREEN_SIZE == 0 { takes } else { takes | SCREEN_LAYOUT | SMALLEST_SCREEN_SIZE })
 }

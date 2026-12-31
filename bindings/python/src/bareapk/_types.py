@@ -108,6 +108,8 @@ class Stats(_Record):
     frames: int
     janky_frames: int
     threads: int
+    sound_gaps: int = 0
+    """How often the sound broke off and went on, because the app or this computer was late."""
 
 
 @dataclass(frozen=True)

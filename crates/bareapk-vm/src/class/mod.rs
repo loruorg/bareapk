@@ -1,6 +1,7 @@
 //! Classes, methods and fields as the runtime sees them.
 
 pub(crate) mod at;
+pub(crate) mod boot;
 mod defaults;
 pub(crate) mod dexfile;
 pub(crate) mod init;
@@ -8,7 +9,9 @@ pub(crate) mod link;
 pub(crate) mod loader;
 pub(crate) mod lookup;
 pub(crate) mod mirror;
+pub(crate) mod parts;
 pub(crate) mod resolve;
+pub(crate) mod rest;
 pub(crate) mod synth;
 pub(crate) mod unpacked;
 
@@ -353,6 +356,13 @@ impl Class {
     #[inline(always)]
     pub(crate) fn methods(&self) -> &'static [Method] {
         self.methods.get()
+    }
+
+    /// Its own methods, and its copies of the default methods of interfaces. A copy names the interface as its class, and has a
+    /// kind of its own. Classes below have the same copies again.
+    pub(crate) fn methods_and_copies(&self) -> impl Iterator<Item = &'static Method> {
+        let table = (0..self.vtable_len).map(|slot| self.vtable_method(slot));
+        self.methods().iter().chain(table.filter(|m| m.access & mflag::COPIED != 0))
     }
 
     /// The methods that have a slot in the table, or in the list of an interface.
@@ -787,7 +797,7 @@ impl Method {
     }
 
     pub(crate) fn code(&self) -> Option<bareapk_dex::Code<'static>> {
-        self.class().dex()?.code(self.code_off).ok()
+        self.class().file()?.code(self.code_off).ok()
     }
 
     /// The source line of a position in the code.

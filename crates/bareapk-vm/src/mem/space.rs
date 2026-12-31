@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use bareapk_mem::Mapped;
 
+pub use super::layout::*;
 use super::range::{Access, Range};
 use super::sys;
 use crate::class::at::Tables;
@@ -15,66 +16,8 @@ use crate::class::{Class, METHOD_SIZE};
 use crate::image::format::{self, ALIGN, ImageFile, Kind, Section};
 use crate::registry::NativeCode;
 
-/// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
-pub const META_START: u32 = 0x0010_0000;
-/// Objects start here. Small integers, resource numbers and opaque colours lie outside of the range of objects.
-pub const HEAP_START: u32 = 0x1000_0000;
-/// The heap cannot grow past this offset.
-pub const HEAP_LIMIT: u32 = 0x3c00_0000;
-/// Objects of the image of an app lie between here and the end of the heap. All others lie in front.
-pub const APP_OBJECTS: u32 = 0x3b00_0000;
-/// The [cards](super::cards): a byte for each part of the range with this many bytes as a power of two, from its start to the
-/// end of the heap.
-pub const CARDS_START: u32 = HEAP_LIMIT;
-pub const CARD_SHIFT: u32 = 9;
-const _: () = assert!(CARDS_START + (HEAP_LIMIT >> CARD_SHIFT) <= MARKS_START[1]);
-const _: () = assert!(MARKS_START[1] + BITS_LEN <= LINES_START[0]);
-/// Two tables with a bit for each line of the heap, for the collector too.
-pub const LINES_START: [u32; 2] = [0x3cd0_0000, 0x3ce0_0000];
-pub const LINES_LEN: u32 = (HEAP_LIMIT - HEAP_START) / super::heap::LINE / 8;
-const _: () = assert!(LINES_START[1] + LINES_LEN <= SESSION_START && LINES_LEN <= 0x10_0000);
-/// The tables of loaders and DEX files, which are different in each session.
-pub const SESSION_START: u32 = 0x3d00_0000;
-/// Words with the addresses of native code, which methods name by their offset.
-const NATIVES_START: u32 = 0x3d10_0000;
-const NATIVES_END: u32 = HEAT_START;
-/// How often methods were called: 4 bytes for each [`METHOD_SIZE`] bytes of class data.
-pub const HEAT_START: u32 = 0x3d40_0000;
-/// A bit for each 8 bytes of the heap: those that say where objects start, and two tables with marks of the collector.
-pub const STARTS_START: u32 = 0x3e40_0000;
-pub const MARKS_START: [u32; 2] = [STARTS_START + BITS_LEN, 0x3c20_0000];
-pub const BITS_LEN: u32 = (HEAP_LIMIT - HEAP_START) / 64;
-const _: () = assert!(HEAT_START + (HEAP_START - META_START) / METHOD_SIZE * 4 <= STARTS_START);
-const _: () = assert!(MARKS_START[0] + BITS_LEN <= FILES_START);
-/// DEX files and their tables lie between here and [`CODE_START`].
-pub const FILES_START: u32 = 0x4000_0000;
-/// The part for files ends here in sessions with 32-bit guest code, which gets the rest of it.
-const GUESTS_START: u32 = 0x8000_0000;
-/// Machine code that was made ahead of time starts here: first that of the platform, then that of the app.
-pub const CODE_START: u32 = 0xe000_0000;
-pub const CODE_APP: u32 = 0xe200_0000;
-/// Machine code that this process makes starts here.
-pub const CODE_RUN: u32 = 0xe400_0000;
-/// All code lies within 128 MB, which is as far as a call of each processor reaches.
-pub const CODE_END: u32 = 0xe800_0000;
-/// The entry of all methods that have no machine code. It leads to the interpreter.
-pub const LEAVE: u32 = CODE_RUN;
-/// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
-pub const CELLS_START: u32 = 0xf000_0000;
-pub const CELLS_APP: u32 = 0xf040_0000;
-pub const CELLS_RUN: u32 = 0xf080_0000;
-pub const CELLS_END: u32 = 0xf100_0000;
-/// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts
-/// at a multiple of its size, so everything in it finds the start from its own address.
-const RESERVED: usize = 1 << 32;
-/// Class data becomes usable in such steps, so that the counters for one fill whole pages.
-const META_STEP: u32 = 1 << 20;
-const _: () = assert!((META_STEP / METHOD_SIZE * 4).is_multiple_of(sys::PAGE as u32));
 /// Bytes of the number in front of the methods of a class.
 pub const COUNT_SIZE: usize = 8;
-/// Room behind the range for the last field of the last object.
-const GUARD: usize = sys::PAGE;
-
 pub struct Space {
     base: *mut u8,
     range: Range,
@@ -152,7 +95,7 @@ impl Space {
 
     /// The range with the sections of a start image at their places. Writes to them stay in this process.
     pub fn with_image(shared: bool, image: Option<&ImageFile>) -> io::Result<Space> {
-        let range = if shared { shared_range()? } else { reserve()? };
+        let range = if shared { Range::with_window()? } else { Range::whole()? };
         let base = range.base();
         let mut sections = image.map_or(Vec::new(), |i| i.head.sections.clone());
         sections.retain(|s| s.length > 0);
@@ -188,7 +131,7 @@ impl Space {
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
         // SAFETY: the part lies in the reservation, and nobody else uses it.
-        unsafe { sys::commit(base.add(SESSION_START as usize), tables)? };
+        unsafe { sys::commit(base.wrapping_add(SESSION_START as usize), tables)? };
         let space = Space {
             base,
             range,
@@ -614,7 +557,9 @@ impl Space {
         let size = (size.next_multiple_of(8)) as u32;
         let start = part.next;
         let end = start.checked_add(size).filter(|e| *e <= part.limit);
-        let Some(end) = end else { panic!("the class data of this app needs more than 255 MB") };
+        let Some(end) = end else {
+            panic!("the class data of this app needs more than {} MB", (HEAP_START - META_START) >> 20)
+        };
         if end > part.ready {
             let to = end.next_multiple_of(META_STEP);
             let heat = |at: u32| HEAT_START + (at - META_START) / METHOD_SIZE * 4;
@@ -684,7 +629,10 @@ impl Space {
             return true;
         }
         let parents = class.parent().into_iter().chain(class.element()).chain(class.own_interfaces());
+        // The `Class` object of a class with thousands of static fields is too large for the part of the image. It lies among
+        // the other objects of this process, so each session makes the class itself.
         class.id >= fixed.classes
+            && class.mirror.load(Acquire) >= APP_OBJECTS
             && class.is_of_app_image()
             && parents.into_iter().all(|c| self.has_fixed_place(c))
     }
@@ -703,50 +651,4 @@ impl Space {
     pub(crate) fn is_started_in_image(&self, class: &Class) -> bool {
         self.fixed.get().is_some_and(|f| f.started.contains(&class.id))
     }
-}
-
-/// The window of a guest with addresses of 32 bits, whose ends are for the runtime.
-fn shared_range() -> io::Result<Range> {
-    let range = Range::ends_of_window(GUESTS_START as usize)
-        .map_err(|e| io::Error::other(format!("a second runtime with 32-bit code: {e}")))?;
-    #[cfg(target_vendor = "apple")]
-    // SAFETY: the part belongs to the runtime, and nobody uses it yet.
-    if !unsafe { sys::replace_with_code(range.base().add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize) }
-    {
-        return Err(io::Error::other("another thread took the addresses for code"));
-    }
-    Ok(range)
-}
-
-/// The whole range, with a part that can hold code of this process.
-fn reserve() -> io::Result<Range> {
-    #[cfg(target_vendor = "apple")]
-    {
-        // The system gives such memory only when it is new, and not at a fixed place. So the range gets a hole, and the memory
-        // for code goes there. Another thread can take the hole first, and then a new range has to be made.
-        const TRIES: usize = 16;
-        let len = (CODE_END - CODE_RUN) as usize;
-        for _ in 0..TRIES {
-            let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
-            // SAFETY: the hole lies in the range that was reserved in the line above, and nobody uses it yet.
-            if unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), len) } {
-                // SAFETY: the reservation is new, and the hole in it is full again.
-                return Ok(unsafe { Range::from_reservation(base, RESERVED + GUARD) });
-            }
-            // SAFETY: as above. What another thread has put into the hole stays.
-            unsafe {
-                sys::release(base, CODE_RUN as usize);
-                sys::release(base.add(CODE_END as usize), RESERVED + GUARD - CODE_END as usize);
-            }
-        }
-        Err(io::Error::other("other threads took the addresses for code"))
-    }
-    #[cfg(all(unix, not(target_vendor = "apple")))]
-    {
-        let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
-        // SAFETY: the reservation is new, and nobody else has it.
-        Ok(unsafe { Range::from_reservation(base, RESERVED + GUARD) })
-    }
-    #[cfg(windows)]
-    Range::new(RESERVED + GUARD, RESERVED)
 }

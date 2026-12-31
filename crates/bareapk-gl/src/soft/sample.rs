@@ -450,15 +450,18 @@ impl Sight<'_> {
         self.view.format
     }
 
-    /// The only level that is read, when the place changes by these amounts to the right and up. None when two are mixed.
-    pub fn flat_level(&self, right: [f32; 3], up: [f32; 3]) -> Option<Flat> {
-        let level = if self.is_the_same_everywhere() { 0.0 } else { self.slope_level(right, up) };
+    /// The level that is read when the place changes by these amounts to the right and up. When two are mixed, also the smaller
+    /// one, and how much of it counts, of 256.
+    pub fn flat_levels(&self, right: [f32; 3], up: [f32; 3], bias: f32) -> (Flat, Option<(Flat, u32)>) {
+        let level = if self.is_the_same_everywhere() { 0.0 } else { self.slope_level(right, up) + bias };
         let (level, filter, part) = self.level_of(level);
         let modes = [self.state.wrap[0], self.state.wrap[1]];
         // SAFETY: the memory belongs to the texture and lives as long as this, and the caller has asked `is_flat`.
-        let flat =
-            || unsafe { Flat::new(self.view.at, self.view.level(level), modes, filter == Filter::Linear) };
-        (part == 0.0).then(flat)
+        let flat = |level| unsafe {
+            Flat::new(self.view.at, self.view.level(level), modes, filter == Filter::Linear)
+        };
+        let part = (part * 256.0).round() as u32;
+        (flat(level), (part > 0).then(|| (flat(level + 1), part)))
     }
 
     /// Whether a texture looks the same however far away it is.

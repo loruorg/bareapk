@@ -1,7 +1,7 @@
 //! Finds fragment shaders that do no more than color a texture. Most shaders of flat games and of user interfaces are such
 //! ones, and whole rows of their pixels can be made without running them.
 
-use super::code::{Code, LOOK_ARGUMENTS, Level, Look, NAMED, PLACE, Reg, Step, Two};
+use super::code::{Code, LEVEL, LOOK_ARGUMENTS, Level, Look, NAMED, PLACE, Reg, Step, Two};
 
 /// A number that is the same in all pixels, or that comes from the corners.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -23,6 +23,8 @@ pub struct Product {
 pub struct Plain {
     /// The number of the sampler, and the inputs with the place in the texture.
     pub texture: Option<(u32, [u32; 2])>,
+    /// What the shader adds to the number of the level.
+    pub bias: Option<Product>,
     pub color: [Product; 4],
 }
 
@@ -56,7 +58,7 @@ pub fn find(code: &Code) -> Option<Plain> {
         return None;
     }
     let mut registers: Vec<Option<Product>> = vec![None; code.registers as usize];
-    let mut texture = None;
+    let (mut texture, mut bias) = (None, None);
     let mut color: [Option<Product>; 4] = Default::default();
     let set = |all: &mut Vec<Option<Product>>, to: Reg, v: Option<Product>| all[to as usize] = v;
     for step in &code.steps {
@@ -91,11 +93,18 @@ pub fn find(code: &Code) -> Option<Plain> {
             }
             Step::Look(n) => {
                 let call = &code.calls[*n as usize];
-                let Look::Sample { level: Level::Auto, compare: false, gather: None } = call.look else {
+                let Look::Sample { level: level @ (Level::Auto | Level::Bias), compare: false, gather: None } =
+                    call.look
+                else {
                     return None;
                 };
                 let given = |i: usize| call.arguments[i].and_then(get).and_then(Product::input);
-                let only = (0..LOOK_ARGUMENTS).all(|i| i < PLACE + 2 || call.arguments[i].is_none());
+                let has_bias = level == Level::Bias;
+                if has_bias {
+                    bias = Some(call.arguments[LEVEL].and_then(get).filter(|p| p.texel.is_none())?.clone());
+                }
+                let is_known = |i: usize| i < PLACE + 2 || (i == LEVEL && has_bias);
+                let only = (0..LOOK_ARGUMENTS).all(|i| is_known(i) || call.arguments[i].is_none());
                 if texture.is_some() || !only {
                     return None;
                 }
@@ -112,5 +121,5 @@ pub fn find(code: &Code) -> Option<Plain> {
         }
     }
     let [Some(r), Some(g), Some(b), Some(a)] = color else { return None };
-    Some(Plain { texture, color: [r, g, b, a] })
+    Some(Plain { texture, bias, color: [r, g, b, a] })
 }

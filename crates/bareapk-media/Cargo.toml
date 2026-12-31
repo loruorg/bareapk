@@ -12,29 +12,51 @@ readme = "README.md"
 keywords = ["audio", "video", "decoder", "android", "media"]
 categories = ["multimedia"]
 
+[features]
+default = ["video"]
+# Decoders for moving pictures, and an encoder.
+video = [
+    "dep:av1oxide",
+    "dep:rusty_h264-common",
+    "dep:rusty_h264-decoder",
+    "dep:rusty_h264-encoder",
+    "dep:rusty_h265",
+    "dep:vp8-decoder",
+    "dep:vp9dec",
+]
+
 [dependencies]
 aes.workspace = true
 amr-nb.workspace = true
 amr-wb.workspace = true
-av1oxide.workspace = true
+av1oxide = { workspace = true, optional = true }
+bareapk-mem.workspace = true
 opus-pure.workspace = true
 parking_lot.workspace = true
 rusty_aac.workspace = true
 rusty_flac.workspace = true
-rusty_h264-common.workspace = true
-rusty_h264-decoder.workspace = true
-rusty_h264-encoder.workspace = true
-rusty_h265.workspace = true
+rusty_h264-common = { workspace = true, optional = true }
+rusty_h264-decoder = { workspace = true, optional = true }
+rusty_h264-encoder = { workspace = true, optional = true }
+rusty_h265 = { workspace = true, optional = true }
 rusty_mp3.workspace = true
 rusty_vorbis.workspace = true
-vp8-decoder.workspace = true
-vp9dec.workspace = true
+vp8-decoder = { workspace = true, optional = true }
+vp9dec = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 cpal.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pulseaudio.workspace = true
+
+[[test]]
+name = "ffmpeg"
+required-features = ["video"]
+
+[[test]]
+name = "player"
+required-features = ["video"]
 
 [lints]
 workspace = true

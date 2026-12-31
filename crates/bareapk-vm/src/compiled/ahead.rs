@@ -256,7 +256,7 @@ pub fn write(
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let bytes = build(part, key, pieces, cells)?;
     let mut own = path.as_os_str().to_owned();
-    own.push(format!(".{}-{}.new", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    own.push(format!(".{}-{}.new", bareapk_mem::process_id(), NEXT.fetch_add(1, Relaxed)));
     let work = || -> io::Result<()> {
         let mut file = File::create_new(&own)?;
         file.write_all(&bytes)?;
@@ -312,6 +312,19 @@ impl Head {
             && head.cells as usize <= part.cells().len() / 8;
         if fits { Ok(head) } else { Err(Refused::Damaged) }
     }
+}
+
+/// Whether a file with this name has all that its maker wrote. That reads the whole file, so a session does not ask.
+pub(crate) fn is_whole(part: Part, path: &Path, key: &[u8; 32], name: Digest32) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(head) = Head::read(part, &bytes) else { return false };
+    let Some((contents, signature)) = bytes.split_at_checked(head.contents) else { return false };
+    head.key == *key
+        && head.name == name
+        && bytes.len() as u64 == name.length
+        && Sha256::digest(&contents[HEAD..])[..] == name.digest
+        // macOS maps no code whose signature is wrong.
+        && (cfg!(not(target_vendor = "apple")) || signature == signature::sign(contents))
 }
 
 /// Maps a file with machine code to its place, which nobody has used before. `key` is what the code must have been made for, and

@@ -2,7 +2,7 @@
 
 mod support;
 
-use bareapk_dex::{Catch, Dex, Error, Insn, Payload, Value, Visibility, disassemble};
+use bareapk_dex::{Catch, Dex, Error, Insn, Payload, Value, Visibility, disassemble, parts};
 use support::{Aligned, Class, Method, write};
 
 fn sample() -> (Aligned, support::Index) {
@@ -40,6 +40,36 @@ fn sample() -> (Aligned, support::Index) {
     };
     let (bytes, ix) = write(&[class], &["Lexample/Mark;", "names", "gr\u{fc}n \u{1f600}"]);
     (Aligned::new(&bytes), ix)
+}
+
+#[test]
+fn code_moves_to_a_part_and_comes_back() {
+    let (file, _) = sample();
+    let whole = Dex::parse(file.bytes()).unwrap();
+    let method = whole.class_data(&whole.class_def(0).unwrap()).unwrap().methods().unwrap().next().unwrap();
+    let off = method.unwrap().code_off;
+
+    let mut bytes = file.bytes().to_vec();
+    assert!(parts::cut(&mut bytes, |o| o == off).unwrap().is_empty());
+    assert_eq!(bytes, file.bytes(), "what is kept stays");
+    let found = parts::cut(&mut bytes, |_| false).unwrap();
+    assert_eq!(found.keys().copied().collect::<Vec<_>>(), [parts::part_of(off)]);
+    let changed: Vec<usize> = (0..bytes.len()).filter(|&i| bytes[i] != file.bytes()[i]).collect();
+    let part = Aligned::new(&found[&parts::part_of(off)]);
+    let length = u32::from_le_bytes(part.bytes()[4..8].try_into().unwrap());
+    assert!(changed.iter().all(|i| (off..off + length).contains(&(*i as u32))), "nothing else changes");
+
+    let file_without = Aligned::new(&bytes);
+    let without = Dex::parse(file_without.bytes()).unwrap().code(off).unwrap();
+    assert!(without.insns.is_empty() && without.registers == 0);
+    let (now, before) = (parts::code(part.bytes(), off).unwrap().unwrap(), whole.code(off).unwrap());
+    assert_eq!((now.insns, now.registers, now.ins), (before.insns, before.registers, before.ins));
+    assert_eq!(now.debug_info_off, before.debug_info_off);
+    let handlers = |code: &bareapk_dex::Code<'_>| -> Vec<Vec<Catch>> {
+        code.tries().map(|t| code.catches(&t).unwrap().map(|c| c.unwrap()).collect()).collect()
+    };
+    assert_eq!(handlers(&now), handlers(&before));
+    assert_eq!(handlers(&now).concat().len(), 2);
 }
 
 #[test]
