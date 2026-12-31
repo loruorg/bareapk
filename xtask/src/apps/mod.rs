@@ -303,13 +303,14 @@ impl Work<'_> {
         Ok((result.err(), events))
     }
 
-    /// Starts the app without a script on a screen of 720 x 1280.
+    /// Starts the app without a script on a screen of 720 x 1280. It has no network: a measurement runs often, and the
+    /// servers of the app belong to others.
     fn start_plain(&self, name: &str, kind: &str, script: &Script) -> Option<(Driver, String, PathBuf)> {
         let folder = self.folder(name, kind).ok()?;
         let mut driver = Driver::start(self.program, &self.options.image, &folder).ok()?;
         let options = json!({
             "apk": self.options.folder.join(&script.apk),
-            "width": 720, "height": 1280, "density": 320, "locale": "en-US",
+            "width": 720, "height": 1280, "density": 320, "locale": "en-US", "offline": true,
         });
         let running = driver.ask("start", &options).ok()?;
         Some((driver, running["id"].as_str()?.to_owned(), folder))

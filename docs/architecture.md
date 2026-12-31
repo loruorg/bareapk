@@ -117,8 +117,8 @@ older folders do not have. A start with a smaller number, or without a file or f
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
-- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it, up
-  to 0.1 s after a collection (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
+- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it after a
+  collection, as long as finalizers end (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
   `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
 - A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
@@ -151,7 +151,7 @@ kernel gets an error in place of a fault, so whoever passes memory of a guest to
 nothing is packed meanwhile.
 
 An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
-(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
+(`Vm::pack_in_steps`). For each step the threads stand still for a moment, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
@@ -390,10 +390,11 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor. It turns a shader
   into steps for four pixels at once. An interpreter runs the steps, and Cranelift compiles them when a shader has much to
   do. Both give the same bits.
-- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most apps
-  draw. When the app has used 15 % of a processor for some time, `auto` opens the card in a thread of its own. At the end of a
-  frame it gives all pictures to the card, and buffers, programs and counters follow when a draw needs them. There is no way
-  back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most
+  apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
+  the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
+  counters follow when a draw needs them. There is no way back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the
+  card, for tests.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
@@ -597,9 +598,9 @@ host. `EngineHost::beat` tells the frame clock of the app when the screen of the
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
 `tests/desk` looks at the windows of other programs and uses the mouse and the keyboard. The test `window` does so with a
-built-in app, and `cargo xtask window` with an APK. On Linux they start an X server and a Wayland compositor that nobody sees
-(`Xvfb`, `sway` and `grim`). On Windows and macOS they use the desktop, so they only run where `CI` is set. What a computer
-does not have is skipped with a message.
+built-in app, and `cargo xtask window` with an APK. On Linux they start servers that nobody sees: `Xvfb` with and without
+`openbox`, and `sway`, whose pictures come from `grim`. On Windows and macOS they use the desktop, so they only run where
+`CI` is set. What a computer does not have is skipped with a message.
 
 ## Sessions and control
 

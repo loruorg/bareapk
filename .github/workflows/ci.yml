@@ -47,7 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # For the test that opens a window, with X11 and with Wayland.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends grim libxkbcommon-x11-0 sway xvfb
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends grim libxkbcommon-x11-0 openbox sway xvfb
       - run: cargo test --workspace --all-features --no-fail-fast
 
   riscv64:
@@ -65,7 +65,8 @@ jobs:
       - run: rustup target add "$TARGET"
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install --yes qemu-user
-      - run: cargo test --target "$TARGET" -p bareapk-vm -p bareapk-jit
+      # Tests in comments are linked by a system linker, which does not know this target. The other jobs run them.
+      - run: cargo test --target "$TARGET" -p bareapk-vm -p bareapk-jit --lib --bins --tests
 
   portable:
     name: build ${{ matrix.target }}

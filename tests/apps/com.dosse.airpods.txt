@@ -1,0 +1,8 @@
+# Shows the charge of wireless ear buds in a notification.
+apk com.dosse.airpods_24.apk
+sha256 1f8a6f7b8f09aafde2b64b49bbc4e04e77501b6f68fd371597b1872b9f8c5717
+
+# Without a radio for Bluetooth it says so, as on a phone that has none.
+> start
+> wait_for text~=have Bluetooth LE
+> picture first

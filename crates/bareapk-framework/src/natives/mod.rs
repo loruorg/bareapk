@@ -30,4 +30,5 @@ pub(crate) fn register(reg: &mut Registry) {
     database::register(reg);
     graphics::register(reg);
     view::register(reg);
+    crate::system::permissions::register(reg);
 }

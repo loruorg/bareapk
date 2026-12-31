@@ -4,6 +4,7 @@ mod app;
 mod bars;
 mod beside;
 mod callback;
+mod dates;
 mod device;
 mod engine;
 mod files;
