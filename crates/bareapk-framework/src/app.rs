@@ -223,13 +223,17 @@ impl InstalledApp {
         };
         let libraries = libraries(&manifest, image)?;
         let granted = manifest.permissions.iter().map(|p| p.name.clone());
+        // Before Android 6 nobody was asked while an app ran.
+        let grant_all = grant_all || manifest.target_sdk < 23;
         let mut granted: BTreeSet<String> =
             granted.filter(|name| permission::is_given(name, grant_all)).collect();
         let decisions = Decisions::read(profile);
         for (name, decision) in &decisions.answers {
             if decision.granted {
                 granted.insert(name.clone());
-                granted.extend(permission::brought_by(name, manifest.target_sdk));
+                // A new version of the app can ask for less in one name, and then it gets what came with that before.
+                let brought = permission::brought_by(name, manifest.target_sdk);
+                granted.extend(brought.into_iter().filter(|new| !decisions.answers.contains_key(new)));
             } else {
                 granted.remove(name);
             }
@@ -322,7 +326,6 @@ impl InstalledApp {
             let mut all = self.granted.write();
             if granted {
                 all.insert(name.clone());
-                all.extend(permission::brought_by(&name, self.manifest.target_sdk));
             } else {
                 all.remove(&name);
             }
@@ -333,10 +336,14 @@ impl InstalledApp {
         decisions.save();
     }
 
-    /// Keeps what a person answered when the app asked.
+    /// Keeps what a person answered when the app asked. The answer counts for the permissions that come with this one too.
     pub fn decide(&self, name: &str, granted: bool) {
         let refusals = self.decisions.read().answers.get(name).map_or(0, |d| d.refusals);
         self.set_permission(name.to_owned(), granted);
+        if granted {
+            let brought = permission::brought_by(name, self.manifest.target_sdk);
+            brought.into_iter().for_each(|name| self.set_permission(name, true));
+        }
         if !granted {
             let mut decisions = self.decisions.write();
             decisions.answers.insert(name.to_owned(), Decision { granted, refusals: refusals + 1 });
