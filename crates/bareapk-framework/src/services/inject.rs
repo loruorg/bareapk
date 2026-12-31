@@ -8,9 +8,9 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::stack;
-use super::window::{Touched, windows_of};
+use super::window::{Step, Touched, windows_of};
 use crate::natives::view::input::{Channel, InputEvent, key_of};
-use crate::natives::view::motion::{self, CURRENT, axis};
+use crate::natives::view::motion::{self, CURRENT, Motion, axis};
 
 /// `InputEventInjectionSync.WAIT_FOR_FINISHED`.
 pub(crate) const WAIT_FOR_FINISH: i32 = 2;
@@ -61,6 +61,26 @@ pub(crate) fn inject(env: &Env, event: Ref, mode: i32) -> Result<bool, Thrown> {
         let action = event.action & ACTION_MASK;
         let is_later =
             event.source & POINTER != 0 && [MOVE, UP, CANCEL, POINTER_DOWN, POINTER_UP].contains(&action);
+        if let Some(windows) = windows_of(env.vm()) {
+            if is_later && windows.is_dragging() {
+                // The finger does not touch its window any more.
+                if let Some(old) = held.take() {
+                    let gone = Motion { action: CANCEL, ..event.clone() };
+                    old.channel.send(InputEvent::Motion(gone.for_window((old.left, old.top))));
+                }
+                let step = match action {
+                    UP => Step::Up,
+                    CANCEL => Step::Cancel,
+                    _ => Step::Move,
+                };
+                let at = |axis| event.axis(axis, 0, CURRENT, true).unwrap_or_default();
+                windows.drag_by(env.vm(), step, (at(axis::X), at(axis::Y)));
+                return Ok(true);
+            }
+            if is_later || action == DOWN {
+                windows.note_finger(!matches!(action, UP | CANCEL));
+            }
+        }
         let found = if is_later {
             held.clone()
         } else {

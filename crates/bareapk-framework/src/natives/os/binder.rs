@@ -20,6 +20,8 @@ struct Identity {
     policies: Mutex<HashMap<i32, i32>>,
     /// Threads that run a method of the app for the system. On all others the caller is the app itself.
     systems: Mutex<HashSet<i32>>,
+    /// Threads that have said themselves who the caller is.
+    explicit: Mutex<HashSet<i32>>,
 }
 
 /// A binder of another process that does nothing. It is good for tokens.
@@ -66,16 +68,31 @@ fn pid(env: &Env) -> i32 {
     env.vm().os().getpid()
 }
 
+/// The bit of a token for a thread that had said who the caller is. No process has such a high number.
+const EXPLICIT: i64 = 1 << 30;
+
+fn is_explicit(env: &Env) -> bool {
+    env.vm().extension::<Identity>().explicit.lock().contains(&env.vm().os().gettid())
+}
+
 /// From here on the caller is the app itself. The answer names the one before.
 fn clear_identity(env: &Env) -> i64 {
-    let token = i64::from(calling_uid(env)) << 32 | i64::from(calling_pid(env));
-    env.vm().extension::<Identity>().systems.lock().remove(&env.vm().os().gettid());
+    let mut token = i64::from(calling_uid(env)) << 32 | i64::from(calling_pid(env));
+    let (tid, identity) = (env.vm().os().gettid(), env.vm().extension::<Identity>());
+    identity.systems.lock().remove(&tid);
+    if !identity.explicit.lock().insert(tid) {
+        token |= EXPLICIT;
+    }
     token
 }
 
 fn restore_identity(env: &Env, token: i64) {
+    let (tid, identity) = (env.vm().os().gettid(), env.vm().extension::<Identity>());
     if token >> 32 == i64::from(SYSTEM_UID) {
-        env.vm().extension::<Identity>().systems.lock().insert(env.vm().os().gettid());
+        identity.systems.lock().insert(tid);
+    }
+    if token & EXPLICIT == 0 {
+        identity.explicit.lock().remove(&tid);
     }
 }
 
@@ -115,10 +132,6 @@ fn context_object(env: &Env) -> Result<Ref, Thrown> {
     services::service_manager(env)
 }
 
-fn no(_: &Env) -> bool {
-    false
-}
-
 pub(super) fn register(reg: &mut Registry) {
     let nothing = |_: &Env| {};
     reg.class("android/os/Binder")
@@ -127,7 +140,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getCallingPid", "()I", calling_pid)
         .method("getCallingUid", "()I", calling_uid)
         .method("isDirectlyHandlingTransaction", "()Z", is_system)
-        .method("hasExplicitIdentity", "()Z", no)
+        .method("hasExplicitIdentity", "()Z", is_explicit)
         .method("clearCallingIdentity", "()J", clear_identity)
         .method("restoreCallingIdentity", "(J)V", restore_identity)
         .method("getThreadStrictModePolicy", "()I", policy)

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{IntentValue, Request};
+use bareapk_control::{IntentValue, Orientation, Request};
 use bareapk_shell::{Shell, Size, Streams, User};
 use plain::Plain;
 
@@ -111,6 +111,10 @@ fn android_commands_reach_the_session() {
         })
     );
     assert!(asked.contains(&Request::SetBattery { percent: 7, charging: true }));
+    ask("wm user-rotation -d 0 lock 0");
+    assert!(device.asked.lock().contains(&Request::Rotate { orientation: Orientation::Portrait }));
+    let stubborn = "wm set-ignore-orientation-request -d 0 1; wm get-ignore-orientation-request";
+    assert_eq!(ask(stubborn), (0, "ignoreOrientationRequest true for displayId=0\n".into(), String::new()));
     assert_eq!(ask("am start -n com.example/.Missing").0, 1);
     assert_eq!(ask("am start -n org.other/.Main").2.lines().next(), None);
     assert_eq!(ask("pm path com.example").1, "package:/data/app/com.example/base.apk\n");

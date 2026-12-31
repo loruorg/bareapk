@@ -46,11 +46,20 @@ public final class Host extends Activity implements TextWatcher {
         board.setOnKeyListener((view, code, event) -> {
             say("key " + event.getAction() + " " + code + " times " + event.getRepeatCount() + " "
                     + (event.isShiftPressed() ? "shift" : "plain"));
+            if (code == KeyEvent.KEYCODE_P && event.getAction() == KeyEvent.ACTION_DOWN) {
+                view.requestPointerCapture();
+            }
             return code != KeyEvent.KEYCODE_BACK;
         });
         board.setOnHoverListener((view, event) -> {
             say("hover " + event.getActionMasked() + " " + event.isFromSource(InputDevice.SOURCE_MOUSE) + " "
                     + Math.round(event.getX()) + " " + Math.round(event.getRawY()));
+            return true;
+        });
+        board.setOnCapturedPointerListener((view, event) -> {
+            say("captured " + event.getActionMasked() + " " + event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+                    + " " + event.getX() + " " + event.getY() + " buttons " + event.getButtonState() + " "
+                    + event.getActionButton() + " wheel " + event.getAxisValue(MotionEvent.AXIS_VSCROLL));
             return true;
         });
         board.setOnGenericMotionListener((view, event) -> {
@@ -103,6 +112,12 @@ public final class Host extends Activity implements TextWatcher {
         if (resumed) {
             say("focus " + has);
         }
+    }
+
+    @Override
+    public void onPointerCaptureChanged(boolean has) {
+        super.onPointerCaptureChanged(has);
+        say("capture " + has);
     }
 
     @Override

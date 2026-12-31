@@ -255,6 +255,8 @@ pub struct Heap {
     max: AtomicUsize,
     /// Bytes of blocks and large objects that were handed out since the last collection.
     since: AtomicUsize,
+    /// The same for all collections before.
+    before: AtomicU64,
     /// Memory outside of the heap that dies with objects, since then.
     native: AtomicUsize,
     /// Bytes that were alive after the last collection.
@@ -323,6 +325,7 @@ impl Heap {
             limit: HEAP_LIMIT,
             max: AtomicUsize::new(max),
             since: AtomicUsize::new(0),
+            before: AtomicU64::new(0),
             native: AtomicUsize::new(0),
             step: AtomicUsize::new(START_STEP),
             activity: Arc::default(),
@@ -404,6 +407,11 @@ impl Heap {
     /// Bytes that were handed out since the last collection, counted in blocks.
     pub fn since(&self) -> usize {
         self.since.load(Relaxed)
+    }
+
+    /// Bytes that were handed out in the whole life of the heap.
+    pub fn handed_out(&self) -> u64 {
+        self.before.load(Relaxed) + self.since() as u64
     }
 
     /// Bytes in use, counted in whole blocks since the last collection.
@@ -846,7 +854,7 @@ impl Heap {
         if full {
             self.full_live.store(live, Relaxed);
         }
-        self.since.store(0, Relaxed);
+        self.before.fetch_add(self.since.swap(0, Relaxed) as u64, Relaxed);
         self.native.store(0, Relaxed);
         self.set_trigger(live);
         live

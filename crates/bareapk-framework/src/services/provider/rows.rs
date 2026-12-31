@@ -126,7 +126,7 @@ impl Condition {
     }
 
     /// This condition and that of the caller, from `WHERE` on.
-    fn with(&self, query: &Query) -> (String, Vec<Value>) {
+    pub fn with(&self, query: &Query) -> (String, Vec<Value>) {
         let own = if self.sql.is_empty() { "1" } else { &self.sql };
         let theirs = query.selection.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("1");
         // The condition of the caller comes last, because old apps close its bracket to add a `GROUP BY`.

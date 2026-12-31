@@ -36,6 +36,8 @@ pub(crate) struct State {
     pub orientation: Orientation,
     /// What the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
     pub requested: i32,
+    /// The screen stays as the device is held, whatever activities ask for.
+    pub ignores_requests: bool,
     pub theme: Theme,
     /// What the app wants for itself, through `UiModeManager.setApplicationNightMode`.
     pub app_theme: Option<Theme>,
@@ -95,6 +97,7 @@ impl State {
         let is_landscape = |rotation: i32| (rotation + wide) % 2 == 1;
         let (landscape, portrait) = (1 - wide, wide);
         match self.requested {
+            _ if self.ignores_requests => held,
             // Landscape and portrait as such, turned by half, and in whichever way the device is held.
             0 => landscape,
             1 => portrait,
@@ -230,6 +233,7 @@ impl Device {
             display: options.display,
             orientation: options.orientation,
             requested: UNSPECIFIED,
+            ignores_requests: false,
             theme: options.theme,
             app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
@@ -341,6 +345,7 @@ mod tests {
             display: Display { width, height, ..Display::default() },
             orientation,
             requested,
+            ignores_requests: false,
             theme: Theme::Light,
             app_theme: None,
             locale: "en-US".into(),
@@ -377,6 +382,8 @@ mod tests {
         assert_eq!([rotation(ReverseLandscape, 6), rotation(Portrait, 6)], [3, 1]);
         assert_eq!([rotation(ReversePortrait, 7), rotation(Landscape, 7)], [2, 0]);
         assert_eq!(state(1080, 2400, Portrait, 0).size(), (2400, 1080));
+        let stubborn = State { ignores_requests: true, ..state(1080, 2400, Portrait, 0) };
+        assert_eq!(stubborn.size(), (1080, 2400));
         // A tablet that is wide when it is upright.
         assert_eq!(state(1280, 800, Portrait, 0).size(), (1280, 800));
         assert_eq!(state(1280, 800, Portrait, 1).size(), (800, 1280));

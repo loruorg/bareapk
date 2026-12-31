@@ -8,8 +8,8 @@ use parking_lot::Mutex;
 
 use super::switches::{self, Kind};
 use super::ui;
-use crate::app::is_dangerous;
 use crate::java;
+use crate::permission::is_dangerous;
 use crate::services::power;
 
 const PREFIX: &str = "android.settings.";
