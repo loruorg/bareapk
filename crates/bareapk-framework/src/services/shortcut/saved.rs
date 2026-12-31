@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::order::Place;
 use super::{INFO, List, Shortcut, Shortcuts, WITHOUT_ICON, clone, known};
 use crate::java;
+use crate::kept;
 use crate::natives::os::looper;
 use crate::session::Session;
 
@@ -113,8 +114,7 @@ impl Picture {
 
 /// What the file has of a package. One that cannot be read has nothing.
 pub(super) fn read(env: &Env, session: &Session, package: &str) -> Vec<Shortcut> {
-    let text = std::fs::read(file(session)).unwrap_or_default();
-    let content: Content = serde_json::from_slice(&text).unwrap_or_default();
+    let content: Content = kept::read(&file(session));
     if content.shortcuts.is_empty() {
         return Vec::new();
     }
@@ -218,10 +218,7 @@ impl Shortcuts {
                 content.shortcuts.push(item);
             }
         }
-        let text = serde_json::to_vec(&content).unwrap_or_default();
-        if let Err(e) = std::fs::write(file(&self.session), text) {
-            self.session.log_error("ShortcutService", &format!("cannot write {FILE}: {e}"));
-        }
+        kept::write(&file(&self.session), &content);
         Ok(())
     }
 }

@@ -333,8 +333,8 @@ impl<'a> Marker<'a> {
         while let Some(f) = unsafe { frame.as_ref() } {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
-            // class. Without any, the younger one has its own copies. Machine code can come from host code too, and an
-            // activation that has called it says so itself.
+            // class. Without any, the younger one has its own copies. A native method that machine code calls says nothing
+            // about host code, and an activation that waits for machine code has its own mark.
             called = !f.is_anchor() && f.flags.get() & (ENTRY | MACHINE) == 0;
             frame = f.prev;
         }

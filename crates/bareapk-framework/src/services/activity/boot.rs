@@ -6,6 +6,7 @@ use std::path::Path;
 use bareapk_vm::Env;
 
 use super::broadcasts::broadcasts;
+use crate::kept;
 use crate::services::alarm;
 use crate::session::Session;
 
@@ -18,10 +19,9 @@ const LATER: i64 = 1500;
 /// The version that ran last, and the note that this one runs.
 fn last_version(profile: &Path, now: i64) -> Option<i64> {
     let file = profile.join(FILE);
-    let last = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
+    let last = kept::read(&file);
     if last != Some(now) {
-        // A profile that cannot be written only loses these broadcasts.
-        let _ = std::fs::write(file, now.to_string());
+        kept::write(&file, &now);
     }
     last
 }

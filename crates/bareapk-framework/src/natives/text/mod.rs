@@ -49,7 +49,7 @@ pub(crate) fn prepare(vm: &Vm) {
     of(vm).all_fonts();
 }
 
-fn of(vm: &Vm) -> Arc<Shared> {
+pub(crate) fn of(vm: &Vm) -> Arc<Shared> {
     vm.extension_or(|| Shared {
         image: vm.image().to_owned(),
         default: RwLock::default(),
@@ -77,7 +77,7 @@ impl Shared {
     }
 
     /// The fonts that the platform lists. The first call reads the list, and opens none of the fonts.
-    fn all_fonts(&self) -> Option<Arc<SystemFonts>> {
+    pub(crate) fn all_fonts(&self) -> Option<Arc<SystemFonts>> {
         let read = || SystemFonts::open(&self.image, Some(self.host_fonts())).ok().map(Arc::new);
         self.fonts.get_or_init(read).clone()
     }
@@ -108,7 +108,7 @@ impl Shared {
     }
 
     /// The name that an app sees for the file of a font.
-    fn device_path(&self, path: &str) -> String {
+    pub(crate) fn device_path(&self, path: &str) -> String {
         match Path::new(path).strip_prefix(self.image.join("fonts")) {
             Ok(name) => format!("{FONTS}{}", name.display()),
             Err(_) => path.to_owned(),

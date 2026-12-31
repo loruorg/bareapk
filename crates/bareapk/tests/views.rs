@@ -1,4 +1,4 @@
-//! What a controller sees of the views of an app. It needs the platform and the small apps of `cargo xtask app-fixtures`.
+//! What a controller sees of the views and windows of an app. It needs the platform and the small apps of `cargo xtask app-fixtures`.
 
 mod common;
 
@@ -20,4 +20,18 @@ fn an_app_answers_from_its_start_on() {
     let Some(session) = begin("painted") else { return };
     session.app.wait_for("desc=Count 0", Duration::from_secs(30)).unwrap().tap().unwrap();
     session.app.wait_for("desc=Count 1", Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn a_window_goes_where_the_app_moves_it() {
+    let Some(session) = begin("beats") else { return };
+    let is_red = |x: usize, y: usize| {
+        let Some(frame) = session.app.frame() else { return false };
+        let at = (y * frame.width as usize + x) * 4;
+        frame.pixels[at..at + 3] == [255, 0, 0]
+    };
+    until("the window is there", || is_red(200, 500));
+    assert!(!is_red(500, 1000));
+    session.app.tap(360.0, 1200.0).unwrap();
+    until("the window is at its new place", || is_red(500, 1000) && !is_red(200, 500));
 }

@@ -212,7 +212,10 @@ impl Session {
 
     /// Changes of the platform that are off for the app. The first call reads them from files.
     pub fn disabled_changes(&self) -> &[i64] {
-        self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        // Another thread can read them already, and a collection must not wait for that one.
+        bareapk_vm::outside(|| {
+            self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        })
     }
 
     /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
@@ -270,7 +273,10 @@ impl Session {
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
         for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
-            let _ = std::fs::remove_file(file);
+            // An empty one is the same as none, and it takes the place of a text that is still on its way.
+            if bareapk_os::on_its_way(&file).is_some() || file.exists() {
+                bareapk_os::save(file, Vec::new());
+            }
         }
         // So does what pages have stored, once their browser is gone.
         self.stop_helpers();
