@@ -283,7 +283,7 @@ impl<'a> Rows<'a> {
             let [any, all] = spans(shape, y, area.x, right);
             // Only whole groups, and no part of one that the area cuts.
             let is_whole = y >= area.y && y + 2 <= top;
-            let (from, to) = (all.0.next_multiple_of(2), if is_whole { all.1 & !1 } else { 0 });
+            let (from, to) = ((all.0 + 1) & !1, if is_whole { all.1 & !1 } else { 0 });
             let rest = |from: i32, to: i32| Rect::new(from, y, to - from, 2).intersect(&area);
             if from >= to {
                 other(&rest(any.0, any.1));

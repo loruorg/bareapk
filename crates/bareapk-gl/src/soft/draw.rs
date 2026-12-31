@@ -414,6 +414,7 @@ struct Painter<'a> {
     samples: &'a [(i64, i64)],
     inputs: Vec<Lanes>,
     outputs: Vec<Lanes>,
+    #[expect(dead_code, reason = "only the frame knows where it is")]
     memory: Vec<Lanes>,
     /// Points to the three lists above, which stay where they are. None without a shader.
     frame: Option<Frame>,

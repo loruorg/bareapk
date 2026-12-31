@@ -117,8 +117,8 @@ impl Surface {
         for gy in (area.y & !1..top).step_by(2) {
             let is_in = |y: i32| y >= area.y && y < top || y >= m.height;
             // The groups that lie in the area with all their pixels: from the first one to the one after the last.
-            let end = if right == m.width { right.next_multiple_of(2) } else { right & !1 };
-            let inner = if whole && is_in(gy) && is_in(gy + 1) { area.x.next_multiple_of(2)..end } else { 0..0 };
+            let end = if right == m.width { (right + 1) & !1 } else { right & !1 };
+            let inner = if whole && is_in(gy) && is_in(gy + 1) { (area.x + 1) & !1..end } else { 0..0 };
             let (left, rest) = if inner.is_empty() {
                 (0..0, area.x & !1..right)
             } else {

@@ -395,7 +395,7 @@ impl Writer<'_, '_> {
 }
 
 /// The call names the first level, for all pixels.
-fn is_first(call: &TextureCall, args: &[Expr]) -> bool {
+fn is_first(call: TextureCall, args: &[Expr]) -> bool {
     let level = call.lod.and_then(|i| args.get(i as usize)?.constant());
     level.is_some_and(|v| v.iter().all(|v| f32::from_bits(*v) == 0.0))
 }
