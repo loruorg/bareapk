@@ -1,7 +1,7 @@
 ---
 import { cube } from "../data/cube";
 import { takesFiles } from "../demo/mode";
-import { offer } from "../demo/pack";
+import { FOLDER, offer } from "../demo/pack";
 
 interface Props {
   standIn: boolean;
@@ -11,6 +11,7 @@ const files = takesFiles || standIn;
 const pack = standIn ? undefined : offer(cube.id);
 ---
 
+{pack && <link rel="preconnect" href={FOLDER} crossorigin="anonymous" />}
 <div class="demo" id="demo" data-stand-in={standIn} hidden>
   <div class="act">
     <button class="button" type="button" data-demo="main">Run {cube.name} here</button>
