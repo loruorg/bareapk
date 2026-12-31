@@ -1,6 +1,11 @@
 //! HTTP and MCP against the built-in test app.
 
-use std::{path::PathBuf, sync::mpsc};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
 
 use bareapk::{Runtime, server};
 use serde_json::{Value, json};
@@ -17,10 +22,17 @@ impl Server {
     fn start() -> Self {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("test.apk"), "").unwrap();
-        let runtime = Runtime::in_folder(folder.path())
-            .unwrap()
-            .with_image(folder.path())
-            .with_program(env!("CARGO_BIN_EXE_bareapk-test-session"));
+        let image = folder.path().to_owned();
+        Self::with(folder, |runtime| runtime.with_image(image))
+    }
+
+    /// Serves a data folder that has a platform without files, which is enough for a setup that finds nothing to do.
+    fn with_platform() -> Self {
+        Self::with(platform(), |runtime| runtime)
+    }
+
+    fn with(folder: tempfile::TempDir, change: impl FnOnce(Runtime) -> Runtime) -> Self {
+        let runtime = change(runtime(folder.path()));
         let token = server::token(folder.path()).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let (ready, address) = mpsc::channel();
@@ -63,6 +75,19 @@ impl Server {
         let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
         self.json("POST", "/mcp", message).1["result"].take()
     }
+}
+
+fn runtime(data: &Path) -> Runtime {
+    Runtime::in_folder(data).unwrap().with_program(env!("CARGO_BIN_EXE_bareapk-test-session"))
+}
+
+fn platform() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().join("platforms/android-34");
+    std::fs::create_dir_all(&place).unwrap();
+    let info = json!({ "version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"] });
+    std::fs::write(place.join("image.json"), info.to_string()).unwrap();
+    folder
 }
 
 impl Drop for Server {
@@ -156,4 +181,62 @@ fn tools_for_ai_clients() {
         server.call("POST", "/mcp", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).0,
         202
     );
+}
+
+#[test]
+fn a_setup_over_http() {
+    let server = Server::with_platform();
+    let (status, platform) = server.json("POST", "/v1/platform", Value::Null);
+    assert_eq!((status, &platform["installed"], &platform["download_size"]), (200, &json!(true), &json!(0)));
+    let (status, events) = server.call("POST", "/v1/setup", json!({ "accept_license": true }));
+    let events = String::from_utf8(events).unwrap();
+    let events: Vec<&str> = events.lines().filter_map(|line| line.strip_prefix("data: ")).collect();
+    assert_eq!((status, events), (200, vec![r#"{"event":"prepare"}"#, r#"{"event":"finished"}"#]));
+    let refused = server.json("POST", "/v1/setup", json!({ "accept_license": false }));
+    assert_eq!((refused.0, &refused.1["error"]["kind"]), (400, &json!("invalid_request")));
+    assert_eq!(server.json("POST", "/v1/cancel_setup", Value::Null).1, json!({ "cancelled": false }));
+    assert_eq!(server.json("POST", "/v1/no_such_method", Value::Null).0, 404);
+    let inspected = server.json("POST", "/v1/inspect", json!({ "apk": server.apk(), "icon_size": 48 }));
+    assert_eq!((inspected.0, &inspected.1["error"]["kind"]), (400, &json!("invalid_request")));
+}
+
+#[test]
+fn a_setup_for_ai_clients() {
+    let server = Server::with_platform();
+    let refused = server.tool("setup", json!({ "accept_license": false }));
+    assert!(refused["isError"] == true && refused.to_string().contains("license"), "{refused}");
+    let begun = server.tool("setup", json!({ "accept_license": true }));
+    assert_eq!(begun["content"][0]["text"], r#"{"ok":true}"#);
+    let platform = || {
+        let answer = server.tool("platform", json!({}));
+        serde_json::from_str::<Value>(answer["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let start = std::time::Instant::now();
+    while platform()["setup"] != Value::Null {
+        assert!(start.elapsed() < Duration::from_secs(30), "{}", platform());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(platform()["installed"], true);
+}
+
+#[test]
+fn the_driver_sends_the_events_of_a_request() {
+    let folder = platform();
+    let sessions = server::Sessions::new(runtime(folder.path()));
+    let (input, mut requests) = std::io::pipe().unwrap();
+    let (answers, output) = std::io::pipe().unwrap();
+    let driver = std::thread::spawn(move || server::serve_driver(sessions, BufReader::new(input), output));
+    let mut answers =
+        BufReader::new(answers).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut ask = |request: Value| writeln!(requests, "{request}").unwrap();
+    ask(json!({ "id": 7, "method": "setup", "params": { "accept_license": true } }));
+    assert_eq!(answers.next().unwrap(), json!({ "request": 7, "event": { "event": "prepare" } }));
+    assert_eq!(answers.next().unwrap(), json!({ "request": 7, "event": { "event": "finished" } }));
+    let done = answers.next().unwrap();
+    assert_eq!((&done["id"], &done["result"]["installed"]), (&json!(7), &json!(true)));
+    ask(json!({ "id": 8, "method": "no_such_method" }));
+    assert_eq!(answers.next().unwrap()["error"]["kind"], "not_found");
+    drop(requests);
+    driver.join().unwrap().unwrap();
+    assert!(answers.next().is_none());
 }

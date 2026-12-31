@@ -7,9 +7,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from concurrent.futures import Future
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 
 class BareApkError(Exception):
@@ -45,7 +44,7 @@ class Driver:
         self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=flags)
         self._numbers = itertools.count(1)
         self._lock = threading.Lock()
-        self._waiting: Dict[int, Future[Any]] = {}
+        self._waiting: Dict[int, queue.SimpleQueue[Mapping[str, Any]]] = {}
         self._events: Dict[str, queue.SimpleQueue[Optional[Mapping[str, Any]]]] = {}
         self._closed = False
         threading.Thread(target=self._read, daemon=True).start()
@@ -54,43 +53,52 @@ class Driver:
         with self._lock:
             return self._events.setdefault(app, queue.SimpleQueue())
 
-    def ask(self, method: str, params: Mapping[str, Any]) -> Any:
+    def ask(
+        self, method: str, params: Mapping[str, Any], on_event: Optional[Callable[[Mapping[str, Any]], None]] = None
+    ) -> Any:
         number = next(self._numbers)
-        answer: Future[Any] = Future()
+        messages: queue.SimpleQueue[Mapping[str, Any]] = queue.SimpleQueue()
         line = json.dumps({"id": number, "method": method, "params": params}) + "\n"
         with self._lock:
             if self._closed:
                 raise BareApkError("ended", "the runtime is closed")
-            self._waiting[number] = answer
+            self._waiting[number] = messages
             assert self._process.stdin is not None
             try:
                 self._process.stdin.write(line.encode())
                 self._process.stdin.flush()
             except OSError as error:
                 raise BareApkError("ended", "the bareapk program has ended") from error
-        return answer.result()
+        while True:
+            message = messages.get()
+            if "error" in message:
+                raise BareApkError(message["error"]["kind"], message["error"]["message"])
+            if "event" not in message:
+                return message["result"]
+            # The callback runs here and not in the thread that reads, so it can use the runtime.
+            if on_event is not None:
+                on_event(message["event"])
 
     def _read(self) -> None:
         assert self._process.stdout is not None
         for line in self._process.stdout:
             message = json.loads(line)
-            if "event" in message:
+            if "app" in message:
                 self.events(message["app"]).put(message["event"])
                 continue
             with self._lock:
-                answer = self._waiting.pop(message["id"], None)
-            if answer is None:
-                continue
-            if "error" in message:
-                answer.set_exception(BareApkError(message["error"]["kind"], message["error"]["message"]))
-            else:
-                answer.set_result(message["result"])
+                if "request" in message:
+                    waiting = self._waiting.get(message["request"])
+                else:
+                    waiting = self._waiting.pop(message["id"], None)
+            if waiting is not None:
+                waiting.put(message)
         with self._lock:
             self._closed = True
-            waiting, self._waiting = self._waiting, {}
+            left, self._waiting = self._waiting, {}
             queues = list(self._events.values())
-        for answer in waiting.values():
-            answer.set_exception(BareApkError("ended", "the bareapk program has ended"))
+        for messages in left.values():
+            messages.put({"error": {"kind": "ended", "message": "the bareapk program has ended"}})
         for events in queues:
             events.put(None)
 

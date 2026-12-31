@@ -53,6 +53,18 @@ fn views_and_input() {
 }
 
 #[test]
+fn a_tap_waits_for_a_line_that_moves() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    app.press(Key::MENU).unwrap();
+    app.wait_for("text=Line", SECOND).unwrap().tap().unwrap();
+    assert!(app.find("text=Line").unwrap().is_none(), "the tap went to the place of another line");
+    app.press(Key::MENU).unwrap();
+    let first = app.wait_for("text=Line", Duration::ZERO).unwrap();
+    assert_eq!(first.bounds.top, 420, "without time it is taken where it is");
+}
+
+#[test]
 fn screens() {
     let fixture = Fixture::new();
     let app = fixture.start();
@@ -101,6 +113,42 @@ fn a_crash_and_an_exit_are_told_apart() {
     assert_eq!(app.wait(), ExitReason::Finished { code: 7 });
 }
 
+/// Whether a group of processes has a member.
+#[cfg(unix)]
+fn is_alive(group: u32) -> bool {
+    let ask = std::process::Command::new("kill").args(["-0", "--", &format!("-{group}")]).output();
+    ask.unwrap().status.success()
+}
+
+/// A browser writes into the profile, so nobody may hear of the end before it is gone, also when the session was killed.
+#[cfg(unix)]
+#[test]
+fn the_browser_of_a_killed_session_ends_with_it() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let fixture = Fixture::new();
+    let profile = fixture.folder.path().join("own");
+    let app = fixture.runtime.app(fixture.folder.path().join("test.apk")).profile_folder(&profile);
+    let app = app.start().unwrap();
+    let events = app.events();
+    let mut browser =
+        Command::new("sh").args(["-c", "sleep 60 & sleep 60; true"]).process_group(0).spawn().unwrap();
+    let group = browser.id();
+    // The session of the test has no pages, so the test writes what it would write.
+    std::fs::create_dir_all(profile.join("web")).unwrap();
+    std::fs::write(profile.join("web/browser.pid"), group.to_string()).unwrap();
+    assert!(is_alive(group));
+    // Somebody has to ask how it ended, before the system forgets it.
+    let waiter = std::thread::spawn(move || browser.wait().unwrap());
+    assert!(Command::new("kill").args(["-9", &app.process_id().to_string()]).status().unwrap().success());
+    while !matches!(events.next_within(5 * SECOND).expect("the end is told"), Event::Ended(_)) {}
+    waiter.join().unwrap();
+    assert!(!is_alive(group));
+    assert!(!profile.join("web/browser.pid").exists());
+    assert!(matches!(app.wait(), ExitReason::Crashed { .. }));
+}
+
 #[test]
 fn a_slow_request_does_not_hold_back_others() {
     let fixture = Fixture::new();
@@ -118,7 +166,11 @@ fn a_slow_request_does_not_hold_back_others() {
 #[test]
 fn many_apps_at_the_same_time() {
     let fixture = Fixture::new();
-    let apps: Vec<_> = (0..12).map(|_| fixture.start()).collect();
+    let start = |number: u32| {
+        let app = fixture.runtime.app(fixture.folder.path().join("test.apk"));
+        app.profile(format!("p{number}")).screen(720, 1280, 320).start().unwrap()
+    };
+    let apps: Vec<_> = (0..12).map(start).collect();
     for (taps, app) in apps.iter().enumerate() {
         for _ in 0..taps {
             app.tap(100.0, 400.0).unwrap();

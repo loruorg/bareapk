@@ -94,6 +94,54 @@ public sealed record ShellResult(int Code, string Output);
 /// </summary>
 public sealed record AppEvent(string Kind, JsonElement Fields);
 
+/// <summary>
+/// What an APK file is. The ABIs are the processors that its machine code is for, and are empty when it has none. The icon is a
+/// PNG file. It is null without a size, and when the resources are not enough to draw it.
+/// </summary>
+public sealed record AppPackage(
+    string Package,
+    string Label,
+    string VersionName,
+    long VersionCode,
+    int MinSdk,
+    int TargetSdk,
+    IReadOnlyList<string> Abis,
+    IReadOnlyList<string> Permissions,
+    string? MainActivity,
+    byte[]? Icon);
+
+/// <summary>
+/// Whether apps can start. The reason for a setup is missing, incomplete, outdated or missing_abi, and the message says it for
+/// people. The download size is in bytes, and null when Google's list could not be read. <c>Setup</c> is what a setup does now, or
+/// how the last one failed.
+/// </summary>
+public sealed record PlatformStatus(
+    bool Installed,
+    int Api,
+    IReadOnlyList<string> Abis,
+    string? Reason,
+    string? Message,
+    long? DownloadSize,
+    SetupEvent? Setup);
+
+/// <summary>Google's license for the platform files.</summary>
+public sealed record License(string Id, string Text);
+
+/// <summary>
+/// What a setup does now. The kind is waiting, download, verify, unpack, prepare, finished or failed. Done and total are bytes, or
+/// for unpack the parts of a package. The warning says why apps start slower than they could.
+/// </summary>
+public sealed record SetupEvent(
+    [property: JsonPropertyName("event")] string Kind,
+    long Done,
+    long Total,
+    string? Name,
+    string? Warning,
+    SetupError? Error);
+
+/// <summary>Why a setup failed.</summary>
+public sealed record SetupError(string Kind, string Message);
+
 /// <summary>A request that failed.</summary>
 public sealed class BareApkException(string kind, string message) : Exception(message)
 {

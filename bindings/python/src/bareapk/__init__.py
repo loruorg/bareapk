@@ -10,16 +10,32 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 
 from ._driver import BareApkError
 from ._runtime import App, Runtime
-from ._types import Bounds, Info, LogLine, Notification, OpenPort, ShellResult, Shortcut, Stats, View
+from ._types import (
+    AppPackage,
+    Bounds,
+    Info,
+    License,
+    LogLine,
+    Notification,
+    OpenPort,
+    PlatformStatus,
+    ShellResult,
+    Shortcut,
+    Stats,
+    View,
+)
 
 __all__ = [
     "App",
+    "AppPackage",
     "BareApkError",
     "Bounds",
     "Info",
+    "License",
     "LogLine",
     "Notification",
     "OpenPort",
+    "PlatformStatus",
     "Runtime",
     "ShellResult",
     "Shortcut",

@@ -18,7 +18,7 @@ This file fixes the decisions that more than one crate depends on. Change it in 
 | guest | code of the app or of the platform image |
 | image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
 | session | one running app: APK, data folder, device settings. One session is one host process |
-| profile | the data folder of a session. Two sessions of one app with two profiles do not see each other |
+| profile | the data folder of a session, which locks it while it runs. Two sessions of one app with two profiles do not see each other |
 
 ## Requirements that shape the design
 
@@ -117,8 +117,8 @@ older folders do not have. A start with a smaller number, or without a file or f
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
-- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it, up
-  to 0.1 s after a collection (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
+- Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it after a
+  collection, as long as finalizers end (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
   `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
 - A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
@@ -151,7 +151,7 @@ kernel gets an error in place of a fault, so whoever passes memory of a guest to
 nothing is packed meanwhile.
 
 An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
-(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
+(`Vm::pack_in_steps`). For each step the threads stand still for a moment, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
@@ -177,6 +177,12 @@ A window that rests has no pixels when they do not pack well. Its display list d
 A Java thread is a host thread. A thread is in one of two states. In `Managed` it may touch the heap and it polls for
 safepoints (method entry, loop back edge, allocation, return from a native). In `Native` it does not touch the heap, and
 the collector does not wait for it. Every blocking host call happens in `Native`.
+
+A disk that other programs keep busy answers after seconds. A thread that waits for it in `Managed` holds up a collection, and with
+it all threads. So code with an `Env` goes to files through `Env::disk`, and other code through `outside` or `save`. The lowest calls
+do not leave `Managed` by themselves: their caller can hold a lock, and would then wait for a collection that waits for the next
+one at this lock. In a build with debug assertions they panic instead (`waits.rs` in `bareapk-os`, `vfs.rs` in `bareapk-sql`).
+Take a lock inside of `disk` and give it back there.
 
 Heap access from Rust uses atomic loads and stores (`Relaxed` for plain fields, `Acquire`/`Release` or `SeqCst` for
 volatile ones), because Java programs race.
@@ -446,6 +452,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
+- Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.
+  `Host::end` asks it to close, and after 2 seconds it kills the group of its processes, on Windows their job. A session that is
+  killed cannot do that. Then the controller does it with the number in `web/browser.pid` (`browser/process.rs`).
+- The browser must ask nobody by itself. Arguments that turn off updates and accounts are not enough, so the addresses for
+  both lead to a closed port. The test `a_browser_asks_nobody_by_itself` has a proxy that hears everything.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
@@ -482,9 +493,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
-- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
-  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
-  to the end.
+- `FileDescriptor.sync` returns when the contents are on the disk. For the journal of the file system it waits a tenth of a
+  second at most, and that wait goes on behind the app (`behind.rs`). The main thread of an app waits there for its settings, and
+  Linux writes what other programs have changed first, which can take many seconds. Databases wait to the end.
 
 ## Guest machine code
 
@@ -603,8 +614,9 @@ built-in app, and `cargo xtask window` with an APK. On Linux they start servers 
 session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
 there is no port, no path and no permission to manage, and a session ends when its controller ends. Only `adb` needs a
 port. The session opens it when the options ask for one, on 127.0.0.1, for the `adb` keys of the current user. Screens
-travel through a memory-mapped file with a sequence counter. The session puts its layers together and writes pixels only
-while somebody looks.
+travel through mapped memory with a sequence counter. On Linux it belongs to no file of a disk, because a write to such a file
+waits while the disk is busy, and the app would stand still meanwhile. The session puts its layers together and writes pixels
+only while somebody looks.
 
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
