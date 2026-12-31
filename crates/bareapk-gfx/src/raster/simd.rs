@@ -1,11 +1,12 @@
 //! One source, several instruction sets. Kernels are plain loops over fixed blocks. On x86-64 they are
-//! compiled a second time with AVX2, and a check at run time chooses. The numbers are the same, because
-//! nothing here allows the compiler to reorder float operations.
+//! compiled a second time with AVX2, and a check at run time chooses. WebAssembly cannot choose, so there the whole program has
+//! the wide instructions or none. The numbers are the same, because nothing here allows the compiler to reorder float
+//! operations.
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_feature = "simd128"))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_feature = "simd128"))]
 static LEVEL: AtomicU8 = AtomicU8::new(0);
 
 /// True when the wide versions may run.
@@ -24,6 +25,12 @@ pub fn has_neon() -> bool {
     LEVEL.load(Ordering::Relaxed) != 1
 }
 
+/// True when the wide versions for WebAssembly may run.
+#[cfg(target_feature = "simd128")]
+pub fn has_simd128() -> bool {
+    LEVEL.load(Ordering::Relaxed) != 1
+}
+
 #[cfg(target_arch = "x86_64")]
 #[cold]
 fn detect() -> bool {
@@ -35,9 +42,9 @@ fn detect() -> bool {
 /// Chooses the plain versions for the whole process. For tests that compare both.
 #[doc(hidden)]
 pub fn force_portable(on: bool) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_feature = "simd128"))]
     LEVEL.store(if on { 1 } else { 0 }, Ordering::Relaxed);
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_feature = "simd128")))]
     let _ = on;
 }
 
