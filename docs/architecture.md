@@ -415,7 +415,8 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
 - A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
   program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
-  an address and give it to the embedder.
+  an address and give it to the embedder. For `mailto:`, `tel:` and others like them, the settings of the browser name
+  an address of ours in place of a program.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
