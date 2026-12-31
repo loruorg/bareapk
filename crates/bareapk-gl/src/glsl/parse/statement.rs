@@ -3,7 +3,7 @@
 use super::{Parsed, Parser};
 use crate::glsl::Stage;
 use crate::glsl::tree::{Case, Expr, Loop, Statement};
-use crate::glsl::types::Type;
+use crate::glsl::types::{Precision, Type};
 
 impl Parser {
     /// Reads statements up to the bracket that closes the block.
@@ -111,7 +111,7 @@ impl Parser {
         };
         if qualified || (self.starts_type() && !constructs) {
             let q = self.qualifiers(false)?;
-            let ty = self.type_specifier(q.precision)?;
+            let ty = self.type_specifier(q.precision != Precision::None)?;
             if self.take(";") {
                 return Ok(());
             }

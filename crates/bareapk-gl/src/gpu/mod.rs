@@ -96,7 +96,11 @@ impl Gpu {
             let s = &key.state;
             let border = self.card.features.contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
             let [u, v, w] = s.wrap.map(|w| formats::wrap(w, border));
-            let lod = s.lod.map(|b| f32::from_bits(b).clamp(0.0, 32.0));
+            let mut lod = s.lod.map(|b| f32::from_bits(b).clamp(0.0, 32.0));
+            if s.levels.is_none() {
+                // The first level only, but a number above 0 still means that the picture becomes smaller.
+                lod = lod.map(|v| if v > 0.0 { 0.25 } else { 0.0 });
+            }
             let color = s.border.map(f32::from_bits);
             let opaque = color[3] > 0.5;
             let white = color[0] > 0.5;

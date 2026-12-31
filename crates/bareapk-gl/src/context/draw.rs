@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use super::buffer::{BufferObject, indexed};
+use super::compute::Counted;
 use super::program::Executable;
 use super::{Context, convert, fail, positive};
 use crate::api::{Args, Gl, Stop};
@@ -13,6 +14,7 @@ use crate::device::{
 };
 use crate::gl;
 use crate::glsl::Stage;
+use crate::glsl::builtin::Variable as Known;
 use crate::glsl::link::Linked;
 use crate::glsl::tree::Primitive;
 use crate::glsl::types::Type;
@@ -37,6 +39,8 @@ pub(crate) struct Lists {
     pub counters: Vec<Range>,
     pub samplers: Vec<Sampled>,
     pub images: Vec<Stored>,
+    /// Images that are buffers during the draw.
+    pub counted: Vec<Counted>,
 }
 
 /// Where an attribute comes from, before the memory is read.
@@ -63,22 +67,34 @@ impl Context {
         };
         let image = |unit: &u32| {
             let Some(unit) = self.textures.images.get(*unit as usize) else {
-                return Stored { texture: None, level: 0, layer: None };
+                return Stored { texture: None, level: 0, layer: None, texels: 0 };
             };
-            let texture = unit.texture.object.as_ref().and_then(|t| self.prepare_stored(t));
-            Stored { texture, level: unit.level, layer: (!unit.layered).then_some(unit.layer) }
+            let object = unit.texture.object.as_ref();
+            let texture = object.and_then(|t| self.prepare_stored(t));
+            let texels = object.map_or(0, |t| t.content.lock().buffer.as_ref().map_or(0, |b| b.texels()));
+            Stored { texture, level: unit.level, layer: (!unit.layered).then_some(unit.layer), texels }
         };
+        let images: Vec<Stored> = values.images.iter().map(image).collect();
+        let mut counted = Vec::new();
+        let blocks = e.linked.storage.iter().zip(&values.storage);
+        let storage = blocks
+            .map(|(block, binding)| match block.image {
+                Some(i) => Counted::take(&images[i as usize], &mut counted),
+                None => indexed(&self.buffers.storages, *binding as usize).range(),
+            })
+            .collect();
         let samplers = e.linked.samplers.iter().zip(&values.units);
         Lists {
             blocks: ranges(&values.blocks, &self.buffers.uniforms),
-            storage: ranges(&values.storage, &self.buffers.storages),
+            storage,
             counters: if e.linked.counters.is_empty() {
                 Vec::new()
             } else {
                 vec![indexed(&self.buffers.counters, 0).range()]
             },
             samplers: samplers.map(|(s, unit)| self.sampled(s.ty, *unit as usize)).collect(),
-            images: values.images.iter().map(image).collect(),
+            images,
+            counted,
         }
     }
 
@@ -118,6 +134,7 @@ impl Context {
             return fail(gl::INVALID_OPERATION);
         }
         let made = made_by(program.linked(), topology)?;
+        let advanced = self.advanced_equation(&target, program.linked())?;
         self.feedback.check_draw(made.unwrap_or(topology), kind.is_some(), self.version)?;
         let elements = self.elements();
         let index_bytes = match (kind, &elements) {
@@ -168,10 +185,22 @@ impl Context {
         });
         let counter = self.running_counter();
         let s = &self.state;
+        let area = self.drawn_area(&target);
+        let (own_target, own_raster);
+        let (to, raster) = if advanced.is_some() {
+            let made = self.shared.advanced.begin(&*self.device, &target, area);
+            own_target = made.map_err(|_| Stop::Error(gl::OUT_OF_MEMORY))?;
+            let mut raster = s.raster.clone();
+            (raster.blend[0], raster.color_mask[0]) = (None, 15);
+            own_raster = raster;
+            (&own_target, &own_raster)
+        } else {
+            (&*target, &s.raster)
+        };
         let captures = capture.is_some();
         let made_count = AtomicU64::new(0);
         let draw = Draw {
-            target: &target,
+            target: to,
             resources: Resources {
                 program: &program,
                 uniforms: &uniforms,
@@ -187,18 +216,28 @@ impl Context {
             vertices,
             restart,
             instances,
-            raster: &s.raster,
+            raster,
             viewport: s.viewport,
             depth_range: s.depth_range,
-            scissor: self.drawn_area(&target),
+            scissor: area,
             blend_color: s.blend_color,
             stencil_reference: s.stencil_reference.map(|v| v as u8),
             line_width: s.line_width,
+            layer: None,
             capture,
             made: made.map(|_| &made_count),
             counter: counter.as_ref(),
         };
-        let done = self.device.draw(&draw);
+        let done = match layers_of(&target, program.linked()).filter(|_| advanced.is_none()) {
+            Some(layers) => draw_layers(&*self.device, &draw, layers),
+            None => self.device.draw(&draw),
+        };
+        self.give_images_back(&executable, &lists);
+        let s = &self.state;
+        if let Some(equation) = advanced {
+            let mask = s.raster.color_mask[0];
+            self.shared.advanced.finish(&*self.device, &target, equation.into(), mask, area);
+        }
         let primitives = match made {
             Some(_) => made_count.into_inner(),
             None => primitives(topology, count) * u64::from(instances),
@@ -212,6 +251,20 @@ impl Context {
             self.tell(format!("a draw failed: {text}"));
         }
         Ok(())
+    }
+
+    /// The equation of a draw that needs a step of its own. The fragment shader must name it, and there is one color.
+    fn advanced_equation(&self, target: &device::Target, linked: &Linked) -> Gl<Option<u8>> {
+        let s = &self.state;
+        let drawn = (0..target.colors.len().min(s.advanced.len())).filter(|i| target.colors[*i].is_some());
+        let mut on = drawn.filter(|i| s.raster.blend[*i].is_some());
+        let Some(own) = on.find_map(|i| s.advanced[i]) else { return Ok(None) };
+        let colors = target.colors.iter().flatten().count();
+        let named = linked.shader(Stage::Fragment).is_some_and(|f| f.blends >> own & 1 != 0);
+        if colors > 1 || !named {
+            return fail(gl::INVALID_OPERATION);
+        }
+        Ok((target.colors.first().is_some_and(Option::is_some) && !s.raster.discard).then_some(own))
     }
 
     /// Finds out where each attribute of a program comes from.
@@ -382,6 +435,27 @@ impl Context {
         let bytes = bytes.ok_or(Stop::Error(gl::INVALID_OPERATION))?;
         Ok(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
     }
+}
+
+/// The number of layers when a geometry shader chooses one for each primitive.
+fn layers_of(target: &device::Target, linked: &Linked) -> Option<u32> {
+    let chooses = linked.shader(Stage::Geometry)?.variables.iter().any(|v| v.known == Some(Known::Layer));
+    Some(target.layers()).filter(|layers| *layers > 1 && chooses)
+}
+
+/// Draws once for each layer.
+fn draw_layers(device: &dyn device::Device, draw: &Draw<'_>, layers: u32) -> Result<(), String> {
+    let mut made = draw.made;
+    if draw.capture.is_some() {
+        // The buffers get the primitives of all layers, once.
+        let raster = device::Raster { discard: true, ..draw.raster.clone() };
+        device.draw(&Draw { raster: &raster, counter: None, ..draw.clone() })?;
+        made = None;
+    }
+    (0..layers).try_for_each(|layer| {
+        let target = draw.target.layer(layer);
+        device.draw(&Draw { target: &target, layer: Some(layer), capture: None, made, ..draw.clone() })
+    })
 }
 
 /// The kind of primitives that the last stage in front of the pixels makes. None when that is the vertex shader, and an error

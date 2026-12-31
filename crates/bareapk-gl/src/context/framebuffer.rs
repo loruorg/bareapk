@@ -23,8 +23,6 @@ pub struct Stored {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
-    /// The number that the app has asked for.
-    pub asked: u32,
     pub store: Arc<dyn device::Texture>,
     pub revision: u64,
 }
@@ -105,6 +103,8 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    /// All pixels have their samples at the same places.
+    pub fixed_places: bool,
 }
 
 impl Framebuffers {
@@ -204,8 +204,8 @@ impl Context {
         let Some(object) = self.framebuffers.renderbuffer.object.clone() else {
             return fail(gl::INVALID_OPERATION);
         };
-        let asked = samples;
-        let samples = if samples > 1 { limits::SAMPLES as u32 } else { 1 };
+        // One to three samples become four.
+        let samples = if samples > 0 { limits::SAMPLES as u32 } else { 1 };
         let mut own = object.0.lock();
         let description = Description {
             kind: Kind::D2,
@@ -220,15 +220,8 @@ impl Context {
             storage: false,
         };
         let store = self.device.texture(description).map_err(|_| Stop::Error(gl::OUT_OF_MEMORY))?;
-        *own = Some(Stored {
-            internal,
-            width,
-            height,
-            samples,
-            asked,
-            store,
-            revision: device::next_target_number(),
-        });
+        *own =
+            Some(Stored { internal, width, height, samples, store, revision: device::next_target_number() });
         Ok(())
     }
 
@@ -246,7 +239,7 @@ impl Context {
                 own.as_ref().map_or(gl::RGBA4 as i32, |s| s.internal.name as i32)
             }
             gl::RENDERBUFFER_SAMPLES => {
-                own.as_ref().map_or(0, |s| if s.samples > 1 { s.samples as i32 } else { s.asked as i32 })
+                own.as_ref().filter(|s| s.samples > 1).map_or(0, |s| s.samples as i32)
             }
             gl::RENDERBUFFER_RED_SIZE => bits(0),
             gl::RENDERBUFFER_GREEN_SIZE => bits(1),
@@ -349,7 +342,11 @@ impl Context {
         if name == 0 {
             return self.attach_to(target, place, None);
         }
-        let texture = self.shared.textures.lock().get(name).ok_or(Stop::Error(gl::INVALID_OPERATION))?;
+        let unknown = if layer.is_none() { gl::INVALID_VALUE } else { gl::INVALID_OPERATION };
+        let texture = self.shared.textures.lock().get(name).ok_or(Stop::Error(unknown))?;
+        if texture.target() == gl::TEXTURE_BUFFER {
+            return fail(gl::INVALID_OPERATION);
+        }
         let kind = texture.shape().kind;
         let level = positive(level)?;
         let number = positive(layer.unwrap_or(0))?;
@@ -380,7 +377,7 @@ impl Context {
                     base: s.internal.base,
                 };
                 let (width, height, samples) = (s.width, s.height, s.samples);
-                Ok(Picture { attachment, internal: s.internal, width, height, samples })
+                Ok(Picture { attachment, internal: s.internal, width, height, samples, fixed_places: true })
             }
             Attached::Texture { texture, level, face, layer, all, .. } => {
                 let store = self.prepare(texture).ok_or(BAD)?;
@@ -402,7 +399,8 @@ impl Context {
                     base: known.internal.base,
                 };
                 let [width, height, _] = known.size;
-                Ok(Picture { attachment, internal: known.internal, width, height, samples: known.samples })
+                let (internal, samples, fixed_places) = (known.internal, known.samples, own.fixed_places);
+                Ok(Picture { attachment, internal, width, height, samples, fixed_places })
             }
         }
     }
@@ -411,10 +409,11 @@ impl Context {
     fn build_target(&self, own: &Framebuffer) -> Result<Target, u32> {
         let mut target = Target { colors: vec![None; limits::DRAW_BUFFERS], ..Target::default() };
         let mut size: Option<(u32, u32, u32, u32)> = None;
+        let mut fixed = None;
         let mut take = |p: &Picture| -> Result<(), u32> {
             let own = (p.width, p.height, p.samples, p.attachment.layers);
             let known = *size.get_or_insert(own);
-            if known.2 != own.2 {
+            if known.2 != own.2 || *fixed.get_or_insert(p.fixed_places) != p.fixed_places {
                 return Err(gl::FRAMEBUFFER_INCOMPLETE_MULTISAMPLE);
             }
             if known.3 != own.3 {
@@ -599,14 +598,14 @@ impl Context {
         };
         let (width, height, samples) = (target.width, target.height, target.samples);
         if samples <= 1 {
-            return Ok(Picture { attachment, internal, width, height, samples });
+            return Ok(Picture { attachment, internal, width, height, samples, fixed_places: true });
         }
         if self.framebuffers.read.object.is_some() {
             return fail(gl::INVALID_OPERATION);
         }
         // The samples of a surface are put together first.
         let single = self.single(&target, color)?;
-        Ok(Picture { attachment: single, internal, width, height, samples: 1 })
+        Ok(Picture { attachment: single, internal, width, height, samples: 1, fixed_places: true })
     }
 
     /// A color of a target with one sample for each pixel.
@@ -793,8 +792,9 @@ impl Context {
             if place == gl::DEPTH_STENCIL_ATTACHMENT {
                 return fail(gl::INVALID_OPERATION);
             }
-            let float = internal.is_some_and(|i| i.bits[0].max(i.bits[4]) == 32 || i.bits[0] == 16);
+            let float = internal.is_some_and(|i| i.is_float());
             return Ok(match internal.map(|i| i.format.class()) {
+                None => gl::NONE,
                 Some(Class::Int) => gl::INT,
                 Some(Class::Uint | Class::Stencil) => gl::UNSIGNED_INT,
                 _ if float => gl::FLOAT,

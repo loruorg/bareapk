@@ -86,7 +86,9 @@ fn call(gl: &Gl, function: &'static Function, t: &mut Thread) -> Result<(), Exit
     // An app with 64 bits sees all memory of this program.
     let memory = AppMemory { word: t.abi().word() as usize, lender: (!is_wide).then(|| t.process().clone()) };
     let args = Args::new(&values[..function.args.len()], &[], &memory);
-    match gl.egl.call(function, &args) {
+    let result = gl.egl.call(function, &args);
+    tell_app(gl, t)?;
+    match result {
         Ok(v) if function.result == 'i' => t.give(v as u32 as u64),
         Ok(v) if function.result != 'v' => t.give(v),
         Ok(_) => {}
@@ -99,6 +101,21 @@ fn call(gl: &Gl, function: &'static Function, t: &mut Thread) -> Result<(), Exit
         }
     }
     gl.log_notes();
+    Ok(())
+}
+
+/// Calls the function of `glDebugMessageCallback` with the messages of the last call.
+fn tell_app(gl: &Gl, t: &mut Thread) -> Result<(), Exit> {
+    let Some(((function, word), messages)) = gl.egl.with_context(|c| c.take_messages()).flatten() else {
+        return Ok(());
+    };
+    for m in messages {
+        let bad = |_| fault("glDebugMessageCallback", "no memory for a message".into());
+        let lent = t.process().lend_text(&m.text).map_err(bad)?;
+        let numbers = [m.source, m.kind, m.id, m.severity, m.text.len() as u32].map(u64::from);
+        let [source, kind, id, severity, length] = numbers;
+        t.call(function, &[source, kind, id, severity, length, lent.address(), word])?;
+    }
     Ok(())
 }
 

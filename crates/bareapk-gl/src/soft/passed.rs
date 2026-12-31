@@ -96,8 +96,7 @@ impl Captures {
             })
             .collect();
         let mut locks = Locks::default();
-        let target = Some((d.target, d.viewport, d.depth_range));
-        let bound = Bound::new(&mut locks, &d.resources, &self.0.all(), target);
+        let bound = Bound::new(&mut locks, &d.resources, &self.0.all(), Some(d));
         let fed = vertex::feed(&mut locks, d.attributes, self.0.first());
         let listed = vertex::list(d.topology, &d.vertices, d.restart);
         let stride = HEAD + varyings.len();
