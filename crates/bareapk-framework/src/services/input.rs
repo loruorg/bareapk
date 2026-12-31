@@ -1,5 +1,7 @@
 //! `IInputManager`: the touch screen and the virtual keyboard.
 
+use std::sync::Arc;
+
 use bareapk_control::{Event, PointerShape};
 use bareapk_vm::{Env, Ref, Thrown};
 
@@ -46,6 +48,14 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
     int("setKeyboardType", 0)?;
     text("setName", "Touch screen")?;
     text("setDescriptor", "bareapk-touch-screen")?;
+    // Every device has a map of its keys, also one without keys.
+    let map = keys::object(env, Arc::default())?;
+    env.call::<Ref>(
+        builder,
+        "setKeyCharacterMap",
+        &format!("(Landroid/view/KeyCharacterMap;){BUILDER}"),
+        (map,),
+    )?;
     let (width, height) = session.device.state().size();
     for (axis, most) in [(0, width as f32), (1, height as f32), (2, 1.0)] {
         let range = (axis, SOURCE_TOUCH, 0.0f32, most, 0.0f32, 0.0f32, 0.0f32);
@@ -97,6 +107,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerInputDevicesChangedListener", |_: &(), _: &Env| {})
         .method("getVelocityTrackerStrategy", |_: &(), _: &Env| Ref::NULL)
         .method("isInTabletMode", |_: &(), _: &Env| -1)
+        .method("injectInputEvent", |_: &(), env: &Env, event: Ref, mode: i32| {
+            super::inject::inject(env, event, mode)
+        })
+        // Everything here belongs to one user, so there is no other target.
+        .method("injectInputEventToTarget", |_: &(), env: &Env, event: Ref, mode: i32, _uid: i32| {
+            super::inject::inject(env, event, mode)
+        })
         .method("isMicMuted", |_: &(), _: &Env| -1)
         .build(env)
 }

@@ -3,13 +3,14 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use bareapk_control::{
     Failure, FailureKind, LogLevel, LogLine, Orientation, Payload, Reply, Request, SessionInfo, ViewNode,
 };
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
-use bareapk_shell::{ActivityState, App, Content, Device, Row};
+use bareapk_shell::{ActivityState, App, Content, Device, Report, Row, Tests};
 use parking_lot::Mutex;
 
 /// The name and the text of a file.
@@ -128,9 +129,33 @@ impl Device for Plain {
         }
     }
 
+    fn packages(&self) -> Vec<App> {
+        let tests = App {
+            package: "com.example.test".into(),
+            apks: vec!["/data/app/com.example.test/base.apk".into()],
+            tests: vec![("com.example.test.Runner".into(), "com.example".into())],
+            uid: 10_100,
+            ..App::default()
+        };
+        vec![self.app(), tests]
+    }
+
+    fn instrument(&self, tests: Tests) -> Result<Receiver<Report>, String> {
+        let (tell, told) = channel();
+        tell.send(Report::Status { code: 1, values: tests.arguments }).unwrap();
+        let values = vec![("stream".to_owned(), "OK (1 test)".to_owned())];
+        tell.send(Report::Finished { code: -1, values }).unwrap();
+        Ok(told)
+    }
+
+    fn uninstall(&self, package: &str) -> Result<(), String> {
+        if package == "com.example.test" { Ok(()) } else { Err("not installed for 0".into()) }
+    }
+
     fn activities(&self) -> Vec<ActivityState> {
         let intent = "act=android.intent.action.MAIN".into();
-        vec![ActivityState { class: "com.example.Main".into(), state: "RESUMED", intent }]
+        let (package, class) = ("com.example".into(), "com.example.Main".into());
+        vec![ActivityState { package, class, state: "RESUMED", intent }]
     }
 
     fn processes_with_java(&self) -> Vec<i32> {

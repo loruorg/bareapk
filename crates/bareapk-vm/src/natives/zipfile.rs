@@ -26,7 +26,10 @@ impl Zip {
             // SAFETY: the system chooses the address, so nothing is replaced.
             zip.at = unsafe { os.mmap(0, zip.len, PROT_READ, MAP_PRIVATE, fd, 0) }.map_err(Ok)?;
         }
-        zip.directory = Directory::read(zip.data()).map_err(Err)?;
+        // A library of the platform is its bare DEX file. It has no entries that somebody could ask for.
+        if !zip.data().starts_with(b"dex\n") {
+            zip.directory = Directory::read(zip.data()).map_err(Err)?;
+        }
         Ok(zip)
     }
 

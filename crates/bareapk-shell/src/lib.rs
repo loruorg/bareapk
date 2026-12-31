@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_os::{Actor, Fd, Os, act_as};
 
-pub use device::{ActivityState, App, Content, Device, Row};
+pub use device::{ActivityState, App, Content, Device, Report, Row, Tests};
 use io::{Input, Io, Output, Stop};
 use run::Env;
 

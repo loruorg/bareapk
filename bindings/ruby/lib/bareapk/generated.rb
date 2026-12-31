@@ -240,6 +240,26 @@ module BareAPK
       nil
     end
 
+    # What the app offers to open from outside, as a phone shows it when a person presses the icon of the app.
+    def shortcuts
+      act("shortcuts")
+    end
+
+    # Opens a shortcut of the app. `shortcuts` lists them.
+    # @param id [String] ID of the shortcut.
+    def open_shortcut(id)
+      act("open_shortcut", id: id)
+      nil
+    end
+
+    # Tells the app how the installation of another app has ended, after the event `install_app`.
+    # @param number [Integer] Number of the event `install_app`.
+    # @param error [String] Why the other app is not installed. Without it, it is.
+    def answer_install(number, error: nil)
+      act("answer_install", number: number, error: error)
+      nil
+    end
+
     # Last lines of the app's log, oldest first.
     # @param level ["verbose", "debug", "info", "warn", "error", "fatal"] Least important level.
     # @param limit [Integer] 

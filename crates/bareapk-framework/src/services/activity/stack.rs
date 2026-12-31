@@ -20,7 +20,7 @@ use crate::launch::Waiting;
 use crate::natives::os::{binder, looper};
 use crate::services::alarm;
 use crate::services::package::info;
-use crate::services::window;
+use crate::services::{shortcut, window};
 use crate::session::Session;
 
 const PROCESS_STATE_TOP: i32 = 2;
@@ -86,6 +86,7 @@ struct Record {
     /// The intent for a new process, if this is not the one of the activity.
     parcel: Option<Vec<u8>>,
     token: Arc<Global>,
+    package: String,
     class: String,
     intent: Arc<Global>,
     /// `ActivityInfo`.
@@ -124,6 +125,8 @@ pub(crate) struct Stack {
     closing: Mutex<Option<(Vec<u64>, SyncSender<()>)>>,
     /// Nobody sees the screen, so no activity is resumed.
     unseen: AtomicBool,
+    /// More activities come at once, so none is started yet.
+    held: AtomicBool,
     /// Another program was in front since a person last touched the app.
     visited: AtomicBool,
 }
@@ -208,6 +211,7 @@ impl Stack {
             controller: Mutex::default(),
             closing: Mutex::default(),
             unseen: AtomicBool::new(false),
+            held: AtomicBool::new(false),
             visited: AtomicBool::new(false),
         }
     }
@@ -246,7 +250,7 @@ impl Stack {
     }
 
     /// Class and state of every activity, the highest first.
-    pub fn states(&self) -> Vec<(String, &'static str)> {
+    pub fn states(&self) -> Vec<(String, String, &'static str)> {
         let name = |state: State| match state {
             State::Waiting => "INITIALIZING",
             State::Resumed => "RESUMED",
@@ -255,7 +259,8 @@ impl Stack {
             State::Stopped => "STOPPED",
             State::Destroying => "DESTROYING",
         };
-        self.records.lock().list.iter().rev().map(|r| (r.class.clone(), name(r.state))).collect()
+        let records = self.records.lock();
+        records.list.iter().rev().map(|r| (r.package.clone(), r.class.clone(), name(r.state))).collect()
     }
 
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
@@ -296,6 +301,10 @@ impl Stack {
 
     /// Starts an activity of the app. `info` is its `ActivityInfo`.
     pub fn start(&self, env: &Env, intent: Ref, info: Ref, options: StartOptions) -> Result<i32, Thrown> {
+        if self.session.tests.is_some() {
+            // They come back from the home screen with their next activity.
+            self.unseen.store(false, Ordering::Relaxed);
+        }
         let mut flags: i32 = env.field(intent, "mFlags")?;
         let mode: i32 = env.field(info, "launchMode")?;
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -371,6 +380,8 @@ impl Stack {
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        super::loading::prepare(env, &package)?;
         let token = binder::proxy(env)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
@@ -378,14 +389,13 @@ impl Stack {
         env.call::<Ref>(copy, "setComponent", types, (info::name_of(env, info)?,))?;
         let orientation = env.field(info, "screenOrientation")?;
         let info_flags: i32 = env.field(info, "flags")?;
-        // An activity of the system runs in every process.
-        let is_other = process != self.session.process && process != crate::system::PACKAGE;
-        let parcel = if is_other { Some(to_bytes(env, copy)?) } else { None };
+        let parcel = if self.session.runs(&process) { None } else { Some(to_bytes(env, copy)?) };
         let record = Record {
             id: 0,
             process,
             parcel,
             token: Arc::new(env.global(token)),
+            package,
             class,
             intent: Arc::new(env.global(copy)),
             info: Arc::new(env.global(info)),
@@ -415,9 +425,19 @@ impl Stack {
         }
     }
 
+    /// Runs `work`, which starts several activities. Only the last one runs then. Those below it start when a person goes back.
+    pub fn together<R>(&self, env: &Env, work: impl FnOnce() -> Result<R, Thrown>) -> Result<R, Thrown> {
+        self.held.store(true, Ordering::Relaxed);
+        let result = work();
+        self.held.store(false, Ordering::Relaxed);
+        let result = result?;
+        self.settle(env)?;
+        Ok(result)
+    }
+
     /// Brings the activities into the state that their order asks for: the top one resumed, all others paused.
     fn settle(&self, env: &Env) -> Result<(), Thrown> {
-        if self.closing.lock().is_some() {
+        if self.closing.lock().is_some() || self.held.load(Ordering::Relaxed) {
             return Ok(());
         }
         let (top, resumed) = {
@@ -490,6 +510,12 @@ impl Stack {
         }
         let text = "(Landroid/app/servertransaction/ClientTransaction;)V";
         env.call(thread, "scheduleTransaction", text, (transaction,))
+    }
+
+    /// The window of an activity is on the screen with its first picture. No window moves in, so it is at its place then. Apps
+    /// begin work that a movement would disturb, and tests go on.
+    pub fn entered(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        env.call(self.thread(env), "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,))
     }
 
     fn resume_item(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -773,7 +799,8 @@ impl Stack {
             records.list.retain(|r| r.id != id);
             records.list.is_empty()
         };
-        if empty {
+        // Tests open the next activity when they like.
+        if empty && self.session.tests.is_none() {
             self.session.end(ExitReason::Finished { code: 0 });
         }
         Ok(())
@@ -874,7 +901,8 @@ impl Stack {
         Ok(true)
     }
 
-    /// Shows the home screen: that of the app, if it is one, else the one of the system.
+    /// Shows the home screen: that of the app, if it is one, else the one of the system. That one has a process of its own,
+    /// which cannot take the place of tests, so their activities only go away.
     pub fn open_home(&self, env: &Env) -> Result<(), Thrown> {
         let action = env.new_string("android.intent.action.MAIN")?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
@@ -889,7 +917,11 @@ impl Stack {
                 let names = (env.new_string(app.package())?, env.new_string(&own.name)?);
                 let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
                 env.call::<Ref>(intent, "setClassName", types, names)?;
-                info::component(env, &self.session, own, 0)?
+                info::component(env, &self.session.app, own, 0)?
+            }
+            None if self.session.tests.is_some() => {
+                window::windows(env).leave();
+                return self.set_seen(env, false);
             }
             None => crate::system::home(env)?,
         };
@@ -923,10 +955,18 @@ impl Stack {
             let class =
                 java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
             if let Some(component) = app.component(Activity, &class) {
-                let info = info::component(env, &self.session, component, 0)?;
+                let info = info::component(env, &self.session.app, component, 0)?;
                 let options = StartOptions { request_code: -1, ..StartOptions::default() };
                 return self.start(env, intent, info, options).map(|_| ());
             }
+        }
+        // The icon of the app opens its main activity later.
+        let is_first = self.records.lock().next == 0;
+        if let Some(id) = self.session.options.shortcut.as_ref().filter(|_| is_first) {
+            if shortcut::open(env, id)? {
+                return Ok(());
+            }
+            self.session.log_error("ShortcutService", &format!("the app has no shortcut {id:?}"));
         }
         let named = self.session.options.activity.as_ref().map(|name| app.full_name(name));
         let component = match &named {
@@ -952,7 +992,7 @@ impl Stack {
         env.call::<Ref>(intent, "setClassName", text, (package, class))?;
         // `FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`, as the home screen has them.
         env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_NEW_TASK | 0x0020_0000,))?;
-        let info = info::component(env, &self.session, component, 0)?;
+        let info = info::component(env, &self.session.app, component, 0)?;
         self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
         Ok(())
     }
