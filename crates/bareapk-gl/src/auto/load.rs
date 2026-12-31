@@ -9,6 +9,12 @@ const SHARE: f32 = 0.5;
 /// late with a small share of a processor.
 const LATE_PICTURE: Duration = Duration::from_millis(20);
 
+/// Large pictures in a row that a person sees. Fewer are a page that opens, or something short that moves.
+const RUN: u32 = 12;
+
+/// The longest time between two pictures of a run.
+const PAUSE: Duration = Duration::from_millis(100);
+
 pub struct Load {
     /// The last look, and the time that the processors had spent until then.
     at: Instant,
@@ -20,13 +26,15 @@ pub struct Load {
     busy: Duration,
     /// The time of pictures that came late because of drawing. Pictures in time take it back.
     slow: Duration,
+    /// Large pictures that came one after the other.
+    run: u32,
 }
 
 impl Load {
     /// `spent` and `busy` are the values from which the counting starts.
     pub fn new(spent: Duration, busy: Duration) -> Self {
         let (at, zero) = (Instant::now(), Duration::ZERO);
-        Self { at, spent, beyond: zero, shown: at, busy, slow: zero }
+        Self { at, spent, beyond: zero, shown: at, busy, slow: zero, run: 0 }
     }
 
     /// Looks at the work until `at`.
@@ -36,17 +44,19 @@ impl Load {
         (self.at, self.spent) = (at, spent);
     }
 
-    /// Notes the end of a picture at `at`.
-    pub fn show(&mut self, at: Instant, busy: Duration) {
+    /// Notes the end of a picture at `at`. `large` tells that a person sees little else.
+    pub fn show(&mut self, at: Instant, busy: Duration, large: bool) {
         let (all, own) = (at.saturating_duration_since(self.shown), busy.saturating_sub(self.busy));
+        self.run = if large && all <= PAUSE { self.run + 1 } else { 0 };
         (self.shown, self.busy) = (at, busy);
         self.slow =
             if all > LATE_PICTURE && own * 2 > all { self.slow + all } else { self.slow.saturating_sub(all) };
     }
 
-    /// `patience` is the work beyond the share that an app may have. Late pictures count half.
+    /// `patience` is the work beyond the share that an app may have. Late pictures count half. A game that fills its window
+    /// needs no patience, because it goes on for long.
     pub fn wants_card(&self, patience: Duration) -> bool {
-        self.beyond >= patience || self.slow >= patience * 2
+        self.beyond >= patience || self.slow >= patience * 2 || self.run >= RUN
     }
 }
 
@@ -65,7 +75,7 @@ mod tests {
         let first = (1..=60_000 / pace.0).find(|n| {
             let at = start + each * pace.0 * *n;
             load.look(at, each * pace.1 * *n);
-            load.show(at, each * pace.2 * *n);
+            load.show(at, each * pace.2 * *n, false);
             load.wants_card(PATIENCE)
         })?;
         Some((each * pace.0 * first).as_secs_f32())
@@ -88,5 +98,23 @@ mod tests {
         assert!(wants_after(Pace(40, 10, 12)).is_none());
         assert!(wants_after(Pace(1000, 60, 80)).is_none());
         assert!(wants_after(Pace(17, 6, 14)).is_none());
+    }
+    #[test]
+    fn a_game_that_fills_its_window_wants_the_card_at_once() {
+        // Pictures until the card is wanted, with this time between two of them.
+        let pictures = |gap: u32, large: bool| {
+            let mut load = Load::new(Duration::ZERO, Duration::ZERO);
+            let start = load.at;
+            (1..=600).find(|n| {
+                load.show(start + Duration::from_millis(1) * gap * *n, Duration::ZERO, large);
+                load.wants_card(PATIENCE)
+            })
+        };
+        assert_eq!(
+            (pictures(8, true), pictures(16, true), pictures(33, true)),
+            (Some(12), Some(12), Some(12))
+        );
+        // A small surface, and one that changes only now and then.
+        assert_eq!((pictures(16, false), pictures(500, true)), (None, None));
     }
 }
