@@ -211,11 +211,15 @@ mod tests {
         std::fs::write(from.join("image.json"), "{}").unwrap();
         authority.platform(&from, &to).unwrap();
         assert_eq!(std::fs::read(to.join("image.json")).unwrap(), b"{}");
-        let made: Vec<_> = std::fs::read_dir(to.join(CERTIFICATES)).unwrap().map(|f| f.unwrap().path()).collect();
+        let made: Vec<_> =
+            std::fs::read_dir(to.join(CERTIFICATES)).unwrap().map(|f| f.unwrap().path()).collect();
         assert_eq!(made.len(), 1);
         let text = std::fs::read_to_string(&made[0]).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!((lines[0], lines[lines.len() - 1]), ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"));
+        assert_eq!(
+            (lines[0], lines[lines.len() - 1]),
+            ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----")
+        );
         assert_eq!(STANDARD.decode(lines[1..lines.len() - 1].concat()).unwrap(), authority.own);
         assert_eq!(std::fs::read_dir(to.join(FOR_PAGES)).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(from.join(CERTIFICATES)).unwrap().count(), 0);
