@@ -76,7 +76,10 @@ try {
           output(_, bytes) {
             text += new TextDecoder().decode(bytes);
           },
-          gl: (message) => surfaces?.hear(message),
+          gl(message) {
+            if (message.type === "missing") failure = "this browser has no WebGL 2 in a worker";
+            else surfaces?.hear(message);
+          },
         },
       );
       const under = document.getElementById("under") as HTMLElement;

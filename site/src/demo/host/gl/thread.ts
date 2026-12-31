@@ -26,7 +26,10 @@ export function glCalls(kit: Kit, post: Post): Record<string, Call> {
   return {
     /** Starts a block. In the middle of a frame, the other side waits for its address in the block before it. */
     gl_send: (context: number, block: number, before: number): number => {
-      if (!kit.hasGl) return 0;
+      if (!kit.hasGl) {
+        post({ type: "gl", message: { type: "missing" } });
+        return 0;
+      }
       if (before === 0) {
         (ports.get(context) ?? open(context)).postMessage(block >>> 0);
       } else {

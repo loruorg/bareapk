@@ -195,7 +195,10 @@ class Running implements Session {
           hear?.(text, payload);
           this.#hear(JSON.parse(text) as FromSession, step);
         },
-        gl: (message) => this.#gl?.hear(message),
+        gl: (message) => {
+          if (message.type === "missing") this.#finish(new EngineError("needs", "WebGL 2"));
+          else this.#gl?.hear(message);
+        },
         sound: (at) => this.#sound.play(this.#machine.kit.memory, at),
         output: (stream, bytes) => {
           if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);

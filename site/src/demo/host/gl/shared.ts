@@ -16,7 +16,9 @@ export interface Place {
 export type GlMessage =
   /** A thread uses a context for the first time. Its blocks come through the port. */
   | { type: "open"; context: number; port: MessagePort }
-  | { type: "place"; context: number; place: Place | undefined };
+  | { type: "place"; context: number; place: Place | undefined }
+  /** The app wants OpenGL, and this browser cannot draw it. */
+  | { type: "missing" };
 
 /** From the page to the worker of a context. */
 export type ToPainter =

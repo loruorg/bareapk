@@ -89,7 +89,7 @@ async function measure({ parts, app, width, height, rest, span, touches, point }
   const click = performance.now();
   const session = (await engine.start({
     canvas,
-    under: document.getElementById("under") as HTMLCanvasElement,
+    under: document.getElementById("under") as HTMLElement,
     apk: new URL(app, location.href),
     dark: false,
     signal: new AbortController().signal,
