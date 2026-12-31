@@ -5,8 +5,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::hash::IdHasher;
-use super::manager::{AssetManager, Bag, Cookie, Selected, is_id};
+use super::manager::{AssetManager, Bag, BagEntry, Cookie, Selected, is_id};
 use super::value::{EMPTY, Value, kind};
+use super::walk::{Keyed, Walk};
 use super::xml::Parser;
 
 const MOST_ATTRIBUTES: usize = 20;
@@ -24,6 +25,18 @@ struct ThemeEntry {
     value: Value,
     cookie: Cookie,
     flags: u32,
+}
+
+impl Keyed for ThemeEntry {
+    fn key(&self) -> u32 {
+        self.key
+    }
+}
+
+impl Keyed for BagEntry {
+    fn key(&self) -> u32 {
+        self.key
+    }
 }
 
 /// The value of one attribute for `TypedArray`.
@@ -121,9 +134,17 @@ impl Theme {
 
     /// The value of an attribute. References to other attributes are followed, references to resources are not.
     pub fn get(&self, attribute: u32) -> Option<Selected> {
-        let (mut key, mut flags) = (attribute, 0);
+        self.follow(self.entry(attribute)?)
+    }
+
+    fn entry(&self, key: u32) -> Option<&ThemeEntry> {
+        self.entries.binary_search_by_key(&key, |e| e.key).ok().map(|n| &self.entries[n])
+    }
+
+    /// The value of an entry, or of the attribute that it refers to.
+    fn follow(&self, mut entry: &ThemeEntry) -> Option<Selected> {
+        let mut flags = 0;
         for _ in 0..=MOST_ATTRIBUTES {
-            let entry = &self.entries[self.entries.binary_search_by_key(&key, |e| e.key).ok()?];
             flags |= entry.flags;
             if entry.value.kind != kind::ATTRIBUTE {
                 return Some(Selected {
@@ -133,7 +154,7 @@ impl Theme {
                     ..Selected::default()
                 });
             }
-            key = entry.value.data;
+            entry = self.entry(entry.value.data)?;
         }
         None
     }
@@ -249,15 +270,8 @@ impl Theme {
         let ids: Vec<u32> = xml
             .map(|xml| (0..xml.attribute_count()).map(|n| xml.attribute_id(n)).collect())
             .unwrap_or_default();
-        let from_bag = |bag: &Option<Arc<Bag>>, key: u32, flags: u32| {
-            let bag = bag.as_ref()?;
-            let entry = bag.get(key)?;
-            let (cookie, flags) = (Some(entry.cookie), bag.flags | flags);
-            Some(Styled {
-                selected: Selected { value: entry.value, cookie, flags, ..Selected::default() },
-                source: entry.style,
-            })
-        };
+        let mut bags = [walk(&xml_bag, 0), walk(&default_bag, default_flags)];
+        let mut own = Walk::new(&self.entries);
         let one = |key: &u32| {
             let key = *key;
             let mut out = Styled::default();
@@ -269,12 +283,16 @@ impl Theme {
                     source: xml.source,
                 };
             }
-            for (bag, flags) in [(&xml_bag, 0), (&default_bag, default_flags)] {
-                if is_undefined(out.selected.value) {
-                    out = from_bag(bag, key, flags).unwrap_or(out);
+            for (bag, flags) in bags.iter_mut().flatten() {
+                if is_undefined(out.selected.value)
+                    && let Some(entry) = bag.find(key)
+                {
+                    let (value, cookie, flags) = (entry.value, Some(entry.cookie), *flags);
+                    let selected = Selected { value, cookie, flags, ..Selected::default() };
+                    out = Styled { selected, source: entry.style };
                 }
             }
-            self.finish(assets, key, &mut out.selected);
+            self.finish(assets, &mut own, key, &mut out.selected);
             out
         };
         attributes.iter().map(one).collect()
@@ -290,6 +308,7 @@ impl Theme {
         attributes: &[u32],
     ) -> Vec<Styled> {
         let (bag, flags) = self.style_bag(assets, default_attribute, default_style);
+        let mut own = Walk::new(&self.entries);
         let one = |(n, key): (usize, &u32)| {
             let mut selected = Selected::default();
             match given.get(n) {
@@ -303,25 +322,36 @@ impl Theme {
                     }
                 }
             }
-            self.finish(assets, *key, &mut selected);
+            self.finish(assets, &mut own, *key, &mut selected);
             Styled { selected, source: 0 }
         };
         attributes.iter().enumerate().map(one).collect()
     }
 
-    /// Resolves a value, or takes the one of the theme when there is none yet.
-    fn finish(&self, assets: &mut AssetManager, key: u32, selected: &mut Selected) {
+    /// Resolves a value, or takes the one of the theme when there is none yet. `own` walks through the entries of the theme.
+    fn finish(
+        &self,
+        assets: &mut AssetManager,
+        own: &mut Walk<'_, ThemeEntry>,
+        key: u32,
+        selected: &mut Selected,
+    ) {
         // A resource that does not exist leaves the last reference, which the caller sees.
         if !selected.value.is_null() {
             let _ = self.resolve(assets, selected);
         } else if selected.value.data != EMPTY
-            && let Some(value) = self.get(key)
+            && let Some(value) = own.find(key).and_then(|entry| self.follow(entry))
         {
             *selected = value;
             let _ = assets.resolve(selected);
         }
         null_reference(selected);
     }
+}
+
+/// A walk through a style, and the flags for what it finds.
+fn walk(bag: &Option<Arc<Bag>>, flags: u32) -> Option<(Walk<'_, BagEntry>, u32)> {
+    bag.as_deref().map(|bag| (Walk::new(&bag.entries), bag.flags | flags))
 }
 
 /// `@null` is written as a reference to 0.
