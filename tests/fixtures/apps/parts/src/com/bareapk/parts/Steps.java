@@ -58,6 +58,20 @@ public final class Steps extends Activity {
         }
     };
 
+    /** Does not start the service, and hears of it when somebody else does. */
+    private final ServiceConnection idle = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            Say.it("idle connected " + name.getShortClassName());
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            Say.it("idle disconnected");
+            unbindService(this);
+        }
+    };
+
     private final BroadcastReceiver pings = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -131,6 +145,7 @@ public final class Steps extends Activity {
                 + types.getExtensionFromMimeType("audio/mpeg"));
         Map<String, Charset> charsets = Charset.availableCharsets();
         Say.it("charsets " + (charsets.size() > 100) + " " + charsets.containsKey("windows-1252"));
+        Say.it("waits " + bindService(new Intent(this, Counter.class), idle, 0));
         ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
         Say.it("started " + name.getShortClassName());
         startService(new Intent(this, Counter.class).putExtra("text", "two"));
