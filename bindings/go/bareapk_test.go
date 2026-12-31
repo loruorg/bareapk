@@ -81,6 +81,12 @@ func TestTheRest(t *testing.T) {
 	if !bytes.HasPrefix(png, []byte("\x89PNG")) {
 		t.Fatal("not a PNG")
 	}
+	icon, err := app.Icon(ctx, &IconOptions{Size: Ptr(64), Shortcut: "new"})
+	must(t, err)
+	// The last byte of the width in the header of the file.
+	if !bytes.HasPrefix(icon, []byte("\x89PNG")) || icon[19] != 32 {
+		t.Fatal("not the icon of the shortcut")
+	}
 	info, err := app.Info(ctx)
 	must(t, err)
 	if info.Package != "com.bareapk.test" || info.APILevel != 34 {
