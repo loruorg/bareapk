@@ -696,6 +696,9 @@ fn check(env: &Env) -> Result<(), MakeError> {
             stale = host_number(env, o, &numbers).map(|field| (field, o));
         }
     });
+    if let Some(o) = vm.heap().object_in_two_blocks(|o| object_size(vm, o)) {
+        return Err(MakeError::Native(format!("a {} lies in two blocks of the heap", vm.class_at(o).name())));
+    }
     if let Some((field, object)) = stale {
         let holders = holders(env, object);
         let text = format!("{field} has the number of a host object or of an open file, and {holders}");

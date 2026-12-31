@@ -61,11 +61,12 @@ impl Env {
                 }
                 Status::Initializing if class.init_thread.load(Relaxed) == me => return Ok(()),
                 Status::Initializing => {
+                    let before = *guard;
                     drop(guard);
+                    // Outside of managed code nobody may look at the class, because the runtime can sleep.
                     self.blocking(|| {
                         let guard = gate.0.lock().unwrap_or_else(|e| e.into_inner());
-                        let done = gate.1.wait_while(guard, |()| class.status() == Status::Initializing);
-                        drop(done);
+                        drop(gate.1.wait_while(guard, |ends| *ends == before));
                     });
                 }
                 Status::Linked => {
@@ -83,9 +84,10 @@ impl Env {
         {
             class.quick_size.store(class.object_size, Release);
         }
-        let guard = gate.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ends = gate.0.lock().unwrap_or_else(|e| e.into_inner());
         class.status.store(status as u8, Release);
-        drop(guard);
+        *ends += 1;
+        drop(ends);
         gate.1.notify_all();
         result
     }

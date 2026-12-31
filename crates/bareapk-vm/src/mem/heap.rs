@@ -618,6 +618,8 @@ impl Heap {
                 unsafe { std::ptr::write_bytes(self.space.at(b.high), 0, CHUNK as usize) };
                 b.high += CHUNK;
             }
+            // Large objects can have used a part of it. If that is packed, it must not come back over what is made there now.
+            bareapk_mem::bring_back(self.space.at(b.low) as usize, CHUNK as usize);
             self.space.commit(b.low, CHUNK).ok()?;
             b.clean.extend((0..CHUNK / BLOCK).rev().map(|i| b.low + i * BLOCK));
             for block in &b.clean {
@@ -814,10 +816,29 @@ impl Heap {
         }
     }
 
+    /// A small object that lies in two blocks, which must not be: nobody would find it from its second part.
+    pub(crate) fn object_in_two_blocks(&self, size: impl Fn(u32) -> u32) -> Option<u32> {
+        let mut found = None;
+        self.each_object(|o| {
+            if !self.is_large(o) && o / BLOCK != (o + size(o) - 1) / BLOCK {
+                found = Some(o);
+            }
+        });
+        found
+    }
+
     /// The parts of the range that can have objects: small ones, large ones, and those of an app with fixed places.
     pub(crate) fn used_parts(&self) -> [(u32, u32); 3] {
         let b = self.lock();
         [(HEAP_START, b.low), (b.high, APP_OBJECTS), (APP_OBJECTS, b.app_end)]
+    }
+
+    /// A mark in the memory that new objects get next, where none may be. For tests.
+    pub(crate) fn early_mark(&self) -> Option<u32> {
+        let [(_, low), (high, _), _] = self.used_parts();
+        let next = (low..high.min(low + CHUNK)).chain(high.saturating_sub(CHUNK).max(low)..high);
+        let mut marked = next.step_by(512).filter(|at| self.found().marks.word(*at).load(Relaxed) != 0);
+        marked.next()
     }
 
     /// Empties a table for a collection that looks at all objects.

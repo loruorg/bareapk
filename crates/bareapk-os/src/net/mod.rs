@@ -3,6 +3,7 @@
 //! outside of the session reaches a server that listens on more than the loopback address.
 
 mod address;
+mod change;
 mod door;
 mod host;
 mod inet;
@@ -68,6 +69,7 @@ pub(crate) struct Net {
     pub system: system::Sockets,
     pub traffic: traffic::Counters,
     pub doors: door::Doors,
+    pub outsides: change::Outsides,
 }
 
 /// One message on its way through a socket.

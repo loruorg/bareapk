@@ -9,12 +9,13 @@ use std::time::Duration;
 use bareapk_desk::{Desk, Picture, Window, desks, wait_for};
 
 const USAGE: &str =
-    "cargo xtask window APK --title NAME --program FILE [--data FOLDER] [--out FOLDER] [--tap X,Y]
+    "cargo xtask window APK --title NAME --program FILE [--data FOLDER] [--out FOLDER] [--tap X,Y] [--private]
   APK      an app that shows something else after a tap
   --title  what the title bar shows when the app runs
   --data   the data folder of the program, which has the platform files
   --out    gets the pictures and the output of the program. The usual folder is target/window
-  --tap    a place in the window, in pixels. The usual one is 150,150";
+  --tap    a place in the window, in pixels. The usual one is 150,150
+  --private  takes pictures of the window only, and none of the rest of the screen";
 
 /// Pictures are the same when at most so many of 1000 pixels are different.
 const SAME: usize = 5;
@@ -27,12 +28,13 @@ struct Options {
     data: Option<PathBuf>,
     out: PathBuf,
     tap: (i32, i32),
+    private: bool,
 }
 
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
         let (mut apk, mut title, mut program, mut data) = (None, None, None, None);
-        let (mut out, mut tap) = (PathBuf::from("target/window"), (150, 150));
+        let (mut out, mut tap, mut private) = (PathBuf::from("target/window"), (150, 150), false);
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
             let mut value = || rest.next().ok_or_else(|| format!("{argument} needs a value\n{USAGE}"));
@@ -46,6 +48,7 @@ impl Options {
                         value()?.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
                     tap = place.ok_or("--tap needs two numbers, for example 150,150")?;
                 }
+                "--private" => private = true,
                 _ if argument.starts_with('-') || apk.is_some() => {
                     return Err(format!("what is {argument}?\n{USAGE}"));
                 }
@@ -60,6 +63,7 @@ impl Options {
             data,
             out,
             tap,
+            private,
         })
     }
 }
@@ -92,7 +96,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
             Ok(()) => println!("{}: ok", desk.name()),
             Err(fault) => {
                 // Shows what was in the way.
-                let _ = desk.screen().map(|screen| save(&options, &*desk, "fault", &screen));
+                let _ = screen(&options, &*desk).map(|screen| save(&options, &*desk, "fault", &screen));
                 faults.push(format!("{}: {fault}", desk.name()));
             }
         }
@@ -105,6 +109,11 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
 
 fn path(options: &Options, desk: &dyn Desk, end: &str) -> PathBuf {
     options.out.join(format!("window-{}{end}", desk.name()))
+}
+
+/// All that the screen shows. None when nobody may see it.
+fn screen(options: &Options, desk: &dyn Desk) -> Option<Picture> {
+    (!options.private).then(|| desk.screen())?
 }
 
 fn save(options: &Options, desk: &dyn Desk, name: &str, picture: &Picture) -> Result<(), String> {
@@ -165,7 +174,7 @@ fn use_window(options: &Options, desk: &dyn Desk, program: &mut Child) -> Result
     let window = &*window;
     let first = wait_for_picture("the first picture", window, has_content)?;
     save(options, desk, "1-start", &first)?;
-    if let Some(screen) = desk.screen() {
+    if let Some(screen) = screen(options, desk) {
         save(options, desk, "screen", &screen)?;
     }
 
@@ -196,8 +205,9 @@ mod tests {
     #[test]
     fn options() {
         let parse = |text: &str| Options::parse(&text.split(' ').map(str::to_owned).collect::<Vec<_>>());
-        let options = parse("a.apk --title A --program b --tap 3,-4").ok().unwrap();
+        let options = parse("a.apk --title A --program b --tap 3,-4 --private").ok().unwrap();
         assert_eq!((options.apk, options.tap, options.data), (PathBuf::from("a.apk"), (3, -4), None));
+        assert!(options.private);
         for wrong in
             ["--title A --program b", "a.apk --program b", "a.apk b.apk", "a.apk --tap 3", "a.apk --out"]
         {

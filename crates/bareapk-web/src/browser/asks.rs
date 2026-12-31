@@ -78,11 +78,8 @@ impl Core {
         let challenge = &value["authChallenge"];
         let id = value["requestId"].clone();
         if challenge["source"].as_str() == Some("Proxy") {
-            let url = value["request"]["url"].as_str().unwrap_or_default().to_owned();
-            // A proxy that asks twice does not know this name.
-            let is_first = self.state.lock().asked_by_proxy.insert(url);
-            let login = self.host.proxy().and_then(|p| p.login).filter(|_| is_first);
-            return answer_login(&place, &id, login);
+            // That is always the relay. The proxy of the device hears its name and its password from there.
+            return answer_login(&place, &id, Some(self.host.relay.login()));
         }
         let origin = challenge["origin"].as_str().unwrap_or_default();
         let host = origin.split("://").nth(1).unwrap_or(origin).split(['/', ':']).next().unwrap_or_default();
@@ -109,10 +106,9 @@ impl Core {
             _ => CertificateProblem::Invalid,
         };
         let client = self.client.clone();
-        // A connection of our own would go around the proxy.
-        let may_ask = self.host.has_direct_way(&url);
+        let host = self.host.clone();
         let ask = move || {
-            let der = if may_ask { certificate::read(&url) } else { None }.unwrap_or_default();
+            let der = certificate::read(&host, &url).unwrap_or_default();
             let reply = Box::new(move |goes_on: bool| {
                 let action = if goes_on { "continue" } else { "cancel" };
                 place.send("Security.handleCertificateError", json!({ "eventId": id, "action": action }));
