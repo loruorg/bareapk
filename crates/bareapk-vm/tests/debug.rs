@@ -15,6 +15,7 @@ const STEP: u8 = 1;
 const BREAK: u8 = 2;
 const EXCEPTION: u8 = 4;
 const PREPARE: u8 = 8;
+const UNLOAD: u8 = 9;
 const START: u8 = 90;
 const END: u8 = 99;
 const ALL: u8 = 2;
@@ -296,6 +297,8 @@ fn a_debugger_stops_and_changes_a_program() {
         let mut c = Client::new(from_vm, to_vm);
         c.event(START);
         assert_eq!(c.ask(1, 7, Out::default()).u32(), 8, "bytes of a number");
+        // `jdb` begins with this one, without a condition.
+        c.ask(15, 1, Out::default().u8(UNLOAD).u8(0).u32(0));
         // Kind 5: classes with a name like this one.
         c.request(PREPARE, Out::default().u8(5).text("Debugged"));
         ready.send(()).unwrap();

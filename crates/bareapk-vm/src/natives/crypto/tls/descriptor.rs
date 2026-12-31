@@ -9,7 +9,7 @@ use bareapk_os::{Errno, Fd, PollFd};
 use super::super::hash::lock;
 use super::super::{native, range, store};
 use super::SslPeer;
-use super::connection::{HANDSHAKE_ERROR, Ssl, WANT_READ, call};
+use super::connection::{CLOSED_BY_PEER, HANDSHAKE_ERROR, Ssl, WANT_READ, call};
 use super::parties::Call;
 use crate::object::Ref;
 use crate::{Env, Registry, Thrown};
@@ -83,7 +83,7 @@ impl<'a> Wire<'a> {
                 return Ok(());
             }
             if !self.receive()? {
-                return Err(self.env.throw(HANDSHAKE_ERROR, "Connection closed by peer"));
+                return Err(self.env.throw(HANDSHAKE_ERROR, CLOSED_BY_PEER));
             }
         }
     }

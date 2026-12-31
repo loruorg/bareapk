@@ -681,13 +681,9 @@ impl Parser<'_> {
                 self.at += 1;
                 let c = self.next().ok_or_else(|| self.error(BRACKET))?;
                 high = if c == ch('\\') {
-                    let after = self.at;
-                    if let Some(set) = self.set_escape()? {
-                        // `a-\d` is three things.
-                        current.extend(set.ranges());
-                        current.extend([(low, low), (ch('-'), ch('-'))]);
-                        debug_assert!(self.at > after);
-                        continue;
+                    // A range has no end in `a-\d`.
+                    if self.set_escape()?.is_some() {
+                        return Err(self.error(SYNTAX));
                     }
                     self.char_escape()?
                 } else {

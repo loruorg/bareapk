@@ -146,6 +146,8 @@ struct Outside {
     link: Link,
     /// The connection stands, and `connect` has said so.
     announced: bool,
+    /// The connection stands inside of the session, and a `connect` that did not wait has only said that it is on its way.
+    unreported: bool,
     error: Option<Errno>,
     remote: Option<SocketAddr>,
     /// The address of the session in the network, where that of the host socket is another one.
@@ -365,7 +367,7 @@ impl InetSocket {
 
 impl Drop for InetSocket {
     fn drop(&mut self) {
-        self.end.close();
+        self.end.close(self.tcp && self.options.cuts_off());
     }
 }
 
@@ -478,7 +480,8 @@ impl Socket for InetSocket {
             return Ok(());
         }
         if self.end.is_connected() {
-            return Err(Errno::EISCONN);
+            let is_new = std::mem::take(&mut self.outside.lock().unreported);
+            return if is_new { Ok(()) } else { Err(Errno::EISCONN) };
         }
         if self.end.is_listening() {
             return Err(Errno::EINVAL);
@@ -499,19 +502,32 @@ impl Socket for InetSocket {
             };
         }
         let to = self.target(to)?;
+        // TCP on Linux never has the answer of the other side at once, also not on the same device. Programs wait for the
+        // event that tells the result.
+        let waits = !matches!(wait, Wait::No);
         if let Some(server) = os.net.ports.find(true, to)
             && (is_inside(to.ip())
                 || os.interfaces().iter().any(|i| i.addresses.iter().any(|(ip, _)| *ip == to.ip())))
         {
             self.ensure_bound(os, to.ip())?;
-            return run(os, &server.queue, wait, || match server.offer(&self.end, to.into()) {
+            run(os, &server.queue, wait, || match server.offer(&self.end, to.into()) {
                 Ok(true) => Attempt::Done(Ok(())),
                 Ok(false) => Attempt::Again(None),
                 Err(e) => Attempt::Done(Err(e)),
-            });
+            })?;
+            if waits {
+                return Ok(());
+            }
+            self.outside.lock().unreported = true;
+            return Err(Errno::EINPROGRESS);
         }
         if is_inside(to.ip()) {
-            return Err(Errno::ECONNREFUSED);
+            if waits {
+                return Err(Errno::ECONNREFUSED);
+            }
+            self.outside.lock().error = Some(Errno::ECONNREFUSED);
+            self.end.queue.notify();
+            return Err(Errno::EINPROGRESS);
         }
         self.connect_outside(os, to)?;
         match run(os, &self.end.queue, wait, || self.progress()) {

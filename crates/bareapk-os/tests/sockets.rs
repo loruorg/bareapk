@@ -2,15 +2,15 @@
 
 mod common;
 
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::io::{IoSliceMut, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{
     Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind, SockAddr,
-    UnixAddr,
+    UnixAddr, net::name_of,
 };
 use common::{APP, session};
 
@@ -146,8 +146,11 @@ fn tcp_inside_the_session() {
     s.connect(c, &inet("127.0.0.1:8080")).unwrap();
     s.write(c, b"hello").unwrap();
     let mut buf = [0; 16];
-    assert_eq!(s.recvfrom(c, &mut buf, MSG_WAITALL).unwrap().0, 5);
-    assert_eq!(&buf[..5], b"HELLO");
+    // The data ends where the first part ends. Nobody waits for more.
+    let (mut one, mut two) = ([0; 5], [0; 5]);
+    let mut parts = [IoSliceMut::new(&mut one), IoSliceMut::new(&mut two)];
+    assert_eq!(s.readv(c, &mut parts), Ok(5));
+    assert_eq!(&one, b"HELLO");
     assert_eq!(s.read(c, &mut buf).unwrap(), 0);
     server.join().unwrap();
     assert_eq!(s.getpeername(c).unwrap(), inet("127.0.0.1:8080"));
@@ -158,6 +161,49 @@ fn tcp_inside_the_session() {
     assert_eq!(s.bind(d, &inet("127.0.0.1:8080")), Err(Errno::EADDRINUSE));
     assert_eq!(s.bind(d, &inet("8.8.8.8:1234")), Err(Errno::EADDRNOTAVAIL));
     assert_eq!(s.read(d, &mut buf), Err(Errno::ENOTCONN));
+}
+
+#[test]
+fn a_connection_without_waiting_is_on_its_way_first() {
+    let s = session();
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("127.0.0.1:8080")).unwrap();
+    s.listen(l, 10).unwrap();
+    let ready = |fd| {
+        let mut p = [PollFd { fd, events: POLLOUT as i16, revents: 0 }];
+        s.poll(&mut p, Some(Duration::ZERO)).unwrap();
+        p[0].revents as u32
+    };
+    let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    assert_eq!(s.connect(c, &inet("127.0.0.1:8080")), Err(Errno::EINPROGRESS));
+    assert_eq!((ready(c), error(&s, c)), (POLLOUT, 0));
+    assert_eq!(s.connect(c, &inet("127.0.0.1:8080")), Ok(()));
+    assert_eq!(s.connect(c, &inet("127.0.0.1:8080")), Err(Errno::EISCONN));
+    let d = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    assert_eq!(s.connect(d, &inet("127.0.0.1:9")), Err(Errno::EINPROGRESS));
+    assert_eq!(ready(d), POLLOUT | POLLERR | POLLHUP);
+    assert_eq!(error(&s, d), Errno::ECONNREFUSED.raw());
+}
+
+#[test]
+fn a_socket_that_does_not_linger_cuts_off() {
+    let s = session();
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("127.0.0.1:8080")).unwrap();
+    s.listen(l, 10).unwrap();
+    for (seconds, end) in [(5, Ok(0)), (0, Err(Errno::ECONNRESET))] {
+        let c = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+        s.connect(c, &inet("127.0.0.1:8080")).unwrap();
+        let other = s.accept(l, 0).unwrap().0;
+        let linger = [1i32.to_le_bytes(), i32::to_le_bytes(seconds)].concat();
+        s.setsockopt(other, SOL_SOCKET, SO_LINGER, &linger).unwrap();
+        s.write(other, b"last").unwrap();
+        s.close(other).unwrap();
+        let mut buf = [0; 16];
+        assert_eq!(s.read(c, &mut buf), Ok(4));
+        assert_eq!(s.read(c, &mut buf), end);
+        s.close(c).unwrap();
+    }
 }
 
 #[test]
@@ -197,6 +243,19 @@ fn udp_inside_the_session() {
 }
 
 /// An echo server on the real network address of this computer, or `None` without a network.
+#[test]
+fn shutdown_wakes_who_waits_for_a_datagram() {
+    let s = session();
+    let a = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    s.bind(a, &inet("127.0.0.1:0")).unwrap();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| s.read(a, &mut [0; 8]));
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(s.shutdown(a, SHUT_RDWR), Err(Errno::ENOTCONN));
+        assert_eq!(waits.join().unwrap(), Ok(0));
+    });
+}
+
 fn echo(s: &Os) -> Option<SocketAddr> {
     let ip: IpAddr = s.interfaces().get(1)?.addresses.first()?.0;
     let l = TcpListener::bind((ip, 0)).ok()?;
@@ -264,6 +323,11 @@ fn tcp_through_the_host() {
     let c = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
     assert_eq!(s.connect(c, &SockAddr::Inet(at)), Err(Errno::ENETUNREACH));
     assert_eq!(s.resolve("example.org", AF_UNSPEC), Err(Lookup::NoData));
+    assert_eq!(s.resolve("localhost", AF_UNSPEC).unwrap(), [Ipv4Addr::LOCALHOST]);
+    assert_eq!(s.resolve("ip6-localhost", AF_UNSPEC).unwrap(), [Ipv6Addr::LOCALHOST]);
+    assert_eq!(name_of(Ipv4Addr::LOCALHOST.into()), Some("localhost"));
+    assert_eq!(name_of(Ipv6Addr::LOCALHOST.into()), Some("ip6-localhost"));
+    assert_eq!(name_of([192, 0, 2, 1].into()), None);
     assert_eq!(s.interfaces().len(), 1);
 }
 
