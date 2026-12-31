@@ -18,8 +18,12 @@ pub enum Access {
 
 pub struct Range(());
 
+const BASE: *mut u8 = std::ptr::with_exposed_provenance_mut(0);
+
 /// Whether a runtime has the range. It has a fixed place, so there is one at a time.
 static IS_TAKEN: AtomicBool = AtomicBool::new(false);
+/// Whether an earlier runtime has left something there.
+static IS_USED: AtomicBool = AtomicBool::new(false);
 
 fn invalid(text: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
@@ -47,6 +51,11 @@ impl Range {
         if IS_TAKEN.swap(true, AcqRel) {
             return Err(io::Error::other("a second runtime in the same program"));
         }
+        if IS_USED.swap(true, AcqRel) {
+            let start = META_START as usize;
+            // SAFETY: the owner of the range is gone, and with it all that lay in its parts.
+            unsafe { std::ptr::write_bytes(BASE.wrapping_add(start), 0, RESERVED - start) };
+        }
         Ok(Range(()))
     }
 
@@ -55,7 +64,7 @@ impl Range {
     }
 
     pub fn base(&self) -> *mut u8 {
-        std::ptr::with_exposed_provenance_mut(0)
+        BASE
     }
 
     fn check(at: usize, len: usize) -> io::Result<()> {
@@ -93,11 +102,8 @@ impl Range {
 }
 
 impl Drop for Range {
-    /// The next runtime expects zeros.
+    /// Whoever comes next writes zeros. Mostly nobody does, because the program ends.
     fn drop(&mut self) {
-        let start = META_START as usize;
-        // SAFETY: the owner of the range is gone, and with it all that lies in its parts.
-        unsafe { std::ptr::write_bytes(self.base().wrapping_add(start), 0, RESERVED - start) };
         IS_TAKEN.store(false, Release);
     }
 }

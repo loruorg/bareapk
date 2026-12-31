@@ -9,7 +9,7 @@ use bareapk_media::codec::{BadMedia, Codec};
 use bareapk_media::coder::{self, Coder, Encode, Form, Info, Layout, Setup, Taken};
 use bareapk_media::pcm::Sample;
 use bareapk_media::player::Show;
-use bareapk_native::user;
+use bareapk_os::user;
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 

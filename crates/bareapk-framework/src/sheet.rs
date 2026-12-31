@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::raster::rows::{Cover, cover};
-use bareapk_gl::show;
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockReadGuard, RecursiveRwLockWriteGuard};
 
 use crate::screen::Picture;
@@ -234,6 +233,11 @@ impl Sheet {
         }
     }
 
+    /// Changes with the pixels.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
     /// Packs the pixels if that saves half of the memory, or drops them if they can be drawn again. For a time when nothing
     /// is drawn.
     pub fn pack(&self) {
@@ -251,20 +255,6 @@ impl Sheet {
                 *guard = Pixels::Gone;
             }
         }
-    }
-}
-
-impl show::Pixels for Sheet {
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
-    }
-
-    fn see(&self, f: &mut dyn FnMut(&[u8])) {
-        f(&self.look());
     }
 }
 

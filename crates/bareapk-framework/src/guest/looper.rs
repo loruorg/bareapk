@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use bareapk_native::{Argument, Exit, Thread, user};
 
 use super::{Answer, FAILED, Guest, Library};
-use crate::natives::os::looper::{GuestCall, GuestWatch, Looper, Work};
+use crate::code::{GuestCall, GuestWatch};
+use crate::natives::os::looper::{Looper, Work};
 use crate::natives::view::clock;
 
 /// Results of a poll without a descriptor.

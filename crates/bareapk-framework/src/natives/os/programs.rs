@@ -1,10 +1,11 @@
 //! `Runtime.exec` and `ProcessBuilder`: programs that the app starts, with pipes to the app.
 
-use bareapk_native::program::{Call, Program};
 use bareapk_os::abi::{O_CLOEXEC, O_RDONLY};
 use bareapk_os::{Errno, Fd, Os};
+use bareapk_shell::Executable;
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
+use crate::code::programs::start as start_program;
 use crate::engine::programs;
 
 const CLASS: &str = "java/lang/UNIXProcess";
@@ -74,16 +75,16 @@ fn is_machine_code(os: &Os, path: &str) -> bool {
 }
 
 /// Starts a program. A text without a first line that names its interpreter is one for the shell.
-fn run(env: &Env, mut program: Program) -> Result<i32, Errno> {
-    let result = env.blocking(|| programs::start(env.vm(), program.clone()));
-    let path = &program.call.path;
+fn run(env: &Env, mut program: Executable) -> Result<i32, Errno> {
+    let result = env.blocking(|| start_program(env.vm(), program.clone()));
+    let path = &program.path;
     let from = if path.starts_with('/') { String::new() } else { format!("{}/", program.folder) };
     if result != Err(Errno::ENOEXEC) || env.disk(|os| is_machine_code(os, &format!("{from}{path}"))) {
         return result;
     }
-    let script = std::mem::replace(&mut program.call.path, SHELL.to_owned());
-    drop(program.call.arguments.splice(..1, [SHELL.to_owned(), script]));
-    env.blocking(|| programs::start(env.vm(), program))
+    let script = std::mem::replace(&mut program.path, SHELL.to_owned());
+    drop(program.arguments.splice(..1, [SHELL.to_owned(), script]));
+    env.blocking(|| start_program(env.vm(), program))
 }
 
 #[allow(clippy::too_many_arguments)] // The method has them.
@@ -128,12 +129,10 @@ fn start(
     let mut pipes = Pipes { os: &os, own: Vec::new(), app: Vec::new() };
     let streams = if same_error { 2 } else { 3 };
     let made = (0..streams).try_for_each(|i| pipes.add(fds.get(i), i == 0));
-    let mut files = pipes.own.clone();
-    if same_error {
-        files.extend(files.last().copied());
-    }
-    let call = Call { path, arguments: words, environment };
-    let started = made.and_then(|()| run(env, Program { call, folder, files, user: None }));
+    let started = made.and_then(|()| {
+        let files = [pipes.own[0], pipes.own[1], pipes.own[streams - 1]];
+        run(env, Executable { path, arguments: words, environment, folder, files, user: None })
+    });
     let pid = match started {
         Ok(pid) => pid,
         Err(e) => {

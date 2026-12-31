@@ -156,6 +156,8 @@ fn title(m: &Mapping, names: &[Named], program: &str) -> String {
 mod tests {
     use super::*;
 
+    // In a browser nobody can tell which pages of a range were used.
+    #[cfg(not(target_os = "wasi"))]
     #[test]
     fn named_memory_is_found() {
         const LEN: usize = 8 << 20;

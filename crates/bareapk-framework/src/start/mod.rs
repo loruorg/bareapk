@@ -1,6 +1,13 @@
 //! The start image: the platform's classes as a session has them after its first moments, made once for each platform and
 //! version of the program.
 
+#[cfg(all(feature = "jit", any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+mod code;
+#[cfg(not(all(
+    feature = "jit",
+    any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")
+)))]
+#[path = "../without/ahead.rs"]
 mod code;
 mod natives;
 mod steps;
