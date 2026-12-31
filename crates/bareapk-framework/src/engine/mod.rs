@@ -226,6 +226,10 @@ impl Runtime {
     /// Writes down which pages of files the session has, for the next start of the app, see
     /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
     pub fn keep_pages(&self) -> std::io::Result<()> {
+        // A session that has rested has given most pages back, so it does not know what a start needs.
+        if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
+            return Ok(());
+        }
         let _awake = self.vm.attach("prepare", true)?;
         self.vm.keep_pages()
     }
