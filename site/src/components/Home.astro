@@ -244,16 +244,13 @@ const schema = [
     padding-bottom: 3rem !important;
     overflow: clip;
   }
-  /* The whole phone fits into the first view. */
-  @media (min-width: 60.01rem) and (max-height: 57rem) {
+  /* The whole phone fits into the first view: what the header, the headline and the space around the phone leave of the height. */
+  @media (min-width: 60.01rem) {
     .hero {
-      --k: 0.86;
+      --k: clamp(0.66, tan(atan2(100svh - 10rem - clamp(2.5rem, 5.55vw, 6.4rem), 748px)), 1.05);
     }
   }
-  @media (min-width: 60.01rem) and (max-height: 52rem) {
-    .hero {
-      --k: 0.76;
-    }
+  @media (min-width: 60.01rem) and (max-height: 50rem) {
     .pitch {
       padding-top: 3rem;
     }

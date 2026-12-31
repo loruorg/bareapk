@@ -122,15 +122,15 @@ export function paint(
       const thin = piece / parts;
       const wx = (a.x - b.x) / piece;
       const wy = (a.y - b.y) / piece;
+      const stretch = Math.max(0.1, Math.hypot(wx, wy));
       for (let k = parts - 1; k >= 0; k--) {
         const to = (k + 1) / parts;
         const middle = (k + 0.5) / parts;
         const tx = a.tx + (b.tx - a.tx) * middle;
         const ty = a.ty + (b.ty - a.ty) * middle;
         const from = Math.max(0, (off - way - (k + 1) * thin) * scale);
-        // Wider than its place by a pixel of the screen, so that no line shows between two slices.
-        const seen = Math.max(0.1, Math.abs(wx * ty - wy * tx));
-        const wide = Math.min(thin * scale + 1.6 / seen, skin.width - from);
+        // Longer than its place by a pixel of the screen, so that no line shows between two slices.
+        const wide = Math.min(thin * scale + 1.6 / stretch, skin.width - from);
         if (wide <= 0) continue;
         context.setTransform(
           (zoom * wx) / scale,
