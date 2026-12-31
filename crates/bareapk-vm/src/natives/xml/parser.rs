@@ -113,6 +113,8 @@ pub(super) struct Parser {
     /// Bytes that are not text yet.
     raw: Vec<u8>,
     encoding: Encoding,
+    /// Nothing was read yet, so a mark for the order of bytes can come.
+    is_new: bool,
     text: String,
     at: usize,
     line: i32,
@@ -211,6 +213,7 @@ impl Parser {
         Ok(Parser {
             raw: Vec::new(),
             encoding,
+            is_new: true,
             text: String::new(),
             at: 0,
             line: 1,
@@ -232,6 +235,7 @@ impl Parser {
         Parser {
             raw: Vec::new(),
             encoding: Encoding::Unknown,
+            is_new: true,
             text: String::new(),
             at: 0,
             line: 1,
@@ -255,6 +259,8 @@ impl Parser {
 
     pub fn feed_text(&mut self, text: &str) {
         self.shrink();
+        let is_first = !text.is_empty() && std::mem::take(&mut self.is_new);
+        let text = if is_first { text.trim_start_matches('\u{feff}') } else { text };
         self.text.push_str(text);
         self.active.iter_mut().for_each(|a| a.1 += text.len());
     }
@@ -282,13 +288,38 @@ impl Parser {
                 }
             };
             self.encoding = encoding;
+            self.is_new = false;
             self.raw.drain(..mark);
+        } else if self.is_new {
+            // Whoever names the encoding can still have a file with a mark.
+            if self.raw.len() < 3 && !last {
+                return Ok(());
+            }
+            self.is_new = false;
+            self.skip_mark();
         }
         let before = self.text.len();
         self.decode(last)?;
         let more = self.text.len() - before;
         self.active.iter_mut().for_each(|a| a.1 += more);
         Ok(())
+    }
+
+    /// Leaves out the mark at the start of bytes whose encoding is known. That of UTF-16 also says the order.
+    fn skip_mark(&mut self) {
+        let mark = match (self.encoding, &self.raw[..]) {
+            (Encoding::Utf8, [0xef, 0xbb, 0xbf, ..]) => 3,
+            (Encoding::Utf16 { .. }, [0xfe, 0xff, ..]) => {
+                self.encoding = Encoding::Utf16 { big: true };
+                2
+            }
+            (Encoding::Utf16 { .. }, [0xff, 0xfe, ..]) => {
+                self.encoding = Encoding::Utf16 { big: false };
+                2
+            }
+            _ => 0,
+        };
+        self.raw.drain(..mark);
     }
 
     fn decode(&mut self, last: bool) -> Result<(), Error> {
@@ -874,6 +905,25 @@ mod tests {
 
     const TEXT: &str = "<?xml version='1.0'?>\n<!DOCTYPE a [<!ENTITY e 'x<b/>&#65;'><!ATTLIST a d CDATA \"1\">]>\
         <a xmlns='u' xmlns:p=\"v\" p:k='1 &lt;\n2'><!-- c --> t&amp;\u{e4}&e;<![CDATA[<&]]]>\r\n<?pi  data?></a>\n";
+
+    #[test]
+    fn a_mark_at_the_start_is_no_text() {
+        let utf16 = |bytes: fn(u16) -> [u8; 2]| "\u{feff}<a>\u{e4}</a>".encode_utf16().flat_map(bytes).collect();
+        let files: [(&str, Vec<u8>); 3] = [
+            ("UTF-8", "\u{feff}<a>\u{e4}</a>".into()),
+            ("UTF-16", utf16(u16::to_le_bytes)),
+            ("UTF-16", utf16(u16::to_be_bytes)),
+        ];
+        for (name, bytes) in files {
+            for encoding in [None, Some(name)] {
+                let mut p = Parser::new(encoding, true).unwrap();
+                bytes.iter().for_each(|b| p.feed_bytes(&[*b], false).unwrap());
+                p.feed_bytes(&[], true).unwrap();
+                assert!(matches!(p.next(true), Ok(Some(Event::Start(..)))), "{encoding:?}");
+                assert_eq!(p.next(true).unwrap(), Some(Event::Text("\u{e4}".into())));
+            }
+        }
+    }
 
     #[test]
     fn pieces_give_the_same_events() {
