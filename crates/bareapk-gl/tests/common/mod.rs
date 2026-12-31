@@ -1,6 +1,9 @@
 //! A small app: it calls OpenGL by the names of the functions, as Java and machine code do.
 #![allow(dead_code)] // Each test uses a part of this file.
 
+mod page;
+mod remote;
+
 use std::sync::{Arc, OnceLock};
 
 use bareapk_gl::api::{self, Args, Memory};
@@ -10,6 +13,9 @@ use bareapk_gl::device::{Attachment, Description, Device, Kind, Target, next_tar
 use bareapk_gl::format::{Base, Format};
 use bareapk_gl::gpu::Gpu;
 use bareapk_gl::soft::{Compile, Settings};
+
+use page::Painter;
+use remote::Remote;
 
 /// All memory of the test.
 struct Everything;
@@ -112,8 +118,16 @@ impl DefaultFramebuffer for Offscreen {
     }
 }
 
+/// Who draws for an app.
+enum Back {
+    /// The context itself.
+    Here(Box<Context>),
+    /// Somebody else, who gets the calls as numbers.
+    There(Remote, Arc<Painter>),
+}
+
 pub struct App {
-    pub context: Context,
+    back: Back,
     pub name: String,
     pub size: (u32, u32),
     /// A device that moves to another one, and the calls that need pixels before it does.
@@ -255,7 +269,24 @@ impl App {
         let mut context = Context::new(device, Arc::new(Shared::default()), version);
         let surface: Arc<dyn DefaultFramebuffer> = Arc::new(Offscreen(Arc::new(target), [8, 8, 8, 8, 24, 8]));
         context.attach(Some(surface.clone()), Some(surface));
-        Self { context, name, size: (width, height), mover: None }
+        Self { back: Back::Here(Box::new(context)), name, size: (width, height), mover: None }
+    }
+
+    /// The same app, but its calls travel before somebody draws.
+    fn travelling(self) -> Self {
+        let Back::Here(context) = self.back else { return self };
+        let painter = Arc::new(Painter::new(*context));
+        let remote = Remote::new(painter.clone(), None);
+        let name = format!("{}, on the way", self.name);
+        Self { back: Back::There(remote, painter), name, ..self }
+    }
+
+    /// The context of an app that draws here.
+    pub fn context(&mut self) -> &mut Context {
+        match &mut self.back {
+            Back::Here(context) => context,
+            Back::There(..) => panic!("the context is on the other side"),
+        }
     }
 
     /// An app whose device changes in the middle of its work.
@@ -279,16 +310,32 @@ impl App {
                 None => _ = device.move_now(),
             }
         }
-        match f.call(&mut self.context, &Args::new(args, &[], &Everything)) {
+        let context = match &mut self.back {
+            Back::Here(context) => context,
+            Back::There(remote, _) => {
+                return remote.call(name, args).unwrap_or_else(|| panic!("no function {name} on the way"));
+            }
+        };
+        match f.call(context, &Args::new(args, &[], &Everything)) {
             Ok(v) => v,
             Err(e) => panic!("{name}: {e:?}"),
         }
     }
 
+    pub fn take_error(&mut self) -> u32 {
+        self.call("glGetError", &[]) as u32
+    }
+
+    pub fn take_notes(&mut self) -> Vec<String> {
+        match &mut self.back {
+            Back::Here(context) => context.take_notes(),
+            Back::There(remote, painter) => [remote.take_notes(), painter.with(|c| c.take_notes())].concat(),
+        }
+    }
+
     /// Fails when a call before was wrong.
     pub fn check(&mut self) {
-        let error = self.context.take_error();
-        let notes = self.context.take_notes();
+        let (error, notes) = (self.take_error(), self.take_notes());
         assert!(error == 0 && notes.is_empty(), "{}: error {error:#x}, {notes:?}", self.name);
     }
 
@@ -299,7 +346,7 @@ impl App {
         gl!(self, glCompileShader(shader));
         let mut state = [0i32];
         gl!(self, glGetShaderiv(shader, COMPILE_STATUS, &mut state));
-        assert_eq!(state[0], 1, "{:?}", self.context.take_notes());
+        assert_eq!(state[0], 1, "{:?}", self.take_notes());
         shader
     }
 
@@ -318,7 +365,7 @@ impl App {
         gl!(self, glLinkProgram(program));
         let mut state = [0i32];
         gl!(self, glGetProgramiv(program, LINK_STATUS, &mut state));
-        assert_eq!(state[0], 1, "{:?}", self.context.take_notes());
+        assert_eq!(state[0], 1, "{:?}", self.take_notes());
         gl!(self, glUseProgram(program));
         self.check();
     }
@@ -406,6 +453,14 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
         let to = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
         let mut app = App::moving(Arc::new(to), version, after);
         eprintln!("on {} after {after} calls", app.name);
+        scene(&mut app);
+        app.check();
+    }
+    // Somebody else has version 3.0 at most.
+    if (20..=30).contains(&version) {
+        let soft = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
+        let mut app = App::new(Arc::new(soft), version, 64, 48).travelling();
+        eprintln!("on {}", app.name);
         scene(&mut app);
         app.check();
     }

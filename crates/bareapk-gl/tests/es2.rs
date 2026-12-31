@@ -420,8 +420,8 @@ fn wrong_calls_are_errors() {
     everywhere(20, |app| {
         let mut wrong = |name: &str, args: &[u64], error: u32| {
             app.call(name, args);
-            assert_eq!(app.context.take_error(), error, "{name} {args:?}");
-            app.context.take_notes();
+            assert_eq!(app.take_error(), error, "{name} {args:?}");
+            app.take_notes();
         };
         wrong("glEnable", &[0], 0x500);
         wrong("glEnable", &[u64::from(PRIMITIVE_RESTART_FIXED_INDEX)], 0x500);
