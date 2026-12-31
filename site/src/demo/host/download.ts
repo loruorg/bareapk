@@ -18,6 +18,8 @@ export interface Part {
 export interface Parts {
   readonly program: Part & { readonly memory: { readonly initial: number; readonly maximum: number } };
   readonly files: readonly Part[];
+  /** Apps that the page offers. Each one is the file as its makers have released it. */
+  readonly apps: readonly Part[];
 }
 
 export interface Loaded {
