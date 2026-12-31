@@ -112,7 +112,8 @@ impl Vm {
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && (self.heap().wants_full() || self.native_bytes() > self.native_limit()) {
+        if extent == Extent::Young && (self.heap().wants_full() || self.native_bytes() > self.native_limit())
+        {
             self.heap().activity.ask_for_full();
         }
     }
