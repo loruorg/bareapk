@@ -137,8 +137,7 @@ kernels! {
         }
     }
 
-    /// Rounds a whole block to bytes.
-    pub(crate) fn pack_8888(q: &Quad, out: &mut [[u8; 4]; N]) {
+    fn plain_pack(q: &Quad, out: &mut [[u8; 4]; N]) {
         let mut v = [[0i32; N]; 4];
         for (v, ch) in v.iter_mut().zip([&q.r, &q.g, &q.b, &q.a]) {
             for i in 0..N {
@@ -168,6 +167,45 @@ kernels! {
             p[2..4].copy_from_slice(&c[1].to_le_bytes());
             p[4..6].copy_from_slice(&c[2].to_le_bytes());
             p[6..8].copy_from_slice(&c[3].to_le_bytes());
+        }
+    }
+}
+
+/// Rounds a whole block to bytes.
+pub(crate) fn pack_8888(q: &Quad, out: &mut [[u8; 4]; N]) {
+    #[cfg(target_feature = "simd128")]
+    if super::simd::has_simd128() {
+        return wide::pack(q, out);
+    }
+    plain_pack(q, out);
+}
+
+/// The compiler does not find these instructions for WebAssembly by itself.
+#[cfg(target_feature = "simd128")]
+mod wide {
+    use std::arch::wasm32::{
+        f32x4_add, f32x4_mul, f32x4_pmax, f32x4_pmin, f32x4_splat, i32x4_shl, i32x4_trunc_sat_f32x4, v128,
+        v128_load, v128_or, v128_store,
+    };
+
+    use super::{N, Quad};
+
+    /// Four numbers as levels of a byte. A value that is not a number becomes zero.
+    #[inline(always)]
+    fn levels(numbers: &[f32; 4]) -> v128 {
+        // SAFETY: the array has the size of the register.
+        let v = unsafe { v128_load(numbers.as_ptr().cast()) };
+        let v = f32x4_pmin(f32x4_splat(1.0), f32x4_pmax(f32x4_splat(0.0), v));
+        i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(v, f32x4_splat(255.0)), f32x4_splat(0.5)))
+    }
+
+    pub fn pack(q: &Quad, out: &mut [[u8; 4]; N]) {
+        let [r, g, b, a] = [&q.r, &q.g, &q.b, &q.a].map(|lanes| lanes.0.as_chunks::<4>().0);
+        for (i, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let low = v128_or(levels(&r[i]), i32x4_shl(levels(&g[i]), 8));
+            let high = v128_or(i32x4_shl(levels(&b[i]), 16), i32x4_shl(levels(&a[i]), 24));
+            // SAFETY: four pixels have the size of the register.
+            unsafe { v128_store(out.as_mut_ptr().cast(), v128_or(low, high)) };
         }
     }
 }
@@ -207,6 +245,21 @@ pub fn f32_to_f16(v: f32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_ways_pack_the_same_bytes() {
+        let rare = [f32::NAN, -1.0, -0.0, 1.0, 1.5, f32::INFINITY, f32::NEG_INFINITY, 0.5 / 255.0];
+        let mut q = Quad::default();
+        for i in 0..N {
+            let v = i as f32 / 61.0;
+            q.set(i, [v, rare[i % rare.len()], v * v - 0.2, 1.0 - v]);
+        }
+        let (mut plain, mut fast) = ([[1; 4]; N], [[2; 4]; N]);
+        plain_pack(&q, &mut plain);
+        pack_8888(&q, &mut fast);
+        assert_eq!(plain, fast);
+        assert_eq!((fast[0][1], fast[3][1], fast[4][1]), (0, 255, 255));
+    }
 
     #[test]
     fn half_floats() {
