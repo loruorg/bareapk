@@ -106,6 +106,11 @@ pub fn open(path: &Path, a: Access) -> Result<File> {
     Ok(o.open(path)?)
 }
 
+/// Where the host has files that nobody keeps.
+pub fn temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
 pub fn make_dir(path: &Path) -> Result<()> {
     Ok(std::fs::create_dir(path)?)
 }

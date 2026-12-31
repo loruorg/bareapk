@@ -18,9 +18,6 @@ use crate::object::{ARRAY_LENGTH, CLASS_WORD, JavaType, Ref, array_data};
 use crate::thread::{NATIVE, Shared};
 use crate::{Thrown, Vm};
 
-/// Words of the stack for bytecode. The first thread has more, as on a phone.
-const JAVA_STACK: usize = 1 << 20;
-const MAIN_JAVA_STACK: usize = 4 << 20;
 /// Kept back for the code that reports an overflow.
 const STACK_RESERVE: usize = 32 << 10;
 /// Host code called from bytecode needs this much of the host stack at least. Code without optimization needs more.
@@ -91,7 +88,7 @@ pub struct Env {
 
 impl Env {
     pub(crate) fn new(vm: Arc<Vm>, shared: Arc<Shared>) -> std::io::Result<Env> {
-        let bytes = if shared.id == 1 { MAIN_JAVA_STACK } else { JAVA_STACK };
+        let bytes = if shared.id == 1 { sys::MAIN_JAVA_STACK } else { sys::JAVA_STACK };
         let stack = sys::reserve(bytes)?;
         // SAFETY: the range was reserved in the line above.
         unsafe { sys::commit_late(stack, bytes)? };
@@ -165,7 +162,14 @@ impl Env {
     #[inline(always)]
     pub(crate) fn has_host_stack(&self) -> bool {
         let here = 0u8;
-        (&raw const here) as usize > self.floor.get()
+        (&raw const here) as usize > self.floor.get() && !sys::is_too_deep(|| self.depth())
+    }
+
+    /// How often host code and the loop of the interpreter have called each other on this stack.
+    #[inline(always)]
+    pub(crate) fn depth(&self) -> u32 {
+        // SAFETY: a region is on the stack of this thread as long as it is in the list.
+        unsafe { self.region.get().as_ref() }.map_or(0, |r| r.depth)
     }
 
     /// Sets what machine code compares its stack pointer with. Another thread can want this one to stop at any time: it sets

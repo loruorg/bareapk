@@ -6,6 +6,7 @@ use crate::errno::Result;
 use crate::fs::MountPoint;
 use crate::fs::host::{HostFolder, HostFs};
 use crate::fs::memory::MemoryFs;
+use crate::fs::native;
 use crate::{Os, Uname};
 
 /// User, groups and process number of the app.
@@ -22,7 +23,7 @@ impl Default for Identity {
     /// The first app of the first user, with the groups that every app has: internet, everybody and its cache.
     fn default() -> Identity {
         let uid = 10_100;
-        let pid = 2000 + (std::process::id() % 28_000) as i32;
+        let pid = 2000 + (bareapk_mem::process_id() % 28_000) as i32;
         Identity { uid, gid: uid, groups: vec![uid, 3003, 9997, uid + 10_000, uid + 40_000], pid, ppid: 512 }
     }
 }
@@ -125,7 +126,7 @@ impl Default for OsConfig {
                 link("/system/product", "/product"),
                 link("/system/system_ext", "/system_ext"),
             ],
-            temp_dir: std::env::temp_dir(),
+            temp_dir: native::temp_dir(),
             uname: Uname {
                 sysname: "Linux".to_owned(),
                 nodename: "localhost".to_owned(),

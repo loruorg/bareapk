@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
-use parking_lot::{ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
+use parking_lot::{ArcRwLockWriteGuard, Mutex, RawRwLockRecursive, RecursiveRwLock};
 
 use crate::color::{Color, ColorSpace, Xform};
 use crate::gain::GainMap;
@@ -175,7 +175,7 @@ pub fn rest_bitmaps() {
 /// What all clones of a bitmap share.
 struct Memory {
     /// Readers take the buffer out and hold no lock, so nobody waits for them. A change makes a copy when somebody still reads.
-    pixels: Arc<RwLock<Arc<PixelBuf>>>,
+    pixels: Arc<RecursiveRwLock<Arc<PixelBuf>>>,
     generation: AtomicU32,
     /// How many times guest code has locked the pixels. Meanwhile they stay where they are, and readers get a copy.
     locks: AtomicU32,
@@ -225,7 +225,7 @@ impl PixelsRead {
 
 /// The pixels of a bitmap for a change. Others wait for its end, so nobody may wait for another bitmap meanwhile.
 #[derive(Debug)]
-pub struct PixelsWrite(ArcRwLockWriteGuard<RawRwLock, Arc<PixelBuf>>);
+pub struct PixelsWrite(ArcRwLockWriteGuard<RawRwLockRecursive, Arc<PixelBuf>>);
 
 impl PixelsWrite {
     pub fn bytes(&self) -> &[u8] {
@@ -302,7 +302,7 @@ impl Bitmap {
     fn in_memory(info: ImageInfo, pixels: PixelBuf, scratch: bool) -> Bitmap {
         let size = pixels.len;
         let memory = Arc::new(Memory {
-            pixels: Arc::new(RwLock::new(Arc::new(pixels))),
+            pixels: Arc::new(RecursiveRwLock::new(Arc::new(pixels))),
             generation: AtomicU32::new(0),
             locks: AtomicU32::new(0),
             lent: AtomicBool::new(false),
@@ -354,7 +354,7 @@ impl Bitmap {
 
     /// The size of the memory, which `reconfigure` does not change.
     pub fn allocation(&self) -> usize {
-        self.memory.pixels.read_recursive().len
+        self.memory.pixels.read().len
     }
 
     /// Two bitmaps over the same memory.
@@ -379,7 +379,7 @@ impl Bitmap {
 
     /// The present pixels. This waits only for somebody who changes them now.
     pub fn read(&self) -> PixelsRead {
-        let pixels = self.memory.pixels.read_recursive();
+        let pixels = self.memory.pixels.read();
         if pixels.resting.is_none() {
             return self.reader(&pixels);
         }

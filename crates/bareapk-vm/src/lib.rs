@@ -4,7 +4,8 @@
 //! it returns is the [`Env`] of the main thread, and everything that touches Java objects goes through an `Env`. How to
 //! write native methods is in `docs/natives.md`.
 
-#[cfg(not(target_pointer_width = "64"))]
+// In a browser the range is smaller, see `mem/web`.
+#[cfg(not(any(target_pointer_width = "64", target_os = "wasi")))]
 compile_error!("the runtime reserves 4 GB of addresses and needs a 64-bit processor");
 
 mod api;
@@ -47,6 +48,7 @@ pub use jni::Locals;
 pub use kind::{Kind, This};
 pub use mem::collect::GcStats;
 pub use mem::handles::{Global, Weak};
+pub use mem::range::prepare as prepare_memory;
 pub use object::{JavaType, Ref, Value};
 pub use peers::{Owned, Peer};
 pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Natives, Needs, Registry, Ret};
