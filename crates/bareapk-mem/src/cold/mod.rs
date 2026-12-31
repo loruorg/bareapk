@@ -150,9 +150,12 @@ impl Place {
 }
 
 impl Cold {
+    /// Whether sessions pack their memory on this system. The code is for macOS too, but no session uses it there.
+    pub const WORKS: bool = cfg!(any(target_os = "linux", target_os = "android", windows));
+
     /// `None` when the process has too many of them. Then a fault could not find the pages.
     pub fn new() -> Option<Cold> {
-        if !cfg!(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows)) {
+        if !Self::WORKS {
             return None;
         }
         let is_new = |i: &usize| TAKEN.fetch_or(1 << i, AcqRel) >> i & 1 == 0;

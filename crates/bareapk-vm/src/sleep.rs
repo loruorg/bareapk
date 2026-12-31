@@ -85,8 +85,7 @@ impl Env {
 
 impl Vm {
     /// Whether [`sleep`](Self::sleep) can do anything on this system.
-    pub const CAN_SLEEP: bool =
-        cfg!(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows));
+    pub const CAN_SLEEP: bool = Cold::WORKS;
 
     /// Packs the memory of the runtime until a thread wants to run managed code. `on_wake` runs on that thread, before it
     /// goes on. Returns the bytes before and after, or `None` when nothing was packed.

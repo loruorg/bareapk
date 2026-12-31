@@ -615,7 +615,7 @@ fn drowsy() {
     );
     // Only Linux packs beside threads that work.
     let is_packed = PACKED.load(Relaxed) > 0 || !cfg!(target_os = "linux");
-    assert!(sleeps > 100 && is_packed || places().is_none());
+    assert!(sleeps > 100 && is_packed || !Vm::CAN_SLEEP || places().is_none());
 }
 
 /// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.
