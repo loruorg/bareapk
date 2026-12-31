@@ -1,7 +1,7 @@
 /** A running program, seen from the page: it makes the workers, loads files, and gives out what the program says in its order. */
 
 import type { GlMessage } from "./gl/shared.ts";
-import { memoryLimits } from "./memory.ts";
+import { memoryFor, memoryLimits } from "./memory.ts";
 import { RingWriter } from "./ring.ts";
 import { absent, asked, type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
 
@@ -87,7 +87,7 @@ export class Machine {
     this.#ring = new RingWriter(words, ring);
     this.kit = {
       module: program.module,
-      memory: new WebAssembly.Memory({ ...limits, shared: true }),
+      memory: memoryFor(limits),
       words,
       ring,
       files: options.files.map(
