@@ -2,6 +2,7 @@ package com.bareapk.systemtest;
 
 import android.accounts.Account;
 import android.accounts.AccountManager;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.LocaleManager;
@@ -23,6 +24,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
@@ -61,6 +63,16 @@ public class Screens extends Activity {
             log("brightness " + (rows.moveToFirst() ? rows.getString(0) : "none") + ", secure "
                     + written(() -> Settings.Secure.putInt(getContentResolver(), "own_value", 1)) + ", system "
                     + written(() -> Settings.System.putInt(getContentResolver(), name[0], 9)));
+        }
+        try {
+            log("packages " + Device.packages(this));
+            log("permissions " + Device.permissions(this));
+            log("browser " + Device.links(this));
+            log("refusals " + Device.refusals(this));
+            log("sounds " + Device.sounds(this));
+            log("operations " + Device.operations(this));
+        } catch (PackageManager.NameNotFoundException e) {
+            log("not found " + e.getMessage());
         }
         links(getPackageName());
         links("com.example.nobody");
@@ -161,6 +173,13 @@ public class Screens extends Activity {
             case "language":
                 getSystemService(LocaleManager.class).setApplicationLocales(LocaleList.forLanguageTags("ar"));
                 break;
+            case "sound":
+                startActivityForResult(new Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM), 8);
+                break;
+            case "speed":
+                log("speed " + ValueAnimator.getDurationScale());
+                break;
             default:
                 log("unknown " + step);
         }
@@ -175,6 +194,11 @@ public class Screens extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (data == null) {
             log("result " + request + " " + result);
+            return;
+        }
+        if (request == 8) {
+            Uri picked = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class);
+            log("sound " + picked + " " + RingtoneManager.getRingtone(this, picked).getTitle(this));
             return;
         }
         Uri uri = data.getData();
@@ -395,6 +419,10 @@ public class Screens extends Activity {
     @Override
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        if (configuration.fontScale != 1) {
+            log("texts " + configuration.fontScale);
+            return;
+        }
         log("language " + configuration.getLocales().toLanguageTags() + " " + configuration.getLayoutDirection() + " "
                 + getSystemService(LocaleManager.class).getApplicationLocales().toLanguageTags());
     }

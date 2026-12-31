@@ -202,7 +202,7 @@ fn edit(env: &Env, activity: Ref, person: Person, wish: Wish) -> Result<(), Thro
     if person.raw != 0 {
         let own = screen.clone();
         let remove = move |env: &Env| {
-            delete(env, &format!("{HOME}/raw_contacts/{}", person.raw), None)?;
+            delete(env, &format!("{HOME}/contacts/{}", person.id), None)?;
             show_all(env, own.get(env), wish)
         };
         ui::add(env, content, ui::button(env, activity, "Delete", remove)?)?;

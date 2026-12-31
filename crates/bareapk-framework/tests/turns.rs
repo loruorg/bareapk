@@ -3,10 +3,11 @@
 //!
 //! `TURNS=500` makes a long run of it, and tells which code has the memory that stays at the end.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{EngineHost, Event, FrameView, Orientation, Reply, Request, SessionOptions};
@@ -108,8 +109,9 @@ fn wake_ups(time: Duration) -> Vec<(String, u64)> {
 
 fn ask(app: &App, request: Request) -> Reply {
     use bareapk_control::Engine;
-    // The app needs a moment until it can take the first one.
-    let end = Instant::now() + Duration::from_secs(10);
+    // The app needs a moment until it can take the first one. On a computer that is busy with its disk, all its threads can
+    // stand still for many seconds.
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         match app.handle(request.clone()) {
             Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
@@ -134,13 +136,19 @@ fn shell(app: &App, command: &str) -> String {
     }
 }
 
-fn turn(app: &App, number: usize) {
+/// What ends with a process of the device.
+type Life = Weak<dyn Any + Send + Sync>;
+
+fn turn(app: &App, number: usize, lives: &mut Vec<Life>) {
     let turned = if number.is_multiple_of(2) { Orientation::Landscape } else { Orientation::Portrait };
     ask(app, Request::Rotate { orientation: turned });
     // The new activity takes the place of the old one, which is destroyed.
     shell(app, "am start -W --activity-clear-task -n com.bareapk.tested/.Tested");
     if number.is_multiple_of(RESTART) {
+        lives.extend(app.runtime().life());
+        shell(app, &format!("echo {number} > /data/local/tmp/note"));
         assert_eq!(shell(app, "pm install -r $(pm path com.bareapk.tested | cut -d: -f2)"), "Success\n");
+        assert_eq!(shell(app, "cat /data/local/tmp/note"), format!("{number}\n"), "files of the shell stay");
     }
     ask(app, Request::WaitForIdle { quiet_ms: 20, timeout_ms: 5000 });
 }
@@ -165,19 +173,21 @@ fn a_long_session_does_not_grow() {
 
     let empty = Use::now();
     let app = App::start(SessionOptions::new(image, &apk, &profile), Arc::new(Nobody)).unwrap();
-    (1..=FIRST).for_each(|n| turn(&app, n));
+    let mut lives = Vec::new();
+    (1..=FIRST).for_each(|n| turn(&app, n, &mut lives));
     let before = Use::at_rest();
     if wanted.is_some() {
         bareapk_mem::trace_allocations();
     }
     let start = Instant::now();
-    (1..=turns).for_each(|n| turn(&app, n));
+    (1..=turns).for_each(|n| turn(&app, n, &mut lives));
     let time = start.elapsed();
     let after = Use::at_rest();
     let files = open_files();
     // The platform watches each finalizer for 10 seconds.
     std::thread::sleep(Duration::from_secs(12));
     let awake = wake_ups(Duration::from_secs(8));
+    let old: Vec<usize> = lives.iter().map(Weak::strong_count).filter(|owners| *owners > 0).collect();
     drop(app);
     let gone = Use::at_rest();
     eprintln!(
@@ -189,6 +199,7 @@ fn a_long_session_does_not_grow() {
     // The folder is in the temporary one, and the session has no file of it open any more.
     std::fs::remove_dir_all(&profile).unwrap();
 
+    assert!(old.is_empty(), "somebody still has a process that was replaced: {old:?} owners");
     assert!(after.threads <= before.threads + 2, "threads: {before:?}, then {after:?}");
     assert!(after.files <= before.files + 2, "open files: {before:?}, then {after:?}: {files:#?}");
     assert!(after.megabytes <= before.megabytes + 12, "memory: {before:?}, then {after:?}");

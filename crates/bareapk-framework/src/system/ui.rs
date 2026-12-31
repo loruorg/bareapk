@@ -35,6 +35,10 @@ pub(super) fn intent(env: &Env, activity: Ref) -> Result<Ref, Thrown> {
     env.call(activity, "getIntent", "()Landroid/content/Intent;", ())
 }
 
+pub(super) fn resolver(env: &Env, context: Ref) -> Result<Ref, Thrown> {
+    env.call(context, "getContentResolver", "()Landroid/content/ContentResolver;", ())
+}
+
 pub(super) fn text_extra(env: &Env, intent: Ref, name: &str) -> Result<Option<String>, Thrown> {
     let types = "(Ljava/lang/String;)Ljava/lang/CharSequence;";
     java::string(env, env.call(intent, "getCharSequenceExtra", types, (env.new_string(name)?,))?)
@@ -105,6 +109,10 @@ pub(super) fn fit_bars(env: &Env, activity: Ref) -> Result<(), Thrown> {
         return Ok(());
     }
     let window: Ref = env.call(activity, "getWindow", "()Landroid/view/Window;", ())?;
+    // A screen that has done its work without showing anything has no view, and the platform fails without one.
+    if env.call::<Ref>(window, "peekDecorView", "()Landroid/view/View;", ())?.is_null() {
+        return Ok(());
+    }
     let bars: Ref = env.call(window, "getInsetsController", "()Landroid/view/WindowInsetsController;", ())?;
     if bars.is_null() {
         return Ok(());

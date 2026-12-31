@@ -357,17 +357,35 @@ A call into a service is a function call on the thread of the caller. A service 
 Objects are not copied on the way, as a phone does it with parcels. A service that keeps an object which the app can change
 makes a copy first (`java::copy`).
 
-`services/names.rs` lists all services by name. An entry with `plain` has no Rust code yet, and all of its calls are
-counted. `services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
+`services/names.rs` lists all services by name. An entry with `plain` stands for something that this device does not have.
+`services/fixed.rs` says what a phone without it answers, and all other calls are counted. A call that answers through a
+callback must always do so, because the app waits seconds for it. The test app `answers` asks such questions.
+`services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
 touches and keys.
 
 ## Screens of the system
 
 What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file
-picker, the list of apps for an intent, permissions, settings, contacts, the calendar, printing to a PDF file, updates
+picker, the list of apps for an intent, permissions, settings, contacts, the calendar, a clock, printing to a PDF file, updates
 that the app brings itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
+
+The sounds for calls, messages and alarms are computed when somebody asks for the first of them
+(`services/provider/media/sounds.rs`). They are files in `/product/media/audio`, rows in the volume `internal` of
+`MediaStore`, and the values of the settings that `RingtoneManager.getDefaultUri` names.
+
+`MediaStore` compares its rows with the files when an app asks. The files count the changes that a session makes to the
+shared storage (`Os::storage_changes`), so the app sees a new file at once. What other programs of the computer change is seen
+after 1.5 seconds. While a file is pending, the app says what it is. After that only the file says it.
+
+`ContactsContract` has an entry for each account that knows a person (`raw_contacts`). `services/provider/contacts/people.rs`
+joins the entries that an app calls one person, and those of the same name in different accounts. The table `people` keeps
+what a list and a search need, so both read one row for each person. The operations of `applyBatch` are one transaction
+(`Store::change`): when one fails, none of them has happened.
+
+The device never sleeps by itself. A tester can ask for it with `cmd deviceidle force-idle` (`services/idle.rs`). Alarms that
+do not ask for it wait then until `cmd deviceidle unforce`.
 
 The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
 windows (`bars.rs`). Their buttons send the keys for back and home.
@@ -391,6 +409,10 @@ has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tile
   `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
 - A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
   screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+
+- An app can make displays of its own with `DisplayManager.createVirtualDisplay`, for a `Presentation` or for views of the
+  platform inside of another toolkit. Their windows are in a list beside those of the screen (`services/window/apart.rs`)
+  and get no input. `screen/wall.rs` puts them together for the surface that the app gave.
 
 OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
@@ -506,6 +528,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
 - Guest paths are mapped, never passed on: `/data/data/<package>` is in the profile, `/system` is the image. A guest
   cannot name a host path that is not mapped. Windows and macOS file systems lack parts of what guests expect (case,
   symbolic links, permission bits, names with `:`), and this crate hides that.
+- The shared storage finds a file also by a name in another case, as on a phone. A Linux disk does not, so `case.rs` looks for
+  the name in its folder.
+- `/data/local/tmp` is the folder `shell` of the profile, so what `adb push` puts there is still there when the app starts again.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
 - `FileDescriptor.sync` returns when the contents are on the disk. For the journal of the file system it waits a tenth of a

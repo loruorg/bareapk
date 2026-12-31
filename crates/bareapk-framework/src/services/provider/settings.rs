@@ -1,28 +1,31 @@
-//! The provider `settings`, which has three tables of names and values.
+//! The provider `settings`, which has three tables of names and values, and one for `DeviceConfig`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::media::USUAL_SOUNDS;
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::java;
 use crate::kept;
-use crate::services::switched;
+use crate::services::{effects, switched};
 use crate::session::Session;
 
 type Table = BTreeMap<String, String>;
 
-/// The three tables of settings. Values that nobody set are missing, and the reader has its own default.
+/// The tables of settings. Values that nobody set are missing, and the reader has its own default.
 pub(crate) struct Settings {
-    tables: [Mutex<Table>; 3],
+    tables: [Mutex<Table>; 4],
     /// What differs from the values of a new device, for the next session.
     changes: Mutex<Changes>,
     file: PathBuf,
+    config_version: AtomicU32,
 }
 
 /// Values by `table/name`. None stands for one that was removed.
@@ -33,7 +36,9 @@ const FILE: &str = "settings.json";
 /// The keyboard of a device that has no other one.
 pub(crate) const NO_KEYBOARD: &str = "com.bareapk.keyboard/.Service";
 
-const NAMES: [&str; 3] = ["system", "secure", "global"];
+const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
+/// The table of `DeviceConfig`. Its names are `namespace/name`.
+const CONFIG: &str = "config";
 
 impl Settings {
     /// `changes` are those of the file. Without it, the device has the settings of a new one.
@@ -44,6 +49,7 @@ impl Settings {
         let id = android_id(session);
         let out = Self {
             file,
+            config_version: AtomicU32::new(1),
             changes: Mutex::default(),
             tables: [
                 table(&[
@@ -84,8 +90,13 @@ impl Settings {
                     ("window_animation_scale", "1.0"),
                     ("zen_mode", "0"),
                 ]),
+                table(&[]),
             ],
         };
+        for (name, address) in USUAL_SOUNDS {
+            out.put("system", name, Some(address));
+            out.put("system", &format!("{name}_set"), Some("1"));
+        }
         for (name, value) in &changes {
             if let Some((table, name)) = name.split_once('/') {
                 out.put(table, name, value.as_deref());
@@ -114,8 +125,16 @@ impl Settings {
         table.lock().get(name).cloned()
     }
 
+    /// Counts the changes of `DeviceConfig`.
+    pub fn config_version(&self) -> u32 {
+        self.config_version.load(Ordering::Relaxed)
+    }
+
     pub fn set(&self, table: &str, name: &str, value: Option<&str>) {
         self.put(table, name, value);
+        if table == CONFIG {
+            self.config_version.fetch_add(1, Ordering::Relaxed);
+        }
         let mut changes = self.changes.lock();
         changes.insert(format!("{table}/{name}"), value.map(str::to_owned));
         kept::write(&self.file, &*changes);
@@ -132,39 +151,57 @@ impl Settings {
         extras: Ref,
     ) -> Result<Ref, Thrown> {
         let out = env.new_object("android/os/Bundle", "()V", ())?;
-        let (action, place) = method.split_once('_').unwrap_or((&method, ""));
+        let (action, place) = method.rsplit_once('_').unwrap_or((&method, ""));
         let Some(table) = NAMES.iter().position(|n| *n == place).map(|n| &self.tables[n]) else {
-            // Device configuration has no values, and a list says so with an empty map.
-            if action == "LIST" {
-                put_map(env, out, &BTreeMap::new())?;
-            }
+            env.vm().note_missing(&format!("settings provider, method {method}"));
             return Ok(out);
         };
         let name = name.unwrap_or_default();
-        if action == "PUT" || action == "DELETE" {
+        if ["PUT", "DELETE", "SET_ALL", "RESET"].contains(&action) {
             check_write(env, place)?;
         }
+        let extra = |name: &str| -> Result<Option<String>, Thrown> {
+            if extras.is_null() {
+                return Ok(None);
+            }
+            let types = "(Ljava/lang/String;)Ljava/lang/String;";
+            java::string(env, env.call(extras, "getString", types, (env.new_string(name)?,))?)
+        };
         match action {
             "GET" => {
                 let value = table.lock().get(&name).cloned();
                 put_text(env, out, "value", value.as_deref())?;
             }
             "PUT" => {
-                let key = env.new_string("value")?;
-                let value = if extras.is_null() {
-                    Ref::NULL
-                } else {
-                    env.call(extras, "getString", "(Ljava/lang/String;)Ljava/lang/String;", (key,))?
-                };
-                let value = value.non_null().map(|v| env.string(v)).transpose()?;
-                self.set(place, &name, value.as_deref());
+                self.set(place, &name, extra("value")?.as_deref());
                 changed(env, place, &name)?;
             }
             "DELETE" => {
+                let was_there = table.lock().contains_key(&name);
                 self.set(place, &name, None);
                 changed(env, place, &name)?;
+                put_int(env, out, "result_rows_deleted", was_there.into())?;
             }
-            "LIST" => put_map(env, out, &table.lock().clone())?,
+            "LIST" => {
+                let prefix = extra("_prefix")?.unwrap_or_default();
+                let mut all = table.lock().clone();
+                all.retain(|name, _| name.starts_with(&prefix));
+                put_map(env, out, &all)?;
+            }
+            "SET_ALL" => {
+                let prefix = extra("_prefix")?.unwrap_or_default();
+                let flags: Ref = env.call(
+                    extras,
+                    "getSerializable",
+                    "(Ljava/lang/String;)Ljava/io/Serializable;",
+                    (env.new_string("_flags")?,),
+                )?;
+                self.set_group(env, place, &prefix, read_map(env, flags)?)?;
+                // `Settings.SET_ALL_RESULT_SUCCESS`.
+                put_int(env, out, "config_set_all_return", 1)?;
+            }
+            // Only the values that somebody has set are here, and `DeviceConfig` marks none of them as its default.
+            "RESET" => {}
             _ => env.vm().note_missing(&format!("settings provider, method {method}")),
         }
         Ok(out)
@@ -172,6 +209,20 @@ impl Settings {
 }
 
 impl Settings {
+    /// Gives a table exactly these values among those whose names begin with `prefix`.
+    fn set_group(&self, env: &Env, table: &str, prefix: &str, new: Table) -> Result<(), Thrown> {
+        let old = self.all(table).into_iter().filter(|(name, _)| name.starts_with(prefix));
+        for (name, _) in old.filter(|(name, _)| !new.contains_key(name)) {
+            self.set(table, &name, None);
+            changed(env, table, &name)?;
+        }
+        for (name, value) in new {
+            self.set(table, &name, Some(&value));
+            changed(env, table, &name)?;
+        }
+        Ok(())
+    }
+
     /// The table that an address names, and perhaps the name of a value.
     fn target<'a>(env: &Env, uri: &'a Uri) -> Result<(&'static str, Option<&'a str>), Thrown> {
         let mut parts = uri.path.iter().map(String::as_str);
@@ -183,25 +234,60 @@ impl Settings {
 
     /// Answers a question to a table with a `Cursor`.
     fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
-        const TABLE: &str = "CREATE TABLE settings (_id INTEGER PRIMARY KEY, name TEXT, value TEXT)";
         let (uri, query) = (Uri::read(env, uri)?, Query::read(env, columns, bundle)?);
         let (table, name) = Self::target(env, &uri)?;
-        let fill = || -> bareapk_sql::Result<Connection> {
-            let mut base = Connection::open(":memory:")?;
-            base.execute(TABLE)?;
-            for (name, value) in self.all(table) {
-                let row = [Value::from(name.as_str()), Value::from(value.as_str())];
-                base.query("INSERT INTO settings (name, value) VALUES (?, ?)", &row)?;
-            }
-            Ok(base)
-        };
-        let base = Mutex::new(fill().map_err(|e| failed(env, &e))?);
-        let own = match name {
-            Some(name) => Condition::new("name = ?", vec![Value::from(name)]),
-            None => Condition::default(),
-        };
-        let (condition, values) = own.with(&query);
+        let base = Mutex::new(self.as_database(table).map_err(|e| failed(env, &e))?);
+        let (condition, values) = named(name).with(&query);
         answer(env, &base, "settings", &condition, &values, &query)
+    }
+
+    /// The values of a table as rows, for conditions in SQL.
+    fn as_database(&self, table: &str) -> bareapk_sql::Result<Connection> {
+        let mut base = Connection::open(":memory:")?;
+        base.execute("CREATE TABLE settings (_id INTEGER PRIMARY KEY, name TEXT, value TEXT)")?;
+        for (name, value) in self.all(table) {
+            let row = [Value::from(name.as_str()), Value::from(value.as_str())];
+            base.query("INSERT INTO settings (name, value) VALUES (?, ?)", &row)?;
+        }
+        Ok(base)
+    }
+
+    /// Gives the values that an address and a condition name another content, or takes them away. Gives their number.
+    fn replace(&self, env: &Env, uri: Ref, bundle: Ref, value: Option<&str>) -> Result<i32, Thrown> {
+        let (uri, query) = (Uri::read(env, uri)?, Query::read(env, Ref::NULL, bundle)?);
+        let (table, name) = Self::target(env, &uri)?;
+        check_write(env, table)?;
+        let (condition, values) = named(name).with(&query);
+        let find =
+            || self.as_database(table)?.query(&format!("SELECT name FROM settings{condition}"), &values);
+        let rows = find().map_err(|e| failed(env, &e))?;
+        for row in &rows {
+            let name = row[0].to_text().text().into_owned();
+            self.set(table, &name, value);
+            changed(env, table, &name)?;
+        }
+        Ok(rows.len() as i32)
+    }
+
+    /// Opens the sound for calls, messages or alarms. The setting has its address, and `ringtone_cache` is the same as
+    /// `ringtone`.
+    fn sound(&self, env: &Env, session: &Arc<Session>, source: Ref, uri: Ref) -> Result<Ref, Thrown> {
+        let uri = Uri::read(env, uri)?;
+        let (table, name) = Self::target(env, &uri)?;
+        let name = name.unwrap_or_default();
+        let name = name.strip_suffix("_cache").unwrap_or(name);
+        let is_sound = table == "system" && USUAL_SOUNDS.iter().any(|(known, _)| *known == name);
+        let address = is_sound.then(|| self.get(table, name)).flatten();
+        // A person can also choose silence, and then there is no address.
+        let Some(address) = address.filter(|a| a.starts_with("content://media/")) else {
+            let text = format!("no sound is chosen for {uri}");
+            return Err(env.throw("java/io/FileNotFoundException", &text));
+        };
+        let media = super::system(env, session, "media")?.unwrap_or(Ref::NULL);
+        let types = "(Landroid/content/AttributionSource;Landroid/net/Uri;Ljava/lang/String;\
+                     Landroid/os/ICancellationSignal;)Landroid/os/ParcelFileDescriptor;";
+        let (at, mode) = (Uri::object(env, &address)?, env.new_string("r")?);
+        env.call(media, "openFile", types, (source, at, mode, Ref::NULL))
     }
 
     /// Sets the value that `ContentValues` have, and gives its address.
@@ -217,6 +303,11 @@ impl Settings {
     }
 }
 
+/// The condition for the value that an address names.
+fn named(name: Option<&str>) -> Condition {
+    name.map_or_else(Condition::default, |name| Condition::new("name = ?", vec![Value::from(name)]))
+}
+
 fn mime(env: &Env, uri: Ref) -> Result<String, Thrown> {
     let uri = Uri::read(env, uri)?;
     let (table, name) = Settings::target(env, &uri)?;
@@ -228,11 +319,19 @@ fn mime(env: &Env, uri: Ref) -> Result<String, Thrown> {
 fn check_write(env: &Env, table: &str) -> Result<(), Thrown> {
     const SECURE: &str = "android.permission.WRITE_SECURE_SETTINGS";
     const SYSTEM: &str = "android.permission.WRITE_SETTINGS";
+    const OF_CONFIG: &str = "android.permission.WRITE_DEVICE_CONFIG";
     let session = crate::session::session(env);
-    if session.may(SECURE) || table == "system" && session.may(SYSTEM) {
+    let may = match table {
+        CONFIG => session.may(OF_CONFIG),
+        "system" => session.may(SECURE) || session.may(SYSTEM),
+        _ => session.may(SECURE),
+    };
+    if may {
         return Ok(());
     }
-    let text = if table == "system" {
+    let text = if table == CONFIG {
+        format!("Permission denial to mutate flag, must have {OF_CONFIG}")
+    } else if table == "system" {
         format!("{} was not granted  this permission: {SYSTEM}.", session.app.package())
     } else {
         format!("Permission denial: writing to settings requires:{SECURE}")
@@ -245,9 +344,31 @@ pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> 
     if table == "secure" {
         switched::follow(env, name);
     }
+    effects::follow(env, table, name);
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
+}
+
+fn put_int(env: &Env, bundle: Ref, key: &str, value: i32) -> Result<(), Thrown> {
+    env.call(bundle, "putInt", "(Ljava/lang/String;I)V", (env.new_string(key)?, value))
+}
+
+/// The names and values of a `Map` of texts.
+fn read_map(env: &Env, map: Ref) -> Result<Table, Thrown> {
+    let mut out = Table::new();
+    if map.is_null() {
+        return Ok(out);
+    }
+    let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
+    let entries: Ref = env.call(entries, "toArray", "()[Ljava/lang/Object;", ())?;
+    for entry in env.elements::<Ref>(entries)?.iter() {
+        let part = |name: &str| java::string(env, env.call(entry, name, "()Ljava/lang/Object;", ())?);
+        if let (Some(name), Some(value)) = (part("getKey")?, part("getValue")?) {
+            out.insert(name, value);
+        }
+    }
+    Ok(out)
 }
 
 fn put_text(env: &Env, bundle: Ref, key: &str, value: Option<&str>) -> Result<(), Thrown> {
@@ -296,9 +417,11 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
-    // The tables have the names of sounds and pictures. There are no files behind them.
-    let no_file = |_: &Arc<Settings>, env: &Env| -> Result<Ref, Thrown> {
-        Err(env.throw("java/io/FileNotFoundException", "the device has no such sound"))
+    let own = session.clone();
+    let sound = move |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref| s.sound(env, &own, source, uri);
+    let own = sound.clone();
+    let part = move |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref| {
+        super::whole(env, own(s, env, source, uri)?)
     };
     let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
         .method("call", call)
@@ -308,10 +431,17 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
         .method("insert", |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref, values: Ref| {
             s.insert(env, source, uri, values)
         })
+        .method("update", |s: &Arc<Settings>, env: &Env, _: Ref, uri: Ref, values: Ref, bundle: Ref| {
+            let value = text_of(&values_of(env, values)?, "value");
+            s.replace(env, uri, bundle, value.as_deref())
+        })
+        .method("delete", |s: &Arc<Settings>, env: &Env, _: Ref, uri: Ref, bundle: Ref| {
+            s.replace(env, uri, bundle, None)
+        })
         .method("getType", |_: &Arc<Settings>, env: &Env, _: Ref, uri: Ref| mime(env, uri))
-        .method("openFile", no_file)
-        .method("openAssetFile", no_file)
-        .method("openTypedAssetFile", no_file)
+        .method("openFile", sound)
+        .method("openAssetFile", part.clone())
+        .method("openTypedAssetFile", part)
         .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 
+use crate::heap::ending;
+
 /// Bytes between two notes of a thread.
 const STEP: usize = 8 << 10;
 const SLOTS: usize = 1 << 16;
@@ -66,7 +68,7 @@ fn seen(p: usize) -> &'static AtomicU16 {
 
 /// Runs `f` unless this thread is in it already or about to end.
 fn alone<R>(f: impl FnOnce() -> R) -> Option<R> {
-    if BUSY.try_with(|b| b.replace(true)).unwrap_or(true) {
+    if ending() || BUSY.try_with(|b| b.replace(true)).unwrap_or(true) {
         return None;
     }
     let result = f();

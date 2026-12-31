@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{ExitReason, Network, NextStart, OpenPorts, SessionOptions};
 pub use bareapk_framework::Addresses;
+use bareapk_framework::patiently;
 
 use crate::{App, Failure, FailureKind, Result};
 
@@ -49,7 +50,7 @@ pub fn run_for_app(platform: &Path, plan: &Path, addresses: Addresses) -> Result
     if turn.try_lock().is_err() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(plan).map_err(|e| failed(e, plan))?;
+    let text = patiently(|| std::fs::read_to_string(plan)).map_err(|e| failed(e, plan))?;
     let to = plan.with_extension("classes");
     let made = bareapk_framework::make_app_image(platform, &text, &to, addresses)?;
     Ok(Some(format!("Prepared {} classes, {} KB", made.classes, made.bytes >> 10)))
@@ -224,7 +225,7 @@ fn make_for_app(
         // A maker for another session of the app can read it at this moment.
         let own = to.with_extension(format!("{}.plan", std::process::id()));
         std::fs::write(&own, plan)?;
-        std::fs::rename(&own, &file)
+        patiently(|| std::fs::rename(&own, &file))
     };
     write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     make(platform, Some(&file), addresses)?;

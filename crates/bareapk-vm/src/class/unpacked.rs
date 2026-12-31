@@ -4,7 +4,9 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 
+use bareapk_os::patiently;
 use sha2::{Digest, Sha256};
 
 /// What tells one DEX file from another: the archive with its length and date, and the entry with its checksum.
@@ -43,34 +45,51 @@ pub(crate) fn open(
     name: &Name<'_>,
     fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<(File, PathBuf)> {
+    let (file, path, _) = open_and_finish(folder, name, fill)?;
+    Ok((file, path))
+}
+
+/// The same with the thread that sees the new file to the disk, if there is one.
+fn open_and_finish(
+    folder: &Path,
+    name: &Name<'_>,
+    fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
+) -> io::Result<(File, PathBuf, Option<JoinHandle<()>>)> {
     let path = name.path(folder)?;
-    if mark(&path).exists()
-        && let Ok(file) = File::open(&path)
-        && file.metadata()?.len() == name.size
+    let is_there = || path.metadata().is_ok_and(|m| m.len() == name.size);
+    let is_complete = || mark(&path).exists() && is_there();
+    if is_complete()
+        && let Ok(file) = patiently(|| File::open(&path))
     {
-        return Ok((file, path));
+        return Ok((file, path, None));
     }
     std::fs::create_dir_all(folder)?;
     let own = path.with_extension(format!("{}.new", std::process::id()));
-    let made = write(&own, name.size, fill).and_then(|()| std::fs::rename(&own, &path));
-    if let Err(e) = made {
-        // Another session can have made and mapped the same file, which some systems then do not replace.
+    write(&own, name.size, fill).inspect_err(|_| _ = std::fs::remove_file(&own))?;
+    // Another session can have made and mapped the same file, which some systems then do not replace.
+    let named =
+        patiently(|| std::fs::rename(&own, &path).or_else(|e| if is_complete() { Ok(()) } else { Err(e) }));
+    if named.is_err() || own.exists() {
         let _ = std::fs::remove_file(&own);
-        let there = File::open(&path)?;
-        return if there.metadata()?.len() == name.size { Ok((there, path)) } else { Err(e) };
+        if !is_there() {
+            named?;
+        }
+        return Ok((patiently(|| File::open(&path))?, path, None));
     }
-    let file = File::open(&path)?;
+    let file = patiently(|| File::open(&path))?;
     let place = path.clone();
     // To wait for the disk would make the start of the app longer.
-    let finish =
-        move || File::options().write(true).open(&path)?.sync_all().and_then(|()| File::create(mark(&path)));
+    let finish = move || {
+        patiently(|| File::options().write(true).open(&path))?.sync_all()?;
+        patiently(|| File::create(mark(&path)))
+    };
     let work = move || {
         if let Err(e) = finish() {
             eprintln!("the next start unpacks the code of the app again: {e}");
         }
     };
-    drop(std::thread::Builder::new().name("unpacked dex".into()).spawn(work));
-    Ok((file, place))
+    let thread = std::thread::Builder::new().name("unpacked dex".into()).spawn(work);
+    Ok((file, place, thread.ok()))
 }
 
 fn write(path: &Path, size: u64, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<()> {
@@ -93,6 +112,8 @@ mod tests {
         std::fs::write(&archive, [7; 100]).unwrap();
         let archive = File::open(&archive).unwrap();
         let dex = folder.join("dex");
+        let threads = std::cell::RefCell::new(Vec::new());
+        let wait = || threads.take().into_iter().for_each(|t: JoinHandle<()>| t.join().unwrap());
         let get = |checksum, value: Option<u8>| {
             let name = Name { archive: &archive, entry: "classes.dex", checksum, size: 5000 };
             let fill = |to: &mut [u8]| match value {
@@ -102,21 +123,18 @@ mod tests {
                 }
                 None => Err(io::Error::other("it is there already")),
             };
-            let (file, _) = open(&dex, &name, fill)?;
+            let (file, _, thread) = open_and_finish(&dex, &name, fill)?;
+            threads.borrow_mut().extend(thread);
             // SAFETY: the test does not change the file.
             Ok::<_, io::Error>(unsafe { memmap2::Mmap::map(&file)? }.to_vec())
         };
         assert_eq!(get(1, Some(1)).unwrap(), vec![1; 5000]);
         // The mark comes from another thread.
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !std::fs::read_dir(&dex).unwrap().any(|e| e.unwrap().path().extension().unwrap() == "complete")
-        {
-            assert!(std::time::Instant::now() < end, "no mark");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait();
         assert_eq!(get(1, None).unwrap(), vec![1; 5000]);
         assert_eq!(get(2, Some(2)).unwrap(), vec![2; 5000], "another file has another name");
         assert!(get(3, None).is_err());
+        wait();
         // Without the mark nobody knows if the contents are complete.
         for e in std::fs::read_dir(&dex).unwrap().map(|e| e.unwrap().path()) {
             if e.extension().unwrap() == "complete" {
@@ -124,7 +142,8 @@ mod tests {
             }
         }
         assert_eq!(get(1, Some(9)).unwrap(), vec![9; 5000]);
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // No folder with an open file goes away on Windows.
+        wait();
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

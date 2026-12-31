@@ -8,7 +8,7 @@ use std::time::Duration;
 use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
-use crate::Stopper;
+use crate::{Stopper, Tasks};
 
 /// The app of the device, as the package manager knows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +51,27 @@ pub struct App {
     pub permissions: Vec<(String, bool)>,
     /// Class names of its tests, with the packages that they are for.
     pub tests: Vec<(String, String)>,
+}
+
+/// What a film of the screen is like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilmSize {
+    /// Pixels in a row.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// Bits in a second.
+    pub bits: u32,
+}
+
+/// A film that is made.
+pub trait Film: Send {
+    /// Adds a picture with red, green, blue and alpha for each pixel, at a time in microseconds. Without a file, the result
+    /// has the bytes of the stream.
+    fn add(&mut self, width: u32, height: u32, pixels: Vec<u8>, time: i64) -> Result<Vec<u8>, String>;
+
+    /// Writes the end of the file.
+    fn finish(self: Box<Self>) -> Result<(), String>;
 }
 
 /// An activity that exists, the highest first.
@@ -181,6 +202,25 @@ pub trait Device: Send + Sync {
     /// Sets a value, or removes it.
     fn set_setting(&self, table: &str, name: &str, value: Option<&str>);
 
+    /// The mode of an operation of `AppOpsManager` as a line of text, or with `mode` a new one for it. An error says what is
+    /// wrong with the names.
+    fn app_op(&self, _package: &str, _op: &str, _mode: Option<&str>) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    /// `cmd SERVICE` with these words, for services that know their own commands. Gives the text for the terminal.
+    fn command(&self, _service: &str, _words: &[String]) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    /// Forgets the modes that somebody has set, for one package or for all.
+    fn reset_app_ops(&self, _package: Option<&str>) {}
+
+    /// What the device can do, by the names that apps ask for.
+    fn features(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The keyboards that the app has, as `package/.Class`.
     fn keyboards(&self) -> Vec<String> {
         Vec::new()
@@ -195,6 +235,12 @@ pub trait Device: Send + Sync {
 
     /// Writes a line to the log.
     fn log(&self, level: LogLevel, tag: &str, text: &str);
+
+    /// The commands that go on until somebody ends them.
+    fn tasks(&self) -> Tasks;
+
+    /// Begins a film, in H.264. With a file it is an MP4, which the caller closes. Else it is a stream.
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String>;
 
     /// The processes that a debugger can ask, by their numbers.
     fn processes_with_java(&self) -> Vec<i32> {
@@ -234,13 +280,20 @@ pub trait Device: Send + Sync {
         String::new()
     }
 
-    /// Ends the app and deletes its data.
-    fn clear_data(&self) -> Result<(), String>;
+    /// Deletes the data of a package, with what a person decided about its permissions. The app itself ends.
+    fn clear_data(&self, package: &str) -> Result<(), String>;
+
+    /// Gives a package a permission that it has asked for, or takes it away.
+    fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
+        let _ = (name, granted);
+        Err(format!("Unknown package: {package}"))
+    }
 
     /// Puts another version in the place of the app, which starts again with its data. `files` are paths on the device.
+    /// `grant` gives another package all permissions that a person would be asked for.
     /// An error has the form of the package manager, for example `INSTALL_FAILED_INVALID_APK: the reason`.
-    fn install(&self, files: &[String], downgrade: bool) -> Result<(), String> {
-        let _ = (files, downgrade);
+    fn install(&self, files: &[String], downgrade: bool, grant: bool) -> Result<(), String> {
+        let _ = (files, downgrade, grant);
         Err("INSTALL_FAILED_INTERNAL_ERROR: an app cannot install others here".into())
     }
 

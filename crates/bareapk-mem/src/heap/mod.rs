@@ -5,6 +5,7 @@
 //! most recent change gets the next object, so slabs with few objects become empty and their pages go back.
 
 mod classes;
+mod end;
 mod lock;
 mod pages;
 
@@ -13,6 +14,8 @@ use std::cell::{Cell, UnsafeCell};
 use std::ptr::null_mut;
 
 use classes::{CLASSES, COUNT, class_of};
+pub(crate) use end::ending;
+use end::last_memory;
 use lock::Lock;
 use pages::{FREE, INNER, LARGE, Pages, SLAB};
 
@@ -144,6 +147,10 @@ impl Slabs {
 /// Takes up to `want` objects from the slabs, as a list.
 fn take(class: usize, want: u16) -> Kept {
     let (slabs, kind) = (&SLABS[class], &CLASSES[class]);
+    if ending() {
+        let first = last_memory(kind.size as usize, PAGE);
+        return Kept { first, count: u16::from(!first.is_null()) };
+    }
     let mut out = Kept { first: null_mut(), count: 0 };
     let _guard = slabs.lock.lock();
     while out.count < want {
@@ -176,6 +183,9 @@ fn take(class: usize, want: u16) -> Kept {
 
 /// Gives a list of objects of one class back to their slabs.
 fn give(class: usize, first: *mut u8, count: u16) {
+    if ending() {
+        return;
+    }
     let (slabs, kind) = (&SLABS[class], &CLASSES[class]);
     let _guard = slabs.lock.lock();
     let mut p = first;
@@ -256,6 +266,9 @@ fn free_small(class: usize, p: *mut u8) {
 
 fn alloc_large(size: usize, align: usize, zero: bool) -> *mut u8 {
     let Some(size) = size.max(1).checked_next_multiple_of(PAGE) else { return null_mut() };
+    if ending() {
+        return last_memory(size, align);
+    }
     let count = size / PAGE;
     let Some((page, clean)) = PAGES.take(count, align) else { return null_mut() };
     let p = PAGES.address(page);
@@ -282,6 +295,9 @@ fn alloc_large(size: usize, align: usize, zero: bool) -> *mut u8 {
 }
 
 fn free_large(p: *mut u8) {
+    if ending() {
+        return;
+    }
     let page = PAGES.number(p as usize);
     let own = PAGES.record(page);
     // SAFETY: the caller gives the object up, and with it the record.
@@ -294,6 +310,9 @@ fn free_large(p: *mut u8) {
 
 /// Changes the size of a large object where it is. False when there is no room.
 fn resize_large(p: *mut u8, size: usize) -> bool {
+    if ending() {
+        return false;
+    }
     let page = PAGES.number(p as usize);
     let own = PAGES.record(page);
     // SAFETY: the object belongs to the caller, and with it its record.

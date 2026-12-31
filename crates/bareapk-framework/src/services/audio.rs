@@ -3,12 +3,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
+use super::disturb::disturb;
 use crate::natives::media::{self, microphone};
+use crate::session::Session;
 
 /// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
 /// of its own.
@@ -28,6 +31,8 @@ fn loss(gain: i32) -> i32 {
 
 /// `AudioManager.RINGER_MODE_NORMAL`.
 const RINGER_NORMAL: i32 = 2;
+/// `AudioManager.RINGER_MODE_SILENT`.
+const RINGER_SILENT: i32 = 0;
 /// `AudioManager.SCO_AUDIO_STATE_*`: the sound of a headset for calls.
 const HEADSET_OFF: i32 = 0;
 const HEADSET_FAILED: i32 = -1;
@@ -44,6 +49,7 @@ struct Focus {
 }
 
 struct Audio {
+    session: Arc<Session>,
     volumes: Mutex<[i32; 12]>,
     muted: Mutex<[bool; 12]>,
     ringer: AtomicI32,
@@ -95,7 +101,20 @@ fn tell(env: &Env, listener: &Global, client: &str, change: i32) -> Result<(), T
 }
 
 impl Audio {
+    /// An app without the permission changes nothing. It hears no error, only the log has a line.
+    fn may_change(&self, what: &str) -> bool {
+        let may = self.session.may("android.permission.MODIFY_AUDIO_SETTINGS");
+        if !may {
+            let text = format!("Audio Settings Permission Denial: {what}() without MODIFY_AUDIO_SETTINGS");
+            self.session.log.write(0, LogLevel::Warn, "AS.AudioService".into(), text);
+        }
+        may
+    }
+
     fn set_mode(&self, env: &Env, mode: i32) -> Result<(), Thrown> {
+        if !self.may_change("setMode") {
+            return Ok(());
+        }
         if self.mode.swap(mode, Ordering::Relaxed) == mode {
             return Ok(());
         }
@@ -169,6 +188,8 @@ impl Audio {
     }
 
     fn set_ringer(&self, env: &Env, mode: i32) -> Result<(), Thrown> {
+        let was_silent = self.ringer.load(Ordering::Relaxed) == RINGER_SILENT;
+        disturb(env).check_ringer(env, mode == RINGER_SILENT, was_silent)?;
         if self.ringer.swap(mode, Ordering::Relaxed) == mode || !broadcasts::exist(env.vm()) {
             return Ok(());
         }
@@ -178,6 +199,9 @@ impl Audio {
     }
 
     fn mute_microphone(&self, env: &Env, on: bool) -> Result<(), Thrown> {
+        if !self.may_change("setMicrophoneMute") {
+            return Ok(());
+        }
         if !microphone::set_muted(env.vm(), on) || !broadcasts::exist(env.vm()) {
             return Ok(());
         }
@@ -268,6 +292,7 @@ impl Audio {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type A = Audio;
     let audio = Audio {
+        session: context.session.clone(),
         volumes: Mutex::new(HIGHEST),
         muted: Mutex::default(),
         ringer: AtomicI32::new(RINGER_NORMAL),
@@ -335,7 +360,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
         .method("isSpeakerphoneOn", |a: &A, _: &Env| a.speakerphone.load(Ordering::Relaxed))
         .method("setSpeakerphoneOn", |a: &A, _: &Env, _: Ref, on: bool| {
-            a.speakerphone.store(on, Ordering::Relaxed);
+            if a.may_change("setSpeakerphoneOn") {
+                a.speakerphone.store(on, Ordering::Relaxed);
+            }
         })
         .method("setBluetoothScoOn", quiet)
         .method("startBluetoothSco", A::start_headset)

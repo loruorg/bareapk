@@ -388,7 +388,7 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
     vm.maker.iter().for_each(|maker| maker.journal.forget_dead(&vm.peers));
     // References that this clears wait in the image for the thread of a session.
     collect_exactly(env);
-    Ok(())
+    put_in_order(env).map_err(failed)
 }
 
 /// Does what the threads for finalizers and cleaners do in a session. Objects that wait for them would stay in the image.
@@ -398,6 +398,7 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
     let vm = env.vm();
     for _ in 0..ROUNDS {
         collect_exactly(env);
+        put_in_order(env)?;
         let pending = Ref::from_offset(vm.pending.swap(0, Relaxed));
         if pending.is_null() {
             return Ok(());
@@ -407,6 +408,29 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
         env.call_static::<()>("java/lang/ref/ReferenceQueue", "enqueuePending", enqueue, (pending, count))?;
         while finalize_next(env)? {}
     }
+    Ok(())
+}
+
+/// Puts the references that a collection has cleared in the order of their addresses. The threads of the collector find them in
+/// another order each time, and they stay in the image, in this list or in a queue.
+fn put_in_order(env: &Env) -> Result<(), Thrown> {
+    const NEXT: &str = "pendingNext";
+    let list = &env.vm().pending;
+    let first = Ref::from_offset(list.load(Relaxed));
+    let (mut all, mut last) = (Vec::new(), first);
+    while !last.is_null() {
+        all.push(last.offset());
+        last = env.field(last, NEXT)?;
+        // The list is a ring.
+        if last == first {
+            break;
+        }
+    }
+    all.sort_unstable();
+    for (n, own) in all.iter().enumerate() {
+        env.set_field(Ref::from_offset(*own), NEXT, Ref::from_offset(all[(n + 1) % all.len()]))?;
+    }
+    list.store(all.first().copied().unwrap_or(0), Relaxed);
     Ok(())
 }
 

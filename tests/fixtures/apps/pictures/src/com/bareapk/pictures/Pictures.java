@@ -28,6 +28,11 @@ import android.graphics.pdf.PdfRenderer;
 import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.renderscript.Allocation;
+import android.renderscript.Element;
+import android.renderscript.RenderScript;
+import android.renderscript.ScriptIntrinsicBlur;
+import android.renderscript.ScriptIntrinsicColorMatrix;
 import android.util.Log;
 import android.view.Surface;
 import java.io.ByteArrayOutputStream;
@@ -69,6 +74,34 @@ public class Pictures extends Activity {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         bitmap.compress(format, 100, out);
         return out.toByteArray();
+    }
+
+    /** The old way to change pictures, which libraries still use. */
+    @SuppressWarnings("deprecation")
+    private String scripts() {
+        Bitmap bitmap = blank(16);
+        bitmap.eraseColor(Color.BLUE);
+        Paint paint = new Paint();
+        paint.setColor(Color.RED);
+        new Canvas(bitmap).drawRect(0, 0, 8, 16, paint);
+        RenderScript scripts = RenderScript.create(this);
+        Allocation in = Allocation.createFromBitmap(scripts, bitmap);
+        Allocation out = Allocation.createTyped(scripts, in.getType());
+        ScriptIntrinsicBlur blur = ScriptIntrinsicBlur.create(scripts, Element.U8_4(scripts));
+        blur.setRadius(5);
+        blur.setInput(in);
+        blur.forEach(out);
+        Bitmap result = blank(16);
+        out.copyTo(result);
+        byte[] bytes = new byte[16 * 16 * 4];
+        out.copyTo(bytes);
+        // Its input has the pixels of the bitmap itself.
+        ScriptIntrinsicColorMatrix gray = ScriptIntrinsicColorMatrix.create(scripts);
+        gray.setGreyscale();
+        gray.forEach(in, in);
+        String found = at(result, 0, 0, 3, 8, 6, 8, 7, 8, 12, 3, 15, 15) + " " + (bytes[(8 * 16 + 6) * 4] & 0xff);
+        scripts.destroy();
+        return found + " " + at(bitmap, 0, 0, 15, 15);
     }
 
     private static String shapes() {
@@ -286,5 +319,6 @@ public class Pictures extends Activity {
         check("geometry", Pictures::geometry);
         check("paper", this::paper);
         check("surface", Pictures::surface);
+        check("scripts", this::scripts);
     }
 }

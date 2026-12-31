@@ -155,8 +155,9 @@ pub(super) fn od(env: &mut Env, arguments: &[String]) -> Done {
         None if options.has('d') => "u2".into(),
         None => "o2".into(),
     };
-    let size: usize = kind[1..].parse().unwrap_or(if kind.starts_with('c') { 1 } else { 4 });
-    if ![1, 2, 4, 8].contains(&size) || !kind.is_ascii() {
+    let size = kind.get(1..).and_then(|size| size.parse().ok());
+    let size: usize = size.unwrap_or(if kind.starts_with('c') { 1 } else { 4 });
+    if ![1, 2, 4, 8].contains(&size) || kind.is_empty() || !kind.is_ascii() {
         return env.fail(1, format!("od: bad -t {kind}"));
     }
     let base = options.value('A').and_then(|a| a.chars().next()).unwrap_or('o');

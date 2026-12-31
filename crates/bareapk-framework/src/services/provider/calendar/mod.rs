@@ -12,6 +12,7 @@ use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
+use self::events::forget_mutators;
 use self::instances::{JavaClocks, device_zone, start_of_day};
 use super::rows::{Condition, Row, Store, set, text_of, values_of};
 use super::{Provider, Query, Uri};
@@ -51,6 +52,10 @@ enum Kind {
     Properties,
     Alerts,
     Colors,
+    /// What a program that synchronizes remembers for each account.
+    SyncState,
+    /// Settings of the calendar: the time zone in which it shows events.
+    Settings,
 }
 
 impl Kind {
@@ -63,6 +68,8 @@ impl Kind {
             "extendedproperties" => Kind::Properties,
             "calendar_alerts" => Kind::Alerts,
             "colors" => Kind::Colors,
+            "syncstate" => Kind::SyncState,
+            "properties" => Kind::Settings,
             _ => return None,
         })
     }
@@ -76,6 +83,8 @@ impl Kind {
             Kind::Properties => "extendedproperties",
             Kind::Alerts => "calendar_alerts",
             Kind::Colors => "colors",
+            Kind::SyncState => "sync_state",
+            Kind::Settings => "properties",
         }
     }
 
@@ -87,7 +96,7 @@ impl Kind {
             Kind::Attendees => "all_attendees",
             Kind::Reminders => "all_reminders",
             Kind::Alerts => "all_alerts",
-            Kind::Properties | Kind::Colors => self.table(),
+            Kind::Properties | Kind::Colors | Kind::SyncState | Kind::Settings => self.table(),
         }
     }
 
@@ -101,7 +110,19 @@ impl Kind {
             Kind::Properties => "ExtendedProperties",
             Kind::Alerts => "CalendarAlerts",
             Kind::Colors => "Colors",
+            Kind::SyncState => "SyncState",
+            Kind::Settings => "CalendarCache",
         }
+    }
+
+    /// If only a program that synchronizes may change it.
+    fn is_for_accounts(self) -> bool {
+        matches!(self, Kind::Properties | Kind::Colors | Kind::SyncState)
+    }
+
+    /// If its rows say something about an event.
+    fn is_of_event(self) -> bool {
+        matches!(self, Kind::Attendees | Kind::Reminders | Kind::Properties)
     }
 }
 
@@ -123,8 +144,8 @@ enum Target {
     },
     /// A change of one repetition of an event.
     Exception(i64),
-    /// Marks of synchronization, which nothing here has.
-    Nothing,
+    /// An event that is such a change.
+    Changed(i64),
 }
 
 fn target(uri: &Uri) -> Option<Target> {
@@ -144,8 +165,8 @@ fn target(uri: &Uri) -> Option<Target> {
         }
         ["instances", "groupbyday", from, to] => Target::BusyDays { from: number(from)?, to: number(to)? },
         ["exception", id] => Target::Exception(number(id)?),
+        ["exception", of, id] => number(of).and(number(id)).map(Target::Changed)?,
         ["calendar_alerts", "by_instance"] => Target::Rows(Kind::Alerts, None),
-        ["syncstate" | "properties", ..] => Target::Nothing,
         [name] => Target::Rows(Kind::of(name)?, None),
         [name, id] => Target::Rows(Kind::of(name)?, Some(number(id)?)),
         _ => return None,
@@ -176,6 +197,9 @@ fn account(env: &Env, uri: &Uri) -> Result<Option<Account>, Thrown> {
 
 /// Only a caller with an account may write some columns.
 fn check_columns(env: &Env, kind: Kind, row: &Row) -> Result<(), Thrown> {
+    if kind.is_for_accounts() {
+        return Err(env.throw_argument(&format!("Only sync adapters may write to {}", kind.name())));
+    }
     let (columns, more) = match kind {
         Kind::Calendars => (&FOR_ACCOUNTS[..], "cal_sync"),
         Kind::Events => (&["_sync_id", "dirty", "mutators"][..], "sync_data"),
@@ -198,6 +222,8 @@ fn row_of(env: &Env, values: Ref) -> Result<Row, Thrown> {
 
 pub(crate) struct Calendar {
     store: Store,
+    /// The package of the app, which stands in the rows that it changes.
+    package: String,
     /// The table of repetitions belongs to one question at a time.
     asked: Mutex<()>,
     /// Counts changes, so that an older wait for a reminder ends.
@@ -213,8 +239,9 @@ pub(super) fn calendar(env: &Env, session: &Arc<Session>) -> Result<Arc<Calendar
     if let Some(known) = slot.0.get() {
         return Ok(known.clone());
     }
-    let store = Store::open(env, &session.options.profile.join(FILE), schema::TABLES)?;
-    let made = Arc::new(Calendar { store, asked: Mutex::default(), changes: Mutex::default() });
+    let store = Store::open(env, &session.options.profile.join(FILE), schema::TABLES, &schema::UPGRADES)?;
+    let package = session.app.package().to_owned();
+    let made = Arc::new(Calendar { store, package, asked: Mutex::default(), changes: Mutex::default() });
     Ok(slot.0.get_or_init(|| made).clone())
 }
 
@@ -238,14 +265,24 @@ impl Calendar {
         self.wait_for_reminder(env)
     }
 
+    /// The time zone in which events are shown: that of the device, or the one that a person has chosen for the calendar.
+    fn zone(&self, env: &Env) -> Result<String, Thrown> {
+        let sql = "SELECT i.value FROM properties t, properties i WHERE t.key = 'timezoneType' AND t.value = 'home' AND i.key = \
+                   'timezoneInstances' AND i.value <> ''";
+        match self.sql(env, sql, &[])?.first() {
+            Some(row) => Ok(row[0].to_text().text().into_owned()),
+            None => device_zone(env),
+        }
+    }
+
     /// Puts the repetitions between two times into the table `instances`.
     fn fill(&self, env: &Env, from: i64, to: i64) -> Result<(), Thrown> {
         const ROWS: usize = 100;
         let clocks = JavaClocks(env);
-        let zone = device_zone(env)?;
+        let zone = self.zone(env)?;
         self.sql(env, "DELETE FROM temp.instances", &[])?;
         let mut rows: Vec<String> = Vec::new();
-        for (event, begin) in self.occurrences(env, from, to)? {
+        for (event, begin) in self.occurrences(env, (from, to), false)? {
             let end = begin + event.length();
             // Whole days are the same ones everywhere.
             let zone = if event.all_day { "UTC" } else { &zone };
@@ -275,7 +312,7 @@ impl Calendar {
     ) -> Result<Ref, Thrown> {
         let _asked = env.blocking(|| self.asked.lock());
         let mut condition = if by_day {
-            let (clocks, zone) = (JavaClocks(env), device_zone(env)?);
+            let (clocks, zone) = (JavaClocks(env), self.zone(env)?);
             let begin = start_of_day(&clocks, &zone, from)?.min(start_of_day(&clocks, "UTC", from)?);
             let next = to.saturating_add(1);
             let end = start_of_day(&clocks, &zone, next)?.max(start_of_day(&clocks, "UTC", next)?);
@@ -298,7 +335,7 @@ impl Calendar {
 
     fn query_days(&self, env: &Env, from: i64, to: i64, query: &Query) -> Result<Ref, Thrown> {
         let _asked = env.blocking(|| self.asked.lock());
-        let (clocks, zone) = (JavaClocks(env), device_zone(env)?);
+        let (clocks, zone) = (JavaClocks(env), self.zone(env)?);
         let end = start_of_day(&clocks, &zone, to.saturating_add(1))?;
         self.fill(env, start_of_day(&clocks, &zone, from)?, end)?;
         let table = "(SELECT DISTINCT startDay, endDay FROM all_instances WHERE visible = 1)";
@@ -316,7 +353,8 @@ impl Calendar {
         query: &Query,
     ) -> Result<Vec<i64>, Thrown> {
         let mut own = id.map_or_else(Condition::default, |id| Condition::number("_id", id));
-        if let (Some(account), Kind::Calendars | Kind::Events) = (account(env, uri)?, kind) {
+        const OWNED: [Kind; 4] = [Kind::Calendars, Kind::Events, Kind::Colors, Kind::SyncState];
+        if let Some(account) = account(env, uri)?.filter(|_| OWNED.contains(&kind)) {
             let both = "account_name = ? AND account_type = ?";
             own.sql = if own.sql.is_empty() { both.into() } else { format!("{} AND {both}", own.sql) };
             own.values = vec![Value::from(account.name.as_str()), Value::from(account.kind.as_str())];
@@ -339,13 +377,23 @@ impl Calendar {
             _ => return Ok(()),
         };
         let Some(index) = text_of(row, number).filter(|i| !i.is_empty()) else { return Ok(()) };
-        let sql = "SELECT k.color FROM colors k WHERE k.color_type = ? AND k.color_index = ? AND EXISTS (SELECT 1 FROM \
-                   calendars c WHERE c._id = ? AND c.account_name = k.account_name AND c.account_type = k.account_type)";
-        let values =
-            [Value::Int(of_type), Value::from(index.as_str()), calendar.map_or(Value::Null, Value::Int)];
+        // A new calendar names its account itself.
+        let sql = "SELECT k.color FROM colors k WHERE k.color_type = ?1 AND k.color_index = ?2 AND (k.account_name = ?4 AND \
+                   k.account_type = ?5 OR EXISTS (SELECT 1 FROM calendars c WHERE c._id = ?3 AND c.account_name = \
+                   k.account_name AND c.account_type = k.account_type))";
+        let own = |name| {
+            let text = text_of(row, name).filter(|_| calendar.is_none());
+            text.map_or(Value::Null, |text| Value::from(text.as_str()))
+        };
+        let values = [
+            Value::Int(of_type),
+            Value::from(index.as_str()),
+            calendar.map_or(Value::Null, Value::Int),
+            own("account_name"),
+            own("account_type"),
+        ];
         match self.sql(env, sql, &values)?.first() {
             Some(found) => set(row, color, found[0].clone()),
-            None if kind == Kind::Calendars && calendar.is_none() => {}
             None => {
                 return Err(
                     env.throw_argument(&format!("Color with type {of_type} and index {index} not found"))
@@ -355,9 +403,19 @@ impl Calendar {
         Ok(())
     }
 
+    /// The calendars of an account go when the account does.
+    pub(super) fn forget_account(self: &Arc<Self>, env: &Env, name: &str, kind: &str) -> Result<(), Thrown> {
+        let own = [Value::from(name), Value::from(kind)];
+        for table in ["calendars", "colors", "sync_state"] {
+            let sql = format!("DELETE FROM {table} WHERE account_name = ? AND account_type = ?");
+            self.sql(env, &sql, &own)?;
+        }
+        self.changed(env)
+    }
+
     /// The answer of the owner of a calendar is the one of the event.
     fn note_own_answer(&self, env: &Env, event: i64) -> Result<(), Thrown> {
-        let sql = "UPDATE events SET hasAttendeeData = 1, selfAttendeeStatus = coalesce((SELECT a.attendeeStatus FROM attendees \
+        let sql = "UPDATE events SET selfAttendeeStatus = coalesce((SELECT a.attendeeStatus FROM attendees \
                    a, calendars c WHERE a.event_id = events._id AND c._id = events.calendar_id AND a.attendeeEmail = \
                    c.ownerAccount COLLATE NOCASE LIMIT 1), selfAttendeeStatus) WHERE _id = ?";
         self.sql(env, sql, &[Value::Int(event)]).map(drop)
@@ -365,8 +423,15 @@ impl Calendar {
 
     fn add(&self, env: &Env, kind: Kind, mut row: Row, account: Option<&Account>) -> Result<i64, Thrown> {
         match (kind, account) {
-            (Kind::Colors, None) => return Err(env.throw_argument("Only sync adapters may write to colors")),
-            (Kind::Calendars | Kind::Colors, Some(account)) => {
+            (Kind::Colors, Some(account)) => return self.add_color(env, row, account),
+            (Kind::SyncState, Some(account)) => {
+                let own = [Value::from(account.name.as_str()), Value::from(account.kind.as_str())];
+                self.sql(env, "DELETE FROM sync_state WHERE account_name = ? AND account_type = ?", &own)?;
+                let [name, kind] = own;
+                set(&mut row, "account_name", name);
+                set(&mut row, "account_type", kind);
+            }
+            (Kind::Calendars, Some(account)) => {
                 for (column, value) in [("account_name", &account.name), ("account_type", &account.kind)] {
                     if text_of(&row, column).is_none() {
                         set(&mut row, column, Value::from(value.as_str()));
@@ -393,12 +458,77 @@ impl Calendar {
             _ => {}
         }
         let id = self.store.insert(env, kind.table(), &row)?;
-        if kind == Kind::Attendees
-            && let Some(event) = text_of(&row, "event_id").and_then(|id| id.parse().ok())
-        {
-            self.note_own_answer(env, event)?;
+        if kind.is_of_event() {
+            self.note_event(env, kind, id, account.is_some())?;
         }
         Ok(id)
+    }
+
+    /// The event of a row hears that something about it has changed.
+    fn note_event(&self, env: &Env, kind: Kind, id: i64, with_account: bool) -> Result<(), Thrown> {
+        let sql = format!("SELECT event_id FROM {} WHERE _id = ?", kind.table());
+        let rows = self.sql(env, &sql, &[Value::Int(id)])?;
+        let Some(event) = rows.first().map(|row| row[0].to_int()) else { return Ok(()) };
+        if kind == Kind::Attendees {
+            self.note_own_answer(env, event)?;
+        }
+        if with_account { Ok(()) } else { self.note_change(env, "events", event) }
+    }
+
+    /// Adds a color that an account offers for its calendars or events, each one once.
+    fn add_color(&self, env: &Env, mut row: Row, account: &Account) -> Result<i64, Thrown> {
+        let given = |name: &str| text_of(&row, name).filter(|text| !text.is_empty());
+        let Some(index) = given("color_index") else {
+            return Err(env.throw_argument("COLOR_INDEX must be non empty for new colors"));
+        };
+        let (Some(kind), Some(_)) = (given("color_type"), given("color")) else {
+            return Err(env.throw_argument("New colors must contain COLOR_TYPE and COLOR"));
+        };
+        let own = [&account.name, &account.kind, &kind, &index].map(|text| Value::from(text.as_str()));
+        let sql = "SELECT 1 FROM colors WHERE account_name = ? AND account_type = ? AND color_type = CAST(? AS INTEGER) AND \
+                   color_index = ?";
+        if !self.sql(env, sql, &own)?.is_empty() {
+            let text =
+                format!("color type {kind} and index {index} already exists for account and type provided");
+            return Err(env.throw_argument(&text));
+        }
+        let [name, of, ..] = own;
+        set(&mut row, "account_name", name);
+        set(&mut row, "account_type", of);
+        self.store.insert(env, "colors", &row)
+    }
+
+    /// Changes a color, and all calendars and events that have it by its number.
+    fn change_color(&self, env: &Env, id: i64, row: &Row) -> Result<(), Thrown> {
+        if row.iter().any(|(name, _)| name != "color" && name != "data") {
+            let text = "You may only change the COLOR and DATA columns for an existing Colors entry.";
+            return Err(env.throw("java/lang/UnsupportedOperationException", text));
+        }
+        self.store.update(env, "colors", id, row)?;
+        for sql in [
+            "UPDATE calendars SET calendar_color = (SELECT color FROM colors WHERE _id = ?1) WHERE EXISTS (SELECT 1 FROM \
+             colors k WHERE k._id = ?1 AND k.color_type = 0 AND k.color_index = calendars.calendar_color_index AND \
+             k.account_name = calendars.account_name AND k.account_type = calendars.account_type)",
+            "UPDATE events SET eventColor = (SELECT color FROM colors WHERE _id = ?1) WHERE EXISTS (SELECT 1 FROM colors k, \
+             calendars c WHERE k._id = ?1 AND k.color_type = 1 AND k.color_index = events.eventColor_index AND c._id = \
+             events.calendar_id AND k.account_name = c.account_name AND k.account_type = c.account_type)",
+        ] {
+            self.sql(env, sql, &[Value::Int(id)])?;
+        }
+        Ok(())
+    }
+
+    /// Refuses to delete a color that a calendar or an event has.
+    fn check_free_color(&self, env: &Env, id: i64) -> Result<(), Thrown> {
+        let sql = "SELECT k.color_type, k.color_index FROM colors k JOIN calendars c ON c.account_name = k.account_name AND \
+                   c.account_type = k.account_type WHERE k._id = ? AND CASE k.color_type WHEN 0 THEN c.calendar_color_index = \
+                   k.color_index ELSE EXISTS (SELECT 1 FROM events e WHERE e.calendar_id = c._id AND e.eventColor_index = \
+                   k.color_index) END LIMIT 1";
+        let rows = self.sql(env, sql, &[Value::Int(id)])?;
+        let Some(row) = rows.first() else { return Ok(()) };
+        let (kind, index) = (row[0].to_int(), row[1].to_text().text().into_owned());
+        let text = format!("Cannot delete color with type {kind} and index {index}, which is in use");
+        Err(env.throw("java/lang/UnsupportedOperationException", &text))
     }
 }
 
@@ -414,6 +544,11 @@ impl Provider for Shown {
         let own = &self.0;
         match target(uri).ok_or_else(|| Calendar::unknown(env, uri))? {
             Target::Rows(kind, id) => {
+                if kind == Kind::Settings {
+                    let sql = "UPDATE properties SET value = ? WHERE key = 'timezoneInstances' AND EXISTS (SELECT 1 FROM \
+                               properties WHERE key = 'timezoneType' AND value <> 'home')";
+                    own.sql(env, sql, &[Value::from(device_zone(env)?.as_str())])?;
+                }
                 let condition = id.map_or_else(Condition::default, |id| Condition::number("_id", id));
                 let order = match (kind, id) {
                     (Kind::Alerts, None) => "begin ASC, title ASC",
@@ -426,8 +561,7 @@ impl Provider for Shown {
                 own.query_instances(env, (from, to, by_day), text.as_deref(), query)
             }
             Target::BusyDays { from, to } => own.query_days(env, from, to, query),
-            Target::Nothing => super::table(env, query, &["_id"], []),
-            Target::Exception(_) => Err(Calendar::unknown(env, uri)),
+            Target::Exception(_) | Target::Changed(_) => Err(Calendar::unknown(env, uri)),
         }
     }
 
@@ -440,8 +574,7 @@ impl Provider for Shown {
             Target::Rows(kind, id) => format!("vnd.android.cursor.{}/{}", one(id), kind.table()),
             Target::Instances { .. } => "vnd.android.cursor.dir/event-instance".into(),
             Target::BusyDays { .. } => "vnd.android.cursor.dir/event-days".into(),
-            Target::Exception(_) => "vnd.android.cursor.item/event".into(),
-            Target::Nothing => return Ok(None),
+            Target::Exception(_) | Target::Changed(_) => "vnd.android.cursor.item/event".into(),
         }))
     }
 
@@ -456,7 +589,12 @@ impl Provider for Shown {
                 }
                 own.add(env, kind, row, account.as_ref())?
             }
-            Target::Exception(event) => own.add_exception(env, event, row)?,
+            Target::Exception(event) => {
+                if account.is_none() {
+                    check_columns(env, Kind::Events, &row)?;
+                }
+                own.add_exception(env, event, row, account.is_some())?
+            }
             _ => return Err(Calendar::unknown(env, uri)),
         };
         if id == 0 {
@@ -464,6 +602,10 @@ impl Provider for Shown {
         }
         own.changed(env)?;
         Uri::object(env, &format!("content://{AUTHORITY}/{}/{id}", uri.path.join("/")))
+    }
+
+    fn together(&self, env: &Env, changes: &mut dyn FnMut() -> Result<Ref, Thrown>) -> Result<Ref, Thrown> {
+        self.0.store.change(env, changes, |_| Ok(()))
     }
 
     fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {
@@ -482,15 +624,23 @@ impl Provider for Shown {
                     own.change_event(env, *id, row, with_account)?;
                     continue;
                 }
-                Kind::Calendars => own.resolve_color(env, kind, &mut row, Some(*id))?,
+                Kind::Colors => {
+                    own.change_color(env, *id, &row)?;
+                    continue;
+                }
+                Kind::Calendars => {
+                    own.resolve_color(env, kind, &mut row, Some(*id))?;
+                    if with_account {
+                        forget_mutators(&mut row);
+                    }
+                }
                 _ => {}
             }
             own.store.update(env, kind.table(), *id, &row)?;
-            if kind == Kind::Attendees {
-                let sql = "SELECT event_id FROM attendees WHERE _id = ?";
-                if let Some(event) = own.sql(env, sql, &[Value::Int(*id)])?.first() {
-                    own.note_own_answer(env, event[0].to_int())?;
-                }
+            if kind.is_of_event() {
+                own.note_event(env, kind, *id, with_account)?;
+            } else if kind == Kind::Calendars && !with_account {
+                own.note_change(env, kind.table(), *id)?;
             }
         }
         if !chosen.is_empty() {
@@ -501,15 +651,27 @@ impl Provider for Shown {
 
     fn delete(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
         let own = &self.0;
-        let Some(Target::Rows(kind, id)) = target(uri) else { return Err(Calendar::unknown(env, uri)) };
+        let (kind, id) = match target(uri) {
+            Some(Target::Rows(kind, id)) => (kind, id),
+            Some(Target::Changed(id)) => (Kind::Events, Some(id)),
+            _ => return Err(Calendar::unknown(env, uri)),
+        };
+        let with_account = account(env, uri)?.is_some();
+        if !with_account {
+            check_columns(env, kind, &Row::new())?;
+        }
         let chosen = own.chosen(env, kind, id, uri, query)?;
         for id in &chosen {
-            let id = [Value::Int(*id)];
-            if kind == Kind::Events {
-                // Changed repetitions go with their event.
-                own.sql(env, "DELETE FROM events WHERE original_id = ?", &id)?;
+            match kind {
+                Kind::Events => {
+                    own.delete_event(env, *id, with_account)?;
+                    continue;
+                }
+                Kind::Colors => own.check_free_color(env, *id)?,
+                _ if kind.is_of_event() => own.note_event(env, kind, *id, with_account)?,
+                _ => {}
             }
-            own.sql(env, &format!("DELETE FROM {} WHERE _id = ?", kind.table()), &id)?;
+            own.sql(env, &format!("DELETE FROM {} WHERE _id = ?", kind.table()), &[Value::Int(*id)])?;
         }
         if !chosen.is_empty() {
             own.changed(env)?;
@@ -532,6 +694,8 @@ mod tests {
         let search = Target::Instances { from: 5, to: 9, by_day: true, text: Some("a b".into()) };
         assert_eq!(of("instances/searchbyday/5/9/a%20b"), Some(search));
         assert_eq!(of("exception/7"), Some(Target::Exception(7)));
+        assert_eq!(of("exception/7/9"), Some(Target::Changed(9)));
+        assert_eq!(of("syncstate/2"), Some(Target::Rows(Kind::SyncState, Some(2))));
         assert!(of("events/x").is_none() && of("").is_none() && of("moon").is_none());
     }
 
@@ -559,6 +723,11 @@ mod tests {
             [["5", "9", "Lunch", "My calendar"]]
         );
         assert_eq!(ask("SELECT minutes, title FROM all_reminders"), [["10", "Lunch"]]);
+        ask("UPDATE events SET organizer = 'Phone'");
+        assert_eq!(ask("SELECT isOrganizer, eventColor FROM all_events"), [["1", ""]]);
+        ask("INSERT INTO events (calendar_id, original_id) VALUES (1, 1)");
+        ask("UPDATE events SET _sync_id = 'a' WHERE _id = 1");
+        assert_eq!(ask("SELECT original_sync_id FROM events WHERE _id = 2"), [["a"]]);
         ask("DELETE FROM calendars");
         assert!(ask("SELECT * FROM reminders").is_empty() && ask("SELECT * FROM all_events").is_empty());
     }

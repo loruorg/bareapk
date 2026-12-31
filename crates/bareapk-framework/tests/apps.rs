@@ -115,6 +115,8 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
         out.lines.push(format!("missing: the end of native objects {:?}", &kinds[..kinds.len().min(5)]));
     }
     drop(engine);
+    // The next run has the same folder, and must not find what this one still writes.
+    bareapk_os::wait_for_saves(PATIENCE);
     // Files that the app still holds open stay on some systems. The folder is in the temporary one.
     let _ = std::fs::remove_dir_all(&profile);
     out

@@ -1,6 +1,7 @@
 //! `IClipboard`: one clip, which the controller can read and write too.
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
@@ -9,6 +10,9 @@ use parking_lot::Mutex;
 use super::Context;
 use crate::java;
 use crate::session::session;
+
+/// `ClipDescription.CLASSIFICATION_NOT_PERFORMED`.
+const CLASSIFICATION_NOT_PERFORMED: i32 = 2;
 
 #[derive(Default)]
 pub(crate) struct Clipboard {
@@ -27,7 +31,17 @@ impl Clipboard {
         clip.map_or(Ref::NULL, |c| c.get(env))
     }
 
+    /// Keeps a clip of its own, so the app can go on to use its object.
     fn set(&self, env: &Env, clip: Ref) -> Result<(), Thrown> {
+        let clip = java::copy(env, clip)?;
+        if !clip.is_null() {
+            let text = "()Landroid/content/ClipDescription;";
+            let description: Ref = env.call(clip, "getDescription", text, ())?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
+            env.set_field(description, "mTimeStamp", now)?;
+            // Nothing here looks for addresses and dates in the text. Without this, apps wait for the end of that search.
+            java::set_known(env, description, "mClassificationStatus", CLASSIFICATION_NOT_PERFORMED)?;
+        }
         *self.clip.lock() = (!clip.is_null()).then(|| Arc::new(env.global(clip)));
         let listeners = self.listeners.lock().clone();
         for listener in listeners {
@@ -47,10 +61,17 @@ impl Clipboard {
         self.copy(env, Ref::NULL)
     }
 
+    /// The clip for an app, which can change its object.
+    fn given(&self, env: &Env) -> Result<Ref, Thrown> {
+        java::copy(env, self.clip(env))
+    }
+
     fn description(&self, env: &Env) -> Result<Ref, Thrown> {
         match self.clip(env) {
             Ref::NULL => Ok(Ref::NULL),
-            clip => env.call(clip, "getDescription", "()Landroid/content/ClipDescription;", ()),
+            clip => {
+                java::copy(env, env.call(clip, "getDescription", "()Landroid/content/ClipDescription;", ())?)
+            }
         }
     }
 
@@ -88,7 +109,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type C = Arc<Clipboard>;
     context
         .service(of(env.vm()))
-        .method("getPrimaryClip", |c: &C, env: &Env| c.clip(env))
+        .method("getPrimaryClip", |c: &C, env: &Env| c.given(env))
         .method("getPrimaryClipDescription", |c: &C, env: &Env| c.description(env))
         .method("hasPrimaryClip", |c: &C, env: &Env| !c.clip(env).is_null())
         .method("hasClipboardText", |c: &C, env: &Env| c.has_text(env))

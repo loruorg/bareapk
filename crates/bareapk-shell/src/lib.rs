@@ -13,6 +13,7 @@ mod options;
 mod parse;
 mod pattern;
 mod run;
+mod tasks;
 mod terminal;
 mod test;
 mod time;
@@ -24,10 +25,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bareapk_os::{Actor, Fd, Os, act_as};
 use parking_lot::Mutex;
 
-pub use device::{ActivityState, App, Content, Device, Executable, Report, Row, Tests};
+pub use device::{ActivityState, App, Content, Device, Executable, Film, FilmSize, Report, Row, Tests};
 use io::{Input, Io, Output, Stop};
 use run::Env;
 pub use run::is_command;
+pub use tasks::Tasks;
 
 /// Who runs a command.
 #[derive(Clone, Debug, PartialEq, Eq)]

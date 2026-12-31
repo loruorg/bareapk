@@ -17,6 +17,7 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
 use super::accessibility;
+use super::app_ops::app_ops;
 use super::package::{info, providers_of};
 use super::provider;
 use crate::instrument;
@@ -91,6 +92,7 @@ impl ActivityManager {
     }
 
     fn fill_bind_data(&self, env: &Env, data: Ref) -> Result<(), Thrown> {
+        crate::services::effects::start(env, &self.session);
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
         env.set_field(data, "appInfo", info::application(env, &self.session.first_package(), 0)?)?;
@@ -166,17 +168,32 @@ impl ActivityManager {
         code: i32,
         data: Option<String>,
         extras: Ref,
-        _permissions: Ref,
-        _excluded: Ref,
+        permissions: Ref,
+        excluded: Ref,
         _excluded_packages: Ref,
         _operation: i32,
-        _options: Ref,
+        options: Ref,
         ordered: bool,
         sticky: bool,
     ) -> Result<i32, Thrown> {
+        broadcasts::check_sender(env, &self.session, intent, sticky)?;
         let extras = extras.non_null().map(|e| Arc::new(env.global(e)));
         let outcome = Outcome { code, data, extras };
-        broadcasts(env).send(env, intent, broadcasts::Options { mime, result_to, outcome, ordered, sticky })
+        let mut permissions = java::strings(env, permissions)?;
+        let mut excluded = java::strings(env, excluded)?;
+        if !options.is_null() {
+            let more = |name: &str| {
+                let name = env.new_string(&format!("android:broadcast.{name}"))?;
+                let types = "(Ljava/lang/String;)[Ljava/lang/String;";
+                java::strings(env, env.call(options, "getStringArray", types, (name,))?)
+            };
+            permissions.extend(more("requireAllOfPermissions")?);
+            excluded.extend(more("requireNoneOfPermissions")?);
+        }
+        let from = broadcasts::Sender::App;
+        let options =
+            broadcasts::Options { mime, result_to, outcome, ordered, sticky, permissions, excluded, from };
+        broadcasts(env).send(env, intent, options)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -189,8 +206,28 @@ impl ActivityManager {
         _id: Ref,
         receiver: Ref,
         filter: Ref,
+        permission: Option<String>,
+        user: i32,
+        flags: i32,
     ) -> Result<Ref, Thrown> {
-        broadcasts(env).register(env, receiver, filter)
+        crate::services::policy::check_user(env, &self.session, user)?;
+        broadcasts(env).register(env, receiver, filter, broadcasts::Wish { permission, flags })
+    }
+
+    /// If a user has the right to an address because somebody gave it. That an address is the app's own does not count.
+    fn check_address(&self, env: &Env, address: Ref, _pid: i32, uid: i32) -> Result<i32, Thrown> {
+        let text = java::string(env, address)?.unwrap_or_default();
+        let own = env.vm().os().getuid() as i32;
+        Ok(if uid == 0 || uid == own && provider::is_granted(env, &text) { GRANTED } else { DENIED })
+    }
+
+    fn check_addresses(&self, env: &Env, all: Ref, pid: i32, uid: i32) -> Result<Ref, Thrown> {
+        let mut out = Vec::new();
+        java::for_each(env, all, |address| {
+            out.push(self.check_address(env, address, pid, uid)?);
+            Ok(())
+        })?;
+        env.new_array_from(&out)
     }
 
     fn finish_receiver(
@@ -249,8 +286,27 @@ impl ActivityManager {
         id: i32,
         notification: Ref,
         flags: i32,
+        kind: i32,
     ) -> Result<(), Thrown> {
-        services(env).set_foreground(env, token, id, notification, flags)
+        services(env).set_foreground(env, token, id, notification, flags, kind)
+    }
+
+    /// The app begins again as on the day of its installation. As on a phone, that ends its process.
+    fn clear_data(&self, env: &Env, package: String) -> Result<bool, Thrown> {
+        if package != self.session.app.package() {
+            let text = format!("no permission to clear the data of {package}");
+            return Err(env.throw("java/lang/SecurityException", &text));
+        }
+        self.session.app.forget_permissions();
+        // All threads of the app stop for it, also the one that asks.
+        let (session, vm) = (self.session.clone(), env.vm().clone());
+        let work = move || {
+            if let Err(error) = session.erase(&vm) {
+                let text = format!("cannot clear the data: {}", error.message());
+                session.log_error("ActivityManager", &text);
+            }
+        };
+        Ok(std::thread::Builder::new().name("clear data".into()).spawn(work).is_ok())
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -347,6 +403,11 @@ impl ActivityManager {
     }
 }
 
+/// `ActivityManager.PROCESS_STATE_TOP` for the only process of the device, and `PROCESS_STATE_NONEXISTENT`.
+fn state_of(is_own: bool) -> i32 {
+    if is_own { 2 } else { 20 }
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = ActivityManager;
     let value = M { session: context.session.clone(), stack: stack(env) };
@@ -358,9 +419,15 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("publishContentProviders", |_: &M, _: &Env| {})
         .method("removeContentProvider", |_: &M, _: &Env| {})
         .method("refContentProvider", |_: &M, _: &Env| true)
+        // The app asks this when it finds no provider for an address, and waits many seconds for the answer.
+        .method("getMimeTypeFilterAsync", |_: &M, env: &Env, _: Ref, _: i32, callback: Ref| {
+            let out = env.new_object("android/os/Bundle", "()V", ())?;
+            env.call::<()>(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
+        })
         .method("checkPermission", M::check_permission)
         // All addresses that an app can name are its own or were chosen by a person.
-        .method("checkUriPermission", |_: &M, _: &Env| GRANTED)
+        .method("checkUriPermission", M::check_address)
+        .method("checkUriPermissions", M::check_addresses)
         .method("grantUriPermission", |_: &M, _: &Env| {})
         .method("revokeUriPermission", |_: &M, _: &Env| {})
         .method("handleApplicationCrash", M::crash)
@@ -372,10 +439,19 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             instrument::finish(env, &m.session, code, results)
         })
         .method("getMyMemoryState", M::memory_state)
+        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| {
+            state_of(uid == env.vm().os().getuid() as i32)
+        })
+        .method("getPackageProcessState", |m: &M, _: &Env, package: String| {
+            state_of(m.session.package(&package).is_some())
+        })
+        .method("registerUidObserver", |_: &M, _: &Env| {})
+        .method("unregisterUidObserver", |_: &M, _: &Env| {})
         .method("getRunningAppProcesses", M::processes)
         .method("getMemoryInfo", M::memory_info)
         .method("getProcessMemoryInfo", M::process_memory)
         // The app is in front, and no other one runs.
+        .method("isBackgroundRestricted", |_: &M, env: &Env| app_ops(env).is_restricted(env))
         .method("killBackgroundProcesses", |_: &M, _: &Env| {})
         .method("getConfiguration", M::configuration)
         .method("getCurrentUser", M::user)
@@ -389,6 +465,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerReceiverWithFeature", M::register_receiver)
         .method("unregisterReceiver", |_: &M, env: &Env, receiver: Ref| {
             broadcasts(env).unregister(env, receiver)
+        })
+        .method("unbroadcastIntent", |m: &M, env: &Env, _thread: Ref, intent: Ref| {
+            broadcasts::check_sticky(env, &m.session, "unbroadcastIntent() from")?;
+            broadcasts(env).forget_sticky(env, intent)
         })
         .method("finishReceiver", M::finish_receiver)
         .method("startService", M::start_service)
@@ -420,11 +500,28 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isIntentSenderAnActivity", |_: &M, env: &Env, sender: Ref| {
             senders(env).is_activity(env, sender)
         })
-        .method("registerIntentSenderCancelListenerEx", |_: &M, _: &Env| true)
+        .method("isIntentSenderTargetedToPackage", |_: &M, env: &Env, sender: Ref| {
+            senders(env).has_target(env, sender)
+        })
+        .method("registerIntentSenderCancelListenerEx", |_: &M, env: &Env, sender: Ref, end: Ref| {
+            senders(env).watch(env, sender, end)
+        })
+        .method("unregisterIntentSenderCancelListener", |_: &M, env: &Env, sender: Ref, end: Ref| {
+            senders(env).unwatch(env, sender, end)
+        })
         .method("getMemoryTrimLevel", |_: &M, _: &Env| 0)
-        .method("isBackgroundRestricted", |_: &M, _: &Env| false)
         .method("setRenderThread", |_: &M, _: &Env| {})
+        .method("addPackageDependency", |_: &M, _: &Env| {})
+        .method("closeSystemDialogs", |_: &M, _: &Env| {})
+        // It hears of intents of other programs, which cannot send any here.
+        .method("registerStrictModeCallback", |_: &M, _: &Env| {})
         .method("setProcessImportant", |_: &M, _: &Env| {})
+        .method("clearApplicationUserData", M::clear_data)
+        .method("getForegroundServiceType", |_: &M, env: &Env, _name: Ref, token: Ref| {
+            services(env).foreground_kind(env, token)
+        })
+        .method("setProcessStateSummary", |_: &M, _: &Env| {})
+        .method("setActivityLocusContext", |_: &M, _: &Env| {})
         .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
         .method("getLaunchedFromPackage", |m: &M, _: &Env| m.session.app.package().to_owned())
         .build(env)

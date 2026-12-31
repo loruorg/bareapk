@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use bareapk_apk::manifest::attr;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -17,6 +18,8 @@ const STATE_TOP: i32 = 2;
 const STOP_FOREGROUND_REMOVE: i32 = 1;
 /// `Service.STOP_FOREGROUND_DETACH`: the notification is no matter of the service any more.
 const STOP_FOREGROUND_DETACH: i32 = 2;
+/// `ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST`.
+const FROM_MANIFEST: i32 = -1;
 
 struct Connection {
     /// `IServiceConnection`.
@@ -53,6 +56,8 @@ struct Running {
     last_start: i32,
     /// ID of its notification.
     foreground: Option<i32>,
+    /// `ServiceInfo.FOREGROUND_SERVICE_TYPE_*` of its work in the foreground.
+    foreground_kind: i32,
     /// ID of the notification that it left when it went to the background. It goes together with the service.
     left: Option<i32>,
     bindings: Vec<Binding>,
@@ -121,6 +126,7 @@ impl Services {
             started: false,
             last_start: 0,
             foreground: None,
+            foreground_kind: 0,
             left: None,
             bindings: Vec::new(),
         });
@@ -406,6 +412,7 @@ impl Services {
         id: i32,
         object: Ref,
         flags: i32,
+        kind: i32,
     ) -> Result<(), Thrown> {
         let Some(class) = self.class_of_token(env, token) else { return Ok(()) };
         if id != 0 && object.is_null() {
@@ -415,6 +422,7 @@ impl Services {
         let (old, left) = self
             .with(&class, |s| {
                 let old = std::mem::replace(&mut s.foreground, new);
+                s.foreground_kind = if new.is_some() { kind } else { 0 };
                 let stays = new.is_none() && flags & (STOP_FOREGROUND_REMOVE | STOP_FOREGROUND_DETACH) == 0;
                 let left = if stays { old.or(s.left) } else { None };
                 (old, std::mem::replace(&mut s.left, left).filter(|_| old.is_none()))
@@ -431,6 +439,18 @@ impl Services {
             Some(old) => notification::let_go(env, old, new.is_some() || flags & STOP_FOREGROUND_REMOVE != 0),
             None => Ok(()),
         }
+    }
+
+    /// What a service in the foreground does. Without a word of the service it is what the manifest says.
+    pub fn foreground_kind(&self, env: &Env, token: Ref) -> i32 {
+        let Some(class) = self.class_of_token(env, token) else { return 0 };
+        let kind = self.with(&class, |s| s.foreground_kind).unwrap_or(0);
+        if kind != FROM_MANIFEST {
+            return kind;
+        }
+        let app = crate::session::session(env).app.clone();
+        let service = app.manifest.components().find(|c| c.name == class);
+        service.and_then(|c| c.attributes.int(attr::FOREGROUND_SERVICE_TYPE)).unwrap_or(0)
     }
 
     /// `ActivityManager.RunningServiceInfo` for each service.

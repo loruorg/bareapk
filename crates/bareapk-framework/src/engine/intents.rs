@@ -143,7 +143,8 @@ impl Runtime {
                 }
                 IntentKind::Service => Ok(!services::services(env).start(env, object, None)?.is_null()),
                 IntentKind::Broadcast => {
-                    let options = broadcasts::Options::default();
+                    let from = broadcasts::Sender::Tool;
+                    let options = broadcasts::Options { from, ..broadcasts::Options::default() };
                     broadcasts::broadcasts(env).send(env, object, options).map(|_| true)
                 }
             }
