@@ -53,6 +53,18 @@ fn views_and_input() {
 }
 
 #[test]
+fn a_tap_waits_for_a_line_that_moves() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    app.press(Key::MENU).unwrap();
+    app.wait_for("text=Line", SECOND).unwrap().tap().unwrap();
+    assert!(app.find("text=Line").unwrap().is_none(), "the tap went to the place of another line");
+    app.press(Key::MENU).unwrap();
+    let first = app.wait_for("text=Line", Duration::ZERO).unwrap();
+    assert_eq!(first.bounds.top, 420, "without time it is taken where it is");
+}
+
+#[test]
 fn screens() {
     let fixture = Fixture::new();
     let app = fixture.start();
