@@ -164,6 +164,15 @@ const SPLIT: [(&str, i32, &[&str]); 16] = [
     ("WRITE_EXTERNAL_STORAGE", 33, &["READ_MEDIA_AUDIO", "READ_MEDIA_VIDEO", "READ_MEDIA_IMAGES"]),
 ];
 
+/// Each permission that brings another one: its name, the first target that gets nothing, and the other name.
+pub(crate) fn splits() -> impl Iterator<Item = (String, i32, String)> {
+    SPLIT.iter().flat_map(|(name, before, all)| {
+        // `CUR_DEVELOPMENT` and above mean that the target does not count.
+        let before = if *before == i32::MAX { 10_001 } else { *before };
+        all.iter().map(move |new| (format!("{PREFIX}{name}"), before, format!("{PREFIX}{new}")))
+    })
+}
+
 /// The permissions that one brings for an app with this target.
 pub(crate) fn brought_by(name: &str, target: i32) -> Vec<String> {
     let Some(name) = name.strip_prefix(PREFIX) else { return Vec::new() };

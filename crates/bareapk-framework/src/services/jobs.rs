@@ -102,12 +102,36 @@ impl Jobs {
         }
     }
 
+    /// Refuses what a phone refuses: a service that everybody could bind, and a job that has to live longer than the app may.
+    fn check(&self, env: &Env, info: Ref, component: Ref) -> Result<(), Thrown> {
+        const BIND: &str = "android.permission.BIND_JOB_SERVICE";
+        const BOOT: &str = "android.permission.RECEIVE_BOOT_COMPLETED";
+        let packages = super::find(env, "package")?;
+        let types = "(Landroid/content/ComponentName;JI)Landroid/content/pm/ServiceInfo;";
+        let service: Ref = env.call(packages, "getServiceInfo", types, (component, 0i64, 0))?;
+        let name = java::string(env, env.call(component, "toString", "()Ljava/lang/String;", ())?)?;
+        let name = name.unwrap_or_default();
+        if service.is_null() {
+            return Err(env.throw_argument(&format!("No such service {name}")));
+        }
+        if java::text_field(env, service, "permission")?.as_deref() != Some(BIND) {
+            let text = format!("Scheduled service {name} does not require {BIND} permission");
+            return Err(env.throw_argument(&text));
+        }
+        if env.call(info, "isPersisted", "()Z", ())? && !self.session.may(BOOT) {
+            let text = format!("Requested job cannot be persisted without holding {BOOT} permission");
+            return Err(env.throw_argument(&text));
+        }
+        Ok(())
+    }
+
     fn schedule(&self, env: &Env, namespace: Option<String>, info: Ref) -> Result<i32, Thrown> {
         let id = int(env, info, "getId")?;
         let component: Ref = env.call(info, "getService", "()Landroid/content/ComponentName;", ())?;
         let Some((_, class)) = super::package::component_name(env, component)? else {
             return Err(env.throw_argument("a job needs a service"));
         };
+        self.check(env, info, component)?;
         // A job with the same number takes the place of the old one, which stops if it runs.
         self.cancel(env, &namespace, id, false)?;
         let number = {

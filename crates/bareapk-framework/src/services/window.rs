@@ -835,12 +835,8 @@ impl Manager {
     }
 
     /// The device has no lock screen, so this only changes the answer of [`Self::exit_keyguard`].
-    fn set_keyguard(&self, env: &Env, off: bool) -> Result<(), Thrown> {
-        if !self.windows.session.may("android.permission.DISABLE_KEYGUARD") {
-            return Err(env.throw("java/lang/SecurityException", "Requires DISABLE_KEYGUARD permission"));
-        }
+    fn set_keyguard(&self, off: bool) {
         self.unlocked.store(off, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Only an app that has switched the lock screen off may leave it for good.
@@ -892,8 +888,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
-        .method("disableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, true))
-        .method("reenableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, false))
+        .method("disableKeyguard", |m: &M, _: &Env| m.set_keyguard(true))
+        .method("reenableKeyguard", |m: &M, _: &Env| m.set_keyguard(false))
         .method("exitKeyguardSecurely", M::exit_keyguard)
         // It never locks, so there is nothing to tell.
         .method("addKeyguardLockedStateListener", |_: &M, _: &Env| {})

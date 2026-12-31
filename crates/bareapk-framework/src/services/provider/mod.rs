@@ -458,7 +458,9 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         _ if messages::AUTHORITIES.contains(&authority) => {
             publish(env, authority, Box::new(messages::Telephony(messages::messages(env)?)))?
         }
-        _ if empty::has(authority) => publish(env, authority, Box::new(empty::Empty))?,
+        _ if empty::has(authority) => {
+            publish(env, authority, Box::new(empty::Empty { has_calls: authority == empty::CALLS }))?
+        }
         _ => return Ok(None),
     };
     let mut all = running.0.lock();

@@ -113,13 +113,23 @@ pub(super) fn need_signature(env: &Env, session: &Session, names: &[String]) -> 
 
 pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type P = Permissions;
-    let list = |_: &P, env: &Env| env.new_object("java/util/ArrayList", "()V", ());
+    /// Which permissions bring others, one line for each pair.
+    fn splits(_: &P, env: &Env) -> Result<Ref, Thrown> {
+        let out = env.new_object("java/util/ArrayList", "()V", ())?;
+        for (name, before, new) in permission::splits() {
+            let brought = java::list(env, &[new], |new| env.new_string(new))?;
+            let types = "(Ljava/lang/String;Ljava/util/List;I)V";
+            let class = "android/content/pm/permission/SplitPermissionInfoParcelable";
+            java::add(env, out, env.new_object(class, types, (env.new_string(&name)?, brought, before))?)?;
+        }
+        Ok(out)
+    }
     context
         .service(Permissions(context.session.clone()))
         .method("getPermissionInfo", P::info)
         .method("grantRuntimePermission", P::grant)
         .method("revokeRuntimePermission", P::revoke)
-        .method("getSplitPermissions", list)
+        .method("getSplitPermissions", splits)
         .method("getPermissionGroupInfo", P::group)
         .method("getAllPermissionGroups", P::groups)
         .method("queryPermissionsByGroup", P::of_group)

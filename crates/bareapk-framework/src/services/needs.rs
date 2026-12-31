@@ -13,29 +13,33 @@ struct Needs {
     interface: &'static str,
     /// Who refuses, at the start of the text.
     who: &'static str,
-    methods: &'static [(&'static str, &'static [&'static str])],
+    /// One of the permissions is enough.
+    methods: &'static [(&'static [&'static str], &'static [&'static str])],
 }
 
-static TABLE: [Needs; 6] = [
+static TABLE: [Needs; 11] = [
     Needs {
         interface: "android/os/IPowerManager",
         who: "",
         methods: &[
-            ("WAKE_LOCK", &["acquireWakeLock", "acquireWakeLockAsync", "acquireWakeLockWithUid"]),
-            ("REBOOT", &["reboot", "shutdown"]),
-            ("DEVICE_POWER", &["goToSleep", "nap", "wakeUp"]),
+            (&["WAKE_LOCK"], &["acquireWakeLock", "acquireWakeLockAsync", "acquireWakeLockWithUid"]),
+            (&["REBOOT"], &["reboot", "shutdown"]),
+            (&["DEVICE_POWER"], &["goToSleep", "nap", "wakeUp"]),
+            (&["POWER_SAVER"], &["setDynamicPowerSaveHint"]),
+            (&["POWER_SAVER", "DEVICE_POWER"], &["setPowerSaveModeEnabled"]),
+            (&["BATTERY_PREDICTION", "DEVICE_POWER"], &["setBatteryDischargePrediction"]),
         ],
     },
     Needs {
         interface: "android/os/IVibratorManagerService",
         who: "vibrate: ",
-        methods: &[("VIBRATE", &["vibrate", "cancelVibrate"])],
+        methods: &[(&["VIBRATE"], &["vibrate", "cancelVibrate"])],
     },
     Needs {
         interface: "android/net/IConnectivityManager",
         who: "ConnectivityService: ",
         methods: &[(
-            "ACCESS_NETWORK_STATE",
+            &["ACCESS_NETWORK_STATE"],
             &[
                 "getActiveLinkProperties",
                 "getActiveNetwork",
@@ -59,7 +63,7 @@ static TABLE: [Needs; 6] = [
         who: "WifiService: ",
         methods: &[
             (
-                "ACCESS_WIFI_STATE",
+                &["ACCESS_WIFI_STATE"],
                 &[
                     "getConfiguredNetworks",
                     "getConnectionInfo",
@@ -69,7 +73,7 @@ static TABLE: [Needs; 6] = [
                 ],
             ),
             (
-                "CHANGE_WIFI_STATE",
+                &["CHANGE_WIFI_STATE"],
                 &[
                     "addNetworkSuggestions",
                     "addOrUpdateNetwork",
@@ -84,19 +88,50 @@ static TABLE: [Needs; 6] = [
                     "startScan",
                 ],
             ),
-            ("CHANGE_WIFI_MULTICAST_STATE", &["acquireMulticastLock", "releaseMulticastLock"]),
-            ("WAKE_LOCK", &["acquireWifiLock", "releaseWifiLock"]),
+            (&["CHANGE_WIFI_MULTICAST_STATE"], &["acquireMulticastLock", "releaseMulticastLock"]),
+            (&["WAKE_LOCK"], &["acquireWifiLock", "releaseWifiLock"]),
         ],
     },
     Needs {
         interface: "android/app/IAlarmManager",
         who: "",
-        methods: &[("SET_TIME", &["setTime"]), ("SET_TIME_ZONE", &["setTimeZone"])],
+        methods: &[(&["SET_TIME"], &["setTime"]), (&["SET_TIME_ZONE"], &["setTimeZone"])],
     },
     Needs {
         interface: "android/app/IWallpaperManager",
         who: "",
-        methods: &[("SET_WALLPAPER", &["clearWallpaper", "setWallpaper"])],
+        methods: &[(&["SET_WALLPAPER"], &["clearWallpaper", "setWallpaper"])],
+    },
+    Needs {
+        interface: "android/app/IActivityManager",
+        who: "Permission Denial: ",
+        methods: &[(&["RESTART_PACKAGES", "KILL_BACKGROUND_PROCESSES"], &["killBackgroundProcesses"])],
+    },
+    Needs {
+        interface: "android/app/IActivityTaskManager",
+        who: "Permission Denial: ",
+        methods: &[(&["REORDER_TASKS"], &["moveTaskToFront"])],
+    },
+    Needs {
+        interface: "android/content/pm/IPackageManager",
+        who: "",
+        methods: &[(
+            &["PACKAGE_VERIFICATION_AGENT"],
+            &["extendVerificationTimeout", "verifyPendingInstall"],
+        )],
+    },
+    Needs {
+        interface: "android/hardware/biometrics/IAuthService",
+        who: "Must have USE_BIOMETRIC permission: ",
+        methods: &[(&["USE_FINGERPRINT", "USE_BIOMETRIC"], &["authenticate", "canAuthenticate"])],
+    },
+    Needs {
+        interface: "android/view/IWindowManager",
+        who: "",
+        methods: &[(
+            &["DISABLE_KEYGUARD"],
+            &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"],
+        )],
     },
 ];
 
@@ -122,16 +157,24 @@ pub(super) fn guard<T: Send + Sync + 'static>(
     let Some(needs) = TABLE.iter().find(|needs| needs.interface == interface) else { return service };
     let session = session.clone();
     service.guard(move |env, method| {
-        let names = |(_, names): &&(&str, &[&str])| names.iter().any(|name| name.as_bytes() == method);
-        let Some((permission, _)) = needs.methods.iter().find(names) else { return Ok(()) };
-        let permission = format!("android.permission.{permission}");
-        if AS_SYSTEM.get() || session.may(&permission) {
-            return Ok(());
+        let names = |(_, names): &&(&[&str], &[&str])| names.iter().any(|name| name.as_bytes() == method);
+        let Some((any, _)) = needs.methods.iter().find(names) else { return Ok(()) };
+        let mut permission = String::new();
+        for name in *any {
+            permission = format!("android.permission.{name}");
+            if AS_SYSTEM.get() || session.may(&permission) {
+                return Ok(());
+            }
         }
         let (who, user) = (needs.who, env.vm().os().getuid());
         let text = format!("{who}Neither user {user} nor current process has {permission}.");
         Err(env.throw("java/lang/SecurityException", &text))
     })
+}
+
+/// If a service works for another one now, not for the app.
+pub(super) fn is_system() -> bool {
+    AS_SYSTEM.get()
 }
 
 /// Refuses an app that has none of these permissions.

@@ -10,7 +10,7 @@ use parking_lot::{Condvar, Mutex};
 use super::Context;
 use super::activity::pending::senders;
 use crate::natives::os::looper;
-use crate::session::Session;
+use crate::session::{Session, session};
 
 /// `AlarmManager.RTC_WAKEUP` and `RTC`: the time of the wall. The other types count from the start of the device.
 const WALL: [i32; 2] = [0, 1];
@@ -212,12 +212,21 @@ fn set(
     _package: Ref,
     kind: i32,
     time: i64,
-    _window: i64,
+    window: i64,
     interval: i64,
     _flags: i32,
     intent: Ref,
     listener: Ref,
 ) -> Result<(), Thrown> {
+    if window == EXACT && !intent.is_null() && !may_be_exact(&session(env)) {
+        let text = format!(
+            "Caller {} needs to hold {} or {} to set exact alarms.",
+            session(env).app.package(),
+            EXACT_PERMISSIONS[0],
+            EXACT_PERMISSIONS[1]
+        );
+        return Err(env.throw("java/lang/SecurityException", &text));
+    }
     // A second alarm for the same work takes the place of the first one.
     remove(alarms, env, intent, listener)?;
     let work = match intent.non_null() {
@@ -229,6 +238,19 @@ fn set(
     Ok(())
 }
 
+/// `AlarmManager.WINDOW_EXACT`.
+const EXACT: i64 = 0;
+const EXACT_PERMISSIONS: [&str; 2] =
+    ["android.permission.SCHEDULE_EXACT_ALARM", "android.permission.USE_EXACT_ALARM"];
+
+/// Since Android 12 an app must ask in its manifest for alarms at an exact time.
+fn may_be_exact(session: &Session) -> bool {
+    const ANDROID_12: u32 = 31;
+    const NEEDS_PERMISSION: i64 = 171_306_433;
+    !session.has_change(NEEDS_PERMISSION, ANDROID_12)
+        || EXACT_PERMISSIONS.iter().any(|name| session.may(name))
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(alarms(env))
@@ -237,8 +259,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("removeAll", |alarms: &A, _: &Env| {
             alarms.list.lock().alarms.retain(|a| matches!(a.work, Work::Call(_)));
         })
-        .method("canScheduleExactAlarms", |_: &A, _: &Env| true)
-        .method("hasScheduleExactAlarm", |_: &A, _: &Env| true)
+        .method("canScheduleExactAlarms", |_: &A, env: &Env| may_be_exact(&session(env)))
+        .method("hasScheduleExactAlarm", |_: &A, env: &Env| session(env).may(EXACT_PERMISSIONS[0]))
         .method("getNextWakeFromIdleTime", |_: &A, _: &Env| i64::MAX)
         .method("getNextAlarmClock", |_: &A, _: &Env| Ref::NULL)
         .method("setTime", |_: &A, _: &Env| false)

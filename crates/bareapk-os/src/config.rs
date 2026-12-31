@@ -68,7 +68,7 @@ pub struct OsConfig {
 }
 
 /// The user of `adb shell`, and its folder.
-const SHELL: u32 = 2000;
+pub const SHELL: u32 = 2000;
 const SHELL_FOLDER: &str = "/data/local/tmp";
 
 impl Default for OsConfig {
@@ -92,6 +92,7 @@ impl Default for OsConfig {
                 folder("/product", 0o755, 0, 0),
                 folder("/system_ext", 0o755, 0, 0),
                 folder("/odm", 0o755, 0, 0),
+                folder("/oem", 0o755, 0, 0),
                 folder("/apex", 0o755, 0, 0),
                 folder("/linkerconfig", 0o755, 0, 0),
                 folder("/mnt", 0o755, 0, SYSTEM),

@@ -12,6 +12,8 @@ use parking_lot::Mutex;
 
 use super::stack::Stack;
 use crate::java;
+use crate::services::needs::is_system;
+use crate::services::package::platform::platform;
 use crate::services::package::{info, matches};
 use crate::services::policy;
 use crate::session::Session;
@@ -174,6 +176,36 @@ struct Door<'a> {
 /// If what an app sends to everybody reaches only parts that are exported.
 pub(crate) fn needs_exported(session: &Session) -> bool {
     session.has_change(ONLY_EXPORTED, ANDROID_14)
+}
+
+/// Refuses what only the system may tell others.
+pub(crate) fn check_sender(env: &Env, session: &Session, intent: Ref, is_sticky: bool) -> Result<(), Thrown> {
+    let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
+    if is_system() {
+        return Ok(());
+    }
+    let is_protected = (action.starts_with("android.") || action.starts_with("com.android."))
+        && platform(env).is_some_and(|platform| platform.manifest.protected_broadcasts.contains(&action));
+    if is_protected {
+        let os = env.vm().os();
+        let (pid, uid) = (os.getpid(), os.getuid());
+        let text = format!(
+            "Permission Denial: not allowed to send broadcast {action} from pid={pid}, uid={uid}"
+        );
+        return Err(env.throw("java/lang/SecurityException", &text));
+    }
+    if is_sticky { check_sticky(env, session, "broadcastIntent() requesting a sticky broadcast from") } else { Ok(()) }
+}
+
+pub(crate) fn check_sticky(env: &Env, session: &Session, what: &str) -> Result<(), Thrown> {
+    const STICKY: &str = "android.permission.BROADCAST_STICKY";
+    if is_system() || session.may(STICKY) {
+        return Ok(());
+    }
+    let os = env.vm().os();
+    let (pid, uid) = (os.getpid(), os.getuid());
+    let text = format!("Permission Denial: {what} pid={pid}, uid={uid} requires {STICKY}");
+    Err(env.throw("java/lang/SecurityException", &text))
 }
 
 /// If a filter hears only the system. All its broadcasts have such names.

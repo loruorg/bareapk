@@ -175,6 +175,7 @@ impl ActivityManager {
         ordered: bool,
         sticky: bool,
     ) -> Result<i32, Thrown> {
+        broadcasts::check_sender(env, &self.session, intent, sticky)?;
         let extras = extras.non_null().map(|e| Arc::new(env.global(e)));
         let outcome = Outcome { code, data, extras };
         let mut permissions = java::strings(env, permissions)?;
@@ -429,7 +430,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("unregisterReceiver", |_: &M, env: &Env, receiver: Ref| {
             broadcasts(env).unregister(env, receiver)
         })
-        .method("unbroadcastIntent", |_: &M, env: &Env, _thread: Ref, intent: Ref| {
+        .method("unbroadcastIntent", |m: &M, env: &Env, _thread: Ref, intent: Ref| {
+            broadcasts::check_sticky(env, &m.session, "unbroadcastIntent() from")?;
             broadcasts(env).forget_sticky(env, intent)
         })
         .method("finishReceiver", M::finish_receiver)

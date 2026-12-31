@@ -178,6 +178,8 @@ impl Place {
 }
 
 const MAX_LINKS: usize = 40;
+/// Folders that each phone mounts without the right to write.
+const SYSTEM_PARTS: [&str; 7] = ["/apex", "/odm", "/oem", "/product", "/system", "/system_ext", "/vendor"];
 
 impl Os {
     fn place(&self, mounts: &[MountPoint], path: &str) -> Result<(Arc<dyn FileSystem>, String)> {
@@ -712,8 +714,14 @@ impl Os {
     pub fn statfs(&self, path: impl AsRef<[u8]>) -> Result<StatFs> {
         let place = self.walk_at(AT_FDCWD, &names::from_bytes(path.as_ref()), true)?;
         self.stat_place(&place)?;
-        let own = place.fs.statfs()?;
-        Ok(if own.blocks == 0 { self.disk_around(&place.path).unwrap_or(own) } else { own })
+        let mut own = place.fs.statfs()?;
+        if own.blocks > 0 {
+            return Ok(own);
+        }
+        // Nobody writes to the parts of a system image.
+        let path = place.guest_path();
+        own.flags |= u64::from(SYSTEM_PARTS.iter().any(|part| below(&path, part).is_some()));
+        Ok(self.disk_around(&place.path).unwrap_or(own))
     }
 
     /// The disk behind a folder such as `/data` that is only a name above folders of the host. On a phone they are all on the
