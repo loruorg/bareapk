@@ -1,9 +1,11 @@
 // The tests use the built-in test app. Build it with `cargo build -p bareapk --all-features`.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { BareApkError, Runtime } from "../dist/index.js";
 
 const suffix = process.platform === "win32" ? ".exe" : "";
@@ -78,5 +80,12 @@ test("events of a setup", async () => {
 
 test("a program that is not there", async () => {
   const missing = new Runtime({ program: "/no/such/program" });
-  await assert.rejects(missing.start(apk), /bareapk.com/);
+  await assert.rejects(missing.start(apk), /pip install bareapk.*bareapk\.com/);
+});
+
+test("the command of a computer without a program does not look for itself on the PATH", () => {
+  const command = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const { status, stderr } = spawnSync(process.execPath, [command, "--version"], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /npm has no program for .*pip install bareapk.*bareapk\.com/);
 });
