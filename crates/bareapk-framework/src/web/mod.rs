@@ -22,7 +22,7 @@ mod stores;
 mod support;
 mod trust;
 mod view;
-mod worker;
+pub(crate) mod worker;
 
 use std::sync::{Arc, OnceLock, Weak};
 

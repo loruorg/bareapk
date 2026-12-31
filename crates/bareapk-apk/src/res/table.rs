@@ -1,6 +1,6 @@
 //! `resources.arsc`: packages, their types, and the entries for each configuration.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
 
@@ -17,6 +17,10 @@ const NO_ENTRY: u32 = u32::MAX;
 
 const SPARSE: u8 = 1;
 const OFFSET_16: u8 = 2;
+
+/// Places of the configuration in the chunk of a variant, and of the language in the configuration.
+const CONFIG: usize = 20;
+const LANGUAGE: usize = 8;
 
 const ENTRY_COMPLEX: u16 = 1;
 const ENTRY_PUBLIC: u16 = 2;
@@ -73,8 +77,13 @@ pub(super) struct TypeSpec {
     variants: Vec<u32>,
 }
 
-/// For each type, the variants that match a configuration.
-pub(super) type Fitting = Vec<Box<[Place]>>;
+/// For each type, the variants that match a configuration. A type is looked through when somebody asks for it first, because
+/// an app uses a few of them.
+#[derive(Debug, Default)]
+pub(super) struct Fitting {
+    config: Config,
+    types: Box<[OnceLock<Box<[Place]>>]>,
+}
 
 /// Where a table has the entries of a type for one configuration.
 #[derive(Clone, Copy, Debug)]
@@ -276,15 +285,17 @@ impl Package {
         if let Some(fitting) = found {
             return fitting;
         }
-        let mut out = Fitting::new();
-        for (number, spec) in self.specs() {
-            out.resize_with(usize::from(number), Box::default);
-            let fitting = spec.variants().filter(|v| v.config.matches(config));
-            out[usize::from(number) - 1] = fitting.map(|v| v.place()).collect();
-        }
-        let out = Arc::new(out);
+        let types = self.specs.iter().map(|_| OnceLock::new()).collect();
+        let out = Arc::new(Fitting { config: *config, types });
         known.push((*config, Arc::downgrade(&out)));
         out
+    }
+
+    /// The variants of a type that match the configuration of `fitting`, which [`fitting`](Self::fitting) gave.
+    pub(super) fn places<'a>(&self, fitting: &'a Fitting, index: u8) -> &'a [Place] {
+        let slot = index.checked_sub(self.type_offset).and_then(|n| fitting.types.get(usize::from(n)));
+        let Some((slot, spec)) = slot.zip(self.spec(index)) else { return &[] };
+        slot.get_or_init(|| spec.fitting(&fitting.config).collect())
     }
 
     /// Types with their numbers in resource IDs, from 1.
@@ -369,10 +380,19 @@ impl TypeSpec {
         known.and_then(|at| le::u32(&self.data, at as usize + usize::from(entry) * 4)).unwrap_or_default()
     }
 
-    /// The entries for one configuration, by the order in the table.
-    pub fn variant(&self, number: usize) -> Option<Variant<'_>> {
-        let chunk = Chunk::read(&self.data, *self.variants.get(number)? as usize, self.data.len())?;
+    fn variant(&self, at: u32) -> Option<Variant<'_>> {
+        let chunk = Chunk::read(&self.data, at as usize, self.data.len())?;
         Variant::read(&self.data, &chunk).ok()
+    }
+
+    /// The variants that match a configuration. Most of a platform are for other languages, and two bytes of them tell that.
+    fn fitting(&self, config: &Config) -> impl Iterator<Item = Place> {
+        let is_spoken = |at: &&u32| {
+            let language = self.data.get(**at as usize + CONFIG + LANGUAGE..).and_then(|d| d.first_chunk());
+            language.is_none_or(|of| config.speaks(*of))
+        };
+        let variants = self.variants.iter().filter(is_spoken).filter_map(|at| self.variant(*at));
+        variants.filter(|v| v.config.matches(config)).map(|v| v.place())
     }
 
     /// The entries at a place that a variant of this table gave.
@@ -391,7 +411,7 @@ impl TypeSpec {
     }
 
     pub fn variants(&self) -> impl Iterator<Item = Variant<'_>> {
-        (0..self.variants.len()).filter_map(|n| self.variant(n))
+        self.variants.iter().filter_map(|at| self.variant(*at))
     }
 }
 
@@ -401,7 +421,7 @@ impl<'a> Variant<'a> {
         let flags = data.get(9).copied().unwrap_or(0);
         let field = |o| le::u32(data, o).ok_or("header is cut off");
         let (entry_count, entries) = (field(12)?, field(16)? as usize);
-        let config = data.get(20..chunk.header_len).and_then(Config::read);
+        let config = data.get(CONFIG..chunk.header_len).and_then(Config::read);
         let config = config.ok_or("configuration is cut off")?;
         let width = if flags & SPARSE != 0 || flags & OFFSET_16 == 0 { 4 } else { 2 };
         let offsets_end = chunk.header_len + entry_count as usize * width;

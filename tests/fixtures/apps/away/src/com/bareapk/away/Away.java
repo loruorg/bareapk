@@ -15,6 +15,17 @@ public class Away extends Activity {
         Log.i("Away", text);
     }
 
+    /** Which activity each task shows, the highest first. */
+    private void logTasks() {
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        StringBuilder all = new StringBuilder("tasks");
+        for (ActivityManager.RunningTaskInfo task : manager.getRunningTasks(5)) {
+            all.append(' ').append(task.topActivity.getClassName()).append(' ').append(task.numActivities);
+        }
+        int own = manager.getAppTasks().get(0).getTaskInfo().taskId;
+        log(all + ", own " + (own == getTaskId()) + ", recent " + manager.getRecentTasks(5, 0).size());
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -31,6 +42,7 @@ public class Away extends Activity {
             finish();
             return;
         }
+        logTasks();
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
         startActivity(home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
@@ -40,6 +52,7 @@ public class Away extends Activity {
         super.onStop();
         log("stop");
         if (times == 1) {
+            logTasks();
             getSystemService(ActivityManager.class).moveTaskToFront(getTaskId(), 0);
         }
     }

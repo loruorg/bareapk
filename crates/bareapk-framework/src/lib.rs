@@ -16,6 +16,7 @@ mod launch;
 mod linker;
 mod mix;
 mod natives;
+mod permission;
 mod quiet;
 mod raw;
 mod screen;

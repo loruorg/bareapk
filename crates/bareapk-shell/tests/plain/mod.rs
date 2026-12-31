@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -25,6 +26,8 @@ pub struct Plain {
     /// Files of an update by their names, as they came, and if an older version may come.
     #[allow(dead_code)] // Not each test program installs something.
     pub installed: Mutex<Vec<(Vec<File>, bool)>>,
+    /// The screen does not follow activities.
+    stubborn: AtomicBool,
 }
 
 impl Plain {
@@ -62,6 +65,7 @@ impl Plain {
             log: Mutex::new(log),
             asked: Mutex::default(),
             installed: Mutex::default(),
+            stubborn: AtomicBool::new(false),
         })
     }
 }
@@ -156,6 +160,15 @@ impl Device for Plain {
         let intent = "act=android.intent.action.MAIN".into();
         let (package, class) = ("com.example".into(), "com.example.Main".into());
         vec![ActivityState { package, class, state: "RESUMED", intent }]
+    }
+
+    fn ignores_orientation(&self) -> bool {
+        self.stubborn.load(Ordering::Relaxed)
+    }
+
+    fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
+        self.stubborn.store(on, Ordering::Relaxed);
+        Ok(())
     }
 
     fn processes_with_java(&self) -> Vec<i32> {

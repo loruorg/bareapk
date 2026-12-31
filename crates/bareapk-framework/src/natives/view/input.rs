@@ -31,6 +31,8 @@ pub(crate) enum InputEvent {
     Focus(bool),
     /// The user works with touches, or with keys.
     TouchMode(bool),
+    /// The window gets the mouse alone, or loses it.
+    Capture(bool),
 }
 
 /// The way of input to one window.
@@ -71,6 +73,11 @@ impl Channel {
             receiver: Mutex::default(),
             early: Mutex::default(),
         }))
+    }
+
+    /// If this `IBinder` names the window.
+    pub fn is_named(&self, env: &Env, token: Ref) -> bool {
+        self.token.get(env) == token
     }
 
     /// Sends an event to the thread of the window.
@@ -177,6 +184,7 @@ impl Receiver {
         let object = match event {
             InputEvent::Focus(on) => return env.call(receiver, "onFocusEvent", "(Z)V", (on,)),
             InputEvent::TouchMode(on) => return env.call(receiver, "onTouchModeChanged", "(Z)V", (on,)),
+            InputEvent::Capture(on) => return env.call(receiver, "onPointerCaptureEvent", "(Z)V", (on,)),
             InputEvent::Motion(event) => motion::object(env, event)?,
             InputEvent::Key(key) => key_object(env, &key, FROM_SYSTEM)?,
         };

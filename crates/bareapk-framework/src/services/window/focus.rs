@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use bareapk_control::{Event, LogLevel};
 use bareapk_vm::{Env, Global, Ref};
 
 use super::{
@@ -90,6 +91,13 @@ impl Windows {
         let wants =
             |w: &Window| !unseen && w.visible && is_front(w) && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
         let top = list.iter().rposition(wants);
+        // A window without the focus never has the mouse, so it loses the mouse first.
+        let next = top.and_then(|n| list[n].channel.clone());
+        let is_next = |captor: &Arc<Channel>| next.as_ref().is_some_and(|next| Arc::ptr_eq(next, captor));
+        let loser = self.captor.lock().take_if(|captor| !is_next(captor));
+        if let Some(channel) = &loser {
+            channel.send(InputEvent::Capture(false));
+        }
         for (n, window) in list.iter_mut().enumerate() {
             let focused = Some(n) == top;
             if focused != window.focused {
@@ -105,6 +113,35 @@ impl Windows {
                 channel.send(InputEvent::Key(key));
             }
         }
+        drop(list);
+        if loser.is_some() {
+            self.session.host.event(Event::PointerCapture { on: false });
+        }
+    }
+
+    /// A window wants the mouse alone, or no longer. Only the window with the focus can have it.
+    pub fn capture(&self, env: &Env, token: Ref, on: bool) {
+        {
+            let list = self.list.lock();
+            let focused = list.iter().find(|w| w.focused).and_then(|w| w.channel.clone());
+            let Some(channel) = focused.filter(|c| c.is_named(env, token)) else {
+                let text = "A window without the focus asks for the pointer capture.";
+                self.session.log.write(0, LogLevel::Warn, "InputDispatcher".into(), text.into());
+                return;
+            };
+            let mut captor = self.captor.lock();
+            if captor.is_some() == on {
+                return;
+            }
+            channel.send(InputEvent::Capture(on));
+            *captor = on.then_some(channel);
+        }
+        self.session.host.event(Event::PointerCapture { on });
+    }
+
+    /// The way to the window that has the mouse alone.
+    pub fn captor(&self) -> Option<Arc<Channel>> {
+        self.captor.lock().clone()
     }
 
     /// The way to the window with the focus.
