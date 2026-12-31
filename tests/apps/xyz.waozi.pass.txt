@@ -1,0 +1,53 @@
+# Small tools: passwords, codes for sign-ins, a calculator, clocks and tables.
+apk xyz.waozi.pass_21.apk
+sha256 f86f22f6d8d011d8f5342d546265ccae301a004d2af78a9603af46ac2757a1cc
+restless
+
+> start
+> wait {"ms":3000}
+> picture start
+> tap_at {"x":270,"y":620}
+> wait {"ms":1500}
+> tap_at {"x":540,"y":306}
+> type_text garden.example
+> tap_at {"x":540,"y":516}
+> type_text anna
+> tap_at {"x":300,"y":726}
+> type_text Secret-1
+> wait {"ms":700}
+> tap_at {"x":540,"y":1590}
+> wait {"ms":2500}
+> picture made
+> tap_at {"x":540,"y":2015}
+> wait {"ms":700}
+# The same words give the same password on each computer.
+> get_clipboard
+< "
+> picture copied
+
+> tap_at {"x":65,"y":65}
+> wait {"ms":1500}
+> tap_at {"x":270,"y":890}
+> wait {"ms":2000}
+> tap_at {"x":130,"y":975}
+> tap_at {"x":950,"y":1115}
+> tap_at {"x":410,"y":975}
+> tap_at {"x":950,"y":1650}
+> wait {"ms":700}
+> picture calculator
+> tap_at {"x":65,"y":65}
+> wait {"ms":1500}
+> tap_at {"x":810,"y":890}
+> wait {"ms":2000}
+> picture clock
+> rotate landscape
+> wait {"ms":2000}
+> picture landscape
+> rotate portrait
+# Another density would start its activity again, and then it closes itself.
+> resize {"width":720,"height":1280,"density":420}
+> wait {"ms":2000}
+> picture small
+> resize {"width":1600,"height":2560,"density":420}
+> wait {"ms":2000}
+> picture large

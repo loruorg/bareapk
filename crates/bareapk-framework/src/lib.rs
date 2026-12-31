@@ -19,6 +19,7 @@ mod made;
 mod mix;
 mod natives;
 mod permission;
+mod processor;
 mod quiet;
 mod raw;
 mod screen;

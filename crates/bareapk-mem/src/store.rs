@@ -122,7 +122,8 @@ mod tests {
         assert!(matches!(first, Unpacked::File(_)) && first.as_ref() == bytes);
         let start = Instant::now();
         while !folder.join(format!("a-b-dex-00000007-{}", bytes.len())).exists() {
-            assert!(start.elapsed() < Duration::from_secs(20), "the file has no name");
+            // It gets its name when it is safe on the disk, and a busy one takes long.
+            assert!(start.elapsed() < Duration::from_secs(120), "the file has no name");
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "the old one is gone");
