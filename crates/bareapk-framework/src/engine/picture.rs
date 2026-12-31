@@ -18,9 +18,12 @@ fn png(picture: &Picture) -> Result<Vec<u8>, png::EncodingError> {
 
 impl Runtime {
     pub(super) fn screenshot(&self, raw: bool) -> Result<(Reply, Payload), Failure> {
-        let picture = screen::of(&self.vm).picture(&self.session);
+        let screen = screen::of(&self.vm);
+        // Right after the start there is no picture yet. An app without a window never has one.
+        screen.wait_for_first(super::PATIENCE);
+        let picture = screen.picture(&self.session);
         let picture =
-            picture.ok_or_else(|| Failure::new(FailureKind::Unsupported, "the app has drawn nothing yet"))?;
+            picture.ok_or_else(|| Failure::new(FailureKind::Unsupported, "the app has drawn nothing"))?;
         let (width, height) = (picture.width, picture.height);
         let bytes = if raw {
             picture.pixels

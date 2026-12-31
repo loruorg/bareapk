@@ -11,24 +11,25 @@ const write = (file, value) => writeFileSync(file, `${JSON.stringify(value, null
 const [name, file, folder] = process.argv.slice(2);
 
 if (name === "--main") {
-  main.optionalDependencies = Object.fromEntries(platforms.map((platform) => [`@bareapk/${platform}`, main.version]));
+  main.optionalDependencies = Object.fromEntries(platforms.map((platform) => [`bareapk-${platform}`, main.version]));
   write(path, main);
 } else {
   if (!platforms.includes(name)) throw new Error(`no such platform: ${name}`);
   const [os, cpu] = name.split("-");
-  const description = `The bareapk program for ${name}. The package \`bareapk\` installs it.`;
-  const { version, homepage, bugs, repository, license } = main;
+  const description = `The BareAPK program for ${name}, which runs Android apps without an emulator. The package \`bareapk\` installs it.`;
+  const { version, homepage, bugs, repository, license, keywords } = main;
   write(join(folder, "package.json"), {
-    name: `@bareapk/${name}`,
+    name: `bareapk-${name}`,
     version,
     description,
+    keywords,
     homepage,
     bugs,
     repository,
     license,
     os: [os],
     cpu: [cpu],
-    files: [file],
+    files: [file, "NOTICE", "THIRD-PARTY.txt"],
   });
-  writeFileSync(join(folder, "README.md"), `# @bareapk/${name}\n\n${description}\n\nWebsite: [bareapk.com](https://bareapk.com)\n`);
+  writeFileSync(join(folder, "README.md"), `# bareapk-${name}\n\n${description}\n\nWebsite: [bareapk.com](https://bareapk.com). Source: [github.com/loruorg/bareapk](https://github.com/loruorg/bareapk).\n`);
 }

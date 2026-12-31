@@ -1,4 +1,5 @@
-//! Random programs of both instruction sets of 32-bit Arm. The interpreter and the translator must leave the same state.
+//! Random programs of both instruction sets of 32-bit Arm. The interpreter and the translator must leave the same state as
+//! single instructions, which `arm32` in the test `programs` compares with a real processor.
 //!
 //! `SEED` and `PROGRAMS` choose other programs and their number.
 
@@ -525,7 +526,7 @@ fn random_programs(is_thumb: bool, seed: u64, how: How) {
             });
             let mut a = first.clone();
             a.pc = at.unwrap() as u64 | set;
-            let mut b = a.clone();
+            let (mut b, mut c) = (a.clone(), a.clone());
             let mut fill = Random(n | 1);
             let content: Vec<u8> = (0..SIZE / 8).flat_map(|_| fill.next().to_le_bytes()).collect();
             memory.buffer().copy_from_slice(&content);
@@ -533,9 +534,17 @@ fn random_programs(is_thumb: bool, seed: u64, how: How) {
                 return None;
             }
             let result = memory.buffer().to_vec();
+            // One instruction after the other. The other ways join instructions, and must not change what they do.
+            memory.buffer().copy_from_slice(&content);
+            assert!(matches!(a_engine.run_steps(&mut c, &slow, 1_000_000), Ok(Stop::Service)));
+            let mut text =
+                difference(&c, &a).map(|t| format!("one by one, but interpreted:\n{t}")).unwrap_or_default();
+            if memory.buffer()[..] != result[..] {
+                text += "  memory differs, one by one and interpreted\n";
+            }
             memory.buffer().copy_from_slice(&content);
             let done = finish(&mut b_engine, &fast, &mut b);
-            let mut text = difference(&a, &b).unwrap_or_default();
+            text += &difference(&a, &b).unwrap_or_default();
             if !done {
                 text += "  the translation does not come to the end\n";
             }

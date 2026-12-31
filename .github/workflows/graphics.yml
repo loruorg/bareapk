@@ -11,8 +11,10 @@ permissions:
   contents: read
 
 concurrency:
+  # may cancel on main: many pushes each hour would hold the machines of all projects for hours. The run that works goes on, and
+  # only the newest one waits.
   group: graphics-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
