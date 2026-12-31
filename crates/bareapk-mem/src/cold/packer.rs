@@ -151,4 +151,3 @@ fn is_small_change(difference: &[u8]) -> bool {
 fn is_empty(page: &[u8]) -> bool {
     page.chunks(256).all(|part| part.iter().fold(0, |all, b| all | b) == 0)
 }
-

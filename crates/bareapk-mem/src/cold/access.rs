@@ -123,4 +123,3 @@ pub(super) unsafe fn shut(start: usize, len: usize, is_mapped: bool) {
     protect(start, len, Access::Nothing);
     forget_pages(start, len);
 }
-
