@@ -117,7 +117,7 @@ pub(super) fn record(env: &mut Env, arguments: &[String]) -> Done {
 
     let mut file = None;
     if path != "-" {
-        match env.os().open(&env.path(path), O_RDWR | O_CREAT | O_TRUNC, 0o660) {
+        match env.os().open(env.path(path), O_RDWR | O_CREAT | O_TRUNC, 0o660) {
             Ok(fd) => file = Some(fd),
             Err(e) => return env.fail(1, format!("ERROR: couldn't open file: {path}: {}", e.message())),
         }

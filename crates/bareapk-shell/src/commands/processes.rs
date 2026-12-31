@@ -144,7 +144,7 @@ pub(super) fn pgrep(env: &mut Env, arguments: &[String]) -> Done {
 
 pub(super) fn pidof(env: &mut Env, arguments: &[String]) -> Done {
     let options = Options::read(env, "pidof", arguments, "sxo:", &[])?;
-    let is_wanted = |p: &Process| options.rest.iter().any(|name| *name == p.name);
+    let is_wanted = |p: &Process| options.rest.contains(&p.name);
     let mut found: Vec<String> =
         processes(env).into_iter().filter(is_wanted).map(|p| p.pid.to_string()).collect();
     if options.has('s') {
