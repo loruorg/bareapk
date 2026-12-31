@@ -115,13 +115,7 @@ fn compile_core(tools: &Tools, jar: &Archive, sources: &Path, work: &Path) -> Re
 
 /// Runs the DEX compiler. `helpers` names the archive for classes that belong to no single input, such as that for records, and
 /// the option for it: one run writes it, and the next ones read it.
-fn d8(
-    tools: &Tools,
-    options: &[&str],
-    helpers: (&str, &Path),
-    inputs: &[PathBuf],
-    to: &Path,
-) -> Result<()> {
+fn d8(tools: &Tools, options: &[&str], helpers: (&str, &Path), inputs: &[PathBuf], to: &Path) -> Result<()> {
     execute(
         Command::new(tools.java.join("java"))
             .args(["-Xmx4g", "-cp"])
@@ -152,6 +146,10 @@ impl Aligned {
 
     pub fn bytes(&self) -> &[u8] {
         &bytemuck::cast_slice(&self.words)[..self.len]
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut bytemuck::cast_slice_mut(&mut self.words)[..self.len]
     }
 }
 
@@ -190,6 +188,10 @@ impl Classes {
 
     pub fn len(&self) -> usize {
         self.names.len()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.names.keys().map(String::as_str)
     }
 
     /// Adds the classes that others of the set need when they are linked.

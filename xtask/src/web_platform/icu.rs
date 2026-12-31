@@ -11,10 +11,16 @@ const BY_LANGUAGE: [&str; 8] = ["", "brkitr/", "coll/", "curr/", "lang/", "regio
 /// The table of `windows-1252`, which old pages have. The usual sets, such as UTF-8 and Latin-1, need no table.
 const OLD_PAGES: &str = "ibm-5348_P100-1997.cnv";
 
+/// Rules for writing in other letters, and the names of all characters.
+const OF_FEW: [&str; 2] = ["translit/root.res", "unames.icu"];
+
 /// Whether an app in English can need an item. `name` is without the name of the package.
 fn is_wanted(name: &str) -> bool {
     let (folder, file) =
         name.rsplit_once('/').map_or(("", name), |(folder, file)| (&name[..=folder.len()], file));
+    if OF_FEW.contains(&name) || name.contains("_cj") {
+        return false;
+    }
     let Some(base) = file.strip_suffix(".res") else {
         // Words of languages without spaces, tables of old character sets, and checks for names that look alike.
         return file == OLD_PAGES

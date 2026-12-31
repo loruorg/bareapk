@@ -18,7 +18,7 @@ const FILES: [(&str, &str, &[&Repository]); 9] = [
     ("`framework/resources.jar`", "settings of the core classes", &[&LIBCORE]),
     ("`etc/build.prop`", "names and numbers, written for this demo", &[]),
     ("`etc/fonts.xml`", "the list of fonts, without those that are not here", &[&FRAMEWORK]),
-    ("`fonts/Roboto-Regular.ttf`", "font", &[&ROBOTO]),
+    ("`fonts/Roboto-Regular.ttf`", "font, changed: only its weight can vary", &[&ROBOTO]),
     ("`fonts/DroidSansMono.ttf`", "font", &[&FRAMEWORK]),
     ("`icu/icudt72l.dat`", "rules for languages, only those for English", &[&ICU]),
     ("`input/`", "layout of the keyboard", &[&FRAMEWORK]),

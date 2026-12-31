@@ -288,86 +288,146 @@ fn choose(variants: &mut [Variant], wish: u16) {
     }
 }
 
-/// A part of a package: bytes that stay, or a type with its number of entries.
+/// A part of a package: bytes that stay, or a type.
 enum Part<'a> {
     Same(&'a [u8]),
-    Type(usize, Vec<Variant>),
+    Type { number: u8, entry_count: usize, variants: Vec<Variant> },
 }
 
-fn package_parts(chunk: &[u8], density: u16) -> Result<Vec<Part<'_>>> {
-    let header = usize::from(u16_at(chunk, 2)?);
-    let mut parts = vec![Part::Same(&chunk[..header])];
-    for (kind, chunk) in chunks(&chunk[header..])? {
-        match (kind, parts.last_mut()) {
-            (TYPE, Some(Part::Type(_, variants))) => {
-                let variant = Variant::read(chunk)?;
-                variants.extend(variant.fits().then_some(variant));
-            }
-            (TYPE, _) => return Err("a type of the table has no specification".into()),
-            _ => parts.push(Part::Same(chunk)),
-        }
-        if kind == TYPE_SPEC {
-            parts.push(Part::Type(u32_at(chunk, 12)? as usize, Vec::new()));
-        }
-    }
-    for part in &mut parts {
-        if let Part::Type(_, variants) = part {
-            choose(variants, density);
-            variants.retain(|variant| !variant.entries.is_empty());
-        }
-    }
-    Ok(parts)
+struct Package<'a> {
+    number: u32,
+    parts: Vec<Part<'a>>,
 }
 
-pub fn shrink(table: &[u8], density: u16) -> Result<Small> {
-    if u16_at(table, 0)? != TABLE {
-        return Err("this is no resource table".into());
-    }
-    let header = usize::from(u16_at(table, 2)?);
-    let parts = chunks(&table[header..])?;
-    let pool = parts.iter().find(|(kind, _)| *kind == STRING_POOL).ok_or("the table has no texts")?;
-    let pool = Pool::read(pool.1)?;
-    let packages = parts.iter().filter(|(kind, _)| *kind == PACKAGE);
-    let mut packages: Vec<_> =
-        packages.map(|(_, chunk)| package_parts(chunk, density)).collect::<Result<_>>()?;
-    let mut used = BTreeSet::new();
-    let entries = |packages: &mut Vec<Vec<Part>>, f: &mut dyn FnMut(&mut [u8], usize)| -> Result<()> {
-        for part in packages.iter_mut().flatten() {
-            let Part::Type(_, variants) = part else { continue };
-            for entry in variants.iter_mut().flat_map(|variant| variant.entries.values_mut()) {
-                let mut places = Vec::new();
-                Variant::texts(entry, |at| places.push(at))?;
-                places.into_iter().for_each(|at| f(entry, at));
+impl<'a> Package<'a> {
+    fn read(chunk: &'a [u8], density: u16) -> Result<Self> {
+        let header = usize::from(u16_at(chunk, 2)?);
+        let mut parts = vec![Part::Same(&chunk[..header])];
+        for (kind, chunk) in chunks(&chunk[header..])? {
+            match (kind, parts.last_mut()) {
+                (TYPE, Some(Part::Type { variants, .. })) => {
+                    let variant = Variant::read(chunk)?;
+                    variants.extend(variant.fits().then_some(variant));
+                }
+                (TYPE, _) => return Err("a type of the table has no specification".into()),
+                _ => parts.push(Part::Same(chunk)),
+            }
+            if kind == TYPE_SPEC {
+                let entry_count = u32_at(chunk, 12)? as usize;
+                parts.push(Part::Type { number: chunk[8], entry_count, variants: Vec::new() });
             }
         }
-        Ok(())
-    };
-    entries(&mut packages, &mut |entry, at| {
-        used.extend(u32_at(entry, at));
-    })?;
-    let files = used.iter().filter_map(|index| pool.short(*index)).filter(|text| text.starts_with("res/"));
-    let files = files.collect();
-    let mut out = table[..header].to_vec();
-    let numbers = pool.write(&used, &mut out);
-    entries(&mut packages, &mut |entry, at| {
-        if let Some(new) = u32_at(entry, at).ok().and_then(|old| numbers.get(&old)) {
-            put(entry, at, *new);
-        }
-    })?;
-    for package in &packages {
-        let from = out.len();
-        for part in package {
-            match part {
-                Part::Same(bytes) => out.extend(*bytes),
-                Part::Type(count, variants) => variants.iter().for_each(|v| v.write(*count, &mut out)),
+        for part in &mut parts {
+            if let Part::Type { variants, .. } = part {
+                choose(variants, density);
             }
         }
-        let len = (out.len() - from) as u32;
-        put(&mut out, from + 4, len);
+        Ok(Self { number: u32_at(chunk, 8)?, parts })
     }
-    let len = out.len() as u32;
-    put(&mut out, 4, len);
-    Ok(Small { table: out, files })
+}
+
+/// A table with only what fits to a phone in English.
+pub struct Table<'a> {
+    header: &'a [u8],
+    pool: Pool<'a>,
+    packages: Vec<Package<'a>>,
+}
+
+impl<'a> Table<'a> {
+    pub fn read(table: &'a [u8], density: u16) -> Result<Self> {
+        if u16_at(table, 0)? != TABLE {
+            return Err("this is no resource table".into());
+        }
+        let (header, body) = table.split_at(usize::from(u16_at(table, 2)?));
+        let parts = chunks(body)?;
+        let pool = parts.iter().find(|(kind, _)| *kind == STRING_POOL).ok_or("the table has no texts")?;
+        let packages = parts.iter().filter(|(kind, _)| *kind == PACKAGE);
+        let packages = packages.map(|(_, chunk)| Package::read(chunk, density)).collect::<Result<_>>()?;
+        Ok(Self { header, pool: Pool::read(pool.1)?, packages })
+    }
+
+    /// All values with their number, those for other configurations too.
+    pub fn values(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        self.packages.iter().flat_map(|package| {
+            package.parts.iter().flat_map(|part| {
+                let (number, variants) = match part {
+                    Part::Type { number, variants, .. } => (*number, &variants[..]),
+                    Part::Same(_) => (0, &[][..]),
+                };
+                let first = package.number << 24 | u32::from(number) << 16;
+                let entries = variants.iter().flat_map(|variant| &variant.entries);
+                entries.map(move |(index, entry)| (first | *index as u32, &entry[..]))
+            })
+        })
+    }
+
+    /// The file of the package that a value names.
+    pub fn file(&self, value: &[u8]) -> Option<String> {
+        let mut out = None;
+        Variant::texts(value, |at| out = u32_at(value, at).ok()).ok()?;
+        self.pool.short(out?).filter(|text| text.starts_with("res/"))
+    }
+
+    /// Takes out the files that `is_wanted` does not name by the number of their value. All other values stay.
+    pub fn retain_files(&mut self, is_wanted: impl Fn(u32) -> bool) {
+        let values = self.values().filter(|(id, value)| !is_wanted(*id) && self.file(value).is_some());
+        let gone: BTreeSet<u32> = values.map(|(id, _)| id).collect();
+        for package in &mut self.packages {
+            for part in &mut package.parts {
+                let Part::Type { number, variants, .. } = part else { continue };
+                let first = package.number << 24 | u32::from(*number) << 16;
+                for variant in variants {
+                    variant.entries.retain(|index, _| !gone.contains(&(first | *index as u32)));
+                }
+            }
+        }
+    }
+
+    fn entries(&mut self) -> impl Iterator<Item = &mut Vec<u8>> {
+        let parts = self.packages.iter_mut().flat_map(|package| &mut package.parts);
+        parts
+            .flat_map(|part| match part {
+                Part::Type { variants, .. } => &mut variants[..],
+                Part::Same(_) => &mut [],
+            })
+            .flat_map(|variant| variant.entries.values_mut())
+    }
+
+    pub fn write(mut self) -> Result<Small> {
+        let mut used = BTreeSet::new();
+        for entry in self.entries() {
+            Variant::texts(entry, |at| used.extend(u32_at(entry, at)))?;
+        }
+        let texts = used.iter().filter_map(|index| self.pool.short(*index));
+        let files = texts.filter(|text| text.starts_with("res/")).collect();
+        let mut out = self.header.to_vec();
+        let numbers = self.pool.write(&used, &mut out);
+        for entry in self.entries() {
+            let mut places = Vec::new();
+            Variant::texts(entry, |at| places.push(at))?;
+            for at in places {
+                let new = numbers[&u32_at(entry, at)?];
+                put(entry, at, new);
+            }
+        }
+        for package in &self.packages {
+            let from = out.len();
+            for part in &package.parts {
+                match part {
+                    Part::Same(bytes) => out.extend(*bytes),
+                    Part::Type { entry_count, variants, .. } => {
+                        let full = variants.iter().filter(|variant| !variant.entries.is_empty());
+                        full.for_each(|variant| variant.write(*entry_count, &mut out));
+                    }
+                }
+            }
+            let len = (out.len() - from) as u32;
+            put(&mut out, from + 4, len);
+        }
+        let len = out.len() as u32;
+        put(&mut out, 4, len);
+        Ok(Small { table: out, files })
+    }
 }
 
 #[cfg(test)]
@@ -395,7 +455,7 @@ mod tests {
             let file = format!("../crates/bareapk-apk/src/res/fixtures/app-{encoding}.zip");
             let apk = Archive::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
             let old = apk.read_name("resources.arsc").unwrap();
-            let small = shrink(&old, 320).unwrap();
+            let small = Table::read(&old, 320).unwrap().write().unwrap();
             assert!(small.table.len() < old.len(), "{encoding}: {} of {}", small.table.len(), old.len());
             assert!(small.files.iter().all(|name| apk.contains(name)), "{:?}", small.files);
             let open = |table: Vec<u8>, locale: &str| {

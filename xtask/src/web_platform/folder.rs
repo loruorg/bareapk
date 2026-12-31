@@ -7,7 +7,8 @@ use std::process::Command;
 use bareapk_apk::zip::Archive;
 
 use super::sources::{FRAMEWORK, ICU, LIBCORE, ROBOTO, TIME_ZONES};
-use super::{Result, icu, table};
+use super::table::Table;
+use super::{Result, font, icu, reach};
 use crate::java_fixtures::{Tools, execute};
 
 /// The density of the pictures: that of most phones.
@@ -29,11 +30,10 @@ ro.build.version.min_supported_target_sdk=28
 ";
 
 /// Files that are copied as they are, with their repository.
-const COPIES: [(&str, &str, &str); 8] = [
+const COPIES: [(&str, &str, &str); 7] = [
     (FRAMEWORK.name, "data/fonts/DroidSansMono.ttf", "fonts/DroidSansMono.ttf"),
     (FRAMEWORK.name, "data/keyboards/Generic.kl", "input/keylayout/Generic.kl"),
     (FRAMEWORK.name, "data/keyboards/Virtual.kcm", "input/keychars/Virtual.kcm"),
-    (ROBOTO.name, "Roboto-Regular.ttf", "fonts/Roboto-Regular.ttf"),
     (TIME_ZONES.name, "output_data/iana/tzdata", "tz/tz/tzdata"),
     (TIME_ZONES.name, "output_data/android/tzlookup.xml", "tz/tz/tzlookup.xml"),
     (TIME_ZONES.name, "output_data/version/tz_version", "tz/tz/tz_version"),
@@ -84,8 +84,12 @@ fn pack(tools: &Tools, from: &Path, to: &Path) -> Result<()> {
 }
 
 /// `framework-res.apk`: the resources that a phone in English uses.
-fn resources(tools: &Tools, jar: &Archive, work: &Path, to: &Path) -> Result<()> {
-    let small = table::shrink(&jar.read_name("resources.arsc")?, DENSITY)?;
+fn resources(tools: &Tools, jar: &Archive, code: &[Vec<u8>], work: &Path, to: &Path) -> Result<()> {
+    let all = jar.read_name("resources.arsc")?;
+    let mut table = Table::read(&all, DENSITY)?;
+    let wanted = reach::wanted(&table, |file| Ok(jar.read_name(file)?.to_vec()), code)?;
+    table.retain_files(|id| wanted.contains(&id));
+    let small = table.write()?;
     let folder = work.join("resources");
     if folder.exists() {
         std::fs::remove_dir_all(&folder)?;
@@ -133,6 +137,13 @@ fn class_resources(tools: &Tools, jar: &Archive, sources: &Path, work: &Path, to
     write(&to.join("etc/compatconfig/platform.xml"), (changes + "</config>\n").as_bytes())
 }
 
+/// Whether an entry of the list asks for italic or narrow letters. [`font::shrink`] takes their shapes out, and the renderer slants
+/// letters by itself when a family has none that are italic.
+fn has_other_shape(font: &str) -> bool {
+    let axis = |tag: &str| font.split(&format!("tag=\"{tag}\" stylevalue=\"")).nth(1)?.split('"').next();
+    axis("ital").is_some_and(|value| value != "0") || axis("wdth").is_some_and(|value| value != "100")
+}
+
 /// The list of fonts without those that the folder does not have. A family without fonts goes, and so do its other names.
 fn font_list(list: &str, has: impl Fn(&str) -> bool) -> Result<String> {
     let mut out = String::new();
@@ -154,7 +165,7 @@ fn font_list(list: &str, has: impl Fn(&str) -> bool) -> Result<String> {
         {
             let text = &font[font.find('>').map_or(0, |at| at + 1)..];
             let file = text.split('<').next().unwrap_or_default().trim();
-            if has(file) {
+            if has(file) && !has_other_shape(font) {
                 fonts += &format!("\n        {font}");
             }
         }
@@ -181,13 +192,22 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     value.split('"').next()
 }
 
-/// Writes everything but the DEX files.
-pub fn make(tools: &Tools, jar: &Archive, sources: &Path, work: &Path, to: &Path) -> Result<()> {
+/// Writes everything but the DEX files. `code` has these, to find the resources that they name.
+pub fn make(
+    tools: &Tools,
+    jar: &Archive,
+    code: &[Vec<u8>],
+    sources: &Path,
+    work: &Path,
+    to: &Path,
+) -> Result<()> {
     std::fs::create_dir_all(to.join("framework"))?;
     for (repository, from, name) in COPIES {
         write(&to.join(name), &std::fs::read(sources.join(repository).join(from))?)?;
     }
-    resources(tools, jar, work, to)?;
+    let roboto = std::fs::read(sources.join(ROBOTO.name).join("Roboto-Regular.ttf"))?;
+    write(&to.join("fonts/Roboto-Regular.ttf"), &font::shrink(&roboto)?)?;
+    resources(tools, jar, code, work, to)?;
     class_resources(tools, jar, sources, work, to)?;
     let data = std::fs::read(sources.join(ICU.name).join("icu4c/source/stubdata/icudt72l.dat"))?;
     write(&to.join("icu/icudt72l.dat"), &icu::shrink(&data)?)?;
@@ -210,6 +230,10 @@ mod tests {
           <axis tag="wght" stylevalue="400" />
         </font>
         <font weight="400" style="italic">Other.ttf</font>
+        <font weight="700" style="italic">Roboto-Regular.ttf
+          <axis tag="ital" stylevalue="1" />
+          <axis tag="wdth" stylevalue="100" />
+        </font>
     </family>
     <alias name="arial" to="sans-serif" />
     <family name="serif">
@@ -223,6 +247,7 @@ mod tests {
             "{small}"
         );
         assert!(!small.contains("serif-") && !small.contains("times") && !small.contains("Other"), "{small}");
+        assert!(!small.contains("italic"), "{small}");
         assert!(!small.contains("name=\"serif\"") && small.ends_with("</familyset>\n"), "{small}");
     }
 }

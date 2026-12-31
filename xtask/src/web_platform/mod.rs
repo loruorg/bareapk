@@ -7,8 +7,10 @@
 mod code;
 mod cut;
 mod folder;
+mod font;
 mod icu;
 mod page;
+mod reach;
 mod sources;
 mod table;
 
@@ -24,16 +26,17 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 /// The place on a device that stack traces name for the classes.
 const JAR: &str = "/system/framework/framework.jar";
 
-const USAGE: &str = "usage: cargo xtask web-platform FOLDER [LIST...], where each LIST has names of classes,
+const USAGE: &str = "usage: cargo xtask web-platform --all FOLDER, with all classes, to see which ones apps use,
+       cargo xtask web-platform FOLDER [LIST...], where each LIST has names of classes,
        cargo xtask web-platform --cut FOLDER LIST..., where each LIST has code that apps have used, as FILE OFFSET";
 
-/// `web-platform FOLDER [LIST...]` and `web-platform --cut FOLDER LIST...`
 pub fn run(arguments: &[String]) -> std::result::Result<(), String> {
     let result = match arguments {
         [option, folder, lists @ ..] if option == "--cut" && !lists.is_empty() => {
             cut::run(&Path::new(folder).join("platform"), lists)
         }
-        [folder, lists @ ..] if !folder.starts_with('-') => make(Path::new(folder), lists),
+        [option, folder] if option == "--all" => make(Path::new(folder), None),
+        [folder, lists @ ..] if !folder.starts_with('-') => make(Path::new(folder), Some(lists)),
         _ => Err(USAGE.into()),
     };
     result.map_err(|e| e.to_string())
@@ -51,7 +54,8 @@ fn dex_names(files: &[PathBuf]) -> Vec<serde_json::Value> {
     files.iter().map(|path| json!({ "file": format!("framework/{}", name(path)), "jar": JAR })).collect()
 }
 
-fn make(to: &Path, lists: &[String]) -> Result<()> {
+/// Without lists, the folder has all classes.
+fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("xtask has no parent folder")?;
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
     let work = target.join("web-platform");
@@ -60,7 +64,7 @@ fn make(to: &Path, lists: &[String]) -> Result<()> {
     let jar_file = sources::fetch(&from)?;
     let mut wanted: Vec<String> = Vec::new();
     let usual = root.join("crates/bareapk-framework/src/start/classes.txt");
-    for list in lists.iter().map(PathBuf::from).chain([usual]) {
+    for list in lists.into_iter().flatten().map(PathBuf::from).chain([usual]) {
         let text =
             std::fs::read_to_string(&list).map_err(|e| format!("cannot read {}: {e}", list.display()))?;
         wanted.extend(read_list(&text));
@@ -69,11 +73,17 @@ fn make(to: &Path, lists: &[String]) -> Result<()> {
         return Err(format!("{} exists already", to.display()).into());
     }
     let classes = code::Classes::make(&tools, &jar_file, &from, &work)?;
-    let chosen = classes.close(wanted.into_iter())?;
+    let mut chosen = classes.close(wanted.into_iter())?;
+    if lists.is_none() {
+        chosen.extend(classes.names().map(str::to_owned));
+    }
     println!("{} of {} classes", chosen.len(), classes.len());
     let first = classes.merge(&tools, &work, &platform.join("framework"), |class| chosen.contains(class))?;
-    classes.merge(&tools, &work, &to.join("rest"), |class| !chosen.contains(class))?;
-    folder::make(&tools, &Archive::open(&jar_file)?, &from, &work, &platform)?;
+    if chosen.len() < classes.len() {
+        classes.merge(&tools, &work, &to.join("rest"), |class| !chosen.contains(class))?;
+    }
+    let code = first.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?;
+    folder::make(&tools, &Archive::open(&jar_file)?, &code, &from, &work, &platform)?;
     let write = |name: &str, value: &serde_json::Value| {
         folder::write(&platform.join(name), format!("{value:#}\n").as_bytes())
     };
