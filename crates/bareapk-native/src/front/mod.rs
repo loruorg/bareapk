@@ -4,6 +4,9 @@
 //! expands each instruction into some of arm64 that do the same. What arm64 cannot say, such as a condition for some
 //! instructions or a call of the kernel, is an [`Item`] of its own.
 
+// Hosts without a translator use only the interpreter.
+#![cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+
 pub mod interp;
 pub mod region;
 pub mod vectors;
