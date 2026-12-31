@@ -3,7 +3,7 @@
 //! so the inside of a large shape costs nothing until it is painted.
 
 use super::shape::{Edge, Shape};
-use super::simd::{kernels, small_to_int};
+use super::simd::{kernels, small_to_int, smaller};
 
 /// How much of some pixels in a row is covered.
 #[derive(Clone, Copy, Debug)]
@@ -283,7 +283,7 @@ kernels! {
                 }
             } else {
                 for i in 0..BLOCK {
-                    wide[i] = small_to_int(run[i].abs().min(1.0) * 255.0 + ROUND);
+                    wide[i] = small_to_int(smaller(run[i].abs(), 1.0) * 255.0 + ROUND);
                 }
             }
             for i in 0..BLOCK {

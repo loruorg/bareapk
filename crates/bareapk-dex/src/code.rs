@@ -69,6 +69,23 @@ impl<'a> Code<'a> {
         Ok(Catches { r, typed: size.unsigned_abs(), all: size <= 0 })
     }
 
+    /// Where the whole item ends, with its handlers.
+    pub(crate) fn item_end(&self) -> Result<usize> {
+        let mut r = Reader::new(self.data, self.handlers, "exception handlers");
+        if !self.tries.is_empty() {
+            for _ in 0..r.uleb()? {
+                let size = r.sleb()?;
+                for _ in 0..size.unsigned_abs() {
+                    (r.uleb()?, r.uleb()?);
+                }
+                if size <= 0 {
+                    r.uleb()?;
+                }
+            }
+        }
+        Ok(r.pos())
+    }
+
     /// The handlers for an exception at `pc`.
     pub fn catches_at(&self, pc: u32) -> Result<Option<Catches<'a>>> {
         match self.tries().find(|t| pc >= t.start && pc - t.start < u32::from(t.count)) {

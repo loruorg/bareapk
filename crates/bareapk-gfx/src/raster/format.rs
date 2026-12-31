@@ -1,7 +1,7 @@
 //! Pixel formats in memory.
 
 use super::lanes::{N, Quad};
-use super::simd::{kernels, small_to_int};
+use super::simd::{kernels, larger, small_to_int, smaller};
 
 /// How one pixel lies in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,8 +142,8 @@ kernels! {
         let mut v = [[0i32; N]; 4];
         for (v, ch) in v.iter_mut().zip([&q.r, &q.g, &q.b, &q.a]) {
             for i in 0..N {
-                // `max` first, so that a value that is not a number becomes zero.
-                v[i] = small_to_int(ch.0[i].max(0.0).min(1.0) * 255.0 + 0.5);
+                // `larger` first, so that a value that is not a number becomes zero.
+                v[i] = small_to_int(smaller(larger(ch.0[i], 0.0), 1.0) * 255.0 + 0.5);
             }
         }
         for i in 0..N {

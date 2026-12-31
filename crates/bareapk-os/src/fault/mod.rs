@@ -128,6 +128,8 @@ pub fn install() {
 }
 
 /// Called by the handler of the host. `true` when the thread goes on with the registers in `context`.
+// A browser has no faults that a program sees.
+#[cfg_attr(target_os = "wasi", allow(dead_code))]
 fn dispatch(context: &mut Context<'_>, fault: &Fault) -> bool {
     let point = POINT.get();
     let mut unwind = !point.is_null();
