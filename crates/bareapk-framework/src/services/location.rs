@@ -91,6 +91,8 @@ struct Request {
     distance: f32,
     left: i32,
     last: Option<Position>,
+    /// Only the newest timer counts.
+    turn: u64,
 }
 
 #[derive(Default)]
@@ -118,8 +120,13 @@ fn locations(env: &Env) -> Arc<Locations> {
 /// Tells everybody that a controller has set another position.
 pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
     let all = locations(env);
-    let numbers: Vec<u64> = all.state.lock().requests.iter().map(|r| r.number).collect();
-    numbers.into_iter().try_for_each(|number| all.deliver(env, number))?;
+    let turns: Vec<(u64, u64)> = {
+        let mut state = all.state.lock();
+        // The next position comes after a whole interval. Two that lie next to each other in time look like a jump.
+        state.requests.iter_mut().for_each(|r| r.turn += 1);
+        state.requests.iter().map(|r| (r.number, r.turn)).collect()
+    };
+    turns.into_iter().try_for_each(|(number, turn)| all.tick(env, number, turn))?;
     all.tell_watchers(env)
 }
 
@@ -191,6 +198,7 @@ impl Locations {
                 distance: env.call(request, "getMinUpdateDistanceMeters", "()F", ())?,
                 left: if once { 1 } else { env.call(request, "getMaxUpdates", "()I", ())? },
                 last: None,
+                turn: 0,
             });
             number
         };
@@ -200,17 +208,29 @@ impl Locations {
             return Ok(());
         }
         // A phone never calls a listener before the method that adds it has returned.
-        alarm::after(env, 0, move |env| locations(env).tick(env, number));
+        alarm::after(env, 0, move |env| {
+            let locations = locations(env);
+            locations.tick(env, number, 0)?;
+            locations.tell_watchers(env)
+        });
         Ok(())
     }
 
     /// Delivers a position and asks for the next time.
-    fn tick(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+    fn tick(&self, env: &Env, number: u64, turn: u64) -> Result<(), Thrown> {
+        let interval = {
+            let state = self.state.lock();
+            let request = state.requests.iter().find(|r| r.number == number && r.turn == turn);
+            let Some(request) = request else { return Ok(()) };
+            request.interval_ms
+        };
         self.deliver(env, number)?;
-        self.tell_watchers(env)?;
-        let interval = self.state.lock().requests.iter().find(|r| r.number == number).map(|r| r.interval_ms);
-        if let Some(interval) = interval.filter(|i| *i != NEVER_MS) {
-            alarm::after(env, interval, move |env| locations(env).tick(env, number));
+        if interval != NEVER_MS {
+            alarm::after(env, interval, move |env| {
+                let locations = locations(env);
+                locations.tick(env, number, turn)?;
+                locations.tell_watchers(env)
+            });
         }
         Ok(())
     }
