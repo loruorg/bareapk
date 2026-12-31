@@ -5,9 +5,9 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
+import { createServer } from "vite";
 import type { Parts } from "../src/demo/host/download.ts";
 
 export type Kind = "chromium" | "firefox" | "webkit";
@@ -47,11 +47,11 @@ import { Machine } from "/host/machine.ts";
 Object.assign(window, { engineFor, Machine });
 </script></html>`;
 
-/** Astro has the server of the site, and it is no package of ours. */
-async function serverOf(root: string, kind: Kind, middle: (request: IncomingMessage, reply: ServerResponse) => boolean) {
-  const own = createRequire(import.meta.url);
-  const astro = createRequire(own.resolve("astro/package.json"));
-  const { createServer } = (await import(astro.resolve("vite"))) as typeof import("vite");
+async function serverOf(
+  root: string,
+  kind: Kind,
+  middle: (request: IncomingMessage, reply: ServerResponse) => boolean,
+) {
   const server = await createServer({
     configFile: false,
     root,

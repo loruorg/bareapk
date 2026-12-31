@@ -178,7 +178,7 @@ try {
   await tab.keyboard.press("Backspace");
   await tab.keyboard.press("Enter");
   const down = (code: number) => ({ request: "keyboard", down: true, code, meta: 0, text: null });
-  const typed = (await asked()).filter((body) => body["down"] !== false);
+  const typed = (await asked()).filter((body) => body.down !== false);
   const wanted = [{ request: "text", text: "Z" }, { request: "text", text: "o" }, down(67), down(66)];
   check("text and keys", same(typed, wanted), typed);
   if (kind === "chromium") {
@@ -197,7 +197,7 @@ try {
   }
   await tab.keyboard.press("Tab");
   check("Tab leaves the field", (await focused()) === "after");
-  const lost = (await asked()).filter((body) => body["request"] === "focus");
+  const lost = (await asked()).filter((body) => body.request === "focus");
   check("the app hears that once", same(lost, [{ request: "focus", focused: false }]), lost);
   await tab.mouse.click(60, 60);
   await tab.evaluate(() => window.session.ask({ request: "clear_focus" }));

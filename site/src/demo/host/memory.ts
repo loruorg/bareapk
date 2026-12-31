@@ -1,3 +1,12 @@
+/**
+ * All bytes of the memory. A worker that began while another thread made the memory longer still has the old length. Growing by
+ * nothing brings the present one.
+ */
+export function wholeOf(memory: WebAssembly.Memory): ArrayBufferLike {
+  memory.grow(0);
+  return memory.buffer;
+}
+
 /** Views of the linear memory. It grows under the hands of all threads, and an old view does not see the new part. */
 
 export class Views {
@@ -13,11 +22,9 @@ export class Views {
 
   #refresh(end: number): void {
     if (end <= this.#bytes.length) return;
-    // A worker that began while another thread made the memory longer still has the old length. Growing by nothing brings the
-    // present one.
-    this.#memory.grow(0);
-    this.#bytes = new Uint8Array(this.#memory.buffer);
-    this.#data = new DataView(this.#memory.buffer);
+    const whole = wholeOf(this.#memory);
+    this.#bytes = new Uint8Array(whole);
+    this.#data = new DataView(whole);
   }
 
   bytes(at: number, count: number): Uint8Array {
