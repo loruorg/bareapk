@@ -26,7 +26,8 @@ A selector describes a view:
 
 When several views fit, the first one of the top window counts. Views without a size are never found.
 
-`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there. `find` looks once and returns a list.
+`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there, and then until it stands still, for example
+while a menu opens. A view that never does is taken where it is after a second. `find` looks once and returns a list.
 `view_tree` returns every view on the screen with its state and its bounds.
 
 Some toolkits paint their widgets by themselves, for example Flutter. They describe them only while assistive technology is on.
