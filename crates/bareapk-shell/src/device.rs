@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
 use crate::{Stopper, Tasks};
@@ -181,6 +181,14 @@ pub trait Device: Send + Sync {
 
     /// Asks the session, as a controller does.
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure>;
+
+    /// The views of the window that a person uses, which is the one with the focus. `None` if there is no window.
+    fn views_in_use(&self) -> Result<Option<ViewNode>, Failure> {
+        match self.ask(Request::ViewTree)? {
+            (Reply::ViewTree { mut windows }, _) => Ok(windows.pop()),
+            _ => Ok(None),
+        }
+    }
 
     /// The app that runs.
     fn app(&self) -> App;

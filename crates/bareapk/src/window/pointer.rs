@@ -182,7 +182,8 @@ impl Pinch {
 mod tests {
     use super::*;
 
-    const VIEW: View = View { window: (400, 800), scale: 1.0, zoom: 1.0, fixed: false, screen: (400, 800) };
+    const VIEW: View =
+        View { window: (400, 800), scale: 1.0, hint: None, zoom: 1.0, fixed: false, screen: (400, 800) };
 
     fn collect(work: impl FnOnce(&mut dyn FnMut(Request))) -> Vec<Request> {
         let mut out = Vec::new();

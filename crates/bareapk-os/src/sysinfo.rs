@@ -61,9 +61,25 @@ impl Os {
         Ok(self.task_or_self(tid)?.nice.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// Notes the nice value of a thread. The scheduler of the host does not hear about it.
+    /// Lets the threads that make sound run before others of the computer. It is for a session that somebody hears.
+    pub fn put_sound_first(&self) {
+        self.is_heard.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// For a work that all threads wait for: when somebody hears the app, it runs before others of the computer.
+    pub fn hurry(&self) -> Option<crate::priority::Hurry> {
+        let is_heard = self.is_heard.load(std::sync::atomic::Ordering::Relaxed);
+        is_heard.then(crate::priority::hurry).flatten()
+    }
+
+    /// Notes the nice value of a thread. The host hears of it when a thread says of itself that it makes sound, in a session that
+    /// somebody hears.
     pub fn setpriority(&self, tid: i32, nice: i32) -> Result<()> {
         self.task_or_self(tid)?.nice.store(nice.clamp(-20, 19), std::sync::atomic::Ordering::Relaxed);
+        let is_heard = self.is_heard.load(std::sync::atomic::Ordering::Relaxed);
+        if is_heard && (tid == 0 || tid == self.gettid()) {
+            crate::priority::make_urgent(nice <= crate::priority::SOUND);
+        }
         Ok(())
     }
 

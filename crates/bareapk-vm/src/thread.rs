@@ -295,7 +295,6 @@ impl Vm {
     /// All threads with what they do and where, for reports about a program that does not answer. It works from any host
     /// thread and takes a second at most. A thread that does not stop in this time has no trace.
     pub fn describe_threads(&self) -> String {
-        self.wake();
         const LIMIT: Duration = Duration::from_millis(500);
         let end = Instant::now() + LIMIT;
         let world = loop {
@@ -305,6 +304,10 @@ impl Vm {
                 Err(_) => std::thread::sleep(Duration::from_millis(1)),
             }
         };
+        if world.is_some() {
+            // Now the runtime cannot fall asleep. Threads that this lets go must find their memory.
+            self.wake();
+        }
         let door = world.as_ref().map(|_| self.threads.door.lock().unwrap_or_else(|e| e.into_inner()));
         let all = self.threads.all();
         // SAFETY: the pointers are only used while the door is closed, and a thread goes through it before its `Env` ends.

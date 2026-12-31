@@ -513,3 +513,36 @@ c
 b
 a
 3|3
+====
+names of results after on
+CREATE TABLE q(f); CREATE TABLE i(id,t); CREATE TABLE m(i,p); INSERT INTO i VALUES(1,'a'),(2,'b'),(3,'c'); INSERT INTO q VALUES(2),(3); INSERT INTO m VALUES(2,7);
+SELECT i.id AS item_id, t, p FROM q INNER JOIN i ON item_id = q.f LEFT JOIN m ON i.id = m.i ORDER BY (CASE WHEN p > 1 THEN p ELSE 0 END) DESC, item_id;
+SELECT i.id AS x, t FROM q LEFT JOIN i ON x = q.f AND x > 2 ORDER BY q.f;
+SELECT i.id + 1 AS n, t FROM q JOIN i ON n = q.f + 1 AND EXISTS (SELECT 1 FROM m WHERE m.i = n - 1);
+SELECT i.id AS f, t FROM q JOIN i ON f = 2 ORDER BY 1;
+SELECT (SELECT max(p) FROM m WHERE m.i = i.id) AS best, i.id FROM q JOIN i ON best = 7 AND i.id = q.f;
+SELECT i.id AS x FROM (SELECT f AS y FROM q) JOIN i ON x = y ORDER BY x;
+SELECT p AS z FROM q JOIN i ON z = 7 JOIN m ON m.i = i.id AND q.f = 3;
+SELECT i.id, p FROM q JOIN i ON p = 7 AND q.f = i.id JOIN m ON m.i = i.id;
+----
+2|b|7
+3|c|
+|
+3|c
+3|b
+1|a
+2|b
+3|c
+7|2
+2
+3
+7
+2|7
+====
+names of results in inner joins
+CREATE TABLE q(f); CREATE TABLE i(id); INSERT INTO q VALUES(2),(3); INSERT INTO i VALUES(1),(2);
+SELECT i.id AS x FROM (q JOIN i ON x = q.f);
+SELECT i.id AS x FROM q JOIN (SELECT * FROM i) AS i ON x = q.f AND x IN (SELECT f FROM q WHERE f = x);
+----
+2
+2

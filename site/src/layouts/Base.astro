@@ -12,8 +12,10 @@ interface Props {
   schema?: Record<string, unknown>[];
   /** A calm ground for long texts. */
   reading?: boolean;
+  /** Address of the same page as Markdown. */
+  markdown?: string;
 }
-const { title, description, schema = [], reading = false } = Astro.props;
+const { title, description, schema = [], reading = false, markdown } = Astro.props;
 const canonical = new URL(Astro.url.pathname.replace(/\.html$/, "").replace(/\/index$/, "/"), site.url).href.replace(
   /(?<=.com\/.+)\/$/,
   "",
@@ -41,13 +43,19 @@ const graph = {
 ---
 
 <!doctype html>
-<html lang="en" class:list={{ reading }}>
+<html lang="en" data-os="linux" class:list={{ reading }}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
+    {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
+    <script is:inline>
+      // Windows on this page look like those of the visitor's own computer.
+      const system = navigator.userAgentData?.platform || navigator.platform || "";
+      document.documentElement.dataset.os = /mac|iphone|ipad/i.test(system) ? "mac" : /win/i.test(system) ? "windows" : "linux";
+    </script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preload" href={displayFont} as="font" type="font/woff2" crossorigin />

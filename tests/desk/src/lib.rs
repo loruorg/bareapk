@@ -37,6 +37,12 @@ pub trait Desk {
         None
     }
 
+    /// Gives the screen another scale: pixels for each logical one. False where nobody has written that.
+    fn set_scale(&self, scale: u32) -> bool {
+        let _ = scale;
+        false
+    }
+
     /// What the window with the focus gives to another one that may come to the front. Only Wayland has it, and None is also the
     /// answer of a compositor that lets nobody get one here.
     fn activation_token(&self) -> Option<String> {

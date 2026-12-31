@@ -1,5 +1,8 @@
+import release from "../../../bindings/javascript/package.json";
+
 export const site = {
   name: "BareAPK",
+  version: release.version,
   url: "https://bareapk.com",
   repo: "https://github.com/loruorg/bareapk",
   short:
