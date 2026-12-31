@@ -285,6 +285,14 @@ impl App {
         }
     }
 
+    pub fn take_error(&mut self) -> u32 {
+        self.context.take_error()
+    }
+
+    pub fn take_notes(&mut self) -> Vec<String> {
+        self.context.take_notes()
+    }
+
     /// Fails when a call before was wrong.
     pub fn check(&mut self) {
         let error = self.context.take_error();

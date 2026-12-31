@@ -104,9 +104,10 @@ impl Gpu {
             let color = s.border.map(f32::from_bits);
             let opaque = color[3] > 0.5;
             let white = color[0] > 0.5;
+            // OpenGL allows a ratio with each filter. A card has it only when everything is smooth.
             let smooth = formats::filter(s.magnify) == wgpu::FilterMode::Linear
                 && formats::filter(s.minify) == wgpu::FilterMode::Linear
-                && s.levels != Some(crate::device::Filter::Nearest);
+                && s.levels == Some(crate::device::Filter::Linear);
             let sampler = self.card.device.create_sampler(&wgpu::SamplerDescriptor {
                 label: None,
                 address_mode_u: u,
@@ -317,3 +318,6 @@ impl Device for Arc<Gpu> {
         work.wait(self, batch, None);
     }
 }
+
+#[cfg(test)]
+mod tests;
