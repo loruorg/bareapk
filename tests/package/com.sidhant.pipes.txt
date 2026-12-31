@@ -1,4 +1,5 @@
 # Flutter with 64-bit Arm code.
+# The logo comes some frames after the buttons.
 apk com.sidhant.pipes_22.apk
 sha256 146597f7419236737ef906a65d2ea992ad9db26e21209b2db67e5751a780b7b1
 
@@ -6,6 +7,7 @@ sha256 146597f7419236737ef906a65d2ea992ad9db26e21209b2db67e5751a780b7b1
 > info
 < "package":"com.sidhant.pipes"
 > pixel {"at":"200 1480 #81d4fa","ms":60000}
+> pixel {"at":"513 780 #4bc03e","ms":30000}
 > picture one
 > tap_at {"x":536,"y":1480}
 > pixel {"at":"100 1418 #0284c7","ms":30000}

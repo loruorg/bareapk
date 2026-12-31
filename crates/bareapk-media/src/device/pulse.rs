@@ -1,8 +1,10 @@
 //! PulseAudio, and PipeWire, which speaks the same language. The program talks to the server over its socket, so no library
 //! of the system is necessary.
 
+use std::os::unix::net::UnixStream;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -12,9 +14,12 @@ use pulseaudio::protocol::{
     SampleFormat, SampleSpec,
     stream::{BufferAttr, StreamFlags},
 };
-use pulseaudio::{AsPlaybackSource, Client, ClientError, PlaybackStream, RecordStream};
+use pulseaudio::{
+    AsPlaybackSource, Client, ClientError, PlaybackStream, RecordStream, cookie_path_from_env,
+    socket_path_from_env,
+};
 
-use super::{Device, Fill, Hear, NoDevice};
+use super::{Care, Device, Fill, Hear, NoDevice};
 use crate::mixer::Frame;
 
 /// Sound that waits at the server.
@@ -23,16 +28,31 @@ const LATENCY_MS: u32 = 40;
 const PARTS: u32 = 50;
 /// A server that does not answer is no server.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// The mixer does not wait longer for a server that has a stream already.
+const SHORT_PATIENCE: Duration = Duration::from_millis(50);
 
 struct Speaker {
     _client: Client,
     stream: PlaybackStream,
+    gaps: Arc<AtomicU32>,
+    /// Bytes that have played without a gap, as the server said last.
+    playing: AtomicU64,
 }
 
 impl Device for Speaker {
     fn is_lost(&self) -> bool {
-        // The server answers as long as the stream exists.
-        wait(self.stream.timing_info()).is_none_or(|r| r.is_err())
+        let now = match wait_for(self.stream.timing_info(), SHORT_PATIENCE) {
+            // The server answers as long as the stream exists.
+            Some(Ok(now)) => now,
+            Some(Err(_)) => return true,
+            // It is busy, or it stands still. Whoever waits for the sound sees that.
+            None => return false,
+        };
+        // It begins to count again after each gap.
+        if now.playing_for < self.playing.swap(now.playing_for, Ordering::Relaxed) {
+            self.gaps.fetch_add(1, Ordering::Relaxed);
+        }
+        false
     }
 }
 
@@ -55,10 +75,14 @@ impl Wake for Unpark {
     }
 }
 
-/// Runs a future on this thread. `None` when it takes too long.
 fn wait<T>(future: impl Future<Output = T>) -> Option<T> {
+    wait_for(future, PATIENCE)
+}
+
+/// Runs a future on this thread. `None` when it takes too long.
+fn wait_for<T>(future: impl Future<Output = T>, patience: Duration) -> Option<T> {
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let (mut future, end) = (pin!(future), Instant::now() + PATIENCE);
+    let (mut future, end) = (pin!(future), Instant::now() + patience);
     loop {
         if let Poll::Ready(v) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
             return Some(v);
@@ -76,8 +100,18 @@ fn no_answer() -> NoDevice {
     NoDevice("the sound server does not answer".into())
 }
 
-pub fn open(rate: u32, mut fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
-    let client = Client::from_env(c"BareAPK").map_err(bad)?;
+/// The server may be there and say nothing.
+fn connect() -> Result<Client, NoDevice> {
+    let path = socket_path_from_env().ok_or_else(|| NoDevice("no sound server runs".into()))?;
+    let socket = UnixStream::connect(path).map_err(|e| bad(e.into()))?;
+    socket.set_read_timeout(Some(PATIENCE)).map_err(|e| bad(e.into()))?;
+    socket.set_write_timeout(Some(PATIENCE)).map_err(|e| bad(e.into()))?;
+    let cookie = cookie_path_from_env().and_then(|path| std::fs::read(path).ok());
+    Client::new_unix(c"BareAPK", socket, cookie).map_err(bad)
+}
+
+pub fn open(rate: u32, mut fill: Fill, care: Care) -> Result<Box<dyn Device>, NoDevice> {
+    let client = connect()?;
     let frame = size_of::<Frame>() as u32;
     let params = PlaybackStreamParams {
         sample_spec: SampleSpec { format: SampleFormat::Float32Le, channels: 2, sample_rate: rate },
@@ -89,7 +123,12 @@ pub fn open(rate: u32, mut fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
         ..PlaybackStreamParams::default()
     };
     let mut frames: Vec<Frame> = Vec::new();
+    let mut is_ready = false;
     let source = move |out: &mut [u8]| {
+        if !is_ready {
+            (care.prepare)();
+            is_ready = true;
+        }
         frames.resize(out.len() / frame as usize, [0.0; 2]);
         fill(&mut frames);
         for (to, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(frames.iter().flatten()) {
@@ -99,11 +138,11 @@ pub fn open(rate: u32, mut fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
     };
     let made = wait(client.create_playback_stream(params, source.as_playback_source()));
     let stream = made.ok_or_else(no_answer)?.map_err(bad)?;
-    Ok(Box::new(Speaker { _client: client, stream }))
+    Ok(Box::new(Speaker { _client: client, stream, gaps: care.gaps, playing: AtomicU64::new(0) }))
 }
 
 pub fn listen(rate: u32, mut hear: Hear) -> Result<Box<dyn Device>, NoDevice> {
-    let client = Client::from_env(c"BareAPK").map_err(bad)?;
+    let client = connect()?;
     let frame = size_of::<Frame>() as u32;
     let params = RecordStreamParams {
         sample_spec: SampleSpec { format: SampleFormat::Float32Le, channels: 2, sample_rate: rate },

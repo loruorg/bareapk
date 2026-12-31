@@ -9,7 +9,7 @@ use bareapk_media::pcm::Sample;
 use bareapk_native::{Thread, user};
 use parking_lot::Mutex;
 
-use super::{Answer, Busy, Function, Guest, Library, long, mixer, places, silence};
+use super::{Answer, Busy, Function, Guest, Library, long, mixer, places, silence, urgent};
 use crate::natives::media::microphone::Microphone;
 use crate::natives::media::{new_number, stream_for, system};
 
@@ -231,6 +231,7 @@ impl Stream {
 
     /// Asks the app for sound, or gives it some, as long as the stream runs.
     fn turn(&self, t: &mut Thread, name: u64, run: u64, (function, word): (u64, u64)) {
+        urgent(t);
         let frames = match self.values.get(Key::Turn) {
             0 => self.burst,
             n => n as usize,
@@ -499,15 +500,18 @@ fn transfer(stream: &Stream, t: &Thread, input: bool) -> i64 {
     if stream.callback.is_some() && stream.now() == state::STARTED {
         return INVALID_STATE.into();
     }
-    let wait = Some(Duration::from_nanos(wait.max(0) as u64));
+    let time = Some(Duration::from_nanos(wait.max(0) as u64));
     let bytes = frames as u64 * stream.frame as u64;
     let done = match &stream.end {
-        End::Out(track) if !input => match user::input(at, bytes) {
-            Ok(b) => track.write(b, wait) / stream.frame,
+        // The bytes come from the app before the track is locked. Its memory may be packed, and the loudspeaker does not wait.
+        End::Out(track) if !input => match user::read_bytes(at, bytes as usize) {
+            // A stream that goes through the mixer of a phone waits until all frames have room, however short the time is. Game
+            // libraries give 1 ms, and throw away what did not find room.
+            Ok(b) => track.write(&b, (wait <= 0).then_some(Duration::ZERO)) / stream.frame,
             Err(_) => return ILLEGAL_ARGUMENT.into(),
         },
         End::In(microphone) if input => {
-            let bytes = microphone.read(frames as usize, wait, |_| ());
+            let bytes = microphone.read(frames as usize, time, |_| ());
             if user::write_bytes(at, &bytes).is_err() {
                 return ILLEGAL_ARGUMENT.into();
             }

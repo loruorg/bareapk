@@ -150,3 +150,78 @@ fn an_app_can_be_prepared_before_its_first_start() {
     assert_eq!(first.info().unwrap().next_start, NextStart::Same);
     first.stop().unwrap();
 }
+
+/// The folder with the images of the only app.
+fn images_of(runtime: &Runtime, apk: &Path) -> PathBuf {
+    let apps = runtime.app(apk).options().unwrap().made_files.unwrap();
+    std::fs::read_dir(apps).unwrap().next().unwrap().unwrap().path().join("image")
+}
+
+/// Puts nonsense into the files of a folder with one of these endings, where a session needs them first. It sees by itself that
+/// some other parts are broken, and does without the file.
+fn break_files(folder: &Path, endings: &[&str]) {
+    let mut count = 0;
+    for path in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()) {
+        if endings.iter().any(|e| path.as_os_str().as_encoded_bytes().ends_with(e.as_bytes())) {
+            let mut bytes = std::fs::read(&path).unwrap();
+            let length = bytes.len();
+            bytes[length / 8..length / 3].iter_mut().step_by(3).for_each(|b| *b ^= 0x5a);
+            std::fs::write(&path, bytes).unwrap();
+            count += 1;
+        }
+    }
+    assert!(count > 0, "no file {endings:?} in {}", folder.display());
+}
+
+/// Whether an app that starts shows a picture and still lives a moment later.
+fn lives(runtime: &Runtime, apk: &Path) -> bool {
+    let app = runtime.app(apk).screen(720, 1280, 320).network(Network::Off).start();
+    let Ok(app) = app else { return false };
+    let (events, begin) = (app.events(), Instant::now());
+    while app.exit_reason().is_none() && begin.elapsed() < PATIENCE {
+        if matches!(events.next_within(Duration::from_secs(1)), Some(Event::FirstFrame { .. })) {
+            std::thread::sleep(Duration::from_millis(500));
+            return app.exit_reason().is_none() && app.stop().is_ok();
+        }
+    }
+    false
+}
+
+#[test]
+fn broken_images_go_after_a_crash() {
+    let folder = tempfile::tempdir().unwrap();
+    let Some((runtime, apk)) = prepare("views", folder.path()) else { return };
+    runtime.app(&apk).prepare().unwrap();
+    let (images, starts) = (images_of(&runtime, &apk), folder.path().join("platform/start"));
+
+    break_files(&images, &[".classes", ".classes.new"]);
+    assert!(!lives(&runtime, &apk), "the image is not broken enough for this test");
+    let next = start(&runtime, &apk);
+    let info = next.info().unwrap();
+    assert!(info.start_image && !info.app_image, "{info:?}");
+    says(&next, "The last session has died early. This one starts without the image of the app");
+    next.stop().unwrap();
+    // It was good, so the next one makes a new image.
+    let again = start(&runtime, &apk);
+    wait_for_file(&images, ".classes.new");
+    again.stop().unwrap();
+
+    break_files(&starts, &[".image"]);
+    // The first one still has the image of the app, and both have the start image.
+    assert!(!lives(&runtime, &apk) && !lives(&runtime, &apk), "the image is not broken enough for this test");
+    let next = start(&runtime, &apk);
+    assert!(!next.info().unwrap().start_image);
+    says(&next, "The last sessions have died early. This one starts without images");
+    let begin = Instant::now();
+    while std::fs::read_dir(&starts)
+        .unwrap()
+        .any(|f| f.unwrap().path().extension().is_some_and(|e| e == "image"))
+    {
+        assert!(begin.elapsed() < PATIENCE, "the broken start image is still there");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    next.stop().unwrap();
+    assert!(lives(&runtime, &apk));
+    wait_for_file(&starts, ".image");
+    assert!(lives(&runtime, &apk));
+}

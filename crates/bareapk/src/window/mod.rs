@@ -27,7 +27,7 @@ mod title;
 mod view;
 
 use std::any::Any;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use bareapk_control::{
     Beat, Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions, WindowSize,
@@ -75,6 +75,7 @@ struct Host {
     screen: Arc<Screen>,
     beats: Arc<Beats>,
     window: EventLoopProxy<Note>,
+    is_known: Arc<OnceLock<()>>,
 }
 
 impl EngineHost for Host {
@@ -95,10 +96,12 @@ impl EngineHost for Host {
     }
 
     fn window(&self) -> Option<WindowSize> {
-        let view = self.screen.view();
-        let (width, height) = view.window;
-        let follows = !view.fixed && width > 0 && height > 0;
-        follows.then(|| WindowSize { width, height, density: view.density() })
+        if self.screen.view().fixed {
+            return None;
+        }
+        // An app that starts with a guess has to change right after it, and some end then.
+        self.is_known.wait();
+        self.screen.view().wish()
     }
 
     fn show_window(&self, activation_token: Option<String>) -> Result<(), Failure> {
@@ -162,6 +165,8 @@ pub fn run(
 /// The parts that an engine and its window share from the start.
 struct Shared {
     screen: Arc<Screen>,
+    /// Set when the window has its size and scale, or when it will never have them.
+    is_known: Arc<OnceLock<()>>,
     beats: Arc<Beats>,
     orders: Arc<Orders>,
 }

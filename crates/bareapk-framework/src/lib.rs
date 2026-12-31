@@ -33,6 +33,7 @@ mod system;
 mod tests;
 mod text;
 mod timeline;
+mod trial;
 mod web;
 
 use std::sync::Arc;

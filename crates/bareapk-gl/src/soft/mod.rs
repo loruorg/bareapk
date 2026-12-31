@@ -18,7 +18,7 @@ mod texture;
 mod vertex;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -28,12 +28,13 @@ pub use self::passed::Passed;
 use self::pool::Pool;
 pub use self::shader::Compile;
 use self::shader::Shader;
+pub use self::texture::copy_of;
 use self::texture::{SoftTexture, own, tick};
-pub use self::texture::{copy_of, moved as moved_texture};
+use crate::alive::Alive;
 use crate::device::tools::Tools;
 use crate::device::{
-    Attachment, Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory,
-    Program, Raster, Target, Texture,
+    Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory, Program,
+    Raster, Target, Texture,
 };
 use crate::glsl::Stage;
 use crate::glsl::link::Linked;
@@ -50,29 +51,11 @@ pub struct Soft {
     work: Mutex<()>,
     tools: Tools,
     compile: Compile,
-    pictures: Mutex<Pictures>,
+    pictures: Mutex<Alive<SoftTexture>>,
     /// Nanoseconds that the threads of callers have worked here.
     spent: AtomicU64,
     /// Nanoseconds that callers have waited for this. It is more than `spent` when other programs need the processor too.
     busy: AtomicU64,
-}
-
-/// All pictures that somebody still has, and some that are gone.
-#[derive(Default)]
-struct Pictures {
-    all: Vec<Weak<SoftTexture>>,
-    /// The number of names from which on it is time to look for those that are gone.
-    most: usize,
-}
-
-impl Pictures {
-    fn add(&mut self, new: &Arc<SoftTexture>) {
-        if self.all.len() >= self.most {
-            self.all.retain(|t| t.strong_count() > 0);
-            self.most = (self.all.len() * 2).max(64);
-        }
-        self.all.push(Arc::downgrade(new));
-    }
 }
 
 /// Counts the work of its thread until it goes.
@@ -123,22 +106,7 @@ impl Soft {
     }
 
     fn pictures(&self) -> Vec<Arc<SoftTexture>> {
-        self.pictures.lock().all.iter().filter_map(Weak::upgrade).collect()
-    }
-
-    /// Whether [`Soft::move_to`] would lose nothing now.
-    pub fn can_move(&self) -> bool {
-        self.pictures().iter().all(|t| t.can_move())
-    }
-
-    /// Gives all pictures to another back end. It can use everything that this one has made from then on. An error leaves
-    /// all things as they were. Nobody may draw during this.
-    pub fn move_to(&self, other: &dyn Device) -> Result<(), OutOfMemory> {
-        let all = self.pictures();
-        let new = all.iter().map(|t| other.texture(t.description().clone()));
-        let new = new.collect::<Result<Vec<_>, _>>()?;
-        all.iter().zip(new).for_each(|(t, new)| t.move_to(new));
-        Ok(())
+        self.pictures.lock().all()
     }
 }
 
@@ -147,8 +115,6 @@ struct SoftProgram {
     compile: Compile,
     /// They are made by the first draw, because apps link many programs that they never use.
     shaders: OnceLock<Result<Shaders, String>>,
-    /// The same program in another back end.
-    moved: OnceLock<Arc<dyn Program>>,
 }
 
 struct Shaders {
@@ -184,58 +150,23 @@ impl Program for SoftProgram {
     }
 }
 
-fn own_program(p: &Arc<dyn Program>) -> Option<&SoftProgram> {
-    let any: &dyn std::any::Any = p.as_ref();
-    any.downcast_ref()
-}
-
 fn program(p: &Arc<dyn Program>) -> Result<&SoftProgram, String> {
-    let p = moved_program(p).unwrap_or(p);
-    own_program(p).ok_or_else(|| "the program belongs to another back end".into())
-}
-
-/// The program that stands for one of this back end after a move.
-pub fn moved_program(p: &Arc<dyn Program>) -> Option<&Arc<dyn Program>> {
-    own_program(p)?.moved.get()
-}
-
-/// Makes a program for another back end out of one of this back end, if it is one.
-pub fn move_program(p: &Arc<dyn Program>, other: &dyn Device) -> Result<(), String> {
-    if let Some(own) = own_program(p).filter(|own| own.moved.get().is_none()) {
-        let _ = own.moved.set(other.program(own.linked.clone())?);
-    }
-    Ok(())
+    let any: &dyn std::any::Any = p.as_ref();
+    any.downcast_ref().ok_or_else(|| "the program belongs to another back end".into())
 }
 
 #[derive(Default)]
-struct SoftCounter {
-    count: AtomicU64,
-    /// Counts what another back end draws.
-    moved: OnceLock<Arc<dyn Counter>>,
-}
+struct SoftCounter(AtomicU64);
 
 impl Counter for SoftCounter {
-    fn result(&self, wait: bool) -> Option<u64> {
-        let more = self.moved.get().map_or(Some(0), |c| c.result(wait))?;
-        Some(self.count.load(Ordering::Relaxed) + more)
+    fn result(&self, _wait: bool) -> Option<u64> {
+        Some(self.0.load(Ordering::Relaxed))
     }
 }
 
 fn own_counter(c: &Arc<dyn Counter>) -> Option<&SoftCounter> {
     let any: &dyn std::any::Any = c.as_ref();
     any.downcast_ref()
-}
-
-/// The counter that goes on for one of this back end after a move.
-pub fn moved_counter(c: &Arc<dyn Counter>) -> Option<&Arc<dyn Counter>> {
-    own_counter(c)?.moved.get()
-}
-
-/// Lets a counter of another back end go on for one of this back end, if it is one.
-pub fn move_counter(c: &Arc<dyn Counter>, other: &dyn Device) {
-    if let Some(own) = own_counter(c) {
-        own.moved.get_or_init(|| other.counter());
-    }
 }
 
 /// Writes the outputs of vertices into buffers, for a back end that cannot do it.
@@ -280,8 +211,7 @@ impl Device for Soft {
     }
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
-        let (shaders, moved) = (OnceLock::new(), OnceLock::new());
-        Ok(Arc::new(SoftProgram { linked, compile: self.compile, shaders, moved }))
+        Ok(Arc::new(SoftProgram { linked, compile: self.compile, shaders: OnceLock::new() }))
     }
 
     fn clear(&self, target: &Target, clear: &Clear) {
@@ -299,8 +229,8 @@ impl Device for Soft {
             fragment: own.fragment.as_ref(),
         };
         let passed = draw::draw(&self.pool, d, &shaders, d.counter.is_some())?;
-        if let Some(counter) = d.counter.and_then(|c| own_counter(moved_counter(c).unwrap_or(c))) {
-            counter.count.fetch_add(passed, Ordering::Relaxed);
+        if let Some(counter) = d.counter.and_then(own_counter) {
+            counter.0.fetch_add(passed, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -354,22 +284,8 @@ impl Device for Soft {
     fn finish(&self) {}
 
     fn discard(&self, target: &Target, colors: u8, depth: bool, stencil: bool) {
-        fn whole(a: &Attachment) -> Option<&SoftTexture> {
-            let own = own(&a.texture)?;
-            (own.description().levels <= 1 && own.description().depth <= 1).then_some(own)
-        }
-        let colors = target.colors.iter().enumerate().filter(|(i, _)| colors >> i & 1 != 0);
-        colors.filter_map(|(_, a)| whole(a.as_ref()?)).for_each(SoftTexture::give_up);
-        // Depth and stencil can share a picture, and it goes only when neither is needed.
-        let is_both = |a: &Attachment| a.texture.description().format.has_stencil();
-        if let Some(a) = target.depth.as_ref().filter(|a| depth && (stencil || !is_both(a))) {
-            whole(a).into_iter().for_each(SoftTexture::give_up);
-        }
-        if let Some(a) =
-            target.stencil.as_ref().filter(|a| stencil && !a.texture.description().format.has_depth())
-        {
-            whole(a).into_iter().for_each(SoftTexture::give_up);
-        }
+        let all = target.without(colors, depth, stencil);
+        all.filter_map(|a| own(&a.texture)).for_each(SoftTexture::give_up);
     }
 
     fn rest(&self) {
