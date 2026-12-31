@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use bareapk_control::{Failure, FailureKind};
+use bareapk_framework::patiently;
 use bareapk_image::{Error, Info, Options, PackageFile, Progress};
 
 use crate::{Result, Runtime};
@@ -72,7 +73,7 @@ impl Runtime {
         if folder.exists() {
             std::fs::remove_dir_all(&folder).map_err(failed)?;
         }
-        std::fs::rename(&work, &folder).map_err(failed)?;
+        patiently(|| std::fs::rename(&work, &folder)).map_err(failed)?;
         Ok(Platform { folder, info })
     }
 }

@@ -55,6 +55,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("bareapk-boot-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let seen = [7, 7, 8, 8].map(|version| last_version(&folder, version));
+        bareapk_os::wait_for_saves(std::time::Duration::from_secs(20));
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(seen, [None, Some(7), Some(7), Some(8)]);
     }

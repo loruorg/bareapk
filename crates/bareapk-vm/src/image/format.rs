@@ -22,6 +22,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+use bareapk_os::patiently;
+
 const MAGIC: &[u8; 8] = b"BareVMi\0";
 /// Changes with each change of this format or of the structures in the sections.
 pub const VERSION: u32 = 1;
@@ -191,7 +193,8 @@ fn read_head(b: &[u8; HEAD], key: &Key, file_length: u64) -> Result<Head, Refuse
 
 /// Opens an image and checks its head. The contents of the sections are not read.
 pub fn open(path: &Path, key: &Key) -> Result<ImageFile, Refused> {
-    let mut file = File::open(path)?;
+    // A maker can put another one in its place at this moment.
+    let mut file = patiently(|| File::open(path))?;
     let length = file.metadata()?.len();
     let mut head = [0; HEAD];
     match file.read_exact(&mut head) {
@@ -250,12 +253,12 @@ pub fn write(path: &Path, key: &Key, code: Option<Code>, parts: &[Part<'_>]) -> 
 }
 
 fn give_name(own: &Path, path: &Path, key: &Key) -> Result<(), Refused> {
-    let Err(e) = std::fs::rename(own, path) else { return Ok(()) };
     // Windows keeps the name of a file that a session has mapped. If that file is a good one, it does the same service.
-    if open(path, key).and_then(|mut there| there.check_contents()).is_err() {
-        return Err(e.into());
+    let is_good = || open(path, key).and_then(|mut there| there.check_contents()).is_ok();
+    patiently(|| std::fs::rename(own, path).or_else(|e| if is_good() { Ok(()) } else { Err(e) }))?;
+    if own.exists() {
+        patiently(|| std::fs::remove_file(own))?;
     }
-    std::fs::remove_file(own)?;
     Ok(())
 }
 
