@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -82,8 +82,8 @@ impl Line {
             Line::Open { browser, server } => {
                 // What the system has not sent yet must not leave either.
                 let _ = socket2::SockRef::from(&**server).set_linger(Some(Duration::ZERO));
-                let _ = server.shutdown(Shutdown::Both);
-                let _ = browser.shutdown(Shutdown::Both);
+                server.end();
+                browser.end();
             }
         }
     }
@@ -277,6 +277,8 @@ impl Shared {
 
     /// Cuts what is older than the way, and waits until it is gone.
     fn end_old(&self, lines: &mut parking_lot::MutexGuard<'_, Lines>) -> Result<(), String> {
+        /// A thread that begins to wait at the same moment as its connection is cut hears nothing of that, so it is cut again.
+        const AGAIN: Duration = Duration::from_millis(20);
         let end = Instant::now() + CHANGE;
         loop {
             let age = lines.age;
@@ -286,9 +288,10 @@ impl Shared {
             if count == 0 {
                 return Ok(());
             }
-            if self.gone.wait_until(lines, end).timed_out() {
+            if Instant::now() >= end {
                 return Err(format!("{count} connections of the old network do not end"));
             }
+            self.gone.wait_for(lines, AGAIN);
         }
     }
 
@@ -374,10 +377,15 @@ impl Shared {
             write_all(&*server, &head.for_server(proxy.as_deref()))?;
         }
         write_all(&*server, rest)?;
-        let (from, to) = (browser.clone(), server.clone());
+        let (from, to, is_over) = (browser.clone(), server.clone(), Arc::new(AtomicBool::new(false)));
+        let is_down = is_over.clone();
         let up = spawn("web-line-up", move || {
             copy(&*from, &*to);
-            to.end();
+            // The other thread may begin to wait for the server at this moment.
+            while !is_down.load(Ordering::Acquire) {
+                to.end();
+                std::thread::sleep(Duration::from_millis(20));
+            }
         })?;
         let answered =
             if head.is_tunnel { Ok(true) } else { answer_once(&*server, browser, proxy.is_some()) };
@@ -387,6 +395,7 @@ impl Shared {
             // The connection has ended in the middle of an answer.
             Err(_) => {}
         }
+        is_over.store(true, Ordering::Release);
         server.end();
         // What was written still arrives.
         let _ = browser.shutdown(Shutdown::Write);
@@ -578,8 +587,23 @@ impl Stream for TcpStream {
     fn end(&self) {
         // The other side may have ended it already.
         let _ = self.shutdown(Shutdown::Both);
+        wake(self);
     }
 }
+
+/// Ends the calls of other threads that wait for a connection. On Windows, they do not hear that this side has shut it down.
+#[cfg(windows)]
+fn wake(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+
+    // SAFETY: the socket is open as long as the stream. Without a structure, the call means everything that waits for it.
+    unsafe {
+        windows_sys::Win32::System::IO::CancelIoEx(stream.as_raw_socket() as _, std::ptr::null());
+    }
+}
+
+#[cfg(not(windows))]
+fn wake(_: &TcpStream) {}
 
 #[cfg(test)]
 mod tests;
