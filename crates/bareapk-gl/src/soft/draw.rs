@@ -16,7 +16,7 @@ use super::shader::{Compile, Machine, Shader};
 use super::stages::{Made, Stages};
 use super::vertex::{self, Capture, Fed, HEAD, Listed, Varying};
 use crate::device::driver::MOST_POINT;
-use crate::device::{Culled, Draw, Rect};
+use crate::device::{Compare, Culled, Draw, Rect};
 use crate::glsl::Stage;
 use crate::glsl::link::Linked;
 use crate::glsl::lower::{Options, lower};
@@ -112,10 +112,15 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> R
         let fed = vertex::feed(&mut locks, d.attributes, shaders.vertices.first());
         let listed = vertex::list(d.topology, &d.vertices, d.restart);
         let flat: Vec<bool> = varyings.iter().map(|v| v.flat).collect();
+        // Some engines switch the tests on for every draw, also where nothing can fail or change.
+        let deep = d.raster.depth.filter(|test| *test != Compare::Always || d.raster.depth_write);
         let side = |i: usize| Tests {
-            depth: depth.zip(d.raster.depth),
+            depth: depth.zip(deep),
             depth_write: d.raster.depth_write,
-            stencil: stencil.zip(d.raster.stencil).map(|(s, sides)| (s, sides[i], d.stencil_reference[i])),
+            stencil: stencil
+                .zip(d.raster.stencil)
+                .map(|(s, sides)| (s, sides[i], d.stencil_reference[i]))
+                .filter(|(_, side, _)| !side.is_idle()),
         };
         let mut scene = Scene {
             pool,
@@ -439,10 +444,9 @@ impl<'a> Painter<'a> {
         let alike =
             raster.sample_mask & 15 == 15 && !(raster.alpha_to_coverage || own_mask || each || reads[2]);
         let mut marked: Vec<Surface> = Vec::new();
-        let [front, _] = &scene.tests;
-        let tested = [front.depth.map(|d| d.0), front.stencil.map(|s| s.0)];
+        let tested = scene.tests.iter().flat_map(|t| [t.depth.map(|d| d.0), t.stencil.map(|s| s.0)]);
         let painted = scene.paints.iter().flatten().map(|p| *p.surface());
-        for surface in painted.chain(tested.into_iter().flatten()).filter(|s| s.marks.is_some()) {
+        for surface in painted.chain(tested.flatten()).filter(|s| s.marks.is_some()) {
             // Depth and stencil share a picture.
             if marked.iter().all(|m| m.at != surface.at) {
                 marked.push(surface);
