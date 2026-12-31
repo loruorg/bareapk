@@ -27,6 +27,8 @@ const PAUSE: Duration = Duration::from_millis(50);
 /// steps without a rest: its buttons would be gone when the tap comes.
 const REST: [u64; 2] = [2500, 200];
 const RESTLESS: u32 = 3;
+/// An app that draws as many pictures in the first of these times moves.
+const MOVES: u64 = 12;
 /// Characters of an answer in the story of a run.
 const MOST_ANSWER: usize = 4000;
 /// Swipes until a list must have ended.
@@ -253,11 +255,26 @@ impl<'a> Player<'a> {
         }
     }
 
-    /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person.
+    /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person. An app
+    /// that rested before and now draws next to nothing stands still because the computer is busy, and gets more time.
     fn settle(&mut self) {
         let limit = REST[usize::from(self.is_restless && self.restless >= RESTLESS)];
-        let rests = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": limit })).is_ok();
+        let end = Instant::now() + if self.restless == 0 { self.patience } else { Duration::ZERO };
+        let rests = loop {
+            let before = self.frames();
+            if self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": limit })).is_ok() {
+                break true;
+            }
+            if self.frames() >= before + MOVES || Instant::now() >= end {
+                break false;
+            }
+        };
         self.restless = if rests { 0 } else { self.restless + 1 };
+    }
+
+    /// How many pictures the app has drawn.
+    fn frames(&mut self) -> u64 {
+        self.act("stats", &json!({})).ok().and_then(|stats| stats["frames"].as_u64()).unwrap_or(0)
     }
 
     fn act(&mut self, action: &str, arguments: &Value) -> Result<Value, Refused> {
@@ -541,19 +558,33 @@ impl<'a> Player<'a> {
         Ok(found.as_array().and_then(|all| all.first()).unwrap_or(node).clone())
     }
 
+    /// The view that fits, the largest list, and all windows. An app that builds its screen again has neither view nor list
+    /// for a moment.
+    fn view_or_list(&mut self, arguments: &Value) -> Result<(Option<Value>, Option<Value>, Value), String> {
+        let end = Instant::now() + self.patience;
+        loop {
+            let found = self.do_action("find", arguments)?;
+            let windows = self.views()?;
+            let node = found.as_array().and_then(|all| all.first()).cloned();
+            let list = scrollable(&windows);
+            if node.is_some() || list.is_some() || Instant::now() >= end {
+                return Ok((node, list, windows));
+            }
+            std::thread::sleep(PAUSE);
+        }
+    }
+
     /// Scrolls the largest list to its end, then to its start, until the view is there.
     fn scroll_to(&mut self, arguments: &Value) -> Outcome {
         // A fast swipe can go past the view, a slow one cannot.
         for (direction, millis) in [("up", FAST), ("down", FAST), ("up", SLOW), ("down", SLOW)] {
             let mut before = Value::Null;
             for _ in 0..MOST_SWIPES {
-                let found = self.do_action("find", arguments)?;
-                let windows = self.views()?;
-                let list = scrollable(&windows);
-                if let Some(node) = found.as_array().and_then(|all| all.first()) {
-                    return match list.filter(|list| is_cut(node, list)) {
-                        Some(list) => self.uncover(node, &list, arguments),
-                        None => Ok(node.clone()),
+                let (node, list, windows) = self.view_or_list(arguments)?;
+                if let Some(node) = node {
+                    return match list.filter(|list| is_cut(&node, list)) {
+                        Some(list) => self.uncover(&node, &list, arguments),
+                        None => Ok(node),
                     };
                 }
                 if windows == before {

@@ -80,6 +80,7 @@ sha256 3af7c0137c852c879c0d81e7f1aa6ebf3c12a167a2dfa6fa7a552aa886dc4bf9
 > picture small
 > resize {"width":1600,"height":2560,"density":320}
 > wait_for text=contributors
+> wait {"ms":1500}
 > picture large
 
 > stop

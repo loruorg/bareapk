@@ -1,0 +1,19 @@
+# Machines that move by the laws of physics. Its shaders of version 1.00 use words of later versions as names.
+apk com.bithack.principia_47.apk
+sha256 92f542e2320e527680f8e12ffec67afbe017ab22e01ea11320f51c29db13f349
+restless
+
+> start
+> pixel {"at":"770 300 #343434","ms":60000}
+> picture menu
+> tap_at {"x":1465,"y":352}
+> pixel {"at":"1200 500 #2f2f2f","ms":10000}
+> picture kinds
+> tap_at {"x":600,"y":322}
+> colors {"least":500,"ms":30000}
+> wait {"ms":1500}
+> picture tips
+> tap_at {"x":1630,"y":810}
+> wait {"ms":800}
+> picture level
+> rate {"ms":2000,"least":20}
