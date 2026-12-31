@@ -66,6 +66,8 @@ impl Plain {
 }
 
 impl Device for Plain {
+    fn log_stacks(&self) {}
+
     fn os(&self) -> Arc<Os> {
         self.os.clone()
     }

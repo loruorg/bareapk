@@ -151,7 +151,7 @@ pub trait Device: Send + Sync {
     fn clear_logs(&self);
 
     /// Writes into the log what all threads of the app do, for `kill -3`.
-    fn log_stacks(&self) {}
+    fn log_stacks(&self);
 
     /// Charge in percent, and if the battery is being charged.
     fn battery(&self) -> (u8, bool);

@@ -119,6 +119,10 @@ pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result
 }
 
 impl Device for App {
+    fn log_stacks(&self) {
+        Device::log_stacks(&self.runtime());
+    }
+
     fn os(&self) -> Arc<Os> {
         self.runtime().vm.os().clone()
     }
