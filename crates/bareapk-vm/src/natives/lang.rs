@@ -426,7 +426,9 @@ fn math(reg: &mut Registry) {
             };
             c.method(name, "(D)D", move |_: &Env, v: f64| f(v));
         }
-        c.method("atan2", "(DD)D", |_: &Env, a: f64, b: f64| libm::atan2(a, b))
+        let (atan2, pow): (fn(f64, f64) -> f64, fn(f64, f64) -> f64) =
+            if is_strict { (super::strict::atan2, super::strict::pow) } else { (libm::atan2, libm::pow) };
+        c.method("atan2", "(DD)D", move |_: &Env, a: f64, b: f64| atan2(a, b))
             .method(
                 "hypot",
                 "(DD)D",
@@ -434,7 +436,8 @@ fn math(reg: &mut Registry) {
                     if is_strict { super::strict::hypot(a, b) } else { libm::hypot(a, b) }
                 },
             )
-            .method("pow", "(DD)D", |_: &Env, a: f64, b: f64| pow(a, b))
+            // `Math` has the function of the C library, for which 1 to the power of anything is 1.
+            .method("pow", "(DD)D", move |_: &Env, a: f64, b: f64| pow(a, b))
             .method("IEEEremainder", "(DD)D", |_: &Env, a: f64, b: f64| libm::remquo(a, b).0);
     }
     reg.class("java/lang/Math").method("ceil", "(D)D", |_: &Env, v: f64| v.ceil()).method(
@@ -442,9 +445,4 @@ fn math(reg: &mut Registry) {
         "(D)D",
         |_: &Env, v: f64| v.floor(),
     );
-}
-
-/// Java and C differ for a base of 1 or -1.
-fn pow(a: f64, b: f64) -> f64 {
-    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { libm::pow(a, b) }
 }

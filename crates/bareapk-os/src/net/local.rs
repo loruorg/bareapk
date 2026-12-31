@@ -378,7 +378,8 @@ impl Endpoint {
     pub fn shutdown(&self, how: i32, is_tcp: bool) -> Result<()> {
         let peer = {
             let mut s = self.state.lock();
-            let is_open = s.connected || s.backlog.is_some();
+            let aims = self.flavor == Flavor::Datagram && s.remote.is_some();
+            let is_open = s.connected || s.backlog.is_some() || aims;
             // Linux does the work before it gives the error, and programs wake a thread that receives datagrams with it.
             if is_open || self.flavor == Flavor::Datagram {
                 s.read_done |= how != SHUT_WR;

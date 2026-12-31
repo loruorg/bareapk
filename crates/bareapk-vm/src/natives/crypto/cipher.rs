@@ -3,7 +3,9 @@
 use std::sync::Mutex;
 
 use ::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use aead::consts::{U12, U13, U14, U15, U16};
 use aead::{Aead, Payload};
+use aes_gcm::AesGcm;
 
 use super::hash::lock;
 use super::{native, throw_runtime};
@@ -474,11 +476,33 @@ fn crypt<C: Aead + KeyInit>(key: &[u8], nonce: &[u8], msg: &[u8], aad: &[u8], se
     if seal { c.encrypt(&nonce, payload) } else { c.decrypt(&nonce, payload) }.ok()
 }
 
+/// Only this mode has tags of several lengths.
+macro_rules! gcm {
+    ($aes:ty, $tag:expr, $($given:expr),*) => {
+        match $tag {
+            12 => crypt::<AesGcm<$aes, U12, U12>>($($given),*),
+            13 => crypt::<AesGcm<$aes, U12, U13>>($($given),*),
+            14 => crypt::<AesGcm<$aes, U12, U14>>($($given),*),
+            15 => crypt::<AesGcm<$aes, U12, U15>>($($given),*),
+            _ => crypt::<AesGcm<$aes, U12, U16>>($($given),*),
+        }
+    };
+}
+
 impl Sealed {
-    fn run(self, key: &[u8], nonce: &[u8], msg: &[u8], aad: &[u8], seal: bool) -> Option<Vec<u8>> {
+    /// `tag` is the length of the proof behind the sealed bytes.
+    fn run(
+        self,
+        key: &[u8],
+        tag: i32,
+        nonce: &[u8],
+        msg: &[u8],
+        aad: &[u8],
+        seal: bool,
+    ) -> Option<Vec<u8>> {
         match self {
-            Sealed::Gcm128 => crypt::<aes_gcm::Aes128Gcm>(key, nonce, msg, aad, seal),
-            Sealed::Gcm256 => crypt::<aes_gcm::Aes256Gcm>(key, nonce, msg, aad, seal),
+            Sealed::Gcm128 => gcm!(aes::Aes128, tag, key, nonce, msg, aad, seal),
+            Sealed::Gcm256 => gcm!(aes::Aes256, tag, key, nonce, msg, aad, seal),
             Sealed::GcmSiv128 => crypt::<aes_gcm_siv::Aes128GcmSiv>(key, nonce, msg, aad, seal),
             Sealed::GcmSiv256 => crypt::<aes_gcm_siv::Aes256GcmSiv>(key, nonce, msg, aad, seal),
             Sealed::ChaCha => crypt::<chacha20poly1305::ChaCha20Poly1305>(key, nonce, msg, aad, seal),
@@ -547,7 +571,7 @@ fn aeads(reg: &mut Registry) {
             move |env: &Env,
                   kind: i64,
                   key: Ref,
-                  _: i32,
+                  tag: i32,
                   out: Ref,
                   out_at: i32,
                   nonce: Ref,
@@ -559,7 +583,7 @@ fn aeads(reg: &mut Registry) {
                 let (key, nonce) = (super::all(env, key)?, super::all(env, nonce)?);
                 let input = super::range(env, input, at, n)?;
                 let aad = aad.non_null().map_or(Ok(Vec::new()), |a| super::all(env, a))?;
-                let done = env.blocking(|| kind.run(&key, &nonce, &input, &aad, seal));
+                let done = env.blocking(|| kind.run(&key, tag, &nonce, &input, &aad, seal));
                 let done = finish_aead(env, done, env.array_len(out) as i32 - out_at, seal)?;
                 env.array_range::<i8>(out, out_at, done.len() as i32)?.write(0, bytemuck::cast_slice(&done));
                 Ok::<_, Thrown>(done.len() as i32)
@@ -571,12 +595,12 @@ fn aeads(reg: &mut Registry) {
         c.method(
             name,
             buffers,
-            move |env: &Env, kind: i64, key: Ref, _: i32, out: Ref, nonce: Ref, input: Ref, aad: Ref| {
+            move |env: &Env, kind: i64, key: Ref, tag: i32, out: Ref, nonce: Ref, input: Ref, aad: Ref| {
                 let kind = sealed(env, kind)?;
                 let (key, nonce) = (super::all(env, key)?, super::all(env, nonce)?);
                 let input = buffer(env, input)?.0;
                 let aad = aad.non_null().map_or(Ok(Vec::new()), |a| super::all(env, a))?;
-                let done = kind.run(&key, &nonce, &input, &aad, seal);
+                let done = kind.run(&key, tag, &nonce, &input, &aad, seal);
                 let room = env.field::<i32>(out, "limit")? - env.field::<i32>(out, "position")?;
                 let done = finish_aead(env, done, room, seal)?;
                 put(env, out, &done)?;

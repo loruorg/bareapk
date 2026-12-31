@@ -246,6 +246,8 @@ fn udp_inside_the_session() {
     assert_eq!(s.recvfrom(b, &mut buf, 0).unwrap().0, 6);
     assert_eq!(s.sendto(a, &[0; 65_508], 0, Some(&to)), Err(Errno::EMSGSIZE));
     assert_eq!(s.sendto(a, &[0; 65_507], 0, Some(&to)), Ok(65_507));
+    // One that has a partner can shut down.
+    assert_eq!((s.shutdown(b, SHUT_WR), s.shutdown(c, SHUT_WR)), (Ok(()), Err(Errno::ENOTCONN)));
     assert_eq!(s.sendto(a, b"lost", 0, Some(&inet("127.0.0.1:9"))).unwrap(), 4);
     assert_eq!(s.write(a, b"x"), Err(Errno::EDESTADDRREQ));
 }

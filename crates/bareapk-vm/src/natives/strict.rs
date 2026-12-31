@@ -223,6 +223,22 @@ pub(super) fn log(mut x: f64) -> f64 {
     }
 }
 
+/// Java and C differ for a base of 1 or -1.
+pub(super) fn pow(a: f64, b: f64) -> f64 {
+    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { libm::pow(a, b) }
+}
+
+/// The original takes no shortcut when `x` is negative and tiny compared with `y`, so it is one unit away from half of pi.
+pub(super) fn atan2(y: f64, x: f64) -> f64 {
+    const PI_LOW: f64 = 1.224_646_799_147_353_2e-16;
+    let size = |v: f64| high(v) & 0x7fff_ffff;
+    if x < 0.0 && x.is_finite() && y.is_finite() && (size(y) - size(x)) >> 20 > 60 {
+        let half = std::f64::consts::FRAC_PI_2 + 0.5 * PI_LOW;
+        return (std::f64::consts::PI - (half - PI_LOW)).copysign(y);
+    }
+    libm::atan2(y, x)
+}
+
 pub(super) fn log10(mut x: f64) -> f64 {
     let mut h = high(x);
     let mut k = 0;
@@ -438,6 +454,10 @@ mod tests {
             (log(0.0), log1p(-1.0), sinh(800.0)),
             (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY)
         );
+        assert!(pow(1.0, f64::NAN).is_nan() && pow(-1.0, f64::INFINITY).is_nan() && pow(2.0, 3.0) == 8.0);
+        let steep = [atan2(1e200, -1e-200), atan2(-1e200, -1e-200), atan2(1e200, 1e-200), atan2(1.0, -1.0)];
+        let want = [0x3ff9_21fb_5444_2d19, 0xbff9_21fb_5444_2d19, 0x3ff9_21fb_5444_2d18, 0x4002_d97c_7f33_21d2];
+        assert_eq!(steep.map(f64::to_bits), want);
         // The first value is not 5e200, and the JVM gives the same.
         assert_eq!((hypot(3e200, 4e200), hypot(3e-200, 4e-200)), (4.999_999_999_999_999_5e200, 5e-200));
         assert_eq!((hypot(3e-320, 0.0), hypot(f64::NAN, f64::INFINITY)), (3e-320, f64::INFINITY));
