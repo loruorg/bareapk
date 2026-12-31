@@ -32,7 +32,7 @@ pub(super) fn make(
     let first = config.first().filter(|c| !c.is_empty());
     Ok(match codec {
         Codec::Aac => Box::new(Aac::new(first.cloned())?),
-        Codec::Mp3 => Box::new(Mp3 { decoder: rusty_mp3::Mp3Decoder::new(), skip: MP3_DELAY }),
+        Codec::Mp3 => Box::new(Mp3 { decoder: mp3_decoder(), skip: MP3_DELAY }),
         Codec::Vorbis => Box::new(Vorbis::new(config)?),
         Codec::Opus => Box::new(Opus::new(first.map_or(&[], Vec::as_slice), channels)?),
         Codec::Flac => Box::new(Flac::new(first.ok_or_else(|| BadMedia::new("FLAC without a header"))?)?),
@@ -96,6 +96,14 @@ struct Mp3 {
     skip: usize,
 }
 
+/// A decoder that gives the sound of each packet at once. It would hold a frame back until ten others stand behind it, in case
+/// that these bytes only look like one. A container has found the frames already, and a short sound does not have so many.
+fn mp3_decoder() -> rusty_mp3::Mp3Decoder {
+    let mut decoder = rusty_mp3::Mp3Decoder::new();
+    decoder.flush();
+    decoder
+}
+
 impl SoundDecoder for Mp3 {
     fn decode(&mut self, packet: &[u8], out: &mut Pcm) -> Result<()> {
         guard("MP3", || {
@@ -116,7 +124,7 @@ impl SoundDecoder for Mp3 {
     }
 
     fn reset(&mut self) {
-        *self = Mp3 { decoder: rusty_mp3::Mp3Decoder::new(), skip: MP3_DELAY };
+        *self = Mp3 { decoder: mp3_decoder(), skip: MP3_DELAY };
     }
 }
 
@@ -335,6 +343,25 @@ mod tests {
     fn old_telephone_samples() {
         assert_eq!([a_law(0xd5), a_law(0x55), a_law(0xaa), a_law(0x2a)], [8, -8, 32256, -32256]);
         assert_eq!([mu_law(0xff), mu_law(0x7f), mu_law(0x80), mu_law(0x00)], [0, 0, 32124, -32124]);
+    }
+
+    /// Sounds of games have only some frames.
+    #[test]
+    fn a_short_mp3_is_heard_to_its_end() {
+        let tone: Vec<f32> = (0..3000u16).map(|n| 0.5 * (f32::from(n) * 0.1).sin()).collect();
+        let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig::default());
+        encoder.push_pcm_f32(&tone, 1, 44_100).unwrap();
+        encoder.flush();
+        let bytes: Vec<u8> = std::iter::from_fn(|| encoder.next_packet().ok()).flatten().collect();
+        let mut file = crate::container::open(std::sync::Arc::new(bytes)).unwrap();
+        let mut decoder = make(Codec::Mp3, &[], 44_100, 1).unwrap();
+        let (mut out, mut packets) = (Pcm::default(), 0);
+        while let Some(packet) = file.read(0).unwrap() {
+            packets += 1;
+            decoder.decode(&packet.data, &mut out).unwrap();
+            assert_eq!(out.samples.len(), packets * 1152 - MP3_DELAY, "after {packets} packets");
+        }
+        assert!((3..9).contains(&packets), "{packets} packets");
     }
 
     #[test]
