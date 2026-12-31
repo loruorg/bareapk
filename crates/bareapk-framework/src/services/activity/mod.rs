@@ -487,6 +487,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("getMemoryTrimLevel", |_: &M, _: &Env| 0)
         .method("setRenderThread", |_: &M, _: &Env| {})
+        .method("addPackageDependency", |_: &M, _: &Env| {})
+        .method("closeSystemDialogs", |_: &M, _: &Env| {})
+        // It hears of intents of other programs, which cannot send any here.
+        .method("registerStrictModeCallback", |_: &M, _: &Env| {})
         .method("setProcessImportant", |_: &M, _: &Env| {})
         .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
         .method("getLaunchedFromPackage", |m: &M, _: &Env| m.session.app.package().to_owned())

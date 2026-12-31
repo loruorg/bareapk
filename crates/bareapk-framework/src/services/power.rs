@@ -26,6 +26,9 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isInteractive", is_on)
         .method("isDisplayInteractive", is_on)
         .method("isPowerSaveMode", |_: &Locks, _: &Env| false)
+        // `PowerManager.POWER_SAVE_MODE_TRIGGER_PERCENTAGE`.
+        .method("getPowerSaveModeTrigger", |_: &Locks, _: &Env| 0)
+        .method("getBatteryDischargePrediction", |_: &Locks, _: &Env| Ref::NULL)
         .method("getPowerSaveState", saver)
         .method("isDeviceIdleMode", |_: &Locks, env: &Env| is_idle(env.vm()))
         .method("isLightDeviceIdleMode", |_: &Locks, _: &Env| false)

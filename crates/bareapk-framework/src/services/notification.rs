@@ -432,6 +432,18 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isNotificationListenerAccessGranted", |_: &M, env: &Env, name: Ref| {
             listeners::is_granted(env, name)
         })
+        .method("getEnabledNotificationListeners", |m: &M, env: &Env| {
+            let all = listeners::listeners(env);
+            let on = all.components().filter(|c| all.is_on(env, &c.name));
+            java::list(env, on, |c| {
+                let name = (env.new_string(m.session.app.package())?, env.new_string(&c.name)?);
+                env.new_object(
+                    "android/content/ComponentName",
+                    "(Ljava/lang/String;Ljava/lang/String;)V",
+                    name,
+                )
+            })
+        })
         .method("getEnabledNotificationListenerPackages", |m: &M, env: &Env| {
             let on = listeners::listeners(env).has_any(env);
             java::list(env, on.then_some(()), |()| env.new_string(m.session.app.package()))

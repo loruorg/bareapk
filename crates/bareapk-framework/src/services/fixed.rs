@@ -12,6 +12,9 @@ fn never(_: &(), _: &Env) -> bool {
     false
 }
 
+/// `StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED`.
+const TILE_ALREADY_ADDED: i32 = 1;
+
 /// Nothing here knows what a text means. A view waits for the answer after each long press, so it gets this one at once.
 fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Result<(), Thrown> {
     if callback.is_null() { Ok(()) } else { env.call(callback, "onFailure", "()V", ()) }
@@ -84,6 +87,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
+            .method("getVibratorInfo", nothing)
             .method("vibrate", no)
             .method("cancelVibrate", no),
         "restrictions" => service
@@ -133,9 +137,20 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
         }),
         "country_detector" => service.method("addCountryListener", no).method("removeCountryListener", no),
-        "statusbar" => service.method("requestTileServiceListeningState", |_: &(), env: &Env, name: Ref| {
-            super::tiles::tiles(env).listen_again(env, name)
-        }),
+        "statusbar" => service
+            .method("requestTileServiceListeningState", |_: &(), env: &Env, name: Ref| {
+                super::tiles::tiles(env).listen_again(env, name)
+            })
+            // The settings show the tiles of an app from the start.
+            .method(
+                "requestAddTile",
+                |_: &(), env: &Env, _name: Ref, _label: Ref, _icon: Ref, _user: i32, callback: Ref| {
+                    env.call::<()>(callback, "onTileRequest", "(I)V", (TILE_ALREADY_ADDED,))
+                },
+            )
+            // There is no panel that covers the app.
+            .method("togglePanel", no)
+            .method("collapsePanels", no),
         // Numbers of sessions whose statistics nobody reads.
         "media_metrics" => service
             .method("getPlaybackSessionId", |_: &(), _: &Env| "playback")

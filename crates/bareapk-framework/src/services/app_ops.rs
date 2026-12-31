@@ -338,6 +338,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         // Nobody else works here whose operations somebody could watch.
         .method("startWatchingAsyncNoted", |_: &A, _: &Env| {})
+        .method("stopWatchingAsyncNoted", |_: &A, _: &Env| {})
         .method("startWatchingActive", |_: &A, _: &Env| {})
         .method("startWatchingStarted", |_: &A, _: &Env| {})
         .method("startWatchingNoted", |_: &A, _: &Env| {})
