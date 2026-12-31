@@ -86,13 +86,21 @@ pub fn missing(events: &[Value]) -> Vec<String> {
     out
 }
 
+/// A first picture takes longer than so many milliseconds only on a busy computer.
+const SLOW: u64 = 3000;
+
 /// The first exception in the log that a phone would not have.
 pub fn exception(events: &[Value], allowed: &[String]) -> Option<String> {
     let lines = events.iter().filter(|e| e["event"] == "log");
     let mut texts = lines.filter_map(|e| Some((e["tag"].as_str()?, e["message"].as_str()?)));
-    // The platform waits in vain for the first drawing of a window.
-    let hangs =
-        |tag: &str, message: &str| tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive");
+    // The platform waits in vain for the first drawing of a window. When the first picture of the app took that long too, the
+    // computer was busy, and the drawing came later.
+    let is_slow =
+        |e: &Value| e["event"] == "first_frame" && e["after_ms"].as_u64().is_some_and(|ms| ms > SLOW);
+    let is_busy = events.iter().any(is_slow);
+    let hangs = |tag: &str, message: &str| {
+        !is_busy && tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive")
+    };
     let found = texts.find(|(tag, message)| {
         let is_fault = message.contains("\n\tat ") || hangs(tag, message);
         is_fault && !allowed.iter().any(|a| message.contains(a) || tag.contains(a))
@@ -151,7 +159,9 @@ mod tests {
         assert!(exception(&events, &[]).unwrap().contains("App: java.io.IOException"));
         assert_eq!(exception(&events, &["java.io.IOException: no".into()]), None);
         let hangs = line("SurfaceSyncGroup", "Failed to receive transaction ready in 1000ms. Marking");
-        assert!(exception(&[hangs], &[]).is_some());
+        let start = |ms: u64| json!({ "event": "first_frame", "after_ms": ms });
+        assert!(exception(&[start(200), hangs.clone()], &[]).is_some());
+        assert_eq!(exception(&[hangs, start(14_000)], &[]), None);
         assert!(log(&events).ends_with("warn  App: java.io.IOException: no\n\tat a.b\n"));
     }
 

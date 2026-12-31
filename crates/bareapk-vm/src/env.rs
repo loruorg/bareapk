@@ -60,6 +60,8 @@ pub struct Env {
     is_deep: Cell<bool>,
     /// The thread makes the error for a full heap, and may use the reserve.
     is_full: Cell<bool>,
+    /// The thread belongs to the host and got its `java.lang.Thread` when it came, so it takes leave of its group itself.
+    pub(crate) is_guest: Cell<bool>,
     pub(crate) exception: Cell<Ref>,
     pub(crate) bump: Bump,
     /// The youngest activation of a method.
@@ -106,6 +108,7 @@ impl Env {
             guard: AtomicUsize::new(floor),
             is_deep: Cell::new(false),
             is_full: Cell::new(false),
+            is_guest: Cell::new(false),
             exception: Cell::new(Ref::NULL),
             bump: Bump::default(),
             frame: Cell::new(std::ptr::null_mut()),
@@ -282,17 +285,13 @@ impl Env {
     #[cold]
     #[inline(never)]
     fn alloc_after_collection(&self, size: u32) -> Option<u32> {
-        let heap = self.vm.heap();
-        if self.is_full.get() {
-            return heap.alloc(&self.bump, size, Until::Reserve);
+        let until = if self.is_full.get() { Until::Reserve } else { Until::Full };
+        let alloc = || self.vm.heap().alloc(&self.bump, size, until);
+        if until == Until::Full {
+            self.vm.collect(self, Extent::Young, Some(self.vm.gc_count()));
+            self.vm.catch_up(self);
         }
-        for extent in [Extent::Young, Extent::Full, Extent::WithSoft] {
-            self.vm.collect(self, extent, Some(self.vm.gc_count()));
-            if let Some(p) = heap.alloc(&self.bump, size, Until::Full) {
-                return Some(p);
-            }
-        }
-        None
+        alloc().or_else(|| self.vm.make_room(self, alloc))
     }
 
     /// Makes an object without a call of a constructor. All fields are zero.

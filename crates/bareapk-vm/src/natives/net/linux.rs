@@ -299,6 +299,9 @@ fn options(reg: &mut Registry) {
         "getsockoptTimeval",
         "(Ljava/io/FileDescriptor;II)Landroid/system/StructTimeval;",
         |env: &Env, _: Ref, fd: Ref, level: i32, name: i32| {
+            if level != SOL_SOCKET || !matches!(name, SO_RCVTIMEO | SO_SNDTIMEO) {
+                return Err(env.throw_argument("the option has no time as its value"));
+            }
             let v = get(env, fd, level, name)?;
             env.new_object("android/system/StructTimeval", "(JJ)V", (long(&v, 0), long(&v, 1)))
         },

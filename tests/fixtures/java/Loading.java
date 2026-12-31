@@ -39,6 +39,18 @@ public class Loading {
         }
     }
 
+    public static class User { public static Class<?> plugin() { return Plugin.class; } }
+
+    /** Makes a loader of the platform that has the classes of this program too, but asks its parent first. */
+    static ClassLoader below(ClassLoader parent) throws Exception {
+        String path = System.getProperty("java.class.path").split(":")[0];
+        try {
+            return (ClassLoader) Class.forName("dalvik.system.PathClassLoader").getConstructor(String.class, ClassLoader.class).newInstance(path, parent);
+        } catch (ClassNotFoundException e) {
+            return new java.net.URLClassLoader(new java.net.URL[] {new File(path).toURI().toURL()}, parent);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         int c = Parent.CONST;
         Child[] none = new Child[1];
@@ -73,5 +85,12 @@ public class Loading {
         try { one.loadClass("Nothing"); } catch (ClassNotFoundException e) { System.out.println("not there"); }
         System.out.println(Thread.currentThread().getContextClassLoader() == Loading.class.getClassLoader());
         System.out.println(Loading.class.getResource("/no-such-file") + " " + (String.class.getClassLoader() == null || !(String.class.getClassLoader() == Loading.class.getClassLoader())));
+        Class<?> user = below(new ClassLoader(Loading.class.getClassLoader()) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.equals("Loading$User")) throw new ClassNotFoundException(name);
+                return super.loadClass(name, resolve);
+            }
+        }).loadClass("Loading$User");
+        System.out.println((user != User.class) + " " + (user.getMethod("plugin").invoke(null) == Plugin.class));
     }
 }

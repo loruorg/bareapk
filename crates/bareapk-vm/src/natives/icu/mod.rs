@@ -5,6 +5,7 @@ pub(crate) mod chars;
 mod charset;
 pub(crate) mod convert;
 pub(crate) mod data;
+mod gb18030;
 mod iso;
 mod jis;
 mod locale;

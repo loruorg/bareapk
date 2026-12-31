@@ -53,7 +53,7 @@ pub fn make_app_image(
     let failed = |e: std::io::Error| MakeError::Start(StartError::Memory(e));
     let plan = Plan::read(plan).ok_or_else(|| wrong("this is no plan"))?;
     let mut started = HashSet::new();
-    let env = Vm::start_with(options.clone(), natives, |vm| {
+    let env = Vm::start_with(options.clone(), natives.into(), None, |vm| {
         started = vm.classes().iter().filter(|c| c.is_initialized()).map(|c| c.id).collect();
     })?;
     let vm: &Arc<Vm> = env.vm();

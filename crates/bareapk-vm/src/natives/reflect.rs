@@ -580,9 +580,17 @@ fn new_instance(env: &Env, this: Ref, args: Ref) -> Result<Ref, Thrown> {
         let text = format!("Can't instantiate abstract class {}", class.name());
         return Err(env.throw("java/lang/InstantiationException", &text));
     }
-    if !env.is_accessible(this)? {
-        let hidden = asking(env).is_some_and(|c| !c.may_touch(class));
-        check_access(env, class, if hidden { 0 } else { m.access }, class)?;
+    // Android looks only at the class, and lets everybody use a constructor that is not public.
+    if !env.is_accessible(this)?
+        && let Some(caller) = asking(env)
+        && !caller.may_touch(class)
+    {
+        let text = format!(
+            "java.lang.Class<{}> is not accessible from java.lang.Class<{}>",
+            class.name(),
+            caller.name()
+        );
+        return Err(env.throw("java/lang/IllegalAccessException", &text));
     }
     env.initialize(class)?;
     let mut words = Vec::with_capacity(m.ins.into());
