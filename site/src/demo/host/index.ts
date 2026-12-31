@@ -10,7 +10,8 @@ import {
   type Options,
   type Session,
 } from "../engine.ts";
-import { download, type Parts } from "./download.ts";
+import { atOnce, download, type Parts } from "./download.ts";
+import type { Area, Field } from "./field.ts";
 import { listen, type Size } from "./input.ts";
 import { Machine, type MachineEnd } from "./machine.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
@@ -57,7 +58,9 @@ class Screen {
   private constructor(canvas: HTMLCanvasElement) {
     this.#worker = new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" });
     this.#worker.onmessage = ({ data }: MessageEvent<FromScreen>) => this.#hear?.(data);
-    this.#worker.onerror = (event) => this.#hear?.({ type: "failed", text: event.message });
+    this.#worker.onerror = (event) => {
+      this.#hear?.({ type: "failed", text: event.message || "the script of the screen did not load" });
+    };
     const own = canvas.transferControlToOffscreen();
     this.#send({ type: "canvas", canvas: own }, [own]);
   }
@@ -80,6 +83,31 @@ class Screen {
     this.#send({ type: "leave" });
   }
 }
+
+/** Shapes of the pointer that have another name in the browser. */
+const cursors: Readonly<Record<string, string>> = {
+  hidden: "none",
+  context_menu: "context-menu",
+  hand: "pointer",
+  help: "help",
+  wait: "wait",
+  cell: "cell",
+  cross: "crosshair",
+  text: "text",
+  vertical_text: "vertical-text",
+  alias: "alias",
+  copy: "copy",
+  no_drop: "no-drop",
+  all_scroll: "all-scroll",
+  left_right: "ew-resize",
+  up_down: "ns-resize",
+  top_right: "nesw-resize",
+  top_left: "nwse-resize",
+  zoom_in: "zoom-in",
+  zoom_out: "zoom-out",
+  grab: "grab",
+  grabbing: "grabbing",
+};
 
 function scaleNow(): number {
   return Math.min(Math.max(devicePixelRatio, 1), MOST_SCALE);
@@ -107,6 +135,7 @@ class Running implements Session {
   readonly #machine: Machine;
   readonly #screen: Screen;
   readonly #canvas: HTMLCanvasElement;
+  readonly #field: Field;
   readonly #over = new AbortController();
   readonly #answers = new Map<number, (body: Extract<FromSession, { type: "answer" }>["body"]) => void>();
   #ask = 0;
@@ -175,7 +204,8 @@ class Running implements Session {
       frames: null,
     });
     const size = () => this.#picture ?? displayOf(canvas);
-    listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
+    this.#field = listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
+    this.#over.signal.addEventListener("abort", () => canvas.style.removeProperty("cursor"));
     this.#followSize();
   }
 
@@ -246,6 +276,12 @@ class Running implements Session {
         this.#isShown = true;
         this.#checkFirst();
         return;
+      case "editor":
+        this.#field.edit((event.area as Area | null) ?? undefined, this.#picture ?? displayOf(this.#canvas));
+        return;
+      case "pointer":
+        this.#canvas.style.cursor = cursors[String(event.shape)] ?? "default";
+        return;
       case "ended": {
         const [first = "the app stopped"] = String(event.trace ?? "").split("\n");
         this.#finish(event.reason === "crashed" ? new EngineError("crash", first) : "app");
@@ -305,7 +341,7 @@ function missing(): Missing[] {
 export function engineFor(parts: Parts, folder: URL): Engine {
   return {
     missing,
-    size: [parts.program, ...parts.files].reduce((sum, part) => sum + part.wire, 0),
+    size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
     async start(options) {
       const { apk, onProgress, signal } = options;
       signal.throwIfAborted();
