@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{Parsed, Parser, Symbol};
 use crate::glsl::Stage;
-use crate::glsl::builtin::{self, Function as Builtin, TextureOp};
+use crate::glsl::builtin::{self, BarrierKind, Function as Builtin, TextureOp};
 use crate::glsl::constant;
 use crate::glsl::token::Kind;
 use crate::glsl::tree::{Binary, Direction, Expr, ExprKind, Storage, Unary};
@@ -484,6 +484,20 @@ impl Parser {
         Ok(self.make(ExprKind::Builtin(found.function, args), found.result))
     }
 
+    /// Whether an expression is an input, an element of one, or a member of a block of inputs.
+    fn is_input(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Variable(id) => self.variables[*id as usize].storage == Storage::In,
+            ExprKind::Index(of, _) => of.ty.is_array() && self.is_input(of),
+            ExprKind::Member(of, _) => {
+                let is_block = of.root().is_some_and(|id| self.variables[id as usize].block.is_some());
+                let of = if let ExprKind::Index(of, _) = &of.kind { of } else { of };
+                is_block && matches!(of.kind, ExprKind::Variable(_)) && self.is_input(of)
+            }
+            _ => false,
+        }
+    }
+
     fn check_builtin(&mut self, f: Builtin, args: &[Expr]) -> Parsed<()> {
         match f {
             Builtin::Texture(call) => {
@@ -525,9 +539,13 @@ impl Parser {
                 }
             }
             Builtin::InterpolateAtCentroid | Builtin::InterpolateAtSample | Builtin::InterpolateAtOffset => {
-                let storage = args[0].root().map(|id| self.variables[id as usize].storage);
-                if storage != Some(Storage::In) || matches!(args[0].kind, ExprKind::Swizzle(..)) {
-                    return self.fail("this function needs an input of the shader");
+                if !self.is_input(&args[0]) {
+                    return self.fail("this function needs an input of the shader, not a part of one");
+                }
+            }
+            Builtin::Barrier(BarrierKind::Control) if self.stage == Stage::TessControl => {
+                if self.branches > 0 || !self.may_wait {
+                    return self.fail("barrier() stands in main, outside of conditions and before each return");
                 }
             }
             _ => {}

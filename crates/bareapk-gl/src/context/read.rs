@@ -9,10 +9,14 @@ use crate::api::{Args, Gl, Stop};
 use crate::device::{Blit, Clear, Rect, Region, Target};
 use crate::gl;
 use crate::pixels::convert::{self, Outside};
-use crate::pixels::format::Class;
+use crate::pixels::format::{Class, Format};
+
+fn format_of(target: &Target, color: usize) -> Option<Format> {
+    target.colors.get(color)?.as_ref().map(|a| a.texture.description().format)
+}
 
 fn class_of(target: &Target, color: usize) -> Option<Class> {
-    target.colors.get(color)?.as_ref().map(|a| a.texture.description().format.class())
+    format_of(target, color).map(Format::class)
 }
 
 impl Context {
@@ -243,6 +247,10 @@ impl Context {
                 if own != class || (smooth && own != Class::Float) {
                     return fail(gl::INVALID_OPERATION);
                 }
+                // The mean of several samples goes only into the same format.
+                if from.samples > 1 && format_of(&from, color) != format_of(&to, i) {
+                    return fail(gl::INVALID_OPERATION);
+                }
                 colors |= 1 << i;
             }
         }
@@ -286,7 +294,7 @@ impl Context {
         Ok(match format.class() {
             Class::Int => (gl::RGBA_INTEGER, gl::INT),
             Class::Uint => (gl::RGBA_INTEGER, gl::UNSIGNED_INT),
-            _ if format.bytes() > format.components() && format != crate::pixels::format::Format::Rgb10a2 => {
+            _ if format.bytes() > format.components() && format != Format::Rgb10a2 => {
                 (gl::RGBA, gl::FLOAT)
             }
             _ => (gl::RGBA, gl::UNSIGNED_BYTE),

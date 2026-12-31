@@ -331,6 +331,40 @@ fn images_count() {
 }
 
 #[test]
+fn an_image_has_another_format_than_its_texture() {
+    const RGBA8: u32 = 0x8058;
+    const READ_WRITE: u32 = 0x88ba;
+    const R32UI: u32 = 0x8236;
+    everywhere(32, |app| {
+        // The numbers of the bytes change their places, which no color of four parts can do.
+        let text = "#version 320 es\nlayout(local_size_x = 3, local_size_y = 2) in;\n\
+            layout(r32ui, binding = 0) uniform highp uimage2D texels;\n\
+            void main() { ivec2 at = ivec2(gl_LocalInvocationID.xy);\n\
+              uint old = imageLoad(texels, at).x;\n\
+              imageStore(texels, at, uvec4(old >> 8 | old << 24)); }";
+        let program = gl!(app, glCreateProgram()) as u32;
+        let shader = app.shader(COMPUTE_SHADER, text);
+        gl!(app, glAttachShader(program, shader));
+        app.link(program);
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 1, RGBA8, 3, 2));
+        let before: Vec<u8> = (1..=24).collect();
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 0, 0, 3, 2, RGBA, UNSIGNED_BYTE, &before));
+        gl!(app, glBindImageTexture(0, texture, 0, false, 0, READ_WRITE, R32UI));
+        gl!(app, glDispatchCompute(1, 1, 1));
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        let mut after = [0u8; 24];
+        gl!(app, glReadPixels(0, 0, 3, 2, RGBA, UNSIGNED_BYTE, &mut after));
+        app.check();
+        let wanted: Vec<u8> = before.as_chunks::<4>().0.iter().flat_map(|c| [c[1], c[2], c[3], c[0]]).collect();
+        assert_eq!(after[..], wanted, "{}", app.name);
+    });
+}
+
+#[test]
 fn a_geometry_shader_reads_a_texture() {
     everywhere(32, |app| {
         let vertex = "void main() { gl_Position = vec4(0, 0, 0, 1); }";

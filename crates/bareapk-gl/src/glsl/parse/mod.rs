@@ -55,6 +55,10 @@ struct Parser {
     result: Type,
     loops: u32,
     switches: u32,
+    /// Conditions and loops around the present place.
+    branches: u32,
+    /// The present place is in `main`, before any `return`.
+    may_wait: bool,
     local_size: Option<[u32; 3]>,
     early_tests: bool,
     geometry: Geometry,
@@ -88,6 +92,8 @@ pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
         result: Type::Void,
         loops: 0,
         switches: 0,
+        branches: 0,
+        may_wait: false,
         local_size: None,
         early_tests: false,
         geometry: Geometry { invocations: 1, ..Geometry::default() },

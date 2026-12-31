@@ -19,6 +19,7 @@ mod queries;
 mod read;
 pub(crate) mod sampler;
 mod shader;
+mod stand_in;
 mod state;
 mod storage;
 mod strings;

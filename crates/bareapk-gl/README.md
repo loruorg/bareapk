@@ -23,7 +23,6 @@ BAREAPK_GL=dx12 cargo test -p bareapk-gl            # or vulkan, metal
 What does not work yet:
 
 - `glCopyImageSubData` between a compressed and a plain format.
-- Images whose format differs from that of their texture (`glBindImageTexture` with another format of the same size).
 - `textureGrad` with a level above 0 on a cube that compares depth, on the card.
 - Arrays of textures with several samples (`sampler2DMSArray`), on the card.
 - A framebuffer whose pictures have different sizes.

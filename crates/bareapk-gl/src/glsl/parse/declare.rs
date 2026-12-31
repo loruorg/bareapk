@@ -42,7 +42,12 @@ impl Parser {
         }
         let ty = self.type_specifier(q.precision != Precision::None)?;
         if self.take(";") {
-            return Ok(());
+            // The first place of later counters.
+            return if ty == Type::AtomicCounter && q.has_layout {
+                self.check_variable(&ty, q.storage.unwrap_or(Storage::Global), &q, false)
+            } else {
+                Ok(())
+            };
         }
         if self.is_at(1, "(") {
             return self.function(q, ty);
@@ -531,8 +536,13 @@ impl Parser {
         if layout.location.is_some() && !matches!(storage, Storage::Uniform | Storage::In | Storage::Out) {
             return self.fail("this variable cannot have a location");
         }
-        if layout.location.is_some() && *ty.innermost().0 == Type::AtomicCounter {
-            return self.fail("a counter cannot have a location");
+        if *ty.innermost().0 == Type::AtomicCounter {
+            if layout.location.is_some() {
+                return self.fail("a counter cannot have a location");
+            }
+            if layout.binding.is_none() {
+                return self.fail("a counter needs a binding");
+            }
         }
         if layout.location.is_some() && storage == Storage::Uniform && self.version < 310 {
             return self.fail("the location of a uniform needs version 3.10");
@@ -678,6 +688,7 @@ impl Parser {
         }
         self.expect("{")?;
         self.result = result;
+        self.may_wait = &*name == "main";
         let body = self.statements()?;
         self.functions[id as usize].body = Some(body);
         Ok(())
