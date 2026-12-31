@@ -1,7 +1,9 @@
 //! References and the values that Java code works with.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+
+use crate::mem::access::InHeap;
 
 /// A reference to a Java object, or null.
 ///
@@ -90,7 +92,7 @@ pub trait JavaType: Copy + PartialEq + fmt::Debug + sealed::Sealed + 'static {
 }
 
 macro_rules! java_type {
-    ($t:ty, $letter:literal, $shift:literal, $atomic:ty, $bits:ty, $to:expr, $from:expr, $raw:expr, $unraw:expr) => {
+    ($t:ty, $letter:literal, $shift:literal, $bits:ty, $to:expr, $from:expr, $raw:expr, $unraw:expr) => {
         impl sealed::Sealed for $t {}
         impl JavaType for $t {
             const LETTER: u8 = $letter;
@@ -107,8 +109,8 @@ macro_rules! java_type {
             }
             #[inline(always)]
             unsafe fn load(p: *const u8, order: Ordering) -> Self {
-                // SAFETY: the caller passes an aligned place in the heap, which is only accessed by atomics.
-                $from(unsafe { <$atomic>::from_ptr(p.cast_mut().cast()) }.load(order))
+                // SAFETY: passed on to the caller.
+                $from(unsafe { <$bits as InHeap>::load(p, order) })
             }
             #[inline(always)]
             unsafe fn store(p: *mut u8, value: Self, order: Ordering) {
@@ -119,7 +121,7 @@ macro_rules! java_type {
                     order
                 };
                 // SAFETY: as above.
-                unsafe { <$atomic>::from_ptr(p.cast()) }.store($to(value), order)
+                unsafe { <$bits as InHeap>::store(p, $to(value), order) }
             }
         }
     };
@@ -129,25 +131,24 @@ const fn same<T: Copy>(v: T) -> T {
     v
 }
 
-java_type!(bool, b'Z', 0, AtomicU8, u8, |v| v as u8, zero_bool, |v| v as u64, |r| r as u32 != 0);
-java_type!(i8, b'B', 0, AtomicU8, u8, |v| v as u8, u8_i8, |v| v as i32 as u32 as u64, |r| r as i8);
-java_type!(u16, b'C', 1, AtomicU16, u16, same, same, |v| v as u64, |r| r as u16);
-java_type!(i16, b'S', 1, AtomicU16, u16, |v| v as u16, u16_i16, |v| v as i32 as u32 as u64, |r| r as i16);
-java_type!(i32, b'I', 2, AtomicU32, u32, |v| v as u32, u32_i32, |v| v as u32 as u64, |r| r as i32);
-java_type!(i64, b'J', 3, AtomicU64, u64, |v| v as u64, u64_i64, |v| v as u64, |r| r as i64);
+java_type!(bool, b'Z', 0, u8, |v| v as u8, zero_bool, |v| v as u64, |r| r as u32 != 0);
+java_type!(i8, b'B', 0, u8, |v| v as u8, u8_i8, |v| v as i32 as u32 as u64, |r| r as i8);
+java_type!(u16, b'C', 1, u16, same, same, |v| v as u64, |r| r as u16);
+java_type!(i16, b'S', 1, u16, |v| v as u16, u16_i16, |v| v as i32 as u32 as u64, |r| r as i16);
+java_type!(i32, b'I', 2, u32, |v| v as u32, u32_i32, |v| v as u32 as u64, |r| r as i32);
+java_type!(i64, b'J', 3, u64, |v| v as u64, u64_i64, |v| v as u64, |r| r as i64);
 java_type!(
     f32,
     b'F',
     2,
-    AtomicU32,
     u32,
     f32::to_bits,
     f32::from_bits,
     |v: f32| u64::from(v.to_bits()),
     |r| { f32::from_bits(r as u32) }
 );
-java_type!(f64, b'D', 3, AtomicU64, u64, f64::to_bits, f64::from_bits, f64::to_bits, f64::from_bits);
-java_type!(Ref, b'L', 2, AtomicU32, u32, Ref::offset, Ref, |v: Ref| u64::from(v.0), |r| Ref(r as u32));
+java_type!(f64, b'D', 3, u64, f64::to_bits, f64::from_bits, f64::to_bits, f64::from_bits);
+java_type!(Ref, b'L', 2, u32, Ref::offset, Ref, |v: Ref| u64::from(v.0), |r| Ref(r as u32));
 
 const fn zero_bool(v: u8) -> bool {
     v != 0

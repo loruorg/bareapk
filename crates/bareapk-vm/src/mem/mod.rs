@@ -1,5 +1,6 @@
 //! Memory of the runtime: pages, the object range, the heap and its collector.
 
+pub(crate) mod access;
 pub(crate) mod cards;
 pub(crate) mod changed;
 pub(crate) mod check;
