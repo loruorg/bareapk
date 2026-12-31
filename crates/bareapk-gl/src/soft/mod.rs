@@ -19,7 +19,7 @@ mod vertex;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -53,6 +53,8 @@ pub struct Soft {
     pictures: Mutex<Pictures>,
     /// Nanoseconds that the threads of callers have worked here.
     spent: AtomicU64,
+    /// Nanoseconds that callers have waited for this. It is more than `spent` when other programs need the processor too.
+    busy: AtomicU64,
 }
 
 /// All pictures that somebody still has, and some that are gone.
@@ -74,11 +76,13 @@ impl Pictures {
 }
 
 /// Counts the work of its thread until it goes.
-struct Clock<'a>(&'a AtomicU64, Duration);
+struct Clock<'a>(&'a Soft, Duration, Instant);
 
 impl Drop for Clock<'_> {
     fn drop(&mut self) {
-        self.0.fetch_add((clock::own() - self.1).as_nanos() as u64, Ordering::Relaxed);
+        let add = |to: &AtomicU64, time: Duration| to.fetch_add(time.as_nanos() as u64, Ordering::Relaxed);
+        add(&self.0.spent, clock::own() - self.1);
+        add(&self.0.busy, self.2.elapsed());
     }
 }
 
@@ -99,17 +103,23 @@ pub fn open(settings: Settings) -> Soft {
         compile: settings.compile,
         pictures: Mutex::default(),
         spent: AtomicU64::new(0),
+        busy: AtomicU64::new(0),
     }
 }
 
 impl Soft {
     fn clock(&self) -> Clock<'_> {
-        Clock(&self.spent, clock::own())
+        Clock(self, clock::own(), Instant::now())
     }
 
     /// The time of all processors that drawing has needed until now.
     pub fn spent(&self) -> Duration {
         Duration::from_nanos(self.spent.load(Ordering::Relaxed)) + self.pool.spent()
+    }
+
+    /// How long callers have waited for drawing until now.
+    pub fn busy(&self) -> Duration {
+        Duration::from_nanos(self.busy.load(Ordering::Relaxed))
     }
 
     fn pictures(&self) -> Vec<Arc<SoftTexture>> {
@@ -304,13 +314,13 @@ impl Device for Soft {
     }
 
     fn blit(&self, blit: &Blit<'_>) {
-        let start = clock::own();
+        let (start, at) = (clock::own(), Instant::now());
         let done = {
             let _work = self.work.lock();
             clear::copy(&self.pool, blit)
         };
         if done {
-            drop(Clock(&self.spent, start));
+            drop(Clock(self, start, at));
         } else {
             // This draws, and draws count their time.
             self.tools.blit(self, blit);
