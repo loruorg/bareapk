@@ -86,7 +86,9 @@ mod tests {
     #[test]
     fn the_last_one_takes_the_place_with_it() {
         let mut shared = Shared::new();
-        [(0, 2 * PAGE), (0, PAGE), (0, 2 * PAGE), (4 * PAGE, PAGE)].map(|(at, len)| shared.add(at, len, at));
+        for (at, len) in [(0, 2 * PAGE), (0, PAGE), (0, 2 * PAGE), (4 * PAGE, PAGE)] {
+            shared.add(at, len, at);
+        }
         assert_eq!(shared.keepers(PAGE, PAGE).count(), 2);
         assert_eq!(shared.end(PAGE, PAGE), None);
         assert_eq!([0, 1, 2].map(|_| shared.end(0, 2 * PAGE)), [Some(true), Some(true), None]);
