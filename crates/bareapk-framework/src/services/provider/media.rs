@@ -13,7 +13,7 @@ mod thumbs;
 mod write;
 mod xmp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -265,6 +265,9 @@ impl Media {
         let count = os.storage_changes();
         let mut found = Vec::new();
         env.blocking(|| walk(&os, STORAGE, &mut found));
+        // Two files of the computer can differ only in the case of their names. A phone has only one of them.
+        let mut names = HashSet::new();
+        found.retain(|file| names.insert(file.path.to_lowercase()));
         let mut known: HashMap<String, Known> = HashMap::new();
         let sql = "SELECT _data, _id, coalesce(_size, -1), date_modified, _modifier, is_pending FROM files";
         for row in self.sql(env, sql, &[])? {
@@ -275,11 +278,11 @@ impl Media {
                 is_announced: row[4].to_int() == schema::ANNOUNCED,
                 is_pending: row[5].to_int() != 0,
             };
-            known.insert(row[0].to_text().text().into_owned(), one);
+            known.insert(row[0].to_text().text().to_lowercase(), one);
         }
         let mut news = Vec::new();
         for file in &found {
-            let old = known.remove(&file.path);
+            let old = known.remove(&file.path.to_lowercase());
             let is_same =
                 |old: &Known| old.size == file.size && old.changed == file.changed && !old.is_announced;
             if old.as_ref().is_some_and(is_same) {
