@@ -21,8 +21,6 @@ pub(super) mod join {
 
 /// `RawContacts.AGGREGATION_MODE_DEFAULT`.
 const JOINS_BY_ITSELF: i64 = 0;
-/// `DisplayNameSources.STRUCTURED_NAME`.
-const REAL_NAME: i64 = 40;
 
 /// What a change has left to do until its end.
 #[derive(Default)]
@@ -190,12 +188,12 @@ impl Contacts {
         );
         let shown = Shown::of(&self.store.rows(env, &COLUMNS, &from, &[Value::Int(raw)])?);
         let label = |key: &Option<String>| Value::from(section(key.as_deref().unwrap_or_default()).as_str());
-        let new = shown.name.as_deref().filter(|_| shown.source == REAL_NAME).map(name_key);
+        let new = shown.words;
         let sql = "SELECT name_key FROM raw_contacts WHERE _id = ?";
         let Some(old) = self.store.first(env, sql, &[Value::Int(raw)])? else { return Ok(()) };
         let old = (!old[0].is_null()).then(|| old[0].to_text().text().into_owned());
         let values = [
-            Value::from(shown.name.clone()),
+            Value::from(shown.name),
             Value::from(shown.other),
             Value::Int(shown.source),
             Value::from(shown.phonetic),

@@ -227,6 +227,8 @@ pub(super) struct Shown {
     pub phonetic_style: i64,
     pub key: Option<String>,
     pub other_key: Option<String>,
+    /// The words of a real name, by which entries of the same person are found.
+    pub words: Option<String>,
 }
 
 impl Shown {
@@ -280,6 +282,7 @@ impl Shown {
                 other_key: phonetic.clone(),
                 phonetic,
                 phonetic_style,
+                words: None,
             };
         }
         Shown {
@@ -291,6 +294,8 @@ impl Shown {
             other_key: phonetic.clone().or_else(|| some(name.join(false, false))),
             phonetic,
             phonetic_style,
+            // Not every account has the title of somebody.
+            words: some(name_key(&joined([name.given.as_str(), &name.middle, &name.family], " "))),
         }
     }
 }
