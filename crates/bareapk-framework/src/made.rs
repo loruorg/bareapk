@@ -62,8 +62,7 @@ fn take(all: &Path, apks: &[PathBuf]) -> std::io::Result<Made> {
     let path = all.join(name(apks)?);
     let used = path.join(USED);
     std::fs::create_dir_all(&path)?;
-    let mut file =
-        patiently(|| File::options().write(true).create(true).truncate(false).open(&used))?;
+    let mut file = patiently(|| File::options().write(true).create(true).truncate(false).open(&used))?;
     if file.metadata()?.len() == 0 {
         // Windows lets nobody write to a file with a shared lock, so this comes first. Without the paths, `forget` does not find
         // the folder, and it goes with its age.
