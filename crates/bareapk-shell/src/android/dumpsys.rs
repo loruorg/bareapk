@@ -170,7 +170,19 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "notification" => notifications(env),
         "user" => USERS.to_owned(),
         "deviceidle" if !words.is_empty() => return super::settings::of_service(env, name, rest),
-        "deviceidle" => "  mState=ACTIVE\n  mLightState=ACTIVE\n".to_owned(),
+        "deviceidle" => {
+            let state = |kind: &str| {
+                let words = ["get".to_owned(), kind.to_owned()];
+                env.device.command(name, &words).ok().filter(|s| !s.is_empty()).unwrap_or("ACTIVE\n".into())
+            };
+            format!("  mState={}  mLightState={}", state("deep"), state("light"))
+        }
+        // There is no phone, so nobody calls.
+        "telephony.registry" => {
+            "last known state:\n  Phone Id=0\n    mCallState=0\n    mRingingCallState=0\n    mCallIncomingNumber=\n    \
+             mDataConnectionState=0\n"
+                .to_owned()
+        }
         _ => String::new(),
     };
     env.print(text)?;
