@@ -157,7 +157,7 @@ fn name_of(env: &Env, resolver: Ref, address: &str, uri: Ref) -> Result<String, 
 /// Copies files into the folder `Download`. Gives the names that they have there.
 fn keep(env: &Env, files: &[String]) -> Result<Vec<String>, Thrown> {
     let context = bound::application(env)?;
-    let resolver: Ref = env.call(context, "getContentResolver", "()Landroid/content/ContentResolver;", ())?;
+    let resolver = ui::resolver(env, context)?;
     // A folder that exists is fine.
     let _ = env.vm().os().mkdirat(bareapk_os::abi::AT_FDCWD, DOWNLOADS, 0o770);
     let mut names = Vec::new();

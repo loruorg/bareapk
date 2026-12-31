@@ -35,6 +35,10 @@ pub(super) fn intent(env: &Env, activity: Ref) -> Result<Ref, Thrown> {
     env.call(activity, "getIntent", "()Landroid/content/Intent;", ())
 }
 
+pub(super) fn resolver(env: &Env, context: Ref) -> Result<Ref, Thrown> {
+    env.call(context, "getContentResolver", "()Landroid/content/ContentResolver;", ())
+}
+
 pub(super) fn text_extra(env: &Env, intent: Ref, name: &str) -> Result<Option<String>, Thrown> {
     let types = "(Ljava/lang/String;)Ljava/lang/CharSequence;";
     java::string(env, env.call(intent, "getCharSequenceExtra", types, (env.new_string(name)?,))?)

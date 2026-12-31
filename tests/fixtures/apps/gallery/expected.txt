@@ -1,0 +1,23 @@
+Gallery: cursor heard true
+Gallery: pending: height 32 then 2, 1 1
+Gallery: complete: height 0 2, added 0, place 0 null
+Gallery: lasting true true
+Gallery: type 1 other.png.webp
+Gallery: no image 1 no row 0
+Gallery: moved 1 DCIM/ image/jpeg moved.jpg true
+Gallery: outside Requested path /data/system/other.jpg doesn't appear under [/storage/emulated/0]
+Gallery: deleted 1 false
+Gallery: own folder 1
+Gallery: folder true
+Gallery: alone Primary directory Alarms not allowed for content://media/external/images/media; allowed directories are [DCIM, Pictures]
+Gallery: beside Alarms/
+Gallery: cleared 1 1 true
+Gallery: batch true true
+Gallery: small 1 1 50 1
+Gallery: manages false
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; uiautomator dump /tmp/w.xml >/dev/null; grep -o 'Allow Gallery[^\"]*' /tmp/w.xml; tap 'DENY'"}
+< "output":"Allow Gallery to add this photo to favorites?\n"
+Gallery: answer 1 false, favorite 0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'ALLOW'"}
+< "code":0
+Gallery: answer 2 true, favorite no row

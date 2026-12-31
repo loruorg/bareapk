@@ -4,6 +4,7 @@
 mod admin;
 pub(crate) mod browser;
 mod calendar;
+mod consent;
 mod contacts;
 mod files;
 mod form;
@@ -60,7 +61,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 15] = [
+static SCREENS: [Screen; 16] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -193,6 +194,15 @@ static SCREENS: [Screen; 15] = [
         theme: DIALOG,
         icon: None,
         open: roles::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Consent",
+        label: "Files of others",
+        theme: DIALOG,
+        icon: None,
+        open: consent::open,
         more: None,
         back: None,
     },
@@ -357,6 +367,11 @@ pub(crate) fn install_intent(env: &Env, session: i32) -> Result<Ref, Thrown> {
     let intent = intent_for(env, &SCREENS[7])?;
     let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
     env.call(intent, "putExtra", types, (env.new_string(install::SESSION)?, session))
+}
+
+/// An intent for the question if an app may change files of others.
+pub(crate) fn consent_intent(env: &Env) -> Result<Ref, Thrown> {
+    intent_for(env, &SCREENS[15])
 }
 
 /// The scheme of the data of an intent for the print screen, before the number of its job.

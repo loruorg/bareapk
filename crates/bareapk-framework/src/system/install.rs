@@ -24,8 +24,7 @@ fn from_file(
     if data.is_null() {
         return Ok(Err("The app names no file.".into()));
     }
-    let types = "()Landroid/content/ContentResolver;";
-    let resolver: Ref = env.call(activity, "getContentResolver", types, ())?;
+    let resolver = ui::resolver(env, activity)?;
     let types = "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;";
     let opened = env.call::<Ref>(resolver, "openFileDescriptor", types, (data, env.new_string("r")?));
     let file = match opened {

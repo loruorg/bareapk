@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 
 use crate::java;
 use crate::session::Session;
+pub(crate) use media::consent;
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
     path_of as document_path,
@@ -84,6 +85,16 @@ pub(crate) trait Provider: Send + Sync + 'static {
     /// Adds `ContentValues` and gives the `Uri` of the new row.
     fn insert(&self, env: &Env, uri: &Uri, _values: Ref) -> Result<Ref, Thrown> {
         unsupported(env, "insert", uri)
+    }
+
+    /// The same with the wishes that a caller adds to the values.
+    fn insert_with(&self, env: &Env, uri: &Uri, values: Ref, _wishes: Ref) -> Result<Ref, Thrown> {
+        self.insert(env, uri, values)
+    }
+
+    /// Several changes that belong together begin, or have ended.
+    fn together(&self, _env: &Env, _begins: bool) -> Result<(), Thrown> {
+        Ok(())
     }
 
     /// Gives the number of changed rows.
@@ -276,10 +287,17 @@ impl Transport {
         self.check(env, true, &uri).map(|()| uri)
     }
 
-    fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
-        let uri = Uri::read(env, uri)?;
+    fn query(&self, env: &Env, _: Ref, address: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
+        let uri = Uri::read(env, address)?;
         self.check(env, false, &uri)?;
-        self.0.query(env, &uri, &Query::read(env, columns, bundle)?)
+        let cursor = self.0.query(env, &uri, &Query::read(env, columns, bundle)?)?;
+        let resolver = batch::resolver(env)?;
+        if !cursor.is_null() && !resolver.is_null() {
+            // Who watches the cursor hears of changes behind this address.
+            let types = "(Landroid/content/ContentResolver;Landroid/net/Uri;)V";
+            env.call::<()>(cursor, "setNotificationUri", types, (resolver, address))?;
+        }
+        Ok(cursor)
     }
 
     fn mime(&self, env: &Env, _: Ref, uri: Ref) -> Result<Option<String>, Thrown> {
@@ -315,15 +333,15 @@ impl Transport {
         env.call(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
     }
 
-    fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
-        self.0.insert(env, &self.to_write(env, uri)?, values)
+    fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref, wishes: Ref) -> Result<Ref, Thrown> {
+        self.0.insert_with(env, &self.to_write(env, uri)?, values, wishes)
     }
 
     fn insert_all(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<i32, Thrown> {
         let uri = self.to_write(env, uri)?;
         let mut count = 0;
         for one in env.elements::<Ref>(values)?.iter() {
-            count += i32::from(!self.0.insert(env, &uri, one)?.is_null());
+            count += i32::from(!self.0.insert_with(env, &uri, one, Ref::NULL)?.is_null());
         }
         Ok(count)
     }
@@ -362,6 +380,13 @@ impl Transport {
 
     /// Runs operations one after the other. They ask a `ContentProvider`, and one stands in for this provider.
     fn run_all(&self, env: &Env, _: Ref, _authority: Ref, operations: Ref) -> Result<Ref, Thrown> {
+        self.0.together(env, true)?;
+        let results = Self::run_each(env, operations);
+        self.0.together(env, false)?;
+        results
+    }
+
+    fn run_each(env: &Env, operations: Ref) -> Result<Ref, Thrown> {
         let provider = batch::provider(env)?;
         let types = "(Landroid/content/ContentProvider;[Landroid/content/ContentProviderResult;I)\
                      Landroid/content/ContentProviderResult;";

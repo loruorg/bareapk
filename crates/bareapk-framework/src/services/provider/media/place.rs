@@ -3,7 +3,7 @@
 use bareapk_sql::Value;
 
 use super::super::documents::STORAGE;
-use super::java_hash;
+use super::{java_hash, schema};
 
 /// What a table takes.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +52,50 @@ const DOWNLOADS: Rules = Rules {
 };
 const FILES: Rules = Rules { folders: &["Documents", "Download"], by_type: true, ..DOWNLOADS };
 
+/// Subtitles and playlists lie beside the films and songs.
+const COMPANIONS: Rules = Rules { folders: &["Movies", "Music"], ..DOWNLOADS };
+
+/// The folders for the sounds of the device.
+const INSIDE: [&str; 3] = ["/system/media", "/product/media", "/oem/media"];
+
+/// A path without `.`, `..` and empty parts.
+pub(super) fn straight(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => _ = parts.pop(),
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// The name of a file without its ending.
+pub(super) fn stem(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+
+/// The usual form of a path that belongs to a volume, or None for other places.
+pub(super) fn path_in(is_inside: bool, path: &str) -> Option<String> {
+    let mut path = straight(path);
+    for other in ["/sdcard/", "/mnt/sdcard/", "/storage/self/primary/"] {
+        if let Some(rest) = path.strip_prefix(other) {
+            path = format!("{STORAGE}/{rest}");
+            break;
+        }
+    }
+    let is_below = |top: &&str| path.strip_prefix(*top).is_some_and(|rest| rest.starts_with('/'));
+    let fits = if is_inside { INSIDE.iter().any(|top| is_below(&top)) } else { is_below(&STORAGE) };
+    fits.then_some(path)
+}
+
+/// The folders that [`path_in`] takes, for a message.
+pub(super) fn volumes(is_inside: bool) -> String {
+    if is_inside { INSIDE.join(", ") } else { STORAGE.to_owned() }
+}
+
 impl Rules {
     /// Those for an address with this table.
     pub fn of(table: &str) -> Rules {
@@ -67,8 +111,13 @@ impl Rules {
 
     /// Those for the table to which a type belongs.
     fn of_mime(mime: &str) -> Rules {
-        let kind = mime.split('/').next().unwrap_or_default();
-        [IMAGES, VIDEO, AUDIO].into_iter().find(|r| r.kind == kind).unwrap_or(FILES)
+        match schema::media_type(mime) {
+            schema::IMAGE => IMAGES,
+            schema::AUDIO => AUDIO,
+            schema::VIDEO => VIDEO,
+            schema::LIST | schema::SUBTITLE => COMPANIONS,
+            _ => FILES,
+        }
     }
 
     pub fn takes(&self, mime: &str) -> bool {
@@ -117,10 +166,25 @@ mod tests {
         assert!(!allows("downloads", "Pictures", "image/png"));
         assert!(allows("files", "Pictures", "image/png"));
         assert!(!allows("files", "Pictures", "text/plain"));
+        assert!(allows("files", "Movies", "application/x-subrip") && allows("files", "Music", "audio/x-mpegurl"));
+        assert!(!allows("files", "Alarms", "application/x-subrip"));
         assert!(!allows("files", "", "text/plain"));
         assert!(allows("images", "Android/media/a.b/x", "image/png"));
         assert!(!allows("images", "Android/media/a.bc", "image/png"));
         assert!(Rules::of("video").takes("video/mp4") && !Rules::of("video").takes("image/png"));
+    }
+
+    #[test]
+    fn paths_stay_in_their_volume() {
+        let whole = |path: &str| path_in(false, path);
+        assert_eq!(whole("/sdcard//DCIM/./a.jpg"), Some(format!("{STORAGE}/DCIM/a.jpg")));
+        assert_eq!(whole(&format!("{STORAGE}/a.jpg")), Some(format!("{STORAGE}/a.jpg")));
+        for path in ["/data/a.jpg", "/sdcard", "a.jpg", "/storage/emulated/01/a", "/sdcard/../data/a"] {
+            assert_eq!(whole(path), None, "{path}");
+        }
+        assert_eq!(whole(&format!("{STORAGE}/../../../data/system/x")), None);
+        assert_eq!(path_in(true, "/system/media/a.ogg").as_deref(), Some("/system/media/a.ogg"));
+        assert_eq!(path_in(true, "/sdcard/a.ogg"), None);
     }
 
     #[test]

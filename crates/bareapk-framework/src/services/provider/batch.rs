@@ -8,9 +8,13 @@ use bareapk_vm::{ClassSpec, Env, Invocation, Ref, Thrown, Value};
 const CLASS: &str = "com/bareapk/service/batch_provider";
 const RESOLVER: &str = "android/content/ContentResolver";
 
-fn resolver(env: &Env) -> Result<Ref, Thrown> {
+/// The `ContentResolver` of the app, or null before it has begun.
+pub(super) fn resolver(env: &Env) -> Result<Ref, Thrown> {
     let types = "()Landroid/app/Application;";
     let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    if app.is_null() {
+        return Ok(Ref::NULL);
+    }
     env.call(app, "getContentResolver", "()Landroid/content/ContentResolver;", ())
 }
 

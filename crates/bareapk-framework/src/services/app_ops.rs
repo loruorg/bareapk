@@ -137,6 +137,12 @@ impl AppOps {
         })
     }
 
+    /// If the app may do what an operation names now, such as `android:manage_media`.
+    pub fn allows(&self, env: &Env, name: &str) -> Result<bool, Thrown> {
+        let op = env.call_static(MANAGER, "strOpToOp", "(Ljava/lang/String;)I", (env.new_string(name)?,))?;
+        Ok(self.present(env, op, FIRST_APP, None)? == ALLOWED)
+    }
+
     /// If somebody has forbidden the app to work while nobody sees it, as the settings of a phone let a person do.
     pub fn is_restricted(&self, env: &Env) -> Result<bool, Thrown> {
         let op: i32 = env.static_field(MANAGER, "OP_RUN_ANY_IN_BACKGROUND")?;
