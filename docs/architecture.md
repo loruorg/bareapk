@@ -633,6 +633,8 @@ There is one set of engines, and it runs instructions of arm64. For 32-bit Arm a
 What arm64 cannot say, such as a condition for some instructions or a call of the kernel, is a step of its own. Interpreter,
 translator and copier work on the expanded code, so a new guest ABI needs a front end and nothing else.
 
+- Programs for x86-64 know only 47 bits of an address. So all memory of such a guest lies below that, also on Linux on arm64,
+  which gives higher addresses.
 - The registers of the guest have fixed registers of arm64. The rest of those holds what the code needs beside them.
 - The front end follows the flags through a whole run of code, and computes only those that somebody reads.
 - x86-64 keeps the order of loads and of stores for other threads, and arm64 does not. So on arm64 hosts, loads and stores
