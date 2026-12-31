@@ -204,7 +204,9 @@ impl<'a> Entry<'a> {
             8 => {
                 /// Less than zero for data without a header.
                 const RAW: zlib_rs::InflateConfig = zlib_rs::InflateConfig { window_bits: -15 };
-                let size = to.len();
+                let (size, mut spare) = (to.len(), [0]);
+                // Without any room it does not tell that there is more.
+                let to = if size == 0 { &mut spare } else { to };
                 let (made, code) = zlib_rs::decompress_slice(to, stored, RAW);
                 if code != zlib_rs::ReturnCode::Ok || made.len() != size {
                     return Err(ZipError::Data);
