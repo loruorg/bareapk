@@ -16,7 +16,8 @@ export const NO_CODE = `it has no code, so it is perhaps ${ALL_PARTS}`;
 /** Causes that a visitor can understand, by what the stack trace of an app has in it. */
 const causes: readonly (readonly [RegExp, ErrorKind, string])[] = [
   [/android\.webkit\.WebViewFactory/, "needs", "web pages"],
-  [/UnsatisfiedLinkError/, "needs", "native code"],
+  // Some apps catch the error of the system and throw one of their own.
+  [/UnsatisfiedLinkError|couldn't find DSO|No implementation found for/, "needs", "native code"],
   [/Unable to instantiate (activity|application)[\s\S]*ClassNotFoundException/, "apk", "a part of its code is missing"],
 ];
 
