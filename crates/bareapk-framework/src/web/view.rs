@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
-use bareapk_vm::{Env, Kind, Ref, This, Thrown};
+use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
 use bareapk_web::page::{Editing, Entry, Load, Node, Page, Size};
 use parking_lot::Mutex;
 
@@ -47,6 +47,10 @@ pub(super) enum Slot {
     Nodes,
     /// The `ActionMode` for selected words.
     Bar,
+    /// The picture of the page for lists and tabs.
+    Icon,
+    /// The `TextClassifier` of the app.
+    Classifier,
     Count,
 }
 
@@ -66,6 +70,10 @@ pub(super) struct Known {
     pub content: (i32, i32),
     /// Pixels of the screen for each pixel of the page.
     pub scale: f32,
+    /// The scale after what the app has ordered already.
+    pub next_scale: Option<f32>,
+    /// The smallest and the largest scale that the page allows.
+    pub zoom_range: Option<(f32, f32)>,
     pub editing: Option<Editing>,
     pub touch_icon: Option<String>,
     pub found: (i32, i32),
@@ -85,6 +93,9 @@ pub(super) struct Known {
     pub is_spent: bool,
     /// The long click has selected a word, and the finger goes on to others.
     pub is_selecting: bool,
+    /// Keys that the page has not dealt with yet, by number.
+    pub keys: Vec<(u64, Global)>,
+    pub key_count: u64,
     pub selected: Option<bareapk_web::page::Selected>,
 }
 
@@ -336,7 +347,7 @@ fn load_with_base(
     base: Option<String>,
     data: Option<String>,
     mime: Option<String>,
-    _encoding: Option<String>,
+    encoding: Option<String>,
     history: Option<String>,
 ) -> Result<(), Thrown> {
     let base = base.filter(|b| !b.is_empty() && b != "about:blank");
@@ -344,7 +355,7 @@ fn load_with_base(
     let mime = mime.split(';').next().unwrap_or_default().trim().to_owned();
     if base.as_ref().is_some_and(|b| b.starts_with("data:")) {
         // As documented, such a base makes this the same as `loadData`.
-        return load_data(view, env, data, Some(mime), None);
+        return load_data(view, env, data, Some(mime), encoding);
     }
     let body = data.unwrap_or_default().into_bytes();
     view.load(env, Load::Data { body, mime, base, history: history.filter(|h| !h.is_empty()) })
@@ -352,7 +363,8 @@ fn load_with_base(
 
 fn post_url(view: &V, env: &Env, url: Option<String>, data: Ref) -> Result<(), Thrown> {
     let Some(url) = url else { return Ok(()) };
-    if data.is_null() {
+    let is_network = matches!(bareapk_web::url::scheme(&url).as_deref(), Some("http" | "https"));
+    if data.is_null() || !is_network {
         return load_url(view, env, Some(url), Ref::NULL);
     }
     let body = env.read_array::<i8>(data)?.into_iter().map(|b| b as u8).collect();
@@ -588,7 +600,7 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         let address = || known.entries.get(known.current).map(|e| e.url.clone());
         Some(known.title.clone().or_else(address).unwrap_or_default())
     })
-    .method("getFavicon", |_: &V, _: &Env| Ref::NULL)
+    .method("getFavicon", |view: &V, env: &Env| view.get(env, Slot::Icon))
     .method("getTouchIconUrl", |view: &V, _: &Env| view.known.lock().touch_icon.clone())
     .method("getProgress", |view: &V, _: &Env| {
         let known = view.known.lock();
@@ -655,23 +667,14 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     .method("clearView", |view: &V, env: &Env| {
         view.load(env, Load::Url { url: "about:blank".into(), headers: Vec::new() })
     })
-    .method("canZoomIn", |view: &V, _: &Env| view.values().can_zoom)
-    .method("canZoomOut", |view: &V, _: &Env| {
-        let density = view.web.session.device.state().display.density as f32 / 160.0;
-        view.values().can_zoom && view.known.lock().scale > density * 1.01
-    })
+    .method("canZoomIn", |view: &V, _: &Env| zoomed(view, 1.25).is_some())
+    .method("canZoomOut", |view: &V, _: &Env| zoomed(view, 0.8).is_some())
     .method("zoomBy", |view: &V, _: &Env, factor: f32| {
-        view.page().zoom_by(factor, None);
+        zoom(view, factor);
         true
     })
-    .method("zoomIn", |view: &V, _: &Env| {
-        view.page().zoom_by(1.25, None);
-        true
-    })
-    .method("zoomOut", |view: &V, _: &Env| {
-        view.page().zoom_by(0.8, None);
-        true
-    })
+    .method("zoomIn", |view: &V, _: &Env| zoom(view, 1.25))
+    .method("zoomOut", |view: &V, _: &Env| zoom(view, 0.8))
     .method("invokeZoomPicker", |_: &V, _: &Env| {})
     // Only very old apps ask for it, and they do not check whether it is there.
     .method("getZoomControls", |view: &V, env: &Env| {
@@ -692,6 +695,26 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     .method("createPrintDocumentAdapter", super::printing::adapter)
 }
 
+/// The scale after a zoom, if the page allows one in this direction.
+fn zoomed(view: &View, factor: f32) -> Option<f32> {
+    /// Less than this is no difference.
+    const LEAST: f32 = 0.007;
+    let density = view.web.session.device.state().display.density as f32 / 160.0;
+    let known = view.known.lock();
+    let now = known.next_scale.unwrap_or(known.scale);
+    let (least, most) = known.zoom_range.unwrap_or((density, density * 5.0));
+    let next = (now * factor).clamp(least, most.max(least));
+    ((next - now).abs() > LEAST * density).then_some(next)
+}
+
+/// Whether the page can do it. The answer counts what is on its way, because apps zoom until it is no.
+fn zoom(view: &View, factor: f32) -> bool {
+    let Some(next) = zoomed(view, factor) else { return false };
+    view.known.lock().next_scale = Some(next);
+    view.page().zoom_by(factor, None);
+    true
+}
+
 fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     kind.method("setWebViewClient", |view: &V, env: &Env, client: Ref| view.set(env, Slot::Client, client))
         .method("getWebViewClient", |view: &V, env: &Env| {
@@ -706,6 +729,11 @@ fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             view.set(env, Slot::ChromeClient, client)
         })
         .method("getWebChromeClient", |view: &V, env: &Env| view.get(env, Slot::ChromeClient))
+        .method("setTextClassifier", |view: &V, env: &Env, own: Ref| view.set(env, Slot::Classifier, own))
+        .method("getTextClassifier", |view: &V, env: &Env| match view.get(env, Slot::Classifier)? {
+            Ref::NULL => env.static_field("android/view/textclassifier/TextClassifier", "NO_OP"),
+            own => Ok(own),
+        })
         .method("setDownloadListener", |view: &V, env: &Env, l: Ref| view.set(env, Slot::Download, l))
         .method("setPictureListener", |view: &V, env: &Env, l: Ref| view.set(env, Slot::Picture, l))
         .method("setFindListener", |view: &V, env: &Env, l: Ref| view.set(env, Slot::Find, l))

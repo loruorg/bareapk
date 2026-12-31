@@ -2,17 +2,29 @@
 
 use std::path::{Path, PathBuf};
 
+use super::snap;
+
 /// A program that can show pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub path: PathBuf,
     /// Such as `159.0.8154.59`, when it can be known without a start of the program.
     pub version: Option<String>,
+    /// The name of the snap that it is in.
+    pub snap: Option<String>,
+}
+
+impl Program {
+    pub fn at(path: PathBuf) -> Self {
+        let snap = snap::name_of(&path);
+        let version = snap.as_deref().map_or_else(|| version(&path), snap::version);
+        Self { path, version: version.filter(|v| is_version(v)), snap }
+    }
 }
 
 /// The first browser that is installed. Those that only follow released versions come first.
 pub fn find() -> Option<Program> {
-    candidates().into_iter().find(|p| p.is_file()).map(|path| Program { version: version(&path), path })
+    candidates().into_iter().find(|p| p.is_file()).map(Program::at)
 }
 
 #[cfg(target_os = "macos")]
@@ -69,10 +81,12 @@ fn candidates() -> Vec<PathBuf> {
         "brave-browser",
         "brave",
     ];
+    // Not every session has the snaps in its search path. The script `chromium-browser` of Ubuntu only starts this one.
+    const SNAP: &str = "/snap/bin/chromium";
     let path = std::env::var_os("PATH").unwrap_or_default();
     let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
     let named = NAMES.iter().flat_map(|name| folders.iter().map(move |f| f.join(name)));
-    PROGRAMS.iter().map(PathBuf::from).chain(named).collect()
+    PROGRAMS.iter().map(PathBuf::from).chain([PathBuf::from(SNAP)]).chain(named).collect()
 }
 
 /// Whether a text looks like `159.0.8154.59`.

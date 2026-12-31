@@ -10,6 +10,8 @@ use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::simd::kernels;
 
 mod places;
+mod stretch;
+use stretch::between;
 
 /// Neighbours in a row of the target that show neighbours of the bitmap, or all the same pixel.
 struct Run {
@@ -483,20 +485,6 @@ kernels! {
             for c in 0..4 {
                 o[c] = ((a[c] as u16 * (256 - k) + b[c] as u16 * k + 128) >> 8) as u8;
             }
-        }
-    }
-
-    /// Reads a row between its pixels.
-    fn between(out: &mut [Px], row: &[Px], u: i64, du: i64) {
-        let mut u = u;
-        for o in out.iter_mut() {
-            let i = (u >> 16) as usize;
-            let k = (u >> 8) as u16 & 255;
-            let (a, b) = (row[i], row[i + 1]);
-            for c in 0..4 {
-                o[c] = ((a[c] as u16 * (256 - k) + b[c] as u16 * k + 128) >> 8) as u8;
-            }
-            u += du;
         }
     }
 }

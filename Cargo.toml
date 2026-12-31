@@ -117,6 +117,7 @@ rusty_h264-encoder = "1.0.0"
 rusty_h265 = "1.0.0"
 rusty_mp3 = "1.8.1"
 rusty_vorbis = "0.6.0"
+rustc-hash = "2.1"
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.1.0-pre.0"
 schemars = "1"

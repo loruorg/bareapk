@@ -1,10 +1,9 @@
 //! What is known about registers at each instruction: the kinds that later code wants, and references that are not null.
 
-use std::collections::HashMap;
 
 use bareapk_dex::{Dex, Insn};
 
-use crate::Refused;
+use crate::{Map, Refused};
 use crate::flow::{Flow, is_call};
 use crate::operands::{Bank, Kind, Operands, operands};
 
@@ -61,7 +60,7 @@ pub struct Facts {
     /// For each instruction, true if the reference that it uses as an object or array cannot be null.
     pub not_null: Vec<bool>,
     /// The calls of constructors of `String`, with the registers whose references later code reads.
-    pub makes_string: HashMap<usize, Vec<u16>>,
+    pub makes_string: Map<usize, Vec<u16>>,
     /// For each instruction, the register that it writes, and if the next one belongs to it.
     writes: Vec<Option<(u16, bool)>>,
     /// For each instruction of the method, but not for copies, the registers that it reads as one word.
@@ -71,7 +70,7 @@ pub struct Facts {
     /// Values that are read before they are written, from the start of the code on.
     pub at_entry: Vec<(u16, Bank)>,
     /// The same from the head of each loop on.
-    pub at_loops: HashMap<usize, Vec<(u16, Bank)>>,
+    pub at_loops: Map<usize, Vec<(u16, Bank)>>,
 }
 
 fn is_string_constructor(dex: &Dex, i: &Insn) -> bool {
@@ -139,7 +138,7 @@ impl Facts {
         args.iter().filter(|(_, l)| matches!(l, b'F' | b'D')).for_each(|(r, _)| start.floats.add((*r).into()));
         object.into_iter().for_each(|r| start.not_null.add(r.into()));
         let (stored, not_null) = a.forward(start);
-        let mut makes_string: HashMap<usize, Vec<u16>> = (0..flow.insns.len())
+        let mut makes_string: Map<usize, Vec<u16>> = (0..flow.insns.len())
             .filter(|n| is_string_constructor(dex, &flow.insns[*n].insn))
             .map(|n| (n, Vec::new()))
             .collect();
@@ -309,7 +308,7 @@ impl Analysis<'_> {
     fn backward(
         &self,
         stored: &[Bank],
-        makes_string: &mut HashMap<usize, Vec<u16>>,
+        makes_string: &mut Map<usize, Vec<u16>>,
     ) -> (Vec<u8>, Vec<Set>) {
         let size = self.registers * 4;
         let flow = self.flow;

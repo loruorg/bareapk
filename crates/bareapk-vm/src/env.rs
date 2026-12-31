@@ -50,6 +50,8 @@ pub struct Env {
     pub(crate) state: AtomicU32,
     /// Calls and rounds of loops until the interpreter notes what runs.
     pub(crate) fuel: Cell<i32>,
+    /// See [`Vm::marks_runs`].
+    pub(crate) marks_runs: Cell<bool>,
     /// Java code that starts below this address of the host's stack throws `StackOverflowError`.
     pub(crate) floor: Cell<usize>,
     /// The same for machine code, or the highest address if the thread must call [`safepoint`](Self::safepoint).
@@ -97,6 +99,7 @@ impl Env {
             poll: AtomicU32::new(0),
             state: AtomicU32::new(NATIVE),
             fuel: Cell::new(1),
+            marks_runs: Cell::new(vm.marks_runs.load(Relaxed)),
             floor: Cell::new(floor),
             guard: AtomicUsize::new(floor),
             is_deep: Cell::new(false),
@@ -196,6 +199,15 @@ impl Env {
         let left = self.fuel.get() - 1;
         self.fuel.set(left);
         left <= 0
+    }
+
+    /// Counts a call that the interpreter is about to run. True if it is time for a note.
+    #[inline(always)]
+    pub(crate) fn counts_call(&self, method: &Method) -> bool {
+        if self.marks_runs.get() {
+            method.mark_run();
+        }
+        self.uses_fuel()
     }
 
     #[inline(always)]

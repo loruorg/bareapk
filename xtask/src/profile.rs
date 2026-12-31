@@ -134,7 +134,9 @@ fn calls(notes: &str) -> Calls {
     let (mut class, mut method) = ("", None);
     let mut out = Calls::new();
     for line in notes.lines() {
-        if let Some((call, classes)) = line.strip_prefix("  ").and_then(|l| l.split_once(" = ")) {
+        if let Some(call) = line.strip_prefix("  ") {
+            // A line without classes tells nothing about a call.
+            let Some((call, classes)) = call.split_once(" = ") else { continue };
             let name = (class.to_owned(), method.unwrap_or("").to_owned());
             let classes = classes.split(' ').map(str::to_owned).collect();
             out.entry(name).or_default().push((call.to_owned(), classes));

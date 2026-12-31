@@ -1,21 +1,26 @@
 //! A page in the browser: each document and each part of one that it asks for, and why it did not get it.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::calls;
 use super::cdp::read;
-use super::page::{Core, Document, Own, Place, can_navigate};
-use crate::page::{Decision, Event, Headers, LoadError, Request, Response};
-use crate::url::scheme;
+use super::page::{Core, Place, can_navigate};
+use super::setup::LINKS;
+use super::trips::{Document, Form, Own};
+use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
+use crate::url::{decode_percent, host_and_port, is_loopback, scheme};
 
 /// What Chromium calls an error of the network, and what it is for the embedder.
 const ERRORS: [(&str, LoadError); 26] = [
     ("ERR_NAME_NOT_RESOLVED", LoadError::NameNotResolved),
     ("ERR_NAME_RESOLUTION_FAILED", LoadError::NameNotResolved),
-    ("ERR_INTERNET_DISCONNECTED", LoadError::NameNotResolved),
+    ("ERR_INTERNET_DISCONNECTED", LoadError::Offline),
     ("ERR_CONNECTION_REFUSED", LoadError::Connect),
     ("ERR_CONNECTION_RESET", LoadError::Connect),
     ("ERR_CONNECTION_CLOSED", LoadError::Connect),
@@ -55,6 +60,7 @@ pub(super) fn error_of(text: &str) -> LoadError {
 fn reason_of(error: LoadError) -> &'static str {
     match error {
         LoadError::NameNotResolved => "NameNotResolved",
+        LoadError::Offline => "InternetDisconnected",
         LoadError::Connect => "ConnectionRefused",
         LoadError::Timeout => "TimedOut",
         LoadError::Blocked | LoadError::Cleartext => "BlockedByClient",
@@ -114,6 +120,19 @@ fn is_own_icon(url: &str) -> bool {
     url.ends_with("/favicon.ico")
 }
 
+const REQUESTED_WITH: &str = "X-Requested-With";
+
+/// Whether the embedder does not want a picture now.
+pub(super) fn keeps_back(settings: &Settings, url: &str) -> bool {
+    let is_network = || matches!(scheme(url).as_deref(), Some("http" | "https"));
+    !settings.loads_images || settings.blocks_network_images && is_network()
+}
+
+/// Whether an address belongs to the device itself.
+fn is_own(url: &str) -> bool {
+    host_and_port(url).is_some_and(|(host, _)| is_loopback(host))
+}
+
 /// Whether the browser shows a type itself.
 fn is_shown(mime: &str) -> bool {
     const TYPES: [&str; 9] = [
@@ -146,7 +165,7 @@ enum Source {
     /// A script of a document from a file.
     Script,
     /// The embedder, with the body of a form. The browser only knows that it should go to the address.
-    Post(Vec<u8>),
+    Post(Arc<Vec<u8>>),
 }
 
 /// The browser asks a server whether a script may send this request.
@@ -204,6 +223,16 @@ pub(super) fn asked(place: Place, params: &RawValue, load: Option<super::Service
     }
 }
 
+/// `realm=com.example&account=name&args=...`, each value encoded.
+fn login_offer(header: &str) -> Option<Event> {
+    let value = |name: &str| {
+        let mut pairs = header.split('&').filter_map(|pair| pair.split_once('='));
+        let (_, value) = pairs.find(|(key, _)| key.trim() == name)?;
+        String::from_utf8(decode_percent(value.as_bytes())?).ok().filter(|v| !v.is_empty())
+    };
+    Some(Event::LoginOffer { realm: value("realm")?, account: value("account"), arguments: value("args")? })
+}
+
 impl Core {
     /// None for documents that are no files, and for requests that are not from scripts.
     fn access_from_files(&self, kind: &str) -> Option<Access> {
@@ -229,6 +258,19 @@ impl Core {
         if paused.response_status_code.is_some() || paused.response_error_reason.is_some() {
             return self.answered(&place, paused);
         }
+        if let Some(call) = paused.request.url.strip_prefix(calls::ADDRESS) {
+            return self.call_waits(call, paused.request_id);
+        }
+        if let Some(link) = paused.request.url.strip_prefix(LINKS) {
+            let url = decode_percent(link.as_bytes()).and_then(|url| String::from_utf8(url).ok());
+            let url = url.unwrap_or_default();
+            if scheme(&url).as_deref() == Some("content") {
+                let request = Request { url, method: "GET".into(), is_document: true, ..Request::default() };
+                return self.load(place, paused.request_id, request, Headers::new(), Source::Page);
+            }
+            fail(&place, &paused.request_id, LoadError::Aborted);
+            return self.wants_to_leave(url, false, false, true);
+        }
         let is_document = paused.resource_type == "Document";
         let is_main_frame = is_document && paused.frame_id == place.target;
         let is_redirect = paused.redirected_request_id.is_some();
@@ -252,35 +294,47 @@ impl Core {
             let response = Response { status: 204, headers: open_to(&request), ..Response::default() };
             return fulfill(&place, &paused.request_id, &response);
         }
-        let own = if is_main_frame && !is_redirect { self.state.lock().own.take() } else { None };
         let id = paused.request_id;
         if !is_main_frame {
             let source = if access.is_some() { Source::Script } else { Source::Page };
             return self.load(place, id, request, Headers::new(), source);
         }
-        {
+        let own = {
             let mut state = self.state.lock();
+            let trip = if is_redirect { None } else { state.trips.take(&request.url) };
+            if !is_redirect {
+                state.arriving = trip.as_ref().and_then(|trip| trip.document.clone());
+            }
+            let own = trip.map(|trip| trip.own);
             state.is_error = false;
+            state.form = match &own {
+                Some(Own::Post { body }) => Some(Form { body: Some(body.clone()) }),
+                Some(Own::Entry(entry)) => state.forms.get(entry).cloned(),
+                _ => (request.method == "POST").then_some(Form { body: None }),
+            };
             // The browser writes addresses in its own way, and redirects lead to others.
-            if let Some(pending) = &mut state.pending {
+            if state.trips.is_empty()
+                && let Some(pending) = &mut state.pending
+            {
                 pending.clone_from(&request.url);
             }
-        }
+            own
+        };
         match own {
-            Some(Own::Data(document)) => {
+            Some(Own::Data) => {
+                let document = self.state.lock().arriving.clone();
                 self.emit(Event::Resource { url: request.url.clone() });
-                fulfill(&place, &id, &from_memory(&document));
+                fulfill(&place, &id, &document.map(|d| from_memory(&d)).unwrap_or_default());
             }
             Some(Own::Entry(entry)) => {
                 let document = self.state.lock().documents.get(&entry).cloned();
-                self.state.lock().own = Some(Own::Entry(entry));
                 match document {
                     Some(document) => fulfill(&place, &id, &from_memory(&document)),
                     None => self.load(place, id, request, Headers::new(), Source::Page),
                 }
             }
             Some(Own::Url { headers }) => self.load(place, id, request, headers, Source::Page),
-            Some(Own::Post(body)) => {
+            Some(Own::Post { body }) => {
                 let form = ("Content-Type".into(), "application/x-www-form-urlencoded".into());
                 let request = Request { method: "POST".into(), ..request };
                 self.load(place, id, request, vec![form], Source::Post(body));
@@ -314,21 +368,29 @@ impl Core {
             request.headers.retain(|(n, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(n)));
             request.headers.extend(extra.iter().cloned());
         }
-        let settings = {
-            let state = self.state.lock();
-            (state.settings.blocks_network, state.settings.blocks_network_images, state.settings.loads_images)
-        };
         let is_picture = request.headers.iter().any(|(n, v)| n == "Accept" && v.starts_with("image/"));
         let kind = scheme(&request.url).unwrap_or_default();
         let is_network = matches!(kind.as_str(), "http" | "https" | "ws" | "wss");
-        let (blocks_network, blocks_pictures, loads_pictures) = settings;
-        if is_picture && !request.is_document && (!loads_pictures || blocks_pictures && is_network) {
-            return fail(&place, &id, LoadError::Blocked);
-        }
+        let blocks_network = {
+            let mut state = self.state.lock();
+            if is_picture && !request.is_document && keeps_back(&state.settings, &request.url) {
+                /// More than one document has. Those of old documents do no harm.
+                const MOST: usize = 4096;
+                if state.kept_back.len() >= MOST {
+                    state.kept_back.clear();
+                }
+                state.kept_back.insert(request.url);
+                drop(state);
+                return fail(&place, &id, LoadError::Blocked);
+            }
+            state.settings.blocks_network
+        };
+        let app = if is_network && request.is_document { self.host.app() } else { None };
         let me = self.me.clone();
         let is_refused = is_network && self.host.is_refused(&request.url);
+        let is_offline = is_network && self.host.is_offline() && !is_own(&request.url);
         let (url, headers) = (request.url.clone(), request.headers.clone());
-        let is_main_frame = request.is_main_frame;
+        let (is_main_frame, is_document) = (request.is_main_frame, request.is_document);
         let access = (matches!(source, Source::Script)
             && self.access_from_files("Fetch") == Some(Access::All))
         .then(|| open_to(&request));
@@ -338,6 +400,7 @@ impl Core {
                 // The browser has no words of its own for these.
                 let text = match error {
                     LoadError::FileNotFound => Some("net::ERR_FILE_NOT_FOUND"),
+                    LoadError::UnsupportedScheme => Some("net::ERR_UNKNOWN_URL_SCHEME"),
                     LoadError::Cleartext => Some("net::ERR_CLEARTEXT_NOT_PERMITTED"),
                     _ => None,
                 };
@@ -349,27 +412,43 @@ impl Core {
         };
         let reply = Box::new(move |decision| match decision {
             Decision::Respond(mut response) => {
+                // The browser has a page of its own for an error without words. A phone shows an empty one.
+                if is_document && response.status >= 400 && response.body.is_empty() {
+                    response.body.push(b'\n');
+                }
                 response.headers.extend(access.into_iter().flatten());
                 fulfill(&place, &id, &response);
             }
             Decision::Fail(error) => refuse(error),
             // Files of the computer are never for a page.
             Decision::Continue if !is_network && !matches!(kind.as_str(), "data" | "blob") => {
-                refuse(LoadError::FileNotFound);
+                refuse(match kind.as_str() {
+                    "file" | "content" => LoadError::FileNotFound,
+                    _ => LoadError::UnsupportedScheme,
+                });
             }
             Decision::Continue if blocks_network => refuse(LoadError::Blocked),
             Decision::Continue if is_refused => refuse(LoadError::Connect),
+            Decision::Continue if is_offline => refuse(LoadError::Offline),
             Decision::Continue => {
                 if let Some(me) = me.upgrade() {
                     me.emit(Event::Resource { url });
                 }
                 let mut params = json!({ "requestId": id });
-                if !extra.is_empty() {
+                let mut headers = headers;
+                let mut is_changed = !extra.is_empty();
+                if let Some(app) = app
+                    && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(REQUESTED_WITH))
+                {
+                    headers.push((REQUESTED_WITH.into(), app));
+                    is_changed = true;
+                }
+                if is_changed {
                     params["headers"] = header_list(&headers);
                 }
                 if let Source::Post(body) = source {
                     params["method"] = "POST".into();
-                    params["postData"] = BASE64_STANDARD.encode(body).into();
+                    params["postData"] = BASE64_STANDARD.encode(body.as_slice()).into();
                 }
                 // The answer of a document is looked at too, for downloads.
                 params["interceptResponse"] = (is_main_frame || access.is_some()).into();
@@ -419,9 +498,12 @@ impl Core {
                     is_document: true,
                     ..Request::default()
                 };
-                return self.leave_to_embedder(request, place);
+                return self.leave_to_embedder(request);
             }
             return go_on();
+        }
+        if let Some(offer) = find("x-auto-login").and_then(login_offer) {
+            self.emit(offer);
         }
         let mime = find("content-type").unwrap_or_default();
         let mime = mime.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
@@ -459,6 +541,9 @@ impl Core {
 
     pub(super) fn sent(&self, place: &Place, value: &Value) {
         let Ok(sent) = Sent::deserialize(value) else { return };
+        if sent.request.url.starts_with(calls::ADDRESS) {
+            return;
+        }
         let is_document = sent.kind == "Document";
         let request = Request {
             url: sent.request.url,
@@ -502,7 +587,9 @@ impl Core {
     pub(super) fn failed(&self, value: &Value) {
         let id = value["requestId"].as_str().unwrap_or_default();
         let Some(request) = self.state.lock().requests.remove(id) else { return };
-        if is_own_icon(&request.url) && !request.is_document {
+        if !request.is_document
+            && (is_own_icon(&request.url) || self.state.lock().kept_back.contains(&request.url))
+        {
             return;
         }
         let text = self.words_for(&request.url, value["errorText"].as_str().unwrap_or("net::ERR_FAILED"));
@@ -541,7 +628,7 @@ fn fail(place: &Place, id: &str, error: LoadError) {
     place.send("Fetch.failRequest", params);
 }
 
-fn fulfill(place: &Place, id: &str, response: &Response) {
+pub(super) fn fulfill(place: &Place, id: &str, response: &Response) {
     let mut headers = response.headers.clone();
     if let Some(mime) = &response.mime {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
