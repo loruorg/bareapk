@@ -22,6 +22,9 @@ use crate::class::{Class, Method, flag};
 use crate::object::Ref;
 use crate::{Env, Vm};
 
+/// So much native memory more than an app needs is worth no complete collection.
+pub(super) const NATIVE_ROOM: usize = 16 << 20;
+
 /// How much a collection looks at.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Extent {
@@ -188,10 +191,9 @@ impl Vm {
     /// With more native memory than this, it is time for a complete collection. The objects that it belongs to are small, so the
     /// heap alone does not show it, and a collection of new objects never frees one that was alive at the last collection.
     pub(super) fn native_limit(&self) -> usize {
-        const LEAST: usize = 16 << 20;
         let now = self.native_bytes();
         let least = self.heap().least_native.fetch_min(now, Relaxed).min(now);
-        least + least / 2 + LEAST
+        least + least / 2 + NATIVE_ROOM
     }
 
     /// Waits until no other collection works.

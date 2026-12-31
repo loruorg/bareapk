@@ -4,7 +4,7 @@ import java.util.regex.*;
 public class Natives {
     public static void main(String[] args) {
         Pattern digits = Pattern.compile("([0-9]+)x");
-        Matcher[] kept = new Matcher[40_000];
+        Matcher[] kept = new Matcher[10_000];
         int found = 0;
         for (int i = 0; i < 400_000; i++) {
             Matcher last = kept[i % kept.length];

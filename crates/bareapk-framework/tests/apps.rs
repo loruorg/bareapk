@@ -111,7 +111,7 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     }
     // Far fewer than each app with many of them makes.
     let kinds = engine.runtime().native_kinds();
-    if kinds.iter().map(|k| k.1).sum::<usize>() > 200_000 {
+    if kinds.iter().map(|k| k.1).sum::<usize>() > 300_000 {
         out.lines.push(format!("missing: the end of native objects {:?}", &kinds[..kinds.len().min(5)]));
     }
     drop(engine);

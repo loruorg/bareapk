@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering::*};
 use std::time::{Duration, Instant};
 
+use super::collect::NATIVE_ROOM;
 use crate::{Env, Vm};
 
 /// The thread for finalizers is done with so many in a few hundredths of a second. An app that makes fewer never waits.
@@ -23,7 +24,7 @@ impl Vm {
         }
         // Another thread has been asked for a complete collection long before this.
         let limit = self.native_limit();
-        if self.native_bytes() > limit * 2 {
+        if self.native_bytes() > limit + NATIVE_ROOM {
             self.collect_beside(env, Some(self.gc_count()));
             let start = Instant::now();
             env.blocking(|| {
