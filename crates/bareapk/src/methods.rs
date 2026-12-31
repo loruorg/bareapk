@@ -178,7 +178,7 @@ fn cancel_setup(runtime: &Runtime, value: Value, _: OnSetup) -> Result<Value> {
 const METHODS: &[Method] = &[
     Method {
         name: "inspect",
-        description: "What an APK file is, without starting it: package, name, version, permissions and icon.",
+        description: "What an APK file is, without starting it: package, name, version, permissions, signers and icon.",
         read_only: true,
         has_events: false,
         schema: schema::<Inspect>,

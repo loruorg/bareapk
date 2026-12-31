@@ -19,6 +19,7 @@ use bareapk_dex::Live;
 use bareapk_os::abi::CLOCK_THREAD_CPUTIME_ID;
 
 use crate::class::{Class, Method, flag};
+use crate::interp::call::pretty;
 use crate::object::Ref;
 use crate::{Env, Vm};
 
@@ -70,9 +71,13 @@ impl Vm {
         known
             .entry((method.id, pc, called))
             .or_insert_with(|| {
-                let live = method.code().and_then(|c| c.live_at(pc, called).ok());
                 // The code was checked before it ran, so there is an answer.
-                Arc::new(live.expect("checked code can be decoded"))
+                let live = method.code().expect("bytecode").live_at(pc, called);
+                Arc::new(
+                    live.unwrap_or_else(|e| {
+                        panic!("{} waits at {pc}, called: {called}: {e}", pretty(method))
+                    }),
+                )
             })
             .clone()
     }

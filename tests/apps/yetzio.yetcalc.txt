@@ -1,0 +1,56 @@
+# Calculate, and convert units and currencies.
+apk yetzio.yetcalc_25.apk
+sha256 200858867e681f08909ebee0d35cd658cbb3daf1fd68bf4a3206e22c0696c48a
+
+> start
+> tap id=numberseven
+> tap id=mulop
+> tap id=numbereight
+> tap id=equalop
+> wait_for id=textexpression & text=56
+> picture product
+> tap id=acbutton
+> tap id=numbereight
+> tap id=numberone
+> tap id=dropContainer
+> tap id=sqrtbutton
+> wait_for id=textres & text=9
+> tap id=dropContainer
+> picture root
+
+> tap desc=Show dropdown menu
+> tap text=Converter
+> tap text=Length
+> wait_for text~=Femtometres
+> picture length
+> tap desc=Show dropdown menu
+> tap text=Programmer
+> tap text~=DEC
+> tap text=9
+> wait_for text=1001
+> tap text~=BIN
+> picture programmer
+> tap desc=Show dropdown menu
+> tap text~=Date
+> tap text=Age
+> wait_for text=Select a date
+> picture age
+> tap desc=Show dropdown menu
+> tap text=Calculator
+> wait_for id=numberseven
+
+> rotate landscape
+> wait_for id=equalop
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for id=equalop
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for id=equalop
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for id=equalop
+> picture large
+> resize {"width":1080,"height":2400,"density":420}

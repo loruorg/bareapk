@@ -166,22 +166,43 @@ impl crate::Vm {
     pub fn linked_methods(&self) -> Vec<&'static Method> {
         let classes = self.classes().clone();
         let all = classes.into_iter().filter(|c| c.dex().is_some()).flat_map(|c| c.methods());
-        // Rust code takes the place of the bytecode of some.
-        all.filter(|m| m.code_off != 0 && !m.is_native() && m.native().is_none()).collect()
+        all.filter(|m| m.runs_bytecode()).collect()
+    }
+}
+
+/// What the counter of a method says.
+#[derive(Clone, Copy, Debug)]
+pub struct Counted {
+    /// How often the interpreter has noted the method.
+    pub noted: u32,
+    /// How often it has run the method, three at most. Only a session counts that which can leave an image of its app and has
+    /// none.
+    pub runs: u32,
+}
+
+impl Counted {
+    fn read(counter: u32) -> Counted {
+        Counted { noted: counter & !super::RUNS & !super::ASKED, runs: (counter & super::RUNS).count_ones() }
     }
 }
 
 impl crate::Vm {
-    /// The methods that the interpreter has noted, and how often.
-    pub fn noted_methods(&self) -> Vec<(&'static Method, u32)> {
-        let all = self.linked_methods().into_iter().map(|m| (m, m.times_noted()));
-        all.filter(|(_, count)| *count > 0).collect()
-    }
-
-    /// The methods that the interpreter has run at least so many times, three at most, in a session that can leave an image of
-    /// its app and has none.
-    pub fn ran_methods(&self, times: u32) -> Vec<&'static Method> {
-        self.linked_methods().into_iter().filter(|m| m.times_run() >= times).collect()
+    /// The methods that the interpreter has counted, if somebody wants them. The start image has many more, and this reads
+    /// only their counters, so their pages do not come into the memory of the session.
+    pub fn counted_methods(&self, is_wanted: impl Fn(Counted) -> bool) -> Vec<(&'static Method, Counted)> {
+        let classes = self.classes().clone();
+        let mut found = Vec::new();
+        for class in classes.into_iter().filter(|c| c.dex().is_some()) {
+            let methods = class.methods();
+            for (method, counter) in methods.iter().zip(Method::counters(methods)) {
+                let counter = counter.load(Relaxed);
+                let counted = Counted::read(counter);
+                if counter != 0 && is_wanted(counted) && method.runs_bytecode() {
+                    found.push((method, counted));
+                }
+            }
+        }
+        found
     }
 
     /// True if the image of an app can have code for the method: it belongs to the app, or to a class of the start image.
@@ -332,11 +353,6 @@ impl Method {
             // Two threads can set the same bit. Then one run is lost, and nothing else.
             counter.fetch_or((runs >> 1 | 1 << 31) & super::RUNS, Relaxed);
         }
-    }
-
-    /// How often the interpreter has run the method while the session [looked](crate::Vm::ran_methods). It stops at three.
-    fn times_run(&self) -> u32 {
-        (self.counter().load(Relaxed) & super::RUNS).count_ones()
     }
 
     /// Lets the interpreter count from the start again.

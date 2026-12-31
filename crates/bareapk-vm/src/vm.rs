@@ -225,8 +225,8 @@ pub struct Vm {
     /// Hashes of the steps that the start image has.
     pub(crate) steps_ahead: OnceLock<&'static [u32]>,
     pub(crate) tasks: Tasks,
-    /// Threads that wait for a static initializer.
-    pub(crate) init_gate: (Mutex<()>, Condvar),
+    /// How many static initializers have ended, for threads that wait for one.
+    pub(crate) init_gate: (Mutex<u64>, Condvar),
     pub(crate) options: Options,
     classes: RwLock<Vec<&'static Class>>,
     /// How many of them the start image has.
@@ -399,7 +399,7 @@ impl Vm {
             finalizers: Default::default(),
             steps_ahead: OnceLock::new(),
             tasks: Tasks::default(),
-            init_gate: (Mutex::new(()), Condvar::new()),
+            init_gate: (Mutex::new(0), Condvar::new()),
             classes: RwLock::default(),
             ahead_classes: AtomicUsize::new(0),
             old_classes: AtomicUsize::new(0),

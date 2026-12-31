@@ -5,6 +5,8 @@
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
 
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -81,6 +83,18 @@ fn make_ahead(env: &Env, seed: usize) -> Result<(), Failed> {
     Ok(())
 }
 
+/// Ends the threads that a program has left. Each of them would keep the memory and the files of the runtime.
+struct Over(Option<Arc<Vm>>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        // After a panic nobody knows what state it is in.
+        if let Some(vm) = self.0.take().filter(|_| !std::thread::panicking()) {
+            vm.end_threads().unwrap();
+        }
+    }
+}
+
 /// Runs one program in a runtime of its own. Several run in this process at the same time.
 fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String, String> {
     let out = Printed::default();
@@ -94,7 +108,10 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     options.start_images = mode.start_images.clone();
     options.app_images = mode.app_images.clone();
+    // This comes after the main thread has left the runtime, because it is dropped last.
+    let mut over = Over(None);
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
+    over.0 = Some(env.vm().clone());
     if mode.start_images.is_some() != env.vm().has_start_image() {
         return Err("\nmissing: the start image".into());
     }
@@ -163,6 +180,22 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
 }
 
+/// For work beside a program. A panic there means that the heap can be damaged. The program would go on and crash at another
+/// place, and nobody would see the message. So the process ends with it.
+fn or_end(work: impl FnOnce()) {
+    let Err(why) = catch_panic(work) else { return };
+    // `eprintln` keeps the text back until the test is over.
+    let _ = writeln!(std::io::stderr(), "beside the program: {why}");
+    std::process::abort();
+}
+
+fn catch_panic<R>(work: impl FnOnce() -> R) -> Result<R, String> {
+    catch_unwind(AssertUnwindSafe(work)).map_err(|why| {
+        let text = why.downcast_ref::<String>().map(String::as_str).or(why.downcast_ref::<&str>().copied());
+        format!("panic: {}", text.unwrap_or("no text"))
+    })
+}
+
 /// What a [`Harrier`] does again and again.
 type Again = Box<dyn FnMut(&Arc<Vm>) + Send>;
 
@@ -181,9 +214,14 @@ impl Harrier {
         let again = |mut work: Again| {
             let (vm, done) = (vm.clone(), is_done.clone());
             std::thread::spawn(move || {
+                let mut last = Duration::ZERO;
                 while !done.load(Relaxed) {
-                    std::thread::sleep(Duration::from_millis(3));
-                    work(&vm);
+                    // The program gets at least half of the time. With less, a thread that wakes up can wait for seconds until
+                    // it runs, and programs that wait for a time fail.
+                    std::thread::sleep(last.max(Duration::from_millis(3)));
+                    let start = Instant::now();
+                    or_end(|| work(&vm));
+                    last = start.elapsed();
                 }
             })
         };
@@ -244,7 +282,7 @@ impl Lullaby {
                 pause = (start.elapsed() * 3).max(Duration::from_millis(5));
             }
         };
-        Lullaby { is_done, thread: Some(std::thread::spawn(work)) }
+        Lullaby { is_done, thread: Some(std::thread::spawn(|| or_end(work))) }
     }
 }
 
@@ -345,7 +383,9 @@ fn run_all(image: &Path, folder: &Path, names: &[String], mode: &Mode) -> Vec<Ou
         while let Some(name) = names.get(next.fetch_add(1, Relaxed)) {
             let want = std::fs::read_to_string(folder.join(format!("{name}.expected"))).unwrap();
             let start = Instant::now();
-            let problem = match run(image, folder, name, mode) {
+            // The name of the program must be in the message.
+            let result = catch_panic(|| run(image, folder, name, mode)).and_then(|r| r);
+            let problem = match result {
                 Ok(got) if got == want => None,
                 Ok(got) => Some(difference(&want, &got)),
                 Err(text) => Some(shorten(&text)),
@@ -445,32 +485,78 @@ const STEPS: &[Step] = &[
     },
 ];
 
+/// Deletes a folder at the end, also when a test fails.
+struct Deleted(PathBuf);
+
+impl Drop for Deleted {
+    fn drop(&mut self) {
+        // A folder that stays is no reason for a panic in a test that fails already.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The start image with what the programs use, and the image of the programs.
+struct Images {
+    _folder: Deleted,
+    start: StartImages,
+    classes: PathBuf,
+}
+
+impl Images {
+    /// Runs all programs twice for it, without a start image and then with one. None without a platform.
+    fn make() -> Option<Images> {
+        let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
+        let image = check("without a start image", &mode)?;
+        let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
+        let _folder = Deleted(folder.clone());
+        let list = mode.used.take().unwrap().into_inner().unwrap().concat();
+        let start = StartImages { folder: folder.clone(), target: String::new() };
+        let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
+        options.start_images = Some(start.clone());
+        let made = bareapk_vm::image::make::make(&options, registry, &list, STEPS, None).unwrap().unwrap();
+        eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
+        let images = Images { _folder, start, classes: folder.join("app") };
+        // Nothing is compiled, but the plans have the methods that ran often.
+        mode = Mode { plans: Some(Mutex::default()), ..images.mode(Some(Jit::count())) };
+        check("start image", &mode);
+        make_app_image(&options, mode.plans.take().unwrap().into_inner().unwrap(), &images.classes);
+        assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
+        Some(images)
+    }
+
+    fn mode(&self, jit: Option<Jit>) -> Mode {
+        let (start_images, app_images) = (Some(self.start.clone()), Some(self.classes.clone()));
+        Mode { jit, start_images, app_images, ..Mode::default() }
+    }
+}
+
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
 #[test]
 fn start_image() {
-    let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
-    let Some(image) = check("without a start image", &mode) else { return };
-    let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
-    let list = mode.used.take().unwrap().into_inner().unwrap().concat();
-    let images = StartImages { folder: folder.clone(), target: String::new() };
-    let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
-    options.start_images = Some(images.clone());
-    let made = bareapk_vm::image::make::make(&options, registry, &list, STEPS, None).unwrap().unwrap();
-    eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
-    mode.start_images = Some(images);
-    let classes = folder.join("app");
-    // Nothing is compiled, but the plans have the methods that ran often.
-    let jit = Some(Jit::count());
-    mode = Mode { app_images: Some(classes.clone()), plans: Some(Mutex::default()), jit, ..mode };
-    check("start image", &mode);
-    make_app_image(&options, mode.plans.take().unwrap().into_inner().unwrap(), &classes);
+    let Some(images) = Images::make() else { return };
     // Pages that the session has not changed stay those of the files while it sleeps.
-    mode = Mode { jit: Some(Jit::default()), is_drowsy: true, ..mode };
+    let mode = Mode { is_drowsy: true, ..images.mode(Some(Jit::default())) };
     check("start image, image of the programs, compiler and short sleeps", &mode);
-    mode = Mode { jit: Some(Jit::random(std::process::id())), is_drowsy: false, is_harried: true, ..mode };
+    let mode = Mode { is_harried: true, ..images.mode(Some(Jit::random(std::process::id()))) };
     check("start image and collections all the time", &mode);
-    std::fs::remove_dir_all(&folder).unwrap();
-    assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
+}
+
+/// Runs the programs with the images in all modes until one fails, to find what happens rarely.
+#[test]
+#[ignore = "it ends only when a program fails"]
+fn images_for_hours() {
+    let Some(images) = Images::make() else { return };
+    let mut seed = std::process::id();
+    loop {
+        let jits = [None, Some(Jit::default()), Some(Jit::random(seed)), Some(Jit::eager())];
+        for (n, jit) in jits.into_iter().enumerate() {
+            for (is_harried, is_drowsy) in [(false, false), (true, false), (false, true)] {
+                let mode = Mode { is_harried, is_drowsy, ..images.mode(jit.clone()) };
+                check(&format!("compiler {n}, seed {seed}, harried {is_harried}, drowsy {is_drowsy}"), &mode);
+            }
+        }
+        seed = seed.wrapping_add(1);
+    }
 }
 
 #[test]

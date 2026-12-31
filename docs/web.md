@@ -25,9 +25,9 @@ files are in the profile of the app, in the folder `web`. When you delete the pr
 too. A snap may not use that folder, so with the Chromium snap of Ubuntu the files of pages are in
 `~/snap/chromium/common/bareapk`. BareAPK removes those of a deleted profile when the next app shows a page.
 
-Pages use the network settings of the app. With `--proxy` they go through the proxy, and without a network they load nothing.
-An app without the `INTERNET` permission gets no page from the network. The browser loads only what pages ask for: BareAPK
-turns off its own requests for updates, accounts and the time.
+Pages use the network settings of the app, also when these change while a page is open. With `--proxy` everything of a page goes
+through the proxy, which also looks up the names. Without a network, pages load nothing. An app without the `INTERNET`
+permission gets no page from the network. [Privacy](privacy.md) says which servers the browser contacts by itself.
 
 ## Servers of an app
 
@@ -44,7 +44,8 @@ W/chromium: this computer has no browser, so https://example.com may look wrong:
 
 ## Control a page
 
-The parts of a page are in the view tree, so the same selectors work for them. A link is found by its text, a field by its `id`
+The parts of a page are in the view tree, so the same selectors work for them. A screenshot after that shows the page at least
+as new as the view tree said, also when the browser needs a while to draw it. A link is found by its text, a field by its `id`
 or its placeholder:
 
 ```text
@@ -63,4 +64,6 @@ These parts of a `WebView` do less than on a phone:
 
 - `pauseTimers`: the timers of a page go on. In a page that is not on the screen, they run once in a second.
 - `LOAD_CACHE_ELSE_NETWORK` and `LOAD_CACHE_ONLY`: the browser uses its cache only as the server allows it.
+- WebRTC: calls work only over a TURN server with TCP. Direct packets would go around the proxy of the app, and a page could read
+  the addresses of your computer.
 - `onReceivedClientCertRequest`: it is never called. A server that wants a certificate from the app gets none.

@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use evict::Links;
 pub use feedback::{Path, Probe, Seen};
-pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
+pub use lookup::{Counted, FieldPlace, Source, TypeFacts, facts, is_exact};
 pub use memory::CodeMemory;
 
 use crate::class::{Class, Kind, Method};

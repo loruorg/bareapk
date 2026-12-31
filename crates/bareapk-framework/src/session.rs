@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Network, SessionOptions};
 use bareapk_native::Jni;
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
@@ -74,6 +74,8 @@ pub(crate) struct Session {
     pub timeline: Arc<Timeline>,
     disabled_changes: OnceLock<Vec<i64>>,
     shell_rights: RwLock<ShellRights>,
+    /// The network of the device now. The options have that of the start.
+    network: RwLock<Network>,
     /// What must stop with the session.
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
@@ -140,6 +142,7 @@ impl Session {
             Cause::Update | Cause::Restart => {}
         }
         Arc::new(Self {
+            network: RwLock::new(options.network.clone()),
             options,
             host,
             process,
@@ -160,6 +163,14 @@ impl Session {
             jni: OnceLock::new(),
             updater: OnceLock::new(),
         })
+    }
+
+    pub fn network(&self) -> Network {
+        self.network.read().clone()
+    }
+
+    pub fn set_network(&self, network: Network) {
+        *self.network.write() = network;
     }
 
     /// The app, followed by the packages beside it.
@@ -201,7 +212,10 @@ impl Session {
 
     /// Changes of the platform that are off for the app. The first call reads them from files.
     pub fn disabled_changes(&self) -> &[i64] {
-        self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        // Another thread can read them already, and a collection must not wait for that one.
+        bareapk_vm::outside(|| {
+            self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        })
     }
 
     /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
@@ -259,7 +273,10 @@ impl Session {
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
         for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
-            let _ = std::fs::remove_file(file);
+            // An empty one is the same as none, and it takes the place of a text that is still on its way.
+            if bareapk_os::on_its_way(&file).is_some() || file.exists() {
+                bareapk_os::save(file, Vec::new());
+            }
         }
         // So does what pages have stored, once their browser is gone.
         self.stop_helpers();

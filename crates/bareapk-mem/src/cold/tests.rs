@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Once, RwLock};
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -194,7 +195,7 @@ fn threads_use_it_meanwhile() {
                 3 | 6 | 9 => _ = cold.squeeze(),
                 _ => {}
             }
-            std::thread::sleep(std::time::Duration::from_micros(300));
+            std::thread::sleep(Duration::from_micros(300));
         }
         *world.write().unwrap() = true;
         assert!(closed > 100, "{closed}");
@@ -222,7 +223,7 @@ fn threads_go_on_while_it_is_packed() {
                         known[i] = hash >> 40;
                         place(i).write(known[i]);
                     }
-                    std::thread::sleep(std::time::Duration::from_micros(20));
+                    std::thread::sleep(Duration::from_micros(20));
                 }
             });
         }
@@ -246,8 +247,11 @@ fn threads_go_on_while_it_is_packed() {
                 pipe.iter().for_each(|end| assert_eq!(libc::close(*end), 0));
             }
         });
-        let mut packed = 0;
-        for round in 0..300 {
+        // On a busy computer the thread with the calls can stand still in the middle of one, and nothing is packed meanwhile. So
+        // this goes on until enough is packed.
+        let (start, mut packed, mut round) = (Instant::now(), 0, 0);
+        while (round < 300 || packed <= LEN / 2) && start.elapsed() < Duration::from_secs(60) {
+            round += 1;
             let contents = all(vec![(p, LEN)]);
             for place in changed_places(&contents.parts) {
                 // SAFETY: the one thread that gives the memory to the system says so.
@@ -260,10 +264,10 @@ fn threads_go_on_while_it_is_packed() {
                 4 => cold.let_go(p + (2 << 20) + 4096, 1 << 20),
                 _ => {}
             }
-            std::thread::sleep(std::time::Duration::from_micros(500));
+            std::thread::sleep(Duration::from_micros(500));
         }
         is_over.store(true, Relaxed);
-        assert!(packed > LEN / 2, "{packed} bytes");
+        assert!(packed > LEN / 2, "{packed} bytes in {round} rounds");
     });
 }
 

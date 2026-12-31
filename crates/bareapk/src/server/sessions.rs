@@ -61,6 +61,8 @@ pub struct StartApp {
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
+    /// Title of the window in place of the name of the app. This needs a window.
+    title: Option<String>,
     /// Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.
     #[serde(default)]
     fixed_screen: bool,
@@ -130,6 +132,9 @@ impl StartApp {
         }
         if let Some(id) = self.shortcut {
             app = app.shortcut(id);
+        }
+        if let Some(title) = self.title {
+            app = app.title(title);
         }
         if let Some(sound) = self.sound {
             app = app.sound(sound);
