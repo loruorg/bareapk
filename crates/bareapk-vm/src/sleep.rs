@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use bareapk_mem::{Cold, Contents, Touch};
@@ -22,6 +22,19 @@ pub(crate) struct Sleep {
     turn: Mutex<Option<OnWake>>,
     cold: OnceLock<Option<Cold>>,
     pub lent: Lent,
+    /// Threads that use the memory of the runtime without being attached.
+    busy: AtomicUsize,
+}
+
+/// Keeps the runtime awake for a thread that is not attached, until it is dropped.
+pub(crate) struct Busy(Weak<Vm>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        if let Some(vm) = self.0.upgrade() {
+            vm.sleep.busy.fetch_sub(1, SeqCst);
+        }
+    }
 }
 
 /// Arrays whose address somebody outside of the runtime got: a direct buffer, or code of the app. The kernel can write there
@@ -96,6 +109,18 @@ impl Env {
 }
 
 impl Vm {
+    /// Keeps the runtime awake for a new thread that is not attached.
+    pub(crate) fn stay_awake(self: &Arc<Self>) -> Busy {
+        self.sleep.busy.fetch_add(1, SeqCst);
+        Busy(Arc::downgrade(self))
+    }
+
+    /// True if the compiler or another thread that does not stop with the world uses the memory. While the world stands still,
+    /// nobody gives them new work.
+    fn has_work_beside(&self) -> bool {
+        self.sleep.busy.load(SeqCst) > 0 || self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
+    }
+
     /// Whether [`sleep`](Self::sleep) can do anything on this system.
     pub const CAN_SLEEP: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
@@ -119,8 +144,7 @@ impl Vm {
     pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
         // A collection marks objects while the threads of the app stand still for somebody else.
         let _turn = self.gc_turn.try_lock().ok()?;
-        // Only threads that stand still now could give it new work.
-        if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
+        if self.has_work_beside() {
             return None;
         }
         let cold = self.sleep.cold.get_or_init(|| {
@@ -147,7 +171,7 @@ impl Vm {
         if let Ok(_turn) = self.gc_turn.try_lock()
             && let Ok(world) = self.threads.world.try_lock()
             && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
-            && !self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
+            && !self.has_work_beside()
         {
             let packed = self.cold().map(Cold::packed).unwrap_or_default();
             let parts = without(self.space().usable_parts(&packed), &self.sleep.lent.pages(self));
