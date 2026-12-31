@@ -285,7 +285,8 @@ fn a_page_is_there_before_its_first_call() {
 /// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
 #[test]
 fn pages_from_memory_start_no_program_either() {
-    // There, a browser gives such a link to the program that the user has chosen for it, whatever its settings say.
+    // Elsewhere, a browser gives such a link to the program that the user has chosen for it, whatever its settings say. That
+    // must not open on the computer of a person.
     if !cfg!(target_os = "linux") && std::env::var_os("CI").is_none() {
         eprintln!("skipped: it could open the mail program of this computer");
         return;
