@@ -87,16 +87,23 @@ impl Vm {
     /// For a thread that got no memory. It asks `alloc` again when it is alone with the heap: a collection of another thread
     /// can have helped, or was the wrong one. None if even a complete collection does not give enough.
     pub(crate) fn make_room(&self, env: &Env, alloc: impl Fn() -> Option<u32>) -> Option<u32> {
-        let found = from_here(|sp| {
-            let _turn = self.take_turn(env);
-            let after = |extent| {
-                self.collect_in_turn(env, sp, extent, None);
-                alloc()
+        from_here(|sp| {
+            let after = |extents: &[Extent]| {
+                let turn = self.take_turn(env);
+                let found = alloc().or_else(|| {
+                    extents.iter().find_map(|extent| {
+                        self.collect_in_turn(env, sp, *extent, None);
+                        alloc()
+                    })
+                });
+                drop(turn);
+                self.tell_queues(env);
+                found
             };
-            alloc().or_else(|| after(Extent::Full)).or_else(|| after(Extent::WithSoft))
-        });
-        self.tell_queues(env);
-        found
+            // Without the turn, because finalizers can need memory too.
+            let finalized = || self.finalizers.finish(env).then(|| after(&[Extent::Full])).flatten();
+            after(&[Extent::Full]).or_else(finalized).or_else(|| after(&[Extent::WithSoft]))
+        })
     }
 
     fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {

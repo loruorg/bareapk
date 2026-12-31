@@ -76,8 +76,14 @@ pub(super) fn register(reg: &mut Registry) {
             let first = env.load_at::<Ref>(this, next, SeqCst).is_null();
             if first {
                 env.store_at(this, next, this, SeqCst);
+                env.vm().finalizers.note_dead();
             }
             first
+        })
+        // The thread for finalizers calls this once for each object.
+        .replace("clear", "()V", |env: &Env, this: Ref| {
+            env.store_at(this, env.vm().known().zombie, Ref::NULL, SeqCst);
+            env.vm().finalizers.note_done(env);
         });
     reg.class("libcore/util/NativeAllocationRegistry").method("applyFreeFunction", "(JJ)V", apply_free);
 }

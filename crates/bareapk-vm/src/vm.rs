@@ -221,6 +221,7 @@ pub struct Vm {
     pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
+    pub(crate) finalizers: crate::mem::finalizers::Finalizers,
     /// Hashes of the steps that the start image has.
     pub(crate) steps_ahead: OnceLock<&'static [u32]>,
     pub(crate) tasks: Tasks,
@@ -394,6 +395,7 @@ impl Vm {
             gc_workers: cores.div_ceil(2).min(4),
             live: Mutex::default(),
             pending: AtomicU32::new(0),
+            finalizers: Default::default(),
             steps_ahead: OnceLock::new(),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),

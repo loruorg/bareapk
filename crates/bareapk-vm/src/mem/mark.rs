@@ -383,6 +383,7 @@ impl<'a> Marker<'a> {
             if is_finalizer && self.is_dead(referent) {
                 self.vm.set_word(r + known.zombie, referent);
                 self.vm.set_word(r + known.referent, 0);
+                self.vm.finalizers.note_dead();
                 self.enqueue(r);
                 self.mark(referent);
             } else if !is_finalizer {

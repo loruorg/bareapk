@@ -289,6 +289,7 @@ impl Env {
         let alloc = || self.vm.heap().alloc(&self.bump, size, until);
         if until == Until::Full {
             self.vm.collect(self, Extent::Young, Some(self.vm.gc_count()));
+            self.vm.finalizers.catch_up(self);
         }
         alloc().or_else(|| self.vm.make_room(self, alloc))
     }
