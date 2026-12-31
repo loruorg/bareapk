@@ -171,14 +171,30 @@ public final class Gallery extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        say("answer " + request + " " + (result == RESULT_OK) + ", favorite " + value(photo, "is_favorite"));
-        if (request == 3) {
-            return;
+        if (request < 3) {
+            say("answer " + request + " " + (result == RESULT_OK) + ", favorite " + value(photo, "is_favorite"));
         }
-        PendingIntent next = MediaStore.createDeleteRequest(resolver, List.of(photo));
         try {
-            startIntentSenderForResult(next.getIntentSender(), request + 1, null, 0, 0, 0);
-        } catch (IntentSender.SendIntentException e) {
+            switch (request) {
+                case 1 -> startIntentSenderForResult(
+                        MediaStore.createDeleteRequest(resolver, List.of(photo)).getIntentSender(), 2, null, 0, 0, 0);
+                case 2 -> {
+                    draw(new FileOutputStream(new File(STORAGE, "DCIM/taken.png")));
+                    startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE), 3);
+                }
+                case 3 -> {
+                    Bitmap small = data.getParcelableExtra("data", Bitmap.class);
+                    say("taken small " + small.getWidth() + " " + small.getHeight());
+                    photo = resolver.insert(IMAGES, values("whole.png"));
+                    Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                    startActivityForResult(camera.putExtra(MediaStore.EXTRA_OUTPUT, photo), 4);
+                }
+                default -> {
+                    set(photo, "is_pending", 0);
+                    say("taken whole " + value(photo, "width") + " " + value(photo, "height"));
+                }
+            }
+        } catch (IOException | IntentSender.SendIntentException e) {
             say("failed " + e);
         }
     }

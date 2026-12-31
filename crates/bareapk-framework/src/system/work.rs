@@ -27,6 +27,14 @@ pub(super) fn reason(env: &Env, thrown: Thrown) -> String {
     env.ignore(text).unwrap_or_default()
 }
 
+/// Copies an `InputStream` to an `OutputStream` and closes both.
+pub(super) fn copy(env: &Env, input: Ref, output: Ref) -> Result<(), Thrown> {
+    let types = "(Ljava/io/InputStream;Ljava/io/OutputStream;)J";
+    env.call_static::<i64>("android/os/FileUtils", "copy", types, (input, output))?;
+    env.call::<()>(output, "close", "()V", ())?;
+    env.call(input, "close", "()V", ())
+}
+
 /// Runs `work` beside the main thread, and `then` on the main thread with its result or the reason of its failure.
 pub(super) fn apart<R: Send + 'static>(
     env: &Env,

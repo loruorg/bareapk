@@ -170,10 +170,7 @@ fn keep(env: &Env, files: &[String]) -> Result<Vec<String>, Thrown> {
             env.call(resolver, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;", (uri,))?;
         let output =
             env.new_object("java/io/FileOutputStream", "(Ljava/lang/String;)V", (env.new_string(&path)?,))?;
-        let types = "(Ljava/io/InputStream;Ljava/io/OutputStream;)J";
-        env.call_static::<i64>("android/os/FileUtils", "copy", types, (input, output))?;
-        env.call::<()>(output, "close", "()V", ())?;
-        env.call::<()>(input, "close", "()V", ())?;
+        work::copy(env, input, output)?;
         names.push(path.rsplit('/').next().unwrap_or_default().to_owned());
     }
     Ok(names)

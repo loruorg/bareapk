@@ -7,7 +7,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::places::{self, Document};
-use super::{ui, work};
+use super::{capture, ui, work};
 use crate::java;
 use crate::services::provider::{
     DOCUMENTS, Uri, create_document, document_id, document_path, fits_mime, grant, mime_of,
@@ -34,6 +34,8 @@ enum Wish {
     Look,
     /// A new file with a type and a proposed name.
     New(String, String),
+    /// What a camera would make, for this action.
+    Capture(String),
 }
 
 /// A file, a folder, or the list of all places.
@@ -146,7 +148,7 @@ pub(super) fn back(env: &Env, activity: Ref) -> Result<bool, Thrown> {
 
 struct State {
     wish: Wish,
-    screen: Global,
+    screen: Arc<Global>,
     list: OnceLock<Global>,
     /// The button that takes the folder that is shown.
     button: OnceLock<Global>,
@@ -169,6 +171,9 @@ fn wish(env: &Env, intent: Ref) -> Result<Wish, Thrown> {
     }
     if action.ends_with("OPEN_DOCUMENT_TREE") {
         return Ok(Wish::Folder);
+    }
+    if capture::is_one(&action) {
+        return Ok(Wish::Capture(action));
     }
     if action.ends_with("CREATE_DOCUMENT") {
         let name = ui::text_extra(env, intent, "android.intent.extra.TITLE")?;
@@ -208,6 +213,7 @@ impl State {
         match &self.wish {
             Wish::Look => true,
             Wish::File(types) => types.iter().any(|t| fits_mime(t, mime)),
+            Wish::Capture(action) => fits_mime(capture::mime(action), mime),
             Wish::Folder | Wish::New(..) => false,
         }
     }
@@ -277,7 +283,7 @@ impl State {
         let fits = match self.wish {
             Wish::Folder => root.has_trees(),
             Wish::New(..) => root.can_create(),
-            Wish::File(_) | Wish::Look => true,
+            Wish::File(_) | Wish::Look | Wish::Capture(_) => true,
         };
         let document = Document { id: root.id, name: root.title, mime: String::new() };
         fits.then_some(Line::Folder(Place::Offered { authority: root.authority, document }))
@@ -312,7 +318,17 @@ impl State {
             Line::Back => drop(self.way.lock().pop()),
             Line::Folder(place) => self.way.lock().push(place),
             Line::File(place) if self.wish == Wish::Look => return self.view(env, &place),
-            Line::File(place) => return self.give(env, place.address(env, "buildDocumentUri")?, false),
+            Line::File(place) => {
+                let uri = place.address(env, "buildDocumentUri")?;
+                if let Wish::Capture(action) = &self.wish {
+                    let address = java::string(env, uri)?.unwrap_or_default();
+                    grant(env, &address);
+                    if capture::answer(env, &self.screen, action, &address)? {
+                        return Ok(());
+                    }
+                }
+                return self.give(env, uri, false);
+            }
         }
         self.show(env)
     }
@@ -367,7 +383,7 @@ impl State {
     fn add_button(self: &Arc<Self>, env: &Env, content: Ref) -> Result<(), Thrown> {
         let (own, activity) = (self.clone(), self.screen.get(env));
         let button = match &self.wish {
-            Wish::File(_) | Wish::Look => return Ok(()),
+            Wish::File(_) | Wish::Look | Wish::Capture(_) => return Ok(()),
             Wish::Folder => ui::button(env, activity, "Use this folder", move |env| {
                 own.give(env, own.here().address(env, "buildTreeDocumentUri")?, true)
             })?,
@@ -404,7 +420,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     }
     let state = Arc::new(State {
         wish: wish(env, intent)?,
-        screen: env.global(activity),
+        screen: Arc::new(env.global(activity)),
         list: OnceLock::new(),
         button: OnceLock::new(),
         first: AtomicUsize::new(way.len()),
@@ -421,6 +437,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let _ = state.list.set(env.global(list));
     ui::add(env, content, list)?;
     ui::show(env, activity, content)?;
+    if let Wish::Capture(action) = &state.wish {
+        capture::explain(env, activity, action)?;
+    }
     state.show(env)
 }
 

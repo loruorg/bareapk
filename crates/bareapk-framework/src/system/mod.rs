@@ -4,6 +4,7 @@
 mod admin;
 pub(crate) mod browser;
 mod calendar;
+mod capture;
 mod consent;
 mod contacts;
 mod files;
@@ -262,6 +263,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         sounds::ACTION => 13,
         roles::ACTION | roles::OF_MESSAGES => 14,
         _ if settings::has(action) => 2,
+        _ if capture::is_one(action) => 0,
         _ => return None,
     };
     Some(&SCREENS[at])
