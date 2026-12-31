@@ -115,7 +115,8 @@ public final class Gallery extends Activity {
         File odd = new File(alarms, "odd.png");
         say("folder " + (alarms.isDirectory() || alarms.mkdirs()));
         draw(new FileOutputStream(odd));
-        Uri near = MediaStore.scanFile(resolver, odd);
+        Uri near = resolver.call(MediaStore.AUTHORITY, "scan_file", odd.getAbsolutePath(), null)
+                .getParcelable(Intent.EXTRA_STREAM, Uri.class);
         say("scanned " + near.toString().contains("/images/media/"));
         try {
             say("document " + MediaStore.getDocumentUri(this, near));
