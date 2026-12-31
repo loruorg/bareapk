@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ResolveInfo;
+import android.hardware.biometrics.BiometricPrompt;
 import android.location.Address;
 import android.location.Geocoder;
 import android.location.Location;
@@ -27,6 +28,7 @@ import android.media.session.MediaSession;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.AlarmClock;
@@ -152,13 +154,26 @@ public final class Answers extends Activity {
                 } else {
                     Location last = getSystemService(LocationManager.class).getLastKnownLocation("gps");
                     say("last " + last.getLatitude() + " " + last.isMock());
-                    timer();
+                    finger();
                 }
             }
         }, new IntentFilter(near.getAction()), RECEIVER_NOT_EXPORTED);
         PendingIntent intent = PendingIntent.getBroadcast(this, 1, near, PendingIntent.FLAG_MUTABLE);
         getSystemService(LocationManager.class).addProximityAlert(52.5, 13.4, 100, -1, intent);
         say("ready");
+    }
+
+    /** An app that asks for a finger without a look at the hardware hears why there is none. */
+    private void finger() {
+        BiometricPrompt prompt = new BiometricPrompt.Builder(this).setTitle("Answers")
+                .setNegativeButton("No", getMainExecutor(), (dialog, which) -> {}).build();
+        prompt.authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+            @Override
+            public void onAuthenticationError(int code, CharSequence text) {
+                say("finger " + code);
+                timer();
+            }
+        });
     }
 
     /** The clock of the device rings over the app after a second. */
