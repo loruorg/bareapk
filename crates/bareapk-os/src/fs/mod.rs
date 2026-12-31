@@ -712,7 +712,20 @@ impl Os {
     pub fn statfs(&self, path: impl AsRef<[u8]>) -> Result<StatFs> {
         let place = self.walk_at(AT_FDCWD, &names::from_bytes(path.as_ref()), true)?;
         self.stat_place(&place)?;
-        place.fs.statfs()
+        let own = place.fs.statfs()?;
+        Ok(if own.blocks == 0 { self.disk_around(&place.path).unwrap_or(own) } else { own })
+    }
+
+    /// The disk behind a folder such as `/data` that is only a name above folders of the host. On a phone they are all on the
+    /// same one. The root of a phone is on the disk of the system.
+    fn disk_around(&self, path: &str) -> Option<StatFs> {
+        let first = path.split('/').find(|name| !name.is_empty()).unwrap_or("system");
+        let top = format!("/{first}");
+        let mounts = self.mounts.list();
+        let disks = mounts.iter().filter(|m| below(&m.at, &top).is_some_and(|rest| !rest.is_empty()));
+        let disks = disks.filter_map(|m| m.fs.statfs().ok()).filter(|s| s.blocks > 0);
+        // A folder that can be written says more than one of the platform.
+        disks.min_by_key(|s| s.flags & 1)
     }
 
     pub fn fstatfs(&self, fd: Fd) -> Result<StatFs> {

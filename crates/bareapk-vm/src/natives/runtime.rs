@@ -216,10 +216,18 @@ fn vm_debug(reg: &mut Registry) {
             },
         )
         .method("getRuntimeStatInternal", "(I)Ljava/lang/String;", |env: &Env, id: i32| {
-            runtime_stats(env).get(id as usize).cloned()
+            runtime_stats(env).get(id as usize).cloned().flatten()
         })
         .method("getRuntimeStatsInternal", "()[Ljava/lang/String;", |env: &Env| {
-            env.new_string_array(&runtime_stats(env))
+            let stats = runtime_stats(env);
+            let out = env.new_object_array(env.vm().known().string, stats.len())?;
+            for (n, value) in stats.iter().enumerate() {
+                if let Some(value) = value {
+                    let text = env.new_string(value)?;
+                    env.elements::<Ref>(out)?.set(n, text);
+                }
+            }
+            Ok::<_, Thrown>(out)
         })
         .method("threadCpuTimeNanos", "()J", |env: &Env| {
             env.vm().os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or(-1)
@@ -241,13 +249,31 @@ fn dump_heap(env: &Env, path: String, fd: i32) -> Result<(), Thrown> {
     closed.map_err(|e| failed(e.message().to_string()))
 }
 
-/// In the order of the numbers that `VMDebug` has for them.
-fn runtime_stats(env: &Env) -> Vec<String> {
+/// In the order of the numbers that `VMDebug` has for them. Null for what nobody counts here.
+fn runtime_stats(env: &Env) -> [Option<String>; 11] {
     let s = env.vm().gc_stats();
-    let live = env.vm().heap().used();
-    [s.count, s.paused_us / 1000, live as u64, 0, s.count, s.paused_us / 1000, 0, 0]
-        .map(|v| v.to_string())
-        .to_vec()
+    let heap = env.vm().heap();
+    let (allocated, live) = (heap.handed_out(), heap.used() as u64);
+    let number = |v: u64| Some(v.to_string());
+    let (count, time) = (number(s.count), number(s.paused_us / 1000));
+    [
+        count.clone(),
+        time.clone(),
+        number(allocated),
+        number(allocated.saturating_sub(live)),
+        // Each one makes the app wait.
+        count,
+        time.clone(),
+        // How many there were in each 10 seconds.
+        None,
+        None,
+        // Allocated objects.
+        None,
+        // Threads that need memory wait for as long as a collection takes.
+        time,
+        // Those before an error about missing memory.
+        None,
+    ]
 }
 
 fn count_instances(env: &Env, classes: &[Ref], assignable: bool) -> Vec<i64> {
