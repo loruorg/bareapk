@@ -2,7 +2,7 @@
 
 use bareapk_control::{Failure, FailureKind, Network, OpenPort, OpenPorts};
 use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
@@ -278,13 +278,16 @@ fn tell(env: &Env, number: i32, what: i32) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Changes the network of a running session and tells the app.
-pub(crate) fn change(env: &Env, policy: NetworkPolicy) -> Result<(), Thrown> {
-    let os = env.vm().os();
-    let before = is_online(os);
-    os.set_network_policy(policy);
-    let now = is_online(os);
-    if before == now {
+/// Changes the network of a running session. Nothing goes the old way after this.
+pub(crate) fn change(vm: &Vm, policy: NetworkPolicy) {
+    vm.os().set_network_policy(policy);
+    super::discovery::network_changed(vm);
+}
+
+/// Tells the app that it has a network now, or none any more, if that is another state than before.
+pub(crate) fn tell_change(env: &Env, was_online: bool) -> Result<(), Thrown> {
+    let now = is_online(env.vm().os());
+    if was_online == now {
         return Ok(());
     }
     let hub = env.vm().extension::<Hub>();

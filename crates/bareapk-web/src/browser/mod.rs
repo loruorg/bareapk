@@ -15,23 +15,28 @@ mod flow;
 mod frames;
 mod home;
 mod input;
+mod late;
 mod loopback;
+mod makers;
 mod origins;
 mod page;
 mod pipe;
 mod preferences;
 mod process;
 mod proxy;
+mod relay;
 mod requests;
 mod service;
 mod setup;
 mod snap;
 mod trips;
 mod values;
+mod way;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -49,12 +54,14 @@ use crate::worker::Worker;
 use cdp::{Connection, Listener};
 pub(crate) use events::error_page;
 pub use find::{Program, find};
-pub use loopback::Loopback;
+pub use loopback::{Loopback, Stream};
 use page::Core;
 pub(crate) use page::Opened;
 use process::Process;
 pub use process::end_leftover;
+use relay::Relay;
 pub use service::ServiceLoad;
+use way::Way;
 
 /// The first start reads a large program from the disk, on a computer that may be busy with other things.
 const FIRST_START: Duration = Duration::from_secs(90);
@@ -107,7 +114,8 @@ pub struct Host {
     /// Where pages came from that may have stored something.
     origins: origins::Origins,
     service_load: Mutex<Option<ServiceLoad>>,
-    loopback: Mutex<Option<Arc<dyn Loopback>>>,
+    /// The way to servers, for each browser that starts.
+    relay: Relay,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
     me: Weak<Host>,
@@ -132,6 +140,8 @@ pub(crate) struct Link {
     /// Sessions of service workers.
     services: Mutex<HashSet<String>>,
     has_ended: AtomicBool,
+    /// It knows the password of the relay.
+    has_knocked: AtomicBool,
     pub decoder: frames::Decoder,
     pub version: OnceLock<String>,
     /// The folder of a browser in a snap.
@@ -154,7 +164,8 @@ impl Host {
             cookies,
             later: Worker::new("web-later"),
             service_load: Mutex::default(),
-            loopback: Mutex::default(),
+            // Each start sets the right one.
+            relay: Relay::new(Way::Off),
             forgets: AtomicBool::new(false),
             me: me.clone(),
         })
@@ -205,34 +216,34 @@ impl Host {
         *self.service_load.lock() = load;
     }
 
-    fn proxy(&self) -> Option<proxy::Proxy> {
-        self.options.lock().proxy.as_deref().map(proxy::Proxy::read)
-    }
-
-    /// Whether this computer reaches the server of an address in the same way as the browser does.
-    fn has_direct_way(&self, url: &str) -> bool {
-        let is_inside =
-            || crate::url::host_and_port(url).is_some_and(|(host, _)| crate::url::is_loopback(host));
-        if self.loopback.lock().is_some() && is_inside() {
-            return false;
-        }
+    /// The way that the options name.
+    fn way(&self) -> Result<Way, String> {
         let options = self.options.lock();
-        !options.is_offline && options.proxy.is_none()
+        Way::read(options.proxy.as_deref(), options.is_offline)
     }
 
     pub(super) fn time_zone(&self) -> Option<String> {
         self.options.lock().time_zone.clone()
     }
 
-    /// The network of the device has changed. Pages feel at once whether there is one. A browser that runs keeps its proxy.
-    pub fn set_network(&self, proxy: Option<String>, is_offline: bool) {
+    /// The network of the device has changed. When this returns, nothing of a page goes the old way any more: its connections
+    /// are cut. Pages stay and hear whether there is a network. After an error the pages have none.
+    pub fn set_network(&self, proxy: Option<String>, is_offline: bool) -> Result<(), String> {
+        let (way, problem) = match Way::read(proxy.as_deref(), is_offline) {
+            Ok(way) => (way, None),
+            Err(text) => (Way::Off, Some(text)),
+        };
         {
             let mut options = self.options.lock();
-            (options.proxy, options.is_offline) = (proxy, is_offline);
+            (options.proxy, options.is_offline) = (proxy, way == Way::Off);
         }
-        let pages: Vec<_> =
-            self.link().map(|link| link.pages.lock().values().cloned().collect()).unwrap_or_default();
-        pages.iter().filter_map(Weak::upgrade).for_each(|page| page.network_changed());
+        if self.relay.change(way).is_err() {
+            // Without its browser, no connection has anything to say.
+            self.stop(LAST_END);
+            self.relay.finish_change()?;
+        }
+        self.open_pages().iter().for_each(|page| page.network_changed());
+        problem.map_or(Ok(()), Err)
     }
 
     fn app(&self) -> Option<String> {
@@ -334,11 +345,35 @@ impl Host {
     pub fn end(&self) {
         self.is_over.store(true, Ordering::Release);
         self.stop(LAST_END);
+        self.relay.end();
         self.more.notify_all();
     }
 
     fn is_over(&self) -> bool {
         self.is_over.load(Ordering::Acquire)
+    }
+
+    fn open_pages(&self) -> Vec<Arc<Core>> {
+        let Some(link) = self.link() else { return Vec::new() };
+        let pages = link.pages.lock();
+        pages.values().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Waits until each visible page shows at least what it has told about its parts, which come faster than its pictures.
+    /// False if all did.
+    pub fn wait_for_pictures(&self, patience: Duration) -> bool {
+        let end = Instant::now() + patience;
+        let (tell, told) = channel();
+        let count = self.open_pages().iter().filter(|page| page.catch_up(tell.clone())).count();
+        drop(tell);
+        // One that has closed never answers, and at the end nobody can.
+        (0..count).any(|_| told.recv_timeout(end.saturating_duration_since(Instant::now())).is_err());
+        count > 0
+    }
+
+    /// Whether a picture of a visible page is on its way.
+    pub fn is_drawing(&self) -> bool {
+        self.open_pages().iter().any(|page| page.is_drawing())
     }
 
     /// Changes how the next browser starts. One that runs goes on as it is.
@@ -468,8 +503,12 @@ impl Host {
         preferences::prepare(&options.folder)
             .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
         let mut command = std::process::Command::new(&program.path);
-        let relay = self.loopback.lock().as_ref().and_then(|way| way.relay());
-        command.args(arguments(&options, relay)).arg(format!("--user-data-dir={}", options.folder.display()));
+        let port = self
+            .way()
+            .and_then(|way| self.relay.change(way))
+            .and_then(|()| self.relay.port().map_err(|e| e.to_string()))
+            .map_err(|e| format!("there is no way to servers for pages: {e}"))?;
+        command.args(arguments(&options, port)).arg(format!("--user-data-dir={}", options.folder.display()));
         if program.snap.is_none() {
             home::prepare(&mut command, &options.folder)
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
@@ -490,6 +529,7 @@ impl Host {
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
             command.env("PATH", path);
         }
+        process::wait_for_leftover(&folder);
         let (started, process) = {
             let mut last = self.process.lock();
             if self.is_over() {
@@ -514,6 +554,7 @@ impl Host {
                 announced: Condvar::new(),
                 services: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
+                has_knocked: AtomicBool::new(false),
                 decoder: frames::Decoder::default(),
                 version: OnceLock::new(),
                 snap: program.snap.is_some().then(|| options.folder.clone()),
@@ -581,13 +622,15 @@ fn stamp_of(program: &Path) -> Option<String> {
     Some(format!("{} {} {}", program.display(), data.len(), time.as_secs()))
 }
 
-fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
+fn arguments(options: &Options, relay: u16) -> Vec<String> {
+    const RELAY: &str = "relay.bareapk.invalid";
     // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser.
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
-        PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying";
-    const FIXED: [&str; 30] = [
+        PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying,\
+        AsyncDns";
+    const FIXED: [&str; 34] = [
         "--headless=new",
         // Each page has a setting for this, which is obeyed where its requests are looked at.
         "--allow-file-access-from-files",
@@ -622,31 +665,19 @@ fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
         // this port.
         "--component-updater=url-source=http://127.0.0.1:9/",
         "--gaia-url=http://127.0.0.1:9/",
+        // Everything that does not go through a proxy.
+        "--disable-quic",
+        "--dns-prefetch-disable",
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        // Without this rule, it would connect to the computer itself.
+        "--proxy-bypass-list=<-loopback>",
         OFF,
     ];
     let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
     out.push(format!("--force-device-scale-factor={}", options.density.max(0.5)));
-    let mut rules: Vec<String> = relay.into_iter().flat_map(loopback::rules).collect();
-    let mut server = None;
-    if options.is_offline {
-        rules.push("MAP * ~NOTFOUND".into());
-        // Addresses without a name need no rule, so they go to a proxy that does not exist.
-        server = Some("http://proxy.bareapk.invalid:9".into());
-    } else if let Some(proxy) = &options.proxy {
-        let (address, rule) = proxy::Proxy::read(proxy).arguments();
-        rules.extend(rule);
-        server = Some(address);
-    }
-    if let Some(server) = server {
-        out.push(format!("--proxy-server={server}"));
-        // The device itself is never behind the proxy.
-        if relay.is_none() {
-            out.push("--proxy-bypass-list=<-loopback>".into());
-        }
-    }
-    if !rules.is_empty() {
-        out.push(format!("--host-resolver-rules={}", rules.join(",")));
-    }
+    // Its only name is that of the relay, so it asks no server for any other.
+    out.push(format!("--proxy-server=http://{RELAY}:{relay}"));
+    out.push(format!("--host-resolver-rules=MAP {RELAY} 127.0.0.1:{relay},MAP * ~NOTFOUND"));
     if !options.authorities.is_empty() {
         let hashes = options.authorities.iter().map(|key| BASE64_STANDARD.encode(Sha256::digest(key)));
         let hashes: Vec<String> = hashes.collect();

@@ -134,7 +134,7 @@ fn target_inside(to: SocketAddr) -> SocketAddr {
 }
 
 #[derive(Default)]
-enum Link {
+pub(super) enum Link {
     /// Not connected, or connected inside of the session.
     #[default]
     None,
@@ -146,14 +146,19 @@ enum Link {
 }
 
 #[derive(Default)]
-struct Outside {
-    link: Link,
+pub(crate) struct Outside {
+    pub(super) link: Link,
+    pub(super) is_stream: bool,
+    /// Grows when the network has changed.
+    pub(super) turn: u64,
+    /// The network has changed, and the connection is gone.
+    pub(super) is_cut: bool,
     /// The connection stands, and `connect` has said so.
     announced: bool,
     /// The connection stands inside of the session, and a `connect` that did not wait has only said that it is on its way.
     unreported: bool,
-    error: Option<Errno>,
-    remote: Option<SocketAddr>,
+    pub(super) error: Option<Errno>,
+    pub(super) remote: Option<SocketAddr>,
     /// The connection goes through a proxy, and the address of the way there is not one of the guest.
     is_proxied: bool,
     /// The address that its target gives to a packet socket.
@@ -184,7 +189,7 @@ impl InetSocket {
             domain,
             tcp,
             end,
-            outside: Arc::default(),
+            outside: Arc::new(Mutex::new(Outside { is_stream: tcp, ..Outside::default() })),
             options: Options::default(),
             ino: Os::socket_inode(),
         })
@@ -197,7 +202,7 @@ impl InetSocket {
             domain: self.domain,
             tcp: true,
             end,
-            outside: Arc::default(),
+            outside: Arc::new(Mutex::new(Outside { is_stream: true, ..Outside::default() })),
             options,
             ino: Os::socket_inode(),
         }
@@ -211,7 +216,14 @@ impl InetSocket {
             let _ = apply(&SockRef::from(&socket), level, name, &value, self.domain);
         }
         let link = Link::Host(HostSocket::new(os, socket, new.end.queue.clone())?);
-        *new.outside.lock() = Outside { link, announced: true, remote: Some(from), ..Outside::default() };
+        {
+            let mut o = new.outside.lock();
+            (o.link, o.announced, o.remote) = (link, true, Some(from));
+        }
+        // A program of this computer comes over no network.
+        if !from.ip().is_loopback() {
+            os.net.outsides.add(&new.outside, &new.end.queue);
+        }
         Ok(new)
     }
 
@@ -304,10 +316,14 @@ impl InetSocket {
             host.socket.bind(&unspecified(domain).into())?;
         }
         o.link = Link::Host(host.clone());
+        drop(o);
+        os.net.outsides.add(&self.outside, &self.end.queue);
         Ok(host)
     }
 
     fn connect_outside(&self, os: &Os, to: SocketAddr) -> Result<()> {
+        // The network does not change between the look at it and the connection.
+        let _still = os.net.policy.gate.read();
         match os.net.policy.route(to)? {
             Route::Direct(to) => {
                 let host = self.new_host(os, if to.is_ipv4() { AF_INET } else { AF_INET6 })?;
@@ -319,6 +335,8 @@ impl InetSocket {
                 let mut o = self.outside.lock();
                 o.link = Link::Host(host);
                 o.remote = Some(to);
+                drop(o);
+                os.net.outsides.add(&self.outside, &self.end.queue);
             }
             Route::Proxy(proxy, target) => {
                 // On Linux, a socket has its own address and port as soon as `connect` has begun, and programs ask for them
@@ -327,20 +345,24 @@ impl InetSocket {
                 let mut own = interfaces.iter().flat_map(|i| &i.addresses).map(|(ip, _)| *ip);
                 let own = own.find(|ip| !ip.is_loopback()).unwrap_or(Ipv4Addr::LOCALHOST.into());
                 self.ensure_bound(os, own)?;
-                {
+                let turn = {
                     let mut o = self.outside.lock();
                     o.link = Link::Working;
                     o.remote = Some(to);
                     o.is_proxied = true;
-                }
+                    o.turn
+                };
+                os.net.outsides.add(&self.outside, &self.end.queue);
                 let (outside, queue, os) = (self.outside.clone(), self.end.queue.clone(), os.me.clone());
                 std::thread::Builder::new().name("proxy".to_owned()).spawn(move || {
-                    let made = connect_through(&proxy, &target).and_then(|s| {
+                    let is_wanted = || outside.lock().turn == turn;
+                    let made = connect_through(&proxy, &target, &is_wanted).and_then(|s| {
                         let os = os.upgrade().ok_or(Errno::ECONNABORTED)?;
                         HostSocket::new(&os, s.into(), queue.clone())
                     });
                     let mut o = outside.lock();
                     match made {
+                        _ if o.turn != turn => {}
                         Ok(h) => o.link = Link::Host(h),
                         Err(e) => (o.link, o.error) = (Link::None, Some(e)),
                     }
@@ -587,7 +609,13 @@ impl Socket for InetSocket {
         if self.tcp {
             let Some(h) = self.host() else {
                 // The lock ends here: the send can wait for room, and other threads read from the socket meanwhile.
-                let is_working = matches!(self.outside.lock().link, Link::Working);
+                let (is_working, error) = {
+                    let mut o = self.outside.lock();
+                    (matches!(o.link, Link::Working), if o.is_cut { o.error.take() } else { None })
+                };
+                if let Some(e) = error {
+                    return Err(e);
+                }
                 return if is_working {
                     Err(Errno::EAGAIN)
                 } else if !self.end.is_connected() {
@@ -643,12 +671,23 @@ impl Socket for InetSocket {
             }
             return target.deliver(os, &target.queue, Outgoing { to: None, ..m }, Some(from.into()), wait);
         }
-        let Route::Direct(to) = os.net.policy.route(to)? else { return Err(Errno::ENETUNREACH) };
+        if let Some(e) = self.outside.lock().error.take() {
+            return Err(e);
+        }
         self.ensure_bound(os, unspecified(self.domain).ip())?;
-        let h = self.udp_host(os)?;
-        let v6 = h.socket.local_addr().is_ok_and(|a| a.is_ipv6());
-        let to = if v6 { shown(to, AF_INET6) } else { to };
         run(os, &self.end.queue, wait, || {
+            // The network can change while there is no room for the packet.
+            let _still = os.net.policy.gate.read();
+            let way = os.net.policy.route(to).and_then(|way| match way {
+                Route::Direct(to) => Ok((to, self.udp_host(os)?)),
+                Route::Proxy(..) => Err(Errno::ENETUNREACH),
+            });
+            let (to, h) = match way {
+                Ok(way) => way,
+                Err(e) => return Attempt::Done(Err(e)),
+            };
+            let v6 = h.socket.local_addr().is_ok_and(|a| a.is_ipv6());
+            let to = if v6 { shown(to, AF_INET6) } else { to };
             let _use = Use::of(m.bytes);
             match h.socket.send_to(m.bytes, &to.into()) {
                 Ok(n) => {
@@ -671,13 +710,19 @@ impl Socket for InetSocket {
             let host = self.host();
             if !self.tcp || host.is_none() {
                 if self.tcp && !self.end.is_connected() {
-                    let e = self.outside.lock().error.take();
-                    let working = matches!(self.outside.lock().link, Link::Working);
-                    return if working {
-                        Attempt::Again(None)
-                    } else {
-                        Attempt::Done(Err(e.unwrap_or(Errno::ENOTCONN)))
+                    let mut o = self.outside.lock();
+                    let e = o.error.take();
+                    return match o.link {
+                        Link::Working => Attempt::Again(None),
+                        // The error comes once, and then the connection is at its end.
+                        _ if o.is_cut && e.is_none() => Attempt::Done(Ok(none(0))),
+                        _ => Attempt::Done(Err(e.unwrap_or(Errno::ENOTCONN))),
                     };
+                }
+                if !self.tcp
+                    && let Some(e) = self.outside.lock().error.take()
+                {
+                    return Attempt::Done(Err(e));
                 }
                 match self.end.try_receive(buf, flags) {
                     Attempt::Done(r) => {
