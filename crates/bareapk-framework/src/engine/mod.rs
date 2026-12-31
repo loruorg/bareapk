@@ -36,7 +36,7 @@ use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
-use crate::services::{clipboard, location, notification, shortcut, traffic};
+use crate::services::{clipboard, location, network, notification, shortcut, traffic};
 use crate::session::Session;
 use crate::{Addresses, guest, screen};
 
@@ -544,9 +544,21 @@ impl Engine for Runtime {
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
             Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
             Request::SetNetwork { network } => {
-                let policy = crate::services::network::policy(&network)?;
-                self.on_main(move |env| crate::services::network::change(env, policy))?;
-                crate::web::network_changed(&self.vm, &network);
+                let policy = network::policy(&network)?;
+                let was_online = network::is_online(self.vm.os());
+                // What starts from now on takes this one.
+                self.session.set_network(network);
+                // First the network, and then the app hears of it: an app that hangs must not keep the old one.
+                network::change(&self.vm, policy);
+                crate::web::network_changed(&self.vm).map_err(|e| {
+                    let text = format!("web pages have no network, because the change failed: {e}");
+                    Failure::new(FailureKind::Internal, text)
+                })?;
+                if let Err(e) = self.on_main(move |env| network::tell_change(env, was_online)) {
+                    // The change stands all the same.
+                    self.session
+                        .log_error("ConnectivityService", &format!("the app hears no news: {}", e.message));
+                }
                 Reply::Done
             }
             Request::Notifications => Reply::Notifications {

@@ -4,8 +4,9 @@ mod orders;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bareapk_gfx::bitmap::Bitmap;
 use parking_lot::Mutex;
@@ -17,6 +18,7 @@ use super::content;
 use super::events::Held;
 use super::flow::{Flow, Step};
 use super::input::Inputs;
+use super::late::Late;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
 use super::{Host, Link, Target};
@@ -105,8 +107,6 @@ pub(super) struct State {
     pub refused: HashMap<String, &'static str>,
     /// Pictures that the settings did not allow.
     pub kept_back: HashSet<String>,
-    /// Addresses for which the proxy wanted to know who asks.
-    pub asked_by_proxy: HashSet<String>,
     /// The last address that was not for the browser.
     pub left: Option<Left>,
     /// Address of a document that is on its way.
@@ -132,7 +132,22 @@ pub(super) struct State {
     /// Where the visible part begins, in pixels.
     pub scroll: (i32, i32),
     flow: Flow,
+    late: Late,
+    /// Questions for a picture that have no answer yet, and when the last one was asked.
+    captures: u32,
+    captured: Option<Instant>,
     drawn: Vec<Reply<()>>,
+    /// When the page has told its parts the last time. Its picture can be older.
+    pub told: Option<Instant>,
+    /// Who waits for a picture that is newer than this.
+    behind: Vec<(Instant, Sender<()>)>,
+}
+
+impl State {
+    /// No picture comes any more.
+    pub fn forget_waiting(&mut self) {
+        self.behind.clear();
+    }
 }
 
 pub(crate) struct Core {
@@ -233,18 +248,13 @@ impl Core {
     /// Prepares a new window of the browser.
     fn settle(&self, place: &Place) {
         self.host.count_page(true);
-        if self.host.proxy().is_some_and(|proxy| !proxy.takes_login()) {
-            let text =
-                "a browser cannot give a name and a password to a SOCKS proxy, so pages have no network";
-            self.emit(Event::Note(text.into()));
-        }
         place.link.add_page(&place.session, self.me.clone());
         {
             let mut state = self.state.lock();
             state.place = Some(place.clone());
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
-            state.flow = Flow::default();
+            (state.flow, state.late) = (Flow::default(), Late::default());
         }
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -278,6 +288,7 @@ impl Core {
         self.cast(place);
         // The page waits until everything above is in force.
         let _ = place.call("Runtime.runIfWaitingForDebugger", json!({}));
+        self.knock(place);
         if let Ok(history) = place.call("Page.getNavigationHistory", json!({})) {
             let first = &history["entries"][0];
             if first["url"].as_str().is_none_or(|url| url.is_empty() || url == "about:blank") {
@@ -324,12 +335,17 @@ impl Core {
     /// Asks for one picture.
     fn capture(&self, place: &Place) {
         let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
-        let sizes = self.state.lock().sizes;
+        let sizes = {
+            let mut state = self.state.lock();
+            (state.captures, state.captured) = (state.captures + 1, Some(asked));
+            state.sizes
+        };
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
             let (at, is_set_back) = {
-                let state = page.state.lock();
+                let mut state = page.state.lock();
+                state.captures = state.captures.saturating_sub(1);
                 (state.scroll, state.sizes != sizes)
             };
             // The browser changes the size for the picture, and then it sets back the one from before the question.
@@ -354,12 +370,20 @@ impl Core {
 
     /// Takes a picture from the thread that unpacks them.
     pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), taken: Instant, number: Option<i64>) {
+        let is_same = bitmap.as_ref().is_some_and(|new| self.shows(new, at));
         let (place, turns, is_newest) = {
             let mut state = self.state.lock();
             let Some(place) = state.place.clone() else { return };
             let is_newest = state.flow.is_newest(taken);
             match number {
-                Some(_) => (place, state.flow.came(taken, Instant::now()), is_newest),
+                Some(_) => {
+                    let now = Instant::now();
+                    // The browser also sends one after each question, and that is no change.
+                    if !is_same {
+                        state.late.came(taken, now);
+                    }
+                    (place, state.flow.came(taken, now), is_newest)
+                }
                 None => {
                     state.flow.answered(taken);
                     (place, false, is_newest)
@@ -373,6 +397,11 @@ impl Core {
             self.cast(&place);
         }
         match bitmap {
+            Some(bitmap) if is_same && number.is_some() && self.has_old_size(&bitmap) => {
+                self.want(Flow::want_again);
+            }
+            // The app has nothing to draw then.
+            Some(_) if is_same => self.state.lock().flow.is_right(),
             Some(bitmap) if is_newest => {
                 let is_old_size = number.is_some() && self.has_old_size(&bitmap);
                 *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
@@ -382,11 +411,43 @@ impl Core {
                 }
             }
             // Only another look says which of the two is the present one.
-            Some(bitmap) if !self.shows(&bitmap) => return self.want(Flow::want_again),
-            _ => self.state.lock().flow.is_right(),
+            Some(_) => return self.want(Flow::want_again),
+            None => self.state.lock().flow.is_right(),
         }
-        let waiting = std::mem::take(&mut self.state.lock().drawn);
+        let (waiting, behind) = {
+            let state = &mut *self.state.lock();
+            let (flow, behind) = (&state.flow, &mut state.behind);
+            let behind: Vec<_> = behind.extract_if(.., |(since, _)| !flow.is_newest(*since)).collect();
+            (std::mem::take(&mut state.drawn), behind)
+        };
         waiting.into_iter().for_each(|reply| reply(()));
+        for (_, tell) in behind {
+            // Whoever waited may have given up.
+            let _ = tell.send(());
+        }
+    }
+
+    /// Tells when the picture is as new as what the page has told about its parts. False if it is already.
+    pub(super) fn catch_up(&self, tell: Sender<()>) -> bool {
+        {
+            let mut state = self.state.lock();
+            let is_shown = state.told.is_none_or(|told| !state.flow.is_newest(told));
+            if is_shown || !state.is_visible || state.size.width == 0 || state.place.is_none() {
+                return false;
+            }
+            state.behind.push((Instant::now(), tell));
+        }
+        self.want_picture();
+        true
+    }
+
+    /// Whether a picture is on its way that the page needs.
+    pub(super) fn is_drawing(&self) -> bool {
+        /// A browser that takes longer for a picture may never have one.
+        const LONGEST: Duration = Duration::from_secs(5);
+        let state = self.state.lock();
+        let is_asked = state.captures > 0 && state.captured.is_some_and(|at| at.elapsed() < LONGEST);
+        state.is_visible && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
     }
 
     /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
@@ -406,9 +467,13 @@ impl Core {
         true
     }
 
-    fn shows(&self, bitmap: &Bitmap) -> bool {
+    /// Whether this is the picture that shows, at this place of the document.
+    fn shows(&self, bitmap: &Bitmap, at: (i32, i32)) -> bool {
         let picture = self.picture.lock();
-        let Picture::Pixels { bitmap: shown, .. } = &*picture else { return false };
+        let Picture::Pixels { bitmap: shown, x, y } = &*picture else { return false };
+        if at != (*x, *y) {
+            return false;
+        }
         // The browser packs a picture that was asked for in another way, but only the pixels count.
         let mut new = bitmap.clone();
         new.set_alpha_type(shown.info().alpha);
@@ -430,7 +495,24 @@ impl Core {
                 return self.settle_picture();
             }
             Step::Start => self.cast(&place),
-            Step::Nothing => {}
+            Step::Nothing => return self.look_late(&place),
+        }
+        None
+    }
+
+    fn look_late(&self, place: &Place) -> Option<Instant> {
+        let step = {
+            let mut state = self.state.lock();
+            // Nobody sees it, and the browser does not draw it.
+            if !state.is_visible {
+                return None;
+            }
+            state.late.next(Instant::now())
+        };
+        match step {
+            Step::Wait(until) => return Some(until),
+            Step::Ask => self.capture(place),
+            Step::Start | Step::Nothing => {}
         }
         None
     }
