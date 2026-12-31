@@ -1,5 +1,10 @@
 package com.bareapk.systemtest;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -9,6 +14,9 @@ import android.content.pm.PermissionGroupInfo;
 import android.content.pm.PermissionInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.CallLog;
+
+import java.io.File;
 
 /** What each device knows about its own packages and permissions. */
 final class Device {
@@ -47,6 +55,30 @@ final class Device {
         return (page.resolveActivity(packages) != null) + " " + packages.queryIntentActivities(page, 0).size() + " "
                 + (film.resolveActivity(packages) != null) + " " + (mail.resolveActivity(packages) != null) + " "
                 + foreign.resolveActivity(packages);
+    }
+
+    /** What an app without the permissions hears. */
+    static String refusals(Context context) {
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        Intent own = new Intent("com.bareapk.LATER").setPackage(context.getPackageName());
+        PendingIntent later = PendingIntent.getBroadcast(context, 0, own, PendingIntent.FLAG_IMMUTABLE);
+        JobInfo open = new JobInfo.Builder(1, new ComponentName(context, Reader.class)).setOverrideDeadline(1).build();
+        return thrown(() -> context.sendBroadcast(new Intent(Intent.ACTION_BOOT_COMPLETED)))
+                + thrown(() -> context.sendStickyBroadcast(own))
+                + thrown(() -> context.getContentResolver().query(CallLog.Calls.CONTENT_URI, null, null, null, null))
+                + thrown(() -> context.getSystemService(JobScheduler.class).schedule(open))
+                + thrown(() -> alarms.setExact(AlarmManager.RTC, Long.MAX_VALUE, later))
+                + thrown(() -> alarms.set(AlarmManager.RTC, Long.MAX_VALUE, later))
+                + alarms.canScheduleExactAlarms() + " " + new File("/proc/stat").canRead();
+    }
+
+    private static String thrown(Runnable work) {
+        try {
+            work.run();
+            return "- ";
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + " ";
+        }
     }
 
     private Device() {}

@@ -67,6 +67,7 @@ public class Screens extends Activity {
             log("packages " + Device.packages(this));
             log("permissions " + Device.permissions(this));
             log("browser " + Device.links(this));
+            log("refusals " + Device.refusals(this));
         } catch (PackageManager.NameNotFoundException e) {
             log("not found " + e.getMessage());
         }
