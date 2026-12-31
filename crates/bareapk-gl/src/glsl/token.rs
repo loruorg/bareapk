@@ -56,16 +56,58 @@ impl std::fmt::Display for Kind {
 }
 
 /// The longest first.
-const OPERATORS: [&str; 48] = [
+const OPERATORS: [&str; 38] = [
     "<<=", ">>=", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=", "/=",
-    "%=", "&=", "^=", "|=", "##", "(", ")", "[", "]", "{", "}", ".", ",", ":", "=", ";", "!", "-", "~", "+",
-    "*", "/", "%", "<", ">", "|", "^", "&", "?", "#", "\\",
+    "%=", "&=", "^=", "|=", "##", "=", "!", "-", "~", "+", "*", "/", "%", "<", ">", "|", "^", "&", "?", "#",
+    "\\",
 ];
 
 /// Lines with their tokens. Comments are gone, and a backslash at the end joins two lines.
 pub fn lines(text: &str) -> Result<Vec<(u32, Vec<Token>)>, Failure> {
-    let clean = without_comments(text)?;
-    Ok(clean.into_iter().map(|(line, text)| (line, tokens(&text, line))).collect())
+    if text.contains('\\') {
+        // A word can go on in the next line, so the lines are put together first.
+        let clean = without_comments(text)?;
+        return Ok(clean.into_iter().map(|(line, text)| (line, tokens(&text, line))).collect());
+    }
+    let bytes = text.as_bytes();
+    let (mut out, mut own) = (Vec::new(), Vec::new());
+    // The line of this place, and the one where the text of `own` started. A comment can lie between them.
+    let (mut line, mut start, mut at, mut spaced) = (1, 1, 0, true);
+    while at < bytes.len() {
+        match (bytes[at], bytes.get(at + 1)) {
+            (b'\n' | b'\r', next) => {
+                at += if bytes[at] == b'\r' && next == Some(&b'\n') { 2 } else { 1 };
+                line += 1;
+                out.push((start, std::mem::take(&mut own)));
+                (start, spaced) = (line, true);
+            }
+            (b'/', Some(b'/')) => at += to_line_end(&bytes[at..]),
+            (b'/', Some(b'*')) => {
+                let inside = &bytes[at + 2..];
+                let Some(len) = inside.windows(2).position(|w| w == b"*/") else {
+                    return Err(Failure::new(line, "a comment has no end"));
+                };
+                line += inside[..len].iter().filter(|b| **b == b'\n').count() as u32;
+                (at, spaced) = (at + len + 4, true);
+            }
+            (b, _) if is_space(b) => (at, spaced) = (at + 1, true),
+            _ => {
+                let (kind, len) = token(text, at);
+                own.push(Token { kind, line: start, spaced, hidden: Vec::new() });
+                (at, spaced) = (at + len, false);
+            }
+        }
+    }
+    out.push((start, own));
+    Ok(out)
+}
+
+fn to_line_end(bytes: &[u8]) -> usize {
+    bytes.iter().position(|b| matches!(b, b'\n' | b'\r')).unwrap_or(bytes.len())
+}
+
+fn is_space(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == 0x0b
 }
 
 fn without_comments(text: &str) -> Result<Vec<(u32, String)>, Failure> {
@@ -114,33 +156,53 @@ fn without_comments(text: &str) -> Result<Vec<(u32, String)>, Failure> {
 }
 
 fn tokens(text: &str, line: u32) -> Vec<Token> {
-    let bytes = text.as_bytes();
     let (mut out, mut at, mut spaced) = (Vec::new(), 0, true);
-    while at < bytes.len() {
-        let b = bytes[at];
-        if b.is_ascii_whitespace() || b == 0x0b {
+    while let Some(b) = text.as_bytes().get(at) {
+        if is_space(*b) {
             (at, spaced) = (at + 1, true);
             continue;
         }
-        let start = at;
-        let kind = if b.is_ascii_alphabetic() || b == b'_' {
-            at += word(&bytes[at..]);
-            Kind::Name(text[start..at].into())
-        } else if b.is_ascii_digit() || (b == b'.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)) {
-            at += number_length(&bytes[at..]);
-            number(&text[start..at])
-        } else if let Some(op) = OPERATORS.iter().find(|op| bytes[at..].starts_with(op.as_bytes())) {
-            at += op.len();
-            Kind::Op(op)
-        } else {
-            let len = text[at..].chars().next().map_or(1, char::len_utf8);
-            at += len;
-            Kind::Bad(text[start..at].into())
-        };
+        let (kind, len) = token(text, at);
         out.push(Token { kind, line, spaced, hidden: Vec::new() });
-        spaced = false;
+        (at, spaced) = (at + len, false);
     }
     out
+}
+
+/// The token that starts at a byte, and its length.
+fn token(text: &str, at: usize) -> (Kind, usize) {
+    let bytes = &text.as_bytes()[at..];
+    let b = bytes[0];
+    if b.is_ascii_alphabetic() || b == b'_' {
+        let len = word(bytes);
+        return (Kind::Name(text[at..at + len].into()), len);
+    }
+    if b.is_ascii_digit() || (b == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit)) {
+        let len = number_length(bytes);
+        return (number(&text[at..at + len]), len);
+    }
+    if let Some(op) = operator(bytes) {
+        return (Kind::Op(op), op.len());
+    }
+    let len = text[at..].chars().next().map_or(1, char::len_utf8);
+    (Kind::Bad(text[at..at + len].into()), len)
+}
+
+fn operator(bytes: &[u8]) -> Option<&'static str> {
+    // Most of them have one letter, and no longer one starts with it.
+    Some(match bytes[0] {
+        b'(' => "(",
+        b')' => ")",
+        b'[' => "[",
+        b']' => "]",
+        b'{' => "{",
+        b'}' => "}",
+        b'.' => ".",
+        b',' => ",",
+        b';' => ";",
+        b':' => ":",
+        _ => return OPERATORS.into_iter().find(|op| bytes.starts_with(op.as_bytes())),
+    })
 }
 
 fn word(bytes: &[u8]) -> usize {
@@ -221,6 +283,18 @@ mod tests {
         let wanted = [("'a'", 1), ("'b'", 1), ("'ef'", 5), ("'g'", 7)];
         assert_eq!(names, wanted.map(|(n, l)| (n.to_owned(), l)));
         assert!(lines("/* x").is_err());
+        assert!(lines("\\\n/* x").is_err());
+    }
+
+    #[test]
+    fn both_ways_to_read_lines_agree() {
+        for text in ["", "a", "a // b\n\n c/**/d /* x\n\ny */ e\r\n#if 1\rf\t+= .5;", "é a\n/// \n1.x", "//\n/*/ */ a/b"] {
+            let quick: Vec<_> = lines(text).unwrap().into_iter().map(|(n, t)| (n, format!("{t:?}"))).collect();
+            // The place of the backslash has no other text, so it changes nothing.
+            let slow = without_comments(text).unwrap();
+            let slow: Vec<_> = slow.iter().map(|(n, t)| (*n, format!("{:?}", tokens(t, *n)))).collect();
+            assert_eq!(quick, slow, "{text:?}");
+        }
     }
 
     #[test]

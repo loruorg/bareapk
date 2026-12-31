@@ -13,6 +13,7 @@ mod kept;
 pub mod layout;
 pub mod link;
 pub mod lower;
+mod names;
 mod parse;
 mod preprocess;
 mod token;

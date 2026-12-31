@@ -7,10 +7,11 @@ mod operator;
 mod qualifier;
 mod statement;
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
 
 use super::builtin::{self, Scope};
+use super::names::{Names, Words};
 use super::preprocess::Processed;
 use super::token::{Kind, Token};
 use super::tree::{
@@ -42,9 +43,9 @@ struct Parser {
     stage: Stage,
     version: u32,
     extensions: Vec<&'static str>,
-    scopes: Vec<HashMap<Arc<str>, Symbol>>,
+    scopes: Vec<Names<Arc<str>, Symbol>>,
     /// The precisions of types that have one, for each scope. The name of the type is the key.
-    precisions: Vec<HashMap<String, Precision>>,
+    precisions: Vec<Names<String, Precision>>,
     variables: Vec<Variable>,
     functions: Vec<Function>,
     start: Vec<(VariableId, Expr)>,
@@ -81,8 +82,8 @@ pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
         stage,
         version: if own == 310 && more { 320 } else { own },
         extensions: processed.extensions,
-        scopes: vec![HashMap::new()],
-        precisions: vec![HashMap::new()],
+        scopes: vec![Names::default()],
+        precisions: vec![Names::default()],
         variables: Vec::new(),
         functions: Vec::new(),
         start: Vec::new(),
@@ -125,6 +126,10 @@ const RESERVED: &str = " attribute varying coherent volatile restrict readonly w
 const KEYWORDS: &str = " const uniform layout centroid flat smooth break continue do for while switch case default \
     if else in out inout true false invariant discard return struct precision highp mediump lowp buffer shared \
     attribute varying void ";
+
+/// Words that no shader may use as names.
+static OWN_WORDS: LazyLock<Words> =
+    LazyLock::new(|| [RESERVED, KEYWORDS].iter().flat_map(|list| list.split_ascii_whitespace()).collect());
 
 impl Parser {
     fn scope(&self) -> Scope<'_> {
@@ -186,10 +191,9 @@ impl Parser {
             return self.fail(format!("a name is missing before {}", self.kind()));
         };
         let name = name.clone();
-        let inside = |list: &str| list.contains(&format!(" {name} "));
         let is_type = Type::from_word(&name, self.version).is_some() || self.is_future_type(&name);
         let is_late = &*name == "precise" && self.has_precise();
-        if inside(KEYWORDS) || inside(RESERVED) || is_type || is_late {
+        if OWN_WORDS.contains(&*name) || is_type || is_late {
             return self.fail(format!("'{name}' is a word of the language and cannot be a name"));
         }
         if name.len() > 1024 {
@@ -221,8 +225,8 @@ impl Parser {
     }
 
     fn open_scope(&mut self) {
-        self.scopes.push(HashMap::new());
-        self.precisions.push(HashMap::new());
+        self.scopes.push(Names::default());
+        self.precisions.push(Names::default());
     }
 
     fn close_scope(&mut self) {
@@ -340,16 +344,16 @@ impl Parser {
     fn precision_of(&self, ty: &Type, own: Precision) -> Option<Precision> {
         let (inner, _) = ty.innermost();
         let key = match inner {
-            Type::Value(s) if s.scalar == Scalar::Float => "float".to_owned(),
+            Type::Value(s) if s.scalar == Scalar::Float => Cow::Borrowed("float"),
             Type::Value(s) if s.scalar == Scalar::Bool => return Some(Precision::None),
-            Type::Value(_) => "int".to_owned(),
+            Type::Value(_) => "int".into(),
             Type::Void | Type::Struct(_) | Type::Array(..) => return Some(Precision::None),
-            _ => inner.to_string(),
+            _ => inner.to_string().into(),
         };
         if own != Precision::None {
             return Some(own);
         }
-        self.precisions.iter().rev().find_map(|p| p.get(&key)).copied()
+        self.precisions.iter().rev().find_map(|p| p.get(&*key)).copied()
     }
 }
 

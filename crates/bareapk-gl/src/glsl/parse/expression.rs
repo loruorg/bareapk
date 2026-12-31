@@ -11,34 +11,49 @@ use crate::glsl::tree::{Binary, Direction, Expr, ExprKind, Storage, Unary};
 use crate::glsl::types::{Scalar, Shape, Type};
 use crate::limits;
 
-/// Operators with two sides, the weakest first.
-const LEVELS: [&[(&str, Binary)]; 11] = [
-    &[("||", Binary::LogicalOr)],
-    &[("^^", Binary::LogicalXor)],
-    &[("&&", Binary::LogicalAnd)],
-    &[("|", Binary::Or)],
-    &[("^", Binary::Xor)],
-    &[("&", Binary::And)],
-    &[("==", Binary::Equal), ("!=", Binary::NotEqual)],
-    &[("<", Binary::Less), (">", Binary::Greater), ("<=", Binary::LessEqual), (">=", Binary::GreaterEqual)],
-    &[("<<", Binary::Shl), (">>", Binary::Shr)],
-    &[("+", Binary::Add), ("-", Binary::Sub)],
-    &[("*", Binary::Mul), ("/", Binary::Div), ("%", Binary::Rem)],
-];
+/// How strong an operator with two sides is, from 0 to 10, and what it does.
+fn between(op: &str) -> Option<(u8, Binary)> {
+    Some(match op {
+        "||" => (0, Binary::LogicalOr),
+        "^^" => (1, Binary::LogicalXor),
+        "&&" => (2, Binary::LogicalAnd),
+        "|" => (3, Binary::Or),
+        "^" => (4, Binary::Xor),
+        "&" => (5, Binary::And),
+        "==" => (6, Binary::Equal),
+        "!=" => (6, Binary::NotEqual),
+        "<" => (7, Binary::Less),
+        ">" => (7, Binary::Greater),
+        "<=" => (7, Binary::LessEqual),
+        ">=" => (7, Binary::GreaterEqual),
+        "<<" => (8, Binary::Shl),
+        ">>" => (8, Binary::Shr),
+        "+" => (9, Binary::Add),
+        "-" => (9, Binary::Sub),
+        "*" => (10, Binary::Mul),
+        "/" => (10, Binary::Div),
+        "%" => (10, Binary::Rem),
+        _ => return None,
+    })
+}
 
-const ASSIGNMENTS: [(&str, Option<Binary>); 11] = [
-    ("=", None),
-    ("+=", Some(Binary::Add)),
-    ("-=", Some(Binary::Sub)),
-    ("*=", Some(Binary::Mul)),
-    ("/=", Some(Binary::Div)),
-    ("%=", Some(Binary::Rem)),
-    ("<<=", Some(Binary::Shl)),
-    (">>=", Some(Binary::Shr)),
-    ("&=", Some(Binary::And)),
-    ("^=", Some(Binary::Xor)),
-    ("|=", Some(Binary::Or)),
-];
+/// What an assignment does before it writes. None when this is no assignment.
+fn assignment(op: &str) -> Option<Option<Binary>> {
+    Some(match op {
+        "=" => None,
+        "+=" => Some(Binary::Add),
+        "-=" => Some(Binary::Sub),
+        "*=" => Some(Binary::Mul),
+        "/=" => Some(Binary::Div),
+        "%=" => Some(Binary::Rem),
+        "<<=" => Some(Binary::Shl),
+        ">>=" => Some(Binary::Shr),
+        "&=" => Some(Binary::And),
+        "^=" => Some(Binary::Xor),
+        "|=" => Some(Binary::Or),
+        _ => return None,
+    })
+}
 
 impl Parser {
     fn make(&self, kind: ExprKind, ty: Type) -> Expr {
@@ -62,7 +77,7 @@ impl Parser {
     pub(super) fn assignment(&mut self) -> Parsed<Expr> {
         self.deeper(|p| {
             let left = p.conditional()?;
-            let Some((_, op)) = ASSIGNMENTS.iter().find(|(text, _)| p.is(text)) else { return Ok(left) };
+            let Some(op) = p.operator().and_then(assignment) else { return Ok(left) };
             p.check_target(&left)?;
             p.at += 1;
             let right = p.assignment()?;
@@ -74,7 +89,7 @@ impl Parser {
                 None if right.ty == ty => None,
                 None => return p.fail(format!("a {} cannot become a {ty}", right.ty)),
                 Some(op) => {
-                    let (op, result) = p.operation(*op, &left, &right)?;
+                    let (op, result) = p.operation(op, &left, &right)?;
                     if result != ty {
                         return p.fail(format!("a {result} cannot become a {ty}"));
                     }
@@ -163,13 +178,18 @@ impl Parser {
         Ok(self.make(ExprKind::Select(condition.into(), yes.into(), no.into()), ty))
     }
 
-    fn binary(&mut self, level: usize) -> Parsed<Expr> {
-        let Some(own) = LEVELS.get(level) else { return self.unary() };
-        let mut left = self.binary(level + 1)?;
-        while let Some((_, op)) = own.iter().find(|(text, _)| self.is(text)) {
+    /// The operator at this place, if there is one.
+    fn operator(&self) -> Option<&'static str> {
+        if let Kind::Op(op) = self.kind() { Some(op) } else { None }
+    }
+
+    /// An expression whose operators have at least this strength.
+    fn binary(&mut self, weakest: u8) -> Parsed<Expr> {
+        let mut left = self.unary()?;
+        while let Some((level, op)) = self.operator().and_then(between).filter(|(level, _)| *level >= weakest) {
             self.at += 1;
             let right = self.binary(level + 1)?;
-            left = self.join(*op, left, right)?;
+            left = self.join(op, left, right)?;
         }
         Ok(left)
     }
