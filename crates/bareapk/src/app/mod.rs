@@ -283,6 +283,15 @@ impl App {
         self.order(Request::Resume)
     }
 
+    /// Restores the window of the app when it is minimized, and brings it to the front.
+    ///
+    /// An app without a window answers [`FailureKind::Unsupported`](crate::FailureKind::Unsupported). So does one whose system
+    /// keeps another window in front. A Wayland compositor does that unless it gets an XDG activation token of the window that
+    /// the user works with. The other systems need no token.
+    pub fn show_window(&self, activation_token: Option<String>) -> Result<()> {
+        self.order(Request::ShowWindow { activation_token })
+    }
+
     /// Lets the app save its state and ends it.
     pub fn stop(&self) -> Result<()> {
         self.process.stop()

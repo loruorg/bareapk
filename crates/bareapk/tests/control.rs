@@ -28,6 +28,14 @@ impl Fixture {
 }
 
 #[test]
+fn an_app_without_a_window_says_so() {
+    let fixture = Fixture::new();
+    let failure = fixture.start().show_window(None).unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Unsupported);
+    assert!(failure.message.contains("runs without a window"), "{failure}");
+}
+
+#[test]
 fn views_and_input() {
     let fixture = Fixture::new();
     let app = fixture.start();

@@ -1,4 +1,4 @@
-//! An X server without a screen.
+//! An X server without a screen, alone or with a window manager.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -6,21 +6,25 @@ use std::process::{Command, Stdio};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, EventMask, ImageFormat, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
-    MOTION_NOTIFY_EVENT, MapState, Window as Id,
+    ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, InputFocus, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, MapState, Window as Id, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 use crate::server::{Running, start};
-use crate::{Desk, Picture, Window};
+use crate::{Away, Desk, Picture, Window, wait_for};
 
 const ESCAPE: u32 = 0xff1b;
+/// The state of a minimized window.
+const ICONIC: u32 = 3;
 
 pub struct Server {
     x: RustConnection,
     root: Id,
     display: String,
+    /// The window manager and its name.
+    manager: Option<(&'static str, Running)>,
     _process: Running,
 }
 
@@ -30,7 +34,7 @@ struct Shown<'a> {
 }
 
 impl Server {
-    pub fn start() -> Result<Box<dyn Desk>, String> {
+    pub fn start(manager: Option<&'static str>) -> Result<Box<dyn Desk>, String> {
         let mut command = Command::new("Xvfb");
         command.args(["-displayfd", "1", "-screen", "0", "1280x1024x24", "-nolisten", "tcp", "-noreset"]);
         let mut process = start(command.stdout(Stdio::piped()))?;
@@ -41,7 +45,67 @@ impl Server {
         let display = format!(":{}", number.trim());
         let (x, screen) = x11rb::connect(Some(&display)).map_err(|e| format!("Xvfb: {e}"))?;
         let root = x.setup().roots[screen].root;
-        Ok(Box::new(Self { x, root, display, _process: process }))
+        let mut out = Self { x, root, display, manager: None, _process: process };
+        if let Some(name) = manager {
+            let mut command = Command::new(name);
+            out.aim(&mut command);
+            out.manager = Some((name, start(command.stdout(Stdio::null()))?));
+            let check = out.atom("_NET_SUPPORTING_WM_CHECK").ok_or("Xvfb: no answer")?;
+            wait_for(name, || out.number(root, check, AtomEnum::WINDOW))?;
+        }
+        Ok(Box::new(out))
+    }
+
+    fn atom(&self, name: &str) -> Option<u32> {
+        Some(self.x.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom)
+    }
+
+    /// The first number of a property.
+    fn number(&self, window: Id, name: u32, kind: AtomEnum) -> Option<u32> {
+        self.x.get_property(false, window, name, kind, 0, 1).ok()?.reply().ok()?.value32()?.next()
+    }
+
+    /// The windows directly in another one, the highest last.
+    fn children(&self, window: Id) -> Vec<Id> {
+        let tree = self.x.query_tree(window).ok().and_then(|tree| tree.reply().ok());
+        tree.map(|tree| tree.children).unwrap_or_default()
+    }
+
+    /// A visible window with a title. A manager puts windows into frames.
+    fn find(&self, among: &[Id], title: &str) -> Option<Id> {
+        among.iter().find_map(|id| {
+            let look = self.x.get_window_attributes(*id).ok()?.reply().ok()?;
+            let name = self.x.get_property(false, *id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256);
+            let is_wanted = name.ok()?.reply().ok()?.value == title.as_bytes();
+            let is_visible = look.map_state == MapState::VIEWABLE;
+            (is_wanted && is_visible).then_some(*id).or_else(|| self.find(&self.children(*id), title))
+        })
+    }
+
+    /// Asks the window manager for something.
+    fn ask(&self, window: Id, name: &str, first: u32) {
+        let Some(name) = self.atom(name) else { return };
+        let event = ClientMessageEvent::new(32, window, name, [first, 0, 0, 0, 0]);
+        let to_manager = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        let _ = self.x.send_event(false, self.root, to_manager, event);
+        let _ = self.x.flush();
+    }
+
+    /// Opens a window over all others.
+    fn cover(&self) -> Option<()> {
+        let id = self.x.generate_id().ok()?;
+        let size = self.x.get_geometry(self.root).ok()?.reply().ok()?;
+        let (class, look) = (WindowClass::INPUT_OUTPUT, CreateWindowAux::new());
+        let _ = self.x.create_window(0, id, self.root, 0, 0, size.width, size.height, 0, class, 0, &look);
+        let _ = self.x.map_window(id);
+        // It can only get the focus when it is there.
+        wait_for("a window over all others", || {
+            let look = self.x.get_window_attributes(id).ok()?.reply().ok()?;
+            (look.map_state == MapState::VIEWABLE).then_some(())
+        })
+        .ok()?;
+        self.x.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).ok()?;
+        self.x.flush().ok()
     }
 
     fn picture(&self, window: Id) -> Option<Picture> {
@@ -60,7 +124,7 @@ impl Server {
 
 impl Desk for Server {
     fn name(&self) -> &'static str {
-        "X11"
+        self.manager.as_ref().map_or("X11", |(name, _)| name)
     }
 
     fn aim(&self, command: &mut Command) {
@@ -68,14 +132,7 @@ impl Desk for Server {
     }
 
     fn window(&self, title: &str) -> Option<Box<dyn Window + '_>> {
-        let all = self.x.query_tree(self.root).ok()?.reply().ok()?.children;
-        let id = all.into_iter().find(|id| {
-            let look = self.x.get_window_attributes(*id).ok().and_then(|l| l.reply().ok());
-            let name = self.x.get_property(false, *id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256);
-            let name = name.ok().and_then(|n| n.reply().ok());
-            look.is_some_and(|l| l.map_state == MapState::VIEWABLE)
-                && name.is_some_and(|n| n.value == title.as_bytes())
-        })?;
+        let id = self.find(&self.children(self.root), title)?;
         Some(Box::new(Shown { server: self, id }))
     }
 
@@ -138,12 +195,30 @@ impl Window for Shown<'_> {
         let _ = self.server.x.flush();
     }
 
+    fn put_away(&self) -> Away {
+        if self.server.manager.is_some() {
+            self.server.ask(self.id, "WM_CHANGE_STATE", ICONIC);
+            return Away::Minimized;
+        }
+        // A failure shows itself, because the window stays in front.
+        let _ = self.server.cover();
+        Away::Covered
+    }
+
+    fn is_in_front(&self) -> bool {
+        let Server { x, root, .. } = self.server;
+        if self.server.manager.is_some() {
+            let active = self.server.atom("_NET_ACTIVE_WINDOW");
+            return active.and_then(|a| self.server.number(*root, a, AtomEnum::WINDOW)) == Some(self.id);
+        }
+        let focus = x.get_input_focus().ok().and_then(|f| f.reply().ok());
+        focus.is_some_and(|f| f.focus == self.id) && self.server.children(*root).last() == Some(&self.id)
+    }
+
     fn close(&self) {
         let x = &self.server.x;
-        let atom = |name: &[u8]| Some(x.intern_atom(false, name).ok()?.reply().ok()?.atom);
-        let (Some(protocols), Some(delete)) = (atom(b"WM_PROTOCOLS"), atom(b"WM_DELETE_WINDOW")) else {
-            return;
-        };
+        let atoms = (self.server.atom("WM_PROTOCOLS"), self.server.atom("WM_DELETE_WINDOW"));
+        let (Some(protocols), Some(delete)) = atoms else { return };
         let event = ClientMessageEvent::new(32, self.id, protocols, [delete, 0, 0, 0, 0]);
         let _ = x.send_event(false, self.id, EventMask::NO_EVENT, event);
         let _ = x.flush();

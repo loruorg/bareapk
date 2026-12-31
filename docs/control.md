@@ -71,6 +71,7 @@ is a pixel of the screen.
 | `logs` | `level`, `limit` |
 | `shell` | `command` |
 | `pause`, `resume` | |
+| `show_window` | `activation_token` |
 
 `bareapk actions` prints the JSON schema of each one.
 
@@ -104,8 +105,15 @@ name and number.
 ## Events
 
 An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `shortcuts`, `open_url`,
-`open_ports`, `install_app`, `resized`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code,
-or `crashed` with a stack trace.
+`open_ports`, `install_app`, `resized`, `window`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an
+exit code, or `crashed` with a stack trace.
+
+`window` has a `state`: `shown` when the window appears or comes back, `minimized`, and `closed` before the app ends. A Wayland
+compositor does not tell a program that its window is minimized. `show_window` restores the window and brings it to the front. It
+fails with `unsupported` when the app runs without a window, and when the system keeps another window in front.
+
+A Wayland compositor lets a window take the place of another one only with an `activation_token`. Your program gets one for its own
+window from the protocol `xdg-activation`. Without it most compositors only mark the window. The other systems need no token.
 
 `shortcuts` comes when the app offers other shortcuts than before, such as a chat or a new note. A phone shows them when a person
 presses the icon of the app. `shortcuts` lists them with `id`, `label` and `long_label`, and `open_shortcut` opens one. BareAPK keeps
