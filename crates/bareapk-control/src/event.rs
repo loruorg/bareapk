@@ -94,6 +94,18 @@ pub enum PointerShape {
     Grabbing,
 }
 
+/// What became of the window of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowState {
+    /// The user has minimized it, or hidden the program.
+    Minimized,
+    /// It can be seen, for the first time or again. It can still lie behind others.
+    Shown,
+    /// It is gone, and the app ends.
+    Closed,
+}
+
 /// Something that happened in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event")]
@@ -169,6 +181,11 @@ pub enum Event {
     },
     /// The user went back from the first screen of the app, or the app put itself behind the others. It still runs.
     Background,
+    /// The window of the app has another state now. A Wayland compositor does not tell a program that its window is minimized.
+    Window {
+        /// The new state.
+        state: WindowState,
+    },
     /// The mouse has another shape now.
     Pointer {
         /// The new shape.

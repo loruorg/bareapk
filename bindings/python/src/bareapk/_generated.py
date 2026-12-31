@@ -268,6 +268,13 @@ class Actions:
         """Continues a paused app."""
         self._act("resume", {})
 
+    def show_window(self, *, activation_token: Optional[str] = None) -> None:
+        """Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.
+
+        ``activation_token``: XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
+        """
+        self._act("show_window", {"activation_token": activation_token})
+
 
 def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.

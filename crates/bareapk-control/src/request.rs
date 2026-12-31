@@ -319,6 +319,13 @@ pub enum Request {
     Pause,
     /// Goes on after a pause.
     Resume,
+    /// Restores the window of the app when it is minimized, and brings it to the front. The host answers this, not the engine.
+    ShowWindow {
+        /// An XDG activation token of the window that the user works with. Wayland lets a window take the place of another one
+        /// only with it. The other systems need none.
+        #[serde(default)]
+        activation_token: Option<String>,
+    },
     /// Lets the app save its state, then ends the session.
     Stop,
 }
