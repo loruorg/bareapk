@@ -5,7 +5,7 @@ use std::cell::Cell;
 use crate::Env;
 use crate::class::dexfile::Tables;
 use crate::class::{Class, Method};
-use crate::compiled::Site;
+use crate::compiled::{PERIOD, Site};
 use crate::mem::sys;
 use crate::object::Ref;
 
@@ -148,27 +148,29 @@ pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
     out
 }
 
+/// The number of calls and rounds that says that the loop begins again. No compiler has such a period.
+const AGAIN: i32 = i32::MAX;
+
 impl Env {
-    /// True if the interpreter's loop should end here and begin again with `frame`, whose position is in it. It asks this
-    /// now and then: a thread can stay in one call of the loop as long as the app runs.
+    /// True if the interpreter's loop should end here and begin again with the youngest activation, whose position is in it. It
+    /// asks this now and then: a thread can stay in one call of the loop as long as the app runs.
     #[inline(always)]
-    pub(super) fn begins_again(&self, frame: *mut Frame) -> bool {
+    pub(super) fn begins_again(&self) -> bool {
         // With a debugger it is always time to look, and nobody would get any further.
         let begins = sys::CODE_GETS_BETTER && self.fuel.get() > 1;
         if begins {
-            self.again.set(frame);
+            self.fuel.set(AGAIN);
         }
         begins
     }
 
     #[inline(always)]
     fn next_call(&self) -> Option<*mut Frame> {
-        let next = if sys::CODE_GETS_BETTER {
-            self.again.replace(std::ptr::null_mut())
-        } else {
-            std::ptr::null_mut()
-        };
-        (!next.is_null()).then_some(next)
+        if !sys::CODE_GETS_BETTER || self.fuel.get() != AGAIN {
+            return None;
+        }
+        self.fuel.set(PERIOD);
+        Some(self.frame.get())
     }
 }
 
