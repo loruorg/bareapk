@@ -149,9 +149,9 @@ impl Code {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Regions that are in no file yet.
+    /// Regions that are in no file yet, where they are worth a write.
     pub fn fresh(&self) -> usize {
-        self.libraries.read().iter().map(|l| l.fresh).sum()
+        self.libraries.read().iter().map(Library::worth).sum()
     }
 
     /// The thread that gets a sign when there are regions for files.
@@ -177,7 +177,7 @@ impl Code {
             .libraries
             .read()
             .iter()
-            .filter(|l| l.fresh > 0)
+            .filter(|l| l.worth() > 0)
             .map(|l| (l.first..l.first + (l.range.end - l.range.start), l.plan()))
             .collect();
         let mut result = Ok(());
@@ -193,7 +193,7 @@ impl Code {
                     }
                 }
                 if let Some(l) = self.libraries.write().iter_mut().find(|l| l.first == range.start) {
-                    l.fresh = l.fresh.saturating_sub(count);
+                    l.note_saved(count);
                 }
             }
             result = result.and(written);

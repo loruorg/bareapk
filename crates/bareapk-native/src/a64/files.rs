@@ -14,6 +14,9 @@ use super::cache::{HEAD, Head, Piece, Reader, Tables, Unit, write};
 /// A file that nobody has used for this long goes away.
 const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
+/// A file is made new when it gets more than one region for this many that it has.
+const LEAST: usize = 16;
+
 /// The part of a file that a session needs all the time.
 pub enum Bytes {
     Own(Vec<u8>),
@@ -89,15 +92,16 @@ pub struct Library {
     path: PathBuf,
     key: [u8; 32],
     mapped: Option<Mapped>,
-    /// Regions of this session that are in no file yet.
+    /// Regions of this session that are in no file yet, and those that are.
     pub fresh: usize,
+    saved: usize,
 }
 
 impl Library {
     /// `folder` has the files, and `key` names the library and everything that its translations depend on.
     pub fn new(range: Range<u64>, first: u64, slot: usize, folder: &Path, key: [u8; 32]) -> Library {
         let name: String = key[..16].iter().map(|b| format!("{b:02x}")).collect();
-        Library { range, first, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0 }
+        Library { range, first, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0, saved: 0 }
     }
 
     /// Takes the code out of the file, if there is one that fits. `map` gives the address of the code and the tables in
@@ -119,6 +123,19 @@ impl Library {
     /// The distance of a guest address from the first one, when it is in the library.
     pub fn offset(&self, pc: u64) -> Option<u32> {
         pc.checked_sub(self.first).filter(|d| *d < self.range.end - self.range.start).map(|d| d as u32)
+    }
+
+    /// Regions that a new file would have more than the one before, if they are worth it. A write makes the whole file new, and
+    /// this session keeps the pages of the old one, so a few regions stay out.
+    pub fn worth(&self) -> usize {
+        let there = self.saved + self.mapped.as_ref().map_or(0, |m| m.tables().units().count());
+        if self.fresh * LEAST > there { self.fresh } else { 0 }
+    }
+
+    /// Notes that so many new regions are in the file now.
+    pub fn note_saved(&mut self, count: usize) {
+        self.fresh = self.fresh.saturating_sub(count);
+        self.saved += count;
     }
 
     /// The translation of a guest address.
