@@ -1,0 +1,116 @@
+//! What all processes of an app have together.
+
+use std::sync::{Arc, OnceLock};
+
+use bareapk_control::{EngineHost, LogLevel, Network, SessionOptions};
+use parking_lot::RwLock;
+
+use super::{Log, Updater};
+use crate::app::InstalledApp;
+use crate::device::Device;
+use crate::trial::Trial;
+
+/// The permissions of the shell that a test has taken for its process.
+#[derive(Default)]
+pub(crate) enum ShellRights {
+    #[default]
+    None,
+    Some(Vec<String>),
+    All,
+}
+
+impl ShellRights {
+    fn cover(&self, permission: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Some(names) => names.iter().any(|name| name == permission),
+            Self::All => true,
+        }
+    }
+}
+
+/// The app and its device. Nothing here belongs to a runtime.
+pub(crate) struct Shared {
+    pub options: SessionOptions,
+    pub host: Arc<dyn EngineHost>,
+    pub app: Arc<InstalledApp>,
+    /// What tools installed beside the app.
+    pub(super) beside: RwLock<Vec<Arc<InstalledApp>>>,
+    pub device: Device,
+    pub log: Arc<Log>,
+    pub(super) shell_rights: RwLock<ShellRights>,
+    /// The network of the device now. The options have that of the start.
+    network: RwLock<Network>,
+    pub(super) updater: OnceLock<Box<dyn Updater>>,
+    trial: OnceLock<Trial>,
+}
+
+impl Shared {
+    pub(super) fn new(
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        app: InstalledApp,
+        beside: Vec<InstalledApp>,
+        device: Device,
+        log: Arc<Log>,
+    ) -> Shared {
+        Shared {
+            network: RwLock::new(options.network.clone()),
+            options,
+            host,
+            app: Arc::new(app),
+            beside: RwLock::new(beside.into_iter().map(Arc::new).collect()),
+            device,
+            log,
+            shell_rights: RwLock::default(),
+            updater: OnceLock::new(),
+            trial: OnceLock::new(),
+        }
+    }
+
+    /// Watches the first seconds of the session, which use what earlier ones have left.
+    pub fn set_trial(&self, trial: Trial) {
+        if let Some(news) = trial.news {
+            self.log.write(0, LogLevel::Warn, "BareAPK".into(), news.into());
+        }
+        // A session has one start.
+        let _ = self.trial.set(trial);
+    }
+
+    pub fn end_trial(&self, has_crashed: bool) {
+        if let Some(trial) = self.trial.get() {
+            trial.end(has_crashed);
+        }
+    }
+
+    pub fn network(&self) -> Network {
+        self.network.read().clone()
+    }
+
+    pub fn set_network(&self, network: Network) {
+        *self.network.write() = network;
+    }
+
+    /// The app, followed by the packages beside it.
+    pub fn packages(&self) -> Vec<Arc<InstalledApp>> {
+        std::iter::once(&self.app).chain(&*self.beside.read()).cloned().collect()
+    }
+
+    pub fn package(&self, name: &str) -> Option<Arc<InstalledApp>> {
+        if name == self.app.package() {
+            return Some(self.app.clone());
+        }
+        self.beside.read().iter().find(|b| b.package() == name).cloned()
+    }
+
+    /// If the process may do something: its packages share a user, and so their permissions.
+    pub fn may(&self, permission: &str) -> bool {
+        self.shell_rights.read().cover(permission)
+            || self.packages().iter().any(|app| app.has_permission(permission))
+    }
+
+    /// Writes an error of Rust code into the log of the app.
+    pub fn log_error(&self, tag: &str, text: &str) {
+        self.log.write(0, LogLevel::Error, tag.to_owned(), text.to_owned());
+    }
+}

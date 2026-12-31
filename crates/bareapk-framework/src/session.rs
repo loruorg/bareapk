@@ -1,15 +1,18 @@
-//! What a session knows about itself: its options, its app, its device and its log.
+//! What a session knows about itself: its process, its app, its device and its log.
+
+mod shared;
 
 use std::collections::VecDeque;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Network, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Condvar, Mutex};
 
 use crate::app::InstalledApp;
 use crate::code::Code;
@@ -17,7 +20,8 @@ use crate::device::Device;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, Waiting};
 use crate::timeline::Timeline;
-use crate::trial::Trial;
+
+pub(crate) use shared::{Shared, ShellRights};
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
@@ -55,53 +59,34 @@ pub(crate) trait Updater: Send + Sync {
     fn restart(&self, own: &Session) -> Result<(), String>;
 }
 
+/// One process of the app. What it has together with others is in [`Shared`].
 pub(crate) struct Session {
-    pub options: SessionOptions,
-    pub host: Arc<dyn EngineHost>,
+    shared: Arc<Shared>,
     /// `android:process` of what runs here. Parts of the app with another one run here too.
     pub process: String,
     /// What this process was started for. The first activity takes it.
     pub waiting: Mutex<Option<Waiting>>,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
-    pub app: Arc<InstalledApp>,
-    /// What tools installed beside the app.
-    beside: RwLock<Vec<Arc<InstalledApp>>>,
     /// What this process runs in place of the app's first activity.
     pub tests: Option<Tests>,
-    pub device: Device,
     pub os: Arc<Os>,
-    pub log: Arc<Log>,
     pub timeline: Arc<Timeline>,
+    /// The machine code of the app, which calls into the runtime of this process.
     pub code: Arc<Code>,
+    /// What the platform has turned off for the app, or for the one that the tests of this process are for.
     disabled_changes: OnceLock<Vec<i64>>,
-    shell_rights: RwLock<ShellRights>,
-    /// The network of the device now. The options have that of the start.
-    network: RwLock<Network>,
     /// What must stop with the session.
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
-    updater: OnceLock<Box<dyn Updater>>,
-    trial: OnceLock<Trial>,
 }
 
-/// The permissions of the shell that a test has taken for its process.
-#[derive(Default)]
-pub(crate) enum ShellRights {
-    #[default]
-    None,
-    Some(Vec<String>),
-    All,
-}
+impl Deref for Session {
+    type Target = Shared;
 
-impl ShellRights {
-    fn cover(&self, permission: &str) -> bool {
-        match self {
-            Self::None => false,
-            Self::Some(names) => names.iter().any(|name| name == permission),
-            Self::All => true,
-        }
+    fn deref(&self) -> &Shared {
+        &self.shared
     }
 }
 
@@ -150,74 +135,24 @@ impl Session {
             Cause::Update | Cause::Restart => {}
         }
         Arc::new(Self {
-            network: RwLock::new(options.network.clone()),
-            options,
-            host,
+            shared: Arc::new(Shared::new(options, host, app, beside, device, log)),
             process,
             waiting: Mutex::new(waiting),
             is_update,
-            app: Arc::new(app),
-            beside: RwLock::new(beside.into_iter().map(Arc::new).collect()),
             tests,
-            device,
             os,
-            log,
             timeline,
             code: Arc::default(),
             disabled_changes: OnceLock::new(),
-            shell_rights: RwLock::default(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
-            updater: OnceLock::new(),
-            trial: OnceLock::new(),
         })
-    }
-
-    /// Watches the first seconds of the session, which use what earlier ones have left.
-    pub fn set_trial(&self, trial: Trial) {
-        if let Some(news) = trial.news {
-            self.log.write(0, LogLevel::Warn, "BareAPK".into(), news.into());
-        }
-        // A session has one start.
-        let _ = self.trial.set(trial);
-    }
-
-    pub fn end_trial(&self, has_crashed: bool) {
-        if let Some(trial) = self.trial.get() {
-            trial.end(has_crashed);
-        }
-    }
-
-    pub fn network(&self) -> Network {
-        self.network.read().clone()
-    }
-
-    pub fn set_network(&self, network: Network) {
-        *self.network.write() = network;
-    }
-
-    /// The app, followed by the packages beside it.
-    pub fn packages(&self) -> Vec<Arc<InstalledApp>> {
-        std::iter::once(&self.app).chain(&*self.beside.read()).cloned().collect()
-    }
-
-    pub fn package(&self, name: &str) -> Option<Arc<InstalledApp>> {
-        if name == self.app.package() {
-            return Some(self.app.clone());
-        }
-        self.beside.read().iter().find(|b| b.package() == name).cloned()
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
     pub fn follow_internet(&self) {
         self.os.forbid_internet(!self.may("android.permission.INTERNET"));
-    }
-
-    /// If the process may do something: its packages share a user, and so their permissions.
-    pub fn may(&self, permission: &str) -> bool {
-        self.shell_rights.read().cover(permission)
-            || self.packages().iter().any(|app| app.has_permission(permission))
     }
 
     pub fn set_shell_rights(&self, rights: ShellRights) {
@@ -262,11 +197,6 @@ impl Session {
             || process == crate::system::PACKAGE
             || self.tests.is_some() && process == self.app.manifest.application.process
             || self.beside.read().iter().any(|b| b.package() == package)
-    }
-
-    /// Writes an error of Rust code into the log of the app.
-    pub fn log_error(&self, tag: &str, text: &str) {
-        self.log.write(0, LogLevel::Error, tag.to_owned(), text.to_owned());
     }
 
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
