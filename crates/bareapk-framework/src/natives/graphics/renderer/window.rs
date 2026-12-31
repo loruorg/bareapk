@@ -55,6 +55,8 @@ pub(super) struct State {
     /// A frame that waits for the thread or is being drawn.
     work: Option<Work>,
     drawing: bool,
+    /// The time of the last frame, also of one with nothing to draw.
+    time: i64,
 }
 
 /// Callbacks of Java. Each of them is for one frame.
@@ -91,6 +93,7 @@ impl Window {
             observers: Vec::new(),
             work: None,
             drawing: false,
+            time: 0,
         };
         Self {
             root,
@@ -149,6 +152,7 @@ impl Window {
     /// Takes over the changes of all nodes, or only goes on with animations.
     fn sync(&self, state: &mut State, nanos: i64, take: bool) -> Changes {
         const MILLI: i64 = 1_000_000;
+        state.time = nanos;
         let mut endings = Endings::default();
         let moving = {
             let mut vectors = self.vectors.lock();
@@ -298,7 +302,8 @@ impl Window {
 
     /// Asks for a frame at the next beat of the screen.
     fn animate_later(self: &Arc<Self>, env: &Env) {
-        thread::of(env).draw_at(self, clock::next_tick(env.vm()));
+        let before = self.state.lock().time;
+        thread::of(env).draw_at(self, clock::next_tick(env.vm(), before));
     }
 
     /// False when nothing had to be drawn.

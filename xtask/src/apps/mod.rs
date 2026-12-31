@@ -6,6 +6,7 @@ mod authority;
 mod driver;
 mod fragments;
 mod ftp;
+mod long;
 mod mail;
 mod make;
 mod player;
@@ -50,14 +51,18 @@ struct Options {
     start: Value,
     /// Go on after a line that failed.
     go_on: bool,
+    /// Keep each app busy for so long, in place of its script.
+    long: Option<Duration>,
 }
 
 const USAGE: &str =
     "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts] [--go-on]
-         [--start JSON] [--scripts FOLDER]
+         [--start JSON] [--scripts FOLDER] [--long SECONDS]
          [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
-Without --program, the program is built with the profile `quick`.";
+Without --program, the program is built with the profile `quick`.
+With --long, no script runs: each app is touched so that it never rests, and has to live so long. With --strict too, an
+app that stood still for more than half of the time has failed.";
 
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
@@ -75,6 +80,7 @@ impl Options {
             only_scripts: false,
             start: Value::Null,
             go_on: false,
+            long: None,
         };
         let mut plain = Vec::new();
         let mut all = arguments.iter();
@@ -96,6 +102,7 @@ impl Options {
                     out.start = serde_json::from_str(text).map_err(|e| format!("{argument} {text}: {e}"))?;
                 }
                 "--go-on" => out.go_on = true,
+                "--long" => out.long = Some(Duration::from_secs(number(value()?)?)),
                 other if other.starts_with('-') => return Err(format!("no option `{other}`\n{USAGE}")),
                 _ => plain.push(argument.clone()),
             }
@@ -129,6 +136,9 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
     let out = target.join("apps");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    if let Some(time) = options.long {
+        return run_long(&options, &program, &out, &scripts, time);
+    }
     // Scripts with servers need it.
     let authority = Authority::new()?;
     let platform = out.join("platform");
@@ -156,6 +166,66 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         return Err(format!("{failed} of {} apps failed, {over} are over a limit", rows.len()));
     }
     Ok(())
+}
+
+/// Keeps each app busy for so long. Logs go to the same places as those of scripts.
+fn run_long(
+    options: &Options,
+    program: &Path,
+    out: &Path,
+    scripts: &[(String, Script)],
+    time: Duration,
+) -> Result<(), String> {
+    let one = |(name, script): &(String, Script)| -> Result<String, String> {
+        let folder = data_folder(out, name, "long")?;
+        let apk = apk_of(&options.folder, script)?;
+        let mut driver = Driver::start(program, &options.image, &folder)?;
+        let done = long::run(&mut driver, name, &apk, &options.start, time);
+        std::fs::write(out.join(format!("{name}.long.log")), report::log(&driver.events()))
+            .map_err(|e| format!("the log: {e}"))?;
+        drop(driver);
+        let busy = done?;
+        let _ = std::fs::remove_dir_all(&folder);
+        if options.strict && busy.is_idle() {
+            return Err(format!("it stood still for more than half of the time: {busy}"));
+        }
+        Ok(busy.to_string())
+    };
+    let lines = in_parallel(options.jobs, scripts, |item| {
+        let (word, text, failed) = match one(item) {
+            Ok(text) => ("passed", text, false),
+            Err(text) => ("FAILED", text, true),
+        };
+        let line = format!("{word} {:46} {}", item.0, text.trim_end().replace('\n', "\n    "));
+        println!("{line}");
+        (line, failed)
+    });
+    let failed = lines.iter().filter(|(_, failed)| *failed).count();
+    let text: String = lines.iter().map(|(line, _)| format!("{line}\n")).collect();
+    std::fs::write(out.join("long.txt"), text).map_err(|e| format!("long.txt: {e}"))?;
+    println!("\n{} of {} apps passed\nlogs: {}", lines.len() - failed, lines.len(), out.display());
+    if failed > 0 { Err(format!("{failed} of {} apps failed", lines.len())) } else { Ok(()) }
+}
+
+/// An empty folder for the data of one run.
+fn data_folder(out: &Path, name: &str, kind: &str) -> Result<PathBuf, String> {
+    let folder = out.join("data").join(format!("{name}-{kind}"));
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    Ok(folder)
+}
+
+/// The file of the app, if it is the one that the script means.
+fn apk_of(folder: &Path, script: &Script) -> Result<PathBuf, String> {
+    let apk = folder.join(&script.apk);
+    let bytes = std::fs::read(&apk).map_err(|e| format!("{}: {e}", apk.display()))?;
+    let sum: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if sum != script.sha256 {
+        return Err(format!("{} is another file: its SHA-256 is {sum}", apk.display()));
+    }
+    Ok(apk)
 }
 
 /// Only servers with a certificate need a platform folder that trusts them.
@@ -239,28 +309,9 @@ impl Work<'_> {
         row
     }
 
-    fn folder(&self, name: &str, kind: &str) -> Result<PathBuf, String> {
-        let folder = self.out.join("data").join(format!("{name}-{kind}"));
-        if folder.exists() {
-            std::fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        }
-        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        Ok(folder)
-    }
-
-    fn apk(&self, script: &Script) -> Result<PathBuf, String> {
-        let apk = self.options.folder.join(&script.apk);
-        let bytes = std::fs::read(&apk).map_err(|e| format!("{}: {e}", apk.display()))?;
-        let sum: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        if sum != script.sha256 {
-            return Err(format!("{} is another file: its SHA-256 is {sum}", apk.display()));
-        }
-        Ok(apk)
-    }
-
     /// Gives the failure of the script and all events.
     fn play(&self, name: &str, script: &Script) -> Result<(Option<String>, Vec<Value>), String> {
-        let folder = self.folder(name, "script")?;
+        let folder = data_folder(self.out, name, "script")?;
         let shared = folder.join("shared");
         std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
         let mut pages = script.pages.clone();
@@ -277,7 +328,7 @@ impl Work<'_> {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         let places = Places {
-            apk: self.apk(script)?,
+            apk: apk_of(&self.options.folder, script)?,
             shared,
             out: self.out.to_owned(),
             name: name.to_owned(),
@@ -306,7 +357,7 @@ impl Work<'_> {
     /// Starts the app without a script on a screen of 720 x 1280. It has no network: a measurement runs often, and the
     /// servers of the app belong to others.
     fn start_plain(&self, name: &str, kind: &str, script: &Script) -> Option<(Driver, String, PathBuf)> {
-        let folder = self.folder(name, kind).ok()?;
+        let folder = data_folder(self.out, name, kind).ok()?;
         let mut driver = Driver::start(self.program, &self.options.image, &folder).ok()?;
         let options = json!({
             "apk": self.options.folder.join(&script.apk),
