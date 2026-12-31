@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk_gl::auto::{Auto, finish_opening};
 use bareapk_gl::device::Device;
@@ -53,15 +53,19 @@ fn a_slow_game_with_samples_moves_soon() {
         Arc::new(|| Some(processor())),
     ));
     let mut app = App::new(device.clone(), 30, 1000, 1000);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(300) {
-        work(&mut app);
-    }
     let (frame, colors) = (app.object("glGenFramebuffers"), app.object("glGenRenderbuffers"));
     gl!(app, glBindRenderbuffer(RENDERBUFFER, colors));
     gl!(app, glRenderbufferStorageMultisample(RENDERBUFFER, 4, RGBA8, 64, 64));
     gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
     gl!(app, glFramebufferRenderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, colors));
+    app.clear([0.0, 1.0, 0.0, 1.0]);
+    // So much work that the app wants the card.
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
+    for _ in 0..40 {
+        work(&mut app);
+        gl!(app, glFlush());
+    }
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
     let mut pictures = 0;
     while !device.look_for_card() {
         app.clear([0.0, 1.0, 0.0, 1.0]);

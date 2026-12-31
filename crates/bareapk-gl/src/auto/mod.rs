@@ -38,8 +38,8 @@ const AGAIN: u32 = 4;
 /// How long the finished card waits for a moment when nobody needs a picture with several samples. An app that draws much is
 /// slow until then, so this counts time, not pictures.
 const LATE: Duration = Duration::from_secs(1);
-/// Calls of `flush` in this time at least. Some come in the middle of a picture, and an app that gives its samples up does so
-/// at the end.
+/// Calls of `flush` in this time at least, if the last one is not the end of a picture. Some come in the middle, and an app
+/// that gives its samples up does so at the end.
 const LOOKS: u32 = 3;
 
 /// How many threads open a card now.
@@ -204,7 +204,8 @@ impl Auto {
         let waits = *wish.waits.get_or_insert(at);
         wish.looks += 1;
         // The samples of a pixel cannot move. An app that never gives them up draws them again.
-        let is_late = wish.looks >= LOOKS && at.saturating_duration_since(waits) >= LATE;
+        let is_good_moment = shows.is_some() || wish.looks >= LOOKS;
+        let is_late = is_good_moment && at.saturating_duration_since(waits) >= LATE;
         (is_late || self.can_move()).then_some(card)
     }
 
