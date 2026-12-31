@@ -36,11 +36,7 @@ export function crashOf(trace: string): EngineError {
 
 /** The name of the exception that was the first cause, without its package and its text. */
 function nameOf(trace: string): string | undefined {
-  const inner = [...trace.matchAll(/^Caused by: ([\w.$]+)/gm)].at(-1);
-  const outer = [
-    ...(trace.split("\n").find(isCause) ?? "").matchAll(/((?:\w+\.)+[A-Z][\w$]*(?:Exception|Error))\b/g),
-  ].at(-1);
-  return (inner ?? outer)?.[1]?.split(/[.$]/).at(-1);
+  const [, cause] = [...trace.matchAll(/^Caused by: ([\w.$]+)/gm)].at(-1) ?? [];
+  const first = trace.split("\n").find((line) => line !== "" && !/^(FATAL EXCEPTION|Process): /.test(line));
+  return (cause ?? /^[\w.$]+/.exec(first ?? "")?.[0])?.split(/[.$]/).at(-1);
 }
-
-const isCause = (line: string) => line !== "" && !/^(FATAL EXCEPTION|Process): /.test(line);
