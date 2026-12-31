@@ -140,10 +140,17 @@ impl Accounts {
             if all.iter().any(|a| a.name == name && a.kind == kind) {
                 return Ok(false);
             }
-            all.push(Account { name, kind, password, data, tokens: BTreeMap::new() });
+            all.push(Account {
+                name: name.clone(),
+                kind: kind.clone(),
+                password,
+                data,
+                tokens: BTreeMap::new(),
+            });
             self.save(&all);
         }
         self.changed(env)?;
+        super::sync::account_added(env, &name, &kind)?;
         Ok(true)
     }
 
@@ -157,6 +164,7 @@ impl Accounts {
             before != all.len()
         };
         if removed {
+            super::sync::account_removed(env, &name, &kind)?;
             self.changed(env)?;
         }
         Ok(removed)
