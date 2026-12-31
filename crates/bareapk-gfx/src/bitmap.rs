@@ -422,9 +422,11 @@ impl Bitmap {
 
     /// The end of one lock. Guest code can have changed the pixels.
     pub fn unlock_pixels(&self) {
-        let less = |locks: u32| locks.checked_sub(1);
+        // The number changes only under this lock.
+        let _alone = self.memory.pixels.write();
         // An end without a lock is only a change.
-        let _ = self.memory.locks.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less);
+        let locks = self.memory.locks.load(Ordering::SeqCst).saturating_sub(1);
+        self.memory.locks.store(locks, Ordering::SeqCst);
         self.notify_changed();
     }
 
