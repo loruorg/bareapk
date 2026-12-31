@@ -230,6 +230,10 @@ impl Shared {
 const HOT: u8 = 20;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const COUNTERS: usize = 1 << 13;
+/// After so many translations, a thread drops the decoded code of its interpreter. Most of it has a translation now, and the
+/// rest is decoded again when it runs.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const FORGET: u32 = 64;
 
 /// What a thread knows about translations.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -240,12 +244,14 @@ struct Known {
     kind: usize,
     /// How often blocks have run, by their address.
     counters: Vec<u8>,
+    /// Regions that this thread has translated.
+    made: u32,
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl Default for Known {
     fn default() -> Known {
-        Known { targets: Targets::new(), generation: 0, kind: 0, counters: vec![0; COUNTERS] }
+        Known { targets: Targets::new(), generation: 0, kind: 0, counters: vec![0; COUNTERS], made: 0 }
     }
 }
 
@@ -295,6 +301,12 @@ fn loosened(cpu: &Cpu, shared: &Shared, stop: Stop) -> bool {
     shared.guest == Abi::X86_64 && stop == Stop::Break(MISALIGNED_ATOMIC) && shared.loosen(cpu.pc)
 }
 
+/// What expanded code of 32-bit Arm counts on.
+fn prepare_small(cpu: &mut Cpu) {
+    cpu.x[reg::BASE as usize] = bareapk_os::window::base();
+    cpu.x[..15].iter_mut().for_each(|x| *x &= 0xffff_ffff);
+}
+
 /// Runs a part of the interpreter that may fault.
 pub(crate) fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
     let (mut f, mut out) = (f, start);
@@ -321,11 +333,7 @@ impl Engine {
     ) -> Result<Stop, Fault> {
         match shared.guest {
             Abi::Arm64 => {}
-            Abi::Arm32 => {
-                cpu.x[reg::BASE as usize] = bareapk_os::window::base();
-                // Expanded code counts on this.
-                cpu.x[..15].iter_mut().for_each(|x| *x &= 0xffff_ffff);
-            }
+            Abi::Arm32 => prepare_small(cpu),
             Abi::X86_64 => {
                 if !self.extended.is_empty() {
                     crate::x86::write_extended(cpu, &self.extended);
@@ -338,6 +346,21 @@ impl Engine {
             }
         }
         self.run_guest(cpu, shared, budget, runnable)
+    }
+
+    /// Runs one instruction after the other, each for itself, until something stops the processor. This is the slowest way, and
+    /// the one that is compared with a real processor. For tests.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub fn run_steps(&mut self, cpu: &mut Cpu, shared: &Shared, most: u64) -> Result<Stop, Fault> {
+        if shared.guest == Abi::Arm32 {
+            prepare_small(cpu);
+        }
+        for _ in 0..most {
+            if let Some(stop) = self.step(cpu, shared)? {
+                return Ok(stop);
+            }
+        }
+        Ok(Stop::Budget)
     }
 
     /// The state of the vector unit of an x86 guest, as `XSAVE` stores it. Changes count when the guest goes on.
@@ -441,6 +464,11 @@ impl Engine {
                         }
                         let function = shared.functions.at(pc);
                         entry = guarded(|| code.translate(pc, tagging, function, readable), None)?;
+                        known.made += 1;
+                        if known.made.is_multiple_of(FORGET) {
+                            self.interpreter.forget();
+                            self.expanded.forget();
+                        }
                     }
                 }
                 let Some(entry) = entry else {

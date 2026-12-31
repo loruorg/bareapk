@@ -91,6 +91,13 @@ pub struct Interpreter {
 }
 
 impl Interpreter {
+    /// Drops all decoded code. Nobody runs it at this time.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub fn forget(&mut self) {
+        self.blocks.clear();
+        self.singles.clear();
+    }
+
     /// Forgets blocks whose code may have changed.
     fn refresh(&mut self, changes: &AtomicU32) {
         let now = changes.load(Ordering::Acquire);
