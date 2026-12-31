@@ -1,7 +1,7 @@
 //! The state of an x86-64 guest that does not run directly. Outside of the engine, the flags are in `host_flags` as the
 //! processor has them, for signals and system calls. Inside, they are where [`expand`](super::expand) says.
 
-use super::expand::reg::{CONTROL, DIRECTION, PARITY};
+use super::expand::reg::{CONTROL, DIRECTION, MM, PARITY};
 use super::flags::{C, O, P, PLACES, S, Z, is_even};
 use crate::cpu::{self, Cpu};
 
@@ -111,8 +111,10 @@ const ERRORS: u64 = 0x7f;
 /// Bytes of the state in memory without and with the head that `XSAVE` adds.
 const LEGACY: usize = 512;
 const WHOLE: usize = LEGACY + 64;
-/// Offsets of the control word, of the word that tells which of its bits exist, and of the vector registers.
+/// Offsets of the control word, of the word that tells which of its bits exist, of the older registers and of the vector
+/// registers. Each register has 16 bytes.
 const WORD: usize = 24;
+const OLDER: usize = 32;
 const REGISTERS: usize = 160;
 /// Both older parts of the state are there.
 const PARTS: u64 = 3;
@@ -124,6 +126,10 @@ pub fn read_extended(c: &Cpu) -> Vec<u8> {
     all[2..4].copy_from_slice(&old_status(c).to_le_bytes());
     all[WORD..WORD + 4].copy_from_slice(&control(c).to_le_bytes());
     all[WORD + 4..WORD + 8].copy_from_slice(&0xffffu32.to_le_bytes());
+    for (to, v) in all[OLDER..REGISTERS].as_chunks_mut::<16>().0.iter_mut().zip(&c.v[MM as usize..]) {
+        // The exponent that a vector has as a number with a point.
+        *to = if *v == 0 { [0; 16] } else { (*v as u64 as u128 | 0xffff << 64).to_le_bytes() };
+    }
     for (to, v) in all[REGISTERS..].as_chunks_mut::<16>().0.iter_mut().zip(&c.v[..16]) {
         *to = v.to_le_bytes();
     }
@@ -134,11 +140,14 @@ pub fn read_extended(c: &Cpu) -> Vec<u8> {
 /// Takes the state over. A part that is not there gets its first value.
 pub fn write_extended(c: &mut Cpu, all: &[u8]) {
     let Some(parts) = all.get(LEGACY..LEGACY + 8) else { return };
-    let has_vectors = parts[0] & 2 != 0;
-    let old = if parts[0] & 1 != 0 { [all[0], all[1], all[2], all[3]] } else { [0x7f, 3, 0, 0] };
+    let (has_older, has_vectors) = (parts[0] & 1 != 0, parts[0] & 2 != 0);
+    let old = if has_older { [all[0], all[1], all[2], all[3]] } else { [0x7f, 3, 0, 0] };
     set_old_control(c, u16::from_le_bytes([old[0], old[1]]));
     set_old_status(c, u16::from_le_bytes([old[2], old[3]]));
     set_control(c, u32::from_le_bytes([all[WORD], all[WORD + 1], all[WORD + 2], all[WORD + 3]]));
+    for (v, from) in c.v[MM as usize..].iter_mut().zip(all[OLDER..REGISTERS].as_chunks::<16>().0) {
+        *v = if has_older { u128::from_le_bytes(*from) as u64 as u128 } else { 0 };
+    }
     for (v, from) in c.v[..16].iter_mut().zip(all[REGISTERS..].as_chunks::<16>().0) {
         *v = if has_vectors { u128::from_le_bytes(*from) } else { 0 };
     }
@@ -159,10 +168,10 @@ mod tests {
             set_control(&mut c, v);
             assert_eq!(control(&c), v, "{v:#x}");
         }
-        c.v[3] = 77;
+        (c.v[3], c.v[MM as usize], c.v[MM as usize + 7]) = (77, 88, u64::MAX as u128);
         let all = read_extended(&c);
         let mut d = Cpu::default();
         write_extended(&mut d, &all);
-        assert_eq!((d.v[3], control(&d), old_control(&d)), (77, 0x5f80, OLD_CONTROL));
+        assert_eq!((d.v, control(&d), old_control(&d)), (c.v, 0x5f80, OLD_CONTROL));
     }
 }
