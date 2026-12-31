@@ -19,6 +19,8 @@ mod links;
 mod notices;
 mod orders;
 mod pointer;
+#[cfg(any(windows, test))]
+mod room;
 mod saved;
 mod show;
 mod view;

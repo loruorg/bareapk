@@ -223,10 +223,15 @@ impl App {
             .with_theme(theme)
             .with_maximized(self.saved.maximized)
             .with_visible(false);
-        if let Some((x, y)) = self.saved.place.filter(|at| is_on_a_monitor(events, *at)) {
+        let place = self.saved.place.filter(|at| is_on_a_monitor(events, *at));
+        if let Some((x, y)) = place {
             attributes = attributes.with_position(LogicalPosition::new(x, y));
         }
         let window = Arc::new(events.create_window(attributes).map_err(|error| error.to_string())?);
+        #[cfg(windows)]
+        if place.is_none() && !self.saved.maximized {
+            super::room::keep_on_screen(&window);
+        }
         self.shared.screen.open(&window)?;
         self.notices = self.options.host_notifications.then(|| Notices::new(&window));
         self.window = Some(Arc::clone(&window));
