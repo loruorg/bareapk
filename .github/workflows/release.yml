@@ -185,9 +185,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { pattern: "release-*", path: release, merge-multiple: true }
       - run: |
-          (cd release && sha256sum * > SHA256SUMS)
+          (cd release && sha256sum -- * > SHA256SUMS)
           go="tags/bindings/go/v$VERSION"
           gh api "repos/$GITHUB_REPOSITORY/git/ref/$go" --silent 2> /dev/null ||
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$go" -f sha="$GITHUB_SHA" --silent
           if gh release view "v$VERSION" > /dev/null 2>&1; then gh release upload "v$VERSION" --clobber release/*
-          else gh release create "v$VERSION" --title "BareAPK $VERSION" --generate-notes release/*; fi
+          else gh release create "v$VERSION" --title "BareAPK $VERSION" --generate-notes release/* \
+              --notes "[Install](https://bareapk.com/docs/install), [tested apps](https://bareapk.com/compatibility)"; fi
