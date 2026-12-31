@@ -4,7 +4,10 @@ use super::film::{Drawn, Film};
 use super::{BadMedia, Codec, PictureDecoder, Result};
 
 fn missing(codec: Codec) -> BadMedia {
-    BadMedia(format!("this build cannot read or write {}, because it is without the feature `video`", codec.mime()))
+    BadMedia(format!(
+        "this build cannot read or write {}, because it is without the feature `video`",
+        codec.mime()
+    ))
 }
 
 pub fn picture_decoder(codec: Codec) -> Result<Box<dyn PictureDecoder>> {

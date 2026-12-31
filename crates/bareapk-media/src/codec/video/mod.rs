@@ -43,11 +43,7 @@ impl Times {
 }
 
 /// A plane of samples with more than 8 bits, made shorter to 8.
-fn shorten(
-    rows: impl Iterator<Item = impl Iterator<Item = u16>>,
-    bits: u32,
-    width: usize,
-) -> Plane {
+fn shorten(rows: impl Iterator<Item = impl Iterator<Item = u16>>, bits: u32, width: usize) -> Plane {
     let mut data = Vec::new();
     for row in rows {
         data.extend(row.take(width).map(|v| (v >> (bits - 8)).min(255) as u8));
