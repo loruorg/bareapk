@@ -300,8 +300,8 @@ impl Keeper {
     fn worth_code(&self, vm: &Vm) -> BTreeMap<u32, &'static Method> {
         /// The interpreter notes a method about each 3 us, so this one has run for some microseconds.
         const TIMES: u32 = 3;
-        /// Methods that run only once, such as class initializers, are many and large.
-        const RUNS: u32 = 2;
+        /// Methods that run only once or twice, such as class initializers, are many and large.
+        const RUNS: u32 = 3;
         let mut methods = lock(&self.work.made).clone();
         let noted = vm.noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
         methods.extend(noted.map(|(m, _)| (m.number(), m)));
