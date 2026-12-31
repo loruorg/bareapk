@@ -43,9 +43,8 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 };
                 let mut time = nanos(t, request)?;
                 // A signal that is blocked or ignored wakes the thread, but it ends no sleep.
-                let goes_on = || {
-                    signal::waiting(t).is_none() && t.process().exit_code().is_none() && !os.has_ended()
-                };
+                let goes_on =
+                    || signal::waiting(t).is_none() && t.process().exit_code().is_none() && !os.has_ended();
                 loop {
                     match os.clock_nanosleep(clock, absolute, time) {
                         Ok(()) => return Ok(0u64.into()),

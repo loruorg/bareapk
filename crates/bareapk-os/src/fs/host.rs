@@ -9,13 +9,13 @@ use parking_lot::{Mutex, RwLock};
 
 use super::meta::{Entry, Kind, MetaStore};
 use super::native::{self, Access, HostStat};
-use crate::waits::can_wait;
 use super::{FileSystem, Found, names};
 use crate::Os;
 use crate::abi::*;
 use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, FileObject, Io, MapSource, Stat, StatFs};
+use crate::waits::can_wait;
 
 /// How a folder of the host appears to guests.
 #[derive(Clone, Debug)]

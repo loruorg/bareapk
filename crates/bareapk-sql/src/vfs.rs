@@ -2,8 +2,8 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How a file is opened.

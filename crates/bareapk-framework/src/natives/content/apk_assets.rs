@@ -57,11 +57,11 @@ fn load(env: &Env, format: i32, path: String, flags: i32, provider: Ref) -> Resu
     note_provider(env, provider);
     if format == FORMAT_FOLDER {
         let opened = env.disk(|os| {
-            os.host_path(&path).map(|folder| ApkAssets::from_folder(&folder, Some(path.clone()), usage(flags)))
+            os.host_path(&path)
+                .map(|folder| ApkAssets::from_folder(&folder, Some(path.clone()), usage(flags)))
         });
-        let opened = opened.ok_or_else(|| {
-            env.throw_io(&format!("Failed to load asset path {path}: it is not a folder"))
-        })?;
+        let opened = opened
+            .ok_or_else(|| env.throw_io(&format!("Failed to load asset path {path}: it is not a folder")))?;
         return finish(env, opened, path);
     }
     let opened = env.disk(|os| {
