@@ -247,6 +247,11 @@ fn sleep(vm: &Arc<Vm>) {
     if quiet.frames.count.load(Relaxed) > FEW {
         return;
     }
+    // A player looks after its sound many times in a second, so each sleep is in vain until it stops.
+    if media::is_playing(vm) {
+        quiet.nap.used_a_little(LONG_NAP);
+        return;
+    }
     let (own, start) = (Arc::downgrade(vm), Instant::now());
     let again = move || {
         if let Some(vm) = own.upgrade()

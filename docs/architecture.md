@@ -460,6 +460,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
+- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
+  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
+  to the end.
 
 ## Guest machine code
 
@@ -567,6 +570,11 @@ host. `EngineHost::beat` tells the frame clock of the app when the screen of the
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
+`tests/desk` looks at the windows of other programs and uses the mouse and the keyboard. The test `window` does so with a
+built-in app, and `cargo xtask window` with an APK. On Linux they start an X server and a Wayland compositor that nobody sees
+(`Xvfb`, `sway` and `grim`). On Windows and macOS they use the desktop, so they only run where `CI` is set. What a computer
+does not have is skipped with a message.
+
 ## Sessions and control
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
@@ -591,6 +599,8 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 `am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
+
+When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 
 `timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
 does in its zygote, and what a start image can bring along.

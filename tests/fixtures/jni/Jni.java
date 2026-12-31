@@ -36,6 +36,8 @@ public class Jni extends JniBase implements Runnable {
     static native int depth(int n);
     static native int nothing(int v);
     static native long callBack(int rounds);
+    @dalvik.annotation.optimization.CriticalNative
+    static native double alone(int a, long b, float c, double d);
 
     boolean z = true;
     byte b = -5;
@@ -132,6 +134,8 @@ public class Jni extends JniBase implements Runnable {
         System.out.println(install() + " " + registered(20));
         System.out.println(depth(50));
         System.out.println(callBack(1000));
+        // Only Android calls it without the environment and the class.
+        System.out.println(alone(3, 1L << 33, 0.5f, -2.25));
         if (args.length > 0) {
             speed(Integer.parseInt(args[0]));
         }

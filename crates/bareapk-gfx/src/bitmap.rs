@@ -8,6 +8,7 @@ use parking_lot::{ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
 use crate::color::{Color, ColorSpace, Xform};
 use crate::gain::GainMap;
 use crate::geom::IRect;
+use crate::raster::blit::fill_row;
 use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::{N, Quad};
 
@@ -477,7 +478,7 @@ impl Bitmap {
         match size {
             1 => bytes.fill(one[0]),
             2 => repeat::<2>(bytes, one),
-            4 => repeat::<4>(bytes, one),
+            4 => fill_row(bytes.as_chunks_mut().0, [one[0], one[1], one[2], one[3]]),
             _ => repeat::<8>(bytes, one),
         }
     }

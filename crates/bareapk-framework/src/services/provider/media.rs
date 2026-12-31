@@ -19,7 +19,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, mime_of, open_flags};
-use super::rows::{answer, cursor, failed, values_of};
+use super::rows::{answer, ask, cursor, failed, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
 use crate::launch::COMPUTER;
@@ -163,8 +163,9 @@ impl Media {
             Ok(base)
         };
         // A damaged file loses only the numbers of the rows.
-        let base =
-            open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
+        let base = env
+            .blocking(|| open(&file.to_string_lossy()).or_else(|_| open(":memory:")))
+            .map_err(|e| failed(env, &e))?;
         Ok(Self {
             session: session.clone(),
             base: Mutex::new(base),
@@ -174,8 +175,7 @@ impl Media {
     }
 
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
-        let result = self.base.lock().query(sql, values);
-        result.map_err(|e| failed(env, &e))
+        ask(env, &self.base, |base| base.query(sql, values)).map_err(|e| failed(env, &e))
     }
 
     /// Brings the rows in line with the files.
@@ -301,11 +301,8 @@ impl Media {
             Value::Int(is_download.into()),
             owner.map_or(Value::Null, Value::from),
         ];
-        let mut base = self.base.lock();
-        let result = base.query(&sql, &values);
-        let id = base.last_insert_rowid();
-        drop(base);
-        result.map_err(|e| failed(env, &e))?;
+        let result = ask(env, &self.base, |base| base.query(&sql, &values).map(|_| base.last_insert_rowid()));
+        let id = result.map_err(|e| failed(env, &e))?;
         self.describe(env, id, facts)?;
         Ok(id)
     }

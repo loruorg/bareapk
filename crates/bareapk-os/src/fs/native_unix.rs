@@ -104,6 +104,22 @@ pub fn sync(file: &File, _data_only: bool) -> Result<()> {
     }
 }
 
+/// Writes the contents of the file to the disk and waits for them, but not for the journal of the file system. False when the
+/// system cannot do that.
+#[cfg(target_os = "linux")]
+pub fn write_contents(file: &File) -> bool {
+    let flags =
+        libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+    // SAFETY: the descriptor belongs to `file`, which lives through the call. A length of zero means the whole file.
+    unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, flags) == 0 }
+}
+
+/// Elsewhere `sync` does not wait for the changes of other programs.
+#[cfg(not(target_os = "linux"))]
+pub fn write_contents(_: &File) -> bool {
+    false
+}
+
 pub fn statfs(path: &Path) -> Result<StatFs> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL)?;
     let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();

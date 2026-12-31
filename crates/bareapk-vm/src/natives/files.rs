@@ -1,9 +1,15 @@
 //! `java.io` where it does not go through `libcore.io`.
 
+use std::time::Duration;
+
 use bareapk_os::{Errno, Os, abi::*};
 
 use crate::object::Ref;
 use crate::{Env, Registry, Thrown};
+
+/// The main thread of an app waits until its settings are on the disk before the screen changes. A phone needs some
+/// milliseconds for that.
+const DISK_PATIENCE: Duration = Duration::from_millis(100);
 
 pub(super) fn register(reg: &mut Registry) {
     let file = "(Ljava/lang/String;)Z";
@@ -90,7 +96,7 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("java/io/FileDescriptor")
         .method("sync", "()V", |env: &Env, this: Ref| {
             let fd = env.descriptor(this)?;
-            env.blocking(|| env.vm().os().fsync(fd, false))
+            env.blocking(|| env.vm().os().fsync_within(fd, DISK_PATIENCE))
                 .map_err(|_| env.throw("java/io/SyncFailedException", "sync failed"))
         })
         .method("isSocket", "(I)Z", |env: &Env, fd: i32| {

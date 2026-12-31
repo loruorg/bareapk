@@ -32,4 +32,5 @@ Tests that need the platform image read `BAREAPK_IMAGE` and are skipped, with a 
 ## Layout
 
 `crates/` engine and program, `bindings/` other languages, `site/` bareapk.com, `docs/` documentation (the site shows it),
-`tests/fixtures/` small apps, `xtask/` developer commands (`cargo xtask --help`).
+`tests/fixtures/` small apps, `tests/desk/` eyes and hands for windows, `xtask/` developer commands
+(`cargo xtask --help`).
