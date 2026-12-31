@@ -143,12 +143,18 @@ impl<'a> Marker<'a> {
         for large in heap.ahead_large() {
             self.mark(large[0]);
         }
-        let len = (self.first - HEAP_START) as usize;
-        let whole = || std::iter::once(0..len).collect();
-        let parts = changed(heap.space.at(HEAP_START), len).unwrap_or_else(whole);
-        for part in parts {
-            let (from, to) = (HEAP_START + part.start as u32, HEAP_START + part.end as u32);
-            heap.each_object_between(from, to, |o| self.scan(o));
+        let (start, len) = (heap.space.at(HEAP_START) as usize, (self.first - HEAP_START) as usize);
+        // Pages of a packed piece look as if nobody had written to them. This comes before the question to the system, because
+        // a piece can come back at any time, but nothing is packed during a collection.
+        let packed = self.vm.packed().into_iter().filter(|(at, _)| (start..start + len).contains(at));
+        let mut parts: Vec<_> = packed.collect();
+        match changed(start as *const u8, len) {
+            Some(pages) => parts.extend(pages.into_iter().map(|page| (start + page.start, page.len()))),
+            None => parts = vec![(start, len)],
+        }
+        for (at, size) in bareapk_mem::joined(parts) {
+            let from = HEAP_START + (at - start) as u32;
+            heap.each_object_between(from, (from + size as u32).min(self.first), |o| self.scan(o));
         }
     }
 

@@ -102,6 +102,11 @@ impl Mapped {
         self.parts.iter().any(|(at, len, _)| *at < end && start < (at + len).next_multiple_of(page_size()))
     }
 
+    /// Start and end of the pages of each part.
+    pub fn ranges(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.parts.iter().map(|(at, len, _)| (*at, (at + len).next_multiple_of(page_size())))
+    }
+
     /// The place of a page in the file.
     fn place(&self, page: usize) -> Option<u64> {
         let (at, _, offset) = self.parts.iter().find(|(at, len, _)| (*at..at + len).contains(&page))?;

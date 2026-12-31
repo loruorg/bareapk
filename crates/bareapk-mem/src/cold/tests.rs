@@ -178,13 +178,41 @@ fn threads_use_it_meanwhile() {
 /// The same with memory that comes from a file. Each piece has pages that nobody has changed too.
 #[test]
 fn threads_use_a_file_meanwhile() {
-    let (path, new) = (std::env::temp_dir().join(format!("bareapk-cold-use-{}", std::process::id())), area());
+    let (p, mapped) = area_of_file("use");
+    use_it_meanwhile(p, &mapped);
+}
+
+fn area_of_file(name: &str) -> (usize, [Mapped; 1]) {
+    let path = std::env::temp_dir().join(format!("bareapk-cold-{name}-{}", std::process::id()));
     // SAFETY: the area has this length.
-    std::fs::write(&path, unsafe { std::slice::from_raw_parts(new, LEN) }).unwrap();
+    std::fs::write(&path, unsafe { std::slice::from_raw_parts(area(), LEN) }).unwrap();
     let file = Arc::new(std::fs::File::open(&path).unwrap());
     std::fs::remove_file(&path).unwrap();
     let p = crate::pages::new_from_file(&file, 0, LEN).unwrap();
-    use_it_meanwhile(p, &[Mapped { file: Some(file), parts: vec![(p, LEN, 0)] }]);
+    (p, [Mapped { file: Some(file), parts: vec![(p, LEN, 0)] }])
+}
+
+/// Two threads touch a piece of a file at once. The first brings it back, then the program is packed in steps, and only then
+/// somebody looks at the fault of the second.
+#[test]
+fn a_late_fault_in_a_file_has_an_owner() {
+    let ((p, mapped), other, cold) = (area_of_file("late"), area() as usize, Cold::new().unwrap());
+    // SAFETY: nobody else knows the memory.
+    unsafe {
+        (p..p + LEN).step_by(4096).for_each(|at| *(at as *mut u8) ^= 1);
+        let contents = || Contents { parts: vec![(p, LEN), (other, LEN)], mapped: &mapped, dead: &[] };
+        cold.close(contents()).unwrap();
+        cold.open();
+        assert_eq!(on_fault(p), Some(Touch::Packed));
+        *(other as *mut u8) ^= 1;
+        cold.pack(&contents(), (0, usize::MAX), || true).unwrap();
+        let is_packed =
+            |at: usize| cold.packed().iter().any(|(start, len)| (*start..start + len).contains(&at));
+        assert!(!is_packed(p) && is_packed(p + LEN / 2), "a file stays as it is");
+    }
+    for _ in 0..3 {
+        assert_eq!(on_fault(p), Some(Touch::Done));
+    }
 }
 
 fn use_it_meanwhile(p: usize, mapped: &[Mapped]) {
