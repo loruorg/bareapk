@@ -33,12 +33,13 @@ fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["files"] => check::files(),
-        ["java", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, false),
-        ["harried", image, programs, class] => java::run(image.as_ref(), programs.as_ref(), class, true),
+        [how @ ("java" | "harried"), image, programs, class, ref arguments @ ..] => {
+            java::run(image.as_ref(), programs.as_ref(), class, arguments, how == "harried")
+        }
         ["image", platform] => image::run(platform.as_ref(), None),
         ["image", platform, list] => image::run(platform.as_ref(), Some(list.as_ref())),
         ["session"] => session::run(),
-        _ => Err("usage: session, files, image PLATFORM [LIST], or java|harried PLATFORM FOLDER CLASS with programs.dex in FOLDER".into()),
+        _ => Err("usage: session, files, image PLATFORM [LIST], or java|harried PLATFORM FOLDER CLASS [ARGUMENT]... with programs.dex in FOLDER".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
