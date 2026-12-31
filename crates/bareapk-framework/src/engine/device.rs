@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bareapk_apk::bundle::{Bundle, Part};
-use bareapk_apk::manifest::Manifest;
 use bareapk_apk::manifest::attr::LABEL;
+use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
@@ -19,6 +19,7 @@ use bareapk_shell::{
 
 use super::Runtime;
 use super::again::App;
+use crate::app::InstalledApp;
 use crate::beside;
 use crate::files;
 use crate::image::Image;
