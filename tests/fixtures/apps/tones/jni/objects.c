@@ -165,6 +165,9 @@ static void record(SLEngineItf engine) {
     SLAndroidSimpleBufferQueueItf queue;
     (*recorder)->GetInterface(recorder, SL_IID_RECORD, &start_stop);
     (*recorder)->GetInterface(recorder, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue);
+    void* other = NULL;
+    SLresult known = (*recorder)->GetInterface(recorder, SL_IID_BUFFERQUEUE, &other);
+    LOG("other name %u same %d", known, other == (void*)queue);
     int16_t heard[2][1600];
     buffers = 0;
     (*queue)->RegisterCallback(queue, on_record, &buffers);

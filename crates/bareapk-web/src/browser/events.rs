@@ -266,7 +266,8 @@ impl Core {
         };
         if had {
             self.host.count_page(false);
-            if !self.is_closed() {
+            // At the end of the app, it is meant to be gone.
+            if !self.is_closed() && !self.host.is_over() {
                 self.client.event(Event::Gone { crashed: true });
             }
         }

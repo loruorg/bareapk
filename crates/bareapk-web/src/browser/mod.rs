@@ -20,6 +20,7 @@ mod origins;
 mod page;
 mod pipe;
 mod preferences;
+mod process;
 mod proxy;
 mod requests;
 mod service;
@@ -51,12 +52,18 @@ pub use find::{Program, find};
 pub use loopback::Loopback;
 use page::Core;
 pub(crate) use page::Opened;
+use process::Process;
+pub use process::end_leftover;
 pub use service::ServiceLoad;
 
 /// The first start reads a large program from the disk, on a computer that may be busy with other things.
 const FIRST_START: Duration = Duration::from_secs(90);
 /// How long the browser stays after the last page is gone.
 const REST: Duration = Duration::from_secs(10);
+/// How long a browser may take to write its files and to end while the app goes on.
+const QUIET_END: Duration = Duration::from_secs(10);
+/// The same at the end of the app, when somebody waits.
+const LAST_END: Duration = Duration::from_secs(2);
 
 /// How a browser is started.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +97,10 @@ pub struct Host {
     work: Mutex<Queue>,
     more: Condvar,
     link: Mutex<Option<Arc<Link>>>,
+    /// Those of the last browser that was started, also before it answers.
+    process: Mutex<Option<Arc<Process>>>,
+    /// The app has ended. No browser starts any more.
+    is_over: AtomicBool,
     cookies: Arc<Jar>,
     /// Work for a later time that does not wait for the browser.
     pub(crate) later: Worker,
@@ -122,7 +133,6 @@ pub(crate) struct Link {
     services: Mutex<HashSet<String>>,
     has_ended: AtomicBool,
     pub decoder: frames::Decoder,
-    child: Mutex<std::process::Child>,
     pub version: OnceLock<String>,
     /// The folder of a browser in a snap.
     snap: Option<PathBuf>,
@@ -139,6 +149,8 @@ impl Host {
             work: Mutex::default(),
             more: Condvar::new(),
             link: Mutex::default(),
+            process: Mutex::default(),
+            is_over: AtomicBool::new(false),
             cookies,
             later: Worker::new("web-later"),
             service_load: Mutex::default(),
@@ -307,15 +319,26 @@ impl Host {
             // The next browser starts without it. It cannot tell the origins apart before that.
             None if origin.is_none() => {
                 self.forgets.store(true, Ordering::Release);
-                self.run(Host::stop);
+                self.run(|host| host.stop(QUIET_END));
             }
             None => {}
         }
     }
 
-    /// Ends the browser at once and keeps the cookies.
+    /// Ends the browser at once and keeps the cookies. The next page that shows something starts another one.
     pub fn shut_down(&self) {
-        self.stop();
+        self.stop(LAST_END);
+    }
+
+    /// Ends the browser at the end of the app. No process of it is left when this returns, and none starts later.
+    pub fn end(&self) {
+        self.is_over.store(true, Ordering::Release);
+        self.stop(LAST_END);
+        self.more.notify_all();
+    }
+
+    fn is_over(&self) -> bool {
+        self.is_over.load(Ordering::Acquire)
     }
 
     /// Changes how the next browser starts. One that runs goes on as it is.
@@ -330,6 +353,9 @@ impl Host {
 
     /// Runs work in order on the thread that may wait for the browser.
     pub(crate) fn run(&self, work: impl FnOnce(&Host) + Send + 'static) {
+        if self.is_over() {
+            return;
+        }
         let mut queue = self.work.lock();
         queue.work.push_back(Box::new(work));
         self.more.notify_one();
@@ -345,6 +371,15 @@ impl Host {
         let mut idle_since = Instant::now();
         loop {
             let mut queue = self.work.lock();
+            if self.is_over() {
+                queue.has_thread = false;
+                let rest = std::mem::take(&mut queue.work);
+                drop(queue);
+                // It can have the last copy of a page, which counts itself out.
+                drop(rest);
+                // The system ends a browser with the thread that has started it, and it may be busy with its files.
+                return self.end();
+            }
             if let Some(work) = queue.work.pop_front() {
                 drop(queue);
                 work(self);
@@ -360,7 +395,7 @@ impl Host {
             } else {
                 queue.has_thread = false;
                 drop(queue);
-                self.stop();
+                self.stop(QUIET_END);
                 return;
             }
         }
@@ -372,21 +407,33 @@ impl Host {
         self.more.notify_one();
     }
 
-    /// Ends the browser. Its cookies stay in the jar.
-    fn stop(&self) {
-        let Some(link) = self.link.lock().take() else { return };
-        if !link.has_ended.load(Ordering::Acquire) {
-            self.save_cookies(&link);
-            // It writes its files and closes the pipe. The answer does not matter.
-            let _ = link.connection.call(None, "Browser.close", json!({}));
+    /// Ends the browser, within this time if it can. Its cookies stay in the jar.
+    fn stop(&self, patience: Duration) {
+        let until = Instant::now() + patience;
+        let left = || until.saturating_duration_since(Instant::now());
+        let link = self.link.lock().take();
+        if let Some(link) = link {
+            if !link.has_ended.load(Ordering::Acquire) {
+                self.save_cookies_within(left(), &link);
+                // It writes its files and closes the pipe. The answer does not matter.
+                let _ = link.connection.call_within(left(), None, "Browser.close", json!({}));
+            }
+            link.connection.close();
         }
-        link.connection.close();
-        link.reap();
+        // Without a link, it is about to start, or it has ended by itself, or another thread ends it.
+        let process = self.process.lock().clone();
+        if let Some(process) = process {
+            process.end(until);
+        }
     }
 
     /// Copies the cookies of the browser into the jar, which outlives it.
     pub(crate) fn save_cookies(&self, link: &Link) {
-        if let Ok(answer) = link.connection.call(None, "Storage.getCookies", json!({})) {
+        self.save_cookies_within(cdp::PATIENCE, link);
+    }
+
+    fn save_cookies_within(&self, patience: Duration, link: &Link) {
+        if let Ok(answer) = link.connection.call_within(patience, None, "Storage.getCookies", json!({})) {
             self.cookies.replace_from_browser(&answer["cookies"]);
         }
     }
@@ -396,14 +443,14 @@ impl Host {
         if let Some(link) = self.link() {
             return Ok(link);
         }
-        if let Some(old) = self.link.lock().take() {
-            old.reap();
-        }
+        // Two of them cannot share the folder.
+        self.stop(QUIET_END);
         let program = self.program().ok_or("this computer has no browser")?.clone();
         let mut options = self.options.lock().clone();
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)
             .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
+        let folder = options.folder.clone();
         if let Some(name) = &program.snap {
             options.folder = snap::folder(name, &options.folder)
                 .map_err(|e| format!("cannot make a folder in the snap {name}: {e}"))?;
@@ -443,11 +490,20 @@ impl Host {
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
             command.env("PATH", path);
         }
-        let started =
-            pipe::start(command).map_err(|e| format!("cannot start {}: {e}", program.path.display()))?;
+        let (started, process) = {
+            let mut last = self.process.lock();
+            if self.is_over() {
+                return Err("the app has ended".into());
+            }
+            let started =
+                pipe::start(command).map_err(|e| format!("cannot start {}: {e}", program.path.display()))?;
+            let process = Arc::new(Process::new(started.child, &folder));
+            *last = Some(process.clone());
+            ((started.reader, started.writer), process)
+        };
         let mut made = Err(std::io::Error::other("no thread"));
         let link = Arc::new_cyclic(|me: &Weak<Link>| {
-            made = Connection::new(started.reader, started.writer, me.clone() as Weak<dyn Listener>);
+            made = Connection::new(started.0, started.1, me.clone() as Weak<dyn Listener>);
             Link {
                 connection: match &made {
                     Ok(connection) => connection.clone(),
@@ -459,18 +515,33 @@ impl Host {
                 services: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 decoder: frames::Decoder::default(),
-                child: Mutex::new(started.child),
                 version: OnceLock::new(),
                 snap: program.snap.is_some().then(|| options.folder.clone()),
                 host: self.me.clone(),
             }
         });
-        made.map_err(|e| format!("cannot read from the browser: {e}"))?;
-        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}));
-        let version = version.inspect_err(|_| {
+        let ready = made
+            .map_err(|e| format!("cannot read from the browser: {e}"))
+            .and_then(|_| self.prepare(&link))
+            .and_then(|()| {
+                let mut slot = self.link.lock();
+                if self.is_over() {
+                    return Err("the app has ended".into());
+                }
+                *slot = Some(link.clone());
+                Ok(())
+            });
+        if let Err(text) = ready {
             link.connection.close();
-            link.reap();
-        })?;
+            process.end(Instant::now());
+            return Err(text);
+        }
+        Ok(link)
+    }
+
+    /// Asks a new browser who it is, and tells it what all pages need.
+    fn prepare(&self, link: &Link) -> Result<(), String> {
+        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}))?;
         let product = version["product"].as_str().unwrap_or_default();
         let version = product.rsplit('/').next().unwrap_or_default().to_owned();
         self.keep_version(&version);
@@ -483,23 +554,22 @@ impl Host {
         link.connection.call(None, "Fetch.enable", scripts)?;
         let deny = json!({ "behavior": "deny", "eventsEnabled": true });
         link.connection.call(None, "Browser.setDownloadBehavior", deny)?;
-        let cookies = self.cookies.for_browser();
-        if !cookies.is_empty() {
-            // One that the browser refuses must not take the others with it.
-            for cookie in cookies {
-                let one = json!({ "cookies": [cookie] });
-                link.connection.send(None, "Storage.setCookies", one, None::<fn(cdp::Outcome)>);
-            }
+        // One that the browser refuses must not take the others with it.
+        for cookie in self.cookies.for_browser() {
+            let one = json!({ "cookies": [cookie] });
+            link.connection.send(None, "Storage.setCookies", one, None::<fn(cdp::Outcome)>);
         }
-        *self.link.lock() = Some(link.clone());
-        Ok(link)
+        Ok(())
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(link) = self.link.lock().take() {
+        if let Some(link) = self.link.get_mut().take() {
             link.connection.close();
+        }
+        if let Some(process) = self.process.get_mut().take() {
+            process.end(Instant::now() + LAST_END);
         }
     }
 }
@@ -516,8 +586,8 @@ fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
-        PaintHolding,LocalNetworkAccessChecks";
-    const FIXED: [&str; 28] = [
+        PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying";
+    const FIXED: [&str; 30] = [
         "--headless=new",
         // Each page has a setting for this, which is obeyed where its requests are looked at.
         "--allow-file-access-from-files",
@@ -548,6 +618,10 @@ fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
         // a sandbox, so it must not be a part of the main one.
         "--enable-unsafe-swiftshader",
         "--renderer-process-limit=1",
+        // It asks its maker for parts and for accounts at each start, whatever the arguments above say. No browser connects to
+        // this port.
+        "--component-updater=url-source=http://127.0.0.1:9/",
+        "--gaia-url=http://127.0.0.1:9/",
         OFF,
     ];
     let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
@@ -640,20 +714,6 @@ impl Link {
     pub fn readable(&self, file: PathBuf) -> PathBuf {
         let copy = self.snap.as_deref().and_then(|folder| snap::copy_for(folder, &file).ok());
         copy.unwrap_or(file)
-    }
-
-    /// Waits for the end of the process, in a thread of its own if that takes time.
-    fn reap(&self) {
-        let mut child = self.child.lock();
-        for _ in 0..50 {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // It did not end with its pipe.
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
     /// The session of a page, which the browser announces after it made the page.
