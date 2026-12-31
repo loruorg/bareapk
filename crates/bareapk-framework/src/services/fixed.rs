@@ -15,6 +15,11 @@ fn never(_: &(), _: &Env) -> bool {
 /// `StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED`.
 const TILE_ALREADY_ADDED: i32 = 1;
 
+/// Tells a `ResultReceiver` or an `IResultReceiver`, for which the app waits, that there is nothing.
+fn no_result(_: &(), env: &Env, to: Ref) -> Result<(), Thrown> {
+    env.call(to, "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL))
+}
+
 /// `UsageStatsManager.STANDBY_BUCKET_ACTIVE`: a person uses the app.
 const ACTIVE_BUCKET: i32 = 10;
 const NO_WALLPAPER: i32 = -1;
@@ -74,7 +79,16 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("onTextClassifierEvent", no)
             .method("onCreateTextClassificationSession", no)
             .method("onDestroyTextClassificationSession", no),
-        "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
+        "content_capture" => service
+            .method("registerContentCaptureOptionsCallback", no)
+            .method("getServiceComponentName", no_result)
+            .method("getServiceSettingsActivity", no_result)
+            .method("isContentCaptureFeatureEnabled", no_result),
+        "translation" => service
+            .method("onTranslationCapabilitiesRequest", |_: &(), env: &Env, _: i32, _: i32, to: Ref| {
+                no_result(&(), env, to)
+            })
+            .method("getServiceSettingsActivity", no_result),
         "game" => service
             .method("isAngleEnabled", never)
             .method("notifyGraphicsEnvironmentSetup", no)
