@@ -179,6 +179,8 @@ type LogsOptions struct {
 type ShowWindowOptions struct {
 	// XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
 	ActivationToken string `json:"activation_token,omitempty"`
+}
+
 // InspectOptions are the optional arguments of [Runtime.Inspect].
 type InspectOptions struct {
 	// Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.
@@ -457,7 +459,12 @@ func (app *App) Resume(ctx context.Context) error {
 	return app.act(ctx, "resume", arguments, nil, nil)
 }
 
-<<<<<<< HEAD
+// ShowWindow: Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.
+func (app *App) ShowWindow(ctx context.Context, options *ShowWindowOptions) error {
+	arguments := map[string]any{}
+	return app.act(ctx, "show_window", arguments, options, nil)
+}
+
 // Inspect: What an APK file is, without starting it: package, name, version, permissions and icon.
 func (r *Runtime) Inspect(ctx context.Context, apk string, options *InspectOptions) (AppPackage, error) {
 	arguments := map[string]any{"apk": apk}
@@ -496,10 +503,4 @@ func (r *Runtime) CancelSetup(ctx context.Context) (bool, error) {
 	var result cancellation
 	err := r.call(ctx, "cancel_setup", arguments, nil, nil, &result)
 	return result.Cancelled, err
-=======
-// ShowWindow: Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.
-func (app *App) ShowWindow(ctx context.Context, options *ShowWindowOptions) error {
-	arguments := map[string]any{}
-	return app.act(ctx, "show_window", arguments, options, nil)
->>>>>>> origin/main
 }
