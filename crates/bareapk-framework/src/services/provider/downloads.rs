@@ -433,7 +433,7 @@ impl Provider for Downloads {
                     return Err(env.throw_state(&format!("Not one of standard directories: {folder}")));
                 }
                 // A folder that exists is fine.
-                let _ = env.vm().os().mkdirat(AT_FDCWD, &format!("{STORAGE}/{folder}"), 0o770);
+                let _ = env.vm().os().mkdirat(AT_FDCWD, format!("{STORAGE}/{folder}"), 0o770);
             }
             "mediastore_downloads_deleted" | "revoke_mediastore_uri_perms" => {}
             _ => env.vm().note_missing(&format!("downloads provider, method {method}")),
