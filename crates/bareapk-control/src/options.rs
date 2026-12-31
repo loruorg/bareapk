@@ -91,6 +91,9 @@ pub struct SessionOptions {
     /// of all profiles share it, and each app has a folder of its own in it. Without it, these files lie in the profile.
     #[serde(default)]
     pub made_files: Option<PathBuf>,
+    /// The library with Vulkan for apps. Without it, that of the system.
+    #[serde(default)]
+    pub vulkan: Option<PathBuf>,
     /// The screen.
     #[serde(default)]
     pub display: Display,
@@ -179,6 +182,7 @@ impl SessionOptions {
             apks: vec![apk.into()],
             profile: profile.into(),
             made_files: None,
+            vulkan: None,
             display: Display::default(),
             system_bars: false,
             orientation: Orientation::default(),

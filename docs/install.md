@@ -62,6 +62,9 @@ bareapk setup --abi x86_64
 
 In a script, add `--accept-license` after you have read the license.
 
+On a Mac, `setup` also downloads 5 MB from GitHub: MoltenVK by Khronos, for games that need Vulkan. `bareapk setup --vulkan` gets only that file. Windows and
+Linux have Vulkan with the driver of the graphics card.
+
 Google refuses downloads from some networks. Then use another network, or download the package elsewhere and run `bareapk setup --package FILE.zip`.
 
 ## Open an app

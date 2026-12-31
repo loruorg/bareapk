@@ -55,6 +55,9 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
+        /// Get only Vulkan for games on a Mac, 5 MB from Khronos.
+        #[arg(long, conflicts_with_all = ["api", "abi", "package"])]
+        vulkan: bool,
         /// Say that you have read Google's license and accept it.
         #[arg(long)]
         accept_license: bool,
@@ -244,8 +247,8 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, accept_license, json } => {
-            let what = Setup { api, abi, packages: package, again: true };
+        Command::Setup { api, abi, package, vulkan, accept_license, json } => {
+            let what = Setup { api, abi, packages: package, again: !vulkan, vulkan: true };
             setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })
         }
         Command::Info { apk, json, icon } => info(&apk, json, icon),

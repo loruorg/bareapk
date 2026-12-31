@@ -154,7 +154,7 @@ fn setup(runtime: &Runtime, value: Value, on_event: OnSetup) -> Result<Value> {
         return Err(Failure::new(FailureKind::InvalidRequest, text));
     }
     let abi = abi.map(Abi::from);
-    runtime.set_up(&Setup { abi, ..Setup::default() }, &mut |_| true, on_event)?;
+    runtime.set_up(&Setup { abi, vulkan: true, ..Setup::default() }, &mut |_| true, on_event)?;
     to_json(runtime.platform_status(abi))
 }
 

@@ -19,6 +19,7 @@ bareapk setup
 | `--api API` | Android API level. Without it, that of the installed platform, else 34 |
 | `--abi TYPE` | Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a |
 | `--package ZIP` | Use a package that you downloaded yourself |
+| `--vulkan` | Get only Vulkan for games on a Mac, 5 MB from Khronos |
 | `--accept-license` | Say that you have read Google's license and accept it |
 | `--json` | Print each step as a line of JSON, for a program that shows them |
 

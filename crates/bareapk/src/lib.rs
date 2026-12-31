@@ -38,6 +38,7 @@ mod selector;
 pub mod server;
 pub mod session;
 pub mod setup;
+mod vulkan;
 mod window;
 
 pub use app::{App, Element, Events};

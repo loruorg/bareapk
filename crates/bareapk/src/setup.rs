@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::{
     Result, Runtime,
     platform::{DEFAULT_API, Platform, failure},
-    prepare,
+    prepare, vulkan,
 };
 
 /// Google changes the list some times in a year, and a program asks more than once before a setup.
@@ -69,7 +69,7 @@ pub enum SetupEvent {
     Prepare,
     /// Apps can start.
     Finished {
-        /// Why apps start slower than they could.
+        /// Why apps start slower than they could, or why some do not run.
         #[serde(skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
@@ -107,6 +107,8 @@ pub struct Setup {
     pub packages: Vec<PathBuf>,
     /// Makes the files also when they are there.
     pub again: bool,
+    /// Also gets the Vulkan of Khronos for games, 5 MB from GitHub. Only a Mac needs it, and other systems get nothing.
+    pub vulkan: bool,
 }
 
 /// Why a setup is needed.
@@ -396,7 +398,16 @@ impl Runtime {
             return Err(cancelled());
         }
         let made = prepare::after_setup(self.program(), &platform.folder);
-        report(SetupEvent::Finished { warning: made.err().map(|failure| failure.message) });
+        // Only some games need it, so all other apps start without it.
+        let vulkan = match what.vulkan.then(|| self.install_vulkan(&mut |event| forward(event, 0, 0, report)))
+        {
+            Some(Err(bareapk_image::Error::Cancelled)) => return Err(cancelled()),
+            Some(Err(error)) => Some(vulkan::warning(&error)),
+            _ => None,
+        };
+        let warnings = [made.err().map(|failure| failure.message), vulkan];
+        let warnings: Vec<String> = warnings.into_iter().flatten().collect();
+        report(SetupEvent::Finished { warning: (!warnings.is_empty()).then(|| warnings.join("\n")) });
         Ok(platform)
     }
 

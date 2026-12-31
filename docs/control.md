@@ -134,7 +134,7 @@ Apps need the platform files of Android, which Google licenses. A program can as
 | `verify` | `done` and `total` in bytes |
 | `unpack` | `name`, `done`, `total`: the part of the package that is read |
 | `prepare` | |
-| `finished` | `warning`, when apps will start slower than they could |
+| `finished` | `warning`, when apps will start slower than they could, or when some apps will not run |
 
 `cancel_setup` stops it, also while it waits for the network. When the network stays away for more than a minute, `setup` fails. In both
 cases the next `setup` goes on with the download.
