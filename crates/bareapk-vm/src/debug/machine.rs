@@ -189,6 +189,7 @@ impl Session {
             kind::THREAD_START,
             kind::THREAD_END,
             kind::CLASS_PREPARE,
+            kind::CLASS_UNLOAD,
             kind::VM_END,
         ];
         if !known.contains(&request.kind) {

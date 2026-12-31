@@ -20,7 +20,9 @@ after the last such page is closed. It needs about 400 MB of memory while it run
 ## Your data
 
 BareAPK never opens your own browser profile. The pages of an app cannot see your logins, cookies or extensions. Their cookies and
-files are in the profile of the app, in the folder `web`. When you delete the profile, they are gone too.
+files are in the profile of the app, in the folder `web`. When you delete the profile, they are gone too. A snap may not use
+that folder, so with the Chromium snap of Ubuntu the files of pages are in `~/snap/chromium/common/bareapk`. BareAPK removes
+those of a deleted profile when the next app shows a page.
 
 Pages use the network settings of the app. With `--proxy` they go through the proxy, and without a network they load nothing.
 An app without the `INTERNET` permission gets no page from the network.
@@ -50,7 +52,13 @@ hint=Email
 
 ## Differences from a phone
 
-On Linux, pages have the fonts of Android. On macOS and Windows they have the fonts of the computer, so lines can end at other
-places.
+On Linux, pages have the fonts of Android. With the Chromium snap of Ubuntu, and on macOS and Windows, they have the fonts of
+the computer, so lines can end at other places.
 
 A page sees the version of the browser on your computer. On a phone it sees the version of its WebView.
+
+These parts of a `WebView` do less than on a phone:
+
+- `pauseTimers`: the timers of a page go on. In a page that is not on the screen, they run once in a second.
+- `LOAD_CACHE_ELSE_NETWORK` and `LOAD_CACHE_ONLY`: the browser uses its cache only as the server allows it.
+- `onReceivedClientCertRequest`: it is never called. A server that wants a certificate from the app gets none.

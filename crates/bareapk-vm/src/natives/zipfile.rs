@@ -9,7 +9,7 @@ use crate::object::Ref;
 use crate::{Env, Peer, Registry, Thrown};
 
 /// An opened archive. Its bytes are mapped, because an APK can have hundreds of megabytes.
-struct Zip {
+pub(super) struct Zip {
     os: Arc<Os>,
     fd: Fd,
     at: usize,
@@ -18,7 +18,7 @@ struct Zip {
 }
 
 impl Zip {
-    fn open(os: &Arc<Os>, path: &str) -> Result<Zip, Result<bareapk_os::Errno, ZipError>> {
+    pub fn open(os: &Arc<Os>, path: &str) -> Result<Zip, Result<bareapk_os::Errno, ZipError>> {
         let fd = os.open(path, O_RDONLY | O_CLOEXEC, 0).map_err(Ok)?;
         let mut zip = Zip { os: os.clone(), fd, at: 0, len: 0, directory: Directory::default() };
         zip.len = os.fstat(fd).map_err(Ok)?.size as usize;
@@ -31,6 +31,10 @@ impl Zip {
             zip.directory = Directory::read(zip.data()).map_err(Err)?;
         }
         Ok(zip)
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.directory.find(self.data(), name.as_bytes()).is_some()
     }
 
     fn data(&self) -> &[u8] {

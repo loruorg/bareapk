@@ -1,5 +1,7 @@
 //! `sun.nio.ch` for files, mapped memory, and `libcore.io.Memory`.
 
+use std::io::{IoSlice, IoSliceMut};
+
 use bareapk_os::{Errno, Os, abi::*};
 
 use crate::object::{JavaType, Ref, array_data};
@@ -92,32 +94,24 @@ fn dispatcher(reg: &mut Registry) {
             count(env, done, n as usize, false).map(|n| n as i32)
         },
     );
-    for (name, reading) in [("readv0", true), ("writev0", false)] {
-        c.method(name, "(Ljava/io/FileDescriptor;JI)J", move |env: &Env, fd: Ref, at: i64, n: i32| {
-            let fd = env.descriptor(fd)?;
-            let parts = vectors(at, n);
-            let wanted = parts.iter().map(|p| p.1).sum();
-            let done = env.blocking(|| {
-                let os = env.vm().os();
-                let mut total = 0;
-                for (at, len) in parts {
-                    // SAFETY: see `bytes`.
-                    let part = unsafe { bytes(at, len) };
-                    match if reading { os.read(fd, part) } else { os.write(fd, part) } {
-                        Ok(n) => total += n,
-                        // What is done already counts more than an error in a later part.
-                        Err(_) if total > 0 => break,
-                        Err(e) => return Err(e),
-                    }
-                    if total < len {
-                        break;
-                    }
-                }
-                Ok(total)
-            });
-            count(env, done, wanted, reading)
-        });
-    }
+    c.method("readv0", "(Ljava/io/FileDescriptor;JI)J", |env: &Env, fd: Ref, at: i64, n: i32| {
+        let fd = env.descriptor(fd)?;
+        // SAFETY: see `bytes`.
+        let part = |(at, len)| IoSliceMut::new(unsafe { bytes(at, len) });
+        let mut parts: Vec<IoSliceMut<'_>> = vectors(at, n).into_iter().map(part).collect();
+        let wanted = parts.iter().map(|p| p.len()).sum();
+        let done = env.blocking(|| env.vm().os().readv(fd, &mut parts));
+        count(env, done, wanted, true)
+    })
+    .method("writev0", "(Ljava/io/FileDescriptor;JI)J", |env: &Env, fd: Ref, at: i64, n: i32| {
+        let fd = env.descriptor(fd)?;
+        // SAFETY: see `bytes`.
+        let part = |(at, len)| IoSlice::new(unsafe { bytes(at, len) });
+        let parts: Vec<IoSlice<'_>> = vectors(at, n).into_iter().map(part).collect();
+        let wanted = parts.iter().map(|p| p.len()).sum();
+        let done = env.blocking(|| env.vm().os().writev(fd, &parts));
+        count(env, done, wanted, false)
+    });
     c.method("force0", "(Ljava/io/FileDescriptor;Z)I", |env: &Env, fd: Ref, metadata: bool| {
         let fd = env.descriptor(fd)?;
         env.blocking(|| env.vm().os().fsync(fd, !metadata)).map(|()| 0).map_err(|e| env.throw_io(e.message()))

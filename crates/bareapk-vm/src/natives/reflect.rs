@@ -59,6 +59,7 @@ pub(super) fn register(reg: &mut Registry) {
             fields(env, this, false)
         })
         .method("getPublicDeclaredFields", "()[Ljava/lang/reflect/Field;", |env: &Env, this: Ref| {
+            with_interfaces(env, this)?;
             fields(env, this, true)
         })
         .method(
@@ -86,7 +87,7 @@ pub(super) fn register(reg: &mut Registry) {
             |env: &Env, this: Ref, name: String| {
                 let found = env
                     .class_static(this)
-                    .find_field_by(&|f| f.access_flags() & access::PUBLIC != 0 && f.name() == name);
+                    .find_field_named(&name, &|f| f.access_flags() & access::PUBLIC != 0);
                 found.map_or(Ok(Ref::NULL), |f| env.field_object(f))
             },
         )
@@ -94,7 +95,7 @@ pub(super) fn register(reg: &mut Registry) {
             "getDeclaredMethodsUnchecked",
             "(Z)[Ljava/lang/reflect/Method;",
             |env: &Env, this: Ref, public: bool| {
-                let class = env.class_static(this);
+                let class = with_interfaces(env, this)?;
                 let wanted = class
                     .methods()
                     .iter()
@@ -123,8 +124,9 @@ pub(super) fn register(reg: &mut Registry) {
                 }
                 let name = bareapk_dex::mutf8::encode(env.text(name).units());
                 let params = parameter_names(env, params)?;
+                let class = with_interfaces(env, this)?;
                 let all = || {
-                    env.class_static(this)
+                    class
                         .methods()
                         .iter()
                         .filter(|m| !m.is_constructor() && m.name_bytes() == name && takes(m, &params))
@@ -214,8 +216,31 @@ pub(super) fn register(reg: &mut Registry) {
         .method("createMultiArray", "(Ljava/lang/Class;[I)Ljava/lang/Object;", multi_array);
 }
 
+/// The class, after its object has the list of all interfaces, each with an empty place behind it. Java code looks there for
+/// members that a class has from its interfaces. Few classes are asked for them.
+fn with_interfaces(env: &Env, this: Ref) -> Result<&'static Class, Thrown> {
+    let class = env.class_static(this);
+    if !class.rows().is_empty() && env.field::<Ref>(this, "ifTable")?.is_null() {
+        let list = env.ref_vec();
+        for row in class.rows() {
+            list.push(row.interface().object());
+            list.push(Ref::NULL);
+        }
+        env.set_field(this, "ifTable", list.to_array(env.find_class_static("java/lang/Object")?)?)?;
+    }
+    Ok(class)
+}
+
 fn is_init(m: &Method) -> bool {
     m.is_constructor() && !m.is_static()
+}
+
+/// The flags of a method, and `Modifier.DEFAULT` for one with code in an interface.
+fn flags_of(m: &Method) -> u32 {
+    const DEFAULT: u32 = 0x40_0000;
+    let is_default = m.class().is_interface()
+        && m.access & (access::PUBLIC | access::STATIC | access::ABSTRACT) == access::PUBLIC;
+    m.access_flags() | if is_default { DEFAULT } else { 0 }
 }
 
 fn can_make(class: &Class) -> bool {
@@ -262,11 +287,18 @@ fn class_for_name(env: &Env, name: String, init: bool, loader: Ref) -> Result<Re
     Ok(class.object())
 }
 
-fn primitive_class(env: &Env, name: String) -> Result<Ref, Thrown> {
+fn primitive_class(env: &Env, text: Ref) -> Result<Ref, Thrown> {
+    if text.is_null() {
+        return Err(env.throw_null(""));
+    }
+    let name = env.string(text)?;
     let found = b"VZBCSIJFD".iter().find(|l| crate::class::primitive_name(**l) == name);
     match found.and_then(|l| env.vm().primitive(*l)) {
         Some(c) => Ok(c.object()),
-        None => Err(env.throw("java/lang/ClassNotFoundException", &name)),
+        None => {
+            let e = env.new_object("java/lang/ClassNotFoundException", "(Ljava/lang/String;)V", (text,))?;
+            Err(env.throw_object(e))
+        }
     }
 }
 
@@ -342,7 +374,7 @@ impl Env {
         self.store_at(o, known.executable_class, class, Relaxed);
         self.store_at(o, known.executable_overridden, class, Relaxed);
         self.store_at(o, known.executable_method, i64::from(m.id), Relaxed);
-        self.store_at(o, known.executable_access, m.access_flags() as i32, Relaxed);
+        self.store_at(o, known.executable_access, flags_of(m) as i32, Relaxed);
         self.store_at(o, known.executable_index, m.index as i32, Relaxed);
         Ok(o)
     }
@@ -434,14 +466,21 @@ fn modifiers(flags: u32) -> &'static str {
     }
 }
 
-/// The rules of the language for the method that called reflection.
-fn check_access(env: &Env, owner: &Class, flags: u32, of: &Class) -> Result<(), Thrown> {
+/// The class that asks for something through a native of reflection.
+fn asking(env: &Env) -> Option<&'static Class> {
     // `Constructor.newInstance` is written in Java, and its caller is meant.
     let is_reflection = |m: &Method| m.class().name() == "java.lang.reflect.Constructor";
     let caller = env.caller(1).and_then(|m| if is_reflection(m) { env.caller(2) } else { Some(m) });
-    let Some(caller) = caller.map(Method::class_static) else { return Ok(()) };
+    caller.map(Method::class_static)
+}
+
+/// The rules of the language for the method that called reflection.
+fn check_access(env: &Env, owner: &Class, flags: u32, of: &Class) -> Result<(), Thrown> {
+    let Some(caller) = asking(env) else { return Ok(()) };
+    // Classes of one source file can use the private members of each other in code. Reflection does not know that.
+    let is_private = flags & access::PRIVATE != 0 && !std::ptr::eq(caller, owner);
     // The platform does not look at the class of a public member.
-    if caller.may_use(owner, flags) {
+    if !is_private && caller.may_use(owner, flags) {
         return Ok(());
     }
     let text = format!(
@@ -542,7 +581,7 @@ fn new_instance(env: &Env, this: Ref, args: Ref) -> Result<Ref, Thrown> {
         return Err(env.throw("java/lang/InstantiationException", &text));
     }
     if !env.is_accessible(this)? {
-        let hidden = env.caller(1).is_some_and(|c| !c.class().may_touch(class));
+        let hidden = asking(env).is_some_and(|c| !c.may_touch(class));
         check_access(env, class, if hidden { 0 } else { m.access }, class)?;
     }
     env.initialize(class)?;

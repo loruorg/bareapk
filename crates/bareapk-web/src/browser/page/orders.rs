@@ -6,9 +6,41 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::{events, values};
-use super::{Core, Document, Own};
+use super::super::trips::{Document, Own};
+use super::super::{events, requests};
+use super::{Core, State};
 use crate::page::*;
+
+const SCALE: &str = "visualViewport.scale";
+
+impl Core {
+    /// Loads the pictures that the settings allow only now. Apps let the words of a page come first in this way.
+    fn load_kept_back(&self) {
+        let urls: Vec<String> = {
+            let mut state = self.state.lock();
+            let State { settings, kept_back, .. } = &mut *state;
+            kept_back.extract_if(|url| !requests::keeps_back(settings, url)).collect()
+        };
+        if !urls.is_empty() {
+            self.ask_agent(format!("bareapk.loadPictures({})", json!(urls)), |_| {});
+        }
+    }
+
+    fn load_again(&self) {
+        let (place, entry) = {
+            let state = self.state.lock();
+            let entry = state.entries.get(state.current).map(|(id, _)| *id);
+            let form = entry.and_then(|id| state.forms.get(&id)).and_then(|form| form.body.clone());
+            (state.place.clone(), entry.map(|id| (id, form)))
+        };
+        if let Some((id, form)) = entry {
+            self.go_or_load(id, form.map_or(Own::Entry(id), |body| Own::Post { body }));
+        }
+        if let Some(place) = place {
+            place.send("Page.reload", json!({}));
+        }
+    }
+}
 
 impl Page for Core {
     fn engine(&self) -> EngineKind {
@@ -18,13 +50,10 @@ impl Page for Core {
     fn load(&self, load: Load) {
         self.need(move |me, place| match load {
             Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
-                place.send(
-                    "Runtime.evaluate",
-                    json!({ "expression": decode_percent(&url[11..]), "userGesture": true }),
-                );
+                me.run_script(place, decode_percent(&url[11..]), None);
             }
-            Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }),
-            Load::Post { url, body } => me.navigate(place, &url, Own::Post(body)),
+            Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }, None),
+            Load::Post { url, body } => me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None),
             Load::Data { body, mime, base, history } => {
                 let shown = history.unwrap_or_else(|| "about:blank".into());
                 me.load_data(place, Document { body: Arc::new(body), mime, shown }, base);
@@ -33,15 +62,21 @@ impl Page for Core {
     }
 
     fn reload(&self) {
-        self.need(|me, place| {
-            let entry = {
+        self.need(|me, _| {
+            let is_form = {
                 let state = me.state.lock();
-                state.entries.get(state.current).map(|(id, _)| *id)
+                state.entries.get(state.current).is_some_and(|(id, _)| state.forms.contains_key(id))
             };
-            if let Some(id) = entry {
-                me.state.lock().own = Some(Own::Entry(id));
+            if !is_form {
+                return me.load_again();
             }
-            place.send("Page.reload", json!({}));
+            let weak = me.me.clone();
+            let reply = Box::new(move |is_sent| {
+                if let Some(me) = weak.upgrade().filter(|_| is_sent) {
+                    me.when_there(|me, _| me.load_again());
+                }
+            });
+            me.client.ask(Question::Resubmit { reply });
         });
     }
 
@@ -91,6 +126,7 @@ impl Page for Core {
                 me.apply_settings(place);
                 me.apply_size(place);
                 me.install_scripts(place);
+                me.load_kept_back();
             });
         }
     }
@@ -150,19 +186,26 @@ impl Page for Core {
             let (x, y) = around.unwrap_or((size.width as f32 / 2.0, size.height as f32 / 2.0));
             let params = json!({ "x": x / density, "y": y / density, "scaleFactor": factor,
                 "relativeSpeed": 8000, "gestureSourceType": "touch" });
-            place.send("Input.synthesizePinchGesture", params);
+            let (weak, place) = (me.me.clone(), place.clone());
+            me.ask_agent(SCALE.into(), move |before| {
+                let next = place.clone();
+                place.ask("Input.synthesizePinchGesture", params, move |_| {
+                    let Some(me) = weak.upgrade() else { return };
+                    me.ask_agent(SCALE.into(), move |after| {
+                        let (Some(before), Some(after)) = (before.as_f64(), after.as_f64()) else { return };
+                        // A page that has just come takes no gesture yet.
+                        if (after - before).abs() < 0.001 {
+                            let scale = json!({ "pageScaleFactor": before * f64::from(factor) });
+                            next.send("Emulation.setPageScaleFactor", scale);
+                        }
+                    });
+                });
+            });
         });
     }
 
     fn evaluate(&self, script: String, reply: Option<Reply<String>>) {
-        self.need(move |_, place| {
-            let params = json!({ "expression": script, "returnByValue": true, "userGesture": true });
-            place.ask("Runtime.evaluate", params, move |outcome| {
-                let Some(reply) = reply else { return };
-                let value = outcome.ok().filter(|o| o["exceptionDetails"].is_null());
-                reply(value.map_or("null".into(), |o| values::as_result(&o["result"]["value"])));
-            });
-        });
+        self.need(move |me, place| me.run_script(place, script, reply));
     }
 
     fn add_object(&self, name: String, id: u64, methods: Vec<String>) {

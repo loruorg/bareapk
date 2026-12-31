@@ -2,11 +2,9 @@
 
 use std::sync::Mutex;
 
-use miniz_oxide::deflate::core::{
-    CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
-};
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
+use zlib_rs::{DeflateConfig, DeflateError, DeflateFlush, Status, Strategy};
 
 use super::nio::bytes;
 use crate::object::Ref;
@@ -34,7 +32,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("inflateBytes", "(J[BII)I", inflate);
     reg.class("java/util/zip/Deflater")
         .method("init", "(IIZ)J", |env: &Env, level: i32, strategy: i32, raw: bool| {
-            Peer::new(env, Mutex::new(Deflate::new(level, strategy, raw)))
+            if !(-1..=9).contains(&level) || !(0..=4).contains(&strategy) {
+                let error = env.new_object("java/lang/IllegalArgumentException", "()V", ());
+                return Err(error.map_or_else(|t| t, |e| env.throw_object(e)));
+            }
+            Ok(Peer::new(env, Mutex::new(Deflate::new(level, strategy, raw))))
         })
         .method("end", "(J)V", |env: &Env, raw: i64| {
             env.free_peer(raw);
@@ -44,9 +46,10 @@ pub(super) fn register(reg: &mut Registry) {
             *z = Deflate::new(z.level, z.strategy, z.raw);
         })
         .method("getAdler", "(J)I", |_: &Env, z: Peer<Mutex<Deflate>>| lock(&z).adler as i32)
-        .method("setDictionary", "(J[BII)V", |env: &Env, _: i64, _: Ref, _: i32, _: i32| {
-            env.vm().note_missing("java.util.zip.Deflater.setDictionary");
-            Err::<(), _>(env.throw("java/lang/UnsupportedOperationException", "Deflater.setDictionary"))
+        .method("setDictionary", "(J[BII)V", |env: &Env, z: Peer<Mutex<Deflate>>, b: Ref, at: i32, n: i32| {
+            let data = copy(env, b, at, n)?;
+            // The text is that of zlib for a stream that has begun.
+            lock(&z).set_dictionary(&data).map_err(|_| env.throw_argument("stream error"))
         })
         .method("deflateBytes", "(J[BIII)I", deflate);
 }
@@ -282,26 +285,85 @@ struct Deflate {
     level: i32,
     strategy: i32,
     raw: bool,
-    core: Box<CompressorOxide>,
+    core: zlib_rs::Deflate,
+    dictionary: Vec<u8>,
+    /// The checksum of the text so far, which a raw stream does not have.
     adler: u32,
-}
-
-fn flags_of(level: i32, strategy: i32, raw: bool) -> u32 {
-    // Java has -1 for the default, which is 6.
-    let level = if level < 0 { 6 } else { level };
-    create_comp_flags_from_zip_params(level, if raw { -15 } else { 15 }, strategy)
+    is_done: bool,
 }
 
 impl Deflate {
     fn new(level: i32, strategy: i32, raw: bool) -> Deflate {
-        Deflate {
-            level,
-            strategy,
-            raw,
-            core: Box::new(CompressorOxide::new(flags_of(level, strategy, raw))),
-            adler: 1,
-        }
+        let config = DeflateConfig {
+            // Java has -1 for the default too.
+            level: level.clamp(-1, 9),
+            strategy: Strategy::try_from(strategy).unwrap_or_default(),
+            window_bits: if raw { -15 } else { 15 },
+            ..DeflateConfig::default()
+        };
+        let core = zlib_rs::Deflate::new_with_config(config);
+        Deflate { level, strategy, raw, core, dictionary: Vec::new(), adler: 1, is_done: false }
     }
+
+    fn set_dictionary(&mut self, data: &[u8]) -> Result<(), DeflateError> {
+        let sum = self.core.set_dictionary(data)?;
+        self.dictionary = data.to_vec();
+        self.adler = if self.raw { 1 } else { sum };
+        Ok(())
+    }
+
+    /// Packs until the input or the room for the output is used up. Returns how much of both was used.
+    fn run(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        how: DeflateFlush,
+    ) -> Result<(usize, usize), DeflateError> {
+        if self.is_done {
+            return Ok((0, 0));
+        }
+        let before = (self.core.total_in(), self.core.total_out());
+        self.is_done = self.core.compress(input, out, how)? == Status::StreamEnd;
+        let used = (self.core.total_in() - before.0) as usize;
+        if !self.raw && used > 0 {
+            // With the first byte, the checksum of the dictionary gives way to that of the text.
+            let start = if before.0 == 0 { 1 } else { self.adler };
+            self.adler = adler32(start, &input[..used]);
+        }
+        Ok((used, (self.core.total_out() - before.1) as usize))
+    }
+
+    /// Takes other settings, after everything so far is packed with the old ones. False if the output has no room for that.
+    fn change(
+        &mut self,
+        level: i32,
+        strategy: i32,
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<Change, DeflateError> {
+        if (self.core.total_in(), self.core.total_out()) == (0, 0) {
+            let dictionary = std::mem::take(&mut self.dictionary);
+            *self = Deflate::new(level, strategy, self.raw);
+            if !dictionary.is_empty() {
+                self.set_dictionary(&dictionary)?;
+            }
+            return Ok(Change { used: 0, made: 0, is_done: true });
+        }
+        let (used, made) = self.run(input, out, DeflateFlush::PartialFlush)?;
+        let is_done = used == input.len() && made < out.len();
+        if is_done {
+            self.core.set_level(level.clamp(-1, 9))?;
+            // The strategy of a stream that has begun stays, which changes only the size of the result.
+            (self.level, self.strategy) = (level, strategy);
+        }
+        Ok(Change { used, made, is_done })
+    }
+}
+
+struct Change {
+    used: usize,
+    made: usize,
+    is_done: bool,
 }
 
 fn deflate(
@@ -315,39 +377,26 @@ fn deflate(
 ) -> Result<i32, Thrown> {
     let (input, start) = pending(env, this)?;
     let mut z = lock(&z);
-    if env.field::<bool>(this, "setParams")? {
-        (z.level, z.strategy) = (env.field(this, "level")?, env.field(this, "strategy")?);
-        env.set_field(this, "setParams", false)?;
-        if z.adler == 1 {
-            // Nothing was written yet, so a new start is the same as a change.
-            *z = Deflate::new(z.level, z.strategy, z.raw);
-        }
-        // A call that changes the settings does nothing else, as with zlib.
-        return Ok(0);
-    }
-    if z.core.prev_return_status() == TDEFLStatus::Done {
-        // The streams of Android ask once more after the end.
-        env.set_field(this, "finished", true)?;
-        return Ok(0);
-    }
-    let how = match flush {
-        _ if env.field::<bool>(this, "finish")? => TDEFLFlush::Finish,
-        2 => TDEFLFlush::Sync,
-        3 => TDEFLFlush::Full,
-        _ => TDEFLFlush::None,
-    };
     let mut out = vec![0; n.max(0) as usize];
-    let (status, used, made) = compress(&mut z.core, &input, &mut out, how);
-    if matches!(status, TDEFLStatus::BadParam | TDEFLStatus::PutBufFailed) {
-        let text =
-            format!("the compressor failed: {status:?}, {} bytes in, room for {}", input.len(), out.len());
-        return Err(env.throw("java/lang/InternalError", &text));
-    }
-    z.adler = adler32(z.adler, &input[..used]);
+    let failed = |e: DeflateError| env.throw("java/lang/InternalError", e.as_str());
+    let (used, made) = if env.field::<bool>(this, "setParams")? {
+        let (level, strategy) = (env.field(this, "level")?, env.field(this, "strategy")?);
+        let change = z.change(level, strategy, &input, &mut out).map_err(failed)?;
+        env.set_field(this, "setParams", !change.is_done)?;
+        (change.used, change.made)
+    } else {
+        let how = match flush {
+            _ if env.field::<bool>(this, "finish")? => DeflateFlush::Finish,
+            2 => DeflateFlush::SyncFlush,
+            3 => DeflateFlush::FullFlush,
+            _ => DeflateFlush::NoFlush,
+        };
+        z.run(&input, &mut out, how).map_err(failed)?
+    };
     env.array_range::<i8>(to, at, n)?.write(0, bytemuck::cast_slice(&out[..made]));
     env.set_field(this, "off", start + used as i32)?;
     env.set_field(this, "len", (input.len() - used) as i32)?;
-    if status == TDEFLStatus::Done {
+    if z.is_done {
         env.set_field(this, "finished", true)?;
     }
     Ok(made as i32)
@@ -378,11 +427,58 @@ mod tests {
             for text in [&b""[..], b"a", b"one"] {
                 let mut z = Deflate::new(-1, 0, raw);
                 let mut out = [0; 512];
-                let (status, _, made) = compress(&mut z.core, text, &mut out, TDEFLFlush::Finish);
-                assert_eq!(status, TDEFLStatus::Done);
+                let (used, made) = z.run(text, &mut out, DeflateFlush::Finish).unwrap();
+                assert!(z.is_done && used == text.len());
                 assert_eq!(unpack(&mut Inflate::new(raw), &out[..made], 100, 100), text);
             }
         }
+    }
+
+    #[test]
+    fn the_head_comes_with_the_first_byte() {
+        let (mut z, mut out) = (Deflate::new(-1, 0, false), [0; 100]);
+        assert_eq!(z.run(b"a", &mut out, DeflateFlush::NoFlush).unwrap(), (1, 2));
+        assert_eq!((&out[..2], z.adler), (&[0x78, 0x9c][..], 0x0062_0062));
+    }
+
+    #[test]
+    fn a_dictionary_is_named_by_its_sum() {
+        let words = b"the words that a text has";
+        let (mut z, mut out) = (Deflate::new(9, 0, false), [0; 200]);
+        z.set_dictionary(words).unwrap();
+        assert_eq!(z.adler, adler32(1, words));
+        // Other settings before the first byte change nothing about it.
+        assert!(z.change(5, 0, b"", &mut out).unwrap().is_done);
+        let (_, made) = z.run(b"a text has the words", &mut out, DeflateFlush::Finish).unwrap();
+        let mut back = Inflate::new(false);
+        let mut text = [0; 100];
+        let (used, _) = back.run(&out[..made], &mut text).unwrap();
+        assert_eq!(back.wanted_dictionary, Some(adler32(1, words)));
+        assert!(back.set_dictionary(words));
+        let (_, n) = back.run(&out[used..made], &mut text).unwrap();
+        assert_eq!(&text[..n], b"a text has the words");
+    }
+
+    #[test]
+    fn a_stream_can_change_its_level() {
+        let text: Vec<u8> = (0..60_000u32).map(|i| (i / 7 % 200) as u8).collect();
+        let (mut z, mut all) = (Deflate::new(1, 0, false), Vec::new());
+        let mut out = vec![0; 1000];
+        let mut at = 0;
+        while !z.is_done {
+            let part = &text[at..(at + 20_000).min(text.len())];
+            let (used, made) = if z.level == 1 && at > 0 {
+                let change = z.change(9, 0, part, &mut out).unwrap();
+                (change.used, change.made)
+            } else {
+                let how = if part.len() < 20_000 { DeflateFlush::Finish } else { DeflateFlush::NoFlush };
+                z.run(part, &mut out, how).unwrap()
+            };
+            at += used;
+            all.extend(&out[..made]);
+        }
+        assert_eq!(z.level, 9);
+        assert!(unpack(&mut Inflate::new(false), &all, 777, 5000) == text);
     }
 
     #[test]

@@ -11,9 +11,8 @@ use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
-use super::heap::{Bits, BlockState};
+use super::heap::BlockState;
 use super::mark::Marker;
-use super::space::BITS_LEN;
 use super::sys;
 use bareapk_dex::Live;
 use bareapk_os::abi::CLOCK_THREAD_CPUTIME_ID;
@@ -192,7 +191,7 @@ impl Vm {
 
     /// Marks what is alive without the help of an object of the heap. The classes of the image come first in the list, and
     /// their objects are in the image.
-    fn mark_roots(&self, m: &mut Marker<'_>, first_class: usize, env: &Env, others: &[&Env]) {
+    pub(super) fn mark_roots(&self, m: &mut Marker<'_>, first_class: usize, env: &Env, others: &[&Env]) {
         for class in &self.classes()[first_class..] {
             m.mark(class.object().offset());
         }
@@ -253,29 +252,6 @@ impl Vm {
         env.bump.reset();
         others.iter().for_each(|t| t.bump.reset());
         heap.sweep(full)
-    }
-
-    /// For tests: looks at all objects after each collection, and panics if one that code can reach has no mark.
-    pub fn check_collections(&self) {
-        self.checks_collections.store(true, Relaxed);
-    }
-
-    fn check_marks(&self, env: &Env, others: &[&Env]) {
-        // Pages that nobody touches cost nothing.
-        let mut table = vec![0u64; BITS_LEN as usize / 8];
-        let marks = Bits::at(table.as_mut_ptr());
-        let mut m = Marker::for_check(self, &marks);
-        m.scan_image();
-        self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
-        m.drain();
-        self.heap().each_object(|o| {
-            let is_marked = self.heap().is_old(o) || self.heap().state(o) == BlockState::Immortal;
-            assert!(
-                is_marked || !marks.get(o),
-                "a collection has lost a {} at {o:#x}",
-                self.class_at(o).name()
-            );
-        });
     }
 
     pub(crate) fn gc_count(&self) -> u64 {

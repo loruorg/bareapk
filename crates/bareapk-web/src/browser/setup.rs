@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::calls;
 use super::page::{Core, Place, WORLD};
 use crate::page::{Cache, Settings, Size};
 
@@ -13,6 +14,9 @@ const OBJECTS: &str = include_str!("objects.js");
 /// What pages see when the app did not turn their storage on.
 const NO_STORAGE: &str = "for (const name of ['localStorage', 'sessionStorage'])\
     Object.defineProperty(window, name, { get: () => null, enumerable: true, configurable: true })";
+
+/// A page loads an address for another program into a frame as a request to this one, followed by the address.
+pub(super) const LINKS: &str = "https://links.bareapk.invalid/";
 
 impl Core {
     pub(super) fn network_changed(&self) {
@@ -58,10 +62,21 @@ impl Core {
         let sizes = json!({ "standard": settings.font_size, "fixed": settings.fixed_font_size });
         place.send("Page.setFontSizes", json!({ "fontSizes": sizes }));
         place.send("Network.setCacheDisabled", json!({ "cacheDisabled": settings.cache == Cache::Never }));
+        // Browsers that do not know the order take the cookies of other sites.
+        let cookies = json!({ "enableThirdPartyCookieRestriction": !settings.third_party_cookies,
+            "disableThirdPartyCookieMetadata": true, "disableThirdPartyCookieHeuristics": true });
+        place.send("Network.setCookieControls", cookies);
         let is_offline = !settings.is_online || self.host.is_offline();
         let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
             "uploadThroughput": -1 });
-        place.send("Network.emulateNetworkConditions", network);
+        // The page only hears of it. Servers of the app itself are there without a network too. Older browsers have nothing
+        // but an order that also stops all requests.
+        let next = place.clone();
+        place.ask("Network.overrideNetworkState", network.clone(), move |outcome| {
+            if outcome.is_err() {
+                next.send("Network.emulateNetworkConditions", network);
+            }
+        });
         self.ask_agent(zoom_script(&settings), |_| {});
     }
 
@@ -104,8 +119,8 @@ impl Core {
             let objects: Vec<_> = state.objects.iter().map(|(n, (id, m))| json!([n, id, m])).collect();
             let listeners: Vec<_> = state.listeners.iter().map(|(n, (id, r))| json!([id, n, r])).collect();
             let has_objects = !objects.is_empty();
-            let config =
-                json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true });
+            let config = json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true,
+                    "calls": calls::ADDRESS, "links": LINKS });
             let mut new = vec![
                 json!({ "source": AGENT, "worldName": WORLD, "runImmediately": true }),
                 json!({ "source": format!("{}({config})", OBJECTS.trim_end()) }),

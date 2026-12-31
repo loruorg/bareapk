@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering::*;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::class::{Class, Method, flag};
+use crate::class::{Class, Method, flag, source_name};
 use crate::mem::mark::object_size;
 use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown};
@@ -218,7 +218,8 @@ pub(super) fn arraycopy(
         return Err(env.throw("java/lang/ArrayIndexOutOfBoundsException", &text));
     }
     if a.letter != b.letter {
-        let text = format!("Incompatible types: src={}, dst={}", a.name(), b.name());
+        let [a, b] = [a, b].map(|c| source_name(c.desc()));
+        let text = format!("Incompatible types: src={a}, dst={b}");
         return Err(env.throw("java/lang/ArrayStoreException", &text));
     }
     let shift = shift_of(a.letter);

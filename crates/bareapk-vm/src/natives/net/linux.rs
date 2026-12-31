@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use bareapk_os::Errno;
 use bareapk_os::abi::*;
-use bareapk_os::net::{Interface, SockAddr};
+use bareapk_os::net::{Interface, SockAddr, name_of, read_ip, write_ip};
 
 use super::{fill, from_java, to_java, with_port};
 use crate::object::Ref;
@@ -25,18 +25,20 @@ fn look_up(env: &Env, _: Ref, name: Ref, hints: Ref, _network: i32) -> Result<Re
     let name = env.string(name)?;
     let flags: i32 = env.field(hints, "ai_flags")?;
     let family: i32 = env.field(hints, "ai_family")?;
-    let found: Vec<IpAddr> = match name.parse::<IpAddr>() {
-        Ok(ip) => vec![ip],
-        Err(_) if flags & AI_NUMERICHOST != 0 => {
+    let found: Vec<(IpAddr, u32)> = match env.vm().os().numeric_address(&name) {
+        Some(one) => vec![one],
+        None if flags & AI_NUMERICHOST != 0 => {
             return Err(throw_gai(env, "android_getaddrinfo", EAI_NONAME));
         }
-        Err(_) => env
-            .blocking(|| env.vm().os().resolve(&name, family))
-            .map_err(|e| throw_gai(env, "android_getaddrinfo", e as i32))?,
+        None => {
+            let found = env.blocking(|| env.vm().os().resolve(&name, family));
+            let found = found.map_err(|e| throw_gai(env, "android_getaddrinfo", e as i32))?;
+            found.into_iter().map(|ip| (ip, 0)).collect()
+        }
     };
     let list = env.ref_vec();
-    for ip in found {
-        list.push(env.new_inet_address(ip, 0)?);
+    for (ip, scope) in found {
+        list.push(env.new_inet_address(ip, scope)?);
     }
     list.to_array(env.find_class("java/net/InetAddress")?)
 }
@@ -200,15 +202,22 @@ fn names(reg: &mut Registry) {
             "getnameinfo",
             "(Ljava/net/InetAddress;I)Ljava/lang/String;",
             |env: &Env, _: Ref, address: Ref, flags: i32| {
+                const NI_NUMERICHOST: i32 = 2;
                 const NI_NAMEREQD: i32 = 8;
                 let (ip, scope) = env.inet_address(address)?;
-                // The session has no reverse look-up, so a name is not known and the number is the answer.
+                if flags & NI_NUMERICHOST == 0
+                    && let Some(name) = name_of(ip)
+                {
+                    return Ok(name.to_owned());
+                }
+                // The session asks no server for a name, so the number is the answer.
                 if flags & NI_NAMEREQD != 0 {
                     return Err(throw_gai(env, "getnameinfo", EAI_NONAME));
                 }
                 let interface =
                     env.vm().os().interfaces().into_iter().find(|i| scope != 0 && i.index == scope);
-                Ok(interface.map_or(ip.to_string(), |i| format!("{ip}%{}", i.name)))
+                let ip = write_ip(ip);
+                Ok(interface.map_or_else(|| ip.clone(), |i| format!("{ip}%{}", i.name)))
             },
         )
         .method("gai_strerror", "(I)Ljava/lang/String;", |_: &Env, _: Ref, error: i32| match error {
@@ -226,8 +235,8 @@ fn names(reg: &mut Registry) {
         .method(
             "inet_pton",
             "(ILjava/lang/String;)Ljava/net/InetAddress;",
-            |env: &Env, _: Ref, family: i32, text: String| match text.parse::<IpAddr>() {
-                Ok(ip) if ip.is_ipv4() == (family == AF_INET) => env.new_inet_address(ip, 0),
+            |env: &Env, _: Ref, family: i32, text: String| match read_ip(&text) {
+                Some(ip) if ip.is_ipv4() == (family == AF_INET) => env.new_inet_address(ip, 0),
                 _ => Ok(Ref::NULL),
             },
         );

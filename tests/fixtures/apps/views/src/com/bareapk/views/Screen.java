@@ -33,6 +33,7 @@ public final class Screen extends Activity implements TextWatcher, AbsListView.O
         title.setText(getString(R.string.title, "Android"));
         EditText edit = findViewById(R.id.edit);
         edit.addTextChangedListener(this);
+        edit.setTag(Busy.all(1));
         findViewById(R.id.press).setOnClickListener(view -> {
             say("pressed with " + edit.getText());
             Toast.makeText(this, "Pressed", Toast.LENGTH_SHORT).show();

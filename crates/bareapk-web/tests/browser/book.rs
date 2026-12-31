@@ -30,6 +30,7 @@ pub struct Book {
     pub has_network: AtomicBool,
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
+    has_refused: AtomicBool,
 }
 
 impl Book {
@@ -81,9 +82,14 @@ impl Client for Book {
             }
             Event::Note(text) => format!("note {text}"),
             Event::Gone { crashed } => format!("gone {crashed}"),
+            Event::KeyDone { id, is_used } => format!("key {id} {is_used}"),
+            Event::LoginOffer { realm, account, arguments } => {
+                format!("offer {realm} {account:?} {arguments}")
+            }
+            Event::Certificate(der) => format!("secured {:?}", der.map(|der| der.len())),
             Event::Closed => "closed".into(),
             Event::Fullscreen(on) => format!("fullscreen {on}"),
-            Event::Progress(_) | Event::Scale(_) | Event::ContentSize { .. } => return,
+            Event::Progress(_) | Event::Scale(_) | Event::ZoomRange(..) | Event::ContentSize { .. } => return,
             Event::Icon(_) | Event::TouchIcon { .. } => return,
         });
     }
@@ -114,6 +120,12 @@ impl Client for Book {
                 self.write(format!("certificate {url} {problem:?} {}", der.len()));
                 reply(self.has_trust.load(Relaxed));
             }
+            // The first time no, and then yes.
+            Question::Resubmit { reply } => {
+                let is_sent = self.has_refused.swap(true, Relaxed);
+                self.write(format!("resubmit {is_sent}"));
+                reply(is_sent);
+            }
             _ => self.write("another question".into()),
         }
     }
@@ -136,6 +148,13 @@ impl Client for Book {
 
     fn call(&self, call: ObjectCall, reply: Reply<Result<ScriptValue, String>>) {
         self.write(format!("call {} {} {:?} {}", call.object, call.method, call.arguments, call.origin));
+        if call.method == "slow" {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                reply(Ok(ScriptValue::Undefined));
+            });
+            return;
+        }
         reply(match call.method.as_str() {
             "fail" => Err("no good".into()),
             "child" => Ok(ScriptValue::Object { id: 9, methods: vec!["name".into()] }),
@@ -165,10 +184,17 @@ pub struct Session {
 
 /// A page of 400 x 600 pixels at twice the density of a page.
 pub fn open(change: impl FnOnce(&mut Settings)) -> Option<Session> {
+    open_with(|_| {}, change)
+}
+
+pub fn open_with(prepare: impl FnOnce(&mut Options), change: impl FnOnce(&mut Settings)) -> Option<Session> {
     // A test that failed says nothing about the next one.
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let folder = tempfile::tempdir().unwrap();
-    let options = Options { folder: folder.path().join("browser"), density: 2.0, ..Options::default() };
+    let app = Some("com.test.app".into());
+    let mut options =
+        Options { folder: folder.path().join("browser"), density: 2.0, app, ..Options::default() };
+    prepare(&mut options);
     let host = Host::new(options, Arc::new(Jar::open(None)));
     if host.program().is_none() {
         eprintln!("skipped: this computer has no browser");
@@ -228,6 +254,22 @@ impl Session {
         let finger = Finger { id: 0, x, y, pressure: 1.0 };
         self.page.input(Input::Touch { action: TouchAction::Down, fingers: vec![finger] });
         self.page.input(Input::Touch { action: TouchAction::Up, fingers: vec![] });
+    }
+
+    /// Waits until the picture of the page has a colour at a place.
+    pub fn until_colour(&self, x: u32, y: u32, wanted: u32) {
+        let end = Instant::now() + PATIENCE;
+        let mut last = None;
+        while Instant::now() < end {
+            if let Picture::Pixels { bitmap, .. } = self.page.picture() {
+                last = bitmap.pixel(x, y).map(|color| (color.to_argb(), bitmap.width(), bitmap.height()));
+                if last == Some((wanted, 800, 1200)) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the picture has {last:x?} and not {wanted:x}");
     }
 
     /// Waits until a script gives a result.
