@@ -14,6 +14,7 @@ mod report;
 mod screen;
 mod script;
 mod server;
+mod stops;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -145,6 +146,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     if let Some(time) = options.long {
         return run_long(&options, &program, &out, &scripts, time);
     }
+    stops::watch();
     // Scripts with servers need it.
     let authority = Authority::new()?;
     let platform = out.join("platform");
@@ -313,7 +315,7 @@ impl Work<'_> {
                 Err(why) => (Some(why), Vec::new()),
             };
             row.missing = report::missing(&events);
-            row.failure = failure.or_else(|| report::exception(&events, &script.allowed));
+            row.failure = failure.or_else(|| report::exception(&events, &script.allowed, &stops::known()));
             row.used = rest.join().unwrap_or_default();
         });
         row
