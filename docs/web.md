@@ -66,4 +66,6 @@ These parts of a `WebView` do less than on a phone:
 - `LOAD_CACHE_ELSE_NETWORK` and `LOAD_CACHE_ONLY`: the browser uses its cache only as the server allows it.
 - WebRTC: calls work only over a TURN server with TCP. Direct packets would go around the proxy of the app, and a page could read
   the addresses of your computer.
+- Links to other programs, such as `mailto:`: on macOS and Windows, a script in a page without an address (`loadData`) can open the
+  mail program of your computer, and then the page takes no taps until it is loaded again. Links that a person taps go to the app.
 - `onReceivedClientCertRequest`: it is never called. A server that wants a certificate from the app gets none.
