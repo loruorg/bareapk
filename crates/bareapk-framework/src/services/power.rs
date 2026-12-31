@@ -127,6 +127,8 @@ pub(super) fn ui_mode(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .service(context.session.clone())
         .method("getCurrentModeType", |_: &S, _: &Env| 1)
         .method("getNightMode", night)
+        // `MODE_NIGHT_CUSTOM_TYPE_UNKNOWN`: the theme follows no plan.
+        .method("getNightModeCustomType", |_: &S, _: &Env| -1)
         .method("setApplicationNightMode", own)
         .method("getContrast", |_: &S, _: &Env| 0.0f32)
         .method("addCallback", |_: &S, _: &Env| {})

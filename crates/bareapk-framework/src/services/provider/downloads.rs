@@ -1,6 +1,8 @@
 //! `DownloadManager`: files that the system fetches for an app. The app writes a row, a thread fills the file, and the row
 //! and a broadcast tell how it went.
 
+mod place;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +52,9 @@ CREATE VIEW IF NOT EXISTS downloads AS SELECT *, _data AS local_filename, mimety
     lastmod AS last_modified_timestamp, current_bytes AS bytes_so_far, 'placeholder' AS local_uri, 'placeholder' AS reason
     FROM rows;
 ";
+
+/// `Downloads.Impl.DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD`: the app has fetched the file itself.
+const OF_APP: i64 = 6;
 
 /// Columns that a request may set.
 const WANTED: [&str; 17] = [
@@ -284,6 +289,28 @@ impl Downloads {
     }
 }
 
+impl Downloads {
+    /// Refuses a file that the app may not name.
+    fn check_place(&self, env: &Env, values: &[(String, Value)]) -> Result<(), Thrown> {
+        let kind = values.iter().find(|(name, _)| name == "destination").map(|(_, value)| value.to_int());
+        let path = match kind {
+            Some(TO_FILE) => {
+                let hint = text_of(values, "hint").unwrap_or_default();
+                let Some(path) = hint.strip_prefix("file://") else {
+                    return Err(env.throw_argument(&format!("Not a file URI: {hint}")));
+                };
+                super::decode(path)
+            }
+            Some(OF_APP) => text_of(values, "_data").unwrap_or_default(),
+            _ => return Ok(()),
+        };
+        if place::may_use(&self.0.session.app, &path) {
+            return Ok(());
+        }
+        Err(env.throw("java/lang/SecurityException", &format!("Unsupported path {path}")))
+    }
+}
+
 impl Provider for Downloads {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         let (condition, values) = Self::condition(uri, query);
@@ -298,6 +325,7 @@ impl Provider for Downloads {
 
     fn insert(&self, env: &Env, _uri: &Uri, values: Ref) -> Result<Ref, Thrown> {
         let values = values_of(env, values)?;
+        self.check_place(env, &values)?;
         let known: Vec<&(String, Value)> =
             values.iter().filter(|(n, _)| WANTED.contains(&n.as_str())).collect();
         let mut names: Vec<&str> = known.iter().map(|(n, _)| n.as_str()).collect();
@@ -396,9 +424,12 @@ impl Provider for Downloads {
                     let key = env.new_string("dir_type")?;
                     java::string(env, env.call(extras, "getString", types, (key,))?)?.or(argument)
                 };
-                let path = format!("{STORAGE}/{}", folder.unwrap_or_else(|| "Download".into()));
+                let folder = folder.unwrap_or_default();
+                if !place::PUBLIC.contains(&folder.as_str()) {
+                    return Err(env.throw_state(&format!("Not one of standard directories: {folder}")));
+                }
                 // A folder that exists is fine.
-                let _ = env.vm().os().mkdirat(AT_FDCWD, &path, 0o770);
+                let _ = env.vm().os().mkdirat(AT_FDCWD, &format!("{STORAGE}/{folder}"), 0o770);
             }
             "mediastore_downloads_deleted" | "revoke_mediastore_uri_perms" => {}
             _ => env.vm().note_missing(&format!("downloads provider, method {method}")),

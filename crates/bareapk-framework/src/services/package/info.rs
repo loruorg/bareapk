@@ -348,6 +348,10 @@ pub(crate) fn component_in(
     env.set_field(out, "enabled", app.is_enabled(c))?;
     env.set_field(out, "exported", c.exported)?;
     env.set_field(out, "descriptionRes", a.resource(attr::DESCRIPTION) as i32)?;
+    if let Some(tags) = a.name(attr::ATTRIBUTION_TAGS) {
+        let tags: Vec<&str> = tags.split('|').collect();
+        java::set_known(env, out, "attributionTags", env.new_string_array(&tags)?)?;
+    }
     env.set_field(out, "directBootAware", a.bool(attr::DIRECT_BOOT_AWARE).unwrap_or(false))?;
     match c.kind {
         ComponentKind::Activity | ComponentKind::Receiver => activity(env, m, c, out)?,

@@ -462,7 +462,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isIntentSenderAnActivity", |_: &M, env: &Env, sender: Ref| {
             senders(env).is_activity(env, sender)
         })
-        .method("registerIntentSenderCancelListenerEx", |_: &M, _: &Env| true)
+        .method("registerIntentSenderCancelListenerEx", |_: &M, env: &Env, sender: Ref, end: Ref| {
+            senders(env).watch(env, sender, end)
+        })
+        .method("unregisterIntentSenderCancelListener", |_: &M, env: &Env, sender: Ref, end: Ref| {
+            senders(env).unwatch(env, sender, end)
+        })
         .method("getMemoryTrimLevel", |_: &M, _: &Env| 0)
         .method("isBackgroundRestricted", |_: &M, _: &Env| false)
         .method("setRenderThread", |_: &M, _: &Env| {})
