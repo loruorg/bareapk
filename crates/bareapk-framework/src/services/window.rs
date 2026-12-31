@@ -11,7 +11,7 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
-use super::{Context, accessibility, effects};
+use super::{Context, accessibility, alarm, effects};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -134,6 +134,9 @@ pub(crate) struct Windows {
     list: Mutex<Vec<Window>>,
     /// Tokens of activities that are being made again. Their windows hear of changes of the device after that.
     held: Mutex<Vec<Arc<Global>>>,
+    /// The last pictures of such activities, whose windows are gone, with their tokens. They stay on the screen until the
+    /// new windows have drawn.
+    last: Mutex<Vec<(Arc<Global>, Arc<Layer>)>>,
     /// The activity whose windows get the keys.
     front: Mutex<Front>,
     /// Nothing of the app is in front any more.
@@ -159,6 +162,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             session: crate::session::session(env),
             list: Mutex::default(),
             held: Mutex::default(),
+            last: Mutex::default(),
             front: Mutex::default(),
             left: AtomicBool::new(false),
             away: AtomicBool::new(false),
@@ -353,7 +357,12 @@ impl Windows {
         let state = self.session.device.state();
         fill_insets(env, &state, types, insets)?;
         if !config.is_null() {
-            let current = self.report_config(env, window)?;
+            // A window that goes keeps what it was told last. Its activity hears of changes when it comes back.
+            let known = if visible { None } else { self.with(env, window, |w| w.config.clone()) };
+            let current = match known {
+                Some(known) => known.get(env),
+                None => self.report_config(env, window)?,
+            };
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
             env.call::<()>(config, "setConfiguration", text, (current, current))?;
         }
@@ -414,10 +423,9 @@ impl Windows {
         Ok(config)
     }
 
-    /// An activity is about to be made again. The answer says if it has a window now.
-    pub fn hold(&self, env: &Env, token: Ref) -> bool {
+    /// An activity is about to be made again. Its old window goes before that, and its picture stays for the time between.
+    pub fn hold(&self, env: &Env, token: Ref) {
         self.held.lock().push(Arc::new(env.global(token)));
-        self.list.lock().iter().any(|w| w.token.get(env) == token)
     }
 
     /// An activity was made again. Its windows hear what they missed.
@@ -430,6 +438,11 @@ impl Windows {
     /// tokens, hear it when they come back.
     pub fn device_changed(&self, env: &Env, hidden: &[Arc<Global>]) -> Result<(), Thrown> {
         self.tell_change(env, |token| hidden.iter().all(|h| h.get(env) != token))
+    }
+
+    /// If an activity has a picture on the screen.
+    pub fn shows(&self, env: &Env, token: Ref) -> bool {
+        self.list.lock().iter().any(|w| w.owner.get(env) == token && w.visible && w.is_drawn)
     }
 
     /// Tells the windows of one activity what they missed.
@@ -493,10 +506,10 @@ impl Windows {
         let (shown, awake) = {
             let list = self.list.lock();
             let visible = || list.iter().filter(|w| w.visible);
-            (
-                visible().map(show).chain(shadow).collect(),
-                visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0),
-            )
+            let last = self.last.lock();
+            let last = last.iter().map(|(_, layer)| Shown { layer: layer.clone(), dim: 0.0 });
+            let shown = last.chain(visible().map(show)).chain(shadow).collect();
+            (shown, visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0))
         };
         let screen = screen::of(env.vm());
         screen.bars.set_look(self.look());
@@ -529,10 +542,13 @@ impl Windows {
             }
             window_infos::changed(env);
         }
-        match activity {
-            Some(token) if is_first => super::activity::stack(env).entered(env, token),
-            _ => Ok(()),
+        let Some(token) = activity else { return Ok(()) };
+        self.forget_last(env, Some(token));
+        let stack = super::activity::stack(env);
+        if is_first {
+            stack.entered(env, token)?;
         }
+        stack.drawn(env, token)
     }
 
     /// The windows that a person sees, the highest first. One without transparent parts that fills the screen hides all
@@ -581,9 +597,38 @@ impl Windows {
         look
     }
 
-    fn remove(&self, env: &Env, window: Ref) {
-        self.list.lock().retain(|w| w.object.get(env) != window);
+    fn remove(self: &Arc<Self>, env: &Env, window: Ref) {
+        /// So long a picture stays when the activity draws nothing more.
+        const FROZEN_MS: i64 = 2000;
+        let gone = {
+            let mut list = self.list.lock();
+            let at = list.iter().position(|w| w.object.get(env) == window);
+            at.map(|at| list.remove(at))
+        };
+        let last =
+            gone.filter(|w| w.kind == BASE && w.visible && w.is_drawn && self.is_held(env, w.token.get(env)));
+        if let Some(w) = last {
+            self.last.lock().push((w.owner, w.layer));
+            let own = self.clone();
+            alarm::after(env, FROZEN_MS, move |env| {
+                own.forget_last(env, None);
+                Ok(())
+            });
+        }
         self.changed(env);
+    }
+
+    /// Takes the last picture of an activity from the screen, or of all.
+    fn forget_last(&self, env: &Env, token: Option<Ref>) {
+        let is_less = {
+            let mut last = self.last.lock();
+            let before = last.len();
+            last.retain(|(of, _)| token.is_some_and(|token| of.get(env) != token));
+            last.len() < before
+        };
+        if is_less {
+            self.changed(env);
+        }
     }
 
     /// `IWindowId`, by which the app tells windows apart.

@@ -14,6 +14,8 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.content.pm.PackageManager;
+import android.content.pm.verify.domain.DomainVerificationManager;
+import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -63,10 +65,12 @@ public class Screens extends Activity {
         try {
             log("packages " + Device.packages(this));
             log("permissions " + Device.permissions(this));
-            log("links " + Device.links(this));
+            log("browser " + Device.links(this));
         } catch (PackageManager.NameNotFoundException e) {
             log("not found " + e.getMessage());
         }
+        links(getPackageName());
+        links("com.example.nobody");
     }
 
     // An app without the permission for settings may only read them.
@@ -76,6 +80,17 @@ public class Screens extends Activity {
             return "written";
         } catch (SecurityException e) {
             return "refused";
+        }
+    }
+
+    /** The web addresses that an app wants to open. */
+    private void links(String name) {
+        try {
+            DomainVerificationUserState links =
+                    getSystemService(DomainVerificationManager.class).getDomainVerificationUserState(name);
+            log("links " + links.isLinkHandlingAllowed() + " " + links.getHostToStateMap());
+        } catch (PackageManager.NameNotFoundException e) {
+            log("no links of " + e.getMessage());
         }
     }
 
@@ -188,7 +203,7 @@ public class Screens extends Activity {
             } else if (request == 3) {
                 Uri folder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 Uri made = DocumentsContract.createDocument(resolver, folder, "text/plain", "in tree");
-                log("made " + DocumentsContract.getDocumentId(made));
+                log("made " + DocumentsContract.getDocumentId(made) + " " + DocumentsContract.isDocumentUri(this, made));
                 Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 try (Cursor rows = resolver.query(children, new String[] {"_display_name"}, null, null, null)) {
                     String[] names = new String[rows.getCount()];

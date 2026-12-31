@@ -12,9 +12,9 @@ const NETWORK: i32 = 100;
 /// `ConnectivityManager.TYPE_WIFI` and `NetworkCapabilities.TRANSPORT_WIFI`.
 const TYPE_WIFI: i32 = 1;
 const TRANSPORT_WIFI: i32 = 1;
-/// Not metered, internet, not restricted, trusted, no VPN, validated, no portal, not roaming, foreground, not congested,
-/// not suspended.
-const CAPABILITIES: [i32; 11] = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
+/// Not metered, internet, not restricted, trusted, no VPN, validated, not roaming, foreground, not congested, not suspended,
+/// not managed by a carrier. Each request asks for the last one by itself. 17 is left out: it says that a login page waits.
+const CAPABILITIES: [i32; 11] = [11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 28];
 /// Messages of `ConnectivityManager.NetworkCallback`.
 const AVAILABLE: i32 = 2;
 const LOST: i32 = 4;

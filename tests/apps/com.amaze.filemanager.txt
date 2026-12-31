@@ -1,0 +1,133 @@
+# Shows, copies and packs files.
+apk com.amaze.filemanager_127.apk
+sha256 f1a3e09ac929d5818c24a4096b955422e99a91f066c65a9f22026234471bfb6a
+
+file garden/roses.txt
+| Red ones came first.
+file garden/tulips.txt
+| Two hundred bulbs.
+
+> start
+> tap text=Computer
+> tap text=garden
+> wait_for text=roses.txt
+> picture files
+
+# A text file opens in the reader of the app.
+> tap text=roses.txt
+> wait_for text=Text Reader
+> tap text=Just Once
+> wait_for text~=Red ones came first.
+> picture reader
+> press_key back
+
+# Copy a file, into a new folder.
+> tap desc=Properties & nth=1
+> tap text=Copy
+> tap id=sd_main_fab
+> tap desc=Folder
+> type_text {"selector":"class=EditText","text":"beds"}
+> tap text=CREATE
+> tap text=beds
+> wait_for text=No Files
+> tap text=PASTE
+> wait_for text=roses.txt
+> picture copied
+> shell cat /sdcard/Computer/garden/beds/roses.txt
+< Red ones came first.
+
+# Rename, pack and unpack.
+> tap desc=Properties & nth=1
+> tap text=Rename
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"red.txt"}
+> picture rename
+> tap text=SAVE
+> wait_for text=red.txt
+> tap desc=Properties & nth=1
+> tap text=Compress
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"red.zip"}
+> tap text=CREATE
+> wait_for text=red.zip
+> tap text=red.txt & nth=1
+> tap text=Just Once
+> wait_for text~=Red ones came first.
+> press_key back
+
+# Delete.
+> tap desc=Properties & nth=1
+> tap text=Delete
+> picture delete
+> tap text=DELETE
+> gone text=red.txt
+> wait_for text=red.zip
+> shell ls /sdcard/Computer/garden/beds
+~ red.txt
+
+# The pack has the file.
+> tap text=red.zip
+> tap text=Just Once
+> wait_for text=red.txt
+> picture zip
+# The app closes its window when the pack was the last thing that it opened.
+> press_key back
+> ended
+
+# The app remembers its folder.
+> start
+> wait_for text=red.zip
+> gone text=red.txt
+> tap_at {"x":70,"y":110}
+> wait_for text=Quick access
+> picture drawer
+> tap text=Documents
+> wait_for text=roses.txt
+> picture documents
+> tap_at {"x":70,"y":110}
+> scroll_to text=Settings
+> tap text=Settings
+> tap text=Appearance
+> tap text=Theme
+> wait_for text=Daytime
+> picture theme
+> tap text=Material Dark
+> wait_for text=Appearance
+> picture night
+> tap text=Theme
+> tap text~=follow system
+> wait_for text=Appearance
+> press_key back
+> tap text=Interface
+> tap text=Show Hidden Files and Folders
+> press_key back
+> wait_for text=Behavior
+> press_key back
+> wait_for text=Computer
+
+# Search, and a hidden file.
+> shell touch /sdcard/Computer/.secret.txt
+> tap desc=Search
+> type_text {"selector":"class=EditText","text":"tulip\n"}
+> wait_for text=Results
+> tap text=Try Indexed Search!
+> wait_for text=tulips.txt
+> picture search
+> press_key back
+> tap text=Computer
+> wait_for text=.secret.txt
+
+> rotate landscape
+> wait_for text=.secret.txt
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=.secret.txt
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=.secret.txt
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=.secret.txt
+> picture large

@@ -2,6 +2,7 @@
 //!
 //! The device has the platform, called `android`, the app of the session, and what tools installed beside it.
 
+pub(crate) mod domains;
 mod enabled;
 pub(crate) mod info;
 pub(crate) mod installer;
@@ -63,6 +64,7 @@ pub(crate) fn has_feature(name: &str) -> bool {
 /// OpenGL ES 3.2.
 const GL_ES: i32 = 0x3_0002;
 
+const DOCUMENTS_PROVIDER: &str = "android.content.action.DOCUMENTS_PROVIDER";
 const MAIN: &str = "android.intent.action.MAIN";
 const LAUNCHER: &str = "android.intent.category.LAUNCHER";
 
@@ -253,6 +255,16 @@ impl Packages {
                 let screen = resolve_info(env, activity)?;
                 env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (screen,)).map(drop)
             })?;
+        }
+        // `DocumentsContract.isDocumentUri` looks here for the authority of an address.
+        if kind == ComponentKind::Provider
+            && java::text_field(env, intent, "mAction")?.as_deref() == Some(DOCUMENTS_PROVIDER)
+            && java::text_field(env, intent, "mPackage")?.is_none()
+            && let Some(info) = super::provider::system_info(env, super::provider::DOCUMENTS)?
+        {
+            let found = env.new_object("android/content/pm/ResolveInfo", "()V", ())?;
+            env.set_field(found, "providerInfo", info)?;
+            env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (found,))?;
         }
         java::slice(env, list)
     }

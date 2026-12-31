@@ -48,6 +48,10 @@ Host: text äbcd
 > {"request":"keyboard","down":true,"code":66}
 Host: action 3 for äbcd
 > {"request":"keyboard","down":false,"code":66}
+> {"request":"text","text":"e\nf"}
+Host: text äbcde
+Host: action 3 for äbcde
+Host: text äbcdef
 > {"request":"focus","focused":false}
 Host: focus false
 > {"request":"focus","focused":true}

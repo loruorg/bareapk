@@ -6,7 +6,9 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_os::Os;
+use bareapk_os::{Actor, Errno, Fd, Os};
+
+use crate::Stopper;
 
 /// The app of the device, as the package manager knows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,6 +136,23 @@ pub enum Report {
     },
 }
 
+/// A program with machine code that a command starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Executable {
+    /// Its path on the device.
+    pub path: String,
+    /// The name that it sees as its own, and its arguments.
+    pub arguments: Vec<String>,
+    /// Names and values of its variables.
+    pub environment: Vec<(String, String)>,
+    /// Its folder.
+    pub folder: String,
+    /// Open files of the device for its input, output and errors.
+    pub files: [Fd; 3],
+    /// Its user. `None` is that of the app.
+    pub user: Option<Actor>,
+}
+
 /// The device around a shell.
 pub trait Device: Send + Sync {
     /// Its kernel, with files, properties and clocks.
@@ -194,6 +213,12 @@ pub trait Device: Send + Sync {
 
     /// Forgets the log.
     fn clear_logs(&self);
+
+    /// Runs a program with machine code to its end and gives its exit code. `stopper` can end it earlier.
+    fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno>;
+
+    /// Writes into the log what all threads of the app do, for `kill -3`.
+    fn log_stacks(&self);
 
     /// If the screen stays as the device is held, whatever activities ask for.
     fn ignores_orientation(&self) -> bool {
