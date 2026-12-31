@@ -162,6 +162,14 @@ impl Shared {
     }
 }
 
+/// Runs `f`, which runs guest code, while the data of a thread goes at its end.
+pub fn at_thread_end<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    return direct::with_signal_stack(f);
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    f()
+}
+
 /// The part of the engine that belongs to one thread.
 pub enum Engine {
     Translated(Box<a64::Engine>),

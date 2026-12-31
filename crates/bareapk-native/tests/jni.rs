@@ -170,6 +170,33 @@ fn variables_of_java_code_reach_the_c_library() {
     run().unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
 }
 
+/// Threads of a pool end long after their last call. Their guest stacks are packed by then, and the C library still runs on them.
+#[test]
+fn a_thread_ends_after_a_long_rest() {
+    for abi in [Abi::X86_64, Abi::Arm64] {
+        let Some(Started { env, jni, .. }) = start(abi, false) else { return };
+        let library = format!("{APP}/libjnifixture.so");
+        let loader = new_loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        let getenv = jni.symbol(&env, &library, loader, "getenv").expect("the C library has it");
+        let (vm, own) = (env.vm().clone(), jni.clone());
+        let (called, wait_for_call) = std::sync::mpsc::channel();
+        let (end, wait_for_end) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let env = vm.attach("pool", true).unwrap();
+            let name = own.process().unwrap().lend_text("ANDROID_ROOT").unwrap();
+            let at = own.call(&env, getenv, |_| vec![name.address()]);
+            called.send(at.is_ok_and(|at| at != 0)).unwrap();
+            // The thread waits for work that never comes.
+            let _ = wait_for_end.recv();
+        });
+        assert!(wait_for_call.recv().unwrap());
+        let packed = env.blocking(|| env.vm().os().memory().pack());
+        assert!(packed.is_some() || !cfg!(target_os = "linux"));
+        drop(end);
+        env.blocking(|| thread.join()).unwrap();
+    }
+}
+
 /// The cost of calls: `cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
