@@ -63,6 +63,8 @@ These things do not work:
 
 [Compatibility](https://bareapk.com/compatibility) lists the tested apps by name and the state of each system.
 
+BareAPK is no sandbox: native code of an app runs with the rights of your user. Open only apps that you trust. [SECURITY.md](SECURITY.md) says more.
+
 ## Build it
 
 ```sh
