@@ -32,7 +32,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 ## JavaScript
 
 ```js
-import { Runtime } from "bareapk";
+import { Runtime } from "@bareapk/bareapk";
 
 const runtime = new Runtime();
 const app = await runtime.start("notes.apk", { profile: "work" });
