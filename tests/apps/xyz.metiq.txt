@@ -1,0 +1,54 @@
+# Noise and sounds of nature for work and sleep.
+apk xyz.metiq_39.apk
+sha256 91cb498d18c1cacc49eb2e55a35bb9973fffd1219c5716811ee6d7a089b4d0e1
+restless
+
+> start
+> tap desc=Pink
+> wait_for desc=Timer
+> picture pink
+> tap desc=Timer
+> tap text=15m
+> wait_for text=Stop timer
+> picture counts
+> press_key back
+> gone text=Stop timer
+> tap desc=Binaurals
+> tap desc~=Delta
+> wait {"ms":800}
+> picture binaurals
+> press_key back
+> gone desc~=Deep sleep
+> tap text=Ambient
+> tap text=Cozy cabin
+> wait_for desc=Rain & checked=true
+> picture cozy
+
+> tap text=Settings
+> wait_for text=Appearance
+> tap text=System
+> tap text=Dark
+> gone text=Light
+> picture settings
+> tap text=Ambient
+> wait_for desc=Rain
+> picture dark
+> rotate landscape
+> wait_for desc=Rain
+> wait {"ms":1200}
+> picture landscape
+> rotate portrait
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Rain
+> wait {"ms":1200}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Rain
+> wait {"ms":1200}
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+
+> stop
+> start
+> tap text=Settings
+> wait_for text=Dark
