@@ -310,6 +310,7 @@ impl AppBuilder {
     ///
     /// The first starts leave files for the next ones, which the profiles of an app share. This runs the app up to three times
     /// for some seconds, without a window and a network, in profiles that are gone afterwards. The APK must stay where it is.
+    /// On Windows it does nothing yet.
     pub fn prepare(&self) -> Result<()> {
         crate::prepare::run_before_first_start(&self.runtime.program, self.options()?)
     }

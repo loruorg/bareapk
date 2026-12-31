@@ -157,4 +157,5 @@ bareapk prepare chat.apk
 ```
 
 In Rust this is `runtime.app("chat.apk").prepare()`. It runs the app up to three times for some seconds, without a window and a
-network, in profiles that it deletes afterwards. Leave the APK where it is: a copy at another place counts as another app.
+network, in profiles that it deletes afterwards. Leave the APK where it is: a copy at another place counts as another app. On
+Windows it does nothing yet.

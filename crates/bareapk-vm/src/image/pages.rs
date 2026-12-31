@@ -128,15 +128,31 @@ impl List {
 
     /// Brings the pages that lie in these parts of the range.
     pub fn bring(&self, space: &Space, areas: &[Area]) {
-        // A read brings the pages around along. To copy one of them afterwards would interrupt each thread of the process, so
-        // the pages that the session writes to come first.
-        for is_own in [true, false] {
-            let runs = areas.iter().flat_map(|area| within(&self.of_range, pages_of(area)));
-            for run in runs.filter(|run| run.is_own == is_own) {
-                // SAFETY: the areas are mapped as long as `space` lives.
-                unsafe { bring(space.at(0), run) }
+        /// The main thread needs the pages soon, and it needs a processor too.
+        const THREADS: usize = 3;
+        /// Not worth another thread.
+        const FEW: usize = 64;
+        let runs = areas.iter().flat_map(|area| within(&self.of_range, pages_of(area)));
+        let (own, others): (Vec<Run>, Vec<Run>) = runs.partition(|run| run.is_own);
+        let work = |n: usize, of: usize| {
+            // A read brings the pages around along. To copy one of them afterwards would interrupt each thread of the process,
+            // so the pages that the session writes to come first.
+            for runs in [&own, &others] {
+                for run in &runs[n * runs.len() / of..(n + 1) * runs.len() / of] {
+                    // SAFETY: the areas are mapped as long as `space` lives.
+                    unsafe { bring(space.at(0), *run) }
+                }
             }
-        }
+        };
+        let threads = if own.len() + others.len() < FEW { 1 } else { THREADS };
+        std::thread::scope(|scope| {
+            for n in 1..threads {
+                let thread = std::thread::Builder::new().name("read ahead".into());
+                // Without the thread its pages come one by one.
+                let _ = thread.spawn_scoped(scope, move || work(n, threads));
+            }
+            work(0, threads);
+        });
     }
 }
 
