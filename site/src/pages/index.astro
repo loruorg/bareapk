@@ -5,18 +5,16 @@ import { summary } from "../data/compatibility";
 import { site } from "../data/site";
 import Base from "../layouts/Base.astro";
 
-const install = `npm install -g bareapk
+const install = `pip install bareapk
 bareapk setup
 bareapk run app.apk`;
 
-const script = `import { Runtime } from "bareapk";
+const script = `from bareapk import Runtime
 
-const runtime = new Runtime();
-const app = await runtime.start("notes.apk");
-await app.tap("text=New note");
-await app.typeText("Buy guavas");
-const png = await app.screenshot();
-await runtime.close();`;
+with Runtime() as runtime, runtime.start("notes.apk") as app:
+    app.tap("text=New note")
+    app.type_text("Buy guavas")
+    open("notes.png", "wb").write(app.screenshot())`;
 
 const schema = [
   {
@@ -76,7 +74,7 @@ const schema = [
           <a href="/docs/mcp">MCP server</a> for AI clients. Android Studio connects through <a href="/docs/adb">adb</a>.
         </p>
       </div>
-      <div class="code"><Code code={script} lang="js" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} /></div>
+      <div class="code"><Code code={script} lang="python" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} /></div>
     </div>
   </section>
 

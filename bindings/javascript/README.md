@@ -2,13 +2,9 @@
 
 Run and automate Android apps on macOS, Windows and Linux without an emulator. For Node.js 20 or newer, with types.
 
-```sh
-npm install bareapk
-npx bareapk setup
-```
-
-The package brings the program for macOS, Windows and Linux. `setup` downloads about 700 MB of Android files from Google, once, after you
-accept Google's license.
+The package is in no registry yet. Build it in this folder with `npm install && npm run build`, and add the folder to your project with
+`npm install PATH`. It uses the `bareapk` program on the `PATH`. [Install that](https://bareapk.com/docs/install) first, and run
+`bareapk setup` once. It downloads about 700 MB of Android files from Google, after you accept Google's license.
 
 ```js
 import { writeFile } from "node:fs/promises";
