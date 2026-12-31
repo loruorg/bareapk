@@ -59,7 +59,7 @@ fn run(queue: &Queue, vm: &Weak<Vm>) {
         if !has_more {
             return;
         }
-        queue.empty(&env);
+        env.round(|| queue.empty(&env));
     }
 }
 

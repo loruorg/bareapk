@@ -14,6 +14,9 @@ pub enum Access {
     Read,
     /// Writes go to a copy of the page that belongs to this process.
     Copy,
+    /// The file has machine code, and is open for that, see [`sys::open_code`]. Other systems map such files without a range.
+    #[cfg(windows)]
+    Run,
 }
 
 pub struct Range {
@@ -73,6 +76,12 @@ impl Range {
             return Err(invalid("a part that does not fit into the range"));
         }
         Ok(())
+    }
+
+    /// True if parts of the range can be views of files. The range for 32-bit guests is one reservation.
+    #[cfg(windows)]
+    pub fn has_views(&self) -> bool {
+        !self.is_window
     }
 
     /// Lets [`sys::commit`] work on a part. Each part is opened once and is never the place of a file.
@@ -248,7 +257,11 @@ mod windows {
             // The part has whole pages, and the view the exact length: one that is rounded up behind the end of the file is
             // refused. The system maps the last page completely.
             let i = self.cut(base, at, len.next_multiple_of(PAGE))?;
-            let protection = if access == Access::Copy { PAGE_WRITECOPY } else { PAGE_READONLY };
+            let protection = match access {
+                Access::Read => PAGE_READONLY,
+                Access::Copy => PAGE_WRITECOPY,
+                Access::Run => PAGE_EXECUTE_READ,
+            };
             // SAFETY: the handle belongs to `file`. The section lives on through its view after its own handle is closed. The
             // placeholder has exactly the place of the view.
             unsafe {

@@ -133,13 +133,15 @@ public sealed record PlatformStatus(
 public sealed record License(string Id, string Text);
 
 /// <summary>
-/// What a setup does now. The kind is waiting, download, verify, unpack, prepare, finished or failed. Done and total are bytes, or
-/// for unpack the parts of a package. The warning says why apps start slower than they could.
+/// What a setup does now. The kind is waiting, download, interrupted, verify, unpack, prepare, finished or failed. Done and total are
+/// bytes, or for unpack the parts of a package. Seconds is the time until the next try, for interrupted. The warning says why apps
+/// start slower than they could.
 /// </summary>
 public sealed record SetupEvent(
     [property: JsonPropertyName("event")] string Kind,
     long Done,
     long Total,
+    long Seconds,
     string? Name,
     string? Warning,
     SetupError? Error);

@@ -13,6 +13,8 @@ use common::{Printed, registry, session};
 const GROUP: usize = 1000;
 const BYTES: usize = 84;
 const GROUPS: usize = 2000;
+/// Windows counts the processor time of a thread in steps of this many microseconds, and a short pause can take a whole one.
+const STEP: u64 = if cfg!(windows) { 15_625 } else { 0 };
 
 fn group(env: &Env) -> Ref {
     let object = env.find_class("java/lang/Object").unwrap();
@@ -49,8 +51,10 @@ fn measure(image: &Path) -> Result<(), String> {
     let object = env.find_class("java/lang/Object").unwrap();
     let all = env.global(env.new_object_array(object, GROUPS).unwrap());
     let put = |i: usize| {
-        let new = group(&env);
-        env.elements::<Ref>(all.get(&env)).unwrap().set(i, new);
+        env.round(|| {
+            let new = group(&env);
+            env.elements::<Ref>(all.get(&env)).unwrap().set(i, new);
+        });
     };
     (0..GROUPS).for_each(put);
     let built = env.vm().gc_stats();
@@ -84,7 +88,7 @@ fn measure(image: &Path) -> Result<(), String> {
     if work >= 3_000 {
         return Err(format!("{work} us of work in a pause"));
     }
-    if end.most_work_us >= 10_000 {
+    if end.most_work_us >= 10_000 + STEP {
         return Err(format!("{} us of work in the longest pause", end.most_work_us));
     }
     Ok(())

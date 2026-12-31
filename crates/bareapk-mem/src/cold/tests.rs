@@ -110,6 +110,27 @@ fn pages_go_and_come_back() {
     assert!(is_for_others(other));
 }
 
+/// Who lists the memory while a piece comes back can have it twice.
+#[test]
+fn memory_in_two_parts_is_packed_once() {
+    let (p, cold) = (area(), Cold::new().unwrap());
+    let before = sum(p);
+    let place = (p as usize + 1).next_multiple_of(PIECE);
+    // SAFETY: nobody else knows the memory.
+    unsafe { cold.close(all(vec![(p as usize, LEN), (place, PIECE)])) }.expect("it is worth it");
+    cold.open();
+    assert_eq!(sum(p), before);
+    let place = place as *mut u8;
+    // SAFETY: the memory is open.
+    unsafe {
+        let new = !place.read();
+        place.write(new);
+        cold.bring_back(place as usize, 1);
+        assert_eq!(place.read(), new, "older contents came back");
+    }
+    assert_eq!(cold.packed(), []);
+}
+
 #[test]
 fn only_used_pieces_come_back() {
     let (p, cold) = (area(), Cold::new().unwrap());

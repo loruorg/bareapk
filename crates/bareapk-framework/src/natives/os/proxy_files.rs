@@ -282,7 +282,8 @@ fn start(env: &Env, this: Ref, number: i64) {
     let Some(bridge) = bridge(env, number) else { return };
     let mut buffers = HashMap::new();
     while let Some(command) = env.blocking(|| bridge.next()) {
-        if env.ignore(hand_over(env, this, &mut buffers, &command)).is_none() {
+        let done = env.round(|| env.ignore(hand_over(env, this, &mut buffers, &command)));
+        if done.is_none() {
             bridge.answer(command.number, Answer::Number(-i64::from(Errno::EIO.raw())));
         }
     }

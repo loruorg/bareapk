@@ -217,10 +217,10 @@ fn package(draft: Draft, licenses: &[License]) -> Result<Option<Package>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const TEXT: &str = r#"<?xml version='1.0'?>
+    pub(crate) const TEXT: &str = r#"<?xml version='1.0'?>
 <sys-img:sdk-sys-img xmlns:sys-img="x">
  <license id="l" type="text">Terms &amp; Conditions
 1. Text</license>

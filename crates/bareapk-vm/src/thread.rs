@@ -515,7 +515,8 @@ impl Env {
         }
         let sp = self.saved_sp.load(Relaxed);
         self.enter_managed();
-        let out = f();
+        // No reference may go from here into the code around it.
+        let out = self.round(f);
         self.saved_sp.store(sp, Relaxed);
         self.enter_native();
         out

@@ -171,7 +171,7 @@ impl Os {
             dev_fs: self.dev_fs.clone(),
             cwd: Mutex::new(own.folder),
             umask: AtomicU32::new(self.umask.load(Ordering::Relaxed)),
-            memory: Memory::new(self.is_small()),
+            memory: Memory::new(&self.uname.machine),
             futexes: futex::Futexes::new(),
             fifos: self.fifos.clone(),
             watchers: self.watchers.clone(),

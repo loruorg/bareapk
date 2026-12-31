@@ -230,6 +230,16 @@ impl Env {
     /// Calls exactly this method. `args` has all words, `this` first. Static initializers must have run.
     pub(crate) fn invoke_raw(&self, method: &Method, args: &[u32]) -> Result<u64, Thrown> {
         let m = self.keep_method(method);
+        let scope = self.fresh.begin(false);
+        let out = self.invoke_code(m, args)?;
+        drop(scope);
+        if self.fresh.is_on() && m.letters()[0] == b'L' {
+            self.fresh.note(Ref::from_offset(out as u32));
+        }
+        Ok(out)
+    }
+
+    fn invoke_code(&self, m: &'static Method, args: &[u32]) -> Result<u64, Thrown> {
         if !self.has_host_stack() {
             return Err(self.throw_stack_overflow());
         }
