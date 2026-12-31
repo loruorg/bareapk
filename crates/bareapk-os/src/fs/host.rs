@@ -401,7 +401,12 @@ impl FileSystem for HostFs {
                 ..Access::default()
             };
             let file = native::open(&host, access)?;
-            return Ok(Box::new(HostFile { file: Arc::new(file), home: Some((fs, path.to_owned())), stat, writable: write }));
+            return Ok(Box::new(HostFile {
+                file: Arc::new(file),
+                home: Some((fs, path.to_owned())),
+                stat,
+                writable: write,
+            }));
         }
         if flags & O_CREAT == 0 {
             return Err(Errno::ENOENT);
@@ -412,7 +417,12 @@ impl FileSystem for HostFs {
         let file = native::open(&host, access)?;
         self.set_mode(path, mode, false)?;
         let stat = self.fill(&native::stat_file(&file)?, Some(mode));
-        Ok(Box::new(HostFile { file: Arc::new(file), home: Some((fs, path.to_owned())), stat, writable: write }))
+        Ok(Box::new(HostFile {
+            file: Arc::new(file),
+            home: Some((fs, path.to_owned())),
+            stat,
+            writable: write,
+        }))
     }
 
     fn mkdir(&self, os: &Os, path: &str, mode: u32) -> Result<()> {

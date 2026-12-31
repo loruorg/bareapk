@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, mpsc};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, FromController, FromSession,
-    Payload, Reply, Request,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, FromController,
+    FromSession, Payload, Reply, Request,
 };
 
-use crate::host;
+use crate::{host, screen::SCREEN};
 
 /// The way to the page.
 struct Page {
@@ -36,11 +36,16 @@ impl EngineHost for Page {
         }
     }
 
-    // A test asks for a screenshot.
-    fn present(&self, _: FrameView<'_>) {}
+    fn present(&self, frame: FrameView<'_>) {
+        SCREEN.present(frame);
+    }
+
+    fn beat(&self) -> Option<Beat> {
+        SCREEN.beat()
+    }
 
     fn pass(&self) -> bool {
-        true
+        !SCREEN.looks()
     }
 }
 

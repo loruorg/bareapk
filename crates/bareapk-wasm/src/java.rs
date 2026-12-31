@@ -54,7 +54,11 @@ fn harry(vm: &Arc<Vm>) -> (Arc<AtomicBool>, JoinHandle<()>) {
             std::thread::sleep(last.max(Duration::from_millis(3)));
             let start = Instant::now();
             let env = vm.attach("harrier", true).expect("a thread more has a place");
-            if round % 4 == 0 { env.collect_garbage() } else { env.collect_new_garbage() }
+            if round % 4 == 0 {
+                env.collect_garbage()
+            } else {
+                env.collect_new_garbage()
+            }
             drop(env);
             last = start.elapsed();
         }

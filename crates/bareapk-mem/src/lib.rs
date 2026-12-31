@@ -4,6 +4,7 @@
 //! In a browser (`target_os = "wasi"`) there is one memory that only grows, so most of this has a body of its own in `web`.
 //! A program for no system at all (`wasm32-unknown-unknown`) has only the files, which are read into memory there.
 
+mod attempt;
 #[cfg(not(target_os = "unknown"))]
 #[cfg_attr(target_os = "wasi", path = "web/code.rs")]
 mod code;
@@ -36,6 +37,7 @@ mod web;
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 mod words;
 
+pub use attempt::attempt;
 #[cfg(not(target_os = "unknown"))]
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_os = "unknown"))]
