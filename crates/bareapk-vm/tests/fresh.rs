@@ -55,7 +55,7 @@ fn check(env: &Env) -> Result<(), Thrown> {
     Kind::ensure(env, KEEPER, || {
         Kind::new(KEEPER, "java/lang/Object", &["java/util/concurrent/Callable"]).method("call", keep)
     })?;
-    let object = env.new_of_kind(KEEPER, "()V", (), Mutex::default())?;
+    let object = env.new_of_kind(KEEPER, "()V", (), Mutex::<Vec<Weak>>::default())?;
     for _ in 0..3 {
         env.call::<Ref>(object, "call", "()Ljava/lang/Object;", ())?;
     }
