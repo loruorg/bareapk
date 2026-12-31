@@ -5,7 +5,8 @@
 #[cfg_attr(windows, path = "windows.rs")]
 mod host;
 
-pub(crate) use host::changed_pages;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use host::changed_pages;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use host::own_pages;
 pub use host::writable_parts;

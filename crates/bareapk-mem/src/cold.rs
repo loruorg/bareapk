@@ -767,7 +767,9 @@ mod tests {
     }
 
     fn resident(p: *const u8) -> usize {
-        crate::map::changed_pages(p as usize, LEN).unwrap().iter().map(|r| r.1).sum()
+        let mut bytes = 0;
+        map::own_pages(&[(p as usize, LEN)], |_, _| bytes += page_size()).unwrap();
+        bytes
     }
 
     #[test]
