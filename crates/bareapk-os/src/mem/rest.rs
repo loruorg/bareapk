@@ -79,7 +79,7 @@ impl Memory {
         for place in bareapk_mem::changed_places(&contents.parts) {
             // SAFETY: the parts are private and belong to the guest, and no mapping changes while this thread has the lock.
             // Calls of the host with memory of the guest have a `Use`.
-            let mut pack = || unsafe { cold.pack(&contents, place, || USES.load(SeqCst) == 0) };
+            let pack = || unsafe { cold.pack(&contents, place, || USES.load(SeqCst) == 0) };
             let wait = |_: &usize| std::thread::sleep(PAUSE);
             if let Some((before, after)) = pack().or_else(|| (1..TRIES).inspect(wait).find_map(|_| pack())) {
                 sizes = (sizes.0 + before, sizes.1 + after);

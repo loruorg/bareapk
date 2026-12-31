@@ -2,7 +2,7 @@
 
 use std::fs::File;
 
-use super::{PIECE, bits};
+use super::bits;
 use crate::pages::page_size;
 use crate::words::{self, Room};
 

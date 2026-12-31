@@ -35,7 +35,8 @@ impl FileObject for Stream {
     fn write(&self, _io: &Io<'_>, buf: &[u8]) -> Result<usize> {
         let mut to = self.to.as_ref().ok_or(Errno::EBADF)?.lock();
         for part in buf.chunks(MOST) {
-            to.write_all(&part.to_vec())?;
+            let own = part.to_vec();
+            to.write_all(&own)?;
         }
         to.flush()?;
         Ok(buf.len())

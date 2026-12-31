@@ -24,6 +24,8 @@ mod rest;
 #[cfg(not(target_family = "wasm"))]
 mod stack;
 mod store;
+// Nothing sleeps in a browser, so nobody packs more tightly there.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 mod words;
 
 #[cfg(not(target_family = "wasm"))]
