@@ -903,8 +903,9 @@ impl Heap {
     }
 
     /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects. No
-    /// collection runs meanwhile.
-    pub fn trim(&self) {
+    /// collection runs meanwhile. `bring_back` gets the address of each block that has to be full of zeros afterwards, because
+    /// packed pages would come back as they were.
+    pub fn trim(&self, bring_back: impl Fn(*const u8, usize)) {
         let mut b = self.lock();
         let b = &mut *b;
         for block in b.clean.iter().rev().take(std::mem::take(&mut b.ready)) {
@@ -913,6 +914,7 @@ impl Heap {
         }
         // Threads take blocks out of these lists under the lock, so nobody uses the ones that are in them.
         b.free.retain(|block| {
+            bring_back(self.space.at(*block), BLOCK as usize);
             // SAFETY: the block is empty.
             let zeroed = unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
             if zeroed {
@@ -1005,7 +1007,7 @@ mod tests {
         }
         bump.reset();
         assert_eq!(heap.sweep(false), live);
-        heap.trim();
+        heap.trim(|_, _| ());
         for (at, value) in &kept {
             // SAFETY: the object is alive.
             assert_eq!(unsafe { heap.space.at(*at).cast::<[u32; 256]>().read() }, [*value; 256]);

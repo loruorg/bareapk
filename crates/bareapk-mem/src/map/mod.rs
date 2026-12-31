@@ -6,9 +6,9 @@
 mod host;
 
 pub(crate) use host::changed_pages;
-pub use host::writable_parts;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) use host::{own_pages, watch_writes};
+pub(crate) use host::own_pages;
+pub use host::writable_parts;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -55,22 +55,16 @@ fn runs(start: usize, page: usize, marks: impl Iterator<Item = bool>) -> Vec<(us
     out
 }
 
-/// Calls `see` for each page of some parts that this process has for itself, in order: the number of the part, the address,
-/// and whether somebody has written to the page since [`watch_writes`]. None when the system does not answer.
+/// Calls `see` for each page of some parts that this process has for itself, in order: with the number of the part and the
+/// address. None when the system does not answer.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub(crate) fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usize, bool)) -> Option<()> {
+pub(crate) fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usize)) -> Option<()> {
     for (n, &(start, len)) in parts.iter().enumerate() {
         for (at, len) in changed_pages(start, len)? {
-            (at..at + len).step_by(crate::pages::page_size()).for_each(|page| see(n, page, true));
+            (at..at + len).step_by(crate::pages::page_size()).for_each(|page| see(n, page));
         }
     }
     Some(())
-}
-
-/// Lets the system note from now on which pages of this process are written. False when it cannot do that.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub(crate) fn watch_writes() -> bool {
-    false
 }
 
 struct Named {

@@ -45,6 +45,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --no-fail-fast
 
+  riscv64:
+    name: test linux-riscv64
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # This target brings its own C library, so no other compiler is necessary.
+      TARGET: riscv64gc-unknown-linux-musl
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-self-contained=yes
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: qemu-riscv64
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-user
+      - run: cargo test --target "$TARGET" -p bareapk-vm -p bareapk-jit
+
   portable:
     name: build ${{ matrix.target }}
     runs-on: ubuntu-latest
