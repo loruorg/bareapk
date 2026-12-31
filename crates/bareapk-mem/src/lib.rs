@@ -3,6 +3,7 @@
 //!
 //! In a browser there are only the files, which are read into memory there.
 
+mod attempt;
 #[cfg(not(target_family = "wasm"))]
 mod code;
 #[cfg(not(target_family = "wasm"))]
@@ -28,6 +29,7 @@ mod store;
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 mod words;
 
+pub use attempt::attempt;
 #[cfg(not(target_family = "wasm"))]
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_family = "wasm"))]
