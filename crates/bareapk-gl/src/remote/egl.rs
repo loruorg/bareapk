@@ -221,7 +221,13 @@ impl Egl {
         self.check(display)?;
         let config = if config == 0 { None } else { Some(config::find(config).ok_or(egl::BAD_CONFIG)?) };
         let wish = ContextWish::new(attributes)?;
-        if share != 0 || wish.client_version == 1 {
+        let lack = match wish.client_version {
+            1 => Some("OpenGL ES 1"),
+            _ if share != 0 => Some("two OpenGL contexts with the same textures"),
+            _ => None,
+        };
+        if let Some(lack) = lack {
+            self.page.lacks(lack);
             return Err(egl::BAD_MATCH);
         }
         let number = self.next();

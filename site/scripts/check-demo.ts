@@ -41,7 +41,7 @@ const [folder, kind = "chromium", program] = process.argv.slice(2);
 if (!folder) throw new Error("usage: node scripts/check-demo.ts FOLDER [chromium|firefox|webkit] [PROGRAM]");
 
 const ground = "16,32,48";
-const [amber, red, green, white] = ["255,192,64", "255,64,64", "64,255,64", "255,255,255"];
+const [amber, red, green, white, black] = ["255,192,64", "255,64,64", "64,255,64", "255,255,255", "0,0,0"];
 
 /** Answers that wait until the test has seen its point. */
 let isSlow = false;
@@ -198,7 +198,12 @@ try {
   const loads = progress.filter((step) => step.step === "download");
   const grows = loads.every((step, i) => i === 0 || step.loaded >= (loads[i - 1]?.loaded ?? 0));
   check("the total never changes", new Set(loads.map((step) => step.total)).size === 1, loads);
-  check("the count grows up to the total", grows && loads.at(-1)?.loaded === loads[0]?.total, loads);
+  // The first picture can come before the last file, and then nobody counts any more.
+  check(
+    "the count grows and stays below the total",
+    grows && (loads.at(-1)?.loaded ?? 0) <= (loads[0]?.total ?? 0),
+    loads,
+  );
   check("the start ends with its last step", progress.at(-1)?.loaded === progress.at(-1)?.total, progress.at(-1));
   await shows("the first picture", 50, 50, amber);
   await shows("and what is beside it", 200, 400, ground);
@@ -252,7 +257,7 @@ try {
   await tab.evaluate(() => scrollTo(0, 0));
 
   await tab.evaluate(() => window.session.ask({ request: "turn" }));
-  await shows("a wide picture keeps its shape", 180, 200, white);
+  await shows("a wide picture keeps its shape", 180, 200, black);
   await shows("and lies in the middle", 340, 360, ground);
   const sizes = await tab.evaluate(() => window.sizes);
   check("the page hears each size", same(sizes, ["720 x 1440", "1440 x 720"]), sizes);
@@ -323,6 +328,15 @@ try {
   check("a crash of the app", same(crash, { by: "error", kind: "crash", detail: "java.lang.Error: no" }), crash);
   await go();
   await tab.mouse.click(60, 60);
+  await tab.keyboard.press("k");
+  const killed = await ended();
+  check(
+    "an app that kills itself",
+    same(killed, { by: "error", kind: "crash", detail: "java.lang.Error: why" }),
+    killed,
+  );
+  await go();
+  await tab.mouse.click(60, 60);
   await tab.keyboard.press("p");
   const panic = await ended();
   check("a panic", same(panic, { by: "error", kind: "crash", detail: "the key for a panic" }), panic);
@@ -343,7 +357,8 @@ try {
   check("each connection breaks once, and the app starts", "ms" in started && breaks.size === 0, started);
   const again = (await tab.evaluate(() => window.progress)).filter((step) => step.step === "download");
   const falls = again.some((step, i) => step.loaded < (again[i - 1]?.loaded ?? 0));
-  check("the count of bytes never falls", !falls && again.at(-1)?.loaded === again[0]?.total, again);
+  const most = Math.max(...again.map((step) => step.loaded));
+  check("the count of bytes never falls", !falls && most <= (again[0]?.total ?? 0), again);
   await tab.evaluate(() => window.session.stop());
   isSlow = true;
   const stopped = go();

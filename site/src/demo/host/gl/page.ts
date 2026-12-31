@@ -3,7 +3,7 @@
 import type { Failed, FromPainter, GlMessage, Place, ToPainter } from "./shared.ts";
 
 export interface GlPage {
-  hear(message: Exclude<GlMessage, { type: "missing" }>): void;
+  hear(message: Exclude<GlMessage, { type: "missing" | "lacks" }>): void;
   /** The size of the screen of the app. It can have another shape than the page has for it, and then it lies in the middle. */
   shape(width: number, height: number): void;
   /** Ends all workers and takes the canvases out of the page. */

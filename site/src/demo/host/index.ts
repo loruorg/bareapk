@@ -1,21 +1,13 @@
 /** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
 
-import {
-  type App,
-  type End,
-  type Engine,
-  EngineError,
-  type ErrorKind,
-  type Missing,
-  type Options,
-  type Session,
-} from "../engine.ts";
+import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
 import { atOnce, download, type Parts } from "./download.ts";
+import { crashOf, errorOf, type Failure } from "./ends.ts";
 import type { Area, Field } from "./field.ts";
 import { type GlPage, openGl } from "./gl/page.ts";
 import type { Failed } from "./gl/shared.ts";
 import { listen } from "./input.ts";
-import { Machine, type MachineEnd } from "./machine.ts";
+import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine.ts";
 import type { Size } from "./place.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
 import type { FromThread, Kit } from "./shared.ts";
@@ -31,12 +23,6 @@ const BASE_DENSITY = 160;
 const SIZE_REST = 150;
 /** Steps that the progress of a start has. */
 const STEPS = 3;
-
-interface Failure {
-  kind: string;
-  message: string;
-  abi?: string;
-}
 
 type FromSession =
   | { type: "ready" }
@@ -126,10 +112,35 @@ function displayOf(canvas: HTMLCanvasElement) {
   };
 }
 
-function errorOf(failure: Failure): EngineError {
-  const kinds: Record<string, ErrorKind> = { missing_abi: "needs", unsupported: "needs", invalid_request: "apk" };
-  const kind = kinds[failure.kind] ?? "crash";
-  return new EngineError(kind, failure.abi ? `machine code for ${failure.abi}` : failure.message);
+/** Workers that begin with the click, so that they wait for the program and not the program for them. */
+class Crew {
+  readonly #idle: { worker: Worker; problem: string }[] = [];
+
+  constructor(count: number) {
+    for (let i = 0; i < count; i++) this.#idle.push(Crew.#hire());
+  }
+
+  static #hire(): { worker: Worker; problem: string } {
+    const worker = new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" });
+    const one = { worker, problem: "" };
+    worker.onerror = (event) => {
+      one.problem = event.message || "the script of the worker did not load";
+    };
+    return one;
+  }
+
+  hand(hear: (message: FromThread) => void, fail: (reason: string) => void): Hand {
+    const { worker, problem } = this.#idle.shift() ?? Crew.#hire();
+    worker.onmessage = ({ data }: MessageEvent<FromThread>) => hear(data);
+    worker.onerror = (event) => fail(event.message || "the script of the worker did not load");
+    if (problem) queueMicrotask(() => fail(problem));
+    return { start: (kit) => worker.postMessage(kit), end: () => worker.terminate() };
+  }
+
+  /** Ends those that have no program. */
+  end(): void {
+    for (const { worker } of this.#idle.splice(0)) worker.terminate();
+  }
 }
 
 class Running implements Session {
@@ -152,13 +163,19 @@ class Running implements Session {
   #isShown = false;
   #hasName = false;
   #tellFirst: () => void = () => {};
+  /** Something of OpenGL that the app wanted and did not get. */
+  #lack: string | undefined;
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
+  /** What the app said last about an exception that nobody caught. */
+  #trace = "";
 
   constructor(
     options: Options,
     parts: Parts,
-    loaded: Awaited<ReturnType<typeof download>>,
+    module: WebAssembly.Module,
+    files: readonly MachineFile[],
+    crew: Crew,
     sound: Sound,
     step: () => void,
     hear?: Hear,
@@ -174,29 +191,22 @@ class Running implements Session {
     });
     this.#machine = new Machine(
       {
-        program: { module: loaded.module, limits: parts.program.memory },
+        program: { module, limits: parts.program.memory },
         digest: parts.program.digest,
-        files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
+        files,
         args: ["bareapk", "session"],
         workers: WORKERS,
         hasGl: true,
       },
       {
-        hand(hear, fail) {
-          const worker = new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" });
-          worker.onmessage = ({ data }: MessageEvent<FromThread>) => hear(data);
-          worker.onerror = (event) => fail(event.message || "the script of the worker did not load");
-          return {
-            start: (kit) => worker.postMessage(kit),
-            end: () => worker.terminate(),
-          };
-        },
+        hand: (hear, fail) => crew.hand(hear, fail),
         tell: (text, payload) => {
           hear?.(text, payload);
           this.#hear(JSON.parse(text) as FromSession, step);
         },
         gl: (message) => {
           if (message.type === "missing") this.#failGl(message);
+          else if (message.type === "lacks") this.#lack ??= message.what;
           else this.#gl.hear(message);
         },
         sound: (at) => this.#sound.play(this.#machine.kit.memory, at),
@@ -283,6 +293,11 @@ class Running implements Session {
     });
   }
 
+  /** Something outside of the program has gone wrong. */
+  fail(error: unknown): void {
+    this.#finish(error instanceof EngineError ? error : new EngineError("crash", String(error)));
+  }
+
   async stop(): Promise<void> {
     this.#finish("page");
   }
@@ -296,7 +311,9 @@ class Running implements Session {
     this.#gl.stop();
     this.#sound.stop();
     this.#answers.clear();
-    this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });
+    if (!(why instanceof EngineError)) this.#end({ by: why });
+    else if (why.kind === "crash" && this.#lack) this.#end({ by: "error", error: new EngineError("needs", this.#lack) });
+    else this.#end({ by: "error", error: why });
   }
 
   #checkFirst(): void {
@@ -344,9 +361,13 @@ class Running implements Session {
       case "pointer":
         this.#canvas.style.cursor = cursors[String(event.shape)] ?? "default";
         return;
+      case "log":
+        if (event.tag === "AndroidRuntime") this.#trace = String(event.message);
+        return;
       case "ended": {
-        const [first = "the app stopped"] = String(event.trace ?? "").split("\n");
-        this.#finish(event.reason === "crashed" ? new EngineError("crash", first) : "app");
+        // An app that ends itself after an exception has a code that is not 0.
+        const isGood = event.reason !== "crashed" && !event.code;
+        this.#finish(isGood ? "app" : crashOf(String(event.trace ?? this.#trace)));
         return;
       }
     }
@@ -419,15 +440,31 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
       // This is still in the click of the visitor.
       const sound = new Sound();
       let steps = 0;
-      const step = () => onProgress({ step: "start", loaded: Math.min(++steps, STEPS), total: STEPS });
+      let isHere = false;
+      // The program starts before the last file is here, but a person sees one thing after the other.
+      const tellSteps = () => onProgress({ step: "start", loaded: Math.min(steps, STEPS), total: STEPS });
+      const step = () => {
+        steps++;
+        if (isHere) tellSteps();
+      };
+      const crew = new Crew(WORKERS);
       let running: Running;
       try {
-        const loaded = await download(parts, folder, apk, signal, (done, total) =>
-          onProgress({ step: "download", loaded: done, total }),
-        );
+        const coming = await download(parts, folder, apk, signal, (done, total) => {
+          if (steps < STEPS) onProgress({ step: "download", loaded: done, total });
+        });
+        const module = await coming.module;
         signal.throwIfAborted();
-        running = new Running(options, parts, loaded, sound, step, hear);
+        running = new Running(options, parts, module, coming.files, crew, sound, step, hear);
+        coming.all.then(
+          () => {
+            isHere = true;
+            if (steps > 0 && steps < STEPS) tellSteps();
+          },
+          (error) => running.fail(error),
+        );
       } catch (error) {
+        crew.end();
         sound.stop();
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
         throw error;
@@ -439,7 +476,8 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
       signal.throwIfAborted();
       if (end)
         throw end.by === "error" ? end.error : new EngineError("crash", "the app ended before its first picture");
-      step();
+      steps = STEPS;
+      tellSteps();
       return running;
     },
   };

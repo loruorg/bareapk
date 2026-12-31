@@ -36,10 +36,12 @@ export interface Parts {
   readonly papers: readonly Part[];
 }
 
-export interface Loaded {
-  readonly module: WebAssembly.Module;
+/** What is on its way. The program can start with it, because it waits for each file when it reads it. */
+export interface Coming {
+  readonly module: Promise<WebAssembly.Module>;
   readonly files: readonly MachineFile[];
-  readonly apk: { size: number; data: SharedArrayBuffer };
+  /** Everything has come, or one file does not come. */
+  readonly all: Promise<void>;
 }
 
 async function ask(url: URL, signal?: AbortSignal): Promise<Response> {
@@ -101,50 +103,41 @@ async function read(
   if (room && at !== room.length) throw new EngineError("network", `a file has ${at} bytes and not ${room.length}`);
 }
 
-function join(pieces: readonly Uint8Array[], size: number): SharedArrayBuffer {
-  const data = new SharedArrayBuffer(size);
-  let at = 0;
-  for (const piece of pieces) {
-    new Uint8Array(data).set(piece, at);
-    at += piece.length;
-  }
-  return data;
-}
-
 /** What a first visit loads. */
 export function atOnce({ program, files }: Parts): Part[] {
   return [program, ...files.filter((part) => !part.later)];
 }
 
+/** Files that come at the same time, after the program. */
+const LANES = 4;
+
+/** A promise that nobody has to hear when it fails. */
+function promise(): { done: Promise<void>; resolve: () => void; reject: (error: unknown) => void } {
+  let resolve = () => {};
+  let reject: (error: unknown) => void = () => {};
+  const done = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  done.catch(() => {});
+  return { done, resolve, reject };
+}
+
+/** Begins to load everything: the program first, because it has work after its last byte, then the files in their order. */
 export async function download(
   parts: Parts,
   folder: URL,
   apk: URL | File,
-  signal: AbortSignal,
+  outer: AbortSignal,
   tell: (loaded: number, total: number) => void,
-): Promise<Loaded> {
+): Promise<Coming> {
   const failed = new AbortController();
-  try {
-    return await all(parts, folder, apk, AbortSignal.any([signal, failed.signal]), tell);
-  } catch (error) {
-    // One file is missing, so nobody needs the others.
-    failed.abort();
-    throw signal.aborted ? signal.reason : error;
-  }
-}
-
-async function all(
-  parts: Parts,
-  folder: URL,
-  apk: URL | File,
-  signal: AbortSignal,
-  tell: (loaded: number, total: number) => void,
-): Promise<Loaded> {
+  const signal = AbortSignal.any([outer, failed.signal]);
   // The size of an APK that is not in the list is known when its answer begins, so nothing is told before that.
   let answer = apk instanceof File ? undefined : await patiently(() => ask(apk, signal), signal);
   const isPacked = answer?.headers.has("Content-Encoding") ?? false;
-  const apkSize = isPacked ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
-  const total = atOnce(parts).reduce((sum, part) => sum + part.wire, apkSize);
+  const apkWire = isPacked ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
+  const total = atOnce(parts).reduce((sum, part) => sum + part.wire, apkWire);
   let loaded = 0;
   tell(0, total);
   /** Gives a new count for each try of a file. Bytes that have come before do not count again. */
@@ -162,47 +155,91 @@ async function all(
     };
   };
 
-  const file = async (part: Part): Promise<MachineFile> => {
+  const queue: (() => Promise<void>)[] = [];
+  /** A file that comes in its turn. */
+  const inTurn = (name: string, size: number, load: (into: Uint8Array) => Promise<void>): MachineFile => {
+    const data = new SharedArrayBuffer(size);
+    const { done, resolve, reject } = promise();
+    queue.push(async () => {
+      try {
+        await load(new Uint8Array(data));
+      } catch (error) {
+        reject(error);
+        throw error;
+      }
+      resolve();
+    });
+    return { name, size, data, ready: done };
+  };
+
+  const app = async (): Promise<MachineFile> => {
+    const name = "/app.apk";
+    if (apk instanceof File) {
+      return inTurn(name, apk.size, async (into) => into.set(new Uint8Array(await apk.arrayBuffer())));
+    }
+    const own = async () => {
+      const next = answer ?? (await ask(apk, signal));
+      answer = undefined;
+      return next;
+    };
+    if (apkWire > 0) {
+      const count = counted(apkWire, apkWire);
+      return inTurn(name, apkWire, (into) => patiently(async () => read(await own(), into, count()), signal));
+    }
+    // Its size is not known, so it must be here before it gets its place.
+    const pieces = await patiently(async () => {
+      const all: Uint8Array[] = [];
+      await read(
+        await own(),
+        (piece) => all.push(piece),
+        () => {},
+      );
+      return all;
+    }, signal);
+    const bytes = new Uint8Array(await new Blob(pieces as BlobPart[]).arrayBuffer());
+    return inTurn(name, bytes.length, async (into) => into.set(bytes));
+  };
+  const file = (part: Part): MachineFile => {
     const { name, size } = part;
     const url = new URL(part.url, folder);
     if (part.later) {
       return { name, size, load: (into) => patiently(async () => read(await ask(url), into, () => {})) };
     }
-    const data = new SharedArrayBuffer(size);
     const count = counted(part.wire, size);
-    await patiently(async () => read(await ask(url, signal), new Uint8Array(data), count()), signal);
-    return { name, size, data };
+    return inTurn(name, size, (into) => patiently(async () => read(await ask(url, signal), into, count()), signal));
   };
-  const program = async () => {
-    const { url, wire, size } = parts.program;
-    const count = counted(wire, size);
-    return patiently(async () => {
-      const first = await ask(new URL(url, folder), signal);
-      // The browser keeps the compiled code only for an answer that it has read itself. The copy is for the count.
-      const copy = read(first.clone(), undefined, count());
-      const compiled = WebAssembly.compileStreaming(first);
-      // The copy knows better what has happened to the connection.
-      compiled.catch(() => {});
-      await copy;
-      return compiled;
-    }, signal);
+  const files = [await app(), ...parts.files.map(file)];
+
+  const program = promise();
+  const { url, wire, size } = parts.program;
+  const count = counted(wire, size);
+  const module = patiently(async () => {
+    const first = await ask(new URL(url, folder), signal);
+    // The browser keeps the compiled code only for an answer that it has read itself. The copy is for the count.
+    const copy = read(first.clone(), undefined, count());
+    const compiled = WebAssembly.compileStreaming(first);
+    // The copy knows better what has happened to the connection.
+    compiled.catch(() => {});
+    await copy;
+    program.resolve();
+    return compiled;
+  }, signal);
+  module.catch(program.reject);
+
+  const lane = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) await next();
   };
-  const app = async () => {
-    if (apk instanceof File) {
-      const bytes = new Uint8Array(await apk.arrayBuffer());
-      return { size: bytes.length, data: join([bytes], bytes.length) };
+  const all = (async () => {
+    try {
+      await program.done;
+      await Promise.all(Array.from({ length: LANES }, lane));
+      tell(total, total);
+    } catch (error) {
+      // One file is missing, so nobody needs the others.
+      failed.abort();
+      throw outer.aborted ? outer.reason : error;
     }
-    const count = counted(apkSize, apkSize || 1);
-    const pieces = await patiently(async () => {
-      const [own, all]: [Response, Uint8Array[]] = [answer ?? (await ask(apk, signal)), []];
-      answer = undefined;
-      await read(own, (piece) => all.push(piece), count());
-      return all;
-    }, signal);
-    const size = pieces.reduce((sum, piece) => sum + piece.length, 0);
-    return { size, data: join(pieces, size) };
-  };
-  const [module, files, own] = await Promise.all([program(), Promise.all(parts.files.map(file)), app()]);
-  tell(total, total);
-  return { module, files, apk: own };
+  })();
+  all.catch(() => {});
+  return { module, files, all };
 }

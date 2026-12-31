@@ -1,9 +1,9 @@
 /** Runs the calls of one OpenGL ES context with WebGL 2. */
 
-import { type Handler, handlers } from "./functions.ts";
 import { Call } from "./call.ts";
-import { State } from "./state.ts";
+import { type Handler, handlers } from "./functions.ts";
 import { head } from "./shared.ts";
+import { State } from "./state.ts";
 
 /** The browser has no WebGL 2 for this worker. */
 export class NoWebGl extends Error {}

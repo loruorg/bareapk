@@ -29,7 +29,8 @@ const kind = words.find(isKind) ?? "chromium";
 const files = words.filter((word) => word.endsWith(".wasm"));
 const scenes = words.filter((word) => !isKind(word) && !word.startsWith("--") && !files.includes(word));
 const card = ["--ignore-gpu-blocklist", "--use-angle=vulkan", "--enable-features=Vulkan"];
-if (files.length === 0) throw new Error("usage: node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ... [SCENE ...]");
+if (files.length === 0)
+  throw new Error("usage: node scripts/check-gl.ts [--card] [chromium|firefox|webkit] FILE.wasm ... [SCENE ...]");
 
 const folder = mkdtempSync(join(tmpdir(), "bareapk-gl-"));
 writeFileSync(join(folder, "parts.json"), JSON.stringify({ files: [], apps: [], papers: [] }));
@@ -78,7 +79,7 @@ try {
             text += new TextDecoder().decode(bytes);
           },
           gl(message) {
-            if (message.type !== "missing") surfaces?.hear(message);
+            if (message.type !== "missing" && message.type !== "lacks") surfaces?.hear(message);
           },
         },
       );

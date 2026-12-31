@@ -5,6 +5,8 @@
  *
  * `--start /image` lets the program make the start image of that platform folder first. The image fits only this program.
  * `--later '/image/some/*'` marks files that a browser loads only when the program asks for them, in place of the usual ones.
+ * `--first LIST` has the names of the files that a visitor loads before the first picture, in their order, from `first-files.ts`.
+ * All other files of the platform come when they are asked for.
  * `--app some.apk,LICENSE` puts the license of an app beside it.
  * `--quick` is for tests: it packs in seconds, and the files are larger.
  * The folder `licenses` beside the platform goes into the list as `papers`, for links on the page.
@@ -29,8 +31,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
-import { parseArgs } from "node:util";
-import { brotliCompressSync, constants } from "node:zlib";
+import { parseArgs, promisify } from "node:util";
+import { brotliCompress, constants } from "node:zlib";
 import type { Part, Parts } from "../src/demo/host/download.ts";
 import { memoryLimits } from "../src/demo/host/memory.ts";
 import { digestOf } from "../src/demo/host/node/files.ts";
@@ -41,7 +43,7 @@ const LATER = [
   "/image/framework/*.dex.parts/*",
   "/image/framework-res.apk.parts/**",
   "/image/rest/*.dex",
-  "/image/fonts/NotoColorEmoji.ttf",
+  "/image/fonts/Noto*.ttf",
 ];
 
 const { values } = parseArgs({
@@ -52,6 +54,7 @@ const { values } = parseArgs({
     later: { type: "string", multiple: true, default: LATER },
     app: { type: "string", multiple: true, default: [] },
     out: { type: "string" },
+    first: { type: "string" },
     quick: { type: "boolean", default: false },
     list: { type: "string", default: new URL("../src/demo/parts.json", import.meta.url).pathname },
   },
@@ -64,9 +67,12 @@ mkdirSync(folder, { recursive: true });
 /** Brotli's level for tests. */
 const QUICK = 3;
 
-function brotli(bytes: Uint8Array): Uint8Array {
+/** Node compresses several files at the same time when nobody waits for one of them. */
+const compress = promisify(brotliCompress);
+
+function brotli(bytes: Uint8Array): Promise<Uint8Array> {
   const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, BROTLI_PARAM_SIZE_HINT, BROTLI_MAX_QUALITY } = constants;
-  return brotliCompressSync(bytes, {
+  return compress(bytes, {
     params: {
       [BROTLI_PARAM_QUALITY]: values.quick ? QUICK : BROTLI_MAX_QUALITY,
       // Browsers read no larger window.
@@ -76,12 +82,22 @@ function brotli(bytes: Uint8Array): Uint8Array {
   });
 }
 
-/** Writes a file under a name of its own. */
-function put(name: string, bytes: Uint8Array, isPacked: boolean): Pick<Part, "url" | "size" | "wire"> {
-  const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+const hashOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+
+/** A name that no other bytes have. */
+function ownName(name: string, bytes: Uint8Array): string {
   const end = extname(name);
-  const url = `${basename(name, end).replace(/[^\w-]+/g, "-")}.${hash}${end}`;
-  const sent = isPacked ? brotli(bytes) : bytes;
+  return `${basename(name, end).replace(/[^\w-]+/g, "-")}.${hashOf(bytes)}${end}`;
+}
+
+/** Writes a file, and gives what the list says about it. */
+async function put(
+  name: string,
+  bytes: Uint8Array,
+  isPacked: boolean,
+  url = ownName(name, bytes),
+): Promise<Pick<Part, "url" | "size" | "wire">> {
+  const sent = isPacked ? await brotli(bytes) : bytes;
   writeFileSync(join(folder, url), sent);
   return { url, size: bytes.length, wire: sent.length };
 }
@@ -122,10 +138,17 @@ function platformFolder(): string | undefined {
   return folders.find((path) => existsSync(join(path, "image.json")));
 }
 
-function papers(): [string, string][] {
+/** The pages about the origin of the platform. They link to each other, so they keep their names, and their folder has the hash. */
+async function papers(): Promise<Part[]> {
   const platform = platformFolder();
   const folder = platform ? join(dirname(realpathSync(platform)), "licenses") : "";
-  return folder && existsSync(folder) ? filesOf(`licenses=${folder}`) : [];
+  if (!folder || !existsSync(folder)) return [];
+  const all = filesOf(`licenses=${folder}`).map(([name, path]) => ({ name, bytes: readFileSync(path) }));
+  const home = `licenses.${hashOf(Buffer.from(all.map(({ name, bytes }) => `${name} ${hashOf(bytes)}\n`).join("")))}`;
+  mkdirSync(join(resolve(out as string), home), { recursive: true });
+  return Promise.all(
+    all.map(async ({ name, bytes }) => ({ name, ...(await put(name, bytes, false, `${home}/${basename(name)}`)) })),
+  );
 }
 
 /**
@@ -136,12 +159,15 @@ function secret(): string | undefined {
   const folders = values.file.map((pair) => resolve(pair.slice(pair.indexOf("=") + 1)));
   const platform = platformFolder();
   if (!platform) return "it has no platform folder";
-  const { sources, packages } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<
+  const { sources, packages, parts } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<
     string,
     unknown
   >;
   const isMade = Array.isArray(sources) && sources.length > 0 && !(Array.isArray(packages) && packages.length > 0);
   if (!isMade) return `${platform} is not made from open sources`;
+  const known = new Set(["image.json", ...(Array.isArray(parts) ? parts : [])]);
+  const added = readdirSync(platform).find((name) => !known.has(name));
+  if (added) return `${platform} has "${added}", which is not in the list of its parts`;
   const root = dirname(realpathSync(platform));
   const other = readdirSync(root).find((name) => !MADE.has(name));
   if (other) return `${root} has files of another origin, such as ${other}`;
@@ -152,7 +178,12 @@ function secret(): string | undefined {
   return bare ? `${bare} has no license beside it` : undefined;
 }
 
-const isLater = (name: string) => values.later.some((pattern) => matchesGlob(name, pattern));
+/** What a visitor loads first, in the order in which the app needs it. */
+const first = values.first ? (JSON.parse(readFileSync(values.first, "utf8")) as string[]) : undefined;
+const isLater = (name: string) =>
+  first ? !first.includes(name) : values.later.some((pattern) => matchesGlob(name, pattern));
+/** Files that nobody has asked for go to the end. */
+const turnOf = (name: string) => (first?.includes(name) ? first.indexOf(name) : Number.MAX_SAFE_INTEGER);
 const bytes = readFileSync(program);
 const made = mkdtempSync(join(tmpdir(), "bareapk-start-"));
 const image = values.start ? startImage(values.start.replace(/\/$/, ""), made) : [];
@@ -161,21 +192,27 @@ const list: Parts = {
   isOpen: why === undefined,
   program: {
     name: "program",
-    ...put("bareapk.wasm", bytes, true),
+    ...(await put("bareapk.wasm", bytes, true)),
     memory: memoryLimits(bytes),
     digest: digestOf(bytes),
   },
-  files: [...values.file.flatMap(filesOf), ...image].map(([name, path]) => ({
-    name,
-    ...put(name, readFileSync(path), true),
-    ...(isLater(name) ? { later: true } : {}),
-  })),
-  apps: values.app.map((pair) => {
-    const [path = "", license] = pair.split(",");
-    const text = license ? { license: put(`${basename(path)}.txt`, readFileSync(license), false).url } : {};
-    return { name: basename(path), ...put(path, readFileSync(path), false), ...text };
-  }),
-  papers: papers().map(([name, path]) => ({ name, ...put(path, readFileSync(path), false) })),
+  files: await Promise.all(
+    [...values.file.flatMap(filesOf), ...image]
+      .sort(([a], [b]) => turnOf(a) - turnOf(b))
+      .map(async ([name, path]) => ({
+        name,
+        ...(await put(name, readFileSync(path), true)),
+        ...(isLater(name) ? { later: true } : {}),
+      })),
+  ),
+  apps: await Promise.all(
+    values.app.map(async (pair) => {
+      const [path = "", license] = pair.split(",");
+      const text = license ? { license: (await put(`${basename(path)}.txt`, readFileSync(license), false)).url } : {};
+      return { name: basename(path), ...(await put(path, readFileSync(path), false)), ...text };
+    }),
+  ),
+  papers: await papers(),
 };
 rmSync(made, { recursive: true });
 writeFileSync(values.list, `${JSON.stringify(list, null, 2)}\n`);
@@ -183,10 +220,10 @@ writeFileSync(values.list, `${JSON.stringify(list, null, 2)}\n`);
 const megabytes = (parts: readonly Part[], what: "size" | "wire") =>
   (parts.reduce((sum, part) => sum + part[what], 0) / 1e6).toFixed(2);
 const later = list.files.filter((part) => part.later);
-const first = [list.program, ...list.files.filter((part) => !part.later)];
+const visit = [list.program, ...list.files.filter((part) => !part.later)];
 console.log(`program       ${megabytes([list.program], "size")} MB, ${megabytes([list.program], "wire")} MB packed`);
 console.log(
-  `first visit   ${megabytes(first, "size")} MB, ${megabytes(first, "wire")} MB packed, ${first.length} files`,
+  `first visit   ${megabytes(visit, "size")} MB, ${megabytes(visit, "wire")} MB packed, ${visit.length} files`,
 );
 console.log(
   `when asked    ${megabytes(later, "size")} MB, ${megabytes(later, "wire")} MB packed, ${later.length} files`,

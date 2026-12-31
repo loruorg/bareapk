@@ -17,12 +17,13 @@ export type GlMessage =
   | { type: "open"; context: number; port: MessagePort }
   | { type: "place"; context: number; place: Place | undefined }
   /** The app wants OpenGL, and this browser cannot draw it. */
-  | { type: "missing" };
+  | { type: "missing" }
+  /** The app asked for something that no page has, and got an error. */
+  | { type: "lacks"; what: string };
 
 /** From the page to the worker of a context. */
 export type ToPainter =
-  | { type: "start"; canvas: OffscreenCanvas; memory: WebAssembly.Memory }
-  | { type: "port"; port: MessagePort };
+  { type: "start"; canvas: OffscreenCanvas; memory: WebAssembly.Memory } | { type: "port"; port: MessagePort };
 
 /** Why nothing more comes from a context: the browser has no WebGL 2 for a worker, or something broke. */
 export type Failed = { type: "missing" } | { type: "failed"; text: string };
