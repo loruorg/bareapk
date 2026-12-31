@@ -26,7 +26,8 @@ A selector describes a view:
 
 When several views fit, the first one of the top window counts. Views without a size are never found.
 
-`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there. `find` looks once and returns a list.
+`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there, and then until it stands still, for example
+while a menu opens. A view that never does is taken where it is after a second. `find` looks once and returns a list.
 `view_tree` returns every view on the screen with its state and its bounds.
 
 Some toolkits paint their widgets by themselves, for example Flutter. They describe them only while assistive technology is on.
@@ -73,6 +74,55 @@ is a pixel of the screen.
 | `show_window` | `activation_token` |
 
 `bareapk actions` prints the JSON schema of each one.
+
+## Without an app
+
+Six more requests need no running app. The language packages have them as methods of the runtime, and `bareapk_call` does them in C.
+
+| Method | Arguments | Result |
+|---|---|---|
+| `inspect` | `apk`, `splits`, `icon_size` | what the file is: `package`, `label`, `version_name`, `version_code`, `min_sdk`, `target_sdk`, `abis`, `permissions`, `main_activity` and `icon` |
+| `platform` | `abi` | whether apps can start: `installed`, `api`, `abis`, `reason`, `message`, `download_size` and `setup` |
+| `license` | | `id` and `text` of Google's license |
+| `setup` | `accept_license`, `abi` | the same as `platform`, at the end |
+| `cancel_setup` | | `cancelled`: whether there was a setup |
+| `forget` | `apk` | `forgotten`: whether there was something |
+
+`inspect` reads the file and starts nothing. With `icon_size` it also draws the icon from the resources: pictures, vector graphics and
+adaptive icons. The result is a PNG with that many pixels on each side, in Base64 in JSON. An icon that needs code of the app or its
+theme is left out. The action `icon` has every icon of a running app. `bareapk info app.apk --json --icon 192` prints the same.
+
+BareAPK keeps what it has made out of an APK, such as machine code, so that the next start is faster. When the user removes an app,
+call `forget` with the path that you started it with. The file can be gone already. The data of the app stays in its profiles. While
+the app runs, `forget` fails with `invalid_request`. Without `forget`, these files go when nobody has started the app for 30 days.
+
+## Set up Android from your program
+
+Apps need the platform files of Android, which Google licenses. A program can ask for them in its own window:
+
+1. `platform` tells whether they are there. If `installed` is false, `reason` is `missing`, `incomplete`, `outdated` or `missing_abi`,
+   and `download_size` has the bytes to download.
+2. Show the text of `license`.
+3. When the user agrees, call `setup` with `accept_license` as true.
+
+`setup` takes some minutes and sends events:
+
+| Event | Fields |
+|---|---|
+| `waiting` | another setup runs on this computer, and this one goes on after it |
+| `download` | `done` and `total` in bytes, for all packages together |
+| `verify` | `done` and `total` in bytes |
+| `unpack` | `name`, `done`, `total`: the part of the package that is read |
+| `prepare` | |
+| `finished` | `warning`, when apps will start slower than they could |
+
+`cancel_setup` stops it. The next `setup` goes on with the download.
+
+An app with machine code for only `x86_64` or `armeabi-v7a` fails with `missing_abi`. Give the `abi` of that error to `platform` and
+`setup`, which then adds the libraries for it.
+
+`bareapk setup --json --accept-license` prints the same events as lines of JSON. When it fails, the last line is
+`{"event": "failed", "error": {"kind": "...", "message": "..."}}`.
 
 ## Home screen
 
@@ -172,8 +222,9 @@ bareapk run chat.apk --profile anna
 bareapk run chat.apk --profile ben
 ```
 
-One session at a time uses a profile. While it runs, another start with this profile waits up to 2 seconds for its end and then fails
-with `invalid_request` and the text `this profile is in use by another session`. After a crash or a kill the profile is free at once.
+One session at a time uses a profile. While it runs, another start with this profile fails after 2 seconds with `invalid_request` and
+the text `this profile is in use by another session`. When the first session is ending already, the start waits up to 12 seconds until it
+has saved everything. After a crash or a kill the profile is free at once.
 
 The first starts of an app leave files that make the next ones faster, and all profiles use them. When your program installs an
 app now and opens it later, make these files at once:

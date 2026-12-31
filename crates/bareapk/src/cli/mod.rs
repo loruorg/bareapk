@@ -13,10 +13,12 @@ use std::{
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
     Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine,
-    platform, prepare, server, session,
+    prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};
+
+use self::setup::Show;
 
 /// Runs Android apps on this computer without an emulator.
 #[derive(Parser)]
@@ -44,9 +46,9 @@ struct Cli {
 enum Command {
     /// Get the Android platform files from Google. Apps need them. Once is enough.
     Setup {
-        /// Android API level.
-        #[arg(long, default_value_t = platform::DEFAULT_API)]
-        api: u32,
+        /// Android API level. Without it, that of the installed platform, else 34.
+        #[arg(long)]
+        api: Option<u32>,
         /// Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a.
         #[arg(long, value_name = "TYPE", conflicts_with = "package")]
         abi: Option<bareapk_image::Abi>,
@@ -56,6 +58,9 @@ enum Command {
         /// Say that you have read Google's license and accept it.
         #[arg(long)]
         accept_license: bool,
+        /// Print each step as a line of JSON, for a program that shows them.
+        #[arg(long)]
+        json: bool,
     },
     /// Show what an APK is, without starting it.
     Info {
@@ -65,6 +70,9 @@ enum Command {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+        /// Put the icon into the JSON, as a PNG in Base64 with this width and height in pixels.
+        #[arg(long, value_name = "SIZE", requires = "json")]
+        icon: Option<u32>,
     },
     /// Open an app in a window.
     Run(Box<Run>),
@@ -233,10 +241,11 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, accept_license } => {
-            setup::run(&runtime, api, abi, &package, accept_license)
+        Command::Setup { api, abi, package, accept_license, json } => {
+            let what = Setup { api, abi, packages: package, again: true };
+            setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })
         }
-        Command::Info { apk, json } => info(&apk, json),
+        Command::Info { apk, json, icon } => info(&apk, json, icon),
         Command::Run(run) => open(&runtime, *run),
         Command::Memory(arguments) => memory::run(&runtime, arguments),
         Command::Serve { port } => serve(runtime, port),
@@ -276,15 +285,18 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Session => {
             let served = session::serve(std::io::stdin(), std::io::stdout(), engine::start);
-            bareapk_framework::wait_for_saves(std::time::Duration::from_secs(5));
+            bareapk_framework::wait_for_saves(LAST_SAVES);
             served?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn info(files: &[PathBuf], json: bool) -> Result<ExitCode> {
-    let app = AppPackage::read(files)?;
+/// How long the last files of a session may take to get to the disk.
+const LAST_SAVES: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
+    let app = AppPackage::inspect(files, icon)?;
     if json {
         println!("{:#}", serde_json::json!(app));
         return Ok(ExitCode::SUCCESS);
@@ -374,6 +386,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         }),
         _ => {}
     });
+    bareapk_framework::wait_for_saves(LAST_SAVES);
     let reason = match reason {
         // The user can get the libraries for the processor type of the app at once.
         Err(failure) if setup::can_add(&failure, run.accept_license) => {

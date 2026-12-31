@@ -124,3 +124,51 @@ export type AppEvent =
   | { event: "ended"; reason: "stopped" }
   | { event: "ended"; reason: "finished"; code: number }
   | { event: "ended"; reason: "crashed"; trace: string };
+
+/** What an APK file is. */
+export interface AppPackage {
+  package: string;
+  label: string;
+  versionName: string;
+  versionCode: number;
+  minSdk: number;
+  targetSdk: number;
+  /** Processors that its machine code is for. It is empty when the app has no machine code. */
+  abis: string[];
+  permissions: string[];
+  mainActivity: string | null;
+  /** A PNG file. It is only there with `iconSize`, and when the resources are enough to draw it. */
+  icon?: Uint8Array;
+}
+
+/** Whether apps can start. */
+export interface PlatformStatus {
+  installed: boolean;
+  api: number;
+  /** Processor types whose libraries are there. */
+  abis: string[];
+  /** Why a setup is needed. */
+  reason: "missing" | "incomplete" | "outdated" | "missing_abi" | null;
+  /** The same for people. */
+  message: string | null;
+  /** Bytes that a setup downloads. It is null when Google's list could not be read. */
+  downloadSize: number | null;
+  /** What a setup does now, or how the last one failed. */
+  setup: SetupEvent | null;
+}
+
+/** Google's license for the platform files. */
+export interface License {
+  id: string;
+  text: string;
+}
+
+/** What a setup does now. */
+export type SetupEvent =
+  | { event: "waiting" }
+  | { event: "download"; done: number; total: number }
+  | { event: "verify"; done: number; total: number }
+  | { event: "unpack"; name: string; done: number; total: number }
+  | { event: "prepare" }
+  | { event: "finished"; warning?: string }
+  | { event: "failed"; error: { kind: string; message: string } };

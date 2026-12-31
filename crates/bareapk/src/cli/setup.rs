@@ -1,26 +1,59 @@
 use std::{
     io::{IsTerminal, Write},
-    path::PathBuf,
     process::ExitCode,
 };
 
-use bareapk::{Failure, FailureKind, Result, Runtime};
-use bareapk_image::{Abi, Event, License};
+use bareapk::{
+    Failure, FailureKind, Result, Runtime,
+    setup::{Setup, SetupEvent},
+};
+use bareapk_image::{Abi, License};
 
-pub fn run(
-    runtime: &Runtime,
-    api: u32,
-    abi: Option<Abi>,
-    packages: &[PathBuf],
-    accept_license: bool,
-) -> Result<ExitCode> {
+/// How the events of a setup are shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// One line that changes.
+    Text,
+    /// A line of JSON for each event.
+    Json,
+}
+
+pub fn run(runtime: &Runtime, what: &Setup, accept_license: bool, show: Show) -> Result<ExitCode> {
+    match show {
+        Show::Text => with_text(runtime, what, accept_license),
+        Show::Json => with_json(runtime, what, accept_license),
+    }
+}
+
+fn with_json(runtime: &Runtime, what: &Setup, accept_license: bool) -> Result<ExitCode> {
+    let mut show = |event: SetupEvent| {
+        let mut output = std::io::stdout().lock();
+        // Nobody who reads the events is left, so the setup ends too.
+        writeln!(output, "{}", serde_json::json!(event)).and_then(|()| output.flush()).is_ok()
+    };
+    Ok(match runtime.set_up(what, &mut |_| accept_license, &mut show) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            show(SetupEvent::Failed { error });
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn with_text(runtime: &Runtime, what: &Setup, accept_license: bool) -> Result<ExitCode> {
     let mut last = String::new();
-    let mut show = |event: Event| {
+    let mut show = |event: SetupEvent| {
         let line = match event {
-            Event::Download { done, total } => format!("Download {} of {} MB", done >> 20, total >> 20),
-            Event::Verify { done, total } => format!("Check {} of {} MB", done >> 20, total >> 20),
-            Event::Read { name, .. } => format!("Unpack {name}"),
-            Event::Finished { bytes, .. } => format!("Installed {} MB\n", bytes >> 20),
+            SetupEvent::Waiting => "Another setup runs. This one waits for it".to_owned(),
+            SetupEvent::Download { done, total } => format!("Download {} of {} MB", done >> 20, total >> 20),
+            SetupEvent::Verify { done, total } => format!("Check {} of {} MB", done >> 20, total >> 20),
+            SetupEvent::Unpack { name, .. } => format!("Unpack {name}"),
+            SetupEvent::Prepare => "Prepare the first start".to_owned(),
+            SetupEvent::Finished { warning } => {
+                eprintln!("\r{:<60}", "Done");
+                warning.iter().for_each(|warning| eprintln!("{warning}"));
+                return true;
+            }
             _ => return true,
         };
         if line != last {
@@ -30,15 +63,7 @@ pub fn run(
         true
     };
     let mut accept = |license: &License| accept_license || ask(license);
-    let platform = match abi {
-        Some(abi) => runtime.install_abi(api, abi, &mut accept, &mut show)?,
-        None if packages.is_empty() => runtime.install_platform(api, &mut accept, &mut show)?,
-        None => runtime.install_platform_from(packages, &mut show)?,
-    };
-    let made = bareapk::prepare::after_setup(runtime.program(), &platform.folder);
-    if let Err(failure) = made {
-        eprintln!("{failure}");
-    }
+    let platform = runtime.set_up(what, &mut accept, &mut show)?;
     let abis: Vec<_> = platform.info.abis.iter().map(|abi| abi.name()).collect();
     println!("Android {} for {} is in {}", platform.info.release, abis.join(", "), platform.folder.display());
     if bareapk_web::browser::find().is_none() {
@@ -56,12 +81,13 @@ pub fn can_add(failure: &Failure, accept_license: bool) -> bool {
 
 /// Adds the libraries that a failure names to the platform that apps use.
 pub fn add(runtime: &Runtime, failure: &Failure, accept_license: bool) -> Result<()> {
-    let abi = failure.abi.as_deref().and_then(|abi| abi.parse().ok());
+    let abi: Option<Abi> = failure.abi.as_deref().and_then(|abi| abi.parse().ok());
     let platform = runtime.platforms().into_iter().next();
     // A platform folder that somebody has given with an option is not changed.
     let used = platform.filter(|p| runtime.image().is_ok_and(|image| image == p.folder));
     let (Some(abi), Some(platform)) = (abi, used) else { return Err(failure.clone()) };
-    run(runtime, platform.info.api, Some(abi), &[], accept_license).map(drop)
+    let what = Setup { api: Some(platform.info.api), abi: Some(abi), ..Setup::default() };
+    run(runtime, &what, accept_license, Show::Text).map(drop)
 }
 
 fn ask(license: &License) -> bool {

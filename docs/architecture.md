@@ -609,8 +609,9 @@ built-in app, and `cargo xtask window` with an APK. On Linux they start servers 
 session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
 there is no port, no path and no permission to manage, and a session ends when its controller ends. Only `adb` needs a
 port. The session opens it when the options ask for one, on 127.0.0.1, for the `adb` keys of the current user. Screens
-travel through a memory-mapped file with a sequence counter. The session puts its layers together and writes pixels only
-while somebody looks.
+travel through mapped memory with a sequence counter. On Linux it belongs to no file of a disk, because a write to such a file
+waits while the disk is busy, and the app would stand still meanwhile. The session puts its layers together and writes pixels
+only while somebody looks.
 
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
