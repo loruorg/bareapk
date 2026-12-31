@@ -127,6 +127,8 @@ impl Gpu {
             let step = if instanced && span.points { 0 } else { stride };
             if let (Source::Buffer(buffer, offset), Some((format, scaled))) = (&a.source, known)
                 && direct(*offset)
+                // Indices can name vertices that are not there. The card reads zeros then, but its buffer must begin.
+                && offset + u64::from(first) * u64::from(stride) + format.size() <= buffer.read().len() as u64
             {
                 let mut place = self.place(work, buffer, false)?;
                 place.offset += offset + u64::from(first) * u64::from(stride);

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::Gpu;
 use super::texture::next_number;
@@ -129,7 +130,14 @@ pub struct Work {
     pub groups: super::bind::Groups,
     /// Commands in the batch, to start a long one early.
     pub weight: u32,
+    /// Errors of the card that are known here.
+    faults: u64,
+    /// Batches that still have one draw each, because the card has refused one a short time ago.
+    careful: u32,
 }
+
+/// Batches with one draw each after an error. An app that draws the same again has it in each frame.
+const CAREFUL: u32 = 2000;
 
 impl Work {
     pub fn new() -> Self {
@@ -185,7 +193,7 @@ impl Work {
         let batch = self.batch;
         let view = |a: &crate::device::Attachment| {
             let t = super::texture::own(&a.texture)?;
-            t.used.store(batch, std::sync::atomic::Ordering::Relaxed);
+            t.used.store(batch, Ordering::Relaxed);
             let is_3d = t.description.kind == crate::device::Kind::D3;
             Some((t.target(a.level, a.layer).view, is_3d.then_some(a.layer)))
         };
@@ -242,6 +250,14 @@ impl Work {
         Some(())
     }
 
+    /// One wrong command stops its whole batch. So after an error, each draw gets a batch of its own for some time. Then only
+    /// the wrong draw is lost, and not the picture.
+    pub fn part(&mut self, gpu: &Gpu) {
+        if self.careful > 0 {
+            self.send(gpu);
+        }
+    }
+
     /// Starts the batch. Returns its number, or that of the last one when there is nothing new.
     pub fn send(&mut self, gpu: &Gpu) -> u64 {
         self.end_pass();
@@ -259,6 +275,9 @@ impl Work {
         self.batch += 1;
         self.weight = 0;
         self.groups.sweep(self.batch);
+        let faults = gpu.card.faults.load(Ordering::Relaxed);
+        self.careful = if faults == self.faults { self.careful.saturating_sub(1) } else { CAREFUL };
+        self.faults = faults;
         // Frees what the card has done.
         let _ = gpu.card.device.poll(wgpu::PollType::Poll);
         number

@@ -470,6 +470,7 @@ impl Gpu {
         };
         let mut work = self.work.lock();
         let work = &mut *work;
+        work.part(self);
         let tint = d.raster.blend.iter().flatten().find_map(formats::one_constant);
         let tint = tint.map_or([1.0; 4], |(_, factor)| formats::tint(factor, d.blend_color));
         let mut bound = self.bind(work, program, &d.resources, Some(d), 0, tint)?;
@@ -516,6 +517,7 @@ impl Gpu {
         if work.weight > 20_000 {
             work.send(self);
         }
+        work.part(self);
         Ok(())
     }
 
@@ -662,6 +664,18 @@ impl Gpu {
                 }
             }
         }
+        let topology = if points {
+            wgpu::PrimitiveTopology::TriangleList
+        } else if apart {
+            alone_topology(d.topology)
+        } else {
+            formats::topology(d.topology).unwrap_or(wgpu::PrimitiveTopology::TriangleList)
+        };
+        // The offset is one of triangles, and an app can leave it on for lines and points.
+        let is_flat = matches!(
+            topology,
+            wgpu::PrimitiveTopology::TriangleList | wgpu::PrimitiveTopology::TriangleStrip
+        );
         let depth = d.target.depth.as_ref().or(d.target.stencil.as_ref()).map(|a| {
             let own = a.texture.description().format;
             let stencil = d.raster.stencil.filter(|_| d.target.stencil.is_some()).map(|s| [s[side], s[side]]);
@@ -672,7 +686,7 @@ impl Gpu {
                 compare: test.unwrap_or(crate::device::Compare::Always),
                 write: test.is_some() && d.raster.depth_write,
                 stencil: both.or(stencil),
-                offset: d.raster.offset.filter(|_| !points && test.is_some()),
+                offset: d.raster.offset.filter(|_| is_flat && !points && test.is_some()),
             }
         });
         let reversed = depth_range(d.depth_range).2;
@@ -691,13 +705,6 @@ impl Gpu {
             dropped,
             tinted,
             ..self.stage_options(&bound.options, linked, Stage::Fragment)
-        };
-        let topology = if points {
-            wgpu::PrimitiveTopology::TriangleList
-        } else if apart {
-            alone_topology(d.topology)
-        } else {
-            formats::topology(d.topology).unwrap_or(wgpu::PrimitiveTopology::TriangleList)
         };
         let strip = match order {
             Order::Indexed { wide, .. } if topology.is_strip() => {
@@ -829,6 +836,7 @@ impl Gpu {
             super::program::own(d.resources.program).ok_or("the program belongs to another device")?;
         let mut work = self.work.lock();
         let work = &mut *work;
+        work.part(self);
         let bound = self.bind(work, program, &d.resources, None, 0, [1.0; 4])?;
         let kinds: Vec<SlotKind> = bound.slots.iter().map(|s| s.kind).collect();
         let pipeline = program.compute(&bound.options, &kinds)?;
@@ -844,11 +852,11 @@ impl Gpu {
         pass.dispatch_workgroups(x, y, z);
         drop(pass);
         work.weight += 8;
+        work.part(self);
         Ok(())
     }
 }
 
-/// Whether a draw writes into the levels that it reads. OpenGL has no result for that, and the card refuses it.
 /// Whether the color of the border is none of those that a card has.
 fn lacks_border(s: &Sampled, order: [Channel; 4], features: wgpu::Features) -> bool {
     let known = [[0.0; 4], [0.0, 0.0, 0.0, 1.0], [1.0; 4]].map(|c: [f32; 4]| c.map(f32::to_bits));
@@ -858,6 +866,7 @@ fn lacks_border(s: &Sampled, order: [Channel; 4], features: wgpu::Features) -> b
             && known.contains(&s.state.border))
 }
 
+/// Whether a draw writes into the levels that it reads. OpenGL has no result for that, and the card refuses it.
 fn is_target(target: Option<&Target>, t: &CardTexture, first: u32, levels: u32) -> bool {
     let Some(target) = target else { return false };
     let all = target.colors.iter().flatten().chain(&target.depth).chain(&target.stencil);
