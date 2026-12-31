@@ -177,7 +177,7 @@ pub(super) struct State {
     underruns: u32,
     stamp: Option<Instant>,
     /// The last sound went to a loudspeaker.
-    is_heard: bool,
+    pub(super) is_heard: bool,
 }
 
 impl State {

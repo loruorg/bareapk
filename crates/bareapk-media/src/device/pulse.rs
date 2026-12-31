@@ -28,6 +28,8 @@ const LATENCY_MS: u32 = 40;
 const PARTS: u32 = 50;
 /// A server that does not answer is no server.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// The mixer does not wait longer for a server that has a stream already.
+const SHORT_PATIENCE: Duration = Duration::from_millis(50);
 
 struct Speaker {
     _client: Client,
@@ -39,8 +41,13 @@ struct Speaker {
 
 impl Device for Speaker {
     fn is_lost(&self) -> bool {
-        // The server answers as long as the stream exists.
-        let Some(Ok(now)) = wait(self.stream.timing_info()) else { return true };
+        let now = match wait_for(self.stream.timing_info(), SHORT_PATIENCE) {
+            // The server answers as long as the stream exists.
+            Some(Ok(now)) => now,
+            Some(Err(_)) => return true,
+            // It is busy, or it stands still. Whoever waits for the sound sees that.
+            None => return false,
+        };
         // It begins to count again after each gap.
         if now.playing_for < self.playing.swap(now.playing_for, Ordering::Relaxed) {
             self.gaps.fetch_add(1, Ordering::Relaxed);
@@ -68,10 +75,14 @@ impl Wake for Unpark {
     }
 }
 
-/// Runs a future on this thread. `None` when it takes too long.
 fn wait<T>(future: impl Future<Output = T>) -> Option<T> {
+    wait_for(future, PATIENCE)
+}
+
+/// Runs a future on this thread. `None` when it takes too long.
+fn wait_for<T>(future: impl Future<Output = T>, patience: Duration) -> Option<T> {
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let (mut future, end) = (pin!(future), Instant::now() + PATIENCE);
+    let (mut future, end) = (pin!(future), Instant::now() + patience);
     loop {
         if let Poll::Ready(v) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
             return Some(v);
