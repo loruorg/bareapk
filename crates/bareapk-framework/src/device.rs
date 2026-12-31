@@ -76,6 +76,12 @@ const NAVIGATION_BAR: f32 = 48.0;
 const TABLET: i32 = 600;
 
 impl State {
+    /// The same for a display that an app has made: its own size, always upright, without the bars of a phone.
+    pub fn on(self, display: Display) -> Self {
+        let orientation = Orientation::Portrait;
+        Self { display, orientation, ignores_requests: true, system_bars: false, ..self }
+    }
+
     /// Width and height in pixels, as the device is held now.
     pub fn size(&self) -> (i32, i32) {
         let (w, h) = (self.display.width as i32, self.display.height as i32);
@@ -272,7 +278,11 @@ impl Device {
 
     /// Makes a `android.content.res.Configuration` for the present state.
     pub fn configuration(&self, env: &Env) -> Result<Ref, Thrown> {
-        let state = self.state();
+        self.configuration_of(env, &self.state())
+    }
+
+    /// `Configuration` for a display in this state.
+    pub fn configuration_of(&self, env: &Env, state: &State) -> Result<Ref, Thrown> {
         let (w, h) = state.size();
         let object = env.new_object("android/content/res/Configuration", "()V", ())?;
         let set = |name: &str, value: i32| env.set_field(object, name, value);

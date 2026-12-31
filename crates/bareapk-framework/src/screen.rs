@@ -1,5 +1,7 @@
 //! The screen: puts the pictures of all windows on top of each other and gives the result to the host.
 
+mod wall;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -19,6 +21,7 @@ use crate::quiet::Quiet;
 use crate::session::Session;
 use crate::sheet::{self, Sheet};
 use crate::timeline;
+pub(crate) use wall::Wall;
 
 /// Premultiplied RGBA, rows from the top without gaps.
 pub(crate) struct Picture {
@@ -85,6 +88,8 @@ pub(crate) struct Shown {
 pub(crate) struct Screen {
     /// The lowest first.
     windows: Mutex<Vec<Shown>>,
+    /// The displays that the app has made.
+    walls: Mutex<Vec<Arc<Wall>>>,
     /// All layers, to find those that belong to another one.
     layers: Mutex<Vec<Weak<Layer>>>,
     /// The picture that is put together, when there is more than one. It is empty otherwise. Also makes pictures reach
@@ -104,6 +109,8 @@ pub(crate) struct Screen {
 /// A picture and its place, before anybody has asked for its pixels.
 struct Part {
     content: Content,
+    /// [`Layer::mark`].
+    mark: (i32, u64),
     x: i32,
     y: i32,
     /// The size on the screen.
@@ -215,6 +222,24 @@ impl Screen {
                 session.host.event(Event::FirstFrame { after_ms });
             }
         });
+        self.show_walls();
+    }
+
+    pub fn set_walls(&self, walls: Vec<Arc<Wall>>) {
+        *self.walls.lock() = walls;
+    }
+
+    /// Gives the displays of the app what is new for them.
+    pub fn show_walls(&self) {
+        let walls = self.walls.lock().clone();
+        if !walls.is_empty() {
+            let layers = self.layers();
+            walls.iter().for_each(|wall| wall.show(&layers));
+        }
+    }
+
+    fn layers(&self) -> Vec<Arc<Layer>> {
+        self.layers.lock().iter().filter_map(Weak::upgrade).collect()
     }
 
     /// Puts the pictures together where they have changed, and presents the result.
@@ -322,22 +347,13 @@ impl Screen {
             session.is_none_or(|session| session.host.rest())
         };
         *self.composer.lock() = None;
-        let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
-        layers.iter().filter_map(|l| l.content()).for_each(|c| c.pack());
+        self.layers().iter().filter_map(|l| l.content()).for_each(|c| c.pack());
         alone
     }
 
     fn parts(&self, session: &Session) -> Vec<Part> {
         let windows = self.windows.lock().clone();
-        let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
-        let mut out = Vec::new();
-        for window in &windows {
-            let before = out.len();
-            collect(&layers, &window.layer, &mut out);
-            if let Some(first) = out.get_mut(before) {
-                first.dim = window.dim;
-            }
-        }
+        let mut out = parts_of(&self.layers(), &windows);
         // Bars alone are no picture of the app.
         if !out.is_empty() {
             let bars = self.bars.pictures(session).into_iter();
@@ -347,6 +363,7 @@ impl Screen {
                 size: (b.picture.width, b.picture.height),
                 alpha: 1.0,
                 dim: 0.0,
+                mark: (0, 0),
                 content: Content::Memory(b.picture),
             }));
         }
@@ -359,6 +376,19 @@ fn size(session: &Session) -> (u32, u32) {
     (width.max(0) as u32, height.max(0) as u32)
 }
 
+/// The pictures of windows, the lowest first.
+fn parts_of(layers: &[Arc<Layer>], windows: &[Shown]) -> Vec<Part> {
+    let mut out = Vec::new();
+    for window in windows {
+        let before = out.len();
+        collect(layers, &window.layer, &mut out);
+        if let Some(first) = out.get_mut(before) {
+            first.dim = window.dim;
+        }
+    }
+    out
+}
+
 /// A layer and those that belong to it, the lowest first.
 fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Part>) {
     let Some(place) = layer.place() else { return };
@@ -368,6 +398,8 @@ fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Part>) {
     for other in &others[..below] {
         collect(all, other, out);
     }
+    // Before the content, so that a picture that comes meanwhile counts as new.
+    let mark = layer.mark();
     if let Some(content) = layer.content() {
         let (width, height) = match &content {
             Content::Memory(picture) => (picture.width, picture.height),
@@ -384,6 +416,7 @@ fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Part>) {
             size: (scaled(width, place.scale.0), scaled(height, place.scale.1)),
             alpha: place.alpha,
             dim: 0.0,
+            mark,
             content,
         });
     }
