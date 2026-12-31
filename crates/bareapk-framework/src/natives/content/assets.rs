@@ -95,7 +95,7 @@ fn descriptor(env: &Env, asset: &Asset, apk: &ApkAssets, name: &str, out: Ref) -
     let start = asset.mapped_at.ok_or_else(fail)?;
     let path = apk.path().ok_or_else(fail)?;
     let path = if apk.archive().is_some() { path.to_owned() } else { format!("{path}/{name}") };
-    let fd = env.vm().os().open(&path, O_CLOEXEC, 0).map_err(|_| fail())?;
+    let fd = env.disk(|os| os.open(&path, O_CLOEXEC, 0)).map_err(|_| fail())?;
     let offsets = env.elements::<i64>(out)?;
     if offsets.len() < 2 {
         return Err(env.throw_argument("the array for the offsets is too small"));

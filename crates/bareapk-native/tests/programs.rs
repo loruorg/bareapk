@@ -53,6 +53,7 @@ fn expected(abi: Abi, name: &str) -> &'static str {
         ("neon", _) => text!("neon"),
         ("signals", _) => text!("signals"),
         ("threads", _) => text!("threads"),
+        ("timers", _) => text!("timers"),
         _ => panic!("no text for {name}"),
     }
 }
@@ -214,6 +215,11 @@ fn signals() {
 }
 
 #[test]
+fn timers() {
+    compare("timers", Exit::Process(0));
+}
+
+#[test]
 fn cxx() {
     compare("cxx", Exit::Process(0));
 }
@@ -261,6 +267,11 @@ macro_rules! programs {
             #[test]
             fn signals() {
                 compare_as($abi, "signals", Exit::Signal { number: 6, report: "".into() }, $how);
+            }
+
+            #[test]
+            fn timers() {
+                compare_as($abi, "timers", Exit::Process(0), $how);
             }
 
             #[test]
