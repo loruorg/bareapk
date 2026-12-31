@@ -183,7 +183,7 @@ fn main() -> Result<()> {
     let all = info.bounds();
     println!("frame {WIDTH}x{HEIGHT}, milliseconds, median of 200 frames");
     println!("{:<26} {:>8} {:>8} {:>8} {:>8}", "scrolling list", "sync", "lower", "raster", "total");
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let cores = bareapk_mem::processors();
     let only = std::env::args().nth(2);
     let frames = if only.is_some() { 20 } else { 220 };
     for threads in [1, 2, 4, 6, 8, 12].into_iter().filter(|t| *t <= cores) {

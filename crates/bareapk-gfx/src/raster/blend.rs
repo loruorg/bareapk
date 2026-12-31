@@ -1,7 +1,7 @@
 //! The blend modes of Android on premultiplied colours.
 
 use super::lanes::{N, Quad};
-use super::simd::kernels;
+use super::simd::{kernels, larger, smaller};
 
 /// `android.graphics.BlendMode`. The numbers are those of the native interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -139,10 +139,10 @@ kernels! {
 
     fn plus(s: &mut Quad, d: &Quad) {
         for i in 0..N {
-            s.r.0[i] = (s.r.0[i] + d.r.0[i]).min(1.0);
-            s.g.0[i] = (s.g.0[i] + d.g.0[i]).min(1.0);
-            s.b.0[i] = (s.b.0[i] + d.b.0[i]).min(1.0);
-            s.a.0[i] = (s.a.0[i] + d.a.0[i]).min(1.0);
+            s.r.0[i] = smaller(s.r.0[i] + d.r.0[i], 1.0);
+            s.g.0[i] = smaller(s.g.0[i] + d.g.0[i], 1.0);
+            s.b.0[i] = smaller(s.b.0[i] + d.b.0[i], 1.0);
+            s.a.0[i] = smaller(s.a.0[i] + d.a.0[i], 1.0);
         }
     }
 
@@ -164,15 +164,15 @@ kernels! {
     }
 
     fn darken(s: &mut Quad, d: &Quad) {
-        on_colors(s, d, |s, d, sa, da| s + d - (s * da).max(d * sa));
+        on_colors(s, d, |s, d, sa, da| s + d - larger(s * da, d * sa));
     }
 
     fn lighten(s: &mut Quad, d: &Quad) {
-        on_colors(s, d, |s, d, sa, da| s + d - (s * da).min(d * sa));
+        on_colors(s, d, |s, d, sa, da| s + d - smaller(s * da, d * sa));
     }
 
     fn difference(s: &mut Quad, d: &Quad) {
-        on_colors(s, d, |s, d, sa, da| s + d - 2.0 * (s * da).min(d * sa));
+        on_colors(s, d, |s, d, sa, da| s + d - 2.0 * smaller(s * da, d * sa));
     }
 
     fn exclusion(s: &mut Quad, d: &Quad) {
