@@ -39,6 +39,9 @@ struct Converter {
 struct Inner {
     decode: State,
     encode: State,
+    /// The state at the end of a text whose last bytes had no room. The Java code resets the converter then, makes more room
+    /// and asks for the end once more.
+    owed: Option<State>,
     /// For malformed and unmappable input.
     on_decode: [Action; 2],
     on_encode: [Action; 2],
@@ -57,6 +60,7 @@ pub(super) fn register(reg: &mut Registry) {
             let inner = Inner {
                 decode: State::new(),
                 encode: State::new(),
+                owed: None,
                 on_decode: [Action::Replace; 2],
                 on_encode: [Action::Replace; 2],
                 replacement: vec![0xfffd],
@@ -272,6 +276,9 @@ fn encode(
     let output = env.array_range::<i8>(target, to as i32, target_end - to as i32)?;
     let mut guard = c.lock();
     let inner = &mut *guard;
+    if let Some(owed) = inner.owed.take().filter(|_| flush && input.is_empty()) {
+        inner.encode = owed;
+    }
     let kept = usize::from(inner.encode.high.is_some());
     let mut units: Vec<u16> = inner.encode.high.take().into_iter().collect();
     units.resize(kept + input.len(), 0);
@@ -355,7 +362,8 @@ fn encode(
         let before = inner.encode.clone();
         c.kind.finish(&mut inner.encode, &mut made);
         if made.len() > output.len() - out {
-            inner.encode = before;
+            inner.encode = before.clone();
+            inner.owed = Some(before);
             code = NO_ROOM;
         } else {
             output.write(out, bytemuck::cast_slice(&made));

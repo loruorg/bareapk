@@ -367,10 +367,14 @@ impl Ssl {
             if n.input.is_empty() || !c.wants_read() {
                 return Ok(());
             }
+            // The engine leaves out an end that comes in clear text, because anybody can send it. Then nothing more comes, and
+            // the handshake must not wait for it.
+            let ends = c.is_handshaking() && matches!(n.input[..], [.., 21, 3, _, 0, 2, 1, 0]);
             let used =
                 c.read_tls(&mut &n.input[..]).map_err(|e| env.throw(PROTOCOL_ERROR, &e.to_string()))?;
             n.input.drain(..used);
             drop(n);
+            lock(&self.facts).received_close |= ends;
             let result = call.run(|| c.process_new_packets());
             self.learn(c);
             // An exception of a callback says more than the error of the engine that it caused.
