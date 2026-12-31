@@ -63,11 +63,18 @@ pub(crate) struct Clocks {
 
 impl Clocks {
     pub fn new() -> Clocks {
-        let origin = Instant::now();
+        // In this order, a time that somebody waits for never comes too early.
         let (monotonic, boottime) = host::since_boot();
-        Clocks { origin, monotonic, boottime }
+        Clocks { origin: Instant::now(), monotonic, boottime }
     }
 
+    /// Guest code can read the clock of the host by itself here, and both must agree.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn monotonic(&self) -> i64 {
+        host::monotonic()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn monotonic(&self) -> i64 {
         self.monotonic + self.origin.elapsed().as_nanos() as i64
     }
@@ -170,7 +177,12 @@ mod host {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn since_boot() -> (i64, i64) {
-        (read(libc::CLOCK_MONOTONIC), read(libc::CLOCK_BOOTTIME))
+        (monotonic(), read(libc::CLOCK_BOOTTIME))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn monotonic() -> i64 {
+        read(libc::CLOCK_MONOTONIC)
     }
 
     /// `CLOCK_MONOTONIC` of macOS counts the time of sleep, `CLOCK_UPTIME_RAW` does not.
