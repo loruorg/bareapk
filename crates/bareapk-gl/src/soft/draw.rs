@@ -12,6 +12,7 @@ use super::raster::{
 use super::rows::Rows;
 use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
+use super::shader::frame::Frame;
 use super::shader::{Compile, Machine, Shader};
 use super::stages::{Made, Stages};
 use super::vertex::{self, Capture, Fed, HEAD, Listed, Varying};
@@ -411,9 +412,11 @@ impl Scene<'_> {
 struct Painter<'a> {
     scene: &'a Scene<'a>,
     samples: &'a [(i64, i64)],
-    inputs: Box<[Lanes; input::COUNT]>,
-    outputs: Box<[Lanes; output::COUNT]>,
+    inputs: Vec<Lanes>,
+    outputs: Vec<Lanes>,
     memory: Vec<Lanes>,
+    /// Points to the three lists above, which stay where they are. None without a shader.
+    frame: Option<Frame>,
     machine: Machine,
     /// The numbers that the shader reads, with their place among the planes.
     read: Vec<(usize, Varying)>,
@@ -474,12 +477,18 @@ impl<'a> Painter<'a> {
                 marked.push(surface);
             }
         }
+        let mut inputs = vec![[0; 4]; input::COUNT];
+        let mut outputs = vec![[0; 4]; output::COUNT];
+        let mut memory = vec![[0; 4]; memory];
+        let lists = (inputs.as_mut_ptr(), outputs.as_mut_ptr(), memory.as_mut_ptr());
+        let frame = scene.shader.map(|s| scene.bound.frame(s, lists.0, lists.1, lists.2));
         Self {
             scene,
             samples,
-            inputs: Box::new([[0; 4]; input::COUNT]),
-            outputs: Box::new([[0; 4]; output::COUNT]),
-            memory: vec![[0; 4]; memory],
+            inputs,
+            outputs,
+            memory,
+            frame,
             machine,
             read,
             early,
@@ -605,10 +614,10 @@ impl<'a> Painter<'a> {
             let mask = |i: usize| coverage.iter().enumerate().fold(0, |all, (s, c)| all | (c[i] & 1) << s);
             self.inputs[input::COVERAGE as usize] = [0, 1, 2, 3].map(mask);
         }
-        let (inputs, outputs) = (self.inputs.as_ptr(), self.outputs.as_mut_ptr());
-        let frame = scene.bound.frame(shader, inputs, outputs, self.memory.as_mut_ptr());
-        // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
-        unsafe { shader.run(&mut self.machine, &frame, 0) };
+        if let Some(frame) = &self.frame {
+            // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
+            unsafe { shader.run(&mut self.machine, frame, 0) };
+        }
         self.finish(shader, tests, x, y, coverage, z);
     }
 

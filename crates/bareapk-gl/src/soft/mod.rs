@@ -277,7 +277,7 @@ impl Device for Soft {
     fn clear(&self, target: &Target, clear: &Clear) {
         let _clock = self.clock();
         let _work = self.work.lock();
-        clear::clear(target, clear);
+        clear::clear(&self.pool, target, clear);
     }
 
     fn draw(&self, d: &Draw<'_>) -> Result<(), String> {
@@ -305,7 +305,11 @@ impl Device for Soft {
 
     fn blit(&self, blit: &Blit<'_>) {
         let start = clock::own();
-        if clear::copy(blit) {
+        let done = {
+            let _work = self.work.lock();
+            clear::copy(&self.pool, blit)
+        };
+        if done {
             drop(Clock(&self.spent, start));
         } else {
             // This draws, and draws count their time.
