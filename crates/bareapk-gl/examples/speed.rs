@@ -205,8 +205,7 @@ fn main() {
         let compile = if kind == "slow" { Compile::Never } else { Compile::WhenWorth };
         Arc::new(soft::open(Settings { threads, compile }))
     };
-    let scenes: [Scene; 4] =
-        [(programs, SIZE), (sprites, SIZE), (mesh, SIZE), (novel, LARGE)];
+    let scenes: [Scene; 4] = [(programs, SIZE), (sprites, SIZE), (mesh, SIZE), (novel, LARGE)];
     for (scene, (width, height)) in scenes {
         let mut app = App::new(device.clone(), 30, width, height);
         println!("{}", app.name);
