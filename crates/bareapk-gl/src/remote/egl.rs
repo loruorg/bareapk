@@ -181,9 +181,6 @@ impl Egl {
         Ok(())
     }
 
-    /// Nothing to give up: the card belongs to the other side.
-    pub fn leave_card(&self) {}
-
     fn check(&self, display: u64) -> Done<()> {
         if display != DISPLAY {
             return Err(egl::BAD_DISPLAY);

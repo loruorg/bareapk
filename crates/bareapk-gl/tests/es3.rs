@@ -197,7 +197,8 @@ fn samples_are_put_together() {
         // The edge goes through the middle of a column of pixels.
         let edge = 0.5 / 32.0;
         let at = app.attribute(p, "at");
-        app.floats(at, 2, &[-1.0, -3.0, edge, -3.0, -1.0, 3.0, edge, 3.0]);
+        let corners = [-1.0, -3.0, edge, -3.0, -1.0, 3.0, edge, 3.0];
+        app.floats(at, 2, &corners);
         draw(app);
         gl!(app, glBindFramebuffer(DRAW_FRAMEBUFFER, 0));
         gl!(app, glBlitFramebuffer(0, 0, 64, 48, 0, 0, 64, 48, COLOR_BUFFER_BIT, NEAREST));
