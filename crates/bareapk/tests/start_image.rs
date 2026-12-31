@@ -38,15 +38,16 @@ fn start_in(runtime: &Runtime, apk: &Path, profile: &str) -> App {
     app
 }
 
-/// The makers give a file its name when it is complete, and that with the code comes first.
-fn wait_for_file(folder: &Path, extension: &str) {
+/// The makers give a file its name when it is complete, and that with the code comes first. Before that it has a longer name,
+/// which can also end with `new`.
+fn wait_for_file(folder: &Path, ending: &str) {
     let begin = Instant::now();
     let is_there = || {
         let mut files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-        files.any(|f| f.path().extension().is_some_and(|e| e == extension))
+        files.any(|f| f.file_name().as_encoded_bytes().ends_with(ending.as_bytes()))
     };
     while !is_there() {
-        assert!(begin.elapsed() < PATIENCE, "no file .{extension} in {}", folder.display());
+        assert!(begin.elapsed() < PATIENCE, "no file {ending} in {}", folder.display());
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -106,7 +107,7 @@ fn an_app_leaves_an_image_for_its_next_start() {
     assert!(info.start_image && !info.app_image);
     let apps = runtime.app(&apk).options().unwrap().made_files.unwrap();
     let images = std::fs::read_dir(apps).unwrap().next().unwrap().unwrap().path().join("image");
-    wait_for_file(&images, "new");
+    wait_for_file(&images, ".classes.new");
     first.stop().unwrap();
     // The profiles of an app share what its sessions make.
     let mut second = start_in(&runtime, &apk, "another");
@@ -116,14 +117,14 @@ fn an_app_leaves_an_image_for_its_next_start() {
         if second.info().unwrap().app_image {
             break;
         }
-        wait_for_file(&images, "new");
+        wait_for_file(&images, ".classes.new");
         second.stop().unwrap();
         second = start_in(&runtime, &apk, "another");
     }
     assert!(second.info().unwrap().app_image);
     // A session with everything that it can have says which pages the next one needs. Only Linux knows them.
     if cfg!(target_os = "linux") {
-        wait_for_file(&images, "pages");
+        wait_for_file(&images, ".pages");
     }
     second.stop().unwrap();
     let third = start(&runtime, &apk);

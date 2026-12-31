@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{Failure, FailureKind, SessionOptions};
+use bareapk_os::patiently;
 use sha2::{Digest, Sha256};
 
 /// An app that nobody opened for so long loses its folder.
@@ -61,7 +62,7 @@ fn take(all: &Path, apks: &[PathBuf]) -> std::io::Result<Made> {
     let path = all.join(name(apks)?);
     let used = path.join(USED);
     std::fs::create_dir_all(&path)?;
-    let mut file = File::options().write(true).create(true).truncate(false).open(&used)?;
+    let mut file = patiently(|| File::options().write(true).create(true).truncate(false).open(&used))?;
     if file.metadata()?.len() == 0 {
         // Windows lets nobody write to a file with a shared lock, so this comes first. Without the paths, `forget` does not find
         // the folder, and it goes with its age.
@@ -111,7 +112,7 @@ fn remove(folder: &Path, used: File) -> std::io::Result<()> {
     #[cfg(windows)]
     drop(used);
     let leaves = folder.with_extension(LEAVES);
-    std::fs::rename(folder, &leaves)?;
+    patiently(|| std::fs::rename(folder, &leaves))?;
     #[cfg(not(windows))]
     drop(used);
     std::fs::remove_dir_all(&leaves)
