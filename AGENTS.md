@@ -15,6 +15,8 @@ code. It has the decisions that all crates share.
 - `unsafe` blocks have a `// SAFETY:` comment. Crates that need none have `#![forbid(unsafe_code)]`.
 - Library code never panics on bad input (APK, DEX, image, network). It returns an error that names the problem.
 - One subject per file. Split a file before it has 1000 lines.
+- Each repeated run of an app (a loop, a bench, a memory or profile run) starts it with `--offline`. Only a test of the network
+  uses the network, once, because the servers belong to others.
 - Behaviour that comes from Android source code is allowed (Apache-2.0). When you port a part, add it to `NOTICE`.
 
 ## Checks

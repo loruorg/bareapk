@@ -98,12 +98,24 @@ fn drawing(view: &View, env: &Env) -> Result<Vec<Op>, Thrown> {
             // A page that scrolls by itself fills the view wherever its scroll position is by now.
             let (x, y) = if visible_top(view, env)?.is_some() { (x, y) } else { scroll };
             let (width, height) = (bitmap.width() as f32, bitmap.height() as f32);
-            out.push(Op::Bitmap {
-                bitmap,
-                src: Rect::new(0.0, 0.0, width, height),
-                dst: Rect::new(x as f32, y as f32, x as f32 + width, y as f32 + height),
-                paint: Arc::default(),
-            });
+            let room: (i32, i32) =
+                (env.call(object, "getWidth", "()I", ())?, env.call(object, "getHeight", "()I", ())?);
+            let (x, y) = (x as f32, y as f32);
+            let mut part = |src: Rect, dst: Rect| {
+                out.push(Op::Bitmap { bitmap: bitmap.clone(), src, dst, paint: Arc::default() });
+            };
+            part(Rect::new(0.0, 0.0, width, height), Rect::new(x, y, x + width, y + height));
+            // The browser rounds sizes down at some densities. The last pixels then go on to the edge.
+            const LEAST: f32 = 2.0;
+            let (right, bottom) = (room.0 as f32, room.1 as f32);
+            if height < bottom && bottom - height <= LEAST {
+                let last = Rect::new(0.0, height - 1.0, width, height);
+                part(last, Rect::new(x, y + height, x + width, y + bottom));
+            }
+            if width < right && right - width <= LEAST {
+                let last = Rect::new(width - 1.0, 0.0, width, height);
+                part(last, Rect::new(x + width, y, x + right, y + height));
+            }
         }
         Picture::Drawing { list, background: own } => {
             for color in [background, own] {
