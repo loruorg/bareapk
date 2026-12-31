@@ -15,7 +15,7 @@ fn pages_have_the_time_of_the_device() {
     let zone = |o: &mut bareapk_web::browser::Options| o.time_zone = Some("Pacific/Kiritimati".into());
     let Some(mut s) = book::open_with(zone, |_| {}) else { return };
     s.show("<p>");
-    assert_eq!(s.evaluate("new Date(0).getHours()"), "14");
+    assert_eq!(s.evaluate("new Date(Date.UTC(2026, 0, 1)).getHours()"), "14");
 }
 
 #[test]
