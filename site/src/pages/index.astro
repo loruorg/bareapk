@@ -1,6 +1,6 @@
 ---
 import { Code } from "astro:components";
-import Peel from "../components/Peel.astro";
+import Stage from "../components/Stage.astro";
 import { summary } from "../data/compatibility";
 import { site } from "../data/site";
 import Base from "../layouts/Base.astro";
@@ -39,8 +39,8 @@ const schema = [
 
 <Base title="BareAPK: Android apps, without the phone" description={site.short} schema={schema}>
   <section class="hero">
+    <h1>Android apps, without the phone</h1>
     <div class="pitch">
-      <h1>Android apps, without the phone</h1>
       <p>
         BareAPK opens an APK as a normal program on macOS, Windows and Linux. There is no emulator, no virtual machine and
         no phone to boot.
@@ -48,7 +48,7 @@ const schema = [
       <div class="code"><Code code={install} lang="sh" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} /></div>
       <a class="button" href="/docs/install">Install it</a>
     </div>
-    <Peel />
+    <Stage />
   </section>
 
   <section class="how">
@@ -92,25 +92,28 @@ const schema = [
 
 <style>
   .hero {
-    overflow: clip;
+    position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    align-items: center;
-    gap: 3rem;
-    padding: 1.5rem var(--gutter) 5rem;
+    grid-template-columns: minmax(0, 25rem) minmax(0, 1fr);
+    gap: 0 2rem;
+    padding: 0 var(--gutter);
+    overflow: clip;
+  }
+  h1 {
+    grid-column: 1 / -1;
+    font-size: clamp(2.9rem, 5.55vw, 6.4rem);
+    line-height: 1;
   }
   .pitch {
     display: grid;
+    align-content: center;
     justify-items: start;
-    gap: 1.5rem;
-  }
-  h1 {
-    font-size: clamp(3rem, 7.2vw, 6rem);
-    line-height: 0.96;
+    gap: 1.6rem;
+    padding-bottom: 3rem;
   }
   .pitch p {
-    max-width: 34ch;
-    font-size: clamp(1.15rem, 1.6vw, 1.35rem);
+    max-width: 30ch;
+    font-size: clamp(1.15rem, 1.5vw, 1.35rem);
     line-height: 1.45;
   }
   .code {
@@ -166,10 +169,10 @@ const schema = [
     padding: clamp(5rem, 11vw, 9rem) var(--gutter) 3rem;
     font-size: 1.25rem;
   }
-  @media (max-width: 56rem) {
+  @media (max-width: 60rem) {
     .hero {
-      grid-template-columns: 1fr;
-      gap: 4rem;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2rem;
     }
   }
 </style>

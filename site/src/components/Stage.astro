@@ -1,0 +1,65 @@
+---
+import AppWindow from "./AppWindow.astro";
+import Skin from "./Skin.astro";
+---
+
+<div class="stage" id="stage">
+  <div class="slot">
+    <AppWindow name="Pipes">
+      <img src="/pipes.webp" width="720" height="1354" fetchpriority="high" draggable="false" alt="The puzzle game Pipes from F-Droid, running in BareAPK" />
+    </AppWindow>
+    <Skin />
+  </div>
+  <canvas aria-hidden="true"></canvas>
+</div>
+<script is:inline>
+  // The phone is on the app before the first picture of the page, or never.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) document.getElementById("stage").classList.add("whole");
+</script>
+
+<style>
+  .stage {
+    --body: light-dark(#0b3b2e, #ffa9ba);
+    --screen: light-dark(#17604a, #ffc6cf);
+    --a: light-dark(#ffa9ba, #d92f50);
+    --b: light-dark(#fff6f3, #fff6f3);
+    --c: light-dark(#f4516c, #0b3b2e);
+    --glyph: light-dark(#0b3b2e, #ffa9ba);
+    --k: 0.86;
+    position: relative;
+    height: calc(720px * var(--k) + 5rem);
+    touch-action: pan-y;
+  }
+  .slot {
+    position: absolute;
+    left: 20%;
+    bottom: 3rem;
+    width: calc(360px * var(--k));
+    height: calc(720px * var(--k));
+    --app: #e1f5fe;
+  }
+  canvas {
+    position: absolute;
+    inset: -3rem calc(-1 * var(--gutter)) 0 -6rem;
+    width: calc(100% + 6rem + var(--gutter));
+    height: calc(100% + 3rem);
+    pointer-events: none;
+  }
+  .slot > :global(.skin) {
+    position: absolute;
+    max-width: none;
+    inset: calc(-14px * var(--k));
+    width: calc(100% + 28px * var(--k));
+    height: calc(100% + 28px * var(--k));
+    visibility: hidden;
+  }
+  .whole .slot > :global(.skin) {
+    visibility: visible;
+  }
+</style>
+
+<script>
+  import { mount } from "../peel/stage";
+  const stage = document.querySelector<HTMLElement>("#stage");
+  if (stage) mount(stage);
+</script>

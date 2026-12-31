@@ -22,9 +22,7 @@
   --flesh: #ffa9ba;
   --skin: #0b3b2e;
   --pith: #fff6f3;
-  /* The color of the app in the picture of the start page, and its text. */
-  --app: #e1f5fe;
-  --app-ink: #01395e;
+  --ripe: #ff7d95;
   --ground: light-dark(var(--flesh), #082a21);
   --ink: light-dark(var(--skin), #ffb8c6);
   --ground-2: light-dark(var(--skin), var(--flesh));

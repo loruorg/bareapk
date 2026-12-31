@@ -1,0 +1,48 @@
+---
+/** The phone that is peeled off. One drawing for the page before the script and for the texture of the peel. */
+const glyphs = [
+  '<path d="M-13-10h26v17h-15l-7 7v-7h-4z"/>',
+  '<path d="M-14-10h28v20h-28z"/><path d="M-13-9 0 3 13-9" fill="none" stroke="var(--tile)" stroke-width="3"/>',
+  '<path d="M-14-8h7l3-4h8l3 4h7v19h-28z"/><circle r="5.5" cy="1.5" fill="var(--tile)"/>',
+  '<path d="M-6-12 11-15v20a5.5 5 0 1 1-4-5v-9l-9 1.6V9a5.5 5 0 1 1-4-5z"/>',
+  '<path d="M-8-12 13 0-8 12z"/>',
+  '<path d="M0 12-12 1c-6-7 5-17 12-8 7-9 18 1 12 8z"/>',
+  '<circle r="7"/><path d="M0-15v5M0 10v5M-15 0h5M10 0h5M-10.6-10.6l3.5 3.5M7.1 7.1l3.5 3.5M-10.6 10.6l3.5-3.5M7.1-7.1l3.5-3.5" stroke="var(--glyph)" stroke-width="3"/>',
+  '<path d="M0 15C-22-8-9-15 0-15S22-8 0 15z"/><circle r="4" cy="-5" fill="var(--tile)"/>',
+  '<path d="M-13 1-4 10 13-9" fill="none" stroke="var(--glyph)" stroke-width="5.5"/>',
+  '<path d="M-13 1h6v11h-6zM-3-12h6v24h-6zM7-5h6v17H7z"/>',
+  '<circle r="13"/><path d="M0-8v9l6 4" fill="none" stroke="var(--tile)" stroke-width="3"/>',
+  '<path d="M5-14A14 14 0 1 0 14 7 12 12 0 0 1 5-14z"/>',
+  '<path d="M-12-13h7l4 8-5 4c2 4 4 6 8 8l4-5 8 4v7C-4 15-15 0-12-13z"/>',
+  '<circle r="14"/><path d="M7-7 2 3-7 7-2-3z" fill="var(--tile)"/>',
+  '<path d="M-12-12h10v10h-10zM2-12h10v10H2zM-12 2h10v10h-10zM2 2h10v10H2z"/>',
+  '<path d="M-14 9-5-6l6 8 4-5 9 12z"/><circle cx="8" cy="-8" r="3.5"/>',
+];
+const tones = ["a", "b", "b", "c", "b", "c", "a", "b", "c", "b", "b", "a", "b", "a", "b", "c"];
+const icon = (index: number) => {
+  const row = Math.floor(index / 4);
+  return { x: 58 + (index % 4) * 70.7, y: row === 3 ? 568 : 314 + row * 74 };
+};
+---
+
+<svg class="skin" viewBox="0 0 328 632" preserveAspectRatio="none" aria-hidden="true">
+  <rect width="328" height="632" rx="50" fill="var(--body)"></rect>
+  <rect x="11" y="11" width="306" height="610" rx="39" fill="var(--screen)"></rect>
+  <rect x="124" y="25" width="80" height="22" rx="11" fill="var(--body)"></rect>
+  <path d="M34 41V37h4v4zM41 41v-7h4v7zM48 41V31h4v10z" fill="var(--b)"></path>
+  <rect x="268" y="31" width="25" height="11" rx="3.5" fill="var(--b)"></rect>
+  <path
+    transform="translate(45 172)"
+    fill="var(--a)"
+    d="M32 1Q20 1 12 -4Q5 -10 3 -20H20Q21 -16 24 -14Q27 -12 32 -12Q40 -12 43 -18Q47 -24 47 -37H47Q44 -33 39 -31Q35 -28 29 -28Q21 -28 15 -32Q9 -35 6 -40Q3 -46 3 -54Q3 -62 6 -68Q10 -74 17 -77Q23 -81 32 -81Q47 -81 56 -71Q64 -61 64 -41Q64 -21 56 -10Q48 1 32 1ZM33 -41Q39 -41 43 -45Q47 -48 47 -53Q47 -60 43 -64Q39 -68 32 -68Q26 -68 22 -64Q19 -61 19 -54Q19 -48 23 -45Q27 -41 33 -41ZM85 -2Q81 -2 78 -5Q75 -8 75 -12Q75 -16 78 -19Q81 -22 85 -22Q89 -22 92 -19Q95 -16 95 -12Q95 -8 92 -5Q89 -2 85 -2ZM85 -37Q81 -37 78 -40Q75 -43 75 -47Q75 -51 78 -54Q81 -57 85 -57Q89 -57 92 -54Q95 -51 95 -47Q95 -43 92 -40Q89 -37 85 -37ZM143 0V-17H103V-28L144 -80H159V-30H169V-17H159V0ZM121 -30H144V-58H144ZM179 0V-13H200V-62L178 -47H178V-63L202 -80H216V-13H233V0Z"
+  ></path>
+  <rect x="22" y="526" width="284" height="84" rx="30" fill="var(--body)"></rect>
+  {
+    glyphs.map((glyph, index) => (
+      <g transform={`translate(${icon(index).x} ${icon(index).y})`} style={`--tile: var(--${tones[index]})`}>
+        <rect x="-26" y="-26" width="52" height="52" rx="17" fill="var(--tile)" />
+        <g fill="var(--glyph)" set:html={glyph} />
+      </g>
+    ))
+  }
+</svg>
