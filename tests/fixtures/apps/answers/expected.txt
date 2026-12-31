@@ -24,6 +24,9 @@ Answers: near true
 Answers: no test IllegalArgumentException gps provider is not a test provider
 Answers: near false
 Answers: last 53.0 true
+Answers: clock android
+> {"request": "shell", "command": "for i in 1 2 3 4 5 6 7 8; do uiautomator dump /dev/tty | grep -q 'text=\"Tea\"' && echo rings && break; sleep 0.5; done; input keyevent BACK"}
+< "output":"rings\n"
 > {"request": "shell", "command": "screenrecord --time-limit 1 --bit-rate 2M /data/local/tmp/film.mp4 && head -c 8 /data/local/tmp/film.mp4 | tail -c 4"}
 < "code":0
 < "output":"ftyp"

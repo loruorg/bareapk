@@ -115,6 +115,25 @@ fn answer_request(env: &Env, intent: Ref, options: &StartOptions) -> Result<bool
     Ok(true)
 }
 
+/// Refuses a screen of the system to an app without the permission for it.
+fn check_permission(env: &Env, intent: Ref, activity: Ref) -> Result<(), Thrown> {
+    if java::text_field(env, activity, "packageName")?.as_deref() != Some(crate::system::PACKAGE) {
+        return Ok(());
+    }
+    let session = crate::session::session(env);
+    let Some(wanted) = java::text_field(env, activity, "permission")?.filter(|p| !session.may(p)) else {
+        return Ok(());
+    };
+    // The device opens its screens itself, too, and names them.
+    if !env.field::<Ref>(intent, "mComponent")?.is_null() {
+        return Ok(());
+    }
+    let (os, intent) = (env.vm().os(), java::string(env, intent)?.unwrap_or_default());
+    let (pid, uid) = (os.getpid(), os.getuid());
+    let text = format!("Permission Denial: starting {intent} from pid={pid}, uid={uid} requires {wanted}");
+    Err(env.throw("java/lang/SecurityException", &text))
+}
+
 /// Starts an activity of the app, or lets the host open an address. Gives a result of `startActivity`.
 pub(crate) fn open(
     env: &Env,
@@ -139,6 +158,7 @@ pub(crate) fn open(
     if is_open && !env.field::<bool>(activity, "exported")? && needs_exported(&crate::session::session(env)) {
         return Ok(NOT_RESOLVED);
     }
+    check_permission(env, intent, activity)?;
     // The host has the browser, so no screen of the app is above the one that opens it.
     if java::text_field(env, activity, "name")?.as_deref() == Some(browser::CLASS)
         && let Some(url) = browser::address(env, intent)?

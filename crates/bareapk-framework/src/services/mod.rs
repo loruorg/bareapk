@@ -15,6 +15,7 @@ pub(crate) mod automation;
 mod awake;
 pub(crate) mod bound;
 pub(crate) mod clipboard;
+pub(crate) mod clock;
 pub(crate) mod content;
 mod discovery;
 pub(crate) mod display;

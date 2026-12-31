@@ -5,6 +5,7 @@ mod admin;
 pub(crate) mod browser;
 mod calendar;
 mod capture;
+mod clock;
 mod consent;
 mod contacts;
 mod files;
@@ -63,7 +64,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 17] = [
+static SCREENS: [Screen; 18] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -217,6 +218,15 @@ static SCREENS: [Screen; 17] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Clock",
+        label: "Clock",
+        theme: FULL,
+        icon: Some("ic_menu_recent_history"),
+        open: clock::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -277,6 +287,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         roles::ACTION | roles::OF_MESSAGES => 14,
         _ if settings::has(action) => 2,
         _ if capture::is_one(action) => 0,
+        _ if clock::is_one(action) => 17,
         _ => return None,
     };
     Some(&SCREENS[at])
@@ -347,7 +358,7 @@ pub(crate) fn activity(env: &Env, component: Ref) -> Result<Option<Ref>, Thrown>
 
 /// Runs `each` for the `ActivityInfo` of the screens that a home screen can start.
 pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
-    ["Files", "Contacts", "Calendar", "Settings"]
+    ["Files", "Contacts", "Calendar", "Clock", "Settings"]
         .iter()
         .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
         .try_for_each(|screen| each(info(env, screen)?))
@@ -389,6 +400,18 @@ pub(crate) fn consent_intent(env: &Env) -> Result<Ref, Thrown> {
     intent_for(env, &SCREENS[15])
 }
 
+/// Opens the clock for an alarm or a timer whose time has come.
+pub(crate) fn ring(env: &Env, id: u64) -> Result<(), Thrown> {
+    let intent = intent_for(env, &SCREENS[17])?;
+    let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
+    env.call::<Ref>(intent, "putExtra", types, (env.new_string(clock::RINGS)?, id as i32))?;
+    // `Intent.FLAG_ACTIVITY_NEW_TASK`.
+    env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x1000_0000,))?;
+    let types = "()Landroid/app/Application;";
+    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    env.call(app, "startActivity", "(Landroid/content/Intent;)V", (intent,))
+}
+
 /// The scheme of the data of an intent for the print screen, before the number of its job.
 pub(crate) const PRINT_SCHEME: &str = "printjob";
 
@@ -412,6 +435,9 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     env.set_field(out, "theme", ui::resource(env, "style", screen.theme)?)?;
     if let Some(icon) = screen.icon {
         env.set_field(out, "icon", ui::resource(env, "drawable", icon)?)?;
+    }
+    if screen.class == SCREENS[17].class {
+        java::set_text(env, out, "permission", Some(clock::PERMISSION))?;
     }
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;

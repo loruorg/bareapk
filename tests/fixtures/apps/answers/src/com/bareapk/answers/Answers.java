@@ -29,6 +29,7 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.os.UserManager;
+import android.provider.AlarmClock;
 import android.telephony.CarrierConfigManager;
 import android.telephony.TelephonyManager;
 import android.util.Log;
@@ -151,12 +152,21 @@ public final class Answers extends Activity {
                 } else {
                     Location last = getSystemService(LocationManager.class).getLastKnownLocation("gps");
                     say("last " + last.getLatitude() + " " + last.isMock());
+                    timer();
                 }
             }
         }, new IntentFilter(near.getAction()), RECEIVER_NOT_EXPORTED);
         PendingIntent intent = PendingIntent.getBroadcast(this, 1, near, PendingIntent.FLAG_MUTABLE);
         getSystemService(LocationManager.class).addProximityAlert(52.5, 13.4, 100, -1, intent);
         say("ready");
+    }
+
+    /** The clock of the device rings over the app after a second. */
+    private void timer() {
+        Intent timer = new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, 1)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, "Tea").putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+        say("clock " + timer.resolveActivity(getPackageManager()).getPackageName());
+        startActivity(timer);
     }
 
     private static void soon(String name, Question question) {

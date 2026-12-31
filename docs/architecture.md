@@ -363,7 +363,7 @@ touches and keys.
 ## Screens of the system
 
 What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file
-picker, the list of apps for an intent, permissions, settings, contacts, the calendar, printing to a PDF file, updates
+picker, the list of apps for an intent, permissions, settings, contacts, the calendar, a clock, printing to a PDF file, updates
 that the app brings itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.

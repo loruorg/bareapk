@@ -6,7 +6,7 @@ use std::path::Path;
 use bareapk_vm::Env;
 
 use super::broadcasts::broadcasts;
-use crate::services::alarm;
+use crate::services::{alarm, clock};
 use crate::session::Session;
 
 const PERMISSION: &str = "android.permission.RECEIVE_BOOT_COMPLETED";
@@ -27,6 +27,7 @@ fn last_version(profile: &Path, now: i64) -> Option<i64> {
 }
 
 pub(super) fn start(env: &Env, session: &Session) {
+    clock::begin(env, session);
     let now = session.app.manifest.version_code;
     // An app that was only just installed hears nothing.
     let Some(last) = last_version(&session.options.profile, now) else { return };
