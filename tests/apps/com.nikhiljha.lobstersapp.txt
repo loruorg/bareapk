@@ -1,0 +1,47 @@
+# Shows the news of a site about computers, with their comments. Made with Flutter, for 32-bit Arm.
+apk com.nikhiljha.lobstersapp_3.apk
+sha256 70c5beb36e4a14f5d2aa7086103b085fdb6236f6de7d05e0735308817ceac787
+
+serve https://lobste.rs/hottest.json application/json
+| [{"short_id":"abc123","short_id_url":"https://lobste.rs/s/abc123","created_at":"2026-12-30T01:00:00.000-06:00","title":"Gardens of glass","url":"https://example.org/glass","score":7,"flags":0,"comment_count":2,"description":"","comments_url":"https://lobste.rs/s/abc123/gardens","submitter_user":{"username":"zoe","created_at":"2020-01-01T00:00:00.000-06:00","is_admin":false,"about":"","is_moderator":false,"karma":5,"avatar_url":"/avatars/zoe-100.png","invited_by_user":"x"},"tags":["art"]}]
+serve https://lobste.rs/newest.json application/json
+| [{"short_id":"def456","short_id_url":"https://lobste.rs/s/abc123","created_at":"2026-12-30T01:00:00.000-06:00","title":"Bulbs of steel","url":"https://example.org/glass","score":7,"flags":0,"comment_count":2,"description":"","comments_url":"https://lobste.rs/s/abc123/gardens","submitter_user":{"username":"zoe","created_at":"2020-01-01T00:00:00.000-06:00","is_admin":false,"about":"","is_moderator":false,"karma":5,"avatar_url":"/avatars/zoe-100.png","invited_by_user":"x"},"tags":["art"]}]
+serve https://lobste.rs/s/abc123.json application/json
+| {"short_id":"abc123","short_id_url":"https://lobste.rs/s/abc123","created_at":"2026-12-30T01:00:00.000-06:00","title":"Gardens of glass","url":"https://example.org/glass","score":7,"flags":0,"comment_count":2,"description":"","comments_url":"https://lobste.rs/s/abc123/gardens","submitter_user":{"username":"zoe","created_at":"2020-01-01T00:00:00.000-06:00","is_admin":false,"about":"","is_moderator":false,"karma":5,"avatar_url":"/avatars/zoe-100.png","invited_by_user":"x"},"tags":["art"],"comments":[{"short_id":"c1","short_id_url":"https://lobste.rs/c/c1","created_at":"2026-12-30T02:00:00.000-06:00","updated_at":"2026-12-30T02:00:00.000-06:00","is_deleted":false,"is_moderated":false,"score":3,"flags":0,"comment":"<p>Glass breaks.</p>\n","url":"https://lobste.rs/s/abc123/gardens#c_c1","depth":1,"indent_level":1,"commenting_user":{"username":"anna","created_at":"2020-01-01T00:00:00.000-06:00","is_admin":false,"about":"","is_moderator":false,"karma":5,"avatar_url":"/avatars/zoe-100.png","invited_by_user":"x"}},{"short_id":"c2","short_id_url":"https://lobste.rs/c/c2","created_at":"2026-12-30T02:00:00.000-06:00","updated_at":"2026-12-30T02:00:00.000-06:00","is_deleted":false,"is_moderated":false,"score":3,"flags":0,"comment":"<p>Not this one.</p>\n","url":"https://lobste.rs/s/abc123/gardens#c_c2","depth":2,"indent_level":2,"commenting_user":{"username":"ben","created_at":"2020-01-01T00:00:00.000-06:00","is_admin":false,"about":"","is_moderator":false,"karma":5,"avatar_url":"/avatars/zoe-100.png","invited_by_user":"x"}}]}
+
+> start
+> wait_for {"selector":"text~=Gardens of glass","timeout_ms":10000}
+> picture start
+> tap text~=Gardens of glass
+> wait_for {"selector":"text~=Glass breaks","timeout_ms":10000}
+> wait_for text~=Not this one
+> picture story
+> press_key back
+> wait_for text~=Gardens of glass
+
+# The menu and the settings.
+> tap text=Open navigation menu
+> wait_for text~=Not Signed In
+> picture menu
+> tap text=Settings
+# This page has a title and nothing else.
+> wait_for text=Settings
+> picture settings
+> stop
+
+> start
+> wait_for {"selector":"text~=Gardens of glass","timeout_ms":10000}
+> rotate landscape
+> wait_for text~=Gardens of glass
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=Gardens of glass
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=Gardens of glass
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=Gardens of glass
+> picture large
