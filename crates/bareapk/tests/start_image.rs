@@ -237,6 +237,9 @@ fn file_with(folder: &Path, ending: &str) -> PathBuf {
     files.find(|f| f.extension().is_some_and(|e| e == ending)).unwrap()
 }
 
+/// What happens to the bytes of a file.
+type Damage = fn(&mut Vec<u8>);
+
 #[test]
 fn files_that_a_session_refuses_are_made_again() {
     let folder = tempfile::tempdir().unwrap();
@@ -244,7 +247,7 @@ fn files_that_a_session_refuses_are_made_again() {
     let platform = folder.path().join("platform");
     bareapk::prepare::after_setup(runtime.program(), &platform).unwrap();
     let starts = platform.join("start");
-    let damages: [(&str, fn(&mut Vec<u8>)); 3] = [
+    let damages: [(&str, Damage); 3] = [
         ("image", |bytes| bytes[..64].fill(0)),
         ("code", |bytes| bytes[..64].fill(0)),
         // The disk was full, or the computer lost its power.
