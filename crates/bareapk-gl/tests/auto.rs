@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_gl::auto::{Auto, finish_opening};
 use bareapk_gl::device::Device;
@@ -40,6 +40,36 @@ fn moves_after_much_work() {
         }
     }
     assert!(device.look_for_card(), "much work did not move the app");
+    app.expect(500, 500, RED_PIXEL);
+}
+
+/// A game that draws each picture with several samples never says that it needs them no more. When it is slow, it must not wait
+/// for the card until it has made many pictures.
+#[test]
+fn a_slow_game_with_samples_moves_soon() {
+    let device = Arc::new(Auto::new(
+        open(Settings::default()),
+        Duration::from_millis(20),
+        Arc::new(|| Some(processor())),
+    ));
+    let mut app = App::new(device.clone(), 30, 1000, 1000);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        work(&mut app);
+    }
+    let (frame, colors) = (app.object("glGenFramebuffers"), app.object("glGenRenderbuffers"));
+    gl!(app, glBindRenderbuffer(RENDERBUFFER, colors));
+    gl!(app, glRenderbufferStorageMultisample(RENDERBUFFER, 4, RGBA8, 64, 64));
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+    gl!(app, glFramebufferRenderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, colors));
+    let mut pictures = 0;
+    while !device.look_for_card() {
+        app.clear([0.0, 1.0, 0.0, 1.0]);
+        std::thread::sleep(Duration::from_millis(100));
+        pictures += 1;
+        assert!(pictures < 60, "{pictures} pictures without the card");
+    }
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
     app.expect(500, 500, RED_PIXEL);
 }
 
