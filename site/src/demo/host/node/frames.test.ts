@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Frame, framesOf, toBytes } from "./frames.ts";
+import { type Frame, framesOf, startOf, toBytes } from "./frames.ts";
 
 const FRAMES: Frame[] = [
   { text: '{"type":"ready"}', payload: new Uint8Array() },
@@ -32,4 +32,14 @@ test("a stream that ends in a message is an error", async () => {
 
 test("a length without sense is an error", async () => {
   await assert.rejects(read(new Uint8Array(16).fill(255), 16), /too long/);
+});
+
+test("the first message names the files", () => {
+  const first = (text: string) => startOf({ text, payload: new Uint8Array() });
+  const { options } = first('{"type":"start","options":{"image":"/image","apks":["/one.apk"],"locale":"en-US"}}');
+  assert.deepEqual(options, { image: "/image", apks: ["/one.apk"], locale: "en-US" });
+  for (const text of ["null", '{"type":"ask"}', '{"type":"start"}', '{"type":"start","options":{"image":"/image"}}']) {
+    assert.throws(() => first(text), /must say what to start/);
+  }
+  assert.throws(() => startOf(undefined), /must say what to start/);
 });
