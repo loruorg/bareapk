@@ -49,6 +49,8 @@ fn some_of(env: &Env, all: Ref, keys: Ref) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
+/// `SpeechRecognizer.ERROR_CLIENT`.
+const NO_RECOGNIZER: i32 = 5;
 /// `GameManager.GAME_MODE_STANDARD`.
 const STANDARD_GAME: i32 = 1;
 
@@ -153,6 +155,13 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getVibratorInfo", nothing)
             .method("vibrate", no)
             .method("cancelVibrate", no),
+        // Nothing here understands speech. An app that did not ask before hears it now.
+        "speech_recognition" => service.method(
+            "createSession",
+            |_: &(), env: &Env, _name: Ref, _client: Ref, _on_device: bool, callback: Ref| {
+                env.call::<()>(callback, "onError", "(I)V", (NO_RECOGNIZER,))
+            },
+        ),
         "restrictions" => service
             .method("getApplicationRestrictions", |_: &(), env: &Env| {
                 env.new_object("android/os/Bundle", "()V", ())
