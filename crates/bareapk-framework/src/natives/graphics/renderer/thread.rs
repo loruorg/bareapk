@@ -127,12 +127,14 @@ impl RenderThread {
         // A runtime that has no place for one more thread is about to end.
         let Ok(env) = vm.attach_java("RenderThread", true) else { return };
         while let Some(job) = env.blocking(|| self.next(vm.os())) {
-            let done = match job {
-                Job::Draw(window) => window.finish_frame(&env),
-                Job::Animate(window, nanos) => window.animate(&env, nanos),
-            };
-            // Callbacks of the app can throw. The next frame does not depend on them.
-            env.ignore(done);
+            env.round(|| {
+                let done = match job {
+                    Job::Draw(window) => window.finish_frame(&env),
+                    Job::Animate(window, nanos) => window.animate(&env, nanos),
+                };
+                // Callbacks of the app can throw. The next frame does not depend on them.
+                env.ignore(done);
+            });
             self.queue.lock().draws = false;
         }
     }

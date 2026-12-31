@@ -108,7 +108,9 @@ impl Weak {
     }
 
     /// The object, or None after it was collected.
-    pub fn get(&self, _env: &Env) -> Option<Ref> {
-        Some(self.0.get()).filter(|r| !r.is_null())
+    pub fn get(&self, env: &Env) -> Option<Ref> {
+        let r = self.0.get().non_null()?;
+        env.fresh.note(r);
+        Some(r)
     }
 }

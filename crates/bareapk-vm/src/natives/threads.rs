@@ -254,7 +254,7 @@ impl Vm {
     /// Like [`attach`](Self::attach), with a `java.lang.Thread` object, so the thread can run any Java code.
     pub fn attach_java(self: &std::sync::Arc<Self>, name: &str, daemon: bool) -> std::io::Result<Attached> {
         let env = self.attach(name, daemon)?;
-        let made = env.make_peer(name, daemon);
+        let made = env.round(|| env.make_peer(name, daemon));
         if env.ignore(made).is_none() {
             return Err(std::io::Error::other("the thread object could not be made"));
         }

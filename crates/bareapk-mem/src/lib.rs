@@ -31,7 +31,9 @@ mod words;
 #[cfg(not(target_family = "wasm"))]
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_family = "wasm"))]
-pub use cold::{Cold, Contents, Mapped, Touch, bring_back, changed_places, on_fault, release_unchanged};
+pub use cold::{
+    COMES_ALONE, Cold, Contents, Mapped, Touch, bring_back, changed_places, on_fault, release_unchanged,
+};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
 pub use file::{forget_file_pages, is_in_file, note_file_pages, release_files, release_pages};
@@ -40,7 +42,7 @@ pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
 #[cfg(not(target_family = "wasm"))]
 pub use late::{commit_late, forget_late, is_late};
 #[cfg(not(target_family = "wasm"))]
-pub use map::{Part, forget_range, name_range, parts, writable_parts};
+pub use map::{Part, forget_range, joined, name_range, parts, writable_parts};
 #[cfg(not(target_family = "wasm"))]
 pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};

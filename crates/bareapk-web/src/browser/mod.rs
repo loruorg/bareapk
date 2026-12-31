@@ -448,6 +448,9 @@ impl Host {
         let left = || until.saturating_duration_since(Instant::now());
         let link = self.link.lock().take();
         if let Some(link) = link {
+            if let Some(process) = &*self.process.lock() {
+                process.asks();
+            }
             if !link.has_ended.load(Ordering::Acquire) {
                 self.save_cookies_within(left(), &link);
                 // It writes its files and closes the pipe. The answer does not matter.
@@ -455,7 +458,7 @@ impl Host {
             }
             link.connection.close();
         }
-        // Without a link, it is about to start, or it has ended by itself, or another thread ends it.
+        // Without a link, it is about to start, or another thread has asked it to close.
         let process = self.process.lock().clone();
         if let Some(process) = process {
             process.end(until);
@@ -606,10 +609,12 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(link) = self.link.get_mut().take() {
-            link.connection.close();
-        }
+        let link = self.link.get_mut().take();
         if let Some(process) = self.process.get_mut().take() {
+            if let Some(link) = link {
+                process.asks();
+                link.connection.close();
+            }
             process.end(Instant::now() + LAST_END);
         }
     }
