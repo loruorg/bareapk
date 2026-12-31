@@ -30,7 +30,7 @@ interface Surface {
 
 /** Milliseconds until a visitor hears that a surface stays without a picture. */
 const PATIENCE = 3000;
-/** Milliseconds until a picture counts as seen when the page is hidden and gets no frames of the browser. */
+/** Milliseconds until a picture counts as seen when the browser gives the page no frame, because it was hidden meanwhile. */
 const HIDDEN = 100;
 
 /** Shows what apps draw with OpenGL inside of `under`, an element with the size of the screen that lies below it. */
@@ -97,6 +97,11 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
 
   /** Tells the worker of a picture when the browser is ready for the next one, so the worker has the speed of the page. */
   const answer = (worker: Surface["worker"]): void => {
+    // The timers of a hidden page are slow, and the app can wait for an answer of its next frame.
+    if (document.hidden) {
+      worker.send({ type: "seen" });
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       clearTimeout(timer);
       worker.send({ type: "seen" });
@@ -123,9 +128,9 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
       if (message.type === "place") {
         if (!surface) return;
         put(surface.canvas, message.place);
-        clearTimeout(surface.patience);
+        // A place comes only after the app has shown its first frame.
         if (message.place && !surface.isSeen)
-          surface.patience = setTimeout(() => {
+          surface.patience ??= setTimeout(() => {
             close(message.context);
             host.fail({ type: "unseen" });
           }, PATIENCE);
