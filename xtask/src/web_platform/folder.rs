@@ -148,7 +148,9 @@ fn class_resources(tools: &Tools, jar: &Archive, sources: &Path, work: &Path, to
     let settings = folder.join(PROVIDERS);
     let text = std::fs::read_to_string(&settings)?;
     // Those of the sources of the core classes are always there.
-    let has = |class: &str| class.starts_with("sun.") || jar.contains(&format!("{}.class", class.replace('.', "/")));
+    let has = |class: &str| {
+        class.starts_with("sun.") || jar.contains(&format!("{}.class", class.replace('.', "/")))
+    };
     write(&settings, providers(&text, has).as_bytes())?;
     pack(tools, &folder, &to.join("framework/resources.jar"))?;
     std::fs::remove_dir_all(folder)?;
@@ -258,7 +260,8 @@ mod tests {
 
     #[test]
     fn providers_that_are_there_get_new_numbers() {
-        let text = "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Two\nsecurity.provider.3=x.Three\n";
+        let text =
+            "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Two\nsecurity.provider.3=x.Three\n";
         let small = providers(text, |class| class != "x.Two");
         assert_eq!(small, "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Three\n");
     }

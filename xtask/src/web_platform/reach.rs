@@ -87,11 +87,7 @@ impl<R: Fn(&str) -> Result<Vec<u8>>> Reach<'_, R> {
 
 /// `read` gives the content of a file, and `code` has the DEX files. A number that looks like that of a resource counts as one,
 /// so the result can have a few too many.
-pub fn wanted(
-    table: &Table,
-    read: impl Fn(&str) -> Result<Vec<u8>>,
-    code: &[Vec<u8>],
-) -> Result<Wanted> {
+pub fn wanted(table: &Table, read: impl Fn(&str) -> Result<Vec<u8>>, code: &[Vec<u8>]) -> Result<Wanted> {
     let mut values: HashMap<u32, Vec<&[u8]>> = HashMap::new();
     for (id, value) in table.values() {
         values.entry(id).or_default().push(value);
@@ -99,10 +95,13 @@ pub fn wanted(
     let reach = Reach { table, values, read };
     let in_code = reach.known(code.iter().flat_map(|dex| numbers(dex, 2)));
     let mut all = in_code.clone();
-    all.extend(reach.values.iter().filter(|(_, all)| all.iter().any(|v| v[2] & PUBLIC != 0)).map(|(id, _)| *id));
+    all.extend(
+        reach.values.iter().filter(|(_, all)| all.iter().any(|v| v[2] & PUBLIC != 0)).map(|(id, _)| *id),
+    );
     let mut soon = in_code;
     let is_new = |id: u32, value: &[u8]| {
-        id >> 16 == STYLE && table.name(id, value).is_some_and(|name| NEW.iter().any(|part| name.contains(part)))
+        id >> 16 == STYLE
+            && table.name(id, value).is_some_and(|name| NEW.iter().any(|part| name.contains(part)))
     };
     soon.extend(table.values().filter(|(id, value)| is_new(*id, value)).map(|(id, _)| id));
     Ok(Wanted { all: reach.follow(all, false)?, soon: reach.follow(soon, true)? })
