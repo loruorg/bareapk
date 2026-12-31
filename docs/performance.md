@@ -126,7 +126,7 @@ after the start, and a touch brings everything back. After 30 more seconds it al
 50 sessions of the same small app, side by side, take 156 MB together 45 seconds after their start, or 3.1 MB each. While nobody
 uses them, none of their threads runs.
 
-On macOS and Windows a session does not pack its heap.
+On macOS a session does not pack its heap.
 
 ## Measure it yourself
 

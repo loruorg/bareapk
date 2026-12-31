@@ -278,7 +278,7 @@ pub fn run() -> Result<ExitCode> {
                 ([platform], None) if platform.is_dir() => prepare::run(platform, addresses)?,
                 ([base, splits @ ..], _) => {
                     splits.iter().fold(runtime.app(base), |app, split| app.split(split)).prepare()?;
-                    let nothing = "Sessions on Windows use no images yet, so there was nothing to do";
+                    let nothing = "Sessions on this system use no images, so there was nothing to do";
                     (!bareapk_framework::USES_START_IMAGE).then(|| nothing.into())
                 }
                 ([], _) => None,

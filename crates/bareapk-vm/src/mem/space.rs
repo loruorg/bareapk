@@ -170,7 +170,11 @@ impl Space {
         open_between(&range, free, FILES_START)?;
         // The window of a guest has closed memory behind it already.
         let (rest, end) = if shared { (GUESTS_START, RESERVED) } else { (CODE_START, RESERVED + GUARD) };
-        range.open(rest as usize, end - rest as usize)?;
+        // The files with machine code go between the two parts.
+        if rest < CODE_START {
+            range.open(rest as usize, (CODE_START - rest) as usize)?;
+        }
+        range.open(CODE_RUN as usize, end - CODE_RUN as usize)?;
         let name = |start: u32, end: u32, name| {
             bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
         };
@@ -294,6 +298,29 @@ impl Space {
         // A session works without the name of the file too, so nobody has to hear of an error.
         let _ = file.try_lock_shared();
         self.held.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+    }
+
+    /// Puts the first `len` bytes of a file with machine code at a place that nobody uses. The rest is as for
+    /// [`sys::map_code`]. The file is from [`sys::open_code`].
+    pub fn map_code(
+        &self,
+        place: u32,
+        file: &File,
+        len: usize,
+        signature: usize,
+        copies: bool,
+    ) -> io::Result<bool> {
+        #[cfg(windows)]
+        if self.range.has_views() {
+            if !copies && self.range.map_file(place as usize, file, 0, len, Access::Run).is_ok() {
+                return Ok(true);
+            }
+            // Some file systems have no files that run. Then the process gets a copy.
+            self.range.open(place as usize, len)?;
+        }
+        // SAFETY: the place is a part of the range for code, and the caller says that it is free. Makers write a file with code
+        // once, under a name that nobody opens.
+        unsafe { sys::map_code(self.at(place), len, file, signature, copies) }
     }
 
     /// Makes room for the counters of methods in class data between the files.

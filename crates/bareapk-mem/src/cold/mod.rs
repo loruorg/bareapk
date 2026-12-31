@@ -1,8 +1,8 @@
 //! Memory of a session that does nothing. Its changed pages are packed in pieces. Afterwards a piece comes back when somebody
 //! touches it, so a short job does not bring everything back, and what an app never uses again stays packed.
 //!
-//! Only sessions on Linux do it. macOS and Windows pack cold pages by themselves when memory gets scarce, and Linux does so
-//! only where somebody has set it up.
+//! macOS and Windows pack cold pages by themselves when memory gets scarce, but they count them in full until then. Linux does
+//! it only where somebody has set it up.
 
 mod access;
 mod packer;
@@ -30,6 +30,10 @@ const WORTH_MORE: usize = 64 << 10;
 /// of the packer itself must be worth it.
 const SOME: usize = 16;
 const WORTH_SOME: usize = 16 << 10;
+
+/// Whether a piece can come back in one step, which other threads see completely or not at all. Without that, all pieces come
+/// back before anybody goes on, and nothing is packed beside threads that work.
+pub const COMES_ALONE: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
 /// Nothing is packed.
 const OPEN: u32 = 0;
@@ -146,10 +150,12 @@ impl Place {
 }
 
 impl Cold {
+    /// Whether sessions pack their memory on this system. The code is for macOS too, but no session uses it there.
+    pub const WORKS: bool = cfg!(any(target_os = "linux", target_os = "android", windows));
+
     /// `None` when the process has too many of them. Then a fault could not find the pages.
     pub fn new() -> Option<Cold> {
-        if !cfg!(any(target_os = "linux", target_os = "android")) {
-            // The other systems pack cold pages by themselves.
+        if !Self::WORKS {
             return None;
         }
         let is_new = |i: &usize| TAKEN.fetch_or(1 << i, AcqRel) >> i & 1 == 0;
@@ -197,6 +203,9 @@ impl Cold {
         limits: (usize, usize),
         is_free: impl FnOnce() -> bool,
     ) -> Option<(usize, usize)> {
+        if !COMES_ALONE {
+            return None;
+        }
         self.0.change(|state, inner| {
             fence(SeqCst);
             if state == CLOSED || !is_free() {
@@ -236,7 +245,7 @@ impl Cold {
             }
             for i in 0..inner.pieces.len() {
                 // Two threads could see half of such a piece, because its pages stay in their place.
-                if inner.pieces[i].is_mapped {
+                if inner.pieces[i].is_mapped || !COMES_ALONE {
                     inner.open_piece(i);
                 }
             }

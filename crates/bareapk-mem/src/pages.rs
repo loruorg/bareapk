@@ -161,7 +161,7 @@ pub unsafe fn move_to(new: usize, len: usize, place: usize) {
 
 /// Whether [`discard`] ends the use of pages, and [`commit`] has to come before the next one. Windows has a limit for the
 /// memory that all processes together may have, and counts pages that nobody has touched.
-pub const COMMIT_ON_USE: bool = false;
+pub const COMMIT_ON_USE: bool = cfg!(windows);
 
 /// Gives the contents of usable private pages back to the system. They contain zeros afterwards.
 ///
