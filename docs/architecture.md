@@ -364,6 +364,10 @@ The sounds for calls, messages and alarms are computed when somebody asks for th
 (`services/provider/media/sounds.rs`). They are files in `/product/media/audio`, rows in the volume `internal` of
 `MediaStore`, and the values of the settings that `RingtoneManager.getDefaultUri` names.
 
+`MediaStore` compares its rows with the files when an app asks. The files count the changes that a session makes to the
+shared storage (`Os::storage_changes`), so the app sees a new file at once. What other programs of the computer change is seen
+after 1.5 seconds. While a file is pending, the app says what it is. After that only the file says it.
+
 The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
 windows (`bars.rs`). Their buttons send the keys for back and home.
 
@@ -487,6 +491,8 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
 - Guest paths are mapped, never passed on: `/data/data/<package>` is in the profile, `/system` is the image. A guest
   cannot name a host path that is not mapped. Windows and macOS file systems lack parts of what guests expect (case,
   symbolic links, permission bits, names with `:`), and this crate hides that.
+- The shared storage finds a file also by a name in another case, as on a phone. A Linux disk does not, so `case.rs` looks for
+  the name in its folder.
 - `/data/local/tmp` is the folder `shell` of the profile, so what `adb push` puts there is still there when the app starts again.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
