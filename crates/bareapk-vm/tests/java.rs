@@ -486,8 +486,9 @@ fn noted() {
     let jit = Jit { explain: true, report: Some(Arc::new(report)), bytes: u32::MAX, ..Jit::default() };
     let only = &["Notes", "ShortLived"];
     // The first code for the method and for its loop, and then the better one. On a computer with much other work the program
-    // can end before that.
-    for _ in 0..5 {
+    // ends before that, again and again.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
         texts.lock().unwrap().clear();
         let mode = Mode { jit: Some(jit.clone()), is_harried: true, only, ..Mode::default() };
         if check("noted", &mode).is_none() {
