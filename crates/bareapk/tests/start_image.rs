@@ -157,14 +157,15 @@ fn images_of(runtime: &Runtime, apk: &Path) -> PathBuf {
     std::fs::read_dir(apps).unwrap().next().unwrap().unwrap().path().join("image")
 }
 
-/// Puts nonsense into the files of a folder with one of these endings, but not into their heads, which each session checks.
+/// Puts nonsense into the files of a folder with one of these endings, where a session needs them first. It sees by itself that
+/// some other parts are broken, and does without the file.
 fn break_files(folder: &Path, endings: &[&str]) {
     let mut count = 0;
     for path in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()) {
         if endings.iter().any(|e| path.as_os_str().as_encoded_bytes().ends_with(e.as_bytes())) {
             let mut bytes = std::fs::read(&path).unwrap();
             let length = bytes.len();
-            bytes[length / 8..].iter_mut().step_by(3).for_each(|b| *b ^= 0x5a);
+            bytes[length / 8..length / 3].iter_mut().step_by(3).for_each(|b| *b ^= 0x5a);
             std::fs::write(&path, bytes).unwrap();
             count += 1;
         }
