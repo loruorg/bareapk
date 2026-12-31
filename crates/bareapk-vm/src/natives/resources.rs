@@ -40,7 +40,7 @@ fn find(env: &Env, name: Ref) -> Result<Ref, Thrown> {
         Some(handler) => handler.get(env),
         None => {
             let class = "libcore/io/ClassPathURLStreamHandler";
-            let made = env.new_object(class, "(Ljava/lang/String;)V", (FILE,))?;
+            let made = env.new_object(class, "(Ljava/lang/String;)V", (env.new_string(FILE)?,))?;
             // Another thread can have been first. Then this one works as well.
             let _ = resources.handler.set(env.global(made));
             made
