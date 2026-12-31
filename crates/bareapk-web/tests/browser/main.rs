@@ -370,6 +370,7 @@ fn no_tap_is_lost() {
              <p>Words</p><input id=i oninput='{words}'><button id=b onclick='{press}count++'>press</button>\
              <script>count = 0</script>"
         ));
+        s.until_drawn();
         if selects {
             let (tell, told) = sync_channel(1);
             s.page.input(Input::Touch {
