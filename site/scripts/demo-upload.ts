@@ -19,6 +19,8 @@ const types: Readonly<Record<string, string>> = {
   ".wasm": "application/wasm",
   ".apk": "application/vnd.android.package-archive",
   ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".gz": "application/gzip",
 };
 
 const [folder] = process.argv.slice(2);
@@ -33,7 +35,10 @@ if (parts.isOpen !== true) {
 }
 
 const packed = [parts.program, ...parts.files].map((part) => ({ name: part.url, isPacked: true }));
-const plain = parts.apps.flatMap((app) => [app.url, ...(app.license ? [app.license] : [])]);
+const plain = [
+  ...parts.apps.flatMap((app) => [app.url, ...(app.license ? [app.license] : [])]),
+  ...parts.papers.map((paper) => paper.url),
+];
 const queue = [...packed, ...plain.map((name) => ({ name, isPacked: false }))];
 
 const objects = `https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${BUCKET}/objects`;

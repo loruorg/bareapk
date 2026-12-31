@@ -32,6 +32,8 @@ export interface Parts {
   readonly files: readonly Part[];
   /** Apps that the page offers. */
   readonly apps: readonly AppPart[];
+  /** Where the platform comes from, its licenses, and sources that must be there for everybody. The engine does not load them. */
+  readonly papers: readonly Part[];
 }
 
 export interface Loaded {
