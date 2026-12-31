@@ -569,9 +569,22 @@ fn gaps((start, len): (usize, usize), pages: &[(usize, usize)]) -> Vec<(usize, u
 /// # Safety
 /// Each part has whole pages of private memory, and nobody writes to them until this returns, also not the system.
 pub unsafe fn release_unchanged(parts: &[(usize, usize)]) {
-    for &(start, len) in parts {
-        let Some(changed) = crate::map::changed_pages(start, len) else { return };
-        for (start, len) in gaps((start, len), &changed) {
+    let mut own: Vec<(usize, usize)> = Vec::new();
+    let mut last = 0;
+    let is_listed = map::own_pages(parts, |part, at| {
+        let is_same = std::mem::replace(&mut last, part) == part;
+        match own.last_mut() {
+            // A part can start where another one ends.
+            Some((start, len)) if is_same && *start + *len == at => *len += page_size(),
+            _ => own.push((at, page_size())),
+        }
+    });
+    if is_listed.is_none() {
+        return;
+    }
+    own.sort_unstable();
+    for part in parts {
+        for (start, len) in gaps(*part, within(&own, *part)) {
             forget_pages(start, len);
         }
     }

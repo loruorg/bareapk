@@ -179,7 +179,16 @@ fn release_files(vm: &Arc<Vm>) {
         quiet.releases.fetch_add(1, Relaxed);
     }
     bareapk_mem::release_files();
+    release_libraries(vm);
     vm.release_image();
+}
+
+/// The same for the libraries of the app.
+fn release_libraries(vm: &Vm) {
+    vm.os().memory().with_read_only_files(|parts| {
+        // SAFETY: the app cannot write to these pages, and it cannot change that before this returns.
+        unsafe { bareapk_mem::release_unchanged(parts) }
+    });
 }
 
 fn give_up(vm: &Arc<Vm>) {
@@ -228,6 +237,7 @@ fn sleep(vm: &Arc<Vm>) {
     let tries = quiet.naps.0.load(Relaxed);
     if vm.sleep(again.clone()).is_some() {
         bareapk_mem::release_pages();
+        release_libraries(vm);
         return;
     }
     if tries == 0 && Vm::CAN_SLEEP {

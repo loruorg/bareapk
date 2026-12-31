@@ -166,6 +166,18 @@ impl Memory {
         self.state.lock().table.overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
     }
 
+    /// Calls `f` with the start and the length of each private mapping of a file that the guest cannot write to. No guest thread
+    /// can change a mapping meanwhile.
+    pub fn with_read_only_files<R>(&self, f: impl FnOnce(&[(usize, usize)]) -> R) -> R {
+        let state = self.state.lock();
+        // With large pages of the host a neighbour can lie on the same page, and it can be written.
+        let is_alone = state.host.page_size() == GUEST_PAGE;
+        let is_meant = |a: &&Area| is_alone && a.file && !a.shared && a.prot & PROT_WRITE == 0;
+        let parts: Vec<_> =
+            state.table.areas.values().filter(is_meant).map(|a| (a.start, a.end - a.start)).collect();
+        f(&parts)
+    }
+
     /// Notes memory that somebody else owns, for `/proc/self/maps`. Unmapping it only removes the note.
     pub fn note(&self, start: usize, len: usize, prot: i32, name: &str) {
         let Ok(len) = round(len) else { return };
