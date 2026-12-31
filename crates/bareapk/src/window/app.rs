@@ -48,6 +48,8 @@ const BACK: i32 = 4;
 const PATIENCE: Duration = Duration::from_millis(1500);
 /// The app hears of a new size when it has not changed for this time, because it can start again for each.
 const SETTLE: Duration = Duration::from_millis(80);
+/// The same for another density, which makes most apps start again. Steps of the zoom follow each other within this time.
+const CALM: Duration = Duration::from_millis(400);
 /// A window that has a picture hears its scale within this time.
 const SCALE_COMES: Duration = Duration::from_millis(500);
 /// A pinch with the wheel ends after this time without a step.
@@ -278,10 +280,13 @@ impl App {
 
     /// The window has a new size, scale or zoom. A screen that follows it changes after a moment.
     fn resized(&mut self, change: impl FnOnce(&mut View)) {
+        let density = |app: &Self| app.view().wish_for(1, 1).density;
+        let before = density(self);
         if self.shared.screen.change(change) {
             self.order(Request::Redraw);
         }
-        self.resize = Some(Instant::now() + SETTLE);
+        let end = Instant::now() + if density(self) == before { SETTLE } else { CALM };
+        self.resize = self.resize.max(Some(end));
     }
 
     fn settle(&mut self) {

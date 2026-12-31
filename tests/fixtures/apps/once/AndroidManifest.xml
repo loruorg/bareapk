@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An activity that ends its process when it is destroyed, as games with a loop of their own do. -->
+<!-- Activities for a window with another density. Two of them end their process when they are destroyed, as many games do. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.bareapk.once"
     android:versionCode="1"
@@ -17,6 +17,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Takes nothing by itself, as most activities. -->
+        <activity android:name=".Text" android:exported="true" />
         <!-- Without the density. -->
         <activity
             android:name=".Once"

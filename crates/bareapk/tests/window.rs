@@ -292,7 +292,10 @@ fn use_scales(desk: &dyn Desk) {
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(session.densities(), ["320"], "{apk} has started with a guess");
 
-        desk.set_scale(1);
+        // Changes that follow each other quickly are one for the app.
+        for scale in [1, 2, 1] {
+            desk.set_scale(scale);
+        }
         let info = wait_for("the screen of the app for large pixels", || {
             let info = session.info();
             ((info.width, info.density) == (size.width * last / 160, last)).then_some(info)

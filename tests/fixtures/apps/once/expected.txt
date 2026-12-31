@@ -3,6 +3,17 @@ Once: sharp onCreate 1080x2400 420 411 phone
 Once: sharp changed 2160x4800 840 411 phone
 > {"request":"fit_window","width":1080,"height":2400,"density":420}
 Once: sharp changed 1080x2400 420 411 phone
+> {"request":"send","component":".Text"}
+Once: text onCreate 1080x2400 420 411 phone
+> {"request":"fit_window","width":2160,"height":4800,"density":840}
+Once: text onDestroy
+Once: text onCreate 2160x4800 840 411 phone
+> {"request":"fit_window","width":1080,"height":2400,"density":420}
+Once: text onDestroy
+Once: text onCreate 1080x2400 420 411 phone
+> {"request":"key","action":"press","code":4}
+Once: sharp changed 1080x2400 420 411 phone
+Once: text onDestroy
 > {"request":"send","component":".Once"}
 Once: once onCreate 1080x2400 420 411 phone
 > {"request":"fit_window","width":2160,"height":4800,"density":840}

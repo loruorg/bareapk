@@ -647,8 +647,8 @@ because macOS wants it so, and the app runs on other threads. The two sides neve
 
 The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
 host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
-Later changes come as the request `fit_window`. It changes the density only when each living activity has `density` in its
-`configChanges`. Otherwise the screen gets fewer or more pixels at the old density, and the window scales the picture (`view.rs`).
+Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
+(`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
 `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
