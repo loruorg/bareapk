@@ -73,12 +73,11 @@ fn failed(action: &str, error: impl std::fmt::Display) -> Failure {
 impl Process {
     pub fn start(program: &Path, options: SessionOptions) -> Result<Self> {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
-        let name =
-            format!("bareapk-{}-{}.frames", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
-        let frames_path = std::env::temp_dir().join(name);
+        let name = format!("bareapk-{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
         let pixels = options.display.width.saturating_mul(options.display.height).max(FRAME_PIXELS);
-        let frames = FrameBuffer::create(&frames_path, pixels, 1)
-            .map_err(|error| failed("make the screen file", error))?;
+        let frames = FrameBuffer::share(&name, pixels, 1)
+            .map_err(|error| failed("make room for the pictures of the screen", error))?;
+        let frames_path = frames.path().to_owned();
 
         let mut command = Command::new(program);
         command.arg("session").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -142,7 +141,8 @@ impl Process {
                 return Err(process.end_failure());
             }
         }
-        // Both sides have mapped the file. Unix forgets its name now, Windows when the app has ended.
+        // Both sides have mapped the file. Unix forgets its name now, Windows when the app has ended. One in memory has no name to
+        // forget.
         let _ = std::fs::remove_file(&process.frames_path);
         Ok(process)
     }
