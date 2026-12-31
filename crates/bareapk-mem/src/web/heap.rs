@@ -81,6 +81,7 @@ impl Shelf {
             if piece.is_null() {
                 return piece;
             }
+            note_end(piece, len);
             (self.fresh, self.end) = (piece, piece as usize + len);
         }
         let p = self.fresh;
@@ -124,8 +125,52 @@ fn give(class: usize, first: *mut u8, count: u16) {
 fn large(p: *mut u8, size: usize) -> *mut u8 {
     if !p.is_null() {
         IN_USE.fetch_add(size, Relaxed);
+        note_end(p, size);
     }
     p
+}
+
+/// Where the piece from [`reserve`] begins.
+static START: AtomicUsize = AtomicUsize::new(0);
+/// The end of the highest object that the C library has given.
+static END: AtomicUsize = AtomicUsize::new(0);
+
+fn note_end(p: *mut u8, size: usize) {
+    let end = p as usize + size;
+    // Most objects lie below, and a write would make threads wait for each other.
+    if end > END.load(Relaxed) {
+        END.fetch_max(end, Relaxed);
+    }
+}
+
+/// Gets memory from the browser for all objects that come later: `bytes`, or as much of it as the browser gives.
+///
+/// Another thread learns a moment later that the memory has grown. Until then an instruction that fills or copies in the new
+/// part ends the program there. So the program calls this while it has one thread, and the C library, which keeps what it has,
+/// asks the browser only when all of this is in use.
+pub fn reserve(bytes: usize) {
+    const LEAST: usize = 16 << 20;
+    let mut size = bytes;
+    while size >= LEAST {
+        let Ok(layout) = Layout::from_size_align(size, ALIGN) else { return };
+        // SAFETY: the size is not zero. The compiler must not leave out a piece that nobody uses.
+        let piece = std::hint::black_box(unsafe { System.alloc(layout) });
+        if !piece.is_null() {
+            START.store(piece as usize, Relaxed);
+            // SAFETY: the piece is from the call above.
+            unsafe { System.dealloc(piece, layout) };
+            return;
+        }
+        size /= 2;
+    }
+}
+
+/// How far the memory of the program is in use. What the browser has given and nobody has touched lies behind it.
+pub fn memory_end() -> usize {
+    match START.load(Relaxed) {
+        0 => std::arch::wasm32::memory_size::<0>() * crate::pages::PAGE,
+        start => END.load(Relaxed).max(start),
+    }
 }
 
 // SAFETY: each object is large enough and lies at a multiple of its alignment: a class has a size that the alignment divides, and
