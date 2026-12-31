@@ -136,17 +136,22 @@ their players. An app that never stops takes the pages of files out of its memor
 and then every 64 seconds.
 
 At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
-collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
-(`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free places between
-objects count as zeros. After a wake-up the system notes which pages are written, so the next sleep packs only those again. The world stays stopped, so the first thread that wants to run managed code brings all pages back before
-it goes on. The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it
-sleeps again after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first of these times comes again.
-The thread of Java that watches finalizers does not wake it. Two rules make it safe:
+collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed in pieces of 64 KB, and
+the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
+places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
+others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
+again stays packed. The next sleep packs only the pieces that came back.
 
-- Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
-  `drowsy` fails.
+The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
+after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
+of these times comes again. The thread of Java that watches finalizers does not wake it. Three rules make it safe:
+
+- Code in `Env::blocking` does not use memory of the runtime. If it does while the runtime sleeps, the fault brings the piece
+  back, and the test `drowsy` fails.
 - The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
   `Env::lend`, and the pages of such arrays stay as they are.
+- A system call gets an error in place of a fault. So `Env::text`, `Array::as_slice` and `Env::lend` bring packed memory back
+  before they return. Other code that gives an address of the heap to the system calls `Vm::bring_back`.
 
 A session that is paused is packed after a second, too.
 

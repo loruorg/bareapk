@@ -43,7 +43,7 @@ fn free_memory_goes_back_and_living_objects_stay() {
     }
     bump.reset();
     assert_eq!(heap.sweep(false), live);
-    heap.trim();
+    heap.trim(|_, _| ());
     for (at, value) in &kept {
         // SAFETY: the object is alive.
         assert_eq!(unsafe { heap.space.at(*at).cast::<[u32; 256]>().read() }, [*value; 256]);
