@@ -1,11 +1,11 @@
 /** The imports that a thread of the program calls for OpenGL ES. */
 
-import { wholeOf } from "../memory.ts";
+import { type Views, wholeOf } from "../memory.ts";
 import type { Kit, Post } from "../shared.ts";
 import type { Call } from "../wasi.ts";
 import { head } from "./shared.ts";
 
-export function glCalls(kit: Kit, post: Post): Record<string, Call> {
+export function glCalls(kit: Kit, views: Views, post: Post): Record<string, Call> {
   const ports = new Map<number, MessagePort>();
   let words: Int32Array = new Int32Array(kit.memory.buffer);
   const at = (address: number): number => {
@@ -45,6 +45,10 @@ export function glCalls(kit: Kit, post: Post): Record<string, Call> {
       const done = at(block) + head.done;
       Atomics.wait(words, done, 0);
       return 1;
+    },
+
+    gl_lacks: (text: number, length: number): void => {
+      post({ type: "gl", message: { type: "lacks", what: views.text(text, length) } });
     },
 
     /** The place is in parts of the screen. A picture without a size is hidden. */

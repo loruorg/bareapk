@@ -13,6 +13,7 @@ mod page {
     unsafe extern "C" {
         pub fn gl_send(context: u32, block: *mut u32, before: *mut u32) -> i32;
         pub fn gl_wait(block: *mut u32) -> i32;
+        pub fn gl_lacks(text: *const u8, length: usize);
         pub fn gl_place(context: u32, left: f32, top: f32, width: f32, height: f32);
     }
 }
@@ -28,6 +29,11 @@ impl GlPage for Canvases {
     fn wait(&self, block: *mut u32) -> bool {
         // SAFETY: as above.
         unsafe { page::gl_wait(block) != 0 }
+    }
+
+    fn lacks(&self, what: &str) {
+        // SAFETY: the page reads the text before it returns.
+        unsafe { page::gl_lacks(what.as_ptr(), what.len()) }
     }
 }
 

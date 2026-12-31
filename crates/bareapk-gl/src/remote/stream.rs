@@ -23,6 +23,11 @@ pub trait Page: Send + Sync {
 
     /// Waits until the first word of a block is not 0. False when that never happens.
     fn wait(&self, block: *mut u32) -> bool;
+
+    /// The app asks for something that nobody here has. It gets an error, and many apps end after that. Then this is the reason.
+    fn lacks(&self, what: &str) {
+        let _ = what;
+    }
 }
 
 /// Words before the calls.
