@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bareapk_dex::parts;
-use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_vm::image::make;
+use bareapk_vm::{Attached, Env, Options, Ref, Registry, StartImages, Thrown, Vm};
 
 /// A folder that is removed at the end.
 struct Folder(PathBuf);
@@ -58,6 +59,10 @@ fn text(env: &Env) -> Result<String, Thrown> {
         env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (env.new_string(word)?,))?;
     }
     env.call_static::<()>("java/util/Collections", "sort", "(Ljava/util/List;)V", (list,))?;
+    // The class has a copy of this default method of `java.util.Map`.
+    let map = env.new_object("java/util/TreeMap", "()V", ())?;
+    let types = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+    assert_eq!(env.call::<Ref>(map, "getOrDefault", types, (list, list))?, list);
     env.string(env.call::<Ref>(list, "toString", "()Ljava/lang/String;", ())?)
 }
 
@@ -81,6 +86,25 @@ fn code_comes_when_a_method_runs_first() {
     found.iter().for_each(|(number, part)| std::fs::write(to.join(number.to_string()), part).unwrap());
     let env = start(&image, &folder);
     check(&env);
+
+    // The maker of a start image runs code from the parts, and none of it may be in the image.
+    let os = bareapk_vm::plain_os(&image, vec![]).unwrap();
+    let mut options = Options::new(folder.0.clone(), os);
+    options.start_images = Some(StartImages { folder: folder.0.join("start"), target: String::new() });
+    let natives = || {
+        let mut registry = Registry::new();
+        bareapk_vm::natives::register(&mut registry);
+        registry
+    };
+    let made = make::make(&options, natives, &env.vm().used_classes(), &[], None);
+    assert!(made.unwrap_or_else(|e| panic!("{e}")).unwrap().started > 100);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let env = Vm::start(options, natives()).unwrap_or_else(|e| panic!("{e}"));
+            assert!(env.vm().has_start_image());
+            check(&env);
+        });
+    });
 
     // A platform that keeps the code of the list needs no part for the same work.
     let used = env.vm().used_methods();

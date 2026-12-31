@@ -358,6 +358,13 @@ impl Class {
         self.methods.get()
     }
 
+    /// Its own methods, and its copies of the default methods of interfaces. A copy names the interface as its class, and has a
+    /// kind of its own. Classes below have the same copies again.
+    pub(crate) fn methods_and_copies(&self) -> impl Iterator<Item = &'static Method> {
+        let table = (0..self.vtable_len).map(|slot| self.vtable_method(slot));
+        self.methods().iter().chain(table.filter(|m| m.access & mflag::COPIED != 0))
+    }
+
     /// The methods that have a slot in the table, or in the list of an interface.
     pub(crate) fn virtual_methods(&self) -> &'static [Method] {
         &self.methods()[self.direct_count as usize..]
