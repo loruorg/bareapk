@@ -47,6 +47,7 @@ pub use jni::Locals;
 pub use kind::{Kind, This};
 pub use mem::collect::GcStats;
 pub use mem::handles::{Global, Weak};
+pub use mem::range::prepare as prepare_memory;
 pub use object::{JavaType, Ref, Value};
 pub use peers::{Owned, Peer};
 pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Natives, Needs, Registry, Ret};
