@@ -149,7 +149,7 @@ public class Screens extends Activity {
             } else if (request == 3) {
                 Uri folder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 Uri made = DocumentsContract.createDocument(resolver, folder, "text/plain", "in tree");
-                log("made " + DocumentsContract.getDocumentId(made));
+                log("made " + DocumentsContract.getDocumentId(made) + " " + DocumentsContract.isDocumentUri(this, made));
                 Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 try (Cursor rows = resolver.query(children, new String[] {"_display_name"}, null, null, null)) {
                     String[] names = new String[rows.getCount()];
