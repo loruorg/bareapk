@@ -4,10 +4,10 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk::{App, LogLevel, MemoryPart, MemoryReport};
-use common::{PATIENCE, start, until};
+use common::{Session, start, until};
 
 /// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
 /// without a start image. With one, an app has about half of the first.

@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use bareapk::{App, Network, Runtime};
 
-pub const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 pub struct Session {
     pub app: App,
-    _folder: tempfile::TempDir,
+    /// It goes with the session.
+    pub _folder: tempfile::TempDir,
 }
 
 /// Starts one of the small apps and waits for this view. None without a platform.
