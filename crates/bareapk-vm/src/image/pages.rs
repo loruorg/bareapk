@@ -53,8 +53,8 @@ fn runs(first: u32, pages: &[Page]) -> Vec<Run> {
     let mut out = Vec::new();
     let mut at = first;
     for run in pages.chunk_by(|a, b| a == b) {
-        if run[0] != Page::Absent {
-            out.push(Run { first: at, count: run.len() as u32, is_own: run[0] == Page::Own });
+        if let Some(is_own) = run[0] {
+            out.push(Run { first: at, count: run.len() as u32, is_own });
         }
         at += run.len() as u32;
     }
@@ -302,8 +302,8 @@ mod tests {
 
     #[test]
     fn runs_of_pages() {
-        use Page::*;
-        let found = runs(10, &[Absent, Shared, Shared, Own, Absent, Absent, Own]);
+        let (shared, own) = (Some(false), Some(true));
+        let found = runs(10, &[None, shared, shared, own, None, None, own]);
         assert_eq!(found, [run(11, 2, false), run(13, 1, true), run(16, 1, true)]);
         let cut: Vec<_> = within(&found, 12..16).collect();
         assert_eq!(cut, [run(12, 1, false), run(13, 1, true)]);
