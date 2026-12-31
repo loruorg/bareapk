@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Ready, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
@@ -224,7 +224,7 @@ pub(crate) fn start(
         })
         .flatten();
     // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
-    let natives = std::thread::Builder::new().name("natives".into()).spawn(registry).ok();
+    let natives = std::thread::Builder::new().name("natives".into()).spawn(|| Natives::from(registry())).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
@@ -301,7 +301,7 @@ struct Start {
     os: Arc<Os>,
     ready: Option<Ready>,
     /// None if there is no thread for them.
-    natives: Option<JoinHandle<Registry>>,
+    natives: Option<JoinHandle<Natives>>,
     /// Files that the runtime makes out of the app.
     app_folder: PathBuf,
     settings: Settings,
@@ -322,7 +322,7 @@ fn main_thread(start: Start) {
     options.app_images = Some(app_images(&app_folder));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
-    let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(registry);
+    let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());
     timeline.end(Part::Natives);
     let env = match Vm::start_ready(options, natives, ready) {
         Ok(env) => env,

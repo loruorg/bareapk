@@ -321,26 +321,26 @@ impl Drop for Vm {
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        Vm::start_with(options, registry, None, |_| ())
+        Vm::start_with(options, registry.into(), None, |_| ())
     }
 
-    /// The same with memory that is ready already.
+    /// The same with parts that other threads have made ready.
     pub fn start_ready(
         options: Options,
-        registry: Registry,
+        natives: Natives,
         ready: Option<Ready>,
     ) -> Result<Attached, StartError> {
-        Vm::start_with(options, registry, ready, |_| ())
+        Vm::start_with(options, natives, ready, |_| ())
     }
 
     /// The same with something to do before the first code runs.
     pub(crate) fn start_with(
         options: Options,
-        registry: Registry,
+        natives: Natives,
         ready: Option<Ready>,
         first: impl FnOnce(&Vm),
     ) -> Result<Attached, StartError> {
-        let natives = Arc::new(Natives::from(registry));
+        let natives = Arc::new(natives);
         let ahead = match load::open(&options, &natives, ready) {
             Ok(Some(memory)) => Vm::begin(options.clone(), natives.clone(), memory, None).map(Some),
             Ok(None) => Ok(None),
