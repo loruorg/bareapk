@@ -198,14 +198,12 @@ impl UiMode {
     fn follow_plan(&self, env: &Env) -> Result<bool, Thrown> {
         const DAY_LENGTH: i64 = 24 * HOUR;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
-        let zone: Ref =
-            env.call_static("java/util/TimeZone", "getDefault", "()Ljava/util/TimeZone;", ())?;
-        let now = (now + i64::from(env.call::<i32>(zone, "getOffset", "(J)I", (now,))?)).rem_euclid(DAY_LENGTH);
+        let zone: Ref = env.call_static("java/util/TimeZone", "getDefault", "()Ljava/util/TimeZone;", ())?;
+        let now =
+            (now + i64::from(env.call::<i32>(zone, "getOffset", "(J)I", (now,))?)).rem_euclid(DAY_LENGTH);
         let (start, end) = (self.time(env, START, USUAL_START), self.time(env, END, USUAL_END));
         let left = [start, end].map(|at| (at - now - 1).rem_euclid(DAY_LENGTH) + 1);
-        alarm::after(env, left[0].min(left[1]), |env| {
-            ui_mode(env).plan_changed(env)
-        });
+        alarm::after(env, left[0].min(left[1]), |env| ui_mode(env).plan_changed(env));
         Ok(is_between(now, start, end))
     }
 
@@ -245,8 +243,7 @@ impl UiMode {
             *car = on.then_some(now);
             theme
         };
-        super::activity::stack(env)
-            .change_device(env, |state| (state.theme, state.in_car) = (theme, on))?;
+        super::activity::stack(env).change_device(env, |state| (state.theme, state.in_car) = (theme, on))?;
         let action = if on { "ENTER_CAR_MODE" } else { "EXIT_CAR_MODE" };
         broadcasts(env).send_system(env, &format!("android.app.action.{action}"), |_| Ok(()))
     }

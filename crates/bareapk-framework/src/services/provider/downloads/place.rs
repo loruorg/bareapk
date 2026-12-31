@@ -1,6 +1,5 @@
 //! Where an app may let the system put a download.
 
-
 use super::super::documents::STORAGE;
 use crate::app::InstalledApp;
 

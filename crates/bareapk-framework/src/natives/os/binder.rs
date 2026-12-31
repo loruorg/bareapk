@@ -73,7 +73,11 @@ fn set_work_source(env: &Env, uid: i32) -> i64 {
     let tid = env.vm().os().gettid();
     let identity = env.vm().extension::<Identity>();
     let mut all = identity.work_sources.lock();
-    if uid == NO_WORK_SOURCE { all.remove(&tid) } else { all.insert(tid, uid) };
+    if uid == NO_WORK_SOURCE {
+        all.remove(&tid)
+    } else {
+        all.insert(tid, uid)
+    };
     before.into()
 }
 
