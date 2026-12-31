@@ -2,6 +2,7 @@
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::sync::atomic::AtomicBool;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The page size of the host, at least that of the processor.
@@ -86,14 +87,34 @@ pub fn populate(start: usize, len: usize) -> bool {
 }
 
 /// Gives memory of which nobody has written anything yet its pages at once, for somebody who writes to all of it. That takes less
-/// time than a fault for each page. Nothing happens when its beginning is in use.
+/// time than a fault for each page. Nothing happens when its beginning is in use, or when the same place came here lately.
 pub fn populate_new(bytes: &mut [u8]) {
     let (start, page) = (bytes.as_ptr() as usize, page_size());
     let from = (start.next_multiple_of(page) - start).min(bytes.len());
     let len = (bytes.len() - from) / page * page;
-    if len > page && bytes[from..from + 16] == [0; 16] {
+    if len > page && bytes[from..from + 16] == [0; 16] && is_other_place(start + from) {
         populate(start + from, len);
     }
+}
+
+/// False if one of the last questions was about the same place. A picture can begin with zeros in each frame, and threads that
+/// ask for pages that are there wait for each other. When new memory has the place of old memory, its pages come with their
+/// first use.
+fn is_other_place(start: usize) -> bool {
+    const SLOTS: usize = 128;
+    static LAST: [[AtomicUsize; 4]; SLOTS] = [const { [const { AtomicUsize::new(0) }; 4] }; SLOTS];
+    let mut hasher = DefaultHasher::new();
+    start.hash(&mut hasher);
+    let slot = &LAST[hasher.finish() as usize % SLOTS];
+    if slot.iter().any(|s| s.load(Relaxed) == start) {
+        return false;
+    }
+    // The first is the newest. When two threads do this at once, a place gets lost and somebody asks once more for it.
+    let mut moved = start;
+    for place in slot {
+        moved = place.swap(moved, Relaxed);
+    }
+    true
 }
 
 /// New private memory that can be used, for [`move_to`]. None when the system has none, or cannot move it.
@@ -188,6 +209,18 @@ pub fn empty(bytes: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_is_new_once() {
+        // Three pictures of 40 parts, as a game with a surface of three buffers has them.
+        for (start, size) in [(0x1000_0000, 0x2_8000), (0x2000_0000, 0x4_0000), (0x3000_0000, 0x1_a000)] {
+            let places = || (0..120).map(|n| start + n * size);
+            let asked = || places().filter(|p| is_other_place(*p)).count();
+            assert_eq!(asked(), 120);
+            // A slot that is full forgets its oldest place.
+            assert!(asked() < 12);
+        }
+    }
 
     #[test]
     fn contents_stay_or_become_zero() {
