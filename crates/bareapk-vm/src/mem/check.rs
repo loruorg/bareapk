@@ -141,12 +141,17 @@ pub(crate) fn holders(env: &Env, object: u32) -> String {
 
 /// True if an object has a reference to another one.
 fn refers_to(env: &Env, from: u32, to: u32) -> bool {
-    let (vm, class) = (env.vm(), env.vm().class_at(from));
+    references(env.vm(), from).any(|o| o == to)
+}
+
+/// All references of an object, also those that are null.
+pub(crate) fn references(vm: &Vm, from: u32) -> impl Iterator<Item = u32> {
+    let class = vm.class_at(from);
     let mut parts = class.ref_fields().to_vec();
     if class.flags & flag::CLASS != 0 {
         parts.push(vm.class_of_mirror(from).static_refs);
     } else if class.is_array() && class.letter == b'L' {
         parts = vec![(array_data(2), vm.word(from + ARRAY_LENGTH))];
     }
-    parts.iter().any(|(start, count)| (0..*count).any(|i| vm.word(from + start + i * 4) == to))
+    parts.into_iter().flat_map(move |(start, count)| (0..count).map(move |i| vm.word(from + start + i * 4)))
 }
