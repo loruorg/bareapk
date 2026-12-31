@@ -5,6 +5,7 @@
 
 mod arithmetic;
 mod arm;
+mod copies;
 pub mod expand;
 pub mod helpers;
 mod lanes;

@@ -6,6 +6,7 @@
 //!
 //! An instruction that can fault changes the registers of the guest only behind its last access, so it can run again.
 
+use super::copies::Copies;
 use super::op::*;
 use crate::a64::inst::sysreg;
 use crate::front::words::{self, *};
@@ -25,7 +26,7 @@ pub mod reg {
     pub const BASE: u8 = 27;
     /// The condition flags of the vector unit, in the place that they have in `FPSCR`.
     pub const FP_FLAGS: u8 = 30;
-    /// The first vector register for values of one instruction.
+    /// The first vector register for values of one instruction. Those from 24 on belong to [`Copies`](super::copies::Copies).
     pub const V: u8 = 16;
 }
 
@@ -39,12 +40,19 @@ pub struct Expand {
     pub(super) live: u8,
     /// The number of items when the condition flags had the result of a comparison of floating point numbers.
     compared: usize,
+    pub(super) copies: Copies,
 }
 
 /// Expands instructions that follow each other. `live` has the flags that somebody may read behind each one.
 pub fn expand(lines: &[Line], live: &[u8]) -> Items {
     let Some(&first) = lines.first() else { return Items::default() };
-    let mut e = Expand { items: Items::default(), line: first, live: 0, compared: usize::MAX };
+    let mut e = Expand {
+        items: Items::default(),
+        line: first,
+        live: 0,
+        compared: usize::MAX,
+        copies: Copies::default(),
+    };
     for (i, (l, live)) in lines.iter().zip(live).enumerate() {
         (e.line, e.live) = (*l, *live);
         // Several instructions with the same condition need one jump over all of them. For one, a choice is cheaper.
@@ -64,6 +72,10 @@ pub fn expand(lines: &[Line], live: &[u8]) -> Items {
 
 impl Expand {
     pub(super) fn push(&mut self, item: Item) {
+        // Only the registers of the guest go through a jump.
+        if !matches!(item, Item::Word(_)) {
+            self.copies.forget_all();
+        }
         self.items.push((item, self.line.key()));
     }
 
@@ -96,6 +108,7 @@ impl Expand {
                 self.operation(l.op);
                 let count = (self.items.len() - at - 1) as u16;
                 self.items[at].0 = Item::Unless(l.cond, count);
+                self.copies.forget_all();
             }
         }
     }
