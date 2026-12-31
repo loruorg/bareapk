@@ -4,6 +4,7 @@
 
 mod authority;
 mod driver;
+mod fragments;
 mod ftp;
 mod mail;
 mod make;

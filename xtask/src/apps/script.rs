@@ -3,6 +3,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+use super::fragments;
 use super::mail::Mailbox;
 use super::make;
 use super::server::HOST;
@@ -81,9 +82,10 @@ fn made(kind: &str, numbers: &str) -> Result<Vec<u8>, String> {
         ("tone", &[hertz, millis]) => Ok(make::tone(hertz, millis)),
         ("image", &[width, height]) => make::image(width, height),
         ("film", &[width, height, millis]) => make::film(width, height, millis),
+        ("fragments", &[width, height, millis]) => fragments::fragments(make::film(width, height, millis)?),
         ("tone" | "image", _) => Err(format!("`{kind}` needs two numbers")),
-        ("film", _) => Err("`film` needs three numbers".into()),
-        _ => Err(format!("nothing makes `{kind}`, only `tone`, `image` and `film`")),
+        ("film" | "fragments", _) => Err(format!("`{kind}` needs three numbers")),
+        _ => Err(format!("nothing makes `{kind}`, only `tone`, `image`, `film` and `fragments`")),
     }
 }
 
