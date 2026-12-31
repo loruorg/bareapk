@@ -269,11 +269,12 @@ mod tests {
     #[test]
     fn steps_have_their_numbers() {
         for s in ONES {
-            assert!(!s.is_plain() && one_of(s as u32) == s);
+            assert!(!s.is_plain() && one_of(number_of_one(s)) == s);
         }
         for s in TWOS {
-            assert!(!s.is_plain() && two_of(s as u32) == s);
+            assert!(!s.is_plain() && two_of(number_of_two(s)) == s);
         }
+        assert_eq!(one_of(number_of_one(One::UnpackHalfHigh)), One::UnpackHalfHigh);
         assert_eq!(ONES.len() + 1, One::UnpackHalfHigh as usize - One::Sin as usize + 1);
         assert_eq!(TWOS.len(), Two::Atan2 as usize - Two::ShiftLeft as usize + 1);
     }
