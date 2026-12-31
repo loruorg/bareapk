@@ -42,6 +42,11 @@ export interface Options {
   apk: URL | File;
   dark: boolean;
   onProgress(progress: Progress): void;
+  /**
+   * The app has a picture of this size now, in its own pixels. A wide one comes from an app that wants the device on its side.
+   * The picture keeps its shape in the canvas, whether the page follows or not.
+   */
+  onSize?(size: { width: number; height: number }): void;
   /** Ends a download or a start. The promise then rejects with the reason of the signal. */
   signal: AbortSignal;
 }
