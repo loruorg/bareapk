@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bareapk_mem::Rest;
-use bareapk_os::patiently;
+use bareapk_os::{patiently, work_behind};
 use parking_lot::Mutex;
 
 /// A session that lives for so long has used all parts of its images that each start needs.
@@ -192,9 +192,20 @@ impl Trial {
 
 impl Held {
     /// The session was good until now. `is_long` tells if it has lived for the whole trial.
-    fn live(&self, is_long: bool) {
+    ///
+    /// The end of a session does not wait for the disk. The file keeps its lock until it is empty, so a session that starts
+    /// meanwhile sees that this one has not died. If the process has to end before the disk answers, the next session does without
+    /// some images for once.
+    fn live(self: &Arc<Self>, is_long: bool) {
         let Some((path, file)) = self.run.lock().take() else { return };
-        forget(&path, file);
+        let held = self.clone();
+        work_behind(move || {
+            forget(&path, file);
+            held.note_life(is_long);
+        });
+    }
+
+    fn note_life(&self, is_long: bool) {
         let at = self.folder.join(DOUBT);
         let doubt = Doubt::read(&at);
         // A short one says too little about a file that all apps share.
@@ -221,7 +232,7 @@ impl Drop for Held {
     /// A session that did not get far enough to have an end.
     fn drop(&mut self) {
         if let Some((path, file)) = self.run.get_mut().take() {
-            forget(&path, file);
+            work_behind(move || forget(&path, file));
         }
     }
 }
@@ -330,6 +341,11 @@ mod tests {
         }
     }
 
+    /// Waits for the work that goes on behind the end of a session.
+    fn settle() {
+        bareapk_os::wait_for_saves(Duration::from_secs(20));
+    }
+
     impl App {
         fn new() -> App {
             static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -371,6 +387,7 @@ mod tests {
         fn live(&self) -> Uses {
             let trial = self.start();
             trial.held.live(true);
+            settle();
             trial.uses
         }
 
@@ -390,6 +407,7 @@ mod tests {
         assert!(!app.images().join("1.classes").exists() && !app.images().join("1.2.code").exists());
         assert!(app.images().join("1.lock").exists() && app.starts().join("1.image").exists());
         next.held.live(true);
+        settle();
         assert_eq!((app.live(), app.runs()), (Uses::All, 0));
     }
 
@@ -415,6 +433,7 @@ mod tests {
         assert!(app.starts().join("1.image").exists(), "nobody knows yet that it is the reason");
         // A short session does not say it either.
         next.end(false);
+        settle();
         assert!(app.starts().join("1.image").exists());
         assert_eq!(app.live(), Uses::Nothing);
         assert!(!app.starts().join("1.image").exists() && app.starts().join("lock").exists());
@@ -431,6 +450,7 @@ mod tests {
         let image = File::create(app.starts().join("1.image")).unwrap();
         image.set_modified(next.held.begin + Duration::from_nanos(1)).unwrap();
         next.held.live(true);
+        settle();
         assert!(app.starts().join("1.image").exists());
         assert_eq!(app.live(), Uses::All);
     }
@@ -459,12 +479,32 @@ mod tests {
         first.end(false);
         // It did not get far enough to have an end.
         drop(second);
+        settle();
         assert_eq!((app.runs(), app.live()), (0, Uses::All));
         // After the trial a crash says nothing about the images.
         let old = app.start();
         old.held.live(true);
+        settle();
         old.end(true);
         assert_eq!((app.runs(), app.live()), (0, Uses::All));
+    }
+
+    #[test]
+    fn a_start_during_a_slow_end_sees_no_death() {
+        let app = App::new();
+        let old = app.start();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        // The disk is busy with something else.
+        work_behind(move || _ = released.recv_timeout(Duration::from_secs(5)));
+        old.end(false);
+        let next = app.start();
+        assert_eq!((next.uses, next.news, app.runs()), (Uses::All, None, 2));
+        release.send(()).unwrap();
+        settle();
+        assert_eq!(app.runs(), 1);
+        next.end(false);
+        settle();
+        assert_eq!(app.runs(), 0);
     }
 
     #[test]

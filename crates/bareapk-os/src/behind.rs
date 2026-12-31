@@ -67,12 +67,22 @@ pub fn save(file: impl Into<PathBuf>, text: Vec<u8>) {
     let _ = SAVES.push(Box::new(move || write_newest(&file).map_err(Into::into)), sync_channel(1).0);
 }
 
+/// Does other work with files behind the caller, after what is on its way already. [`wait_for_saves`] waits for it too.
+pub fn work_behind(work: impl FnOnce() + Send + 'static) {
+    let work = Box::new(move || {
+        work();
+        Ok(())
+    });
+    let _ = SAVES.push(work, sync_channel(1).0);
+}
+
 /// The text of a file that is still on its way from [`save`] to the disk. Whoever reads a file again asks here first.
 pub fn on_its_way(file: &Path) -> Option<Arc<Vec<u8>>> {
     TEXTS.lock().get(file).cloned()
 }
 
-/// Returns when all files from [`save`] are there, or after `limit`. For the end of a process.
+/// Returns when all files from [`save`] are there and the work from [`work_behind`] is done, or after `limit`. For the end of a
+/// process.
 pub fn wait_for_saves(limit: Duration) {
     // The thread is only there while there is work.
     if !SAVES.0.lock().has_thread {
