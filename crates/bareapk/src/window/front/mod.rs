@@ -54,8 +54,11 @@ impl Front {
         self.answer(&Ok(()));
     }
 
-    /// The system has not given the focus to the window in time.
-    pub fn give_up(&mut self) {
+    /// The system has not given the focus to the window in time, or its event still waits behind this call.
+    pub fn give_up(&mut self, window: Option<&Window>) {
+        if window.is_some_and(Window::has_focus) {
+            return self.reached();
+        }
         let text = "the system keeps another window in front. It may show that this one wants attention. A Wayland compositor \
             needs an activation token of the window that has the focus";
         self.answer(&Err(Failure::new(FailureKind::Unsupported, text)));

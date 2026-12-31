@@ -214,9 +214,14 @@ impl Harrier {
         let again = |mut work: Again| {
             let (vm, done) = (vm.clone(), is_done.clone());
             std::thread::spawn(move || {
+                let mut last = Duration::ZERO;
                 while !done.load(Relaxed) {
-                    std::thread::sleep(Duration::from_millis(3));
+                    // The program gets at least half of the time. With less, a thread that wakes up can wait for seconds until
+                    // it runs, and programs that wait for a time fail.
+                    std::thread::sleep(last.max(Duration::from_millis(3)));
+                    let start = Instant::now();
                     or_end(|| work(&vm));
+                    last = start.elapsed();
                 }
             })
         };
@@ -541,7 +546,8 @@ fn start_image() {
 #[ignore = "it ends only when a program fails"]
 fn images_for_hours() {
     let Some(images) = Images::make() else { return };
-    for seed in std::process::id()..u32::MAX {
+    let mut seed = std::process::id();
+    loop {
         let jits = [None, Some(Jit::default()), Some(Jit::random(seed)), Some(Jit::eager())];
         for (n, jit) in jits.into_iter().enumerate() {
             for (is_harried, is_drowsy) in [(false, false), (true, false), (false, true)] {
@@ -549,6 +555,7 @@ fn images_for_hours() {
                 check(&format!("compiler {n}, seed {seed}, harried {is_harried}, drowsy {is_drowsy}"), &mode);
             }
         }
+        seed = seed.wrapping_add(1);
     }
 }
 
