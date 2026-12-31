@@ -262,6 +262,48 @@ fn found_words_have_a_colour() {
     }
 }
 
+/// The first script of a page can call the app at once. The app has heard of the page by then.
+#[test]
+fn a_page_is_there_before_its_first_call() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.page.listen(50, "bridge".into(), vec!["https://own.test".into()]);
+    for _ in 0..20 {
+        let start = s.book.lines.lock().unwrap().len();
+        s.show("<script>bridge.postMessage('first'); early = App.add()</script>");
+        assert_eq!(s.evaluate("early"), "0.5");
+        s.wait("message 50");
+        let lines = s.book.lines.lock().unwrap()[start..].to_vec();
+        let at = |name: &str| lines.iter().position(|l| l.starts_with(name)).expect(name);
+        assert!(at("started") < at("call 7 add") && at("started") < at("message 50"), "{lines:#?}");
+        assert!(at("history") < at("started"), "{lines:#?}");
+    }
+}
+
+/// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
+#[test]
+fn pages_from_memory_start_no_program_either() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.book.taken.lock().unwrap().extend(["mailto:".into(), "tel:".into()]);
+    for (way, url) in [
+        ("location='mailto:a@own.test?subject=x%2520y'", "mailto:a@own.test?subject=x%20y"),
+        ("location.assign('tel:123')", "tel:123"),
+        ("document.links[0].click()", "mailto:b@own.test"),
+    ] {
+        let page = format!(
+            "data:text/html,<style>*{{margin:0}}button{{display:block;height:300px;width:100%25}}</style>\
+             <button onclick=\"{way}\">go</button><button onclick='n++'>count</button>\
+             <a href='mailto:b@own.test'>mail</a><script>n = 0</script>"
+        );
+        s.page.load(Load::Url { url: page, headers: Vec::new() });
+        s.wait("finished data:text/html");
+        s.tap(400.0, 300.0);
+        s.wait(&format!("asks {url} redirect=false taken=true"));
+        s.tap(400.0, 900.0);
+        s.until("n", "1");
+    }
+}
+
 /// The embedder is asked about links, and never about what it has ordered itself.
 #[test]
 fn orders_are_no_questions() {
@@ -413,6 +455,18 @@ fn a_new_page_can_be_zoomed() {
         s.page.zoom_by(2.0, None);
         s.until("Math.round(visualViewport.scale * 10)", "20");
     }
+}
+
+/// Every phone has WebGL, so pages rely on it.
+#[test]
+fn pages_have_webgl() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<canvas id=c></canvas><script>const g = c.getContext('webgl2'); const p = new Uint8Array(4);\
+         if (g) { g.clearColor(1, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p) }\
+         </script>",
+    );
+    assert_eq!(s.evaluate("[!!g, ...p]"), "[true,255,0,0,255]");
 }
 
 /// A device can change its density while an app runs.
@@ -671,11 +725,9 @@ fn settings_change_the_page() {
         Some("Mozilla/5.0 (Linux; Android 14; Test Build/1; wv) Chrome/120.0.0.0 Mobile".into());
     s.page.set_settings(settings);
     s.until("matchMedia('(prefers-color-scheme: dark)').matches", "true");
-    assert_eq!(
-        s.evaluate("[navigator.userAgentData.platform, navigator.userAgentData.mobile]"),
-        "[\"Android\",true]"
-    );
-    assert!(s.evaluate("navigator.userAgent").contains("Test Build/1; wv"));
+    // Another process of the browser tells the page who it is, so this can come later.
+    s.until("[navigator.userAgentData.platform, navigator.userAgentData.mobile]", "[\"Android\",true]");
+    s.until("navigator.userAgent.includes('Test Build/1; wv')", "true");
     let end = Instant::now() + PATIENCE;
     while s.evaluate(height).parse::<f64>().unwrap() < before * 1.8 {
         assert!(Instant::now() < end, "the letters stay {before} high");

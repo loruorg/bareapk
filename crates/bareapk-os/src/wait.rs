@@ -207,7 +207,8 @@ thread_local! {
 /// All threads of one session.
 pub(crate) struct Tasks {
     session: u64,
-    next_tid: std::sync::atomic::AtomicI32,
+    /// Processes that belong together count together.
+    next_tid: Arc<std::sync::atomic::AtomicI32>,
     all: Mutex<Vec<Arc<Task>>>,
     over: AtomicBool,
 }
@@ -219,10 +220,35 @@ impl Tasks {
     pub fn new(pid: i32) -> Tasks {
         Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
-            next_tid: std::sync::atomic::AtomicI32::new(pid),
+            next_tid: Arc::new(std::sync::atomic::AtomicI32::new(pid)),
             all: Mutex::default(),
             over: AtomicBool::new(false),
         }
+    }
+
+    /// The threads of a new process, with the number of its main thread, which is there already.
+    pub fn beside(&self) -> (Tasks, i32) {
+        let pid = self.next_tid.fetch_add(1, Ordering::Relaxed);
+        (self.again(pid), pid)
+    }
+
+    /// The same for the next program of a process.
+    pub fn again(&self, pid: i32) -> Tasks {
+        Tasks {
+            session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+            next_tid: self.next_tid.clone(),
+            all: Mutex::new(vec![Arc::new(Task::new(pid, "main".to_owned()))]),
+            over: AtomicBool::new(false),
+        }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.over.load(Ordering::SeqCst)
+    }
+
+    /// The calling thread is no thread of this session any more. The task stays in the list.
+    pub fn leave(&self) {
+        TASKS.with_borrow_mut(|tasks| tasks.retain(|(session, _)| *session != self.session));
     }
 
     /// Ends the wait of every thread, and each one that begins later.

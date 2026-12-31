@@ -19,8 +19,8 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const END: Duration = Duration::from_secs(60);
 /// How often a check looks again.
 const PAUSE: Duration = Duration::from_millis(50);
-/// Milliseconds that a step waits for an app to rest. The second one is for an app that did not rest for some steps, such
-/// as a game: it draws always, and its buttons would be gone when the tap comes.
+/// Milliseconds that a step waits for an app to rest. The second one is for an app whose script says `restless`, after some
+/// steps without a rest: its buttons would be gone when the tap comes.
 const REST: [u64; 2] = [2500, 200];
 const RESTLESS: u32 = 3;
 /// Characters of an answer in the story of a run.
@@ -55,6 +55,8 @@ pub struct Player<'a> {
     from: usize,
     /// Events until the last start of the app.
     started: usize,
+    /// What the script says about the app.
+    is_restless: bool,
     /// Steps without a rest of the app until now.
     restless: u32,
     /// The views of the step before, as `story` has them.
@@ -133,6 +135,7 @@ impl<'a> Player<'a> {
             last: Default::default(),
             from: 0,
             started: 0,
+            is_restless: false,
             restless: 0,
             views: String::new(),
             story: String::new(),
@@ -146,6 +149,7 @@ impl<'a> Player<'a> {
         const MOST_FAULTS: usize = 12;
         let mut faults = Vec::new();
         let mut has_ended = false;
+        self.is_restless = script.is_restless;
         for step in &script.steps {
             has_ended &= !matches!(&step.what, What::Do { name, .. } if name == "start");
             if has_ended {
@@ -244,7 +248,7 @@ impl<'a> Player<'a> {
 
     /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person.
     fn settle(&mut self) {
-        let limit = REST[usize::from(self.restless >= RESTLESS)];
+        let limit = REST[usize::from(self.is_restless && self.restless >= RESTLESS)];
         let rests = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": limit })).is_ok();
         self.restless = if rests { 0 } else { self.restless + 1 };
     }
@@ -468,17 +472,19 @@ impl<'a> Player<'a> {
     /// Taps a text field and deletes what is in it.
     fn clear(&mut self, arguments: &Value) -> Outcome {
         const ROUNDS: usize = 3;
-        for round in 0..ROUNDS {
+        for round in 0..=ROUNDS {
             let node = self.do_action("wait_for", arguments)?;
-            // An empty field shows its hint.
-            let text =
-                node["text"].as_str().filter(|text| node["hint"].as_str() != Some(text)).unwrap_or_default();
+            // An empty field shows its hint. At first nobody can tell, because a field can have the same text as its hint.
+            let is_hint = round > 0 && node["hint"] == node["text"];
+            let text = node["text"].as_str().filter(|_| !is_hint).unwrap_or_default();
             if round == 0 {
                 self.do_action("tap", arguments)?;
                 // Some fields get the focus only with the next frame, and before that no key.
                 self.settle();
             } else if text.is_empty() {
                 return Ok(Value::Null);
+            } else if round == ROUNDS {
+                break;
             }
             // The end of the text, wherever the tap has put the cursor.
             self.do_action("press_key", &json!({ "key": "123" }))?;

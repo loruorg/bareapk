@@ -16,6 +16,8 @@ film video/a.mp4 640 360 4000
 
 # Once more, from the start. A hint for new users lies over the controls, and the first key takes it away.
 > press_key back
+# It closes for a moment and takes each tap until then. No view shows it.
+> wait {"ms":600}
 > tap id=exo_play_pause
 > gone id=exo_play_pause
 > wait_for {"selector":"id=exo_position & text=00:04","timeout_ms":9000}

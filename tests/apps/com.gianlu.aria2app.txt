@@ -1,0 +1,55 @@
+# Loads files with a download server, which is a program of its own beside the app.
+apk com.gianlu.aria2app_231.apk
+sha256 d5a47f7fc4778898da0abda2af1fa60f247719ae539cba3ad181e7dcd8ac8eed
+
+serve http://files.example.org/bulbs.txt text/plain
+| Two hundred tulips.
+allow java.net.ConnectException
+allow java.lang.RuntimeException
+
+> start
+> tap text=In-App downloader
+> wait_for {"selector":"text~=There are no downloads","timeout_ms":15000}
+> picture empty
+> tap id=fab_expand_menu_button
+> tap text=Add URI
+> wait_for id=alertTitle
+> type_text {"selector":"class=EditText & nth=1","text":"http://files.example.org/bulbs.txt"}
+> picture uri
+> tap text=ADD
+> wait_for text~=files.example.org
+> picture add
+> tap desc=Add
+> wait_for {"selector":"text=Complete","timeout_ms":15000}
+> wait_for text=bulbs.txt
+> picture list
+> shell cat /sdcard/Download/bulbs.txt
+< Two hundred tulips.
+> stop
+
+# The app goes back to its server, which has forgotten what is complete.
+> start
+> wait_for {"selector":"id=fab_expand_menu_button","timeout_ms":15000}
+> picture again
+> tap desc=Open drawer
+> wait_for text=Preferences
+> picture drawer
+> tap text=Preferences
+> wait_for text=Restart tutorial
+> picture preferences
+> press_key back
+
+> rotate landscape
+> wait_for desc=Open drawer
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for desc=Open drawer
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Open drawer
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Open drawer
+> picture large

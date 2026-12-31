@@ -1,0 +1,103 @@
+# A web browser with favorites, a history and tabs, held in one hand.
+apk com.oF2pks.jquarks_24.apk
+sha256 17eda55e538b1c45203833611719ae2930c7a6a4b150cce1db96cccf3ccb84f1
+
+serve https://start.duckduckgo.com/ text/html
+| <html><head><title>Start</title></head><body><h1>Search page</h1><a href="https://garden.example.org/two.html">Go on</a></body></html>
+serve https://garden.example.org/two.html text/html
+| <html><head><title>Second</title></head><body><h1>Second page</h1><p>The roses are red.</p><p>More roses follow.</p></body></html>
+serve https://duckduckgo.com/ac/ application/x-suggestions+json
+| [{"phrase":"roses"},{"phrase":"roses are red"}]
+> start
+> wait_for {"selector":"text=Go on","timeout_ms":15000}
+> tap text=Go on
+> wait_for {"selector":"text=Second page","timeout_ms":15000}
+> picture two
+
+# Find in page, back and forward.
+> tap desc=More
+> picture menu
+> tap text=Find in page
+> type_text {"selector":"id=searchEditText","text":"roses"}
+> press_key enter
+> wait_for text=1/2
+> tap id=searchNextButton
+> wait_for text=2/2
+> picture find
+> tap id=searchCancelButton
+> tap desc=More
+> tap desc=Go back
+> wait_for text=Search page
+> tap desc=More
+> tap desc=Go forward
+> wait_for text=Second page
+
+# A favorite and the history.
+> tap desc=More
+> tap desc=Add to favorites
+> wait_for text=Added to favorites
+# The note covers the bar.
+> gone text=Added to favorites
+> tap desc=More
+> tap text=Favorites
+> wait_for id=rowFavoriteTitle
+> picture favorites
+> tap text=Second
+> wait_for text=Second page
+> tap desc=More
+> tap text=History
+> wait_for text=Start
+> picture history
+> press_key back
+> wait_for text=Second page
+
+# An address by hand, and a new tab.
+> clear id=autoCompleteTextView
+> type_text {"selector":"id=autoCompleteTextView","text":"https://start.duckduckgo.com/"}
+> press_key enter
+> wait_for {"selector":"text=Search page","timeout_ms":15000}
+> tap desc=More
+> scroll_to text=New tab
+> tap text=New tab
+> wait_for {"selector":"text=Search page","timeout_ms":15000}
+> wait_for_idle
+> picture tab
+> wait {"ms":3000}
+> picture tab2
+
+# Settings.
+> tap desc=More
+> scroll_to text=Settings
+> tap text=Settings
+> tap text=Search engine
+> tap text=Mojeek
+> find id=summary
+< "text":"Mojeek"
+> tap text=Reach mode
+> picture settings
+> stop
+> start
+> wait_for {"selector":"text=Search page","timeout_ms":15000}
+> tap desc=More
+> scroll_to text=Settings
+> tap text=Settings
+> wait_for text=Mojeek
+> press_key back
+> wait_for text=Search page
+
+> rotate landscape
+> wait_for text=Search page
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Search page
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Search page
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Search page
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Search page

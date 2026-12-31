@@ -177,6 +177,29 @@ pub(super) fn location(env: &mut Env, arguments: &[String]) -> Done {
 const KEYBOARD: &str = "default_input_method";
 const KEYBOARDS: &str = "enabled_input_methods";
 
+/// Who may read the notifications, as `package/Class` with colons between them.
+const LISTENERS: &str = "enabled_notification_listeners";
+
+/// `cmd notification allow_listener package/Class`.
+pub(super) fn notification(env: &mut Env, arguments: &[String]) -> Done {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words[..] {
+        [action @ ("allow_listener" | "disallow_listener"), name, ..] => {
+            if !name.contains('/') {
+                return env.fail(255, "Invalid listener - must be a ComponentName");
+            }
+            let all = env.device.settings("secure").into_iter().find(|(n, _)| n == LISTENERS);
+            let all = all.map(|(_, value)| value).unwrap_or_default();
+            let others = all.split(':').filter(|n| !n.is_empty() && *n != name);
+            let new: Vec<&str> = others.chain((action == "allow_listener").then_some(name)).collect();
+            env.device.set_setting("secure", LISTENERS, Some(&new.join(":")));
+            Ok(0)
+        }
+        [other, ..] => env.fail(255, format!("Unknown command: {other}")),
+        [] => env.fail(255, "usage: cmd notification allow_listener|disallow_listener COMPONENT"),
+    }
+}
+
 pub(super) fn ime(env: &mut Env, arguments: &[String]) -> Done {
     let secure = |env: &Env, name: &str| {
         env.device.settings("secure").into_iter().find(|(n, _)| n == name).map_or(String::new(), |(_, v)| v)

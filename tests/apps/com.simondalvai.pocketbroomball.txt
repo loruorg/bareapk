@@ -1,6 +1,7 @@
 # Hockey with a broom.
 apk com.simondalvai.pocketbroomball_100.apk
 sha256 a6addc9005cab6551d73762cbd7dc574e07124df0b6596a6e89563565fa1b977
+restless
 # Android says this about every game whose engine starts for more than a second.
 allow SurfaceSyncGroup
 

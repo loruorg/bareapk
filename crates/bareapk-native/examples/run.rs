@@ -91,8 +91,8 @@ fn run(
             }
         }));
     }
-    let start =
-        Start { environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())], arguments, ..start };
+    let environment = [os.environment(), &[("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())]].concat();
+    let start = Start { environment: Some(environment), arguments, ..start };
     let (process, exit) = Process::execute(os.clone(), &format!("/data/local/tmp/{name}"), &start)?;
     os.close_range(1, 2, false)?;
     for r in readers {

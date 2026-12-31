@@ -1,0 +1,33 @@
+# tldr, simplified and community-driven man pages.
+apk wtf.technodisaster.tldr_10.apk
+sha256 7bb0ff3a8c5a1820cb57df9fd7ed4a70569fb5ed74ac37c9108ca2bcd75651bf
+# Without its server it has no list of commands, so this script uses its other screens.
+allow Unhandled Exception
+allow Failed host lookup
+
+> start
+> wait_for desc=Home
+> picture start
+> tap desc=Open navigation menu
+> wait_for desc=Settings
+> wait {"ms":1500}
+> picture menu
+> tap desc=Settings
+> wait {"ms":1000}
+> picture settings
+> press_key back
+> wait {"ms":800}
+> tap desc=Open navigation menu
+> wait_for desc=Favorite commands
+> wait {"ms":1000}
+> tap desc=Favorite commands
+> wait {"ms":1000}
+> picture favorites
+> press_key back
+> wait {"ms":800}
+> tap desc=Open navigation menu
+> wait_for desc=About app
+> wait {"ms":1000}
+> tap desc=About app
+> wait {"ms":1000}
+> picture about

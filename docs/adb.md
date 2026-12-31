@@ -43,6 +43,8 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
 file and text commands.
 
+`kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
+
 A debugger attaches to the only process of the device, also when the app is not debuggable:
 
 ```bash
