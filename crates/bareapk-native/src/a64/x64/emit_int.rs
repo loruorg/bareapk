@@ -201,16 +201,15 @@ impl Emit<'_> {
             Inst::Data2 { sf, op, rd, rn, rm } => return self.data2(sf, op, rd, rn, rm),
             Inst::Data3 { sf, op, rd, rn, rm, ra } => self.data3(sf, op, rd, rn, rm, ra),
 
-            Inst::B { .. } => {
-                let l = self.goal();
-                match self.back() {
-                    Some(back) => {
-                        self.a.mov_guest(RCX, back);
-                        self.call(l, RCX, back);
-                    }
-                    None => self.a.jmp(l),
+            Inst::B { .. } => match (self.back(), self.jump()) {
+                (Some(back), _) => {
+                    let l = self.goal();
+                    self.a.mov_guest(RCX, back);
+                    self.call(l, RCX, back);
                 }
-            }
+                (None, Some(to)) => self.go_to(to),
+                (None, None) => self.leave_to_interpreter(),
+            },
             Inst::Bl { .. } => {
                 let r = self.link_register();
                 let l = self.goal();
@@ -260,6 +259,7 @@ impl Emit<'_> {
                 }
             }
             Inst::Ret { rn } => {
+                self.hand_over_flags();
                 self.copy(true, rn, RAX);
                 self.return_to_rax();
             }
