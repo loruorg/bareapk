@@ -59,6 +59,9 @@ fn flags_of(s: &Sampled) -> u32 {
 
 /// The color of the border in the order of the texture, and inside of what its format can hold.
 pub fn border(s: &Sampled, whole: bool) -> [u32; 4] {
+    if s.stencil {
+        return [s.state.border[0].min(255), 0, 0, 1];
+    }
     let format = s.texture.as_ref().map(|t| t.description().format);
     let b = format.map_or(s.state.border, |f| f.held(s.state.border));
     s.order.map(|c| match c {

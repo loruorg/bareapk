@@ -306,7 +306,23 @@ impl Context {
         let Some((first_level, named_levels)) = window else { return Sampled { state, ..nothing } };
         let named_levels = named_levels.min(store.description().levels.saturating_sub(first_level)).max(1);
         let levels = if state.levels.is_some() { named_levels } else { 1 };
-        let base = own.level(0, first_level).map_or(Base::Rgba, |l| l.internal.base);
+        let internal = own.level(0, first_level).map(|l| l.internal);
+        let base = internal.map_or(Base::Rgba, |i| i.base);
+        let mut state = state;
+        let has_depth = matches!(base, Base::Depth | Base::DepthStencil) && !own.read_stencil;
+        let is_float = internal.is_some_and(|i| {
+            matches!(i.name, crate::gl::DEPTH_COMPONENT32F | crate::gl::DEPTH32F_STENCIL8)
+        });
+        if has_depth && !is_float {
+            // Depths of 24 bits are floats here, but their border has the limits of the app's format.
+            state.border = state.border.map(|v| f32::from_bits(v).clamp(0.0, 1.0).to_bits());
+        }
+        let [red, .., alpha] = state.border;
+        match base {
+            Base::Alpha => state.border[0] = alpha,
+            Base::LuminanceAlpha => state.border = [red, alpha, red, alpha],
+            _ => {}
+        }
         Sampled {
             texture: Some(store),
             first_level,

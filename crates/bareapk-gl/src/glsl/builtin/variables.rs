@@ -185,7 +185,7 @@ pub fn constant(name: &str, scope: &Scope<'_>) -> Option<(Type, Vec<u32>)> {
         "gl_MaxCombinedShaderOutputResources" => {
             since(310, limits::IMAGE_UNIFORMS + limits::DRAW_BUFFERS + limits::STORAGE_BLOCKS)
         }
-        "gl_MaxComputeUniformComponents" => since(310, limits::FRAGMENT_UNIFORM_VECTORS),
+        "gl_MaxComputeUniformComponents" => since(310, limits::FRAGMENT_UNIFORM_VECTORS * 4),
         "gl_MaxComputeTextureImageUnits" => since(310, limits::TEXTURE_UNITS),
         "gl_MaxComputeAtomicCounters" | "gl_MaxFragmentAtomicCounters" => since(310, limits::ATOMIC_COUNTERS),
         "gl_MaxCombinedAtomicCounters" => since(310, limits::ATOMIC_COUNTERS),
@@ -205,7 +205,7 @@ pub fn constant(name: &str, scope: &Scope<'_>) -> Option<(Type, Vec<u32>)> {
         "gl_MaxGeometryTextureImageUnits" => since(310, limits::TEXTURE_UNITS),
         "gl_MaxGeometryOutputVertices" => since(310, limits::GEOMETRY_VERTICES),
         "gl_MaxGeometryTotalOutputComponents" => since(310, limits::GEOMETRY_TOTAL_COMPONENTS),
-        "gl_MaxGeometryUniformComponents" => since(310, limits::VERTEX_UNIFORM_VECTORS),
+        "gl_MaxGeometryUniformComponents" => since(310, limits::VERTEX_UNIFORM_VECTORS * 4),
         "gl_MaxPatchVertices" => since(310, limits::PATCH_VERTICES),
         "gl_MaxTessGenLevel" => since(310, limits::TESS_LEVEL),
         "gl_MaxTessControlInputComponents" | "gl_MaxTessControlOutputComponents" => {
@@ -218,7 +218,7 @@ pub fn constant(name: &str, scope: &Scope<'_>) -> Option<(Type, Vec<u32>)> {
             since(310, limits::TEXTURE_UNITS)
         }
         "gl_MaxTessControlUniformComponents" | "gl_MaxTessEvaluationUniformComponents" => {
-            since(310, limits::VERTEX_UNIFORM_VECTORS)
+            since(310, limits::VERTEX_UNIFORM_VECTORS * 4)
         }
         "gl_MaxTessControlTotalOutputComponents" => since(310, 4096),
         "gl_MaxTessPatchComponents" => since(310, 120),

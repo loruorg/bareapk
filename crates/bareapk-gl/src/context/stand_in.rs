@@ -1,13 +1,14 @@
-//! Images that a shader uses with another format than that of their texture.
+//! Images that a shader uses in another form than that of their texture.
 
 use std::sync::Arc;
 
 use super::Context;
 use super::storage::stored_format;
-use crate::device::{Description, Region, Stored, Texture};
+use crate::device::{Description, Kind, Region, Stored, Texture};
 use crate::pixels::format::find;
 
-/// A copy of one level with the same bytes and another format. No card gives a second view of a texture for all formats.
+/// A copy of one level with the same bytes and another format, or of one slice of a picture with a depth. No card gives a
+/// second view of a texture for all formats, or shows a slice as a flat picture.
 pub(crate) struct StandIn {
     copy: Arc<dyn Texture>,
     texture: Arc<dyn Texture>,
@@ -19,7 +20,7 @@ impl StandIn {
     /// Brings what the shader wrote back into the texture.
     pub fn finish(&self) {
         if self.is_written {
-            self.texture.write(self.region, &self.copy.read(Region { level: 0, ..self.region }));
+            self.texture.write(self.region, &self.copy.read(Region { level: 0, at: [0; 3], ..self.region }));
         }
     }
 }
@@ -37,12 +38,19 @@ impl Context {
         let (Some(texture), Some(wanted)) = (&image.texture, find(name)) else { return image };
         let d = texture.description();
         let format = stored_format(&wanted, &*self.device, d.kind);
-        if format == d.format || format.bytes() != d.format.bytes() || image.level >= d.levels {
+        let slice = image.layer.filter(|_| d.kind == Kind::D3);
+        let is_same = format == d.format && slice.is_none();
+        let [width, height, depth] = d.size(image.level);
+        let is_there = image.level < d.levels && slice.is_none_or(|z| z < depth);
+        if is_same || format.bytes() != d.format.bytes() || !is_there {
             return image;
         }
+        let (kind, depth) = if slice.is_some() { (Kind::D2, 1) } else { (d.kind, depth) };
+        let region =
+            Region { level: image.level, at: [0, 0, slice.unwrap_or(0)], size: [width, height, depth] };
         let known = all.iter_mut().find(|s| {
             Arc::ptr_eq(&s.texture, texture)
-                && s.region.level == image.level
+                && s.region == region
                 && s.copy.description().format == format
         });
         let copy = match known {
@@ -51,16 +59,15 @@ impl Context {
                 known.copy.clone()
             }
             None => {
-                let [width, height, depth] = d.size(image.level);
                 let like =
-                    Description { width, height, depth, format, levels: 1, target: false, ..d.clone() };
+                    Description { kind, width, height, depth, format, levels: 1, target: false, ..d.clone() };
                 let Ok(copy) = self.device.texture(like) else { return image };
-                let region = Region { level: image.level, at: [0; 3], size: [width, height, depth] };
-                copy.write(Region { level: 0, ..region }, &texture.read(region));
+                copy.write(Region { level: 0, at: [0; 3], ..region }, &texture.read(region));
                 all.push(StandIn { copy: copy.clone(), texture: texture.clone(), region, is_written });
                 copy
             }
         };
-        Stored { texture: Some(copy), level: 0, ..image }
+        let layer = if slice.is_some() { Some(0) } else { image.layer };
+        Stored { texture: Some(copy), level: 0, layer, ..image }
     }
 }

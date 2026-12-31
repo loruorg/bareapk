@@ -8,6 +8,7 @@ mod qualifier;
 mod statement;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use super::builtin::{self, Scope};
@@ -65,6 +66,8 @@ struct Parser {
     geometry: Geometry,
     tessellation: Tessellation,
     blends: u32,
+    /// The offset of the next counter in each buffer.
+    counters: HashMap<u32, u32>,
     /// `row_major` and the packing of blocks that do not say it themselves: for uniforms, then for storage buffers.
     defaults: [(bool, Packing); 2],
 }
@@ -100,6 +103,7 @@ pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
         geometry: Geometry { invocations: 1, ..Geometry::default() },
         tessellation: Tessellation::default(),
         blends: 0,
+        counters: HashMap::new(),
         defaults: [(false, Packing::Shared), (false, Packing::Shared)],
     };
     parser.set_precisions();

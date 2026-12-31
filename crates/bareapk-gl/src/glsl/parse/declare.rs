@@ -43,11 +43,13 @@ impl Parser {
         let ty = self.type_specifier(q.precision != Precision::None)?;
         if self.take(";") {
             // The first place of later counters.
-            return if ty == Type::AtomicCounter && q.has_layout {
-                self.check_variable(&ty, q.storage.unwrap_or(Storage::Global), &q, false)
-            } else {
-                Ok(())
-            };
+            if ty == Type::AtomicCounter && q.has_layout {
+                self.check_variable(&ty, q.storage.unwrap_or(Storage::Global), &q, false)?;
+                if let (Some(binding), Some(offset)) = (q.layout.binding, q.layout.offset) {
+                    self.counters.insert(binding, offset);
+                }
+            }
+            return Ok(());
         }
         if self.is_at(1, "(") {
             return self.function(q, ty);
@@ -463,7 +465,15 @@ impl Parser {
         self.check_variable(&ty, storage, q, value.is_some())?;
         self.refuse_own_names(&name)?;
         let precision = self.precision_of(&ty, q.precision).unwrap_or_default();
-        let id = self.add_variable(name.clone(), ty, storage, Layout { precision, ..q.layout.clone() });
+        let mut layout = Layout { precision, ..q.layout.clone() };
+        if let ((Type::AtomicCounter, count), Some(binding)) = (ty.innermost(), layout.binding) {
+            // A counter without an offset follows the one before.
+            let next = self.counters.entry(binding).or_default();
+            let offset = layout.offset.unwrap_or(*next);
+            *next = offset.saturating_add(4 * count);
+            layout.offset = Some(offset);
+        }
+        let id = self.add_variable(name.clone(), ty, storage, layout);
         self.name(&name, Symbol::Variable(id))?;
         let Some(value) = value else {
             return Ok(local.then_some(Statement::Declare(id, None)));
