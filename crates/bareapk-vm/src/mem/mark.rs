@@ -313,6 +313,14 @@ impl<'a> Marker<'a> {
 
     /// Looks for references on the stacks of a stopped thread.
     pub fn scan_thread(&mut self, env: &Env) {
+        self.scan_records(env);
+        if !self.skips_hosts || env.state.load(Relaxed) != NATIVE {
+            self.scan_host_stack(env);
+        }
+    }
+
+    /// The part of [`scan_thread`](Self::scan_thread) that knows what is a reference.
+    pub fn scan_records(&mut self, env: &Env) {
         self.mark(env.exception.get().offset());
         self.mark(env.peer.get().offset());
         env.each_rooted(|r| self.mark(r.offset()));
@@ -327,9 +335,10 @@ impl<'a> Marker<'a> {
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);
-        if self.skips_hosts && env.state.load(Relaxed) == NATIVE {
-            return;
-        }
+    }
+
+    /// The other part, which takes each word that looks like one.
+    pub fn scan_host_stack(&mut self, env: &Env) {
         let base = self.vm.space().base() as usize;
         for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
             // SAFETY: as above, for the stack of the host.

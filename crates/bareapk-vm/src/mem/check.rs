@@ -7,6 +7,7 @@ use super::heap::{Bits, BlockState};
 use super::mark::Marker;
 use super::space::BITS_LEN;
 use crate::class::flag;
+use crate::interp::call::pretty;
 use crate::object::{ARRAY_LENGTH, array_data};
 use crate::{Env, Vm};
 
@@ -27,7 +28,8 @@ impl Vm {
         // like the place of a dead object.
         if let Some(o) = self.lost_objects(env, others, true).first() {
             let name = self.class_at(*o).name();
-            panic!("a collection has lost a {name} at {o:#x}: {}", holders(env, *o));
+            let (root, holders) = (self.root_of(env, others, *o), holders(env, *o));
+            panic!("a collection has lost a {name} at {o:#x}: {holders}, found from {root}");
         }
     }
 
@@ -51,6 +53,36 @@ impl Vm {
     }
 }
 
+/// What a look starts at.
+type Root<'a> = (String, Box<dyn Fn(&mut Marker<'_>) + 'a>);
+
+impl Vm {
+    /// Where a look has to start to find an object.
+    fn root_of(&self, env: &Env, others: &[&Env], object: u32) -> String {
+        let mut roots: Vec<Root<'_>> = vec![
+            ("the start image".into(), Box::new(|m| m.scan_image())),
+            ("the classes".into(), Box::new(|m| self.classes().iter().for_each(|c| m.mark(c.object().offset())))),
+            ("the dead references".into(), Box::new(|m| m.mark(self.pending.load(Relaxed)))),
+        ];
+        for t in std::iter::once(&env).chain(others) {
+            let place = t.frames().next().map_or("no method".into(), |(m, pc)| format!("{} at {pc}", pretty(m)));
+            let about = format!("thread {}, state {}, in {place}", t.tid(), t.state.load(Relaxed));
+            roots.push((format!("the records of {about}"), Box::new(|m| m.scan_records(t))));
+            roots.push((format!("the stack of {about}"), Box::new(|m| m.scan_host_stack(t))));
+        }
+        let leads = |root: &Root<'_>| {
+            let mut table = vec![0u64; BITS_LEN as usize / 8];
+            let marks = Bits::at(table.as_mut_ptr());
+            let mut m = Marker::for_check(self, &marks, false);
+            root.1(&mut m);
+            m.drain();
+            marks.get(object)
+        };
+        let found: Vec<_> = roots.iter().filter(|r| leads(r)).map(|r| r.0.as_str()).collect();
+        if found.is_empty() { "a handle, or nothing any more".into() } else { found.join(" and ") }
+    }
+}
+
 /// Which objects lead to one, for a message about it.
 pub(crate) fn holders(env: &Env, object: u32) -> String {
     /// So far from the object there is nearly always a static field.
@@ -71,7 +103,8 @@ pub(crate) fn holders(env: &Env, object: u32) -> String {
             path.push(format!("the class {}", vm.class_of_mirror(o).name()));
             break;
         }
-        path.push(class.name());
+        let is_marked = vm.heap().is_old(o) || vm.heap().state(o) == BlockState::Immortal;
+        path.push(format!("{}{} at {o:#x}", if is_marked { "" } else { "unmarked " }, class.name()));
         seen.insert(o);
         at = o;
     }
