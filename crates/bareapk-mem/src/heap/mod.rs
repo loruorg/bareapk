@@ -385,12 +385,6 @@ pub fn trim() {
     PAGES.trim();
 }
 
-/// Gives the free pages back that nobody has needed since the last trim. True if another one makes sense.
-pub(crate) fn trim_spare() -> bool {
-    empty_thread_cache();
-    PAGES.trim_spare()
-}
-
 /// What the heap has, in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapUse {

@@ -158,29 +158,6 @@ fn free_pages_go_back_by_themselves() {
 }
 
 #[test]
-fn pages_in_turn_stay() {
-    let pages = Pages::new();
-    let turn = |count| {
-        let (at, is_zero) = pages.take(count, PAGE).unwrap();
-        pages.give(at, count);
-        (at, is_zero)
-    };
-    let (first, second) = (pages.take(600, PAGE).unwrap().0, pages.take(400, PAGE).unwrap().0);
-    pages.give(first, 600);
-    pages.give(second, 400);
-    // They were in use a moment ago.
-    assert!(pages.trim_spare());
-    assert_eq!((turn(600), pages.count().1), ((first, false), 1000));
-    // Nobody has needed the upper ones since then.
-    assert!(pages.trim_spare());
-    assert_eq!((turn(600), pages.count().1), ((first, false), 600));
-    assert!(pages.trim_spare());
-    // And now nobody needs any.
-    assert!(!pages.trim_spare());
-    assert_eq!((pages.count().1, turn(600)), (0, (first, true)));
-}
-
-#[test]
 fn large_objects_grow_in_place() {
     let _alone = alone();
     // SAFETY: the object is freed once, with its last layout.
