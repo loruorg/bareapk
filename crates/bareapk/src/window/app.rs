@@ -657,6 +657,9 @@ impl ApplicationHandler<Note> for App {
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.resized(|v| v.scale = scale_factor),
+            // On X11 it only tells that others lie above, also for a window that appears below them. `front::watch` hears there
+            // when the user minimizes it, and on Windows it gets no size.
+            #[cfg(target_os = "macos")]
             WindowEvent::Occluded(hidden) => {
                 // A window that only lies behind others can be watched in a preview, so the app goes on.
                 let gone = self.window.as_ref().is_some_and(|w| {
