@@ -13,7 +13,9 @@ permissions:
   contents: read
 
 concurrency:
+  # Each run waits for its turn. A newer push cancels no run on main.
   group: site-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 jobs:

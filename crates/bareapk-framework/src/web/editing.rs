@@ -221,7 +221,7 @@ fn kind_of_connection() -> Kind<Weak<View>> {
         })
         .method("performEditorAction", |c: &C, _: &Env, _: i32| send(c, Input::EditorAction))
         .method("sendKeyEvent", |c: &C, env: &Env, event: Ref| {
-            Ok::<bool, Thrown>(match super::delegate::key_of(env, event)? {
+            Ok::<bool, Thrown>(match super::keys::key_of(env, event)? {
                 Some(key) => send(c, Input::Key(key)),
                 None => false,
             })
