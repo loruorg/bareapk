@@ -15,7 +15,7 @@ categories = ["emulators", "network-programming"]
 [dependencies]
 bareapk-control.workspace = true
 bareapk-os.workspace = true
-bareapk-shell.workspace = true
+bareapk-shell = { workspace = true, features = ["commands"] }
 base64.workspace = true
 directories.workspace = true
 getrandom.workspace = true

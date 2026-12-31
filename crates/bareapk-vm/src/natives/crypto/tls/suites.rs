@@ -1,6 +1,6 @@
 //! The cipher suites of the TLS engine, with the names that Java and OpenSSL have for them.
 
-use rustls::{CipherSuite, SupportedCipherSuite};
+use rustls::CipherSuite;
 
 pub(super) struct Suite {
     pub id: CipherSuite,
@@ -116,20 +116,12 @@ pub(super) fn chosen(names: &[String]) -> Vec<CipherSuite> {
     out
 }
 
-/// The implementations of the suites, in the same order.
-pub(super) fn implementations(ids: &[CipherSuite]) -> Vec<SupportedCipherSuite> {
-    let all = rustls_rustcrypto::provider().cipher_suites;
-    ids.iter().filter_map(|id| all.iter().find(|s| s.suite() == *id).copied()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn each_suite_has_an_implementation() {
-        let ids: Vec<CipherSuite> = SUITES.iter().map(|s| s.id).collect();
-        assert_eq!(implementations(&ids).len(), SUITES.len());
+    fn a_list_chooses_suites_by_both_names() {
         assert_eq!(names().len(), 2 * (6 + NAMES_ONLY.len()));
         let wanted = ["TLS_RSA_WITH_AES_128_CBC_SHA", "ECDHE-RSA-AES128-GCM-SHA256"].map(String::from);
         let chosen = chosen(&wanted);

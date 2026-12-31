@@ -30,6 +30,8 @@ export function calls(kit: Kit, views: Views, post: Post): Record<string, Call> 
       post({ type: "tell", turn: turn(), text, payload: views.bytes(payload, size).slice() });
     },
 
+    sound: (at: number) => post({ type: "sound", turn: turn(), at: at >>> 0 }),
+
     /** The standard library says 1 on this target. */
     processors: () => navigator.hardwareConcurrency,
 

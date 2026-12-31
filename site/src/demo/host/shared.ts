@@ -8,8 +8,11 @@ export const word = {
   queueLock: 1,
   queueStart: 2,
   queueEnd: 3,
-  /** Workers without a thread. */
-  idle: 4,
+  /**
+   * Workers without a thread, less the threads that still need one. A thread takes from it when it is made, not when a worker
+   * has it, so nobody counts on a worker that is taken already. Below zero there are not enough workers.
+   */
+  free: 4,
   /** Number of the last thread. */
   lastThread: 5,
   /** Turn of the next message to the page. Messages of several workers can overtake each other on the way. */
@@ -67,6 +70,8 @@ export type FromThread =
   | { type: "write"; turn: number; name: string; at: number; bytes: Uint8Array }
   /** More threads than workers. */
   | { type: "grow" }
+  /** The program begins to play the ring at this place, or ends that with 0. */
+  | { type: "sound"; turn: number; at: number }
   /** A file that is not here yet. */
   | { type: "load"; file: number }
   | { type: "exit"; turn: number; code: number }

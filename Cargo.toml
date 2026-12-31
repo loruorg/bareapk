@@ -17,18 +17,18 @@ bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
 bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
 bareapk-mem = { path = "crates/bareapk-mem", version = "0.1.0" }
 bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
-bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.0" }
+bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.0", default-features = false }
 bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.0" }
-bareapk-media = { path = "crates/bareapk-media", version = "0.1.0" }
+bareapk-media = { path = "crates/bareapk-media", version = "0.1.0", default-features = false }
 bareapk-sql = { path = "crates/bareapk-sql", version = "0.1.0" }
-bareapk-shell = { path = "crates/bareapk-shell", version = "0.1.0" }
+bareapk-shell = { path = "crates/bareapk-shell", version = "0.1.0", default-features = false }
 bareapk-adb = { path = "crates/bareapk-adb", version = "0.1.0" }
 bareapk-os = { path = "crates/bareapk-os", version = "0.1.0" }
-bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0" }
+bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0", default-features = false }
 bareapk-jit = { path = "crates/bareapk-jit", version = "0.1.0" }
 bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
 bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
-bareapk-web = { path = "crates/bareapk-web", version = "0.1.0" }
+bareapk-web = { path = "crates/bareapk-web", version = "0.1.0", default-features = false }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 bareapk-desk = { path = "tests/desk" }
@@ -181,6 +181,20 @@ inherits = "release"
 lto = false
 codegen-units = 64
 incremental = true
+
+# The program for a page. A visitor waits for its bytes, so only what runs all the time is made for speed. The names of the
+# functions stay for `cargo xtask web-roots`, which takes them out.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+debug = false
+
+[profile.web.package.bareapk-vm]
+opt-level = 3
+
+[profile.web.package.bareapk-gfx]
+opt-level = 3
 
 [profile.dist]
 inherits = "release"

@@ -2,8 +2,9 @@
 
 use av1oxide::{Config, Frame, Packet, PlaneType};
 
-use super::picture::{Colors, Picture, PictureDecoder, Plane, shorten};
-use super::{BadMedia, Result, guard};
+use super::shorten;
+use crate::codec::picture::{Colors, Picture, PictureDecoder, Plane};
+use crate::codec::{BadMedia, Result, guard};
 
 pub struct Decoder(av1oxide::Decoder);
 
