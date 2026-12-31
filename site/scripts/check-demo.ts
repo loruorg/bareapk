@@ -29,6 +29,10 @@ interface Tools {
   asked: Asked[];
   ended: Told | undefined;
   go(apk: string): Promise<Started>;
+  /** Hears what goes to the loudspeaker. */
+  speaker: AnalyserNode | undefined;
+  toneNow(): number;
+  gapsIn(time: number): Promise<number>;
 }
 declare const window: Tools & Window;
 
@@ -68,6 +72,37 @@ function check(name: string, isRight: boolean, more: unknown = ""): void {
 
 tab.on("pageerror", (error) => check("no error in the page", false, error.message));
 await tab.evaluate((list) => {
+  const connect = AudioNode.prototype.connect as (this: AudioNode, to: AudioNode) => AudioNode;
+  AudioNode.prototype.connect = function (this: AudioNode, to: AudioNode) {
+    if (to instanceof AudioDestinationNode) {
+      window.speaker = new AnalyserNode(this.context, { fftSize: 8192 });
+      connect.call(this, window.speaker);
+    }
+    return connect.call(this, to);
+  } as typeof AudioNode.prototype.connect;
+  window.toneNow = () => {
+    const { speaker } = window;
+    if (!speaker) return 0;
+    const levels = new Float32Array(speaker.frequencyBinCount);
+    speaker.getFloatFrequencyData(levels);
+    const loudest = levels.indexOf(Math.max(...levels));
+    return loudest <= 0 ? 0 : (loudest * speaker.context.sampleRate) / speaker.fftSize;
+  };
+  // A tone never stays near zero for as long as a gap does.
+  window.gapsIn = async (time) => {
+    const samples = new Float32Array(8192);
+    let gaps = 0;
+    for (const end = performance.now() + time; performance.now() < end; ) {
+      await new Promise((resolve) => setTimeout(resolve, 170));
+      window.speaker?.getFloatTimeDomainData(samples);
+      let quiet = 0;
+      for (const sample of samples) {
+        quiet = Math.abs(sample) < 0.001 ? quiet + 1 : 0;
+        if (quiet === 32) gaps++;
+      }
+    }
+    return gaps;
+  };
   window.engine = window.engineFor(list, new URL("/demo/", location.href));
   window.asked = [];
   window.go = async (apk) => {
@@ -155,6 +190,19 @@ try {
   const read = await tab.evaluate((name) => window.session.ask({ request: "read", name }), later?.name);
   const all = { Ok: { read: later?.size, reply: "done", size: later?.size, sum: 0 } };
   check("it comes when the program reads it", wasAsked() && same(read, all), read);
+
+  await tab.evaluate(() => window.session.ask({ request: "beep" }));
+  let tone = 0;
+  for (let i = 0; i < 30 && Math.abs(tone - 440) > 15; i++) {
+    await tab.waitForTimeout(100);
+    tone = await tab.evaluate(() => window.toneNow());
+  }
+  check("a tone of 440 Hz goes to the loudspeaker", Math.abs(tone - 440) <= 15, tone);
+  const gaps = await tab.evaluate(() => window.gapsIn(1500));
+  check("it has no gaps", gaps === 0, gaps);
+  await tab.evaluate(() => window.session.ask({ request: "quiet" }));
+  await tab.waitForTimeout(500);
+  check("the loudspeaker rests after it", await tab.evaluate(() => window.speaker?.context.state === "suspended"));
 
   await tab.mouse.move(180, 360);
   await tab.mouse.down();

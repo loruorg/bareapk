@@ -32,6 +32,8 @@ export interface Surroundings {
   hand(hear: (message: FromThread) => void, fail: (reason: string) => void): Hand;
   tell(text: string, payload: Uint8Array): void;
   output(stream: 1 | 2, bytes: Uint8Array): void;
+  /** The program plays the ring of sound at this place in its memory, or nothing. */
+  sound?(at: number | undefined): void;
   write?(name: string, at: number, bytes: Uint8Array): void;
 }
 
@@ -155,6 +157,9 @@ export class Machine {
         return;
       case "write":
         this.#surroundings.write?.(message.name, message.at, message.bytes);
+        return;
+      case "sound":
+        this.#surroundings.sound?.(message.at === 0 ? undefined : message.at);
         return;
       case "grow":
         // One message can stand for several threads, and some of them have found a worker by now.

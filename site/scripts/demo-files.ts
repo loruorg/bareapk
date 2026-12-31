@@ -23,6 +23,8 @@ const { values } = parseArgs({
     later: { type: "string", multiple: true, default: [] },
     app: { type: "string", multiple: true, default: [] },
     out: { type: "string" },
+    /** 11 is the best and slowest one. Tests take a low one. */
+    quality: { type: "string", default: "11" },
     list: { type: "string", default: new URL("../src/demo/parts.json", import.meta.url).pathname },
   },
 });
@@ -32,10 +34,10 @@ const folder = resolve(out);
 mkdirSync(folder, { recursive: true });
 
 function brotli(bytes: Uint8Array): Uint8Array {
-  const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, BROTLI_PARAM_SIZE_HINT, BROTLI_MAX_QUALITY } = constants;
+  const { BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, BROTLI_PARAM_SIZE_HINT } = constants;
   return brotliCompressSync(bytes, {
     params: {
-      [BROTLI_PARAM_QUALITY]: BROTLI_MAX_QUALITY,
+      [BROTLI_PARAM_QUALITY]: Number(values.quality),
       // Browsers read no larger window.
       [BROTLI_PARAM_LGWIN]: 24,
       [BROTLI_PARAM_SIZE_HINT]: bytes.length,
