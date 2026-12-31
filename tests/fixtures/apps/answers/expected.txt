@@ -1,0 +1,23 @@
+Answers: type null
+Answers: charges true
+Answers: keys true false
+Answers: wallpaper true
+Answers: game 1
+Answers: bucket 10
+Answers: admin true
+Answers: emergency true false
+Answers: carrier 1
+Answers: options com.bareapk.answers.Answers 0 0
+Answers: channel talk null
+Answers: sound 4 15 4
+Answers: route Speaker true 15 5
+Answers: names false 0
+Answers: mock SecurityException com.bareapk.answers from uid 10100 not allowed to perform MOCK_LOCATION
+Answers: kind before 0
+Answers: kind 1
+Answers: ready
+> {"request": "shell", "command": "appops set com.bareapk.answers android:mock_location allow"}
+< "code":0
+> {"request":"set_location","latitude":52.5,"longitude":13.4,"altitude":35.0,"accuracy":5.0}
+Answers: near true
+Answers: near false
