@@ -233,7 +233,10 @@ impl Runtime {
         has_worked.then(|| self.plan(|keeper, env| keeper.has_news(env)))?
     }
 
-    fn plan(&self, has_news: impl Fn(&bareapk_jit::Keeper, &Env) -> bool) -> Option<(String, std::path::PathBuf)> {
+    fn plan(
+        &self,
+        has_news: impl Fn(&bareapk_jit::Keeper, &Env) -> bool,
+    ) -> Option<(String, std::path::PathBuf)> {
         /// To link fewer classes takes less than the maker needs to start.
         const LEAST: usize = 40;
         // The runtime can sleep, and its classes with it.
