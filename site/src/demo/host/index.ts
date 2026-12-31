@@ -146,7 +146,13 @@ class Running implements Session {
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
 
-  constructor(options: Options, parts: Parts, loaded: Awaited<ReturnType<typeof download>>, step: () => void) {
+  constructor(
+    options: Options,
+    parts: Parts,
+    loaded: Awaited<ReturnType<typeof download>>,
+    step: () => void,
+    hear?: Hear,
+  ) {
     const { canvas, dark } = options;
     this.#canvas = canvas;
     this.ended = new Promise((resolve) => {
@@ -159,6 +165,7 @@ class Running implements Session {
       {
         program: { module: loaded.module, limits: parts.program.memory },
         files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
+        args: ["bareapk", "session"],
         workers: WORKERS,
       },
       {
@@ -171,7 +178,10 @@ class Running implements Session {
             end: () => worker.terminate(),
           };
         },
-        tell: (text) => this.#hear(JSON.parse(text) as FromSession, step),
+        tell: (text, payload) => {
+          hear?.(text, payload);
+          this.#hear(JSON.parse(text) as FromSession, step);
+        },
         output: (stream, bytes) => {
           if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);
         },
@@ -207,6 +217,11 @@ class Running implements Session {
     this.#field = listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
     this.#over.signal.addEventListener("abort", () => canvas.style.removeProperty("cursor"));
     this.#followSize();
+  }
+
+  /** Gives the program a message as it is. Nobody here waits for its answer. */
+  send(message: unknown): void {
+    this.#machine.send(message);
   }
 
   ask(body: Record<string, unknown>): Promise<Extract<FromSession, { type: "answer" }>["body"]> {
@@ -337,8 +352,14 @@ function missing(): Missing[] {
   return out;
 }
 
-/** `parts` is the list that the build of the demo writes, and `folder` is where its files are. */
-export function engineFor(parts: Parts, folder: URL): Engine {
+/** Gets each message of the program as it comes, with the bytes that belong to it. */
+export type Hear = (text: string, payload: Uint8Array) => void;
+
+/**
+ * `parts` is the list that the build of the demo writes, and `folder` is where its files are. `hear` is for tests that want more
+ * than the page.
+ */
+export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
   return {
     missing,
     size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
@@ -353,7 +374,7 @@ export function engineFor(parts: Parts, folder: URL): Engine {
       const step = () => onProgress({ step: "start", loaded: Math.min(++steps, STEPS), total: STEPS });
       let running: Running;
       try {
-        running = new Running(options, parts, loaded, step);
+        running = new Running(options, parts, loaded, step, hear);
       } catch (error) {
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
         throw error;
