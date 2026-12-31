@@ -2,7 +2,7 @@
 
 import { memoryLimits } from "./memory.ts";
 import { RingWriter } from "./ring.ts";
-import { type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
+import { asked, type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
 import { enqueue, MAIN } from "./threads.ts";
 
 /** Messages wait here until the program takes them. It must be a power of two. */
@@ -15,8 +15,10 @@ const MOST_WORKERS = 192;
 export interface MachineFile {
   readonly name: string;
   readonly size: number;
-  /** All bytes, when the file is here already. */
+  /** All bytes, when the file is here already or on its way. */
   readonly data?: SharedArrayBuffer;
+  /** Comes when `data` is full. Until then the program waits when it reads the file. */
+  readonly ready?: Promise<void>;
   /** Fills the file when the program asks for it. */
   load?(into: Uint8Array): Promise<void>;
 }
@@ -93,7 +95,12 @@ export class Machine {
       takesFiles: options.takesFiles ?? false,
     };
     options.files.forEach((file, i) => {
-      if (file.data) Atomics.store(this.#words, word.files + i, here);
+      if (!file.data) return;
+      Atomics.store(this.#words, word.files + i, file.ready ? asked : here);
+      file.ready?.then(
+        () => this.#set(i, here),
+        () => this.#set(i, lost),
+      );
     });
     this.ended = new Promise((resolve) => {
       this.#end = resolve;
@@ -197,6 +204,11 @@ export class Machine {
       const text = `${file.name} could not be loaded: ${error instanceof Error ? error.message : error}\n`;
       this.#surroundings.output(2, new TextEncoder().encode(text));
     }
+    this.#set(index, state);
+  }
+
+  /** Wakes the threads that wait for a file. */
+  #set(index: number, state: number): void {
     Atomics.store(this.#words, word.files + index, state);
     Atomics.notify(this.#words, word.files + index);
   }

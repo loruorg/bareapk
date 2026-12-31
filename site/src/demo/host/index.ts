@@ -13,7 +13,7 @@ import {
 import { atOnce, download, type Parts } from "./download.ts";
 import type { Area, Field } from "./field.ts";
 import { listen } from "./input.ts";
-import { Machine, type MachineEnd } from "./machine.ts";
+import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine.ts";
 import type { Size } from "./place.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
 import type { FromThread, Kit } from "./shared.ts";
@@ -130,6 +130,37 @@ function errorOf(failure: Failure): EngineError {
   return new EngineError(kind, failure.abi ? `machine code for ${failure.abi}` : failure.message);
 }
 
+/** Workers that begin with the click, so that they wait for the program and not the program for them. */
+class Crew {
+  readonly #idle: { worker: Worker; problem: string }[] = [];
+
+  constructor(count: number) {
+    for (let i = 0; i < count; i++) this.#idle.push(Crew.#hire());
+  }
+
+  static #hire(): { worker: Worker; problem: string } {
+    const worker = new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" });
+    const one = { worker, problem: "" };
+    worker.onerror = (event) => {
+      one.problem = event.message || "the script of the worker did not load";
+    };
+    return one;
+  }
+
+  hand(hear: (message: FromThread) => void, fail: (reason: string) => void): Hand {
+    const { worker, problem } = this.#idle.shift() ?? Crew.#hire();
+    worker.onmessage = ({ data }: MessageEvent<FromThread>) => hear(data);
+    worker.onerror = (event) => fail(event.message || "the script of the worker did not load");
+    if (problem) queueMicrotask(() => fail(problem));
+    return { start: (kit) => worker.postMessage(kit), end: () => worker.terminate() };
+  }
+
+  /** Ends those that have no program. */
+  end(): void {
+    for (const { worker } of this.#idle.splice(0)) worker.terminate();
+  }
+}
+
 class Running implements Session {
   app: App = { label: "", package: "", version: "" };
   readonly ended: Promise<End>;
@@ -155,7 +186,9 @@ class Running implements Session {
   constructor(
     options: Options,
     parts: Parts,
-    loaded: Awaited<ReturnType<typeof download>>,
+    module: WebAssembly.Module,
+    files: readonly MachineFile[],
+    crew: Crew,
     sound: Sound,
     step: () => void,
     hear?: Hear,
@@ -171,22 +204,14 @@ class Running implements Session {
     });
     this.#machine = new Machine(
       {
-        program: { module: loaded.module, limits: parts.program.memory },
+        program: { module, limits: parts.program.memory },
         digest: parts.program.digest,
-        files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
+        files,
         args: ["bareapk", "session"],
         workers: WORKERS,
       },
       {
-        hand(hear, fail) {
-          const worker = new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" });
-          worker.onmessage = ({ data }: MessageEvent<FromThread>) => hear(data);
-          worker.onerror = (event) => fail(event.message || "the script of the worker did not load");
-          return {
-            start: (kit) => worker.postMessage(kit),
-            end: () => worker.terminate(),
-          };
-        },
+        hand: (hear, fail) => crew.hand(hear, fail),
         tell: (text, payload) => {
           hear?.(text, payload);
           this.#hear(JSON.parse(text) as FromSession, step);
@@ -266,6 +291,11 @@ class Running implements Session {
         await this.ask({ request: "redraw" });
       }
     });
+  }
+
+  /** Something outside of the program has gone wrong. */
+  fail(error: unknown): void {
+    this.#finish(error instanceof EngineError ? error : new EngineError("crash", String(error)));
   }
 
   async stop(): Promise<void> {
@@ -403,15 +433,31 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
       // This is still in the click of the visitor.
       const sound = new Sound();
       let steps = 0;
-      const step = () => onProgress({ step: "start", loaded: Math.min(++steps, STEPS), total: STEPS });
+      let isHere = false;
+      // The program starts before the last file is here, but a person sees one thing after the other.
+      const tellSteps = () => onProgress({ step: "start", loaded: Math.min(steps, STEPS), total: STEPS });
+      const step = () => {
+        steps++;
+        if (isHere) tellSteps();
+      };
+      const crew = new Crew(WORKERS);
       let running: Running;
       try {
-        const loaded = await download(parts, folder, apk, signal, (done, total) =>
-          onProgress({ step: "download", loaded: done, total }),
-        );
+        const coming = await download(parts, folder, apk, signal, (done, total) => {
+          if (steps < STEPS) onProgress({ step: "download", loaded: done, total });
+        });
+        const module = await coming.module;
         signal.throwIfAborted();
-        running = new Running(options, parts, loaded, sound, step, hear);
+        running = new Running(options, parts, module, coming.files, crew, sound, step, hear);
+        coming.all.then(
+          () => {
+            isHere = true;
+            if (steps > 0 && steps < STEPS) tellSteps();
+          },
+          (error) => running.fail(error),
+        );
       } catch (error) {
+        crew.end();
         sound.stop();
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
         throw error;
@@ -423,7 +469,8 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
       signal.throwIfAborted();
       if (end)
         throw end.by === "error" ? end.error : new EngineError("crash", "the app ended before its first picture");
-      step();
+      steps = STEPS;
+      tellSteps();
       return running;
     },
   };
