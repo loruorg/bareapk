@@ -2,14 +2,17 @@
 //!
 //! The numbers of a color have 8 bits here all the time. The result differs from the one of the shader by the rounding.
 
-use super::raster::pixel::Paint;
-use super::raster::{Plane, Shape};
+use std::ops::Range;
+
+use super::flat::Flat;
+use super::raster::pixel::{Paint, Surface};
+use super::raster::{Edge, FOUR_SAMPLES, Plane, STEPS, Shape};
 use super::sample::{Pictures, Sight};
 use super::shader::frame::Part;
 use super::shader::plain::{Factor, Plain, Product};
 use super::vertex::Varying;
-use crate::device::{Blend, BlendEquation, BlendFactor, Channel, Rect};
-use crate::pixels::format::Base;
+use crate::device::{Blend, BlendEquation, BlendFactor, Channel, Compare, Rect};
+use crate::pixels::format::{Base, Format};
 
 /// Pixels that are made before they are stored.
 const ROW: usize = 256;
@@ -22,8 +25,19 @@ pub struct Rows<'a> {
     sight: Option<&'a Sight<'a>>,
     paint: &'a Paint,
     mix: Option<Mix>,
+    /// The picture with the depths, whether the test writes, and the test.
+    depth: Option<(Surface, bool, Compare)>,
     parts: &'a [Part],
     varyings: &'a [Varying],
+}
+
+/// What all pixels of a shape have in common.
+struct Look {
+    texels: Option<(Flat, Format, [f64; 3], [f64; 3])>,
+    order: Option<Order>,
+    by: [u32; 4],
+    /// The color without a texture.
+    color: u32,
 }
 
 /// Blending as numbers that a loop without branches can use. A factor is `alpha & mask | rest`, first for red, green and
@@ -116,10 +130,29 @@ fn put_in_order(row: &mut [u32], order: &Order) {
 
 /// The pixels of a row that a shape covers.
 fn span(shape: &Shape, y: i32, left: i32, right: i32) -> (i32, i32) {
+    // The number in the middle of pixel 0.
+    between(shape, left..right, |e| e.at(STEPS / 2, i64::from(y) * STEPS + STEPS / 2))
+}
+
+/// The pixels of two rows from `y` on with samples in a shape: first those with any, then those with all.
+fn spans(shape: &Shape, y: i32, left: i32, right: i32) -> [(i32, i32); 2] {
+    let of = |all: bool| {
+        between(shape, left..right, |e| {
+            let samples = FOUR_SAMPLES.iter().flat_map(|(x, y)| [(*x, *y), (*x, *y + STEPS)]);
+            let numbers = samples.map(|(sx, sy)| e.at(sx, i64::from(y) * STEPS + sy));
+            if all { numbers.min().unwrap_or(-1) } else { numbers.max().unwrap_or(-1) }
+        })
+    };
+    [of(false), of(true)]
+}
+
+/// The pixels of a row on the inside of all edges. `start` gives the number of an edge at pixel 0.
+fn between(shape: &Shape, row: Range<i32>, start: impl Fn(&Edge) -> i64) -> (i32, i32) {
+    let (left, right) = (row.start, row.end);
     let (mut from, mut to) = (i64::from(left), i64::from(right));
     for e in &shape.edges {
-        // The number in the middle of pixel 0, and what it gains with each pixel.
-        let (start, gain) = (e.at(128, i64::from(y) * 256 + 128), e.a * 256);
+        // What the number gains with each pixel.
+        let (start, gain) = (start(e), e.a * STEPS);
         if gain > 0 {
             from = from.max(-start.div_euclid(gain));
         } else if gain < 0 {
@@ -137,6 +170,7 @@ impl<'a> Rows<'a> {
         plain: &'a Plain,
         pictures: &'a Pictures<'a>,
         paint: &'a Paint,
+        depth: Option<(Surface, bool, Compare)>,
         parts: &'a [Part],
         varyings: &'a [Varying],
     ) -> Option<Self> {
@@ -148,7 +182,10 @@ impl<'a> Rows<'a> {
             None => None,
             Some(blend) => Some(Mix::new(blend)?),
         };
-        paint.takes_bytes().then_some(Self { plain, sight, paint, mix, parts, varyings })
+        // Depths of 16 bits have a rounding of their own.
+        let has_floats = depth.is_none_or(|(s, ..)| s.format != Format::Depth16);
+        (paint.takes_bytes() && has_floats)
+            .then_some(Self { plain, sight, paint, mix, depth, parts, varyings })
     }
 
     /// The plane of an input, divided by the distance, which is the same in the whole shape.
@@ -189,16 +226,14 @@ impl<'a> Rows<'a> {
         shape.w[1] == 0.0 && shape.w[2] == 0.0 && shape.w[0] > 0.0 && shape.sprite.is_none()
     }
 
-    /// Draws a shape inside of an area. False when it is no flat one, and then nothing is drawn.
-    #[inline(always)]
-    pub fn draw(&self, planes: &[Plane], shape: &Shape, area: &Rect) -> bool {
-        if !Self::is_flat(shape) {
-            return false;
+    /// None when the pixels of the shape need the shader.
+    fn look(&self, planes: &[Plane], shape: &Shape) -> Option<Look> {
+        if !Self::is_flat(shape) || (self.depth.is_some() && shape.z[1..] != [0.0; 2]) {
+            return None;
         }
         let mut numbers = [0.0; 4];
         for (to, product) in numbers.iter_mut().zip(&self.plain.color) {
-            let Some(v) = self.number(planes, shape, product) else { return false };
-            *to = v;
+            *to = self.number(planes, shape, product)?;
         }
         // Components that have no texel start from white.
         let mut channels = [Channel::One; 4];
@@ -207,54 +242,163 @@ impl<'a> Rows<'a> {
                 *to = sight.order[usize::from(c & 3)];
             }
         }
-        let (order, by) = (order(channels), numbers.map(|v| (v * 256.0).round() as u32));
-        let is_tinted = by != [256; 4];
+        let by = numbers.map(|v| (v * 256.0).round() as u32);
         let mut texels = None;
         if let (Some((_, [u, v])), Some(sight)) = (self.plain.texture, self.sight) {
-            let (Some(u), Some(v)) = (self.plane(planes, shape, u), self.plane(planes, shape, v)) else {
-                return false;
-            };
+            let (u, v) = (self.plane(planes, shape, u)?, self.plane(planes, shape, v)?);
             let slope = |i: usize| [u[i] as f32, v[i] as f32, 0.0];
-            let Some(flat) = sight.flat_level(slope(1), slope(2)) else { return false };
-            texels = Some((flat, sight.format(), u, v));
+            texels = Some((sight.flat_level(slope(1), slope(2))?, sight.format(), u, v));
         }
-        let area = area.intersect(&shape.bounds);
-        let opaque = self.paint.base() == Base::Rgb;
         let color = by.iter().rev().fold(0, |all, v| all << 8 | ((v * 255 + 128) >> 8));
-        let mut row = [0u32; ROW];
+        Some(Look { texels, order: order(channels), by, color })
+    }
+
+    /// Draws a shape inside of an area. False when it is no flat one, and then nothing is drawn.
+    #[inline(always)]
+    pub fn draw(&self, planes: &[Plane], shape: &Shape, area: &Rect) -> bool {
+        let Some(look) = self.look(planes, shape) else { return false };
+        let area = area.intersect(&shape.bounds);
         for y in area.y..area.y + area.height {
             let (from, to) = span(shape, y, area.x, area.x + area.width);
+            self.row(&look, shape, y, from..to);
+        }
+        true
+    }
+
+    /// The same for pictures with several samples. It draws the groups of four pixels whose samples are all in the shape and are
+    /// all the same, and calls `other` with the rest.
+    #[inline(always)]
+    pub fn draw_groups(
+        &self,
+        planes: &[Plane],
+        shape: &Shape,
+        area: &Rect,
+        mut other: impl FnMut(&Rect),
+    ) -> bool {
+        let Some(look) = self.look(planes, shape) else { return false };
+        let area = area.intersect(&shape.bounds);
+        let (right, top) = (area.x + area.width, area.y + area.height);
+        let pictures = [Some(self.paint.surface()), self.depth.as_ref().map(|d| &d.0)];
+        for y in (area.y & !1..top).step_by(2) {
+            let [any, all] = spans(shape, y, area.x, right);
+            // Only whole groups, and no part of one that the area cuts.
+            let is_whole = y >= area.y && y + 2 <= top;
+            let (from, to) = (all.0.next_multiple_of(2), if is_whole { all.1 & !1 } else { 0 });
+            let rest = |from: i32, to: i32| Rect::new(from, y, to - from, 2).intersect(&area);
+            if from >= to {
+                other(&rest(any.0, any.1));
+                continue;
+            }
+            for rest in [rest(any.0, from), rest(to, any.1)].iter().filter(|r| !r.is_empty()) {
+                other(rest);
+            }
+            let is_split = |x: i32| pictures.iter().flatten().any(|s| s.is_split(x, y));
             let mut x = from;
             while x < to {
-                let count = ((to - x) as usize).min(ROW);
-                let new = &mut row[..count];
-                match &texels {
-                    None => new.fill(color),
-                    Some((flat, format, u, v)) => {
-                        let (dx, dy) = (f64::from(x - shape.origin.0), f64::from(y - shape.origin.1));
-                        let at = |p: &[f64; 3]| p[0] + p[1] * dx + p[2] * dy;
-                        flat.row_of(*format, [at(u), at(v)], [u[1], v[1]], new);
-                        if let Some(order) = &order {
-                            put_in_order(new, order);
-                        }
-                        if is_tinted {
-                            tint(new, by);
-                        }
-                    }
+                let split = is_split(x);
+                let mut end = x + 2;
+                while end < to && is_split(end) == split {
+                    end += 2;
                 }
-                // SAFETY: the pixels lie inside of the picture, because the area does, and only this thread uses the row.
-                let to = unsafe { std::slice::from_raw_parts_mut(self.paint.at(x, y), count) };
-                match &self.mix {
-                    Some(mix) => mix.run(to, new, opaque),
-                    None => {
-                        let full = if opaque { 0xff00_0000 } else { 0 };
-                        to.iter_mut().zip(new).for_each(|(to, p)| *to = (*p | full).to_le_bytes());
-                    }
+                if split {
+                    other(&rest(x, end));
+                } else {
+                    self.row(&look, shape, y, x..end);
+                    self.row(&look, shape, y + 1, x..end);
                 }
-                x += count as i32;
+                x = end;
             }
         }
         true
+    }
+
+    /// Draws pixels of a row that lie in the shape.
+    #[inline(always)]
+    fn row(&self, look: &Look, shape: &Shape, y: i32, pixels: Range<i32>) {
+        let mut x = pixels.start;
+        while x < pixels.end {
+            let count = ((pixels.end - x) as usize).min(ROW);
+            match &self.depth {
+                None => self.run(look, shape, x, y, count),
+                Some((surface, writes, test)) => {
+                    let mut passes = [false; ROW];
+                    let passes = &mut passes[..count];
+                    test_row(surface, *test, *writes, (x, y), shape.z[0].clamp(0.0, 1.0), passes);
+                    let mut at = x;
+                    for run in passes.chunk_by(|a, b| a == b) {
+                        if run[0] {
+                            self.run(look, shape, at, y, run.len());
+                        }
+                        at += run.len() as i32;
+                    }
+                }
+            }
+            x += count as i32;
+        }
+    }
+
+    /// Puts colors into some pixels of a row, at most [`ROW`].
+    #[inline(always)]
+    fn run(&self, look: &Look, shape: &Shape, x: i32, y: i32, count: usize) {
+        let mut row = [0u32; ROW];
+        let new = &mut row[..count];
+        match &look.texels {
+            None => new.fill(look.color),
+            Some((flat, format, u, v)) => {
+                let (dx, dy) = (f64::from(x - shape.origin.0), f64::from(y - shape.origin.1));
+                let at = |p: &[f64; 3]| p[0] + p[1] * dx + p[2] * dy;
+                flat.row_of(*format, [at(u), at(v)], [u[1], v[1]], new);
+                if let Some(order) = &look.order {
+                    put_in_order(new, order);
+                }
+                if look.by != [256; 4] {
+                    tint(new, look.by);
+                }
+            }
+        }
+        let opaque = self.paint.base() == Base::Rgb;
+        // SAFETY: the pixels lie inside of the picture, because the area does, and only this thread uses the row.
+        let to = unsafe { std::slice::from_raw_parts_mut(self.paint.at(x, y), count) };
+        match &self.mix {
+            Some(mix) => mix.run(to, new, opaque),
+            None => {
+                let full = if opaque { 0xff00_0000 } else { 0 };
+                to.iter_mut().zip(new).for_each(|(to, p)| *to = (*p | full).to_le_bytes());
+            }
+        }
+    }
+}
+
+/// Compares one depth with those of a row of pixels, which are floats, and writes it where it passes.
+#[inline(always)]
+fn test_row(surface: &Surface, test: Compare, writes: bool, (x, y): (i32, i32), z: f32, passes: &mut [bool]) {
+    let at = |i: usize| surface.sample(x, y, 0).wrapping_add(i * surface.pixel).cast::<f32>();
+    let mut old = [0.0f32; ROW];
+    for (i, old) in old.iter_mut().enumerate().take(passes.len()) {
+        // SAFETY: the pixel lies in the picture and starts with a float, and only this thread uses the row.
+        *old = unsafe { at(i).read_unaligned() };
+    }
+    // One question for the whole row, so that the compiler can use vectors.
+    macro_rules! all {
+        ($holds:tt) => {
+            passes.iter_mut().zip(&old).for_each(|(p, old)| *p = z $holds *old)
+        };
+    }
+    match test {
+        Compare::Never => passes.fill(false),
+        Compare::Less => all!(<),
+        Compare::Equal => all!(==),
+        Compare::LessEqual => all!(<=),
+        Compare::Greater => all!(>),
+        Compare::NotEqual => all!(!=),
+        Compare::GreaterEqual => all!(>=),
+        Compare::Always => passes.fill(true),
+    }
+    if writes {
+        for i in (0..passes.len()).filter(|i| passes[*i]) {
+            // SAFETY: as above.
+            unsafe { at(i).write_unaligned(z) };
+        }
     }
 }
 

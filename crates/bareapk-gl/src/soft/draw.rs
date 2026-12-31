@@ -357,14 +357,27 @@ impl Scene<'_> {
         let rows = self.rows();
         let mut painter = None;
         for shape in &self.shapes {
-            if shape.bounds.intersect(area).is_empty()
-                || rows.as_ref().is_some_and(|r| r.draw(&self.planes, shape, area))
-            {
+            if shape.bounds.intersect(area).is_empty() {
                 continue;
             }
-            let painter = painter.get_or_insert_with(|| Painter::new(self, samples));
-            painter.start(shape);
-            cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
+            let mut started = false;
+            let mut rest = |area: &Rect| {
+                let painter = painter.get_or_insert_with(|| Painter::new(self, samples));
+                if !std::mem::replace(&mut started, true) {
+                    painter.start(shape);
+                }
+                cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
+            };
+            let done = rows.as_ref().is_some_and(|r| {
+                if four {
+                    r.draw_groups(&self.planes, shape, area, &mut rest)
+                } else {
+                    r.draw(&self.planes, shape, area)
+                }
+            });
+            if !done {
+                rest(area);
+            }
         }
         if let Some(painter) = painter {
             self.passed.fetch_add(painter.passed, Ordering::Relaxed);
@@ -375,13 +388,22 @@ impl Scene<'_> {
     /// The short way for draws that only put colors into one picture.
     fn rows(&self) -> Option<Rows<'_>> {
         let (d, plain) = (self.d, self.shader?.plain.as_ref()?);
-        let tests = self.tests.iter().any(|t| t.depth.is_some() || t.stencil.is_some());
-        let one = d.target.samples <= 1 && d.raster.sample_mask & 1 != 0;
-        if tests || !one || self.counts || self.paints[1..].iter().any(Option::is_some) {
+        let raster = d.raster;
+        // All samples of a pixel must have the same fate.
+        let alike = if d.target.samples > 1 {
+            let each = raster.each_sample || self.varyings.iter().any(|v| v.each);
+            raster.sample_mask & 15 == 15 && !raster.alpha_to_coverage && !each
+        } else {
+            raster.sample_mask & 1 != 0
+        };
+        let has_stencil = self.tests.iter().any(|t| t.stencil.is_some());
+        if has_stencil || !alike || self.counts || self.paints[1..].iter().any(Option::is_some) {
             return None;
         }
         let paint = self.paints[0].as_ref()?;
-        Rows::new(plain, &self.bound.pictures, paint, &self.bound.parts[..], self.varyings)
+        let [front, _] = &self.tests;
+        let depth = front.depth.map(|(surface, test)| (surface, front.depth_write, test));
+        Rows::new(plain, &self.bound.pictures, paint, depth, &self.bound.parts[..], self.varyings)
     }
 }
 
