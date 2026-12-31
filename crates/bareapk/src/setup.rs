@@ -6,6 +6,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -22,6 +23,8 @@ use crate::{
 
 /// Google changes the list some times in a year, and a program asks more than once before a setup.
 const FRESH: Duration = Duration::from_secs(3600);
+/// How long a question about the size of the download can wait for the list.
+const SOON: Duration = Duration::from_secs(6);
 /// A count that goes on is told so often.
 const OFTEN: Duration = Duration::from_millis(100);
 /// Between two looks at the lock of another setup.
@@ -192,6 +195,16 @@ fn catalog() -> Result<Arc<Catalog>> {
     Ok(catalog)
 }
 
+/// The list, when it comes soon. A window that asks for the size of the download does not wait for a dead network.
+fn catalog_soon() -> Option<Arc<Catalog>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Nobody waits any more when it comes late, and the next question finds it.
+        let _ = sender.send(catalog().ok());
+    });
+    receiver.recv_timeout(SOON).ok().flatten()
+}
+
 fn package(catalog: &Catalog, api: u32, abi: Abi) -> Result<&Package> {
     catalog.find(abi.package_platform(&api.to_string()), abi).ok_or_else(|| {
         let text = format!("Google has no package for API level {api} with {abi} code");
@@ -251,7 +264,7 @@ impl Plan {
         if self.packages().next().is_none() {
             return Some(0);
         }
-        let catalog = catalog().ok()?;
+        let catalog = catalog_soon()?;
         self.packages().map(|abi| package(&catalog, self.api, abi).ok().map(|package| package.size)).sum()
     }
 }
