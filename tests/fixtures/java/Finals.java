@@ -27,6 +27,7 @@ public class Finals {
             System.gc();
             Thread.sleep(10);
         }
-        System.out.println(done.get() >= COUNT - 100);
+        int count = done.get();
+        System.out.println(count >= COUNT - 100 ? "all" : "only " + count);
     }
 }
