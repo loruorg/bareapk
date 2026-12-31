@@ -9,6 +9,10 @@ use super::texture::next_number;
 /// Bytes of a buffer of the stream. Larger data gets one of its own.
 pub const CHUNK: usize = 1 << 20;
 
+/// Bytes behind the data in each buffer. With Metal, a vertex is only read when its whole stride lies in the buffer. The last
+/// vertex of an app often ends before that. No stride is longer than this.
+pub const TAIL: usize = if cfg!(target_vendor = "apple") { crate::limits::VERTEX_ATTRIB_STRIDE } else { 0 };
+
 /// Buffers that stay for the next batches.
 const KEPT: usize = 8;
 
@@ -56,9 +60,9 @@ pub struct Stream {
 impl Stream {
     /// Room for some bytes. `align` is a power of two, and at least 4.
     pub fn room(&mut self, gpu: &Gpu, len: usize, align: usize) -> (&mut [u8], Place) {
-        let fits = |c: &Chunk| c.used.next_multiple_of(align) + len <= c.data.len();
+        let fits = |c: &Chunk| c.used.next_multiple_of(align) + len + TAIL <= c.data.len();
         let at = self.chunks.iter().position(fits).unwrap_or_else(|| {
-            let chunk = self.chunk(gpu, CHUNK.max(len.next_multiple_of(4)));
+            let chunk = self.chunk(gpu, CHUNK.max(len.next_multiple_of(4) + TAIL));
             self.chunks.push(chunk);
             self.chunks.len() - 1
         });

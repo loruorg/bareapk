@@ -23,7 +23,7 @@ use crate::device::{
     Program, Resources, Sampled, Stored, Target, Texture,
 };
 use crate::glsl::link::Linked;
-use crate::pixels::format::{Compressed, Format};
+use crate::pixels::format::Compressed;
 use crate::soft::Soft;
 
 /// Opens the graphics card. None when the computer has none.
@@ -245,7 +245,8 @@ impl Auto {
         if self.move_to(&self.soft).is_ok() {
             self.news.lock().push(format!("{} draws again", self.soft.name()));
             *now = None;
-            let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy(), IS_DEAR), self.patience / AGAIN);
+            let (load, patience) =
+                (Load::new(self.soft.spent(), self.soft.busy(), IS_DEAR), self.patience / AGAIN);
             *self.wish.lock() = Wish { load, patience, asked: false, opened: Arc::default(), late: 0 };
         }
     }
@@ -272,7 +273,7 @@ impl Device for Auto {
         let now = self.now();
         let made = now.texture(description)?;
         let mut known = self.known.lock();
-        if matches!(made.description().format, Format::Compressed(_)) {
+        if made.description().format.compressed().is_some() {
             known.of_card.add(&made);
             return Ok(made);
         }

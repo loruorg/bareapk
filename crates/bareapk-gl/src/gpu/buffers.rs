@@ -6,10 +6,10 @@ use parking_lot::Mutex;
 
 use super::Gpu;
 use super::exit::Held;
-use super::stream::{USAGES, fill};
+use super::stream::{TAIL, USAGES, fill};
 use super::texture::next_number;
 use super::work::{Place, Work};
-use crate::device::Buffer;
+use crate::device::{Buffer, Contents};
 
 /// Buffers up to this size go into the stream when they change within a batch.
 const SMALL: usize = 256 << 10;
@@ -33,6 +33,11 @@ struct Copies {
     seen: (u64, u64),
     /// The card has the buffer in its list.
     known: bool,
+}
+
+/// The size of the copy that the card has of some bytes.
+fn size_of(contents: &Contents) -> u64 {
+    (contents.len() as u64).next_multiple_of(4).max(LEAST) + TAIL as u64
 }
 
 struct Own {
@@ -61,7 +66,7 @@ impl Gpu {
         {
             return Some(place.clone());
         }
-        let size = (buffer.read().len() as u64).next_multiple_of(4).max(LEAST);
+        let size = size_of(&buffer.read());
         // A command is better than a new copy of much that has not changed.
         let is_part = size > SMALL as u64
             && copies.own.as_ref().is_some_and(|o| o.size == size && o.version != version)
@@ -176,7 +181,7 @@ impl Gpu {
     /// Lets a buffer of the card stand for one without bytes, for a shader that writes it.
     pub fn lend(&self, to: &Buffer, buffer: wgpu::Buffer) {
         let Some(side) = to.side(Side::default) else { return };
-        let (size, version) = (buffer.size(), to.read().version);
+        let (size, version) = (size_of(&to.read()), to.read().version);
         let own = Own { buffer, number: next_number(), size, version, used: 0 };
         // Nobody asks for its bytes, so it is not in the list of those that come back.
         *side.0.lock() = Copies { own: Some(own), known: true, ..Copies::default() };

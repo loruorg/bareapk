@@ -387,7 +387,7 @@ impl Context {
                 let layers = if kind == Kind::Cube { 6 } else { known.size[2] };
                 let good = *level < store.description().levels
                     && (*all || kind == Kind::Cube || *layer < known.size[2])
-                    && own.fits_store(&*store, *level, known, &*self.device, kind);
+                    && own.fits_store(&*store, *level, known, kind);
                 if !good {
                     return Err(BAD);
                 }

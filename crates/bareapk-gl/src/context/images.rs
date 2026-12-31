@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::storage::{converted, stored_format};
+use super::storage::converted;
 use super::texture::{Content, Level, Texture};
 use super::{Context, fail, positive};
 use crate::api::{Args, Gl, Stop};
@@ -123,7 +123,7 @@ impl Context {
         if old {
             return fail(gl::INVALID_OPERATION);
         }
-        let found = format::find(internal).filter(|i| !matches!(i.format, Format::Compressed(_)));
+        let found = format::find(internal).filter(|i| i.format.compressed().is_none());
         let i = found.ok_or(Stop::Error(gl::INVALID_VALUE))?;
         if fits(&i, o) { Ok(i) } else { fail(gl::INVALID_OPERATION) }
     }
@@ -236,11 +236,11 @@ impl Context {
     fn set_level(&self, texture: &Arc<Texture>, face: usize, level: u32, mut new: Level) {
         let mut own = texture.content.lock();
         let kind = texture.shape().kind;
-        let fits = own.store.as_ref().is_some_and(|s| own.fits_store(&**s, level, &new, &*self.device, kind));
+        let fits = own.store.as_ref().is_some_and(|s| own.fits_store(&**s, level, &new, kind));
         if let (true, Some(store), Some(data)) = (fits, own.store.clone(), &new.data) {
             let region = Region { level, at: [0, 0, face as u32], size: new.size };
             if !new.size.contains(&0) {
-                store.write(region, data);
+                write_level(&*store, region, &new.internal, data);
             }
             new.data = None;
         }
@@ -295,11 +295,11 @@ impl Context {
         }
         check_words(o.format, o.ty, self.version)?;
         let (region, i) = Self::part_of_level(&texture.content.lock(), shape.kind, face, level, place, size)?;
-        if matches!(i.format, Format::Compressed(_)) || !(fits(&i, o) || self.is_loose(&i, o)) {
+        if i.format.compressed().is_some() || !(fits(&i, o) || self.is_loose(&i, o)) {
             return fail(gl::INVALID_OPERATION);
         }
         if let Some(data) = self.unpack(a, at, o, &i, region.size)? {
-            self.write_part(&texture, face, region, &data)?;
+            self.write_part(&texture, face, region, &i, &data)?;
         }
         if level == 0 && texture.content.lock().automatic_levels {
             self.generate_levels(target)?;
@@ -312,55 +312,49 @@ impl Context {
         format::unsized_format(o.format, o.ty).is_some_and(|own| own.base == i.base && own.format == i.format)
     }
 
-    fn write_part(&self, texture: &Arc<Texture>, face: usize, region: Region, data: &[u8]) -> Gl<()> {
+    fn write_part(
+        &self,
+        texture: &Arc<Texture>,
+        face: usize,
+        region: Region,
+        i: &Internal,
+        data: &[u8],
+    ) -> Gl<()> {
         if region.size.contains(&0) {
             return Ok(());
         }
         let store = self.prepare(texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
         let mut region = region;
         region.at[2] += face as u32;
-        store.write(region, data);
+        write_level(&*store, region, i, data);
         Ok(())
     }
 
     fn compressed_format(&self, name: u32) -> Gl<(Internal, Compressed)> {
-        let found = format::find(name).and_then(|i| match i.format {
-            Format::Compressed(c) => Some((i, c)),
-            _ => None,
-        });
+        let found = format::find(name).and_then(|i| Some((i, i.format.compressed()?)));
         found.ok_or(Stop::Error(gl::INVALID_ENUM))
     }
 
-    /// Blocks of the app, as they are or as texels.
-    fn blocks(
-        &self,
-        a: &Args<'_>,
-        at: usize,
-        (i, c): (Internal, Compressed),
-        kind: Kind,
-        size: [u32; 3],
-        given: i32,
-    ) -> Gl<Vec<u8>> {
+    /// Blocks of the app.
+    fn blocks(&self, a: &Args<'_>, at: usize, c: Compressed, size: [u32; 3], given: i32) -> Gl<Vec<u8>> {
         let [w, h, d] = size.map(|v| v as usize);
         let picture = c.size(w, h);
         if positive(given)? as usize != picture * d {
             return fail(gl::INVALID_VALUE);
         }
-        let from_buffer;
-        let data: &[u8] = if let Some(buffer) = &self.buffers.unpack.object {
+        if let Some(buffer) = &self.buffers.unpack.object {
             if buffer.info.lock().mapped.is_some() {
                 return fail(gl::INVALID_OPERATION);
             }
             self.bring_back(&buffer.data);
-            from_buffer = buffer.data.read();
+            let from_buffer = buffer.data.read();
             let offset = a.address(at) as usize;
             let end = offset.checked_add(picture * d).filter(|end| *end <= from_buffer.len());
             let Some(end) = end else { return fail(gl::INVALID_OPERATION) };
-            &from_buffer.bytes()[offset..end]
+            Ok(from_buffer.bytes()[offset..end].to_vec())
         } else {
-            a.bytes(at, picture * d)?
-        };
-        Ok(if self.device.keeps(c, kind) { data.to_vec() } else { unpacked((i, c), size, data) })
+            Ok(a.bytes(at, picture * d)?.to_vec())
+        }
     }
 
     #[allow(clippy::too_many_arguments)] // They are those of OpenGL.
@@ -398,7 +392,7 @@ impl Context {
         let data = if a.is_null(at) && self.buffers.unpack.object.is_none() {
             None
         } else {
-            Some(self.blocks(a, at, format, shape.kind, size, bytes)?)
+            Some(self.blocks(a, at, format.1, size, bytes)?)
         };
         let new = Level { internal: format.0, size, samples: 1, data };
         self.set_level(&texture, face, level, new);
@@ -441,8 +435,8 @@ impl Context {
         if !good(0, w) || !good(1, h) {
             return fail(gl::INVALID_OPERATION);
         }
-        let data = self.blocks(a, at, format, texture.shape().kind, region.size, bytes)?;
-        self.write_part(&texture, face, region, &data)
+        let data = self.blocks(a, at, format.1, region.size, bytes)?;
+        self.write_part(&texture, face, region, &format.0, &data)
     }
 
     /// `glTexStorage2D`, `glTexStorage3D` and those for several samples.
@@ -469,7 +463,7 @@ impl Context {
         if shape.multisample && samples as usize > limits::SAMPLES {
             return fail(gl::INVALID_OPERATION);
         }
-        let flat = matches!(i.format, Format::Compressed(c) if !matches!(c, Compressed::Astc(..)));
+        let flat = i.format.compressed().is_some_and(|c| !matches!(c, Compressed::Astc(..)));
         let levels = levels as u32;
         let own_name = self.textures.units[self.textures.active][place].name;
         let depth = matches!(i.base, Base::Depth | Base::DepthStencil);
@@ -522,7 +516,7 @@ impl Context {
             let same =
                 |f| own.level(f, base).is_some_and(|l| l.size == first.size && l.internal == first.internal);
             let i = first.internal;
-            let blocks = matches!(i.format, Format::Compressed(_));
+            let blocks = i.format.compressed().is_some();
             if !(0..faces).all(same) || blocks || i.format.class() != Class::Float || first.size.contains(&0)
             {
                 return fail(gl::INVALID_OPERATION);
@@ -600,7 +594,8 @@ impl Context {
         };
         if whole(&from) != whole(&to)
             || lacks > has
-            || matches!(to.format, Format::Compressed(_) | Format::Rgb9e5)
+            || to.format.compressed().is_some()
+            || to.format == Format::Rgb9e5
             || texture.content.lock().immutable > 0
         {
             return fail(gl::INVALID_OPERATION);
@@ -630,7 +625,7 @@ impl Context {
             [w, h, 1],
         )?;
         let source = self.read_picture()?;
-        if source.internal.format.class() != i.format.class() || matches!(i.format, Format::Compressed(_)) {
+        if source.internal.format.class() != i.format.class() || i.format.compressed().is_some() {
             return fail(gl::INVALID_OPERATION);
         }
         self.copy_into(&texture, face, region.level, region.at, &source, [x, y, w, h])
@@ -704,27 +699,25 @@ impl Context {
         let at = Region { level: from.level, at: source, size };
         let region = Region { level: to.level, at: target, size: new };
         let (old_format, new_format) = (from.store.description().format, to.store.description().format);
-        let is_packed = |side: &SideOfCopy| matches!(side.internal.format, Format::Compressed(_));
-        match to.internal.format {
-            _ if is_packed(&from) == is_packed(&to) && old_format == new_format => {
-                to.store.copy(region, &from.store, at);
-            }
-            // The blocks of the source are gone when the device cannot use them.
-            _ if is_packed(&from) && !matches!(old_format, Format::Compressed(_)) => {
-                // Two names of one kind of block differ only in the curve of the colors.
-                if from.internal.format != to.internal.format {
-                    self.tell(
-                        "glCopyImageSubData needs the blocks of a texture that is not kept in blocks".into(),
-                    );
-                    return fail(gl::INVALID_OPERATION);
-                }
-                to.store.write(region, &from.store.read(at));
-            }
-            Format::Compressed(c) if !matches!(new_format, Format::Compressed(_)) => {
-                to.store.write(region, &unpacked((to.internal, c), new, &from.store.read(at)));
-            }
-            _ => to.store.write(region, &from.store.read(at)),
+        let kind_of = |side: &SideOfCopy| side.internal.format.compressed();
+        let (old_kind, new_kind) = (kind_of(&from), kind_of(&to));
+        if old_kind.is_some() == new_kind.is_some() && old_format == new_format {
+            to.store.copy(region, &from.store, at);
+            return Ok(());
         }
+        // The blocks of the source are gone when the device cannot use them.
+        if old_kind.is_some() && old_format.compressed().is_none() {
+            // Two names of one kind of block differ only in the curve of the colors.
+            if old_kind != new_kind || new_format.compressed().is_some() {
+                self.tell(
+                    "glCopyImageSubData needs the blocks of a texture that is not kept in blocks".into(),
+                );
+                return fail(gl::INVALID_OPERATION);
+            }
+            to.store.write(region, &from.store.read(at));
+            return Ok(());
+        }
+        write_level(&*to.store, region, &to.internal, &from.store.read(at));
         Ok(())
     }
 
@@ -758,11 +751,6 @@ impl Context {
         let store = self.prepare(&texture).ok_or(Stop::Error(gl::INVALID_OPERATION))?;
         Ok(SideOfCopy { store, internal, size, level })
     }
-
-    /// The form in which a texture keeps its texels.
-    pub(super) fn stored(&self, i: &Internal, kind: Kind) -> Format {
-        stored_format(i, &*self.device, kind)
-    }
 }
 
 /// The source or the target of `glCopyImageSubData`.
@@ -776,12 +764,12 @@ struct SideOfCopy {
 impl SideOfCopy {
     /// The width, the height and the bytes of what is copied as one: a texel, or a block.
     fn block(&self) -> (u32, u32, usize) {
-        match self.internal.format {
-            Format::Compressed(c) => {
+        match self.internal.format.compressed() {
+            Some(c) => {
                 let (width, height, bytes) = c.block();
                 (width as u32, height as u32, bytes)
             }
-            format => (1, 1, format.bytes()),
+            None => (1, 1, self.internal.format.bytes()),
         }
     }
 
@@ -796,10 +784,17 @@ impl SideOfCopy {
     }
 }
 
-/// The texels of pictures in blocks, one behind the other.
-fn unpacked((i, c): (Internal, Compressed), size: [u32; 3], blocks: &[u8]) -> Vec<u8> {
-    let [width, height, _] = size.map(|v| v as usize);
-    let pictures = blocks.chunks_exact(c.size(width, height).max(1));
+/// Writes what the app has given: texels, or blocks. The blocks become texels when the picture has no blocks.
+pub(super) fn write_level(store: &dyn crate::device::Texture, region: Region, i: &Internal, data: &[u8]) {
+    let kept = store.description().format.compressed();
+    let Some(c) = i.format.compressed().filter(|_| kept.is_none()) else {
+        store.write(region, data);
+        return;
+    };
+    let [width, height, _] = region.size.map(|v| v as usize);
+    let pictures = data.chunks_exact(c.size(width, height).max(1));
     let opaque = i.base == Base::Rgb;
-    pictures.flat_map(|p| unpack::unpack(c, width, height, p, i.srgb, opaque)).collect()
+    let texels: Vec<u8> =
+        pictures.flat_map(|p| unpack::unpack(c, width, height, p, i.srgb, opaque)).collect();
+    store.write(region, &texels);
 }

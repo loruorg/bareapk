@@ -415,6 +415,29 @@ fn lines_are_one_pixel_wide() {
 }
 
 #[test]
+fn the_last_vertex_ends_before_its_stride() {
+    everywhere(20, |app| {
+        let vertex = "attribute vec4 at; void main() { gl_Position = at; }";
+        let p = app.program(vertex, "precision mediump float; void main() { gl_FragColor = vec4(1); }");
+        let at = app.attribute(p, "at");
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        // Three numbers for each vertex, and five that nobody needs. They are missing behind the last one.
+        let corners = [[-1.0f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+        let mut list = corners.map(|[x, y]| [x, y, 0.0, 9.0, 9.0, 9.0, 9.0, 9.0]).concat();
+        list.truncate(3 * 8 + 3);
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+        gl!(app, glBufferData(ARRAY_BUFFER, list.len() * 4, &list[..], STATIC_DRAW));
+        gl!(app, glEnableVertexAttribArray(at));
+        gl!(app, glVertexAttribPointer(at, 3, FLOAT, false, 32, 0u32));
+        gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+        app.expect(2, 2, WHITE);
+        app.expect(61, 45, WHITE);
+        app.expect(2, 45, WHITE);
+    });
+}
+
+#[test]
 fn a_framebuffer_object_is_a_texture() {
     everywhere(20, |app| {
         let p = textured(app);
