@@ -1,6 +1,7 @@
 /** Loads the files of the demo, and counts the bytes as they come over the network. */
 
 import { EngineError } from "../engine.ts";
+import type { MachineFile } from "./machine.ts";
 
 export interface Part {
   /** The path that the program sees. */
@@ -10,16 +11,20 @@ export interface Part {
   readonly size: number;
   /** Bytes over the network, after the compression. */
   readonly wire: number;
+  /** Comes only when the program asks for it, and does not count for the first visit. */
+  readonly later?: boolean;
 }
 
 export interface Parts {
   readonly program: Part & { readonly memory: { readonly initial: number; readonly maximum: number } };
   readonly files: readonly Part[];
+  /** Apps that the page offers. Each one is the file as its makers have released it. */
+  readonly apps: readonly Part[];
 }
 
 export interface Loaded {
   readonly module: WebAssembly.Module;
-  readonly files: { name: string; size: number; data: SharedArrayBuffer }[];
+  readonly files: readonly MachineFile[];
   readonly apk: { size: number; data: SharedArrayBuffer };
 }
 
@@ -84,6 +89,11 @@ function join(pieces: readonly Uint8Array[], size: number): SharedArrayBuffer {
   return data;
 }
 
+/** What a first visit loads. */
+export function atOnce({ program, files }: Parts): Part[] {
+  return [program, ...files.filter((part) => !part.later)];
+}
+
 export async function download(
   parts: Parts,
   folder: URL,
@@ -95,7 +105,7 @@ export async function download(
   const answer = apk instanceof File ? undefined : await ask(apk, signal);
   const packed = answer?.headers.get("Content-Encoding");
   const apkSize = packed ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
-  const total = [parts.program, ...parts.files].reduce((sum, part) => sum + part.wire, apkSize);
+  const total = atOnce(parts).reduce((sum, part) => sum + part.wire, apkSize);
   let loaded = 0;
   tell(0, total);
   const counted = (wire: number, size: number) => (bytes: number) => {
@@ -103,7 +113,13 @@ export async function download(
     tell(Math.min(Math.round(loaded), total), total);
   };
 
-  const file = async (part: Part) => {
+  const file = async (part: Part): Promise<MachineFile> => {
+    if (part.later) {
+      const load = async (into: Uint8Array) => {
+        await read(await ask(new URL(part.url, folder), signal), into, () => {});
+      };
+      return { name: part.name, size: part.size, load };
+    }
     const data = new SharedArrayBuffer(part.size);
     await read(await ask(new URL(part.url, folder), signal), new Uint8Array(data), counted(part.wire, part.size));
     return { name: part.name, size: part.size, data };

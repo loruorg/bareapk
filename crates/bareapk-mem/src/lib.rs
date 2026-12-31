@@ -4,6 +4,7 @@
 //! In a browser (`target_os = "wasi"`) there is one memory that only grows, so most of this has a body of its own in `web`.
 //! A program for no system at all (`wasm32-unknown-unknown`) has only the files, which are read into memory there.
 
+mod attempt;
 #[cfg(not(target_os = "unknown"))]
 #[cfg_attr(target_os = "wasi", path = "web/code.rs")]
 mod code;
@@ -25,6 +26,7 @@ mod pack;
 #[cfg(not(target_os = "unknown"))]
 #[cfg_attr(target_os = "wasi", path = "web/pages.rs")]
 mod pages;
+mod processors;
 #[cfg(not(target_os = "unknown"))]
 mod rest;
 #[cfg(not(target_os = "unknown"))]
@@ -36,6 +38,7 @@ mod web;
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 mod words;
 
+pub use attempt::attempt;
 #[cfg(not(target_os = "unknown"))]
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_os = "unknown"))]
@@ -61,12 +64,21 @@ pub use pages::{page_size, populate, populate_new};
 #[cfg(target_os = "unknown")]
 pub fn populate_new(_: &mut [u8]) {}
 
+pub use processors::processors;
 #[cfg(not(target_os = "unknown"))]
 pub use rest::Rest;
 #[cfg(not(target_os = "unknown"))]
 pub use stack::{STACK, spawn, stack_bounds, trim_stack, with_named_stack};
 pub use store::{Unpacked, keep_unpacked_files_in, unpacked};
 pub use words::{pack_words, unpack_words};
+
+/// The number of this process. A program in a browser has none, and there it is always the same.
+#[cfg(not(target_family = "wasm"))]
+pub use std::process::id as process_id;
+#[cfg(target_family = "wasm")]
+pub fn process_id() -> u32 {
+    1
+}
 
 /// Prepares a process with the [`Allocator`]. Call it first, before there are other threads.
 ///

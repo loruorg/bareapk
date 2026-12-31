@@ -246,6 +246,12 @@ impl Runtime {
         self.vm.used_classes()
     }
 
+    /// The methods of the platform that the session has called so far, for a platform without the code of the others. Each line
+    /// has the name of a DEX file and the offset of the code in it.
+    pub fn used_methods(&self) -> String {
+        self.vm.used_methods()
+    }
+
     /// True if the app had little new to do since the last question, so that its start is over.
     pub fn is_quiet(&self) -> bool {
         self.keeper.as_ref().is_none_or(|k| k.is_quiet())

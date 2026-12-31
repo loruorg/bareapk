@@ -10,7 +10,8 @@ import {
   type Options,
   type Session,
 } from "../engine.ts";
-import { download, type Parts } from "./download.ts";
+import { atOnce, download, type Parts } from "./download.ts";
+import type { Area, Field } from "./field.ts";
 import { listen, type Size } from "./input.ts";
 import { Machine, type MachineEnd } from "./machine.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
@@ -57,7 +58,9 @@ class Screen {
   private constructor(canvas: HTMLCanvasElement) {
     this.#worker = new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" });
     this.#worker.onmessage = ({ data }: MessageEvent<FromScreen>) => this.#hear?.(data);
-    this.#worker.onerror = (event) => this.#hear?.({ type: "failed", text: event.message });
+    this.#worker.onerror = (event) => {
+      this.#hear?.({ type: "failed", text: event.message || "the script of the screen did not load" });
+    };
     const own = canvas.transferControlToOffscreen();
     this.#send({ type: "canvas", canvas: own }, [own]);
   }
@@ -80,6 +83,31 @@ class Screen {
     this.#send({ type: "leave" });
   }
 }
+
+/** Shapes of the pointer that have another name in the browser. */
+const cursors: Readonly<Record<string, string>> = {
+  hidden: "none",
+  context_menu: "context-menu",
+  hand: "pointer",
+  help: "help",
+  wait: "wait",
+  cell: "cell",
+  cross: "crosshair",
+  text: "text",
+  vertical_text: "vertical-text",
+  alias: "alias",
+  copy: "copy",
+  no_drop: "no-drop",
+  all_scroll: "all-scroll",
+  left_right: "ew-resize",
+  up_down: "ns-resize",
+  top_right: "nesw-resize",
+  top_left: "nwse-resize",
+  zoom_in: "zoom-in",
+  zoom_out: "zoom-out",
+  grab: "grab",
+  grabbing: "grabbing",
+};
 
 function scaleNow(): number {
   return Math.min(Math.max(devicePixelRatio, 1), MOST_SCALE);
@@ -107,6 +135,7 @@ class Running implements Session {
   readonly #machine: Machine;
   readonly #screen: Screen;
   readonly #canvas: HTMLCanvasElement;
+  readonly #field: Field;
   readonly #over = new AbortController();
   readonly #answers = new Map<number, (body: Extract<FromSession, { type: "answer" }>["body"]) => void>();
   #ask = 0;
@@ -117,7 +146,13 @@ class Running implements Session {
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
 
-  constructor(options: Options, parts: Parts, loaded: Awaited<ReturnType<typeof download>>, step: () => void) {
+  constructor(
+    options: Options,
+    parts: Parts,
+    loaded: Awaited<ReturnType<typeof download>>,
+    step: () => void,
+    hear?: Hear,
+  ) {
     const { canvas, dark } = options;
     this.#canvas = canvas;
     this.ended = new Promise((resolve) => {
@@ -130,6 +165,7 @@ class Running implements Session {
       {
         program: { module: loaded.module, limits: parts.program.memory },
         files: [...loaded.files, { name: "/app.apk", ...loaded.apk }],
+        args: ["bareapk", "session"],
         workers: WORKERS,
       },
       {
@@ -142,7 +178,10 @@ class Running implements Session {
             end: () => worker.terminate(),
           };
         },
-        tell: (text) => this.#hear(JSON.parse(text) as FromSession, step),
+        tell: (text, payload) => {
+          hear?.(text, payload);
+          this.#hear(JSON.parse(text) as FromSession, step);
+        },
         output: (stream, bytes) => {
           if (stream === 2) this.#errors = (this.#errors + new TextDecoder().decode(bytes)).slice(-4000);
         },
@@ -175,8 +214,14 @@ class Running implements Session {
       frames: null,
     });
     const size = () => this.#picture ?? displayOf(canvas);
-    listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
+    this.#field = listen(canvas, size, (request) => void this.ask(request), this.#over.signal);
+    this.#over.signal.addEventListener("abort", () => canvas.style.removeProperty("cursor"));
     this.#followSize();
+  }
+
+  /** Gives the program a message as it is. Nobody here waits for its answer. */
+  send(message: unknown): void {
+    this.#machine.send(message);
   }
 
   ask(body: Record<string, unknown>): Promise<Extract<FromSession, { type: "answer" }>["body"]> {
@@ -246,6 +291,12 @@ class Running implements Session {
         this.#isShown = true;
         this.#checkFirst();
         return;
+      case "editor":
+        this.#field.edit((event.area as Area | null) ?? undefined, this.#picture ?? displayOf(this.#canvas));
+        return;
+      case "pointer":
+        this.#canvas.style.cursor = cursors[String(event.shape)] ?? "default";
+        return;
       case "ended": {
         const [first = "the app stopped"] = String(event.trace ?? "").split("\n");
         this.#finish(event.reason === "crashed" ? new EngineError("crash", first) : "app");
@@ -260,7 +311,8 @@ class Running implements Session {
       this.#finish("app");
       return;
     }
-    const [, panic] = /panicked at [^\n]*\n([^\n]+)/.exec(this.#errors) ?? [];
+    // Those before the last one were caught.
+    const panic = [...this.#errors.matchAll(/panicked at [^\n]*\n([^\n]+)/g)].at(-1)?.[1];
     const [line = ""] = (end.type === "crash" ? end.text : "").split("\n");
     this.#finish(new EngineError(/memory/i.test(line) ? "memory" : "crash", panic ?? (line || "the engine stopped")));
   }
@@ -300,11 +352,17 @@ function missing(): Missing[] {
   return out;
 }
 
-/** `parts` is the list that the build of the demo writes, and `folder` is where its files are. */
-export function engineFor(parts: Parts, folder: URL): Engine {
+/** Gets each message of the program as it comes, with the bytes that belong to it. */
+export type Hear = (text: string, payload: Uint8Array) => void;
+
+/**
+ * `parts` is the list that the build of the demo writes, and `folder` is where its files are. `hear` is for tests that want more
+ * than the page.
+ */
+export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
   return {
     missing,
-    size: [parts.program, ...parts.files].reduce((sum, part) => sum + part.wire, 0),
+    size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
     async start(options) {
       const { apk, onProgress, signal } = options;
       signal.throwIfAborted();
@@ -316,7 +374,7 @@ export function engineFor(parts: Parts, folder: URL): Engine {
       const step = () => onProgress({ step: "start", loaded: Math.min(++steps, STEPS), total: STEPS });
       let running: Running;
       try {
-        running = new Running(options, parts, loaded, step);
+        running = new Running(options, parts, loaded, step, hear);
       } catch (error) {
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
         throw error;

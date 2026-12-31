@@ -40,6 +40,8 @@ struct Options {
     names: Vec<String>,
     image: PathBuf,
     program: Option<PathBuf>,
+    /// Program that runs the apps, in place of `program` itself.
+    session_program: Option<PathBuf>,
     jobs: usize,
     limits: Limits,
     /// Fail when an app is over a limit.
@@ -54,7 +56,7 @@ struct Options {
 
 const USAGE: &str =
     "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts] [--go-on]
-         [--start JSON] [--scripts FOLDER]
+         [--start JSON] [--scripts FOLDER] [--session-program FILE]
          [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
 Without --program, the program is built with the profile `quick`.";
@@ -69,6 +71,7 @@ impl Options {
             names: Vec::new(),
             image: image.ok_or("BAREAPK_IMAGE is not set. It names a platform folder")?,
             program: None,
+            session_program: None,
             jobs: (cores / 3).clamp(1, 8),
             limits: Limits::default(),
             strict: false,
@@ -83,6 +86,9 @@ impl Options {
             let number = |text: &String| text.parse::<u64>().map_err(|e| format!("{argument} {text}: {e}"));
             match argument.as_str() {
                 "--program" => out.program = Some(value()?.into()),
+                "--session-program" => {
+                    out.session_program = Some(std::path::absolute(value()?).map_err(|e| e.to_string())?);
+                }
                 "--scripts" => out.scripts = Some(value()?.into()),
                 "--jobs" => out.jobs = number(value()?)?.max(1) as usize,
                 "--first-ms" => out.limits.first_ms = number(value()?)?,
@@ -222,6 +228,10 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
+    fn driver(&self, image: &Path, data: &Path) -> Result<Driver, String> {
+        Driver::start(self.program, self.options.session_program.as_deref(), image, data)
+    }
+
     fn app(&self, name: &str, script: &Script) -> Row {
         let mut row = Row { name: name.to_owned(), ..Row::default() };
         // What it uses does not depend on the script, so both run at the same time.
@@ -284,7 +294,7 @@ impl Work<'_> {
             start: self.options.start.clone(),
         };
         let image = if needs_authority(script) { &self.platform } else { &self.options.image };
-        let mut driver = Driver::start(self.program, image, &folder)?;
+        let mut driver = self.driver(image, &folder)?;
         let mut player = Player::new(&mut driver, &places, server.as_ref());
         let result = player.play(script, self.options.go_on);
         // The app may have ended, and then there is nothing to see.
@@ -307,7 +317,7 @@ impl Work<'_> {
     /// servers of the app belong to others.
     fn start_plain(&self, name: &str, kind: &str, script: &Script) -> Option<(Driver, String, PathBuf)> {
         let folder = self.folder(name, kind).ok()?;
-        let mut driver = Driver::start(self.program, &self.options.image, &folder).ok()?;
+        let mut driver = self.driver(&self.options.image, &folder).ok()?;
         let options = json!({
             "apk": self.options.folder.join(&script.apk),
             "width": 720, "height": 1280, "density": 320, "locale": "en-US", "offline": true,

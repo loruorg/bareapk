@@ -1,5 +1,6 @@
 /** The worker that has the canvas. It never waits, because a canvas shows its picture only when its worker has nothing to do. */
 
+import { wholeOf } from "./memory.ts";
 import { type Painter, painterFor } from "./painter.ts";
 import { buffer, FRESH, place, screenWords, VERSION } from "./screen.ts";
 import type { Kit } from "./shared.ts";
@@ -56,7 +57,7 @@ class Watched {
     const picture = buffer(words, this.#mine);
     if (picture.address + picture.stride * picture.height > this.#memory.length) {
       // The memory has grown since the last look.
-      this.#memory = new Uint8Array(this.#kit.memory.buffer);
+      this.#memory = new Uint8Array(wholeOf(this.#kit.memory));
     }
     painter.paint(this.#memory, picture);
     const { width, height } = picture;

@@ -11,6 +11,12 @@ cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that f
 cargo xtask apps /path/to/apks --scripts tests/package --only-scripts   # the short scripts that try a release
 ```
 
+The program for browsers runs the same scripts in Node. Its platform folder has the program as `bareapk.wasm`:
+
+```bash
+BAREAPK_IMAGE=/path/to/web-image cargo xtask apps /path/to/apks twistcubee --only-scripts --session-program site/src/demo/host/node/session.ts
+```
+
 The first lines name the file at `https://f-droid.org/repo/` and its SHA-256:
 
 ```

@@ -7,4 +7,7 @@ rustflags = [
     "-Ctarget-feature=+simd128",
     "-Clink-arg=--initial-memory=16777216",
     "-Clink-arg=-zstack-size=4194304",
+    # The host needs both to call a function that can panic, see `bareapk_mem::attempt`.
+    "-Clink-arg=--export-table",
+    "-Clink-arg=--export=__stack_pointer",
 ]

@@ -137,6 +137,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+wasmi = { version = "2.0.6", features = ["simd"] }
+wasmparser = { version = "0.264", default-features = false, features = ["features", "simd", "std", "validate"] }
+wat = "1"
 wayland-client = "0.31.11"
 wayland-protocols = "0.32.13"
 wayland-protocols-misc = "0.3.12"

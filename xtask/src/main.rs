@@ -13,6 +13,7 @@ mod start_classes;
 mod survey;
 mod version;
 mod web_platform;
+mod web_roots;
 mod window;
 
 use std::process::ExitCode;
@@ -71,6 +72,11 @@ const COMMANDS: &[Command] = &[
         "web-platform",
         "Make the platform files of the web demo from open sources: `web-platform FOLDER [LIST...]`. Alone it prints its options.",
         web_platform::run,
+    ),
+    (
+        "web-roots",
+        "Let the collector see the references of a program for the web: `web-roots FROM.wasm TO.wasm`.",
+        web_roots::run,
     ),
     (
         "window",

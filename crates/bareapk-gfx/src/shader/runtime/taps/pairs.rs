@@ -72,6 +72,10 @@ pub fn add_wholes(sums: &mut [i16; N * 4], pairs: &[Pair<'_, i16>]) {
         // SAFETY: every 64-bit Arm processor has these instructions.
         return unsafe { wide::add(sums, pairs) };
     }
+    #[cfg(target_feature = "simd128")]
+    if crate::raster::simd::has_simd128() {
+        return wide::add(sums, pairs);
+    }
     plain_wholes(sums, pairs);
 }
 
@@ -87,6 +91,10 @@ pub fn fill_row(to: &mut [Px], pairs: &[Pair<'_, i16>]) {
             // SAFETY: the processor has the instructions.
             return unsafe { wide::fill(to, pairs) };
         }
+    }
+    #[cfg(target_feature = "simd128")]
+    if crate::raster::simd::has_simd128() && to.len() >= wide::BLOCK {
+        return wide::fill(to, pairs);
     }
     plain_rows(to, pairs);
 }
@@ -224,6 +232,72 @@ mod wide {
             for (k, s) in s.into_iter().enumerate() {
                 // SAFETY: two pixels from here lie in the block.
                 unsafe { vst1_u8(to.as_mut_ptr().add(from + k * 2).cast(), vqrshrun_n_s16::<SHIFT>(s)) };
+            }
+        }
+    }
+}
+
+#[cfg(target_feature = "simd128")]
+mod wide {
+    use std::arch::wasm32::{
+        i16x8_add, i16x8_add_sat, i16x8_load_extend_u8x8, i16x8_q15mulr_sat, i16x8_shl, i16x8_shr,
+        i16x8_splat, u8x16_narrow_i16x8, v128, v128_store,
+    };
+
+    use super::{HALF, N, Pair, Px, SHIFT};
+
+    /// Pixels that are added up together.
+    pub const BLOCK: usize = 16;
+
+    /// The sums of a block, two pixels in each register.
+    ///
+    /// # Safety
+    /// All rows have a block from `from` on.
+    #[inline(always)]
+    unsafe fn sums(pairs: &[Pair<'_, i16>], from: usize) -> [v128; 8] {
+        let mut s = [i16x8_splat(0); 8];
+        for p in pairs {
+            let weight = i16x8_splat(p.weight);
+            for (k, s) in s.iter_mut().enumerate() {
+                let at = from + k * 2;
+                // SAFETY: these are two of the pixels that the caller promises.
+                let both = unsafe {
+                    i16x8_add(
+                        i16x8_load_extend_u8x8(p.a.as_ptr().add(at).cast()),
+                        i16x8_load_extend_u8x8(p.b.as_ptr().add(at).cast()),
+                    )
+                };
+                *s = i16x8_add_sat(*s, i16x8_q15mulr_sat(i16x8_shl(both, 6), weight));
+            }
+        }
+        s
+    }
+
+    pub fn add(to: &mut [i16; N * 4], pairs: &[Pair<'_, i16>]) {
+        assert!(pairs.iter().all(|p| p.a.len() >= N && p.b.len() >= N), "a row is too short");
+        for (part, to) in to.as_chunks_mut::<{ BLOCK * 4 }>().0.iter_mut().enumerate() {
+            // SAFETY: the rows are long enough, as checked above.
+            let s = unsafe { sums(pairs, part * BLOCK) };
+            for (to, s) in to.as_chunks_mut::<8>().0.iter_mut().zip(s) {
+                // SAFETY: the array has the size of the register.
+                unsafe { v128_store(to.as_mut_ptr().cast(), s) };
+            }
+        }
+    }
+
+    /// `to` has at least one block.
+    pub fn fill(to: &mut [Px], pairs: &[Pair<'_, i16>]) {
+        let n = to.len();
+        assert!(n >= BLOCK && pairs.iter().all(|p| p.a.len() >= n && p.b.len() >= n), "a row is too short");
+        let level = |s| i16x8_shr(i16x8_add_sat(s, i16x8_splat(HALF)), SHIFT as u32);
+        // The last block covers the rest, and some pixels once more.
+        for from in (0..n - BLOCK).step_by(BLOCK).chain([n - BLOCK]) {
+            // SAFETY: the rows are long enough, as checked above.
+            let s = unsafe { sums(pairs, from) };
+            for (k, two) in s.as_chunks::<2>().0.iter().enumerate() {
+                let bytes = u8x16_narrow_i16x8(level(two[0]), level(two[1]));
+                // SAFETY: four pixels from here lie in the block.
+                unsafe { v128_store(to.as_mut_ptr().add(from + k * 4).cast(), bytes) };
             }
         }
     }
