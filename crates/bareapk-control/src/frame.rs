@@ -140,7 +140,14 @@ impl FrameBuffer {
 
     /// Makes the file, large enough for pictures of `width * height` pixels in any shape.
     pub fn create(path: &Path, width: u32, height: u32) -> io::Result<Self> {
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+        let mut options = OpenOptions::new();
+        #[cfg(windows)]
+        {
+            // The pages stay in memory while there is room.
+            const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+            std::os::windows::fs::OpenOptionsExt::attributes(&mut options, FILE_ATTRIBUTE_TEMPORARY);
+        }
+        let file = options.read(true).write(true).create(true).truncate(true).open(path)?;
         Self::fill(file, path, width, height)
     }
 
