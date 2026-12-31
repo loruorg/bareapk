@@ -225,7 +225,8 @@ impl Auto {
     fn come_back(&self) {
         let mut now = self.now.write();
         let Some(card) = now.clone() else { return };
-        if !self.known.lock().of_card.all().is_empty() || !self.can_move() {
+        let is_bound = !self.known.lock().of_card.all().is_empty();
+        if is_bound || !self.can_move() {
             return;
         }
         card.finish();
