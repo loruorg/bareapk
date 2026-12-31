@@ -4,6 +4,7 @@
 //! the database is compared with the files.
 
 mod facts;
+mod lists;
 mod place;
 mod schema;
 mod write;
@@ -29,6 +30,8 @@ use facts::Facts;
 const FRESH: Duration = Duration::from_millis(1500);
 /// A shared folder of the host can have any size.
 const MOST_FILES: usize = 50_000;
+/// The size of a file that an app has announced and not written yet. The table has none for it.
+const ABSENT: i64 = -2;
 
 pub(super) struct Media {
     session: Arc<Session>,
@@ -88,7 +91,13 @@ fn target(uri: &Uri) -> Option<(&'static str, Option<i64>)> {
         ["audio", "media", id, "genres"] => number(id).map(|_| ("genres", None))?,
         ["audio", "genres", id, "members"] => number(id).map(|_| ("audio", None))?,
         ["audio", "artists", id, "albums"] => number(id).map(|_| ("albums", None))?,
-        ["audio", "playlists", ..] => ("lists", None),
+        ["audio", "playlists"] => ("playlists", None),
+        ["audio", "playlists", id] => ("playlists", Some(number(id)?)),
+        ["audio", "playlists", id, "members"] => number(id).map(|_| (lists::MEMBERS, None))?,
+        ["audio", "playlists", id, "members", member] => {
+            number(id)?;
+            (lists::MEMBERS, Some(number(member)?))
+        }
         ["file" | "object"] => ("files", None),
         ["file" | "object", id] => ("files", Some(number(id)?)),
         ["downloads"] => ("downloads", None),
@@ -104,6 +113,7 @@ fn owner_of(uri: &Uri) -> Option<String> {
     Some(match parts.get(1..)? {
         ["audio", "albumart", id] => format!("album_id = {}", number(id)?),
         ["audio", "genres", id, "members"] => format!("genre_id = {}", number(id)?),
+        ["audio", "playlists", id, "members", ..] => format!("playlist_id = {}", number(id)?),
         ["audio", "media", id, "genres"] => {
             format!("_id = (SELECT genre_id FROM files WHERE files._id = {})", number(id)?)
         }
@@ -116,12 +126,12 @@ fn owner_of(uri: &Uri) -> Option<String> {
 
 /// Tables that are always empty here.
 fn is_empty(table: &str) -> bool {
-    ["lists", "thumbnails"].contains(&table)
+    table == "thumbnails"
 }
 
 /// If the rows of a table are files.
 fn has_files(table: &str) -> bool {
-    ["files", "images", "video", "audio", "downloads"].contains(&table)
+    ["files", "images", "video", "audio", "downloads", "playlists"].contains(&table)
 }
 
 /// The condition for a number of `MediaStore.MATCH_*`.
@@ -140,9 +150,12 @@ impl Media {
             let mut base = Connection::open(path)?;
             let mut number =
                 |sql: &str| -> bareapk_sql::Result<i64> { Ok(base.query(sql, &[])?[0][0].to_int()) };
-            if number("PRAGMA user_version")? < schema::LAYOUT {
+            let layout = number("PRAGMA user_version")?;
+            if layout < schema::LAYOUT {
                 if number("SELECT count(*) FROM sqlite_master WHERE name = 'files'")? > 0 {
-                    base.execute(schema::UPGRADE)?;
+                    for (_, change) in schema::UPGRADES.iter().filter(|(to, _)| *to > layout) {
+                        base.execute(change)?;
+                    }
                 }
                 base.execute(&format!("PRAGMA user_version = {}", schema::LAYOUT))?;
             }
@@ -179,7 +192,8 @@ impl Media {
         let mut found = Vec::new();
         env.blocking(|| walk(&os, STORAGE, &mut found));
         let mut known: HashMap<String, (i64, i64, i64)> = HashMap::new();
-        for row in self.sql(env, "SELECT _data, _id, _size, date_modified FROM files", &[])? {
+        let sql = format!("SELECT _data, _id, coalesce(_size, {ABSENT}), date_modified FROM files");
+        for row in self.sql(env, &sql, &[])? {
             let path = row[0].to_text().text().into_owned();
             known.insert(path, (row[1].to_int(), row[2].to_int(), row[3].to_int()));
         }
@@ -196,6 +210,8 @@ impl Media {
             .map(|(file, _, mime)| (file.path.as_str(), schema::media_type(mime), file.changed))
             .collect();
         let facts = env.blocking(|| facts::read_all(&os, &asked));
+        let lists: Vec<String> =
+            asked.iter().filter(|a| a.1 == schema::LIST).map(|(path, ..)| (*path).to_owned()).collect();
         // One write to the disk for all of them.
         let many = news.len() > 1;
         if many {
@@ -212,9 +228,12 @@ impl Media {
             self.sql(env, "COMMIT", &[])?;
         }
         done?;
-        for (id, ..) in known.into_values() {
+        for (id, ..) in known.into_values().filter(|(_, size, _)| *size != ABSENT) {
             self.sql(env, "DELETE FROM files WHERE _id = ?", &[Value::Int(id)])?;
         }
+        // All songs have their rows now.
+        lists.iter().try_for_each(|path| self.read_list(env, path))?;
+        self.sql(env, "DELETE FROM members WHERE playlist_id NOT IN (SELECT _id FROM files)", &[])?;
         *self.compared.lock() = Some(Instant::now());
         Ok(())
     }
@@ -370,7 +389,8 @@ impl Media {
         }
         let sql = format!("UPDATE files SET generation_modified = {} WHERE _id = ?", schema::NEXT);
         self.sql(env, &sql, &[Value::Int(id)])?;
-        if values.iter().any(|(n, _)| ["album", "artist", "relative_path"].contains(&n.as_str())) {
+        const NUMBERED: [&str; 5] = ["album", "album_artist", "artist", "genre", "relative_path"];
+        if values.iter().any(|(n, _)| NUMBERED.contains(&n.as_str())) {
             self.number_names(env, id)
         } else {
             Ok(())
@@ -440,6 +460,7 @@ impl Provider for Media {
                 "images" => "image",
                 "video" => "video",
                 "audio" => "audio",
+                "playlists" => "playlist",
                 _ => return Ok(None),
             };
             return Ok(Some(format!("vnd.android.cursor.dir/{kind}")));
@@ -574,6 +595,15 @@ mod tests {
             ["files", "images", "audio", "video", "albums", "artists"].map(|t| count(&mut base, t)),
             [3, 1, 2, 0, 1, 1]
         );
+        base.execute(
+            "INSERT INTO files (_id, _data, media_type, title) VALUES (9, '/l.m3u', 4, 'l');
+             INSERT INTO members (playlist_id, audio_id, play_order) VALUES (9, 2, 1), (9, 1, 2)",
+        )
+        .unwrap();
+        let sql = "SELECT playlists.name, playlist_members.title FROM playlists, playlist_members ORDER BY play_order";
+        let text = |row: &[Value]| row.iter().map(|v| v.to_text().text().into_owned()).collect::<Vec<_>>();
+        let rows: Vec<_> = base.query(sql, &[]).unwrap().iter().map(|row| text(row)).collect();
+        assert_eq!(rows, [["l", "b"], ["l", "a"]]);
         for column in schema::WRITABLE {
             base.query(&format!("SELECT {column} FROM files"), &[]).unwrap();
         }
