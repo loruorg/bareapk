@@ -10,6 +10,9 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.pm.PackageManager;
+import android.content.pm.verify.domain.DomainVerificationManager;
+import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -53,6 +56,8 @@ public class Screens extends Activity {
                     + written(() -> Settings.Secure.putInt(getContentResolver(), "own_value", 1)) + ", system "
                     + written(() -> Settings.System.putInt(getContentResolver(), name[0], 9)));
         }
+        links(getPackageName());
+        links("com.example.nobody");
     }
 
     // An app without the permission for settings may only read them.
@@ -62,6 +67,17 @@ public class Screens extends Activity {
             return "written";
         } catch (SecurityException e) {
             return "refused";
+        }
+    }
+
+    /** The web addresses that an app wants to open. */
+    private void links(String name) {
+        try {
+            DomainVerificationUserState links =
+                    getSystemService(DomainVerificationManager.class).getDomainVerificationUserState(name);
+            log("links " + links.isLinkHandlingAllowed() + " " + links.getHostToStateMap());
+        } catch (PackageManager.NameNotFoundException e) {
+            log("no links of " + e.getMessage());
         }
     }
 

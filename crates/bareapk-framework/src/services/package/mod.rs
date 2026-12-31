@@ -2,6 +2,7 @@
 //!
 //! The device has the platform, called `android`, the app of the session, and what tools installed beside it.
 
+pub(crate) mod domains;
 pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
