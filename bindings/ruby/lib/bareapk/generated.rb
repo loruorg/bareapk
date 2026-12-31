@@ -291,6 +291,13 @@ module BareAPK
       act("resume")
       nil
     end
+
+    # Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.
+    # @param activation_token [String] XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
+    def show_window(activation_token: nil)
+      act("show_window", activation_token: activation_token)
+      nil
+    end
   end
 
   # One method for each thing that needs no app.

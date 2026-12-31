@@ -12,7 +12,7 @@ use std::{
 
 use bareapk_control::{
     Channel, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameBuffer, FrameView,
-    FromController, FromSession, Receiver, Reply, Request, Sender, SessionOptions,
+    FromController, FromSession, Payload, Receiver, Reply, Request, Sender, SessionOptions,
 };
 
 use crate::window;
@@ -34,6 +34,14 @@ impl<W: Write> ToController<W> {
     /// A controller that is gone also closes our input, which ends the session. So a failed write needs no action.
     fn send(&self, message: &FromSession, payload: &[u8]) {
         let _ = self.sender.lock().unwrap_or_else(PoisonError::into_inner).send(message, payload);
+    }
+
+    fn answer(&self, id: u64, answer: Result<(Reply, Payload), Failure>) {
+        let (body, payload) = match answer {
+            Ok((reply, payload)) => (Ok(reply), payload),
+            Err(failure) => (Err(failure), Vec::new()),
+        };
+        self.send(&FromSession::Answer { id, body }, &payload);
     }
 }
 
@@ -136,7 +144,7 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
         opened: Opened,
     ) -> Result<(), Failure> {
         let Self { mut receiver, controller, ended } = self;
-        let engine = start(options, host)?;
+        let engine = start(options, Arc::clone(&host))?;
         if let Err(failure) = opened(&engine) {
             let _ = engine.handle(Request::Stop);
             return Err(failure);
@@ -147,7 +155,7 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
         let end = controller.end.clone();
         // The input can stay open after the app has ended, so another thread waits for it.
         thread::spawn(move || {
-            let _ = end.send(obey(&mut receiver, &orders, &answers).map_err(lost));
+            let _ = end.send(obey(&mut receiver, &orders, &host, &answers).map_err(lost));
         });
         // This thread has started the app and only waits from now on.
         bareapk_mem::empty_thread_cache();
@@ -165,7 +173,8 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
 fn obey<R: Read, W: Write + Send + 'static>(
     receiver: &mut Receiver<R>,
     engine: &Arc<dyn Engine>,
-    host: &Arc<ToController<W>>,
+    host: &Arc<dyn EngineHost>,
+    controller: &Arc<ToController<W>>,
 ) -> std::io::Result<()> {
     while let Some((message, _)) = receiver.receive()? {
         let FromController::Ask { id, body } = message else { continue };
@@ -180,8 +189,16 @@ fn obey<R: Read, W: Write + Send + 'static>(
                 | Request::Scroll { .. }
                 | Request::CapturedMouse { .. }
         );
-        let (engine, host) = (Arc::clone(engine), Arc::clone(host));
-        let work = move || answer(&*engine, &*host, id, body);
+        let (engine, host, controller) = (Arc::clone(engine), Arc::clone(host), Arc::clone(controller));
+        let work = move || {
+            let answer = match body {
+                Request::ShowWindow { activation_token } => {
+                    host.show_window(activation_token).map(|()| (Reply::Done, Vec::new()))
+                }
+                body => engine.handle(body),
+            };
+            controller.answer(id, answer);
+        };
         if ordered {
             work();
         } else {
@@ -189,14 +206,6 @@ fn obey<R: Read, W: Write + Send + 'static>(
         }
     }
     Ok(())
-}
-
-fn answer<W: Write>(engine: &dyn Engine, host: &ToController<W>, id: u64, body: Request) {
-    let (body, payload) = match engine.handle(body) {
-        Ok((reply, payload)) => (Ok::<Reply, Failure>(reply), payload),
-        Err(failure) => (Err(failure), Vec::new()),
-    };
-    host.send(&FromSession::Answer { id, body }, &payload);
 }
 
 /// The engine that runs in this process, for whoever hears its events.

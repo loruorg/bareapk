@@ -281,6 +281,13 @@ class Actions:
         """Continues a paused app."""
         self._act("resume", {})
 
+    def show_window(self, *, activation_token: Optional[str] = None) -> None:
+        """Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.
+
+        ``activation_token``: XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
+        """
+        self._act("show_window", {"activation_token": activation_token})
+
 
 class Methods:
     def _ask(self, method: str, arguments: Mapping[str, Any], on_event: Optional[OnEvent] = None) -> Any:

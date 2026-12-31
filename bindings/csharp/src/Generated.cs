@@ -313,6 +313,11 @@ public sealed partial class App
     /// <summary>Continues a paused app.</summary>
     public Task ResumeAsync(CancellationToken cancellation = default) =>
         ActAsync("resume", new Dictionary<string, object?> { }, cancellation);
+
+    /// <summary>Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.</summary>
+    /// <param name="activationToken">XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.</param>
+    public Task ShowWindowAsync(string? activationToken = null, CancellationToken cancellation = default) =>
+        ActAsync("show_window", new Dictionary<string, object?> { ["activation_token"] = activationToken }, cancellation);
 }
 
 public sealed partial class Runtime

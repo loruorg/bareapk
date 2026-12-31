@@ -330,6 +330,14 @@ export abstract class Actions {
   resume(): Promise<void> {
     return this.act("resume", {});
   }
+
+  /** Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front. */
+  showWindow(options: {
+    /** XDG activation token of the window that the user works with. Wayland needs it, the other systems do not. */
+    activationToken?: string;
+  } = {}): Promise<void> {
+    return this.act("show_window", { ...options });
+  }
 }
 
 /** One method for each thing that needs no app. */

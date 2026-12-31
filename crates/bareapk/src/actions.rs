@@ -126,6 +126,13 @@ struct Nothing {}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ShowWindow {
+    /// XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
+    activation_token: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Icon {
     /// Width and height in pixels, at most 1024.
     #[serde(default = "icon_size")]
@@ -698,6 +705,14 @@ const ACTIONS: &[Action] = &[
         app.pause()
     )),
     action!("resume", false, "Continues a paused app.", Nothing, |app, Nothing {}| done(app.resume())),
+    action!(
+        "show_window",
+        false,
+        "Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, \
+            and where the system keeps another window in front.",
+        ShowWindow,
+        |app, input| done(app.show_window(input.activation_token))
+    ),
 ];
 
 #[cfg(test)]
@@ -712,7 +727,7 @@ mod tests {
             press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
             set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
             shortcuts open_shortcut answer_install \
-            logs shell pause resume";
+            logs shell pause resume show_window";
         assert_eq!(names, expected.split_whitespace().collect::<Vec<_>>());
     }
 
