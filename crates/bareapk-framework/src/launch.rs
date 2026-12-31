@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::JoinHandle;
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
@@ -209,6 +210,8 @@ pub(crate) fn start(
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
     bareapk_vm::bring_program_ahead(&app_images(&options.profile));
+    // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
+    let natives = std::thread::Builder::new().name("natives".into()).spawn(registry).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
     bareapk_mem::keep_unpacked_files_in(options.profile.join("app").join("unpacked"));
@@ -235,7 +238,7 @@ pub(crate) fn start(
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
-    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, settings, &tell))
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, natives, settings, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
     let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm, keeper })
@@ -247,6 +250,7 @@ type Ready = (Arc<Vm>, Option<Keeper>);
 fn main_thread(
     session: &Arc<Session>,
     os: Arc<Os>,
+    natives: Option<JoinHandle<Registry>>,
     settings: Settings,
     tell: &SyncSender<Result<Ready, Failure>>,
 ) {
@@ -259,7 +263,9 @@ fn main_thread(
     options.app_images = Some(app_images(&session.options.profile));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
-    let env = match Vm::start(options, registry()) {
+    // Without the thread the work is done here.
+    let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(registry);
+    let env = match Vm::start(options, natives) {
         Ok(env) => env,
         Err(error) => {
             // The caller waits for this answer, so it is there.
