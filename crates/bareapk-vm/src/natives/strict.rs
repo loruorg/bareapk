@@ -456,7 +456,8 @@ mod tests {
         );
         assert!(pow(1.0, f64::NAN).is_nan() && pow(-1.0, f64::INFINITY).is_nan() && pow(2.0, 3.0) == 8.0);
         let steep = [atan2(1e200, -1e-200), atan2(-1e200, -1e-200), atan2(1e200, 1e-200), atan2(1.0, -1.0)];
-        let want = [0x3ff9_21fb_5444_2d19, 0xbff9_21fb_5444_2d19, 0x3ff9_21fb_5444_2d18, 0x4002_d97c_7f33_21d2];
+        let want =
+            [0x3ff9_21fb_5444_2d19, 0xbff9_21fb_5444_2d19, 0x3ff9_21fb_5444_2d18, 0x4002_d97c_7f33_21d2];
         assert_eq!(steep.map(f64::to_bits), want);
         // The first value is not 5e200, and the JVM gives the same.
         assert_eq!((hypot(3e200, 4e200), hypot(3e-200, 4e-200)), (4.999_999_999_999_999_5e200, 5e-200));

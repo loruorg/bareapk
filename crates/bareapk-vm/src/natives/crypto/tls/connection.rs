@@ -249,7 +249,8 @@ impl Ssl {
             .with_client_cert_resolver(self.context.client_certificates.clone());
         config.alpn_protocols = s.protocols.clone();
         let has_tickets = s.options & NO_TICKET == 0;
-        let old = if has_tickets { Tls12Resumption::SessionIdOrTickets } else { Tls12Resumption::SessionIdOnly };
+        let old =
+            if has_tickets { Tls12Resumption::SessionIdOrTickets } else { Tls12Resumption::SessionIdOnly };
         config.resumption = Resumption::store(self.tickets.clone()).tls12_resumption(old);
         if let Some(old) = &s.session {
             *lock(&self.tickets.old) = old.ticket();

@@ -491,15 +491,7 @@ macro_rules! gcm {
 
 impl Sealed {
     /// `tag` is the length of the proof behind the sealed bytes.
-    fn run(
-        self,
-        key: &[u8],
-        tag: i32,
-        nonce: &[u8],
-        msg: &[u8],
-        aad: &[u8],
-        seal: bool,
-    ) -> Option<Vec<u8>> {
+    fn run(self, key: &[u8], tag: i32, nonce: &[u8], msg: &[u8], aad: &[u8], seal: bool) -> Option<Vec<u8>> {
         match self {
             Sealed::Gcm128 => gcm!(aes::Aes128, tag, key, nonce, msg, aad, seal),
             Sealed::Gcm256 => gcm!(aes::Aes256, tag, key, nonce, msg, aad, seal),

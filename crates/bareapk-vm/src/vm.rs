@@ -581,8 +581,10 @@ impl Vm {
         }
         let vm = Arc::downgrade(self);
         let build = move || {
-            if let Some(vm) = vm.upgrade()
-                && let Some(path) = vm.boot_loader().path.get()
+            let Some(vm) = vm.upgrade() else { return };
+            // The runtime does not fall asleep while somebody has this lock, so it does not take the new memory away.
+            let _turn = vm.gc_turn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(path) = vm.boot_loader().path.get()
                 && let Err(e) = path.build_index(&vm.space)
             {
                 eprintln!("no memory for the names of the platform's classes: {e}");
