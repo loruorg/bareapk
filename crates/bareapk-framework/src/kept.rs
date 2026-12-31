@@ -2,23 +2,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-
-/// The run of the app before this one can be in the same process, and its files on their way to the disk. After this time the
-/// older ones are good enough.
-const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The bytes of a file. One that cannot be read has none.
 ///
 /// The caller must not hold a lock that threads of the app wait for, see [`outside`](bareapk_vm::outside).
 pub(crate) fn bytes(file: &Path) -> Vec<u8> {
-    bareapk_vm::outside(|| {
-        bareapk_os::wait_for_saves(PATIENCE);
-        std::fs::read(file).unwrap_or_default()
-    })
+    // The run of the app before this one can be in the same process, and its files on their way to the disk.
+    if let Some(text) = bareapk_os::on_its_way(file) {
+        return text.to_vec();
+    }
+    bareapk_vm::outside(|| std::fs::read(file).unwrap_or_default())
 }
 
 /// What a file has. One that is missing or damaged has the content of a new device. For locks, the same as for [`bytes`].
@@ -77,6 +73,8 @@ mod tests {
         for n in 0..9 {
             write(&file, &[format!("name {n}")]);
         }
+        assert_eq!(read::<Vec<String>>(&file), ["name 8"]);
+        bareapk_os::wait_for_saves(std::time::Duration::from_secs(20));
         assert_eq!(read::<Vec<String>>(&file), ["name 8"]);
         std::fs::write(&file, "[\"cut").unwrap();
         assert_eq!(read::<Vec<String>>(&file), Vec::<String>::new());
