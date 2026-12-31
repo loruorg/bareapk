@@ -11,6 +11,7 @@ pub(crate) mod lookup;
 pub(crate) mod mirror;
 pub(crate) mod parts;
 pub(crate) mod resolve;
+pub(crate) mod rest;
 pub(crate) mod synth;
 pub(crate) mod unpacked;
 
