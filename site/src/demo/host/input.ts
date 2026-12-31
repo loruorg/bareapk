@@ -1,5 +1,6 @@
 /** What a person does with the canvas, as requests to the app. */
 
+import { Field } from "./field.ts";
 import { keyCode, keyText, metaState } from "./keys.ts";
 
 export type Send = (request: Record<string, unknown>) => void;
@@ -14,7 +15,9 @@ export interface Size {
 }
 
 /** Listens until the signal comes. `size` gives the pixels of the last picture. */
-export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, signal: AbortSignal): void {
+export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, signal: AbortSignal): Field {
+  const field = new Field(canvas, send, signal);
+  const isOurs = (element: EventTarget | null) => element === canvas || element === field.element;
   /** Numbers of the fingers that are down, as Android counts them from 0. */
   const fingers = new Map<number, number>();
   const on = <K extends keyof HTMLElementEventMap>(name: K, act: (event: HTMLElementEventMap[K]) => void) =>
@@ -48,7 +51,7 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
     if (event.button !== 0 || fingers.has(event.pointerId)) return;
     // The browser would select text of the page or give the focus to something else.
     event.preventDefault();
-    canvas.focus({ preventScroll: true });
+    field.focus();
     canvas.setPointerCapture(event.pointerId);
     const id = free();
     fingers.set(event.pointerId, id);
@@ -62,7 +65,14 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
       send({ request: "hover", at: at(event) });
     }
   });
-  on("pointerup", (event) => release(event, "up"));
+  on("pointerup", (event) => {
+    release(event, "up");
+    // Some phones open their keyboard only while a finger is at work, so a second tap on the field asks for it once more.
+    if (event.pointerType === "touch" && field.has(...at(event))) {
+      field.element.blur();
+      field.focus();
+    }
+  });
   on("pointercancel", (event) => release(event, "cancel"));
   on("pointerleave", (event) => {
     if (event.pointerType === "mouse" && !fingers.has(event.pointerId)) send({ request: "hover", at: null });
@@ -71,7 +81,7 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
 
   on("wheel", (event) => {
     // A person who scrolls the page must not get caught by the app on the way.
-    if (event.ctrlKey || document.activeElement !== canvas) return;
+    if (event.ctrlKey || !isOurs(document.activeElement)) return;
     event.preventDefault();
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? STEP : LINES;
     const [x, y] = at(event);
@@ -82,13 +92,22 @@ export function listen(canvas: HTMLCanvasElement, size: () => Size, send: Send, 
     // Tab leaves the canvas, and commands belong to the browser.
     if (event.key === "Tab" || event.metaKey || event.isComposing) return;
     const code = keyCode(event);
-    const text = down ? keyText(event) : null;
+    const written = keyText(event);
+    // The field gets the text itself, perhaps through an input method.
+    if (event.target === field.element && written !== null) return;
+    const text = down ? written : null;
     if (code === 0 && text === null) return;
     event.preventDefault();
     send({ request: "keyboard", down, code, meta: metaState(event), text });
   };
-  on("keydown", (event) => key(event, true));
-  on("keyup", (event) => key(event, false));
-  on("focus", () => send({ request: "focus", focused: true }));
-  on("blur", () => send({ request: "focus", focused: false }));
+  const focus = (event: FocusEvent, focused: boolean) => {
+    if (!isOurs(event.relatedTarget)) send({ request: "focus", focused });
+  };
+  for (const element of [canvas, field.element] as HTMLElement[]) {
+    element.addEventListener("keydown", (event) => key(event, true), { signal });
+    element.addEventListener("keyup", (event) => key(event, false), { signal });
+    element.addEventListener("focus", (event) => focus(event, true), { signal });
+    element.addEventListener("blur", (event) => focus(event, false), { signal });
+  }
+  return field;
 }
