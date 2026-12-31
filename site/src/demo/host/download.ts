@@ -15,11 +15,17 @@ export interface Part {
   readonly later?: boolean;
 }
 
+/** An app as its makers have released it. */
+export interface AppPart extends Part {
+  /** The text of its license, beside it. */
+  readonly license?: string;
+}
+
 export interface Parts {
   readonly program: Part & { readonly memory: { readonly initial: number; readonly maximum: number } };
   readonly files: readonly Part[];
-  /** Apps that the page offers. Each one is the file as its makers have released it. */
-  readonly apps: readonly Part[];
+  /** Apps that the page offers. */
+  readonly apps: readonly AppPart[];
 }
 
 export interface Loaded {

@@ -3,13 +3,17 @@
  *
  *   node scripts/demo-files.ts --program bareapk.wasm --file /image=FOLDER [--later PATTERN]... --app APK... --out FOLDER
  *
+ * `--start /image` lets the program make the start image of that platform folder first. The image fits only this program.
  * `--later '/image/*.parts/*'` marks files that a browser loads only when the program asks for them.
+ * `--app some.apk,LICENSE` puts the license of an app beside it.
  * The files go to `--out`, and the list to `src/demo/parts.json`. The names never repeat with other bytes, so a server may tell
  * browsers to keep them for ever. All files except the apps are Brotli, so the server must send `Content-Encoding: br` for them.
  */
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { brotliCompressSync, constants } from "node:zlib";
@@ -20,6 +24,7 @@ const { values } = parseArgs({
   options: {
     program: { type: "string" },
     file: { type: "string", multiple: true, default: [] },
+    start: { type: "string" },
     later: { type: "string", multiple: true, default: [] },
     app: { type: "string", multiple: true, default: [] },
     out: { type: "string" },
@@ -67,17 +72,39 @@ function filesOf(pair: string): [string, string][] {
     .map((file) => [`${name}/${relative(path, file).split(sep).join("/")}`, file]);
 }
 
+/** Runs the program in Node to make its start image, and gives the files of it. */
+function startImage(platform: string, folder: string): [string, string][] {
+  const host = new URL("../src/demo/host/node/run.ts", import.meta.url).pathname;
+  const files = values.file.flatMap((pair) => ["--file", pair]);
+  const { status, stderr } = spawnSync(
+    process.execPath,
+    [host, ...files, "--out", folder, resolve(program as string), "image", platform],
+    { encoding: "utf8", maxBuffer: 1 << 28 },
+  );
+  if (status !== 0) throw new Error(`the program makes no start image: ${stderr.slice(-2000)}`);
+  const made = filesOf(`${platform}=${join(folder, platform)}`);
+  if (made.length === 0) throw new Error("the program has written no start image");
+  return made;
+}
+
 const isLater = (name: string) => values.later.some((pattern) => matchesGlob(name, pattern));
 const bytes = readFileSync(program);
+const made = mkdtempSync(join(tmpdir(), "bareapk-start-"));
+const image = values.start ? startImage(values.start.replace(/\/$/, ""), made) : [];
 const list: Parts = {
   program: { name: "program", ...put("bareapk.wasm", bytes, true), memory: memoryLimits(bytes) },
-  files: values.file.flatMap(filesOf).map(([name, path]) => ({
+  files: [...values.file.flatMap(filesOf), ...image].map(([name, path]) => ({
     name,
     ...put(name, readFileSync(path), true),
     ...(isLater(name) ? { later: true } : {}),
   })),
-  apps: values.app.map((path) => ({ name: basename(path), ...put(path, readFileSync(path), false) })),
+  apps: values.app.map((pair) => {
+    const [path = "", license] = pair.split(",");
+    const text = license ? { license: put(`${basename(path)}.txt`, readFileSync(license), false).url } : {};
+    return { name: basename(path), ...put(path, readFileSync(path), false), ...text };
+  }),
 };
+rmSync(made, { recursive: true });
 writeFileSync(values.list, `${JSON.stringify(list, null, 2)}\n`);
 
 const megabytes = (parts: readonly Part[], what: "size" | "wire") =>
