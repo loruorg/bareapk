@@ -53,14 +53,27 @@ pub fn expand(lines: &[Line], live: &[u8]) -> Items {
         compared: usize::MAX,
         copies: Copies::default(),
     };
+    let mut chosen = 0;
     for (i, (l, live)) in lines.iter().zip(live).enumerate() {
         (e.line, e.live) = (*l, *live);
-        // Several instructions with the same condition need one jump over all of them. For one, a choice is cheaper.
-        let same = |k: usize| lines.get(k).is_some_and(|o| o.cond == l.cond);
-        let is_alone = !same(i.wrapping_sub(1)) && !same(i + 1);
-        if l.cond >= 14 || !is_alone || !e.choose(l.op) {
-            e.one();
+        if i < chosen {
+            continue;
         }
+        // Several instructions with the same condition need one jump over all of them. For one or two, a choice is cheaper,
+        // because nobody can guess such a jump wrongly.
+        let same = |k: usize| lines.get(k).is_some_and(|o| o.cond == l.cond);
+        if l.cond < 14 && !same(i.wrapping_sub(1)) {
+            let done = match lines.get(i + 1).filter(|_| same(i + 1)) {
+                None if e.choose(l.op) => 1,
+                Some(next) if !same(i + 2) && e.choose_two(l, next) => 2,
+                _ => 0,
+            };
+            if done != 0 {
+                chosen = i + done;
+                continue;
+            }
+        }
+        e.one();
     }
     if let Some(l) = lines.last()
         && (!l.op.ends_block() || l.cond < 14 || matches!(l.op, Op::BranchZero { .. }))
@@ -113,29 +126,61 @@ impl Expand {
         }
     }
 
+    /// The target of an operation whose result can be taken or not. `None` when it does more than that.
+    fn choice(op: Op) -> Option<u8> {
+        match op {
+            Op::Const { rd, .. } if rd != 15 => Some(rd),
+            Op::Data { op: Alu::Mov, s: false, rd, b: Operand::Imm(..), .. } if rd != 15 => Some(rd),
+            Op::Data { op, s: false, rd, .. } if rd != 15 && !op.is_compare() => Some(rd),
+            _ => None,
+        }
+    }
+
+    /// True when such an operation reads a register.
+    fn needs(op: Op, r: u8) -> bool {
+        let Op::Data { op, rn, b, .. } = op else { return false };
+        !matches!(op, Alu::Mov | Alu::Mvn) && rn == r
+            || match b {
+                Operand::Imm(..) => false,
+                Operand::Reg { rm, .. } | Operand::Rrx(rm) => rm == r,
+                Operand::ByReg { rm, rs, .. } => rm == r || rs == r,
+            }
+    }
+
+    /// Computes such a result, and returns its register, which is `free` or one of the guest.
+    fn compute(&mut self, op: Op, free: u8) -> u8 {
+        match op {
+            Op::Const { v, .. } | Op::Data { op: Alu::Mov, b: Operand::Imm(v, _), .. } => {
+                self.constant(free, v)
+            }
+            Op::Data { op: Alu::Mov, b: Operand::Reg { rm, amount: 0, .. }, .. } if rm != 15 => return rm,
+            Op::Data { op, rn, b, .. } => self.data(op, false, free, rn, b),
+            _ => {}
+        }
+        free
+    }
+
     /// An operation with a condition as one without, whose result is then taken or not. False when it does more than that.
     fn choose(&mut self, op: Op) -> bool {
-        let cond = self.line.cond;
-        let (rd, from) = match op {
-            Op::Const { rd, v } | Op::Data { op: Alu::Mov, s: false, rd, b: Operand::Imm(v, _), .. } => {
-                if rd == 15 {
-                    return false;
-                }
-                self.constant(T[3], v);
-                (rd, T[3])
-            }
-            Op::Data { op: Alu::Mov, s: false, rd, b: Operand::Reg { rm, amount: 0, .. }, .. }
-                if rd != 15 && rm != 15 =>
-            {
-                (rd, rm)
-            }
-            Op::Data { op, s: false, rd, rn, b } if rd != 15 && !op.is_compare() => {
-                self.data(op, false, T[3], rn, b);
-                (rd, T[3])
-            }
-            _ => return false,
-        };
-        self.put(csel(rd, from, rd, cond));
+        let Some(rd) = Self::choice(op) else { return false };
+        let from = self.compute(op, T[3]);
+        self.put(csel(rd, from, rd, self.line.cond));
+        true
+    }
+
+    /// The same for two with one condition. The second one must not need the first one, and none may read the flags, so that
+    /// both can be computed before the comparison.
+    fn choose_two(&mut self, first: &Line, second: &Line) -> bool {
+        let (Some(a), Some(b)) = (Self::choice(first.op), Self::choice(second.op)) else { return false };
+        let reads_flags = [first, second].iter().any(|l| l.op.flags().0 != 0);
+        if a == b || Self::needs(second.op, a) || reads_flags {
+            return false;
+        }
+        let from_first = self.compute(first.op, T[2]);
+        self.line = *second;
+        let from_second = self.compute(second.op, T[3]);
+        self.put(csel(a, from_first, a, first.cond));
+        self.put(csel(b, from_second, b, second.cond));
         true
     }
 
