@@ -450,12 +450,23 @@ const STEPS: &[Step] = &[
     },
 ];
 
+/// Deletes a folder at the end, also when a test fails.
+struct Deleted(PathBuf);
+
+impl Drop for Deleted {
+    fn drop(&mut self) {
+        // A folder that stays is no reason for a panic in a test that fails already.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
 #[test]
 fn start_image() {
     let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
     let Some(image) = check("without a start image", &mode) else { return };
     let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
+    let _deleted = Deleted(folder.clone());
     let list = mode.used.take().unwrap().into_inner().unwrap().concat();
     let images = StartImages { folder: folder.clone(), target: String::new() };
     let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
@@ -474,7 +485,6 @@ fn start_image() {
     check("start image, image of the programs, compiler and short sleeps", &mode);
     mode = Mode { jit: Some(Jit::random(std::process::id())), is_drowsy: false, is_harried: true, ..mode };
     check("start image and collections all the time", &mode);
-    std::fs::remove_dir_all(&folder).unwrap();
     assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
 }
 
