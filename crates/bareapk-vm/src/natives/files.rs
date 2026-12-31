@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use bareapk_os::{Os, abi::*};
+use bareapk_os::{Errno, Os, abi::*};
 
 use crate::object::Ref;
 use crate::{Env, Registry, Thrown};
@@ -112,8 +112,11 @@ pub(super) fn register(reg: &mut Registry) {
                     return Ok((s.size - os.lseek(number, 0, SEEK_CUR)? as i64).max(0));
                 }
                 let mut data = [0; 4];
-                os.ioctl(number, FIONREAD, 0, &mut data)?;
-                Ok(i32::from_le_bytes(data).into())
+                match os.ioctl(number, FIONREAD, 0, &mut data) {
+                    // Files that the system writes when somebody reads them do not know their length.
+                    Err(Errno::ENOTTY | Errno::EINVAL) => Ok(0),
+                    done => done.map(|_| i32::from_le_bytes(data).into()),
+                }
             };
             env.blocking(left).map(|n| n.min(i32::MAX.into()) as i32).map_err(|e| env.throw_io(e.message()))
         })

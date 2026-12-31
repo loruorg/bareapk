@@ -48,6 +48,10 @@ public class Builders {
         }
         StringBuffer f = new StringBuffer("buffer");
         System.out.println(f.append(1).append('é').append("日本").append(-5L).append(true) + " " + f.capacity());
+        StringBuilder wide = new StringBuilder("text ").append("Привет 日本 ").appendCodePoint(0x1f600).append(" end");
+        for (int i = 0; i < wide.length(); i += 3) {
+            System.out.println(wide.substring(i) + "|" + wide.substring(i, i + 2) + "|" + wide.subSequence(0, i) + "|" + wide.indexOf("日", i));
+        }
         Random r = new Random(5);
         long all = 0;
         for (int i = 0; i < 4000; i++) {

@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::ARENA;
+use super::{ARENA, release};
 
 /// How many pieces of code memory it has. More of them lie where the system wants.
 const ARENAS: usize = 8;
@@ -41,11 +41,23 @@ impl CodeRange {
         open(p, ARENA).then_some(p)
     }
 
+    /// True for the start of one of its pieces.
+    pub fn contains(&self, p: *mut u8) -> bool {
+        p.addr().wrapping_sub(self.base.addr()) < SIZE
+    }
+
     /// Addresses for `len` bytes of a file, which are not open yet.
     pub fn file(&self, len: usize) -> Option<*mut u8> {
         let len = len.next_multiple_of(UNIT);
         let start = self.files.fetch_add(len, Ordering::Relaxed);
         (start + len <= FILES).then(|| self.base.wrapping_add(ARENAS * ARENA + start))
+    }
+}
+
+impl Drop for CodeRange {
+    fn drop(&mut self) {
+        // SAFETY: the range is one mapping, and the code that it belongs to is gone. Files in it were mapped over it.
+        unsafe { release(self.base, SIZE) };
     }
 }
 

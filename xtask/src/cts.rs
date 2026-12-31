@@ -72,11 +72,20 @@ fn test(folder: &Path, jobs: usize, only: &str) -> Result<()> {
         let start = |arguments: &[&str]| {
             let mut command = Command::new(&program);
             // Some tests connect to public servers, and a suite that runs often must not.
-            command.arg("--offline").arg("--image").arg(&image).arg("-Djava.io.tmpdir=/tmp");
+            command
+                .arg("--offline")
+                .arg("--image")
+                .arg(&image)
+                .args(["-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp"]);
             command.arg(path.join(if cfg!(windows) { ";" } else { ":" })).arg("CoreTests").args(arguments);
             command
         };
-        let (list, _) = finish(start(&["list", &path[1]]))?;
+        // The program puts the folder of each file of the path there.
+        let inside = format!("/data/app/1/{name}.apk");
+        let (list, broken) = finish(start(&["list", &inside]))?;
+        if let Some(why) = broken {
+            return Err(format!("{name}: no list of its classes: {why}").into());
+        }
         let all: Vec<&str> = list.lines().filter(|l| !l.contains(' ') && l.contains(only)).collect();
         let known = known_failures(module)?;
         let next = AtomicUsize::new(0);

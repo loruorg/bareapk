@@ -40,6 +40,7 @@ pub use class::synth::{ClassSpec, Dispatch, Invocation};
 pub use class::{Class, Field, Method};
 pub use env::{Env, RefVec};
 pub use exception::Thrown;
+pub use image::pages::bring_program_ahead;
 pub use interp::call::NativeLinker;
 pub use jni::Locals;
 pub use kind::{Kind, This};
