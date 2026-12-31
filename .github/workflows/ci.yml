@@ -81,6 +81,7 @@ jobs:
           - { target: riscv64gc-unknown-linux-gnu, packages: --workspace --exclude xtask }
           - { target: loongarch64-unknown-linux-gnu, packages: --workspace --exclude xtask }
           - { target: wasm32-unknown-unknown, packages: -p bareapk-dex -p bareapk-apk -p bareapk-image -p bareapk-gfx -p bareapk-media }
+          - { target: wasm32-wasip1-threads, packages: -p bareapk-wasm }
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
