@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+mod sweep;
+
+pub(crate) use sweep::Rubbish;
+
 use super::cards::Cards;
 use super::idle::Activity;
 use super::space::{
@@ -42,6 +46,10 @@ pub enum BlockState {
     Immortal,
     /// No free lines, and nothing new.
     Full,
+    /// A collection has looked at its objects, and [`Heap::sweep`] has not looked at the block. It can have new objects.
+    New,
+    /// The same without new objects.
+    Old,
 }
 
 /// One bit for each 8 bytes of the heap.
@@ -157,16 +165,31 @@ impl Large {
         self.free_by_size.insert((len, start));
     }
 
+    /// The object gets the end of the free part. The part for large objects grows down, so what is left at its edge becomes one
+    /// piece with the next memory. At the start, each object of a little more than 1 MB would waste as much again.
     fn take(&mut self, len: u32) -> Option<u32> {
         let (size, start) = *self.free_by_size.range((len, 0)..).next()?;
         self.free_by_size.remove(&(size, start));
         self.free.remove(&start);
         if size > len {
-            self.free.insert(start + len, size - len);
-            self.free_by_size.insert((size - len, start + len));
+            self.free.insert(start, size - len);
+            self.free_by_size.insert((size - len, start));
         }
-        self.objects.insert(start, len);
-        Some(start)
+        let at = start + size - len;
+        self.objects.insert(at, len);
+        Some(at)
+    }
+
+    /// Gives up a chunk that starts at `from`. False if it is not free.
+    fn give_back(&mut self, from: u32) -> bool {
+        let Some(len) = self.free.get(&from).copied().filter(|len| *len >= CHUNK) else { return false };
+        self.free.remove(&from);
+        self.free_by_size.remove(&(len, from));
+        if len > CHUNK {
+            self.free.insert(from + CHUNK, len - CHUNK);
+            self.free_by_size.insert((len - CHUNK, from + CHUNK));
+        }
+        true
     }
 }
 
@@ -259,6 +282,10 @@ pub struct Heap {
     before: AtomicU64,
     /// Memory outside of the heap that dies with objects, since then.
     native: AtomicUsize,
+    /// All such memory that Java code has told about and that is not free yet.
+    pub(super) registered: AtomicUsize,
+    /// The least memory of this kind since the last collection that looked at all objects: what the app really needs.
+    pub(super) least_native: AtomicUsize,
     /// Bytes that were alive after the last collection.
     live: AtomicUsize,
     /// The same for the last one that looked at all objects.
@@ -327,6 +354,8 @@ impl Heap {
             since: AtomicUsize::new(0),
             before: AtomicU64::new(0),
             native: AtomicUsize::new(0),
+            registered: AtomicUsize::new(0),
+            least_native: AtomicUsize::new(0),
             step: AtomicUsize::new(START_STEP),
             activity: Arc::default(),
             live: AtomicUsize::new(0),
@@ -387,6 +416,8 @@ impl Heap {
             4 => BlockState::Used,
             5 => BlockState::Immortal,
             6 => BlockState::Full,
+            7 => BlockState::New,
+            8 => BlockState::Old,
             _ => BlockState::None,
         }
     }
@@ -426,6 +457,17 @@ impl Heap {
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
     pub fn note_native(&self, bytes: usize) {
         self.native.fetch_add(bytes, Relaxed);
+    }
+
+    /// The same for memory whose end is told with [`free_native`](Self::free_native).
+    pub fn register_native(&self, bytes: usize) {
+        self.note_native(bytes);
+        self.registered.fetch_add(bytes, Relaxed);
+    }
+
+    pub fn free_native(&self, bytes: usize) {
+        let rest = |all: usize| Some(all.saturating_sub(bytes));
+        let _ = self.registered.try_update(Relaxed, Relaxed, rest);
     }
 
     /// Allocates `size` bytes of zeros, a multiple of 8, and marks the start of an object. None at the limit.
@@ -533,16 +575,16 @@ impl Heap {
     }
 
     fn next_block(&self, until: Until) -> Option<u32> {
-        let mut b = self.lock();
-        if let Some(block) = b.holes.pop() {
-            // Half of a block is a fair guess for its holes.
-            self.since.fetch_add(BLOCK as usize / 2, Relaxed);
-            self.activity.note();
-            self.set_state(block, BlockState::Used);
-            return Some(block);
-        }
-        drop(b);
-        self.empty_block(until)
+        // Many blocks with holes have room for megabytes. Without a limit here, the error for a full heap would find the
+        // heap so far over its size that the reserve does not help.
+        let is_over = until != Until::Reserve && self.used() >= self.max();
+        let hole = if is_over { None } else { self.lock().holes.pop() };
+        let Some(block) = hole else { return self.empty_block(until) };
+        let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
+        self.since.fetch_add((BLOCK - used * LINE) as usize, Relaxed);
+        self.activity.note();
+        self.set_state(block, BlockState::Used);
+        Some(block)
     }
 
     /// A block of zeros.
@@ -569,7 +611,12 @@ impl Heap {
     fn clean_block(&self, b: &mut Blocks) -> Option<u32> {
         if b.clean.is_empty() {
             if b.high - b.low < CHUNK {
-                return None;
+                if !b.large.give_back(b.high) {
+                    return None;
+                }
+                // SAFETY: it was committed for large objects, and none of them uses it. It has their old contents.
+                unsafe { std::ptr::write_bytes(self.space.at(b.high), 0, CHUNK as usize) };
+                b.high += CHUNK;
             }
             self.space.commit(b.low, CHUNK).ok()?;
             b.clean.extend((0..CHUNK / BLOCK).rev().map(|i| b.low + i * BLOCK));
@@ -606,7 +653,8 @@ impl Heap {
                 at
             }
             None => {
-                let grow = len.checked_next_multiple_of(CHUNK)?;
+                let edge = b.large.free.get(&b.high).copied().unwrap_or(0);
+                let grow = (len - edge).checked_next_multiple_of(CHUNK)?;
                 if b.high - b.low < grow {
                     return None;
                 }
@@ -616,11 +664,10 @@ impl Heap {
                 b.large.give(start, grow);
                 let at = b.large.take(len)?;
                 drop(b);
-                // The merged range can go on with pages that were used before.
-                if at < start || at + len > start + grow {
-                    // SAFETY: as above.
-                    unsafe { std::ptr::write_bytes(self.space.at(at), 0, len as usize) };
-                }
+                // The object can go on behind the new memory, in pages that were used before.
+                let used = (start + grow).max(at);
+                // SAFETY: as above.
+                unsafe { std::ptr::write_bytes(self.space.at(used), 0, (at + len - used) as usize) };
                 at
             }
         };
@@ -798,68 +845,6 @@ impl Heap {
         self.used() + self.step.load(Relaxed) > self.max()
     }
 
-    /// Frees each object without a mark. The callers have given up their [`Bump`]s before. `full` tells that old objects can
-    /// be among them.
-    pub fn sweep(&self, full: bool) -> usize {
-        let marks = &self.found().marks;
-        let mut b = self.lock();
-        let b = &mut *b;
-        b.holes.clear();
-        b.free.clear();
-        let mut live = 0;
-        for block in (self.ahead_end..b.low).step_by(BLOCK as usize) {
-            let before = self.state(block);
-            if matches!(before, BlockState::Clean | BlockState::None | BlockState::Immortal) {
-                continue;
-            }
-            let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
-            if full || before == BlockState::Used {
-                for start in (block..block + BLOCK).step_by(512) {
-                    self.starts.word(start).store(marks.word(start).load(Relaxed), Relaxed);
-                }
-            }
-            live += (used * LINE) as usize;
-            let state = match used as usize {
-                0 => BlockState::Free,
-                // Blocks with few free lines cost more to look through than they give.
-                n if n <= LINES - LINES / 8 => BlockState::Holes,
-                _ => BlockState::Full,
-            };
-            match state {
-                BlockState::Free => b.free.push(block),
-                BlockState::Holes => b.holes.push(block),
-                _ => {}
-            }
-            self.set_state(block, state);
-        }
-        // Low addresses are used first, so the end of the heap becomes empty.
-        b.free.reverse();
-        b.holes.reverse();
-        let dead: Vec<(u32, u32)> =
-            b.large.objects.iter().filter(|(at, _)| !marks.get(**at)).map(|(a, l)| (*a, *l)).collect();
-        for (at, len) in dead {
-            self.starts.clear(at);
-            b.large.objects.remove(&at);
-            // Whole pages of the host go back to it.
-            let page = sys::PAGE as u32;
-            let (from, to) = (at.next_multiple_of(page), (at + len) & !(page - 1));
-            if from < to {
-                // SAFETY: the object is dead, and the pages contain nothing else.
-                unsafe { sys::discard(self.space.at(from), (to - from) as usize) };
-            }
-            b.large.give(at, len);
-        }
-        live += b.large.objects.values().map(|len| *len as usize).sum::<usize>();
-        self.live.store(live, Relaxed);
-        if full {
-            self.full_live.store(live, Relaxed);
-        }
-        self.before.fetch_add(self.since.swap(0, Relaxed) as u64, Relaxed);
-        self.native.store(0, Relaxed);
-        self.set_trigger(live);
-        live
-    }
-
     fn set_trigger(&self, live: usize) {
         /// A collection looks at each block once, and this many bytes of them take little of its time.
         const PART: usize = 32;
@@ -892,85 +877,6 @@ impl Heap {
         self.step.store(LEAST_STEP, Relaxed);
         self.set_trigger(self.live.load(Relaxed));
     }
-
-    /// Start and length of the memory between the objects that nobody has taken, in order. Whoever gets it writes zeros first.
-    /// The world stands still, and no collection runs.
-    pub fn dead_parts(&self) -> Vec<(usize, usize)> {
-        let b = self.lock();
-        let mut blocks: Vec<(u32, bool)> = b.holes.iter().map(|block| (*block, false)).collect();
-        blocks.extend(b.free.iter().map(|block| (*block, true)));
-        blocks.sort_unstable();
-        let mut out: Vec<(usize, usize)> = Vec::new();
-        for (block, is_empty) in blocks {
-            let at = self.space.at(block) as usize;
-            if is_empty {
-                out.push((at, BLOCK as usize));
-                continue;
-            }
-            for (i, used) in self.lines_of(block).iter().enumerate() {
-                let (mut free, first) = (!used.load(Relaxed), i * 64);
-                while free != 0 {
-                    let from = free.trailing_zeros() as usize;
-                    let count = (free >> from).trailing_ones() as usize;
-                    let start = at + (first + from) * LINE as usize;
-                    match out.last_mut() {
-                        Some((last, len)) if *last + *len == start => *len += count * LINE as usize,
-                        _ => out.push((start, count * LINE as usize)),
-                    }
-                    free = if from + count == 64 { 0 } else { free & !0 << (from + count) };
-                }
-            }
-        }
-        out
-    }
-
-    /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects. No
-    /// collection runs meanwhile. `bring_back` gets the address of each block that has to be full of zeros afterwards, because
-    /// packed pages would come back as they were.
-    pub fn trim(&self, bring_back: impl Fn(*const u8, usize)) {
-        let mut b = self.lock();
-        let b = &mut *b;
-        for block in b.clean.iter().rev().take(std::mem::take(&mut b.ready)) {
-            // SAFETY: the block is empty.
-            unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
-        }
-        // Threads take blocks out of these lists under the lock, so nobody uses the ones that are in them.
-        b.free.retain(|block| {
-            bring_back(self.space.at(*block), BLOCK as usize);
-            // SAFETY: the block is empty.
-            let zeroed = unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
-            if zeroed {
-                self.set_state(*block, BlockState::Clean);
-                b.clean.push(*block);
-            }
-            !zeroed
-        });
-        let page = sys::page_size() as u32;
-        for block in &b.holes {
-            for (from, to) in free_pages(self.lines_of(*block), page) {
-                // SAFETY: the lines are free, and whoever gets them writes zeros first.
-                unsafe { sys::forget(self.space.at(block + from), (to - from) as usize) };
-            }
-        }
-    }
-}
-
-/// The parts of a block that consist of whole pages without a used line.
-fn free_pages(lines: &[AtomicU64], page: u32) -> Vec<(u32, u32)> {
-    let is_free = |line: u32| lines[line as usize / 64].load(Relaxed) >> (line % 64) & 1 == 0;
-    let mut parts: Vec<(u32, u32)> = Vec::new();
-    for from in (0..BLOCK).step_by(page as usize) {
-        let to = from + page;
-        // Some systems have pages that are larger than a block.
-        if to > BLOCK || !(from / LINE..to / LINE).all(is_free) {
-            continue;
-        }
-        match parts.last_mut() {
-            Some(last) if last.1 == from => last.1 = to,
-            _ => parts.push((from, to)),
-        }
-    }
-    parts
 }
 
 impl Bump {
@@ -983,5 +889,4 @@ impl Bump {
 }
 
 #[cfg(test)]
-#[path = "heap_tests.rs"]
 mod tests;

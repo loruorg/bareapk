@@ -9,6 +9,7 @@ use crate::hash::{self, Map};
 use crate::image::table::{self, Row};
 use crate::mem::handles::Global;
 use crate::mem::space::Space;
+use crate::natives::loaders::Search;
 use crate::{Env, Ref, Thrown};
 
 /// The runtime's side of a `java.lang.ClassLoader`. The boot loader has no Java object.
@@ -246,7 +247,7 @@ impl Env {
         descriptor: &[u8],
     ) -> Result<Option<&'static Class>, Thrown> {
         let object = loader.object(self);
-        if let Some(found) = self.load_from_path(object, descriptor)? {
+        if let Search::Found(found) = self.load_from_path(object, descriptor)? {
             return Ok(Some(loader.note(found)));
         }
         let name = self.new_string(&super::dotted(descriptor))?;
