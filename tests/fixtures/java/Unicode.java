@@ -1,4 +1,5 @@
-import java.nio.charset.StandardCharsets;
+import java.nio.*;
+import java.nio.charset.*;
 import java.util.*;
 import java.util.stream.*;
 
@@ -16,8 +17,26 @@ public class Unicode {
         }
     }
 
+    /** The text for wrong bytes at the end needs more room than there is at first. */
+    static void cut() throws Exception {
+        for (int room = 0; room < 4; room++) {
+            CharsetDecoder d = Charset.forName("UTF-16BE").newDecoder().replaceWith("x").onMalformedInput(CodingErrorAction.REPLACE);
+            ByteBuffer in = ByteBuffer.wrap(new byte[] {0x6d, 0x61, 0x6d});
+            StringBuilder all = new StringBuilder();
+            CharBuffer out = CharBuffer.allocate(room);
+            CoderResult r = d.decode(in, out, true);
+            while (r.isOverflow() || !(r = d.flush(out)).isUnderflow()) {
+                all.append(out.flip());
+                out = CharBuffer.allocate(2);
+                r = in.hasRemaining() ? d.decode(in, out, true) : CoderResult.UNDERFLOW;
+            }
+            System.out.println(room + " " + Integer.toHexString(all.append(out.flip()).charAt(0)) + all.substring(1));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         mail();
+        cut();
         int[] samples = {'a', 'Z', '5', ' ', '_', '$', 0, 9, 0xa0, 0xdf, 0x130, 0x131, 0x149, 0x3a3, 0x3c2, 0x5d0, 0x660, 0x6dd, 0x903, 0xe01, 0x1f88, 0x2028, 0x2160, 0x20ac, 0x3042, 0xac00, 0xd800, 0xfeff, 0xfffd, 0x10400, 0x1d400, 0x1f600, 0x20000, 0xe0100, 0x10ffff, 0x378};
         for (int c : samples) System.out.print(Integer.toHexString(c) + ":" + Character.getType(c) + (Character.isLetter(c) ? "L" : "") + (Character.isDigit(c) ? "D" + Character.digit(c, 10) : "") + (Character.isUpperCase(c) ? "U" : "") + (Character.isLowerCase(c) ? "l" : "") + (Character.isTitleCase(c) ? "T" : "") + (Character.isWhitespace(c) ? "W" : "") + (Character.isSpaceChar(c) ? "S" : "") + (Character.isJavaIdentifierStart(c) ? "J" : "") + (Character.isUnicodeIdentifierPart(c) ? "I" : "") + (Character.isMirrored(c) ? "M" : "") + (Character.isIdeographic(c) ? "H" : "") + (Character.isAlphabetic(c) ? "A" : "") + (Character.isISOControl(c) ? "C" : "") + (Character.isDefined(c) ? "" : "!") + "," + Character.getNumericValue(c) + "," + Character.getDirectionality(c) + "," + Integer.toHexString(Character.toUpperCase(c)) + "," + Integer.toHexString(Character.toLowerCase(c)) + "," + Integer.toHexString(Character.toTitleCase(c)) + "," + Character.charCount(c) + " ");
         System.out.println();

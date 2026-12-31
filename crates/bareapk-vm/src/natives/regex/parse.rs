@@ -569,7 +569,9 @@ impl Parser<'_> {
             }
             'x' => {
                 if !self.eat('{') {
-                    return self.hex(2);
+                    // One digit is enough.
+                    let second = self.text.get(self.at + 1).and_then(|c| char::from_u32(*c));
+                    return self.hex(if second.is_some_and(|c| c.is_ascii_hexdigit()) { 2 } else { 1 });
                 }
                 let mut value = 0u32;
                 while !self.eat('}') {
