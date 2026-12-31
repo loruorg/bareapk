@@ -125,7 +125,7 @@ mod system {
     }
 }
 
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows)))]
 mod system {
     pub fn changed(_: *const u8, _: usize) -> Option<Vec<std::ops::Range<usize>>> {
         None

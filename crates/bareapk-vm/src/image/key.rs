@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::format::Key;
+use super::program;
 use crate::class::{Class, Field, Method};
 use crate::natives::runtime::is_wide;
 use crate::registry::Natives;
@@ -23,8 +24,7 @@ pub(crate) fn code_in(folder: &Path, key: &Key) -> PathBuf {
 
 /// The key for sessions with these options, in this program and with its natives.
 ///
-/// The platform has a list of its files with their digests. The program is named by its length and date, because a digest of
-/// it would take longer than a start.
+/// The platform has a list of its files with their digests.
 pub(crate) fn of(options: &Options, natives: &Natives, target: &str) -> std::io::Result<Key> {
     let mut hash = Sha256::new();
     let mut add = |bytes: &[u8]| {
@@ -60,9 +60,6 @@ pub(crate) fn of(options: &Options, natives: &Natives, target: &str) -> std::io:
             Err(_) => add(b""),
         }
     }
-    let program = std::fs::metadata(std::env::current_exe()?)?;
-    add(&program.len().to_le_bytes());
-    let changed = program.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    add(&changed.as_nanos().to_le_bytes());
+    add(&program::identity()?);
     Ok(hash.finalize().into())
 }

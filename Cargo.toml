@@ -99,7 +99,7 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 opus-pure = "0.2.7"
-parking_lot = "0.12"
+parking_lot = "0.13"
 png = "0.18"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 pulseaudio = "0.3.2"
@@ -137,6 +137,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+wasmi = { version = "2.0.6", features = ["simd"] }
+wasmparser = { version = "0.264", default-features = false, features = ["features", "simd", "std", "validate"] }
+wat = "1"
 wayland-client = "0.31.11"
 wayland-protocols = "0.32.13"
 wayland-protocols-misc = "0.3.12"

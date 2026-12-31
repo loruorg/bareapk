@@ -425,8 +425,8 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
             (path, file)
         });
         let mapped = match &host {
-            // SAFETY: installed apps and files of the image do not change while they are open.
-            Some(f) => Some(unsafe { memmap2::Mmap::map(f) }.map_err(|e| e.to_string())?),
+            // Installed apps and files of the image do not change while they are open.
+            Some(f) => Some(bareapk_mem::MappedFile::of(f).map_err(|e| e.to_string())?),
             None => None,
         };
         let read = match &mapped {
