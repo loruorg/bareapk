@@ -115,3 +115,20 @@ export function memoryLimits(program: Uint8Array): { initial: number; maximum: n
     return { initial, maximum: flags & 1 ? number() : 65536 };
   }
 }
+
+const PAGE = 1 << 16;
+/** Smaller limits for browsers that refuse the one of the program, in megabytes. Below the last one no app has room. */
+const LIMITS = [768, 640, 512, 384, 320];
+
+/** Makes the memory of a program. A browser sets the whole limit aside at once, and one on a phone can refuse that. */
+export function memoryFor({ initial, maximum }: { initial: number; maximum: number }): WebAssembly.Memory {
+  const smaller = LIMITS.map((size) => (size << 20) / PAGE).filter((pages) => pages < maximum && pages >= initial);
+  for (const limit of [maximum, ...smaller]) {
+    try {
+      return new WebAssembly.Memory({ initial, maximum: limit, shared: true });
+    } catch (error) {
+      if (!(error instanceof RangeError) || limit === smaller.at(-1)) throw error;
+    }
+  }
+  throw new RangeError("the browser gives no memory");
+}
