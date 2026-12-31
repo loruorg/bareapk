@@ -88,6 +88,8 @@ fn links_go_through_the_embedder() {
     s.wait("finished https://own.test/dir/two.html");
     s.page.scroll_to(0, 500);
     s.wait("scrolled 0 500");
+    // A scale that comes after the scroll would move the page once more.
+    assert_eq!(s.evaluate("Math.round(visualViewport.pageTop * visualViewport.scale)"), "250");
     s.page.go(-1);
     s.wait("finished https://own.test/dir/page.html");
     assert_eq!(s.evaluate("document.links.length"), "4");
@@ -368,6 +370,7 @@ fn no_tap_is_lost() {
              <p>Words</p><input id=i oninput='{words}'><button id=b onclick='{press}count++'>press</button>\
              <script>count = 0</script>"
         ));
+        s.until_drawn();
         if selects {
             let (tell, told) = sync_channel(1);
             s.page.input(Input::Touch {
