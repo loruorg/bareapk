@@ -17,11 +17,12 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.read.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
       - id: read
         name: The tag and every package have the same version
         run: |
