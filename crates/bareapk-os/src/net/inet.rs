@@ -713,6 +713,9 @@ impl Socket for InetSocket {
     }
 
     fn apply_option(&self, os: &Os, level: i32, name: i32, value: &[u8]) -> Result<()> {
+        if level == IPPROTO_TCP && !self.tcp {
+            return Err(Errno::ENOPROTOOPT);
+        }
         let joins = matches!(
             (level, name),
             (IPPROTO_IP, IP_ADD_MEMBERSHIP | IP_DROP_MEMBERSHIP)
