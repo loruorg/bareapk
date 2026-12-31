@@ -39,7 +39,7 @@ fn keep(seen: &Seen, env: &Env) -> Result<Ref, Thrown> {
         let class = if env.is_object(object) { env.class_of(object).name() } else { "nothing".into() };
         let has = match class.as_str() {
             "java.lang.Integer" => env.field::<i32>(object, "value")?.to_string(),
-            "int[]" => env.read_array::<i32>(object)?[7].to_string(),
+            "[I" => env.read_array::<i32>(object)?[7].to_string(),
             "java.lang.Exception" => env.string(env.field(object, "detailMessage")?)?,
             _ => class,
         };
