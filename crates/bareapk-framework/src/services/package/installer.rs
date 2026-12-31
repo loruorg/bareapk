@@ -100,7 +100,8 @@ fn tell(
     message: &str,
     screen: Option<Ref>,
 ) -> Result<(), Thrown> {
-    let found = drafts(env).list.lock().iter().find(|d| d.id == id).map(|d| (d.status.clone(), d.prepared.clone()));
+    let found =
+        drafts(env).list.lock().iter().find(|d| d.id == id).map(|d| (d.status.clone(), d.prepared.clone()));
     let Some((Some(to), prepared)) = found else { return Ok(()) };
     let package = match prepared {
         Some(Prepared::Other(other)) => other.package,
