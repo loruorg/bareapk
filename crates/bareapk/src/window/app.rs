@@ -527,7 +527,10 @@ impl App {
         if let Some(engine) = self.engine.take()
             && !thread.is_finished()
         {
-            let stop = thread::Builder::new().spawn(move || engine.handle(Request::Stop));
+            let stop = thread::Builder::new().spawn(move || {
+                crate::lock::ending();
+                engine.handle(Request::Stop)
+            });
             // Without a thread for the order, the end of the process stops the app.
             drop(stop);
         }
