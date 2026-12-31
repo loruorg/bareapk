@@ -40,7 +40,7 @@ def test_events_and_errors(app: App) -> None:
 
 
 def test_many_apps(runtime: Runtime, apk: str) -> None:
-    apps = [runtime.start(apk) for _ in range(5)]
+    apps = [runtime.start(apk, profile=f"copy-{number}") for number in range(5)]
     assert len({app.id for app in apps}) == 5
 
 

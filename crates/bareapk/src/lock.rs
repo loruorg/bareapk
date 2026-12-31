@@ -62,7 +62,8 @@ impl Lock {
             }
             let patience = if mark.exists() { LONG_PATIENCE } else { PATIENCE };
             if begin.elapsed() >= patience {
-                let text = "this profile is in use by another session";
+                let text = "this profile is in use by another session. A second copy of the app needs a profile of its own, for \
+                            example `profile: \"two\"`";
                 return Err(Failure::new(FailureKind::InvalidRequest, text));
             }
             std::thread::sleep(PAUSE);

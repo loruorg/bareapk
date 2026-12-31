@@ -20,8 +20,8 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
     open("notes.png", "wb").write(app.screenshot())
 ```
 
-Each app is a process with its own data folder, so many apps can run at the same time. `runtime.start(apk, profile="work")`
-keeps the data of two copies of one app apart.
+Each app is a process with its own data folder, so many apps can run at the same time. Several copies of one app each need a
+profile of their own: `runtime.start(apk, profile="copy-1")`.
 
 The interface can still change before version 1.0. Apps that need Google Play services or Play Integrity do not work.
 [Compatibility](https://bareapk.com/compatibility) lists the tested apps.
