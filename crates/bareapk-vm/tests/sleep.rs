@@ -1,5 +1,4 @@
-//! Which threads end the sleep of a runtime. The sleep exists on Linux only.
-#![cfg(target_os = "linux")]
+//! Which threads end the sleep of a runtime.
 
 use std::sync::mpsc::channel;
 use std::thread::spawn;

@@ -1,6 +1,5 @@
 //! What an app costs while nobody uses it, and that nobody notices its rests. It needs the platform and the small apps of
 //! `cargo xtask app-fixtures`.
-#![cfg(target_os = "linux")]
 
 mod common;
 
@@ -13,7 +12,14 @@ use common::{PATIENCE, Session, begin, start, until};
 /// without a start image. With one, an app has about half of the first.
 type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
+#[cfg(target_os = "linux")]
 const LIMITS: [Limit; 2] = [("changed", 9.0, |p| p.dirty), ("resident", 17.0, |p| p.resident)];
+/// Windows has one limit for the memory that all processes may use, also when they do not touch it.
+#[cfg(windows)]
+const LIMITS: [Limit; 2] = [("promised", 60.0, |p| p.promised), ("resident", 30.0, |p| p.resident)];
+/// The system decides what it counts as resident.
+#[cfg(not(any(target_os = "linux", windows)))]
+const LIMITS: [Limit; 1] = [("changed", 30.0, |p| p.dirty)];
 
 /// The report says that the app rests or sleeps before all of the work for it is done.
 const WORK: Duration = Duration::from_millis(500);

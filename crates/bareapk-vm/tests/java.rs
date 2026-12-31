@@ -567,7 +567,6 @@ fn noted() {
 }
 
 /// A runtime can fall asleep at any moment, and nobody notices.
-#[cfg(target_os = "linux")]
 #[test]
 fn drowsy() {
     check("drowsy", &Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
@@ -579,7 +578,9 @@ fn drowsy() {
         faults, 0,
         "code outside of managed state has used memory, {place:#x} behind `last_sleep_fault`"
     );
-    assert!(sleeps > 100 && PACKED.load(Relaxed) > 0 || places().is_none());
+    // Only Linux packs beside threads that work.
+    let is_packed = PACKED.load(Relaxed) > 0 || !cfg!(target_os = "linux");
+    assert!(sleeps > 100 && is_packed || places().is_none());
 }
 
 /// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.
