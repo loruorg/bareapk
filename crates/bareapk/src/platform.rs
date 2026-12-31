@@ -20,19 +20,14 @@ pub struct Platform {
 }
 
 pub(crate) fn failure(error: Error) -> Failure {
-    if matches!(error, Error::Cancelled) {
-        return crate::setup::cancelled();
+    match error {
+        Error::Cancelled => crate::setup::cancelled(),
+        Error::Refused { .. } => {
+            let hint = "Google refuses some networks. Try another one, or download the package elsewhere and install it from the file.";
+            Failure::new(FailureKind::NotFound, format!("{error}. {hint}"))
+        }
+        _ => Failure::new(FailureKind::Internal, error.to_string()),
     }
-    let kind = match error {
-        Error::Refused { .. } => FailureKind::NotFound,
-        _ => FailureKind::Internal,
-    };
-    let hint = if matches!(error, Error::Refused { .. }) {
-        ". Google refuses some networks. Try another one, or download the package elsewhere and install it from the file."
-    } else {
-        ""
-    };
-    Failure::new(kind, format!("{error}{hint}"))
 }
 
 impl Runtime {
