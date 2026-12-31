@@ -385,6 +385,7 @@ mod tests {
             std::fs::create_dir_all(&lib).unwrap();
             std::fs::write(lib.join(if abi == "arm64-v8a" { "linker64" } else { "linker" }), "").unwrap();
         }
+        std::fs::create_dir_all(image.join("tz/tz")).unwrap();
         for (abi, linker, expected) in [
             ("armeabi", "/system/bin/linker", "armeabi-v7a"),
             ("armeabi-v7a", "/system/bin/linker", "armeabi-v7a"),
