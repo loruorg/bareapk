@@ -15,7 +15,7 @@ fn never(_: &(), _: &Env) -> bool {
 /// `StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED`.
 const TILE_ALREADY_ADDED: i32 = 1;
 
-/// Tells a `ResultReceiver` or an `IResultReceiver`, for which the app waits, that there is nothing.
+/// Tells an `IResultReceiver`, for which the app waits, that there is nothing.
 fn no_result(_: &(), env: &Env, to: Ref) -> Result<(), Thrown> {
     env.call(to, "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL))
 }
@@ -84,11 +84,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getServiceComponentName", no_result)
             .method("getServiceSettingsActivity", no_result)
             .method("isContentCaptureFeatureEnabled", no_result),
-        "translation" => service
-            .method("onTranslationCapabilitiesRequest", |_: &(), env: &Env, _: i32, _: i32, to: Ref| {
-                no_result(&(), env, to)
-            })
-            .method("getServiceSettingsActivity", no_result),
         "game" => service
             .method("isAngleEnabled", never)
             .method("notifyGraphicsEnvironmentSetup", no)
