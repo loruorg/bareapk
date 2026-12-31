@@ -234,6 +234,10 @@ impl Context {
             // From extensions of version 2.0.
             gl::MAX_DRAW_BUFFERS | gl::MAX_COLOR_ATTACHMENTS => size(limits::DRAW_BUFFERS),
             gl::MAX_SAMPLES => size(limits::SAMPLES),
+            gl::RESET_NOTIFICATION_STRATEGY => {
+                one(if self.tells_reset { LOSE_CONTEXT_ON_RESET } else { gl::NO_RESET_NOTIFICATION })
+            }
+            CONTEXT_ROBUST_ACCESS => Ok(Values::Bool(vec![self.robust])),
             gl::VERTEX_ARRAY_BINDING => one(self.vertices.bound),
             gl::UNPACK_ROW_LENGTH => one(s.unpack.row_length),
             gl::UNPACK_SKIP_PIXELS => one(s.unpack.skip_pixels),
@@ -421,10 +425,6 @@ impl Context {
             gl::FRAGMENT_INTERPOLATION_OFFSET_BITS => one(4),
             gl::MULTISAMPLE_LINE_WIDTH_RANGE => Ok(Values::Float(vec![1.0, limits::LINE_WIDTH])),
             gl::MULTISAMPLE_LINE_WIDTH_GRANULARITY => Ok(Values::Float(vec![1.0])),
-            gl::RESET_NOTIFICATION_STRATEGY => {
-                one(if self.tells_reset { LOSE_CONTEXT_ON_RESET } else { gl::NO_RESET_NOTIFICATION })
-            }
-            CONTEXT_ROBUST_ACCESS => Ok(Values::Bool(vec![self.robust])),
             gl::PRIMITIVE_BOUNDING_BOX => Ok(Values::Float(self.state.bounding_box.to_vec())),
             _ => return Ok(None),
         }?))

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::bind::Locks;
 use super::pool::Pool;
 use super::raster::pixel::Surface;
-use super::texture::{from_light, own};
-use crate::device::{Blit, Clear, Rect, Region, Target, Texture};
+use super::texture::{SoftTexture, from_light, own};
+use crate::device::{Attachment, Blit, Clear, Rect, Region, Target, Texture};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format};
 
@@ -28,6 +28,8 @@ fn fill(row: &mut [u8], texel: &[u8]) {
 struct Fill {
     surface: Surface,
     what: What,
+    /// The memory of the picture was never used.
+    fresh: bool,
 }
 
 enum What {
@@ -42,7 +44,14 @@ enum What {
 }
 
 impl Fill {
-    fn color(surface: Surface, mut value: [u32; 4], mask: u8) -> Self {
+    fn new(a: &Attachment, surface: Surface, what: What) -> Self {
+        // A picture with several layers or levels is written only in a part.
+        let is_whole = |t: &&SoftTexture| t.description().depth == 1 && t.description().levels <= 1;
+        let fresh = own(&a.texture).filter(is_whole).is_some_and(SoftTexture::take_fresh);
+        Self { surface, what, fresh }
+    }
+
+    fn color(a: &Attachment, surface: Surface, mut value: [u32; 4], mask: u8) -> Self {
         let format = surface.format;
         if format.class() == Class::Float {
             if surface.base == Base::Rgb {
@@ -51,14 +60,14 @@ impl Fill {
             value = from_light(format, value.map(f32::from_bits));
         }
         if mask != 15 {
-            return Self { surface, what: What::Color(value, mask) };
+            return Self::new(a, surface, What::Color(value, mask));
         }
         let mut texel = [0; 16];
         write_texel(format, value, &mut texel[..format.bytes()]);
-        Self { surface, what: What::Texel(texel, format.bytes()) }
+        Self::new(a, surface, What::Texel(texel, format.bytes()))
     }
 
-    fn depth(surface: Surface, value: f32) -> Self {
+    fn depth(a: &Attachment, surface: Surface, value: f32) -> Self {
         let mut texel = [0; 16];
         let what = match surface.format.bytes() {
             2 => {
@@ -71,12 +80,20 @@ impl Fill {
             }
             _ => What::Depth(value),
         };
-        Self { surface, what }
+        Self::new(a, surface, what)
     }
 
     /// Works on a part of the picture.
     fn run(&self, area: &Rect) {
         let format = self.surface.format;
+        if self.fresh {
+            let start = self.surface.sample(area.x, area.y, 0) as usize;
+            let end = start + self.surface.row * (area.height - 1) as usize + self.surface.pixel * area.width as usize;
+            // Without this, every page is a fault of its own.
+            let page = bareapk_mem::page_size();
+            let (first, last) = (start & !(page - 1), end.next_multiple_of(page));
+            bareapk_mem::populate(first, last - first);
+        }
         match self.what {
             What::Texel(texel, size) => self.surface.change(area, true, &mut |row| fill(row, &texel[..size])),
             What::Color(value, mask) => self.surface.change(area, false, &mut |row| {
@@ -128,7 +145,7 @@ pub fn clear(pool: &Pool, target: &Target, c: &Clear) {
     for (a, value) in target.colors.iter().zip(&c.colors) {
         let (Some(a), Some((value, mask))) = (a, value) else { continue };
         let Some(s) = locks.surface(a) else { continue };
-        fills.push(Fill::color(s, *value, *mask));
+        fills.push(Fill::color(a, s, *value, *mask));
     }
     let depth = c.depth.map(|d| d.clamp(0.0, 1.0));
     let both = match (&target.depth, &target.stencil, depth, c.stencil) {
@@ -140,7 +157,7 @@ pub fn clear(pool: &Pool, target: &Target, c: &Clear) {
                 let mut texel = [0; 16];
                 texel[..4].copy_from_slice(&depth.to_le_bytes());
                 texel[4] = stencil;
-                Fill { surface, what: What::Texel(texel, 8) }
+                Fill::new(a, surface, What::Texel(texel, 8))
             })
         }
         _ => None,
@@ -149,7 +166,7 @@ pub fn clear(pool: &Pool, target: &Target, c: &Clear) {
         fills.push(both);
     } else {
         if let (Some(a), Some(value)) = (&target.depth, depth) {
-            fills.extend(locks.surface(a).map(|s| Fill::depth(s, value)));
+            fills.extend(locks.surface(a).map(|s| Fill::depth(a, s, value)));
         }
         if let (Some(a), Some((value, mask))) = (&target.stencil, c.stencil) {
             fills.extend(locks.surface(a).map(|surface| {
@@ -159,7 +176,7 @@ pub fn clear(pool: &Pool, target: &Target, c: &Clear) {
                 } else {
                     What::Stencil { value, mask, skip: if is_alone { 0 } else { 4 } }
                 };
-                Fill { surface, what }
+                Fill::new(a, surface, what)
             }));
         }
     }

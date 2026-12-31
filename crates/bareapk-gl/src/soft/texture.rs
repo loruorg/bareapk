@@ -36,7 +36,9 @@ pub struct SoftTexture {
     pages: RwLock<Store>,
     /// The app does not need the pixels, and nobody has written new ones.
     given_up: AtomicBool,
-    /// The last [`moment`] when somebody used the pixels, or [`RESTED`].
+    /// Nobody has written into the memory, so the system has given none yet.
+    fresh: AtomicBool,
+    /// The last [moment](NOW) when somebody used the pixels, or [`RESTED`].
     used: AtomicU32,
     /// The same picture in another back end, which has the pixels from then on.
     moved: OnceLock<Arc<dyn Texture>>,
@@ -89,6 +91,7 @@ impl SoftTexture {
             planes,
             pages,
             given_up: AtomicBool::new(true),
+            fresh: AtomicBool::new(true),
             used: AtomicU32::new(NOW.load(Ordering::Relaxed)),
             moved: OnceLock::new(),
         })
@@ -170,6 +173,11 @@ impl SoftTexture {
         pages
     }
 
+    /// Whether the memory has never been used. Who asks will write into all of it.
+    pub fn take_fresh(&self) -> bool {
+        self.fresh.swap(false, Ordering::Relaxed)
+    }
+
     pub fn give_up(&self) {
         self.given_up.store(true, Ordering::Relaxed);
     }
@@ -183,6 +191,7 @@ impl SoftTexture {
         }
         if self.given_up.load(Ordering::Relaxed) {
             pages.clear();
+            self.fresh.store(true, Ordering::Relaxed);
         } else {
             pages.pack();
         }
