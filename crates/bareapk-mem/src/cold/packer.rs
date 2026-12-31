@@ -107,15 +107,15 @@ impl Mapped {
         Some(offset + (page - at) as u64)
     }
 
-    /// Reads how a page was before somebody has changed it.
+    /// Reads how a page was before somebody has changed it. False when it would have to wait for the disk, because all threads of
+    /// a runtime can stand still meanwhile. Then the page is packed as it is.
     fn read(&self, offset: u64, out: &mut [u8]) -> bool {
         let Some(file) = &self.file else { return false };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            use std::os::unix::fs::FileExt;
             let mut done = 0;
             while done < out.len() {
-                match file.read_at(&mut out[done..], offset + done as u64) {
+                match read_without_wait(file, &mut out[done..], offset + done as u64) {
                     // Behind its end a mapped file has zeros.
                     Ok(0) => {
                         out[done..].fill(0);
@@ -137,6 +137,26 @@ impl Mapped {
     }
 }
 
+/// Reads what the system has of a file in memory. The error is [`WouldBlock`](std::io::ErrorKind::WouldBlock) when that is
+/// nothing. File systems that cannot say it read as always.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn read_without_wait(file: &File, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+
+    let part = libc::iovec { iov_base: out.as_mut_ptr().cast(), iov_len: out.len() };
+    // SAFETY: the one part is `out`, which nobody else uses.
+    let n = unsafe { libc::preadv2(file.as_raw_fd(), &part, 1, offset as libc::off_t, libc::RWF_NOWAIT) };
+    if let Ok(n) = usize::try_from(n) {
+        return Ok(n);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL) => file.read_at(out, offset),
+        _ => Err(error),
+    }
+}
+
 /// Makes a difference from two contents, or one content from the other and the difference.
 pub(super) fn change_by(contents: &mut [u8], other: &[u8]) {
     contents.iter_mut().zip(other).for_each(|(a, b)| *a ^= b);
@@ -150,4 +170,22 @@ fn is_small_change(difference: &[u8]) -> bool {
 
 fn is_empty(page: &[u8]) -> bool {
     page.chunks(256).all(|part| part.iter().fold(0, |all, b| all | b) == 0)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_in_memory_is_read_and_ends() {
+        let path = std::env::temp_dir().join(format!("bareapk-packer-{}", std::process::id()));
+        std::fs::write(&path, vec![7; 5000]).unwrap();
+        let mapped = Mapped { file: Some(File::open(&path).unwrap()), parts: Vec::new() };
+        let mut page = [1; 4096];
+        // What was written a moment ago is in memory. Behind the end there are zeros.
+        assert!(mapped.read(0, &mut page) && page == [7; 4096]);
+        assert!(mapped.read(4096, &mut page) && page[..904] == [7; 904] && page[904..] == [0; 3192]);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!Mapped { file: None, parts: Vec::new() }.read(0, &mut page));
+    }
 }
