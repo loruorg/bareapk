@@ -33,7 +33,9 @@ impl Fixture {
 fn is_in_use(start: Result<App>) -> bool {
     let Err(failure) = start else { return false };
     assert_eq!(failure.kind, FailureKind::InvalidRequest, "{failure}");
-    assert_eq!(failure.message, "this profile is in use by another session");
+    let text = "this profile is in use by another session. A second copy of the app needs a profile of its own, for example \
+                `profile: \"two\"`";
+    assert_eq!(failure.message, text);
     true
 }
 
