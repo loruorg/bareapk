@@ -6,6 +6,7 @@ use bareapk_apk::manifest::ComponentKind;
 use bareapk_control::Event;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
+use super::broadcasts::needs_exported;
 use super::pending::{Sending, senders};
 use super::stack::{Stack, StartOptions, TASK};
 use super::{open_url, sleep, stack};
@@ -133,6 +134,11 @@ pub(crate) fn open(
         return Ok(NOT_RESOLVED);
     }
     let activity: Ref = env.field(found, "activityInfo")?;
+    let is_open = java::text_field(env, intent, "mPackage")?.is_none()
+        && env.field::<Ref>(intent, "mComponent")?.is_null();
+    if is_open && !env.field::<bool>(activity, "exported")? && needs_exported(&crate::session::session(env)) {
+        return Ok(NOT_RESOLVED);
+    }
     // The host has the browser, so no screen of the app is above the one that opens it.
     if java::text_field(env, activity, "name")?.as_deref() == Some(browser::CLASS)
         && let Some(url) = browser::address(env, intent)?

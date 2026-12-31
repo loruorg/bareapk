@@ -189,7 +189,8 @@ fn query_in<'a>(
             .into_iter()
             .collect());
     }
-    if java::text_field(env, intent, "mPackage")?.is_some_and(|p| p != app.package()) {
+    let package = java::text_field(env, intent, "mPackage")?;
+    if package.as_deref().is_some_and(|p| p != app.package()) {
         return Ok(Vec::new());
     }
     let own_type: Ref = env.field(intent, "mType")?;
@@ -198,6 +199,10 @@ fn query_in<'a>(
         None => own_type,
     };
     let (action, wanted) = (java::text_field(env, intent, "mAction")?, categories(env, intent)?);
+    // An intent that says nothing at all fits nothing, unless it names a package.
+    if action.is_none() && package.is_none() && mime.is_null() && env.field::<Ref>(intent, "mData")?.is_null() {
+        return Ok(Vec::new());
+    }
     let mut found: Vec<Found> = Vec::new();
     for filter in Filters::of(app).iter().filter(|f| f.kind == kind) {
         let component = &list(app, kind)[filter.component];

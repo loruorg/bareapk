@@ -173,7 +173,7 @@ public final class Steps extends Activity {
         filter.setPriority(9);
         registerReceiver(pings, filter, RECEIVER_NOT_EXPORTED);
         sendBroadcast(new Intent(PING).setPackage(getPackageName()).putExtra("text", "plain"));
-        // An app for a new version hears this only where its code asked for it.
+        // Nobody hears this: one receiver is not exported, and the manifest hears only what names the app.
         sendBroadcast(new Intent(PING).putExtra("text", "open"));
         Intent ordered = new Intent(PING).setPackage(getPackageName()).putExtra("text", "ordered");
         sendOrderedBroadcast(ordered, null, new BroadcastReceiver() {

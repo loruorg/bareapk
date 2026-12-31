@@ -70,7 +70,7 @@ pub(crate) fn switch(env: &Env, component: Ref, on: bool) -> Result<(), Thrown> 
     let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
     let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
     env.call::<Ref>(intent, "setComponent", text, (component,))?;
-    broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::default()).map(drop)
+    broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::of_system()).map(drop)
 }
 
 /// Like [`switch`], for the class of a receiver.

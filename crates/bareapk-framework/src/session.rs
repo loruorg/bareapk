@@ -204,6 +204,11 @@ impl Session {
         self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
     }
 
+    /// If a change of the platform is on for the app. `since` is the version that brought it.
+    pub fn has_change(&self, id: i64, since: u32) -> bool {
+        self.device.api >= since && self.disabled_changes().binary_search(&id).is_err()
+    }
+
     /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
     pub fn runs(&self, process: &str) -> bool {
         let package = process.split(':').next().unwrap_or_default();

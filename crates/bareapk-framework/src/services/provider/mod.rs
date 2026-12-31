@@ -20,6 +20,7 @@ use bareapk_os::Fd;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
 
+use crate::app::InstalledApp;
 use crate::java;
 use crate::session::Session;
 pub(crate) use documents::{
@@ -441,6 +442,13 @@ pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thr
     env.set_field(app, "uid", 1000)?;
     env.set_field(info, "applicationInfo", app)?;
     Ok(Some(info))
+}
+
+/// If the device has the provider of an address.
+pub(crate) fn has(env: &Env, session: &Session, address: &str) -> Result<bool, Thrown> {
+    let uri = Uri::parse(address);
+    let own = |app: &Arc<InstalledApp>| app.manifest.providers.iter().any(|p| p.authorities.contains(&uri.authority));
+    Ok(session.packages().iter().any(own) || system_info(env, &uri.authority)?.is_some())
 }
 
 /// `ContentProviderHolder` for an authority, or null when no provider has it.

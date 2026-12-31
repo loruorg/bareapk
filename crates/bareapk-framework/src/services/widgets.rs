@@ -268,7 +268,7 @@ impl Widgets {
         let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", types, names)?;
         fill(intent)?;
-        broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::default()).map(|_| ())
+        broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::of_system()).map(|_| ())
     }
 
     fn update(&self, env: &Env, class: &str, ids: &[i32]) -> Result<(), Thrown> {

@@ -39,11 +39,39 @@ const SUCCESS: i32 = 0;
 /// `ActivityManager.PROCESS_STATE_TOP`.
 const STATE_TOP: i32 = 2;
 
+/// `Context.RECEIVER_EXPORTED` and `RECEIVER_NOT_EXPORTED`.
+const EXPORTED: i32 = 0x2;
+const NOT_EXPORTED: i32 = 0x4;
+/// Since Android 14 an app must say which of the two it wants, and what it sends to everybody reaches only what is exported.
+const ANDROID_14: u32 = 34;
+const MUST_SAY_EXPORTED: i64 = 161_145_287;
+const ONLY_EXPORTED: i64 = 229_362_273;
+
 struct Registered {
     /// `IIntentReceiver`.
     receiver: Global,
     filter: Global,
     priority: i32,
+    exported: bool,
+    /// What a sender must have.
+    permission: Option<String>,
+}
+
+/// What the code of an app says about a receiver that it adds.
+#[derive(Default)]
+pub(crate) struct Wish {
+    pub permission: Option<String>,
+    pub flags: i32,
+}
+
+/// Who sends a broadcast.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Sender {
+    #[default]
+    App,
+    System,
+    /// The command line and everything else that works from outside.
+    Tool,
 }
 
 #[derive(Clone)]
@@ -124,25 +152,88 @@ pub(crate) struct Options {
     pub outcome: Outcome,
     pub ordered: bool,
     pub sticky: bool,
-    /// What a receiver must have.
+    /// What a receiver must have, and what it must not have.
     pub permissions: Vec<String>,
+    pub excluded: Vec<String>,
+    pub from: Sender,
+}
+
+impl Options {
+    pub fn of_system() -> Self {
+        Self { from: Sender::System, ..Self::default() }
+    }
+}
+
+/// What decides if a receiver gets a broadcast.
+struct Door<'a> {
+    exported: bool,
+    /// What a sender must have.
+    permission: Option<&'a str>,
+}
+
+/// If what an app sends to everybody reaches only parts that are exported.
+pub(crate) fn needs_exported(session: &Session) -> bool {
+    session.has_change(ONLY_EXPORTED, ANDROID_14)
+}
+
+/// If a filter hears only the system. All its broadcasts have such names.
+fn is_for_system(env: &Env, filter: Ref) -> Result<bool, Thrown> {
+    for at in 0..env.call::<i32>(filter, "countActions", "()I", ())? {
+        let action = java::string(env, env.call(filter, "getAction", "(I)Ljava/lang/String;", (at,))?)?;
+        if !action.is_some_and(|name| name.starts_with("android.") || name.starts_with("com.android.")) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Broadcasts {
-    fn matching(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Vec<Arc<Registered>>, Thrown> {
+    fn matching(
+        &self,
+        env: &Env,
+        intent: Ref,
+        for_all: bool,
+        options: &Options,
+    ) -> Result<Vec<Arc<Registered>>, Thrown> {
         let all = self.receivers.lock().clone();
         let mut out = Vec::new();
         for r in all {
-            if matches(env, r.filter.get(env), intent, mime)? {
-                out.push(r);
+            if !matches(env, r.filter.get(env), intent, options.mime.as_deref())? {
+                continue;
+            }
+            let door = Door { exported: r.exported, permission: r.permission.as_deref() };
+            match self.refusal(&door, for_all, options) {
+                Some(why) => self.refuse(env, intent, "a receiver of the app", &why)?,
+                None => out.push(r),
             }
         }
         Ok(out)
     }
 
+    /// Why a receiver may not get a broadcast, if there is a reason. All packages of the process have the same permissions.
+    fn refusal(&self, door: &Door<'_>, for_all: bool, options: &Options) -> Option<String> {
+        let has = |name: &String| self.session.may(name);
+        if let Some(name) = options.permissions.iter().find(|name| !has(name)) {
+            return Some(format!("Permission Denial: it needs {name}"));
+        }
+        if let Some(name) = options.excluded.iter().find(|name| has(name)) {
+            return Some(format!("Permission Denial: it must not have {name}"));
+        }
+        let of_app = options.from == Sender::App;
+        if !door.exported && options.from == Sender::Tool {
+            return Some("Permission Denial: it is not exported".into());
+        }
+        if !door.exported && of_app && for_all && needs_exported(&self.session) {
+            return Some("Implicit intents reach only what is exported".into());
+        }
+        let missing = door.permission.filter(|name| of_app && !self.session.may(name));
+        missing.map(|name| format!("Permission Denial: its senders need {name}"))
+    }
+
     /// Receivers of the manifest for an intent. Newer apps get one for everybody only when it needs a permission that no
     /// foreign app can have.
     fn declared(&self, env: &Env, intent: Ref, for_all: bool, options: &Options) -> Result<Vec<Target>, Thrown> {
+        let flags: i32 = env.field(intent, "mFlags")?;
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ParceledListSlice;";
         let mime = java::text(env, options.mime.as_deref())?;
@@ -152,11 +243,20 @@ impl Broadcasts {
         java::for_each(env, env.call(found, "getList", "()Ljava/util/List;", ())?, |found| {
             let activity: Ref = env.field(found, "activityInfo")?;
             let version: i32 = env.field(env.field::<Ref>(activity, "applicationInfo")?, "targetSdkVersion")?;
-            if for_all
-                && version >= NAMED_ONLY
-                && !policy::need_signature(env, &self.session, &options.permissions)
-            {
-                return self.refuse(env, intent, activity);
+            let permission = java::text_field(env, activity, "permission")?;
+            // A tool that names a part of the app reaches it, as it does with activities.
+            let is_named = options.from == Sender::Tool && !env.field::<Ref>(intent, "mComponent")?.is_null();
+            let exported = is_named || env.field(activity, "exported")?;
+            let door = Door { exported, permission: permission.as_deref() };
+            let mut why = self.refusal(&door, for_all, options);
+            let is_wide = for_all && flags & FLAG_INCLUDE_BACKGROUND == 0 && version >= NAMED_ONLY;
+            if is_wide && !policy::need_signature(env, &self.session, &options.permissions) {
+                why = Some("Background execution not allowed".into());
+            }
+            if let Some(why) = why {
+                let name = info::name_of(env, activity)?;
+                let name = env.call(name, "flattenToShortString", "()Ljava/lang/String;", ())?;
+                return self.refuse(env, intent, &java::string(env, name)?.unwrap_or_default(), &why);
             }
             let priority = env.field(found, "priority")?;
             out.push(Target::Manifest(Arc::new(env.global(activity)), priority));
@@ -165,13 +265,10 @@ impl Broadcasts {
         Ok(out)
     }
 
-    /// Says in the log why a receiver of the manifest hears nothing, as a phone does.
-    fn refuse(&self, env: &Env, intent: Ref, receiver: Ref) -> Result<(), Thrown> {
-        let intent = java::string(env, env.call(intent, "toString", "()Ljava/lang/String;", ())?)?.unwrap_or_default();
-        let name = info::name_of(env, receiver)?;
-        let name = env.call(name, "flattenToShortString", "()Ljava/lang/String;", ())?;
-        let name = java::string(env, name)?.unwrap_or_default();
-        let text = format!("Background execution not allowed: receiving {intent} to {name}");
+    /// Says in the log why a receiver hears nothing, as a phone does.
+    fn refuse(&self, env: &Env, intent: Ref, receiver: &str, why: &str) -> Result<(), Thrown> {
+        let intent = java::string(env, env.call(intent, "toString", "()Ljava/lang/String;", ())?)?;
+        let text = format!("{why}: receiving {} to {receiver}", intent.unwrap_or_default());
         self.session.log.write(0, LogLevel::Warn, "BroadcastQueue".into(), text);
         Ok(())
     }
@@ -185,15 +282,15 @@ impl Broadcasts {
         {
             self.sticky.lock().insert(action, kept.clone());
         }
-        let mime = options.mime.as_deref();
         let component: Ref = env.field(intent, "mComponent")?;
         let package = java::text_field(env, intent, "mPackage")?;
         if package.as_deref().is_some_and(|p| self.session.package(p).is_none()) {
             return Ok(SUCCESS);
         }
-        let registered = if component.is_null() { self.matching(env, intent, mime)? } else { Vec::new() };
+        let for_all = component.is_null() && package.is_none();
+        let registered =
+            if component.is_null() { self.matching(env, intent, for_all, &options)? } else { Vec::new() };
         let flags: i32 = env.field(intent, "mFlags")?;
-        let for_all = component.is_null() && package.is_none() && flags & FLAG_INCLUDE_BACKGROUND == 0;
         let mut targets = if flags & FLAG_REGISTERED_ONLY != 0 {
             Vec::new()
         } else {
@@ -242,7 +339,15 @@ impl Broadcasts {
         if FOR_ALL.contains(&action) {
             env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_INCLUDE_BACKGROUND,))?;
         }
-        self.send(env, intent, Options::default()).map(|_| ())
+        self.send(env, intent, Options::of_system()).map(|_| ())
+    }
+
+    /// Takes back an intent that stays for new receivers.
+    pub fn forget_sticky(&self, env: &Env, intent: Ref) -> Result<(), Thrown> {
+        if let Some(action) = java::text_field(env, intent, "mAction")? {
+            self.sticky.lock().remove(&action);
+        }
+        Ok(())
     }
 
     /// Starts the next receiver of the queue, if none is running.
@@ -363,7 +468,20 @@ impl Broadcasts {
     }
 
     /// Adds a receiver. Gives the last intent that stays for its actions, or null.
-    pub fn register(&self, env: &Env, receiver: Ref, filter: Ref) -> Result<Ref, Thrown> {
+    pub fn register(&self, env: &Env, receiver: Ref, filter: Ref, wish: Wish) -> Result<Ref, Thrown> {
+        if wish.flags & EXPORTED != 0 && wish.flags & NOT_EXPORTED != 0 {
+            let text = "Receiver can't specify both RECEIVER_EXPORTED and RECEIVER_NOT_EXPORTED flag";
+            return Err(env.throw("java/lang/IllegalArgumentException", text));
+        }
+        let must_say = !receiver.is_null() && wish.flags & (EXPORTED | NOT_EXPORTED) == 0;
+        if must_say && self.session.has_change(MUST_SAY_EXPORTED, ANDROID_14) && !is_for_system(env, filter)? {
+            let text = format!(
+                "{}: One of RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED should be specified when a receiver isn't \
+                 being registered exclusively for system broadcasts",
+                self.session.app.package()
+            );
+            return Err(env.throw("java/lang/SecurityException", &text));
+        }
         let mut stays: Vec<Arc<Global>> = self.sticky.lock().values().cloned().collect();
         stays.push(Arc::new(env.global(self.battery(env)?)));
         let mut found = Vec::new();
@@ -374,8 +492,13 @@ impl Broadcasts {
         }
         if !receiver.is_null() {
             let priority = env.call(filter, "getPriority", "()I", ())?;
-            let new =
-                Arc::new(Registered { receiver: env.global(receiver), filter: env.global(filter), priority });
+            let new = Arc::new(Registered {
+                receiver: env.global(receiver),
+                filter: env.global(filter),
+                priority,
+                exported: wish.flags & NOT_EXPORTED == 0,
+                permission: wish.permission,
+            });
             self.receivers.lock().push(new.clone());
             for intent in &found {
                 self.deliver_registered(
@@ -431,7 +554,7 @@ impl Broadcasts {
     /// The controller has changed the battery.
     pub fn battery_changed(&self, env: &Env) -> Result<(), Thrown> {
         let intent = self.battery(env)?;
-        self.send(env, intent, Options::default())?;
+        self.send(env, intent, Options::of_system())?;
         let state = self.session.device.state();
         let connected = if state.charging { "CONNECTED" } else { "DISCONNECTED" };
         self.send_system(env, &format!("android.intent.action.ACTION_POWER_{connected}"), |_| Ok(()))

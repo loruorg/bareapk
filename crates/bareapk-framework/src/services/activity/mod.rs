@@ -167,17 +167,29 @@ impl ActivityManager {
         data: Option<String>,
         extras: Ref,
         permissions: Ref,
-        _excluded: Ref,
+        excluded: Ref,
         _excluded_packages: Ref,
         _operation: i32,
-        _options: Ref,
+        options: Ref,
         ordered: bool,
         sticky: bool,
     ) -> Result<i32, Thrown> {
         let extras = extras.non_null().map(|e| Arc::new(env.global(e)));
         let outcome = Outcome { code, data, extras };
-        let permissions = java::strings(env, permissions)?;
-        let options = broadcasts::Options { mime, result_to, outcome, ordered, sticky, permissions };
+        let mut permissions = java::strings(env, permissions)?;
+        let mut excluded = java::strings(env, excluded)?;
+        if !options.is_null() {
+            let more = |name: &str| {
+                let name = env.new_string(&format!("android:broadcast.{name}"))?;
+                let types = "(Ljava/lang/String;)[Ljava/lang/String;";
+                java::strings(env, env.call(options, "getStringArray", types, (name,))?)
+            };
+            permissions.extend(more("requireAllOfPermissions")?);
+            excluded.extend(more("requireNoneOfPermissions")?);
+        }
+        let from = broadcasts::Sender::App;
+        let options =
+            broadcasts::Options { mime, result_to, outcome, ordered, sticky, permissions, excluded, from };
         broadcasts(env).send(env, intent, options)
     }
 
@@ -191,8 +203,32 @@ impl ActivityManager {
         _id: Ref,
         receiver: Ref,
         filter: Ref,
+        permission: Option<String>,
+        user: i32,
+        flags: i32,
     ) -> Result<Ref, Thrown> {
-        broadcasts(env).register(env, receiver, filter)
+        /// `UserHandle.USER_ALL`.
+        const ALL: i32 = -1;
+        let across = "android.permission.INTERACT_ACROSS_USERS_FULL";
+        if user == ALL && !self.session.may(across) {
+            return Err(env.throw("java/lang/SecurityException", &format!("Permission Denial: it needs {across}")));
+        }
+        broadcasts(env).register(env, receiver, filter, broadcasts::Wish { permission, flags })
+    }
+
+    /// If somebody may use an address. The app may use its own ones and those that the providers of the system have.
+    fn check_address(&self, env: &Env, address: Ref, _pid: i32, uid: i32) -> Result<i32, Thrown> {
+        let text = java::string(env, address)?.unwrap_or_default();
+        Ok(if uid == 0 || uid == 1000 || provider::has(env, &self.session, &text)? { GRANTED } else { DENIED })
+    }
+
+    fn check_addresses(&self, env: &Env, all: Ref, pid: i32, uid: i32) -> Result<Ref, Thrown> {
+        let mut out = Vec::new();
+        java::for_each(env, all, |address| {
+            out.push(self.check_address(env, address, pid, uid)?);
+            Ok(())
+        })?;
+        env.new_array_from(&out)
     }
 
     fn finish_receiver(
@@ -362,7 +398,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("refContentProvider", |_: &M, _: &Env| true)
         .method("checkPermission", M::check_permission)
         // All addresses that an app can name are its own or were chosen by a person.
-        .method("checkUriPermission", |_: &M, _: &Env| GRANTED)
+        .method("checkUriPermission", M::check_address)
+        .method("checkUriPermissions", M::check_addresses)
         .method("grantUriPermission", |_: &M, _: &Env| {})
         .method("revokeUriPermission", |_: &M, _: &Env| {})
         .method("handleApplicationCrash", M::crash)
@@ -391,6 +428,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerReceiverWithFeature", M::register_receiver)
         .method("unregisterReceiver", |_: &M, env: &Env, receiver: Ref| {
             broadcasts(env).unregister(env, receiver)
+        })
+        .method("unbroadcastIntent", |_: &M, env: &Env, _thread: Ref, intent: Ref| {
+            broadcasts(env).forget_sticky(env, intent)
         })
         .method("finishReceiver", M::finish_receiver)
         .method("startService", M::start_service)
