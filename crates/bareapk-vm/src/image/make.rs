@@ -649,8 +649,14 @@ pub(super) fn remove_old(folder: &Path, extension: &str) {
 /// Removes what makers have left that did not come to their end. The caller has the lock of the folder, so no other one works.
 fn remove_parts(folder: &Path) {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
-    // Such a file has a name that nobody opens, so an error here costs only the space.
-    files.filter(|p| p.extension().is_some_and(|e| e == "new")).for_each(|p| _ = std::fs::remove_file(p));
+    let is_left = |p: &std::path::PathBuf| match p.extension().and_then(|e| e.to_str()) {
+        Some("new") => true,
+        // The image comes last, and nobody opens these without it.
+        Some("code" | "pages") => !p.with_extension("image").exists(),
+        _ => false,
+    };
+    // An error here costs only the space.
+    files.filter(is_left).for_each(|p| _ = std::fs::remove_file(p));
 }
 
 /// The field of an object that names something of this process: one of `numbers`, or a file.
@@ -739,4 +745,26 @@ fn check(env: &Env) -> Result<(), MakeError> {
         return Err(MakeError::Native(format!("static initializers keep {threads} threads")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_without_an_image_go() {
+        let folder = std::env::temp_dir().join(format!("bareapk-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let stays = ["a.code", "a.image", "a.pages", "b.image", "lock"];
+        for name in stays.iter().chain(&["c.code", "d.pages", "e.image.7-0.new"]) {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        remove_parts(&folder);
+        let files =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        let mut left: Vec<_> = files.collect();
+        left.sort();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, stays);
+    }
 }
