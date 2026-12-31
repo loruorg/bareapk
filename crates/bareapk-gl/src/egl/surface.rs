@@ -91,7 +91,7 @@ impl State {
     /// Nothing fits any more after this.
     fn resize(&mut self, size: (u32, u32)) {
         self.size = size;
-        (self.target, self.depth, self.repeats) = (None, None, false);
+        (self.target, self.depth, self.front, self.repeats) = (None, None, None, false);
         self.ring.clear();
     }
 }

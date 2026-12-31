@@ -1,0 +1,66 @@
+# The easy to use open-source podcast player for mobile and tablet.
+apk uk.me.amugofjava.anytime_206.apk
+sha256 7bb4d28556b820f45e7a1683da473d0225dc81e3d6dcae3060b657820efd713e
+serve https://radio.example/feed.xml application/rss+xml
+| <?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Mill radio</title><link>https://radio.example</link><description>News from the mill</description><itunes:author>Anna</itunes:author>
+| <item><title>The first grain</title><guid>1</guid><pubDate>Thu, 01 Jan 2026 10:00:00 GMT</pubDate><description>About the first grain.</description><itunes:duration>20</itunes:duration><enclosure url="https://radio.example/1.wav" length="1000" type="audio/wav"/></item>
+| <item><title>The old wheel</title><guid>2</guid><pubDate>Fri, 02 Jan 2026 10:00:00 GMT</pubDate><description>About the old wheel.</description><itunes:duration>20</itunes:duration><enclosure url="https://radio.example/2.wav" length="1000" type="audio/wav"/></item>
+| </channel></rss>
+serve https://radio.example/1.wav audio/wav
+|~ tone 440 20000
+serve https://radio.example/2.wav audio/wav
+|~ tone 440 20000
+# While a tool reads the screen, it shows its list of episodes in a form for that, and this has an error of its own.
+
+> start
+> wait_for desc~=Discover
+> picture start
+> tap desc=Options menu
+> tap desc=Add RSS Feed
+> wait {"ms":1000}
+> picture add
+> tap class=EditText
+> type_text https://radio.example/feed.xml
+> wait {"ms":500}
+> tap desc=OK
+> wait {"ms":2500}
+> picture podcast
+> tap desc=Follow
+> wait {"ms":1000}
+> press_key back
+> wait_for desc~=Mill radio
+> picture library
+> tap desc=Options menu
+> tap desc~=Settings
+> wait_for desc=PLAYBACK
+> picture settings
+> press_key back
+> wait {"ms":600}
+> tap desc~=Downloads
+> wait_for desc~=You do not have any downloaded
+> picture downloads
+> tap desc~=Library
+> wait_for desc~=Mill radio
+
+> rotate landscape
+> wait_for desc~=Mill radio
+> wait {"ms":600}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for desc~=Mill radio
+> wait {"ms":600}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc~=Mill radio
+> wait {"ms":600}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc~=Mill radio
+> wait {"ms":600}
+> picture large
+
+> stop
+> start
+> wait_for desc~=Mill radio

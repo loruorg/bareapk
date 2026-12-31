@@ -1,0 +1,23 @@
+# A Threadiverse client for Lemmy and PieFed.
+apk xyz.blorpblorp.app_1779223086.apk
+sha256 491756f073ce3eccc5dabb57c0969654e742990ee8beb17bef43072500d1905c
+
+> start
+> wait_for text=Active post sort
+> picture start
+> tap text=Active post sort
+> wait {"ms":800}
+> picture sort
+> press_key back
+> wait {"ms":500}
+> tap text=menu
+> wait {"ms":800}
+> picture menu
+> press_key back
+> wait {"ms":500}
+> tap text=Open account/app settings menu
+> wait {"ms":800}
+> picture account
+> tap text~=Settings
+> wait {"ms":1000}
+> picture settings

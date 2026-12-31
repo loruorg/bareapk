@@ -11,6 +11,14 @@ use bareapk_web::page::*;
 use book::{Book, PATIENCE, open};
 
 #[test]
+fn pages_have_the_time_of_the_device() {
+    let zone = |o: &mut bareapk_web::browser::Options| o.time_zone = Some("Pacific/Kiritimati".into());
+    let Some(mut s) = book::open_with(zone, |_| {}) else { return };
+    s.show("<p>");
+    assert_eq!(s.evaluate("new Date(Date.UTC(2026, 0, 1)).getHours()"), "14");
+}
+
+#[test]
 fn a_document_from_memory_has_its_base() {
     let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
     s.book.file("https://own.test/dir/style.css", "text/css", "h1 { color: rgb(1, 2, 3) }");
@@ -503,6 +511,74 @@ fn pictures_come_when_they_may() {
     s.until("d.style.backgroundImage.includes('two.svg')", "true");
     let lines = s.book.lines.lock().unwrap().clone();
     assert!(!lines.iter().any(|l| l.starts_with("error")), "{lines:#?}");
+}
+
+/// The size of a view often comes while the browser changes to the page.
+#[test]
+fn a_page_moves_on_after_a_size_during_its_load() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let size = Size { width: 800, height: 1200, density: 2.0 };
+    for round in 0..8u32 {
+        s.page = s.host.open(s.book.clone());
+        s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
+        s.page.set_size(size);
+        let page = s.page.clone();
+        let sizes = std::thread::spawn(move || {
+            for i in 0..round * 3 {
+                page.set_size(Size { height: 1200 + i % 2, ..size });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            page.set_size(size);
+        });
+        s.show("<style>*{margin:0}</style><body style='background:white'>");
+        sizes.join().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        s.evaluate(&format!("document.body.style.background = 'rgb({round},64,128)'"));
+        let wanted = 0xff00_4080 | round << 16;
+        let end = Instant::now() + PATIENCE;
+        let has_colour = |picture: Picture| match picture {
+            Picture::Pixels { bitmap, .. } => {
+                bitmap.pixel(400, 600).is_some_and(|colour| colour.to_argb() == wanted)
+            }
+            _ => false,
+        };
+        while !has_colour(s.page.picture()) {
+            assert!(Instant::now() < end, "no new picture came in round {round}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The noise makes each picture slow to pack and to unpack, so several are on their way at the same time.
+#[test]
+fn the_last_picture_shows_the_last_state() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<style>*{margin:0}canvas{width:100%;height:500px;display:block}p{height:300px}</style>\
+         <canvas width=400 height=500></canvas><p>",
+    );
+    s.evaluate(
+        "(() => { const c = document.querySelector('canvas').getContext('2d'); const d = c.createImageData(400, 500);\
+         for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 == 3 ? 255 : Math.random() * 256;\
+         c.putImageData(d, 0, 0) })()",
+    );
+    for round in 0..30u32 {
+        let steps = round % 6;
+        s.evaluate(&format!(
+            "(() => {{ let left = {steps}; const p = document.querySelector('p');\
+             const step = () => {{ p.style.background = left ? `rgb(${{left}},0,0)` : 'rgb({round},64,128)';\
+             if (left--) requestAnimationFrame(step) }}; step() }})()"
+        ));
+        let end = Instant::now() + PATIENCE;
+        let mut seen = None;
+        while seen != Some(0xff00_4080 | round << 16) {
+            assert!(Instant::now() < end, "after {steps} steps in round {round} the colour is {seen:x?}");
+            std::thread::sleep(Duration::from_millis(10));
+            if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+                seen = bitmap.pixel(400, 1100).map(|colour| colour.to_argb());
+            }
+        }
+    }
 }
 
 #[test]
