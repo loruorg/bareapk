@@ -81,7 +81,7 @@ From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
 - crates/bareapk-gfx/src/text/breaks: the format of compiled break rules and dictionaries, and the search for word
   borders in Thai, Lao, Khmer, Burmese, Chinese and Japanese.
 - crates/bareapk-vm/src/natives/icu: the formats of the files with properties and names of characters, character sets and
-  resource bundles.
+  resource bundles, and the ranges of GB18030 that have no table.
 
 From FDLIBM 5.3:
 

@@ -20,7 +20,7 @@ pub use failure::{Failure, FailureKind};
 pub use frame::{Frame, FrameBuffer, FrameView};
 pub use options::{Display, Network, OpenPorts, Orientation, SessionOptions, Theme};
 pub use request::{
-    Bounds, Intent, IntentKind, IntentValue, KeyAction, MemoryPart, MemoryReport, MemorySite,
+    Bounds, Intent, IntentKind, IntentValue, KeyAction, MemoryPart, MemoryReport, MemorySite, NextStart,
     NotificationInfo, OpenPort, PointerAction, Reply, Request, SessionInfo, ShortcutInfo, StartPart, Stats,
     ViewNode,
 };

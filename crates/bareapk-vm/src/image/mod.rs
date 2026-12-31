@@ -18,6 +18,7 @@ mod key;
 pub(crate) mod load;
 pub mod make;
 pub(crate) mod pages;
+pub(crate) mod ready;
 pub(crate) mod roots;
 mod settle;
 pub mod steps;

@@ -4,6 +4,7 @@ pub(crate) mod cards;
 pub(crate) mod changed;
 pub(crate) mod check;
 pub mod collect;
+pub(crate) mod finalizers;
 pub mod handles;
 pub mod heap;
 pub(crate) mod idle;

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::data::{Data, Package};
-use super::jis;
+use super::{gb18030, jis};
 use crate::hash::Map;
 
 /// What a decoder found at the start of its input.
@@ -140,6 +140,7 @@ pub(crate) struct Table {
     extension: Option<Extension>,
     /// Shift codes switch between one and two bytes.
     shifts: bool,
+    is_gb18030: bool,
     reverse: std::sync::OnceLock<FromUnicode>,
 }
 
@@ -203,11 +204,44 @@ impl Table {
             units: (units_at..end).step_by(2).map(|i| d.u16(i)).collect(),
             extension,
             shifts: output == 12,
+            is_gb18030: name.contains("18030"),
             reverse: Default::default(),
         })
     }
 
     pub fn decode(&self, b: &[u8], state: &mut u8) -> Step {
+        match (self.look_up(b, state), b.first_chunk::<4>()) {
+            (Step::Unmappable(4), Some(code)) if self.is_gb18030 => {
+                gb18030::decode(*code).map_or(Step::Unmappable(4), |c| from_char(c.into(), 4))
+            }
+            // Bytes behind the first one that could start a character are not part of the wrong ones.
+            (Step::Malformed(used), _) => {
+                let later = &b[1..usize::from(used).max(1)];
+                let next = later.iter().position(|byte| self.can_start(usize::from(*state), *byte));
+                Step::Malformed(next.map_or(used, |i| i as u8 + 1))
+            }
+            (step, _) => step,
+        }
+    }
+
+    fn can_start(&self, state: usize, byte: u8) -> bool {
+        match self.states.get(state).map(|t| t[usize::from(byte)] as u32) {
+            Some(entry) if entry >> 31 == 0 => self.can_end((entry >> 24) as usize, 0),
+            Some(entry) => entry >> 20 & 0xf != 7,
+            None => false,
+        }
+    }
+
+    /// True if some bytes in this state are the rest of a character.
+    fn can_end(&self, state: usize, depth: usize) -> bool {
+        let Some(row) = self.states.get(state).filter(|_| depth < 4) else { return false };
+        let entries = || row.iter().map(|entry| *entry as u32);
+        entries().any(|entry| entry >> 31 != 0 && entry >> 20 & 0xf != 7)
+            || entries().any(|entry| entry >> 31 == 0 && self.can_end((entry >> 24) as usize, depth + 1))
+    }
+
+    /// What the table has for the start of `b`.
+    fn look_up(&self, b: &[u8], state: &mut u8) -> Step {
         let (mut s, mut offset) = (usize::from(*state), 0usize);
         for (i, byte) in b.iter().enumerate() {
             let Some(entry) = self.states.get(s).map(|t| t[usize::from(*byte)]) else {
@@ -238,7 +272,10 @@ impl Table {
                     0xffff => Step::Malformed(used),
                     _ => Step::Unmappable(used),
                 },
-                7 => return Step::Malformed(used),
+                7 => {
+                    *state = next;
+                    return Step::Malformed(used);
+                }
                 8 => {
                     *state = next;
                     return Step::Nothing(used);
@@ -299,6 +336,7 @@ impl Table {
             units: Vec::new(),
             extension: None,
             shifts: false,
+            is_gb18030: false,
             reverse: Default::default(),
         }
     }
@@ -342,7 +380,7 @@ impl Table {
                 self.walk((entry >> 24) as usize, code, add);
             } else {
                 let mut s = if self.shifts { code.len() as u8 - 1 } else { 0 };
-                match self.decode(code, &mut s) {
+                match self.look_up(code, &mut s) {
                     Step::Units(u, n, used) if usize::from(used) == code.len() => {
                         // Codes for private use characters that stand for one of the fallbacks do not come back.
                         add(code, &u[..usize::from(n)], !matches!(entry >> 20 & 0xf, 2 | 3));
@@ -460,7 +498,11 @@ impl Kind {
             Kind::Direct(max) if c as u32 <= (*max).into() => out.push(c as u8),
             Kind::Direct(_) => return false,
             Kind::Table(t) => {
-                let Some(code) = t.reverse().one.get(&(c as u32)) else { return false };
+                let Some(code) = t.reverse().one.get(&(c as u32)) else {
+                    let code = if t.is_gb18030 { gb18030::encode(c) } else { None };
+                    out.extend(code.into_iter().flatten());
+                    return code.is_some();
+                };
                 if t.shifts {
                     let wide = code.len() > 1;
                     if wide != (state.shift != 0) {

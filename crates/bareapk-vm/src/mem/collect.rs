@@ -1,4 +1,5 @@
-//! The garbage collector: stops the world, marks what can be reached on several cores, and sweeps lines.
+//! The garbage collector: stops the world, marks what can be reached on several cores, and lets the world go on while it
+//! sweeps lines.
 //!
 //! Marks stay until the next full collection. So an object with a mark is old, and a young collection follows only what is
 //! new: it starts at the stacks, the handles and the old objects that got a reference since the last collection. Most new
@@ -11,7 +12,7 @@ use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
-use super::heap::BlockState;
+use super::heap::{BlockState, Rubbish};
 use super::mark::Marker;
 use super::sys;
 use bareapk_dex::Live;
@@ -51,6 +52,14 @@ pub struct GcStats {
     pub(crate) last: Option<Instant>,
 }
 
+/// Calls `f` with the lowest address of the stack where the app can have references. What the collector calls lies below it, and
+/// has old values of other calls between its own, which would keep dead objects.
+fn from_here<R>(f: impl FnOnce(usize) -> R) -> R {
+    let (mut f, mut out) = (Some(f), None);
+    sys::with_registers(&mut |sp| out = f.take().map(|f| f(sp)));
+    out.expect("`with_registers` calls its argument")
+}
+
 impl Vm {
     /// The registers that are read after the instruction at `pc`, remembered for the next collection.
     pub(super) fn live_registers(&self, method: &'static Method, pc: u32, called: bool) -> Arc<Live> {
@@ -68,18 +77,45 @@ impl Vm {
     /// Collects garbage while the app stands still. `seen` is the number of collections that the caller knows of: if there was
     /// another one in the meantime, nothing happens.
     pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
-        let _turn = self.take_turn(env);
-        let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
-        let done = self.pause(env, seen, |others| {
-            let live = self.collect_stopped(env, others, extent);
-            self.note_live(live, extent != Extent::Young);
+        from_here(|sp| {
+            let _turn = self.take_turn(env);
+            self.collect_in_turn(env, sp, extent, seen);
         });
-        let Some((_, pause, between)) = done else { return };
+        self.tell_queues(env);
+    }
+
+    /// For a thread that got no memory. It asks `alloc` again when it is alone with the heap: a collection of another thread
+    /// can have helped, or was the wrong one. None if even a complete collection does not give enough.
+    pub(crate) fn make_room(&self, env: &Env, alloc: impl Fn() -> Option<u32>) -> Option<u32> {
+        from_here(|sp| {
+            let after = |extents: &[Extent]| {
+                let turn = self.take_turn(env);
+                let found = alloc().or_else(|| {
+                    extents.iter().find_map(|extent| {
+                        self.collect_in_turn(env, sp, *extent, None);
+                        alloc()
+                    })
+                });
+                drop(turn);
+                self.tell_queues(env);
+                found
+            };
+            // Without the turn, because finalizers can need memory too.
+            let finalized = || self.finalizers.finish(env).then(|| after(&[Extent::Full])).flatten();
+            after(&[Extent::Full]).or_else(finalized).or_else(|| after(&[Extent::WithSoft]))
+        })
+    }
+
+    fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {
+        let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
+        let done = self.pause(env, sp, seen, |others| self.collect_stopped(env, others, extent));
+        let Some((rubbish, pause, between)) = done else { return };
+        self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && self.heap().wants_full() {
+        if extent == Extent::Young && (self.heap().wants_full() || self.native_bytes() > self.native_limit())
+        {
             self.heap().activity.ask_for_full();
         }
-        self.tell_queues(env);
     }
 
     /// Looks at all objects while the app goes on, and stops it only twice for a short time.
@@ -88,18 +124,23 @@ impl Vm {
     /// object that becomes alive again while this thread works is on a stack, or in an object that got a note for the new
     /// reference. The second stop looks there, and at what is new. What dies in between is found next time.
     pub(crate) fn collect_beside(&self, env: &Env, seen: Option<u64>) {
+        from_here(|sp| self.collect_beside_from(env, sp, seen));
+        self.tell_queues(env);
+    }
+
+    fn collect_beside_from(&self, env: &Env, sp: usize, seen: Option<u64>) {
         let _turn = self.take_turn(env);
         let heap = self.heap();
         env.blocking(|| heap.forget(heap.next_found()));
         let begin = |others: &[&Env]| {
-            let live = self.collect_stopped(env, others, Extent::Young);
-            self.note_live(live, false);
+            let rubbish = self.collect_stopped(env, others, Extent::Young);
             let mut m = Marker::beside(self);
             self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
             heap.is_marking.store(true, Relaxed);
-            m
+            (m, rubbish)
         };
-        let Some((mut m, pause, between)) = self.pause(env, seen, begin) else { return };
+        let Some(((mut m, rubbish), pause, between)) = self.pause(env, sp, seen, begin) else { return };
+        self.sweep(rubbish);
         heap.adapt(pause, between);
         env.blocking(|| {
             /// Notes that take little of the time that the second stop has.
@@ -116,17 +157,42 @@ impl Vm {
             }
         });
         let found = std::mem::take(&mut m.found);
-        self.pause(env, None, |others| {
+        let done = self.pause(env, sp, None, |others| {
             heap.is_marking.store(false, Relaxed);
             heap.turn_found();
             let mut m = Marker::new(self, false);
             m.found = found;
             m.scan_noted();
             self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
-            let live = self.finish(m, env, others, true);
-            self.note_live(live, true);
+            self.finish(m, env, others, true)
         });
-        self.tell_queues(env);
+        if let Some((rubbish, ..)) = done {
+            self.sweep(rubbish);
+        }
+    }
+
+    /// Memory outside of the heap that ends with an object, or with the finalizer that waits for it.
+    pub(super) fn native_bytes(&self) -> usize {
+        self.heap().registered.load(Relaxed) + self.native_objects() * crate::peers::BYTES
+    }
+
+    /// How many Rust values belong to Java objects now.
+    pub fn native_objects(&self) -> usize {
+        self.peers.count()
+    }
+
+    /// The same for each type, the largest number first.
+    pub fn native_kinds(&self) -> Vec<(&'static str, usize)> {
+        self.peers.kinds()
+    }
+
+    /// With more native memory than this, it is time for a complete collection. The objects that it belongs to are small, so the
+    /// heap alone does not show it, and a collection of new objects never frees one that was alive at the last collection.
+    pub(super) fn native_limit(&self) -> usize {
+        const LEAST: usize = 16 << 20;
+        let now = self.native_bytes();
+        let least = self.heap().least_native.fetch_min(now, Relaxed).min(now);
+        least + least / 2 + LEAST
     }
 
     /// Waits until no other collection works.
@@ -135,10 +201,11 @@ impl Vm {
     }
 
     /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
-    /// began. None if `seen` is not the number of collections any more.
+    /// began. None if `seen` is not the number of collections any more. `sp` is the end of the stack of this thread that counts.
     fn pause<R>(
         &self,
         env: &Env,
+        sp: usize,
         seen: Option<u64>,
         work: impl FnOnce(&[&Env]) -> R,
     ) -> Option<(R, Duration, Duration)> {
@@ -148,11 +215,8 @@ impl Vm {
         }
         let (start, busy) = (Instant::now(), self.thread_time());
         let stopped = self.stop_world(Some(env), world);
-        let (mut work, mut result) = (Some(work), None);
-        sys::with_registers(&mut |sp| {
-            env.set_saved_sp(sp);
-            result = work.take().map(|work| work(&stopped.others));
-        });
+        env.set_saved_sp(sp);
+        let result = work(&stopped.others);
         drop(stopped);
         env.ask(crate::thread::POLL_CLEAR);
         let pause = start.elapsed();
@@ -165,7 +229,7 @@ impl Vm {
         stats.longest_us = stats.longest_us.max(us);
         stats.work_us += busy;
         stats.most_work_us = stats.most_work_us.max(busy);
-        result.map(|r| (r, pause, between))
+        Some((result, pause, between))
     }
 
     /// Processor time of the calling thread in nanoseconds.
@@ -174,7 +238,15 @@ impl Vm {
         self.os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or_default()
     }
 
-    fn note_live(&self, live: usize, is_full: bool) {
+    /// Frees the memory of what a collection has left. The caller has the turn, so the next one waits. It counts as a thread
+    /// that runs, so whoever stops the world to look at all objects sees none that is half gone.
+    fn sweep(&self, rubbish: Rubbish) {
+        let is_full = rubbish.full;
+        let live = self.heap().sweep(rubbish);
+        if is_full {
+            // Finalizers run after this, and then it gets less.
+            self.heap().least_native.store(self.native_bytes(), Relaxed);
+        }
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.count += 1;
         stats.full += u64::from(is_full);
@@ -209,7 +281,7 @@ impl Vm {
         others.iter().for_each(|t| m.scan_thread(t));
     }
 
-    fn collect_stopped(&self, env: &Env, others: &[&Env], extent: Extent) -> usize {
+    fn collect_stopped(&self, env: &Env, others: &[&Env], extent: Extent) -> Rubbish {
         let heap = self.heap();
         let mut m = Marker::new(self, extent == Extent::WithSoft);
         m.code = self.frees_code().then(Vec::new);
@@ -230,16 +302,14 @@ impl Vm {
         self.finish(m, env, others, extent != Extent::Young)
     }
 
-    /// Everything after the roots: follows the references, clears those to dead objects, and frees the memory.
-    fn finish(&self, mut m: Marker<'_>, env: &Env, others: &[&Env], full: bool) -> usize {
+    /// Everything after the roots: follows the references, and clears those to dead objects.
+    fn finish(&self, mut m: Marker<'_>, env: &Env, others: &[&Env], full: bool) -> Rubbish {
         let heap = self.heap();
         self.old_classes.store(self.classes().len(), Relaxed);
-        // Starting threads takes longer than marking a small heap.
-        let workers = if heap.used() < 8 << 20 { 1 } else { self.gc_workers };
-        m.drain_parallel(workers);
+        m.drain_parallel(self.gc_workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK]);
         m.keep_finalizable();
-        m.drain_parallel(workers);
+        m.drain_parallel(self.gc_workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);
         m.drain();
         if self.checks_collections.load(Relaxed) {
@@ -251,7 +321,7 @@ impl Vm {
         self.monitors.sweep(alive, |r| env.lock_word(r));
         env.bump.reset();
         others.iter().for_each(|t| t.bump.reset());
-        heap.sweep(full)
+        heap.close(full)
     }
 
     pub(crate) fn gc_count(&self) -> u64 {

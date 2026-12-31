@@ -95,7 +95,9 @@ fn vm_runtime(reg: &mut Registry) {
     })
     .method("bootClassPath", "()Ljava/lang/String;", |env: &Env, _: Ref| boot_jars(env.vm()).join(":"))
     .method("classPath", "()Ljava/lang/String;", |env: &Env, _: Ref| env.vm().options.class_path.clone())
-    .method("getFinalizerTimeoutMs", "()J", |_: &Env, _: Ref| 10_000i64)
+    // The watchdog ends an app whose finalizer takes longer. A phone gives it 10 s, but no other program takes its processor away
+    // for that long.
+    .method("getFinalizerTimeoutMs", "()J", |_: &Env, _: Ref| 60_000i64)
     .method("getTargetHeapUtilization", "()F", |_: &Env, _: Ref| 0.75f32)
     .method("nativeSetTargetHeapUtilization", "(F)V", |_: &Env, _: Ref, _: f32| ())
     .method("is64Bit", "()Z", |env: &Env, _: Ref| is_wide(env.vm().os()))
@@ -106,10 +108,12 @@ fn vm_runtime(reg: &mut Registry) {
     .method("newUnpaddedArray", "(Ljava/lang/Class;I)Ljava/lang/Object;", new_array)
     .method("notifyNativeAllocationsInternal", "()V", |env: &Env, _: Ref| env.collect_if_due())
     .method("registerNativeAllocation", "(J)V", |env: &Env, _: Ref, bytes: i64| {
-        env.vm().heap().note_native(usize::try_from(bytes).unwrap_or(0));
+        env.vm().heap().register_native(usize::try_from(bytes).unwrap_or(0));
         env.collect_if_due();
     })
-    .method("registerNativeFree", "(J)V", |_: &Env, _: Ref, _: i64| ())
+    .method("registerNativeFree", "(J)V", |env: &Env, _: Ref, bytes: i64| {
+        env.vm().heap().free_native(usize::try_from(bytes).unwrap_or(0));
+    })
     .method("properties", "()[Ljava/lang/String;", |env: &Env, _: Ref| {
         let all: Vec<String> = env.vm().options.properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
         env.new_string_array(&all)

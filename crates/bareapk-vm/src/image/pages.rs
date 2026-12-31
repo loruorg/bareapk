@@ -14,9 +14,9 @@ use crate::mem::present::{self, Page, Program};
 use crate::mem::space::{Area, CELLS_APP, Source, Space};
 use crate::mem::sys;
 
-const MAGIC: &[u8; 8] = b"pages 1\n";
-/// The magic, two keys, three numbers of 64 bits and two of 32.
-const HEAD: usize = 8 + 32 + 32 + 3 * 8 + 2 * 4;
+const MAGIC: &[u8; 8] = b"pages 2\n";
+/// The magic, two keys, three numbers of 64 bits and three of 32.
+const HEAD: usize = 8 + 32 + 32 + 3 * 8 + 3 * 4;
 /// The bit of a count that says that the process has written to the pages.
 const OWN: u32 = 1 << 31;
 
@@ -37,10 +37,12 @@ pub(super) struct App {
     pub image: u64,
 }
 
-#[derive(PartialEq, Eq, Debug)]
-struct List {
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct List {
     /// The key of the start image.
-    platform: Key,
+    pub platform: Key,
+    /// The session ran 32-bit code.
+    pub is_small: bool,
     app: App,
     /// The length and the date of the program.
     program: [u64; 2],
@@ -68,6 +70,7 @@ impl List {
         out.extend(self.app.key);
         [self.app.image, self.program[0], self.program[1]].iter().for_each(|n| out.extend(n.to_le_bytes()));
         let mut number = |n: u32| out.extend(n.to_le_bytes());
+        number(self.is_small.into());
         number(self.of_program.len() as u32);
         number(self.of_range.len() as u32);
         for run in self.of_program.iter().chain(&self.of_range) {
@@ -91,6 +94,7 @@ impl List {
         let mut long = || take(8).try_into().map(u64::from_le_bytes).ok();
         let (image, program) = (long()?, [long()?, long()?]);
         let mut count = || take(4).try_into().map(u32::from_le_bytes).ok();
+        let is_small = count()? != 0;
         let (of_program, of_range) = (count()? as usize, count()? as usize);
         let (all, []) = rest.as_chunks::<8>() else { return None };
         let run = |bytes: &[u8; 8]| {
@@ -104,6 +108,7 @@ impl List {
         let (a, b) = runs.split_at(of_program);
         Some(List {
             platform,
+            is_small,
             app: App { key, image },
             program,
             of_program: a.to_vec(),
@@ -114,6 +119,52 @@ impl List {
     fn open(file: &Path) -> Option<List> {
         List::read(&std::fs::read(file).ok()?)
     }
+
+    /// Brings the pages of the program from a thread of its own.
+    pub fn bring_program_aside(&self) {
+        let list = List { of_range: Vec::new(), ..self.clone() };
+        aside(move || bring_program(&list));
+    }
+
+    /// Brings the pages that lie in these parts of the range.
+    pub fn bring(&self, space: &Space, areas: &[Area]) {
+        /// The main thread needs the pages soon, and it needs a processor too.
+        const THREADS: usize = 3;
+        /// Not worth another thread.
+        const FEW: usize = 64;
+        let runs = areas.iter().flat_map(|area| within(&self.of_range, pages_of(area)));
+        let (own, others): (Vec<Run>, Vec<Run>) = runs.partition(|run| run.is_own);
+        let work = |n: usize, of: usize| {
+            // A read brings the pages around along. To copy one of them afterwards would interrupt each thread of the process,
+            // so the pages that the session writes to come first.
+            for runs in [&own, &others] {
+                for run in &runs[n * runs.len() / of..(n + 1) * runs.len() / of] {
+                    // SAFETY: the areas are mapped as long as `space` lives.
+                    unsafe { bring(space.at(0), *run) }
+                }
+            }
+        };
+        let threads = if own.len() + others.len() < FEW { 1 } else { THREADS };
+        std::thread::scope(|scope| {
+            for n in 1..threads {
+                let thread = std::thread::Builder::new().name("read ahead".into());
+                // Without the thread its pages come one by one.
+                let _ = thread.spawn_scoped(scope, move || work(n, threads));
+            }
+            work(0, threads);
+        });
+    }
+}
+
+/// The list of the last session of this program with the app, or with any app. `app` is the folder of the images of the app,
+/// and `images` that of the start images.
+pub(super) fn last_list(app: &Path, images: &Path) -> Option<List> {
+    let program = identity(&present::program()?).ok()?;
+    let fits = |file: &Path| List::open(file).filter(|list| list.program == program);
+    fits(&list_in(app)).or_else(|| {
+        let files = std::fs::read_dir(images).ok()?.flatten().map(|e| e.path());
+        files.filter(|p| p.extension().is_some_and(|e| e == "pages")).find_map(|p| fits(&p))
+    })
 }
 
 /// The parts of runs that lie in some pages.
@@ -174,18 +225,6 @@ fn aside(work: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("read ahead".into()).spawn(work);
 }
 
-/// Brings the pages of the program that the last start of an app needed, from another thread. `folder` has the images of the
-/// app, see [`Options::app_images`](crate::Options::app_images). For the first moments of a session, before its runtime
-/// starts.
-pub fn bring_program_ahead(folder: &Path) {
-    let file = list_in(folder);
-    aside(move || {
-        if let Some(list) = List::open(&file) {
-            bring_program(&list);
-        }
-    });
-}
-
 impl Vm {
     /// Brings the pages of the files that were mapped since the last call, as far as the last start needed them.
     pub(crate) fn read_ahead(&self) {
@@ -197,26 +236,17 @@ impl Vm {
         aside(move || {
             let list = files.iter().filter_map(|f| List::open(f)).find(|list| list.platform == platform);
             let list = list.filter(|list| app.is_none_or(|app| list.app == app));
-            for area in &areas {
-                let whole =
-                    Run { first: pages_of(area).start, count: pages_of(area).len() as u32, is_own: false };
-                match &list {
-                    Some(list) => within(&list.of_range, pages_of(area)).for_each(|run| {
-                        // SAFETY: the area is mapped as long as `space` lives.
-                        unsafe { bring(space.at(0), run) }
-                    }),
-                    // The image of an app is small. A start image is so large that a list from this session is better.
-                    None if area.of == Source::AppImage
-                        || area.of == Source::StartImage && !present::KNOWS =>
-                    {
-                        // SAFETY: the same.
-                        unsafe { bring(space.at(0), whole) }
-                    }
-                    None => {}
-                }
+            if let Some(list) = &list {
+                return list.bring(&space, &areas);
             }
-            if let (Some(list), None) = (&list, app) {
-                bring_program(list);
+            // The image of an app is small. A start image is so large that a list from this session is better.
+            let is_worth =
+                |a: &&Area| a.of == Source::AppImage || a.of == Source::StartImage && !present::KNOWS;
+            for area in areas.iter().filter(is_worth) {
+                let pages = pages_of(area);
+                let whole = Run { first: pages.start, count: pages.len() as u32, is_own: false };
+                // SAFETY: the area is mapped as long as `space` lives.
+                unsafe { bring(space.at(0), whole) }
             }
         });
     }
@@ -237,6 +267,7 @@ impl Vm {
         let Some(program) = present::program() else { return Ok(()) };
         let list = List {
             platform: *platform,
+            is_small: self.options.os.is_small(),
             app: image.pages_key(),
             program: identity(&program)?,
             of_program: Vec::new(),
@@ -313,6 +344,7 @@ mod tests {
     fn a_list_comes_back_from_its_file() {
         let list = List {
             platform: [1; 32],
+            is_small: true,
             app: App { key: [2; 32], image: 3 },
             program: [4, 5],
             of_program: vec![run(6, 7, false)],

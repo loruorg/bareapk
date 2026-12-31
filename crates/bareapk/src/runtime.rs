@@ -287,6 +287,7 @@ impl AppBuilder {
         let mut options = self.options.clone();
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
+        options.made_files = Some(self.runtime.data.join("apps"));
         options.locale = options.locale.or_else(host::locale);
         options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {
@@ -308,6 +309,15 @@ impl AppBuilder {
             }
         };
         Ok(options)
+    }
+
+    /// Makes the first start of the app as fast as the later ones, for a program that installs an app now and opens it later.
+    ///
+    /// The first starts leave files for the next ones, which the profiles of an app share. This runs the app up to three times
+    /// for some seconds, without a window and a network, in profiles that are gone afterwards. The APK must stay where it is.
+    /// On Windows it does nothing yet.
+    pub fn prepare(&self) -> Result<()> {
+        crate::prepare::run_before_first_start(&self.runtime.program, self.options()?)
     }
 
     /// Starts the app and returns when it answers requests.

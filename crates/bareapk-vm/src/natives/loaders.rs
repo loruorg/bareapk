@@ -8,6 +8,21 @@ use crate::class::loader::Loader;
 use crate::object::Ref;
 use crate::{Env, Thrown};
 
+/// The answer of a search that runs no Java code.
+pub(crate) enum Search {
+    Found(&'static Class),
+    Nothing,
+    /// A loader that is written by an app comes first. Only its own code knows what it has.
+    Unknown,
+}
+
+impl Search {
+    /// Goes on somewhere else if nothing was found.
+    fn or(self, next: impl FnOnce() -> Result<Search, Thrown>) -> Result<Search, Thrown> {
+        if matches!(self, Search::Nothing) { next() } else { Ok(self) }
+    }
+}
+
 impl Env {
     /// The runtime's side of a `ClassLoader`, made when it is first needed.
     pub(crate) fn loader_of_object(&self, object: Ref) -> Result<&'static Loader, Thrown> {
@@ -40,13 +55,8 @@ impl Env {
         Ok(loader)
     }
 
-    /// Looks a class up as the loaders of the platform do it, without running their Java code. None if the loader has
-    /// a class of its own, or if the class is in none of the files.
-    pub(crate) fn load_from_path(
-        &self,
-        object: Ref,
-        descriptor: &[u8],
-    ) -> Result<Option<&'static Class>, Thrown> {
+    /// Looks a class up as the loaders of the platform do it, in the same order.
+    pub(crate) fn load_from_path(&self, object: Ref, descriptor: &[u8]) -> Result<Search, Thrown> {
         let known = self.vm().known();
         let class = self.class_of_static(object);
         let last = match class.desc() {
@@ -54,50 +64,45 @@ impl Env {
             | b"Ldalvik/system/DexClassLoader;"
             | b"Ldalvik/system/InMemoryDexClassLoader;" => false,
             b"Ldalvik/system/DelegateLastClassLoader;" => true,
-            _ => return Ok(None),
+            _ => return Ok(Search::Unknown),
         };
         let loader = self.loader_of_object(object)?;
         if let Some(c) = loader.known(descriptor) {
-            return Ok(Some(c));
+            return Ok(Search::Found(c));
         }
         if last && let Some(c) = self.load(self.vm().boot_loader(), descriptor)? {
-            return Ok(Some(c));
+            return Ok(Search::Found(c));
         }
-        let from_parent = || -> Result<Option<&'static Class>, Thrown> {
+        let from_parent = || -> Result<Search, Thrown> {
             let parent: Ref = self.load_at(object, known.loader_parent, Relaxed);
             let loader = self.loader_of_object(parent)?;
             if loader.is_boot() {
-                return self.load(loader, descriptor);
+                return Ok(self.load(loader, descriptor)?.map_or(Search::Nothing, Search::Found));
             }
             self.load_from_path(parent, descriptor)
         };
-        if !last && let Some(c) = from_parent()? {
-            return Ok(Some(c));
-        }
-        let from_shared = |field: u32| -> Result<Option<&'static Class>, Thrown> {
+        let from_shared = |field: u32| -> Result<Search, Thrown> {
             let list: Ref = self.load_at(object, field, Relaxed);
-            if list.is_null() {
-                return Ok(None);
-            }
-            for shared in self.elements::<Ref>(list)?.iter() {
-                if let Some(c) = self.load_from_path(shared, descriptor)? {
-                    return Ok(Some(c));
+            let mut found = Search::Nothing;
+            if !list.is_null() {
+                for shared in self.elements::<Ref>(list)?.iter() {
+                    found = found.or(|| self.load_from_path(shared, descriptor))?;
                 }
             }
-            Ok(None)
+            Ok(found)
         };
-        if let Some(c) = from_shared(known.shared_loaders)? {
-            return Ok(Some(c));
-        }
-        for file in self.path_files(object)? {
-            if let Some(def) = file.find_class(descriptor) {
-                return self.define(loader, file, def).map(Some);
+        let from_files = || -> Result<Search, Thrown> {
+            for file in self.path_files(object)? {
+                if let Some(def) = file.find_class(descriptor) {
+                    return self.define(loader, file, def).map(Search::Found);
+                }
             }
-        }
-        if let Some(c) = from_shared(known.shared_loaders_after)? {
-            return Ok(Some(c));
-        }
-        if last { from_parent() } else { Ok(None) }
+            Ok(Search::Nothing)
+        };
+        let from_own = || {
+            from_shared(known.shared_loaders)?.or(from_files)?.or(|| from_shared(known.shared_loaders_after))
+        };
+        if last { from_own()?.or(from_parent) } else { from_parent()?.or(from_own) }
     }
 
     /// The DEX files on the path of a `BaseDexClassLoader`.

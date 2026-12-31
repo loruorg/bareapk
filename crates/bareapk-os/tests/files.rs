@@ -405,6 +405,15 @@ fn inotify_tells_about_changes() {
     assert_eq!(events, want.map(|(m, n)| (m, n.to_owned())));
     assert_eq!(s.read(i, &mut b), Err(Errno::EAGAIN));
     s.inotify_rm_watch(i, w).unwrap();
+    assert_eq!(s.read(i, &mut b), Ok(16));
+    // A watch ends with its folder, also when nobody asked for that event.
+    let folder = format!("{APP}/watched");
+    s.mkdir(&folder, 0o700).unwrap();
+    let w = s.inotify_add_watch(i, &folder, IN_CREATE).unwrap();
+    s.rmdir(&folder).unwrap();
+    assert_eq!(s.read(i, &mut b), Ok(16));
+    assert_eq!(b[..8], [w.to_le_bytes(), IN_IGNORED.to_le_bytes()].concat());
+    assert_eq!(s.inotify_rm_watch(i, w), Err(Errno::EINVAL));
 }
 
 #[test]

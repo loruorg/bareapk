@@ -207,3 +207,14 @@ app do not see each other, so you can run one app many times:
 bareapk run chat.apk --profile anna
 bareapk run chat.apk --profile ben
 ```
+
+The first starts of an app leave files that make the next ones faster, and all profiles use them. When your program installs an
+app now and opens it later, make these files at once:
+
+```sh
+bareapk prepare chat.apk
+```
+
+In Rust this is `runtime.app("chat.apk").prepare()`. It runs the app up to three times for some seconds, without a window and a
+network, in profiles that it deletes afterwards. Leave the APK where it is: a copy at another place counts as another app. On
+Windows it does nothing yet.

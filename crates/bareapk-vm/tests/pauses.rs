@@ -2,7 +2,7 @@
 //!
 //! `BAREAPK_IMAGE` names the platform image.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bareapk_vm::{Env, Options, Ref, Vm};
 
@@ -30,8 +30,22 @@ fn a_large_heap_has_short_pauses() {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
-    let os = session(&image, &std::env::temp_dir(), &Printed::default()).unwrap();
-    let env = Vm::start(Options::new(&image, os), registry()).unwrap_or_else(|e| panic!("{e}"));
+    // The limits hold on a computer with nothing else to do. With much other work even the processor time of the collector can
+    // be some times as long, but not in each of these runs.
+    let mut run = measure(&image);
+    for _ in 0..3 {
+        if run.is_ok() {
+            break;
+        }
+        run = measure(&image);
+    }
+    run.unwrap();
+}
+
+/// Fails with a text when a pause was too long.
+fn measure(image: &Path) -> Result<(), String> {
+    let os = session(image, &std::env::temp_dir(), &Printed::default()).unwrap();
+    let env = Vm::start(Options::new(image, os), registry()).unwrap_or_else(|e| panic!("{e}"));
     let object = env.find_class("java/lang/Object").unwrap();
     let all = env.global(env.new_object_array(object, GROUPS).unwrap());
     let put = |i: usize| {
@@ -62,10 +76,16 @@ fn a_large_heap_has_short_pauses() {
     );
     assert!((180..260).contains(&live), "{live} MB are alive");
     assert!(end.full >= 4);
-    // Other programs can take the processor away in a pause, so the limit is for what the collector does in it.
-    assert!(work < 5_000, "{work} us of work in a pause");
     // Far more than a busy computer needs, but a thread that does not stop for the collector takes longer.
     assert!(average < 200_000, "{average} us");
     let first = env.elements::<Ref>(all.get(&env)).unwrap().get(0);
     assert_eq!(env.elements::<Ref>(first).unwrap().iter().filter(|r| r.is_null()).count(), 0);
+    // Other programs can take the processor away in a pause, so the limits are for what the collector does in it.
+    if work >= 3_000 {
+        return Err(format!("{work} us of work in a pause"));
+    }
+    if end.most_work_us >= 10_000 {
+        return Err(format!("{} us of work in the longest pause", end.most_work_us));
+    }
+    Ok(())
 }
