@@ -3,8 +3,9 @@
 use vp8_decoder::DecodeError;
 use vp9dec::PlaneData;
 
-use super::picture::{Colors, Picture, PictureDecoder, Plane, shorten};
-use super::{BadMedia, Result, guard};
+use super::shorten;
+use crate::codec::picture::{Colors, Picture, PictureDecoder, Plane};
+use crate::codec::{BadMedia, Result, guard};
 
 #[derive(Default)]
 pub struct Vp8(vp8_decoder::Decoder);

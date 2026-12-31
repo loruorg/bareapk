@@ -12,6 +12,9 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::mem::Use;
 
+/// Files can be on a disk that answers late.
+pub const HAS_DISK: bool = true;
+
 /// `stat` as the host gives it, with Linux file types.
 #[derive(Clone, Copy, Debug)]
 pub struct HostStat {
@@ -68,6 +71,11 @@ pub fn open(path: &Path, a: Access) -> Result<File> {
     }
     o.custom_flags(libc::O_CLOEXEC | if a.follow { 0 } else { libc::O_NOFOLLOW });
     Ok(o.open(path)?)
+}
+
+/// Where the host has files that nobody keeps.
+pub fn temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir()
 }
 
 pub fn make_dir(path: &Path) -> Result<()> {

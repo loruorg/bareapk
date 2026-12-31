@@ -2,17 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::snap;
-
-/// A program that can show pages.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
-    pub path: PathBuf,
-    /// Such as `159.0.8154.59`, when it can be known without a start of the program.
-    pub version: Option<String>,
-    /// The name of the snap that it is in.
-    pub snap: Option<String>,
-}
+use super::{Program, snap};
 
 impl Program {
     pub fn at(path: PathBuf) -> Self {

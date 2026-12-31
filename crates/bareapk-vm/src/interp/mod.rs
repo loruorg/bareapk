@@ -121,6 +121,10 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                             (*frame).pc.set(to);
                                             break 'enter code;
                                         }
+                                        if env.begins_again() {
+                                            (*frame).pc.set(to);
+                                            return 0;
+                                        }
                                     }
                                 }
                                 pc = pc.offset(offset);
@@ -911,6 +915,9 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
             }
             if kind != Kind::Native as u8 && kind != Kind::Compiled as u8 && env.counts_call(target) {
                 env.note_call(target);
+                if env.begins_again() {
+                    return 0;
+                }
                 kind = target.kind();
             }
             let ins = usize::from(target.ins);

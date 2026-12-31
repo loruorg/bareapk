@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
-    WindowSize,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Reply, Request,
+    SessionOptions, WindowSize,
 };
 use bareapk_os::NetworkPolicy;
 use bareapk_shell::{Shell, Tasks, User};
@@ -351,6 +351,12 @@ impl EngineHost for Relay {
         self.is_over() || self.host.present_scene(scene)
     }
 
+    fn place_own(&self, pictures: &[OwnPicture]) {
+        if !self.is_over() {
+            self.host.place_own(pictures);
+        }
+    }
+
     fn pass(&self) -> bool {
         // Nobody looks at a process that is over.
         self.is_over() || self.host.pass()
@@ -368,8 +374,9 @@ mod tests {
     const SIZE: WindowSize = WindowSize { width: 3, height: 4, density: 5 };
     const BEAT: Beat = Beat { until: Duration::from_millis(1), interval: Duration::from_millis(2) };
 
-    /// Gives other answers than a host that does not know a question.
-    struct Host;
+    /// Gives other answers than a host that does not know a question, and counts the pictures of its own.
+    #[derive(Default)]
+    struct Host(std::sync::atomic::AtomicUsize);
 
     impl EngineHost for Host {
         fn event(&self, _: Event) {}
@@ -388,6 +395,10 @@ mod tests {
             true
         }
 
+        fn place_own(&self, pictures: &[OwnPicture]) {
+            self.0.fetch_add(pictures.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+
         fn pass(&self) -> bool {
             true
         }
@@ -399,8 +410,12 @@ mod tests {
 
     #[test]
     fn a_relay_leaves_no_question_out() {
-        let relay = Relay { host: Arc::new(Host), keeper: Weak::new(), own: OnceLock::new() };
+        let host = Arc::new(Host::default());
+        let relay = Relay { host: host.clone(), keeper: Weak::new(), own: OnceLock::new() };
         assert_eq!((relay.window(), relay.beat()), (Some(SIZE), Some(BEAT)));
         assert_eq!((relay.present_scene(&()), relay.pass(), relay.rest()), (true, true, false));
+        let picture = OwnPicture { context: 1, left: 0.0, top: 0.0, width: 1.0, height: 1.0 };
+        relay.place_own(&[picture; 2]);
+        assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 }

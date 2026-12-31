@@ -100,7 +100,9 @@ impl Switch {
                 let keep = at.unwrap_or(if state.now.is_some() { state.current + 1 } else { 0 });
                 state.past.truncate(keep);
             }
-            self.hand_over(Some(load.clone()), None);
+            if !self.hand_over(Some(load.clone()), None) {
+                self.failed(&address, LoadError::Unknown, "net::ERR_FAILED");
+            }
         };
         let has_browser = self.engines.browser.program().is_some();
         let got = self.fetch(&load);

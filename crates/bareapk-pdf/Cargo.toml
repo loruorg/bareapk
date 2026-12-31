@@ -14,6 +14,7 @@ categories = ["graphics", "rendering"]
 
 [dependencies]
 bareapk-gfx.workspace = true
+bareapk-mem.workspace = true
 hayro-interpret.workspace = true
 krilla.workspace = true
 

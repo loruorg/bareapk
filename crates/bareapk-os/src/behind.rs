@@ -10,7 +10,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use crate::errno::Result;
-use crate::fs::native::write_contents;
+use crate::fs::native::{self, write_contents};
 
 type Work = Box<dyn FnOnce() -> Result<()> + Send>;
 
@@ -34,6 +34,9 @@ impl Behind {
     }
 
     fn push(&self, work: Work, tell: SyncSender<Result<()>>) -> Result<()> {
+        if !native::HAS_DISK {
+            return work();
+        }
         let mut queue = self.0.lock();
         if !queue.has_thread {
             let own = self.0.clone();

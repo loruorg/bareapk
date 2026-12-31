@@ -70,7 +70,7 @@ const graph = {
     <meta property="og:image" content={`${site.url}/og.png`} />
     <meta name="twitter:card" content="summary_large_image" />
     <script type="application/ld+json" is:inline set:html={JSON.stringify(graph).replace(/</g, "\\u003c")} />
-    <script is:inline defer data-site="60" src="https://api.micaforge.com/mf.js"></script>
+    <script is:inline defer data-site="60" crossorigin="anonymous" src="https://api.micaforge.com/mf.js"></script>
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>

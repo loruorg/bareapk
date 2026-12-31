@@ -1,0 +1,40 @@
+How the core classes of the web demo are built from these sources
+==================================================================
+
+The sources are those of https://android.googlesource.com/platform/libcore at the tag android-14.0.0_r13. Nothing in them is
+changed. You need a JDK (21), and D8 from the Android build tools (35.0.0). Run the commands in the folder of this file.
+
+1. The core classes know other classes of the platform, such as android.icu and dalvik.system. Get these from
+   https://repo1.maven.org/maven2/org/robolectric/android-all/14-robolectric-10818077/android-all-14-robolectric-10818077.jar
+   and put them where the compiler finds them:
+
+   mkdir classes
+   unzip -q android-all-14-robolectric-10818077.jar 'android/annotation/*' 'android/compat/*' 'android/icu/*' \
+     'android/system/*' 'com/android/i18n/*' 'com/android/icu/*' 'com/android/okhttp/*' 'com/android/org/conscrypt/*' \
+     'dalvik/*' 'java/*' 'javax/*' 'libcore/*' 'org/*' -d classes
+   (cd classes && find . -name '*.class' | sort) > before.txt
+
+2. Compile. The sources are the module java.base themselves:
+
+   find ojluni/src/main/java -name '*.java' > sources.txt
+   echo ojluni/src/lambda/java/java/lang/invoke/LambdaMetafactory.java >> sources.txt
+   echo ojluni/src/lambda/java/java/lang/invoke/SerializedLambda.java >> sources.txt
+   echo luni/src/module/java/module-info.java >> sources.txt
+   javac --system=none -source 17 -target 17 -g:source,lines -XDstringConcat=inline -proc:none -nowarn \
+     -encoding UTF-8 -d classes @sources.txt
+
+3. Keep only the new classes, without the three that only the compiler needs:
+
+   (cd classes && xargs rm < ../before.txt)
+   rm classes/module-info.class classes/java/lang/invoke/LambdaMetafactory.class classes/java/lang/invoke/SerializedLambda.class
+   jar --create --no-manifest --file core.jar -C classes .
+
+4. Make DEX files of them and of the other classes together:
+
+   d8 --release --min-api 34 --android-platform-build --output platform.zip core.jar android-all-14-robolectric-10818077.jar
+
+The demo has the same classes in other files: those that its apps use in framework/classes.dex and framework/classes2.dex, and
+all others in rest/. Code that these apps do not run is in the folders framework/*.dex.parts, and zeros are in its place.
+
+The settings java/security/security.properties are changed: they name only providers whose classes are there, so the line for
+com.android.org.bouncycastle.jce.provider.BouncyCastleProvider is left out, and JSSEProvider has its number.

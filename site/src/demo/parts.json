@@ -1,0 +1,5678 @@
+{
+  "isOpen": true,
+  "program": {
+    "name": "program",
+    "url": "bareapk.cb4955347133.wasm",
+    "size": 24866319,
+    "wire": 5229575,
+    "memory": {
+      "initial": 256,
+      "maximum": 16384
+    },
+    "digest": "cb49553471332fe3"
+  },
+  "files": [
+    {
+      "name": "/image/image.json",
+      "url": "image.ede89df7a7e8.json",
+      "size": 951,
+      "wire": 423
+    },
+    {
+      "name": "/image/framework/libraries.json",
+      "url": "libraries.9e829bedc7d2.json",
+      "size": 465,
+      "wire": 134
+    },
+    {
+      "name": "/image/etc/build.prop",
+      "url": "build.a9af6038db0a.prop",
+      "size": 701,
+      "wire": 307
+    },
+    {
+      "name": "/image/framework-res.apk",
+      "url": "framework-res.f5d6565eaa8a.apk",
+      "size": 3606666,
+      "wire": 1295592
+    },
+    {
+      "name": "/image/framework/boot.json",
+      "url": "boot.6faa2df95fe3.json",
+      "size": 186,
+      "wire": 89
+    },
+    {
+      "name": "/image/framework/classes.dex",
+      "url": "classes.a0da0907bfb9.dex",
+      "size": 8867508,
+      "wire": 2059424
+    },
+    {
+      "name": "/image/etc/compatconfig/platform.xml",
+      "url": "platform.48967a7c5634.xml",
+      "size": 89844,
+      "wire": 19553
+    },
+    {
+      "name": "/image/framework/classes2.dex",
+      "url": "classes2.caf83d04b424.dex",
+      "size": 3533372,
+      "wire": 804519
+    },
+    {
+      "name": "/image/framework/classes2.dex.parts/3",
+      "url": "3.2b133426d30c",
+      "size": 228008,
+      "wire": 88478
+    },
+    {
+      "name": "/image/icu/icudt72l.dat",
+      "url": "icudt72l.fc27d42374e9.dat",
+      "size": 2969344,
+      "wire": 658391
+    },
+    {
+      "name": "/image/etc/fonts.xml",
+      "url": "fonts.b19d0a3b5be8.xml",
+      "size": 4613,
+      "wire": 978
+    },
+    {
+      "name": "/image/framework/resources.jar",
+      "url": "resources.dece06f6f72b.jar",
+      "size": 118064,
+      "wire": 13136
+    },
+    {
+      "name": "/image/framework/classes2.dex.parts/7",
+      "url": "7.c7e7d3036024",
+      "size": 193320,
+      "wire": 83640
+    },
+    {
+      "name": "/image/framework/classes2.dex.parts/4",
+      "url": "4.24000f2db98f",
+      "size": 213188,
+      "wire": 88826
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/13",
+      "url": "13.a953ba087683",
+      "size": 235912,
+      "wire": 86098
+    },
+    {
+      "name": "/image/tz/icu/icu_tzdata.dat",
+      "url": "icu_tzdata.46345c834e45.dat",
+      "size": 237616,
+      "wire": 66068
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/9",
+      "url": "9.53763f3b554f",
+      "size": 193924,
+      "wire": 81429
+    },
+    {
+      "name": "/image/rest/index",
+      "url": "index.3c6c6fe456b3",
+      "size": 51796,
+      "wire": 7429
+    },
+    {
+      "name": "/image/framework/classes2.dex.parts/6",
+      "url": "6.27dbbb56c185",
+      "size": 222300,
+      "wire": 90636
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/15",
+      "url": "15.2dd44d080b9c",
+      "size": 180708,
+      "wire": 77464
+    },
+    {
+      "name": "/image/rest/42.dex",
+      "url": "42.5f7f21cb9191.dex",
+      "size": 829540,
+      "wire": 313280
+    },
+    {
+      "name": "/image/rest/41.dex",
+      "url": "41.8fd729813de5.dex",
+      "size": 666020,
+      "wire": 214521
+    },
+    {
+      "name": "/image/rest/1.dex",
+      "url": "1.4387189e87a1.dex",
+      "size": 930944,
+      "wire": 274015
+    },
+    {
+      "name": "/image/fonts/Roboto-Regular.ttf",
+      "url": "Roboto-Regular.f07ea82ede6d.ttf",
+      "size": 833116,
+      "wire": 398136
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/16",
+      "url": "16.61882c618bfe",
+      "size": 134516,
+      "wire": 59833,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/17",
+      "url": "17.55b7e1b9a01b",
+      "size": 183908,
+      "wire": 72792,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/12",
+      "url": "12.5dd85d1219fc",
+      "size": 237148,
+      "wire": 92622,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/rest/17.dex",
+      "url": "17.9887fb7e23cb.dex",
+      "size": 1039344,
+      "wire": 408330,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/11",
+      "url": "11.fd78d780138d",
+      "size": 191288,
+      "wire": 79673,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/rest/16.dex",
+      "url": "16.132eb0dbb1c6.dex",
+      "size": 840888,
+      "wire": 329312,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes2.dex.parts/5",
+      "url": "5.c68a9e7767ad",
+      "size": 237040,
+      "wire": 93164,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/19",
+      "url": "19.c7c4ba621e5f",
+      "size": 72420,
+      "wire": 34025,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/18",
+      "url": "18.5a48136c7b56",
+      "size": 193220,
+      "wire": 87015,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/rest/8.dex",
+      "url": "8.7115d936ded9.dex",
+      "size": 908364,
+      "wire": 294375,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/7",
+      "url": "7.88a2b95e6c6b",
+      "size": 240936,
+      "wire": 92503,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/10",
+      "url": "10.f1fa7e4b6e5f",
+      "size": 169392,
+      "wire": 67917,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/6",
+      "url": "6.08521c0cc410",
+      "size": 192388,
+      "wire": 75087,
+      "later": true,
+      "soon": true
+    },
+    {
+      "name": "/image/fonts/DroidSansMono.ttf",
+      "url": "DroidSansMono.db19a1fdaba4.ttf",
+      "size": 108128,
+      "wire": 63778,
+      "later": true
+    },
+    {
+      "name": "/image/fonts/NotoColorEmoji.ttf",
+      "url": "NotoColorEmoji.83914c48dc1b.ttf",
+      "size": 2767876,
+      "wire": 1362567,
+      "later": true
+    },
+    {
+      "name": "/image/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+      "url": "NotoSansSymbols-Regular-Subsetted.e47300d639a3.ttf",
+      "size": 708968,
+      "wire": 321833,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/activity_translucent_close_exit.xml",
+      "url": "activity_translucent_close_exit.b94eaf7812fc.xml",
+      "size": 556,
+      "wire": 251,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/activity_translucent_open_enter.xml",
+      "url": "activity_translucent_open_enter.8c59efb6adec.xml",
+      "size": 512,
+      "wire": 238,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/app_starting_exit.xml",
+      "url": "app_starting_exit.0447a4ceec9c.xml",
+      "size": 436,
+      "wire": 230,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_1_pivot_0_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_1_pivot_0_animation.6383385fdfbf.xml",
+      "size": 596,
+      "wire": 291,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_2_pivot_0_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_2_pivot_0_animation.6b1310be8f4d.xml",
+      "size": 632,
+      "wire": 312,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_2_pivot_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_2_pivot_animation.e1861cdf0610.xml",
+      "size": 596,
+      "wire": 295,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_3_pivot_0_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_3_pivot_0_animation.6383385fdfbf.xml",
+      "size": 596,
+      "wire": 291,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_4_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_4_animation.7dbb042582cb.xml",
+      "size": 884,
+      "wire": 396,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_5_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_5_animation.ff942ac959a5.xml",
+      "size": 604,
+      "wire": 301,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_6_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_6_animation.77172ee69dd7.xml",
+      "size": 880,
+      "wire": 395,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_path_4_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_path_4_animation.f94357e5afee.xml",
+      "size": 2700,
+      "wire": 687,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_path_5_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_path_5_animation.5e7793c01ff1.xml",
+      "size": 3976,
+      "wire": 891,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_toarrow_rectangle_path_6_animation.xml",
+      "url": "ft_avd_toarrow_rectangle_path_6_animation.f94357e5afee.xml",
+      "size": 2700,
+      "wire": 687,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_1_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_1_animation.2f9911678e4c.xml",
+      "size": 880,
+      "wire": 383,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_1_pivot_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_1_pivot_animation.d18691310923.xml",
+      "size": 596,
+      "wire": 293,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_2_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_2_animation.54c6a7718d91.xml",
+      "size": 600,
+      "wire": 297,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_2_pivot_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_2_pivot_animation.b00284fa39c6.xml",
+      "size": 596,
+      "wire": 296,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_3_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_3_animation.65746e8e9f07.xml",
+      "size": 876,
+      "wire": 377,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_3_pivot_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_3_pivot_animation.d18691310923.xml",
+      "size": 596,
+      "wire": 293,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_path_1_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_path_1_animation.1082bf065b25.xml",
+      "size": 5120,
+      "wire": 1128,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_path_2_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_path_2_animation.1082bf065b25.xml",
+      "size": 5120,
+      "wire": 1128,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ft_avd_tooverflow_rectangle_path_3_animation.xml",
+      "url": "ft_avd_tooverflow_rectangle_path_3_animation.50b949565e98.xml",
+      "size": 5500,
+      "wire": 1164,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ic_signal_wifi_transient_animation_0.xml",
+      "url": "ic_signal_wifi_transient_animation_0.4d3caf069794.xml",
+      "size": 600,
+      "wire": 269,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/ic_signal_wifi_transient_animation_1.xml",
+      "url": "ic_signal_wifi_transient_animation_1.81245fd4b80a.xml",
+      "size": 600,
+      "wire": 255,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/lock_screen_behind_enter.xml",
+      "url": "lock_screen_behind_enter.5f6e10c68043.xml",
+      "size": 680,
+      "wire": 306,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/lock_screen_behind_enter_fade_in.xml",
+      "url": "lock_screen_behind_enter_fade_in.bbe147d7ff03.xml",
+      "size": 604,
+      "wire": 297,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/lock_screen_behind_enter_subtle.xml",
+      "url": "lock_screen_behind_enter_subtle.dbc7f0135f23.xml",
+      "size": 972,
+      "wire": 378,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/lock_screen_behind_enter_wallpaper.xml",
+      "url": "lock_screen_behind_enter_wallpaper.65790be7bc9a.xml",
+      "size": 912,
+      "wire": 366,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/lock_screen_wallpaper_exit.xml",
+      "url": "lock_screen_wallpaper_exit.b09d5aebdc07.xml",
+      "size": 884,
+      "wire": 327,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/push_down_in.xml",
+      "url": "push_down_in.6041caedf8d0.xml",
+      "size": 592,
+      "wire": 248,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/push_down_out.xml",
+      "url": "push_down_out.b7373e83e7e0.xml",
+      "size": 592,
+      "wire": 248,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/resolver_close_anim.xml",
+      "url": "resolver_close_anim.2585dcfcd527.xml",
+      "size": 556,
+      "wire": 252,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/resolver_launch_anim.xml",
+      "url": "resolver_launch_anim.2faf0df89cc7.xml",
+      "size": 548,
+      "wire": 254,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/rotation_animation_enter.xml",
+      "url": "rotation_animation_enter.42ee57fe80de.xml",
+      "size": 460,
+      "wire": 212,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/rotation_animation_jump_exit.xml",
+      "url": "rotation_animation_jump_exit.04b5a6f80685.xml",
+      "size": 460,
+      "wire": 224,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/rotation_animation_xfade_exit.xml",
+      "url": "rotation_animation_xfade_exit.79ffae966954.xml",
+      "size": 460,
+      "wire": 216,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_0_enter.xml",
+      "url": "screen_rotate_0_enter.02fbef0f988c.xml",
+      "size": 628,
+      "wire": 294,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_0_exit.xml",
+      "url": "screen_rotate_0_exit.fead5c9fe0bc.xml",
+      "size": 628,
+      "wire": 295,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_180_enter.xml",
+      "url": "screen_rotate_180_enter.8b5ed4161602.xml",
+      "size": 1000,
+      "wire": 395,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_180_exit.xml",
+      "url": "screen_rotate_180_exit.98b5216fc8a9.xml",
+      "size": 960,
+      "wire": 378,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_alpha.xml",
+      "url": "screen_rotate_alpha.0b2ea585f853.xml",
+      "size": 628,
+      "wire": 295,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_finish_exit.xml",
+      "url": "screen_rotate_finish_exit.56517bee52e5.xml",
+      "size": 1316,
+      "wire": 407,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_minus_90_enter.xml",
+      "url": "screen_rotate_minus_90_enter.6caaf484cf90.xml",
+      "size": 1000,
+      "wire": 400,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_minus_90_exit.xml",
+      "url": "screen_rotate_minus_90_exit.2797be7e1c27.xml",
+      "size": 960,
+      "wire": 379,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_plus_90_enter.xml",
+      "url": "screen_rotate_plus_90_enter.6245be18f799.xml",
+      "size": 960,
+      "wire": 394,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/screen_rotate_plus_90_exit.xml",
+      "url": "screen_rotate_plus_90_exit.461e089ab21c.xml",
+      "size": 960,
+      "wire": 379,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/slide_in_up.xml",
+      "url": "slide_in_up.e1f7ef99e069.xml",
+      "size": 352,
+      "wire": 178,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/slide_out_down.xml",
+      "url": "slide_out_down.77bb6c1f9645.xml",
+      "size": 352,
+      "wire": 178,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/slow_fade_in.xml",
+      "url": "slow_fade_in.b163a9f8826b.xml",
+      "size": 388,
+      "wire": 202,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/task_open_enter_cross_profile_apps.xml",
+      "url": "task_open_enter_cross_profile_apps.14e00b32efc5.xml",
+      "size": 956,
+      "wire": 396,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/tooltip_enter.xml",
+      "url": "tooltip_enter.76ff16f0be7a.xml",
+      "size": 388,
+      "wire": 193,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/tooltip_exit.xml",
+      "url": "tooltip_exit.1f2e7eb989d2.xml",
+      "size": 388,
+      "wire": 193,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/voice_activity_close_enter.xml",
+      "url": "voice_activity_close_enter.862021cfee3d.xml",
+      "size": 508,
+      "wire": 234,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/voice_activity_open_exit.xml",
+      "url": "voice_activity_open_exit.862021cfee3d.xml",
+      "size": 508,
+      "wire": 234,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/wallpaper_enter.xml",
+      "url": "wallpaper_enter.9b7f27473854.xml",
+      "size": 460,
+      "wire": 218,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/wallpaper_exit.xml",
+      "url": "wallpaper_exit.81307ae7632d.xml",
+      "size": 460,
+      "wire": 218,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/anim/window_move_from_decor.xml",
+      "url": "window_move_from_decor.871996d38f28.xml",
+      "size": 476,
+      "wire": 228,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color-night-v8/resolver_accent_ripple.xml",
+      "url": "resolver_accent_ripple.c16d1c78d1c0.xml",
+      "size": 340,
+      "wire": 159,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color-night-v8/resolver_button_text.xml",
+      "url": "resolver_button_text.0c9c631f04b4.xml",
+      "size": 456,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color-night-v8/resolver_profile_tab_selected_bg.xml",
+      "url": "resolver_profile_tab_selected_bg.e79b5ed45d3b.xml",
+      "size": 456,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color-night-v8/resolver_profile_tab_text.xml",
+      "url": "resolver_profile_tab_text.b6efcd286f82.xml",
+      "size": 580,
+      "wire": 226,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/btn_leanback_color.xml",
+      "url": "btn_leanback_color.1060444ef10f.xml",
+      "size": 588,
+      "wire": 218,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/btn_leanback_text_color.xml",
+      "url": "btn_leanback_text_color.37ce2ff41ac5.xml",
+      "size": 464,
+      "wire": 200,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/letterbox_background.xml",
+      "url": "letterbox_background.4dd8e748742b.xml",
+      "size": 376,
+      "wire": 181,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/overview_background.xml",
+      "url": "overview_background.f9e1199132a4.xml",
+      "size": 376,
+      "wire": 183,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/overview_background_dark.xml",
+      "url": "overview_background_dark.9a1e5e6dcc16.xml",
+      "size": 376,
+      "wire": 183,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/resolver_accent_ripple.xml",
+      "url": "resolver_accent_ripple.4bc1ee02742a.xml",
+      "size": 340,
+      "wire": 160,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/resolver_button_text.xml",
+      "url": "resolver_button_text.4d2820c42a72.xml",
+      "size": 456,
+      "wire": 188,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/resolver_profile_tab_selected_bg.xml",
+      "url": "resolver_profile_tab_selected_bg.903b62a82296.xml",
+      "size": 456,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/resolver_profile_tab_text.xml",
+      "url": "resolver_profile_tab_text.07eb3e467779.xml",
+      "size": 580,
+      "wire": 225,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/secondary_text_nofocus.xml",
+      "url": "secondary_text_nofocus.489371592db5.xml",
+      "size": 340,
+      "wire": 156,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/color/tab_indicator_text_v4.xml",
+      "url": "tab_indicator_text_v4.a1607c001ce1.xml",
+      "size": 464,
+      "wire": 204,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/ic_action_assist_focused.png",
+      "url": "ic_action_assist_focused.913b3007957e.png",
+      "size": 13402,
+      "wire": 13406,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_bar_left_end_confirm_gray.9.png",
+      "url": "jog_tab_bar_left_end_confirm_gray-9.befd1f2968b2.png",
+      "size": 2078,
+      "wire": 2058,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_bar_left_end_normal.9.png",
+      "url": "jog_tab_bar_left_end_normal-9.ec20d7c85d18.png",
+      "size": 2260,
+      "wire": 2239,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_bar_left_end_pressed.9.png",
+      "url": "jog_tab_bar_left_end_pressed-9.1e1fd902ddee.png",
+      "size": 2092,
+      "wire": 2078,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_bar_right_end_confirm_gray.9.png",
+      "url": "jog_tab_bar_right_end_confirm_gray-9.6b85d31520b3.png",
+      "size": 2098,
+      "wire": 2088,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_bar_right_end_normal.9.png",
+      "url": "jog_tab_bar_right_end_normal-9.19c119fa7b94.png",
+      "size": 2281,
+      "wire": 2285,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_bar_right_end_pressed.9.png",
+      "url": "jog_tab_bar_right_end_pressed-9.8bb1b94fa3e9.png",
+      "size": 2136,
+      "wire": 2121,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_left_confirm_gray.png",
+      "url": "jog_tab_left_confirm_gray.6931fb03e374.png",
+      "size": 3014,
+      "wire": 3018,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_left_normal.png",
+      "url": "jog_tab_left_normal.557386149ab3.png",
+      "size": 2846,
+      "wire": 2850,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_left_pressed.png",
+      "url": "jog_tab_left_pressed.f617f90cb07a.png",
+      "size": 2747,
+      "wire": 2751,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_right_confirm_gray.png",
+      "url": "jog_tab_right_confirm_gray.8b989a980b7b.png",
+      "size": 2879,
+      "wire": 2883,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_right_normal.png",
+      "url": "jog_tab_right_normal.6daf2cbb2e8f.png",
+      "size": 2866,
+      "wire": 2870,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_right_pressed.png",
+      "url": "jog_tab_right_pressed.1e194b5558f7.png",
+      "size": 2765,
+      "wire": 2769,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-hdpi-v4/jog_tab_target_gray.png",
+      "url": "jog_tab_target_gray.c29e05dd5855.png",
+      "size": 593,
+      "wire": 597,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_bar_left_end_confirm_gray.9.png",
+      "url": "jog_tab_bar_left_end_confirm_gray-9.a6d9176535c8.png",
+      "size": 2160,
+      "wire": 2098,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_bar_left_end_normal.9.png",
+      "url": "jog_tab_bar_left_end_normal-9.dd8bdca65f7b.png",
+      "size": 3006,
+      "wire": 2946,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_bar_left_end_pressed.9.png",
+      "url": "jog_tab_bar_left_end_pressed-9.f5386acccf73.png",
+      "size": 2862,
+      "wire": 2807,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_bar_right_end_confirm_gray.9.png",
+      "url": "jog_tab_bar_right_end_confirm_gray-9.8d6cfefd8081.png",
+      "size": 2129,
+      "wire": 2075,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_bar_right_end_normal.9.png",
+      "url": "jog_tab_bar_right_end_normal-9.c01e6b21e32b.png",
+      "size": 2952,
+      "wire": 2914,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_bar_right_end_pressed.9.png",
+      "url": "jog_tab_bar_right_end_pressed-9.c5135dd81bbc.png",
+      "size": 2827,
+      "wire": 2786,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_left_confirm_gray.png",
+      "url": "jog_tab_left_confirm_gray.733f304e5ac7.png",
+      "size": 4440,
+      "wire": 4444,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_left_normal.png",
+      "url": "jog_tab_left_normal.98c602ade5ac.png",
+      "size": 7141,
+      "wire": 7145,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_left_pressed.png",
+      "url": "jog_tab_left_pressed.b1b61849f0e5.png",
+      "size": 6796,
+      "wire": 6800,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_right_confirm_gray.png",
+      "url": "jog_tab_right_confirm_gray.13ad06349ac5.png",
+      "size": 4449,
+      "wire": 4453,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_right_normal.png",
+      "url": "jog_tab_right_normal.d73bcf4123f6.png",
+      "size": 7151,
+      "wire": 7142,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_right_pressed.png",
+      "url": "jog_tab_right_pressed.a15073b7b65e.png",
+      "size": 6760,
+      "wire": 6762,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-land-hdpi-v4/jog_tab_target_gray.png",
+      "url": "jog_tab_target_gray.9abdc1160b2c.png",
+      "size": 429,
+      "wire": 433,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/$platlogo__0.xml",
+      "url": "-platlogo__0.e431536d9f17.xml",
+      "size": 752,
+      "wire": 291,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/alert_window_layer.xml",
+      "url": "alert_window_layer.edb1516e8ade.xml",
+      "size": 664,
+      "wire": 318,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/clock_dial.xml",
+      "url": "clock_dial.32952716ead8.xml",
+      "size": 1996,
+      "wire": 731,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/clock_hand_hour.xml",
+      "url": "clock_hand_hour.eb532d190b46.xml",
+      "size": 668,
+      "wire": 312,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/clock_hand_minute.xml",
+      "url": "clock_hand_minute.bb206ad585b5.xml",
+      "size": 664,
+      "wire": 305,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/platlogo.xml",
+      "url": "platlogo.b570d8d2fc4f.xml",
+      "size": 9640,
+      "wire": 2264,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/stat_sys_adb.xml",
+      "url": "stat_sys_adb.cae8b259aac1.xml",
+      "size": 2396,
+      "wire": 768,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/vpn_connected.xml",
+      "url": "vpn_connected.297da7f1fe79.xml",
+      "size": 740,
+      "wire": 375,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-nodpi-v4/vpn_disconnected.xml",
+      "url": "vpn_disconnected.297da7f1fe79.xml",
+      "size": 740,
+      "wire": 375,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ab_bottom_solid_dark_holo.9.png",
+      "url": "ab_bottom_solid_dark_holo-9.bd9e5325e079.png",
+      "size": 229,
+      "wire": 170,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ab_bottom_transparent_light_holo.9.png",
+      "url": "ab_bottom_transparent_light_holo-9.41ad6b5dd601.png",
+      "size": 249,
+      "wire": 179,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ab_stacked_transparent_light_holo.9.png",
+      "url": "ab_stacked_transparent_light_holo-9.d1ad981e7ef6.png",
+      "size": 243,
+      "wire": 197,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ab_transparent_light_holo.9.png",
+      "url": "ab_transparent_light_holo-9.87d87a244e8c.png",
+      "size": 237,
+      "wire": 190,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/arrow_down_float.png",
+      "url": "arrow_down_float.793b71f85659.png",
+      "size": 730,
+      "wire": 734,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/arrow_up_float.png",
+      "url": "arrow_up_float.df2feb3c40e9.png",
+      "size": 726,
+      "wire": 730,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_dialog_disable.png",
+      "url": "btn_dialog_disable.69e8d748b207.png",
+      "size": 2934,
+      "wire": 2938,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_dialog_normal.png",
+      "url": "btn_dialog_normal.92147624a2ee.png",
+      "size": 2594,
+      "wire": 2598,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_dialog_pressed.png",
+      "url": "btn_dialog_pressed.e5f85b1cc34c.png",
+      "size": 3435,
+      "wire": 3439,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_dialog_selected.png",
+      "url": "btn_dialog_selected.c30301ebecf7.png",
+      "size": 3698,
+      "wire": 3702,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_keyboard_key_trans_normal.9.png",
+      "url": "btn_keyboard_key_trans_normal-9.bbe0fcc2d36a.png",
+      "size": 1566,
+      "wire": 1534,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_keyboard_key_trans_pressed.9.png",
+      "url": "btn_keyboard_key_trans_pressed-9.1a7e5725d479.png",
+      "size": 2930,
+      "wire": 2891,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_keyboard_key_trans_selected.9.png",
+      "url": "btn_keyboard_key_trans_selected-9.b153fa596ec6.png",
+      "size": 2996,
+      "wire": 2974,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_minus_default.png",
+      "url": "btn_minus_default.91a3a91a21de.png",
+      "size": 8843,
+      "wire": 8847,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_minus_disable.png",
+      "url": "btn_minus_disable.9299dffd6cfb.png",
+      "size": 8786,
+      "wire": 8790,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_minus_disable_focused.png",
+      "url": "btn_minus_disable_focused.bd7bb3072d73.png",
+      "size": 11006,
+      "wire": 11010,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_minus_pressed.png",
+      "url": "btn_minus_pressed.f41e1005f569.png",
+      "size": 10639,
+      "wire": 10643,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_minus_selected.png",
+      "url": "btn_minus_selected.c87ab1bf2b7d.png",
+      "size": 10538,
+      "wire": 10542,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_plus_default.png",
+      "url": "btn_plus_default.dbeb38497454.png",
+      "size": 9065,
+      "wire": 9069,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_plus_disable.png",
+      "url": "btn_plus_disable.e55e1c924c65.png",
+      "size": 8961,
+      "wire": 8965,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_plus_disable_focused.png",
+      "url": "btn_plus_disable_focused.e8e550904c40.png",
+      "size": 11256,
+      "wire": 11260,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_plus_pressed.png",
+      "url": "btn_plus_pressed.09c6924921ca.png",
+      "size": 10977,
+      "wire": 10981,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_plus_selected.png",
+      "url": "btn_plus_selected.e7c3deee802c.png",
+      "size": 10917,
+      "wire": 10921,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_down_disabled.9.png",
+      "url": "btn_zoom_down_disabled-9.102913d143b3.png",
+      "size": 2638,
+      "wire": 2603,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_down_disabled_focused.9.png",
+      "url": "btn_zoom_down_disabled_focused-9.354e84e31943.png",
+      "size": 4983,
+      "wire": 4914,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_down_normal.9.png",
+      "url": "btn_zoom_down_normal-9.142c68cc1f02.png",
+      "size": 3705,
+      "wire": 3675,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_down_pressed.9.png",
+      "url": "btn_zoom_down_pressed-9.a02934bd5e13.png",
+      "size": 7862,
+      "wire": 7788,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_down_selected.9.png",
+      "url": "btn_zoom_down_selected-9.d5a733886790.png",
+      "size": 7882,
+      "wire": 7812,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_up_disabled.9.png",
+      "url": "btn_zoom_up_disabled-9.1499ca23f8dd.png",
+      "size": 2778,
+      "wire": 2749,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_up_disabled_focused.9.png",
+      "url": "btn_zoom_up_disabled_focused-9.929f9077f437.png",
+      "size": 5135,
+      "wire": 5065,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_up_normal.9.png",
+      "url": "btn_zoom_up_normal-9.34b3df53ef81.png",
+      "size": 3659,
+      "wire": 3614,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_up_pressed.9.png",
+      "url": "btn_zoom_up_pressed-9.f4c53503157d.png",
+      "size": 6872,
+      "wire": 6788,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/btn_zoom_up_selected.9.png",
+      "url": "btn_zoom_up_selected-9.e8e4dea9fa69.png",
+      "size": 6861,
+      "wire": 6784,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/button_onoff_indicator_off.png",
+      "url": "button_onoff_indicator_off.8030f66ebde5.png",
+      "size": 623,
+      "wire": 627,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/button_onoff_indicator_on.png",
+      "url": "button_onoff_indicator_on.aa075778bc9c.png",
+      "size": 569,
+      "wire": 573,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/checkbox_off_background.png",
+      "url": "checkbox_off_background.521d08a5c900.png",
+      "size": 913,
+      "wire": 917,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/checkbox_on_background.png",
+      "url": "checkbox_on_background.9a5485fcb56a.png",
+      "size": 1255,
+      "wire": 1259,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/divider_horizontal_dim_dark.9.png",
+      "url": "divider_horizontal_dim_dark-9.ecbd46d3fba0.png",
+      "size": 168,
+      "wire": 132,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/divider_horizontal_textfield.9.png",
+      "url": "divider_horizontal_textfield-9.7780eb3169ba.png",
+      "size": 184,
+      "wire": 142,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/editbox_background_focus_yellow.9.png",
+      "url": "editbox_background_focus_yellow-9.3ccfeac88410.png",
+      "size": 2122,
+      "wire": 2085,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/editbox_background_normal.9.png",
+      "url": "editbox_background_normal-9.d728e2e97449.png",
+      "size": 761,
+      "wire": 716,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/editbox_dropdown_background.9.png",
+      "url": "editbox_dropdown_background-9.c24221dbb73b.png",
+      "size": 692,
+      "wire": 607,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/frame_gallery_thumb.9.png",
+      "url": "frame_gallery_thumb-9.a9a15482de81.png",
+      "size": 1698,
+      "wire": 1639,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/frame_gallery_thumb_pressed.9.png",
+      "url": "frame_gallery_thumb_pressed-9.666cf2fabe92.png",
+      "size": 1588,
+      "wire": 1532,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/frame_gallery_thumb_selected.9.png",
+      "url": "frame_gallery_thumb_selected-9.fdd7a007f835.png",
+      "size": 1290,
+      "wire": 1211,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_btn_speak_now.png",
+      "url": "ic_btn_speak_now.bd801ef8dfbd.png",
+      "size": 911,
+      "wire": 915,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_bullet_key_permission.png",
+      "url": "ic_bullet_key_permission.d59e0bfe7bb6.png",
+      "size": 410,
+      "wire": 414,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_coins_l.png",
+      "url": "ic_coins_l.9275fd668e90.png",
+      "size": 2035,
+      "wire": 2039,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_delete.png",
+      "url": "ic_delete.3ad2d1baffba.png",
+      "size": 2318,
+      "wire": 2229,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_dialog_dialer.png",
+      "url": "ic_dialog_dialer.01471c430456.png",
+      "size": 1529,
+      "wire": 1533,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_dialog_email.png",
+      "url": "ic_dialog_email.ead6b426163a.png",
+      "size": 1981,
+      "wire": 1985,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_dialog_map.png",
+      "url": "ic_dialog_map.051df059bf36.png",
+      "size": 2016,
+      "wire": 2020,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_input_add.png",
+      "url": "ic_input_add.3294e9c456ff.png",
+      "size": 1000,
+      "wire": 1004,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_input_delete.png",
+      "url": "ic_input_delete.371e938b83b4.png",
+      "size": 866,
+      "wire": 870,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_input_get.png",
+      "url": "ic_input_get.5d0e3a1fc8f1.png",
+      "size": 1078,
+      "wire": 1082,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_airplane_mode_alpha.png",
+      "url": "ic_lock_airplane_mode_alpha.a5750c6d75f9.png",
+      "size": 1183,
+      "wire": 1187,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_airplane_mode_off_am_alpha.png",
+      "url": "ic_lock_airplane_mode_off_am_alpha.6a917d86950f.png",
+      "size": 1226,
+      "wire": 1230,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_idle_alarm_alpha.png",
+      "url": "ic_lock_idle_alarm_alpha.2c6b759f2c83.png",
+      "size": 886,
+      "wire": 890,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_idle_charging.png",
+      "url": "ic_lock_idle_charging.af6a462a7d62.png",
+      "size": 1051,
+      "wire": 1055,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_idle_lock.png",
+      "url": "ic_lock_idle_lock.3475bee90766.png",
+      "size": 970,
+      "wire": 974,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_idle_low_battery.png",
+      "url": "ic_lock_idle_low_battery.e7f4faea037c.png",
+      "size": 1098,
+      "wire": 1102,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_lock_alpha.png",
+      "url": "ic_lock_lock_alpha.63ad97ed6525.png",
+      "size": 660,
+      "wire": 664,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_silent_mode.png",
+      "url": "ic_lock_silent_mode.665174c6536c.png",
+      "size": 1608,
+      "wire": 1612,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_lock_silent_mode_off.png",
+      "url": "ic_lock_silent_mode_off.ad46309e94a0.png",
+      "size": 1334,
+      "wire": 1338,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_media_ff.png",
+      "url": "ic_media_ff.4a4d0529deb6.png",
+      "size": 965,
+      "wire": 969,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_media_next.png",
+      "url": "ic_media_next.6f8e9d98066e.png",
+      "size": 666,
+      "wire": 670,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_media_pause.png",
+      "url": "ic_media_pause.cb86453e7c6e.png",
+      "size": 330,
+      "wire": 334,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_media_play.png",
+      "url": "ic_media_play.6d1df0e3ca50.png",
+      "size": 959,
+      "wire": 963,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_media_previous.png",
+      "url": "ic_media_previous.a1e38e261bf8.png",
+      "size": 680,
+      "wire": 684,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_media_rew.png",
+      "url": "ic_media_rew.74e5611a615d.png",
+      "size": 920,
+      "wire": 924,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_add.png",
+      "url": "ic_menu_add.112660ac7953.png",
+      "size": 2716,
+      "wire": 2720,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_agenda.png",
+      "url": "ic_menu_agenda.467b98592d59.png",
+      "size": 1394,
+      "wire": 1398,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_always_landscape_portrait.png",
+      "url": "ic_menu_always_landscape_portrait.42fc07734019.png",
+      "size": 2167,
+      "wire": 2171,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_call.png",
+      "url": "ic_menu_call.19dad4e58522.png",
+      "size": 1715,
+      "wire": 1719,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_camera.png",
+      "url": "ic_menu_camera.5330f6ed2f94.png",
+      "size": 1506,
+      "wire": 1510,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_cc_am.png",
+      "url": "ic_menu_cc_am.a71b150f6d19.png",
+      "size": 1779,
+      "wire": 1783,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_compass.png",
+      "url": "ic_menu_compass.6909f009a664.png",
+      "size": 2440,
+      "wire": 2444,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_crop.png",
+      "url": "ic_menu_crop.d61da75f0fb2.png",
+      "size": 1312,
+      "wire": 1316,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_day.png",
+      "url": "ic_menu_day.00e1dd8efbd7.png",
+      "size": 1368,
+      "wire": 1372,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_delete.png",
+      "url": "ic_menu_delete.0bca7fefa96e.png",
+      "size": 1584,
+      "wire": 1588,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_directions.png",
+      "url": "ic_menu_directions.d23e921dc369.png",
+      "size": 989,
+      "wire": 993,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_edit.png",
+      "url": "ic_menu_edit.29a5f07c93cd.png",
+      "size": 2061,
+      "wire": 2065,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_gallery.png",
+      "url": "ic_menu_gallery.047c02f828eb.png",
+      "size": 1034,
+      "wire": 1038,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_help.png",
+      "url": "ic_menu_help.6dcbe156f542.png",
+      "size": 1465,
+      "wire": 1469,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_info_details.png",
+      "url": "ic_menu_info_details.e480fe2d60c2.png",
+      "size": 2123,
+      "wire": 2127,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_manage.png",
+      "url": "ic_menu_manage.1429a5279e38.png",
+      "size": 2063,
+      "wire": 2067,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_mapmode.png",
+      "url": "ic_menu_mapmode.473ec953522f.png",
+      "size": 2240,
+      "wire": 2244,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_month.png",
+      "url": "ic_menu_month.244cda167b29.png",
+      "size": 2068,
+      "wire": 2072,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_mylocation.png",
+      "url": "ic_menu_mylocation.16b42e427165.png",
+      "size": 2281,
+      "wire": 2285,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_myplaces.png",
+      "url": "ic_menu_myplaces.735cb4855c05.png",
+      "size": 1773,
+      "wire": 1777,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_report_image.png",
+      "url": "ic_menu_report_image.d598ddf8d838.png",
+      "size": 1632,
+      "wire": 1636,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_revert.png",
+      "url": "ic_menu_revert.1d547434e6e3.png",
+      "size": 1699,
+      "wire": 1703,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_rotate.png",
+      "url": "ic_menu_rotate.900dbdf132be.png",
+      "size": 2600,
+      "wire": 2604,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_save.png",
+      "url": "ic_menu_save.eae3c0d92633.png",
+      "size": 1200,
+      "wire": 1204,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_send.png",
+      "url": "ic_menu_send.70037a848aaa.png",
+      "size": 1385,
+      "wire": 1389,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_set_as.png",
+      "url": "ic_menu_set_as.a238533aee57.png",
+      "size": 1462,
+      "wire": 1466,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_share.png",
+      "url": "ic_menu_share.ee77083b21a0.png",
+      "size": 1969,
+      "wire": 1973,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_slideshow.png",
+      "url": "ic_menu_slideshow.68e4119f4d2e.png",
+      "size": 1097,
+      "wire": 1101,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_sort_alphabetically.png",
+      "url": "ic_menu_sort_alphabetically.e83a4df9cc0b.png",
+      "size": 1781,
+      "wire": 1785,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_sort_by_size.png",
+      "url": "ic_menu_sort_by_size.07106ead44af.png",
+      "size": 607,
+      "wire": 611,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_today.png",
+      "url": "ic_menu_today.ca377f1722cd.png",
+      "size": 1623,
+      "wire": 1627,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_upload.png",
+      "url": "ic_menu_upload.9f1c59c673d8.png",
+      "size": 1013,
+      "wire": 1017,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_upload_you_tube.png",
+      "url": "ic_menu_upload_you_tube.8ec157a3d14f.png",
+      "size": 1013,
+      "wire": 1017,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_view.png",
+      "url": "ic_menu_view.4df42c8ccd31.png",
+      "size": 1965,
+      "wire": 1969,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_week.png",
+      "url": "ic_menu_week.7001f59a9952.png",
+      "size": 1609,
+      "wire": 1613,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_menu_zoom.png",
+      "url": "ic_menu_zoom.793186800b4d.png",
+      "size": 2229,
+      "wire": 2233,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_notification_clear_all.png",
+      "url": "ic_notification_clear_all.7f40c305e6ae.png",
+      "size": 2421,
+      "wire": 2425,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_notification_overlay.9.png",
+      "url": "ic_notification_overlay-9.09e2e69702e9.png",
+      "size": 1549,
+      "wire": 1517,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_partial_secure.png",
+      "url": "ic_partial_secure.51bb742fbaf2.png",
+      "size": 716,
+      "wire": 720,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_disk_full.png",
+      "url": "ic_popup_disk_full.32756f8bf630.png",
+      "size": 2466,
+      "wire": 2470,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_reminder.png",
+      "url": "ic_popup_reminder.108f0cf3ce3d.png",
+      "size": 1862,
+      "wire": 1866,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_sync_1.png",
+      "url": "ic_popup_sync_1.26f15f2b0061.png",
+      "size": 1977,
+      "wire": 1981,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_sync_2.png",
+      "url": "ic_popup_sync_2.c27450b6de49.png",
+      "size": 2122,
+      "wire": 2126,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_sync_3.png",
+      "url": "ic_popup_sync_3.25df99b03dfe.png",
+      "size": 2134,
+      "wire": 2138,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_sync_4.png",
+      "url": "ic_popup_sync_4.955a71636231.png",
+      "size": 2124,
+      "wire": 2128,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_sync_5.png",
+      "url": "ic_popup_sync_5.89b64d6b6491.png",
+      "size": 2309,
+      "wire": 2313,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_popup_sync_6.png",
+      "url": "ic_popup_sync_6.fab70cd729e9.png",
+      "size": 2183,
+      "wire": 2187,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_search_category_default.png",
+      "url": "ic_search_category_default.158ef8c6f70c.png",
+      "size": 4715,
+      "wire": 4719,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_secure.png",
+      "url": "ic_secure.d44dead2d4d3.png",
+      "size": 620,
+      "wire": 624,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_settings.png",
+      "url": "ic_settings.88f53adc2292.png",
+      "size": 1598,
+      "wire": 1602,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_settings_language.png",
+      "url": "ic_settings_language.7a5e2113f42a.png",
+      "size": 902,
+      "wire": 906,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_sim_card_multi_24px_clr.png",
+      "url": "ic_sim_card_multi_24px_clr.5568bb0b9466.png",
+      "size": 296,
+      "wire": 300,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/ic_voice_search.png",
+      "url": "ic_voice_search.6e0c8c25eb92.png",
+      "size": 2289,
+      "wire": 2293,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/keyboard_popup_panel_trans_background.9.png",
+      "url": "keyboard_popup_panel_trans_background-9.2a34dc0ab93e.png",
+      "size": 2514,
+      "wire": 2440,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/light_header.9.png",
+      "url": "light_header-9.5ad7cd080074.png",
+      "size": 195,
+      "wire": 152,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/list_selector_background_selected_light.9.png",
+      "url": "list_selector_background_selected_light-9.163c792b9267.png",
+      "size": 893,
+      "wire": 785,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/menuitem_background_focus.9.png",
+      "url": "menuitem_background_focus-9.75530b071d2a.png",
+      "size": 2556,
+      "wire": 2508,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/menuitem_background_pressed.9.png",
+      "url": "menuitem_background_pressed-9.a5bd9b97ed1f.png",
+      "size": 2305,
+      "wire": 2266,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/picture_emergency.png",
+      "url": "picture_emergency.d4f59f5b7663.png",
+      "size": 5384,
+      "wire": 5388,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/picture_frame.9.png",
+      "url": "picture_frame-9.906583ce16cf.png",
+      "size": 1242,
+      "wire": 1204,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_audio_away.png",
+      "url": "presence_audio_away.a6849d157997.png",
+      "size": 1183,
+      "wire": 1187,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_audio_busy.png",
+      "url": "presence_audio_busy.728218b598bf.png",
+      "size": 1295,
+      "wire": 1299,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_audio_online.png",
+      "url": "presence_audio_online.ff506ab90b8e.png",
+      "size": 1352,
+      "wire": 1356,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_away.png",
+      "url": "presence_away.5bd6fde405df.png",
+      "size": 1219,
+      "wire": 1223,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_busy.png",
+      "url": "presence_busy.2afa15136924.png",
+      "size": 1324,
+      "wire": 1328,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_invisible.png",
+      "url": "presence_invisible.2890fc4c7004.png",
+      "size": 964,
+      "wire": 968,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_offline.png",
+      "url": "presence_offline.4c10441db2d2.png",
+      "size": 1019,
+      "wire": 1023,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_online.png",
+      "url": "presence_online.52b5dae78ed0.png",
+      "size": 1203,
+      "wire": 1207,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_video_away.png",
+      "url": "presence_video_away.d233d90cdf7a.png",
+      "size": 781,
+      "wire": 785,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_video_busy.png",
+      "url": "presence_video_busy.db01ff58166f.png",
+      "size": 906,
+      "wire": 910,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/presence_video_online.png",
+      "url": "presence_video_online.b4b60fe79665.png",
+      "size": 866,
+      "wire": 870,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/radiobutton_off_background.png",
+      "url": "radiobutton_off_background.3ada338a69ec.png",
+      "size": 1086,
+      "wire": 1090,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/radiobutton_on_background.png",
+      "url": "radiobutton_on_background.54650dd0bcfb.png",
+      "size": 1301,
+      "wire": 1305,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/spinner_black_20.png",
+      "url": "spinner_black_20.805c24c3dbe7.png",
+      "size": 2653,
+      "wire": 2657,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/spinner_normal.9.png",
+      "url": "spinner_normal-9.fbd82d04a59c.png",
+      "size": 1335,
+      "wire": 1299,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/spinner_press.9.png",
+      "url": "spinner_press-9.3e0821166877.png",
+      "size": 3667,
+      "wire": 3646,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/spinner_select.9.png",
+      "url": "spinner_select-9.e6366cb35e59.png",
+      "size": 3898,
+      "wire": 3879,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/star_big_off.png",
+      "url": "star_big_off.5ce8b1e94031.png",
+      "size": 2696,
+      "wire": 2700,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/star_big_on.png",
+      "url": "star_big_on.d45d75b3b0d2.png",
+      "size": 4953,
+      "wire": 4957,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/star_off.png",
+      "url": "star_off.dc065bb4d0d1.png",
+      "size": 1082,
+      "wire": 1086,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/star_on.png",
+      "url": "star_on.1b6bdf8e0c6b.png",
+      "size": 2890,
+      "wire": 2894,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_car_mode.png",
+      "url": "stat_notify_car_mode.60041dc5e85a.png",
+      "size": 1408,
+      "wire": 1412,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_chat.png",
+      "url": "stat_notify_chat.287fa0430164.png",
+      "size": 535,
+      "wire": 539,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_disk_full.png",
+      "url": "stat_notify_disk_full.b01769bebeb6.png",
+      "size": 973,
+      "wire": 977,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_error.png",
+      "url": "stat_notify_error.0caf3e158d34.png",
+      "size": 823,
+      "wire": 827,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_missed_call.png",
+      "url": "stat_notify_missed_call.5de80fa27bec.png",
+      "size": 1041,
+      "wire": 1045,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_mmcc_indication_icn.png",
+      "url": "stat_notify_mmcc_indication_icn.0407ce736847.png",
+      "size": 481,
+      "wire": 472,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_more.png",
+      "url": "stat_notify_more.98d89889ca9e.png",
+      "size": 662,
+      "wire": 666,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_sdcard.png",
+      "url": "stat_notify_sdcard.f9cbf24d0e03.png",
+      "size": 605,
+      "wire": 609,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_sdcard_prepare.png",
+      "url": "stat_notify_sdcard_prepare.b9e8beebe540.png",
+      "size": 1026,
+      "wire": 1030,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_sdcard_usb.png",
+      "url": "stat_notify_sdcard_usb.cadf7fca72e3.png",
+      "size": 675,
+      "wire": 679,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_sync.png",
+      "url": "stat_notify_sync.3cce1298fcfd.png",
+      "size": 971,
+      "wire": 975,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_sync_anim0.png",
+      "url": "stat_notify_sync_anim0.3cce1298fcfd.png",
+      "size": 971,
+      "wire": 975,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_sync_error.png",
+      "url": "stat_notify_sync_error.77e892a4e1e9.png",
+      "size": 1077,
+      "wire": 1081,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_notify_voicemail.png",
+      "url": "stat_notify_voicemail.953f5478db72.png",
+      "size": 674,
+      "wire": 678,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_0.png",
+      "url": "stat_sys_battery_0.994c4f7a824d.png",
+      "size": 618,
+      "wire": 622,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_100.png",
+      "url": "stat_sys_battery_100.b9762eb46fff.png",
+      "size": 190,
+      "wire": 194,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_15.png",
+      "url": "stat_sys_battery_15.8bdbd1c62206.png",
+      "size": 251,
+      "wire": 255,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_28.png",
+      "url": "stat_sys_battery_28.abf2155c92ca.png",
+      "size": 267,
+      "wire": 271,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_43.png",
+      "url": "stat_sys_battery_43.d226df7e9b31.png",
+      "size": 260,
+      "wire": 264,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_57.png",
+      "url": "stat_sys_battery_57.1d97799110d5.png",
+      "size": 250,
+      "wire": 254,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_71.png",
+      "url": "stat_sys_battery_71.78de7751c354.png",
+      "size": 246,
+      "wire": 250,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_85.png",
+      "url": "stat_sys_battery_85.f2c95d7640f5.png",
+      "size": 257,
+      "wire": 261,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim0.png",
+      "url": "stat_sys_battery_charge_anim0.f751967e10b9.png",
+      "size": 1069,
+      "wire": 1073,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim100.png",
+      "url": "stat_sys_battery_charge_anim100.a590af6feb9d.png",
+      "size": 626,
+      "wire": 630,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim15.png",
+      "url": "stat_sys_battery_charge_anim15.3151c5c142c1.png",
+      "size": 1079,
+      "wire": 1083,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim28.png",
+      "url": "stat_sys_battery_charge_anim28.acd5c89cbb40.png",
+      "size": 1079,
+      "wire": 1083,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim43.png",
+      "url": "stat_sys_battery_charge_anim43.e606be22a793.png",
+      "size": 1018,
+      "wire": 1022,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim57.png",
+      "url": "stat_sys_battery_charge_anim57.14007b02ed67.png",
+      "size": 944,
+      "wire": 948,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim71.png",
+      "url": "stat_sys_battery_charge_anim71.25aadc6b6365.png",
+      "size": 911,
+      "wire": 915,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_charge_anim85.png",
+      "url": "stat_sys_battery_charge_anim85.8b89711c9a49.png",
+      "size": 901,
+      "wire": 905,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_battery_unknown.png",
+      "url": "stat_sys_battery_unknown.cdcd6a403f08.png",
+      "size": 977,
+      "wire": 981,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_certificate_info.png",
+      "url": "stat_sys_certificate_info.cc303a2e1297.png",
+      "size": 1272,
+      "wire": 1276,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_data_bluetooth.png",
+      "url": "stat_sys_data_bluetooth.69c910eca833.png",
+      "size": 755,
+      "wire": 759,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_data_usb.png",
+      "url": "stat_sys_data_usb.05e63571755b.png",
+      "size": 905,
+      "wire": 909,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_download_anim0.png",
+      "url": "stat_sys_download_anim0.9ce5a81895e8.png",
+      "size": 505,
+      "wire": 509,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_download_anim1.png",
+      "url": "stat_sys_download_anim1.3df8f16efffb.png",
+      "size": 466,
+      "wire": 470,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_download_anim2.png",
+      "url": "stat_sys_download_anim2.de9d133164e4.png",
+      "size": 485,
+      "wire": 489,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_download_anim3.png",
+      "url": "stat_sys_download_anim3.9ca9c7c336fc.png",
+      "size": 477,
+      "wire": 481,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_download_anim4.png",
+      "url": "stat_sys_download_anim4.747188acd306.png",
+      "size": 452,
+      "wire": 456,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_download_anim5.png",
+      "url": "stat_sys_download_anim5.ff75b5cb970c.png",
+      "size": 511,
+      "wire": 515,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_gps_on.png",
+      "url": "stat_sys_gps_on.5d816ccb1929.png",
+      "size": 888,
+      "wire": 892,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_headset.png",
+      "url": "stat_sys_headset.88e61895e831.png",
+      "size": 980,
+      "wire": 984,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_phone_call.png",
+      "url": "stat_sys_phone_call.b2b82459494f.png",
+      "size": 877,
+      "wire": 881,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_phone_call_forward.png",
+      "url": "stat_sys_phone_call_forward.415175adc75d.png",
+      "size": 3734,
+      "wire": 3738,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_phone_call_on_hold.png",
+      "url": "stat_sys_phone_call_on_hold.f93812dfe026.png",
+      "size": 3404,
+      "wire": 3408,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_upload_anim0.png",
+      "url": "stat_sys_upload_anim0.5e1916fff280.png",
+      "size": 499,
+      "wire": 503,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_upload_anim1.png",
+      "url": "stat_sys_upload_anim1.9617ad23a0b6.png",
+      "size": 424,
+      "wire": 428,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_upload_anim2.png",
+      "url": "stat_sys_upload_anim2.08d500a5a527.png",
+      "size": 477,
+      "wire": 481,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_upload_anim3.png",
+      "url": "stat_sys_upload_anim3.284e24315f4c.png",
+      "size": 490,
+      "wire": 494,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_upload_anim4.png",
+      "url": "stat_sys_upload_anim4.63898c9e065a.png",
+      "size": 494,
+      "wire": 498,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_upload_anim5.png",
+      "url": "stat_sys_upload_anim5.21f3cbb23d12.png",
+      "size": 462,
+      "wire": 466,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_vp_phone_call.png",
+      "url": "stat_sys_vp_phone_call.91557399e091.png",
+      "size": 3413,
+      "wire": 3417,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_vp_phone_call_on_hold.png",
+      "url": "stat_sys_vp_phone_call_on_hold.2481b17088f2.png",
+      "size": 3628,
+      "wire": 3632,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/stat_sys_warning.png",
+      "url": "stat_sys_warning.2d6f4be49028.png",
+      "size": 699,
+      "wire": 703,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/status_bar_item_app_background_normal.9.png",
+      "url": "status_bar_item_app_background_normal-9.9f2cba6d2664.png",
+      "size": 395,
+      "wire": 357,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/status_bar_item_background_focus.9.png",
+      "url": "status_bar_item_background_focus-9.75530b071d2a.png",
+      "size": 2556,
+      "wire": 2508,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/status_bar_item_background_normal.9.png",
+      "url": "status_bar_item_background_normal-9.b65f54dab7fb.png",
+      "size": 217,
+      "wire": 176,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/status_bar_item_background_pressed.9.png",
+      "url": "status_bar_item_background_pressed-9.a5bd9b97ed1f.png",
+      "size": 2305,
+      "wire": 2266,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_action_call.png",
+      "url": "sym_action_call.196396f33edf.png",
+      "size": 2364,
+      "wire": 2368,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_action_chat.png",
+      "url": "sym_action_chat.54ded684d04a.png",
+      "size": 1403,
+      "wire": 1407,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_action_email.png",
+      "url": "sym_action_email.ea840b5af93f.png",
+      "size": 1639,
+      "wire": 1643,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_call_incoming.png",
+      "url": "sym_call_incoming.cd74b91d82f6.png",
+      "size": 3280,
+      "wire": 3284,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_call_missed.png",
+      "url": "sym_call_missed.4b09159b8662.png",
+      "size": 3045,
+      "wire": 3049,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_call_outgoing.png",
+      "url": "sym_call_outgoing.1018480dafb8.png",
+      "size": 2990,
+      "wire": 2994,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_contact_card.png",
+      "url": "sym_contact_card.8947c73d25eb.png",
+      "size": 902,
+      "wire": 906,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/sym_keyboard_feedback_space.png",
+      "url": "sym_keyboard_feedback_space.a0406a604ec9.png",
+      "size": 362,
+      "wire": 365,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/tab_selected_bar_left_v4.9.png",
+      "url": "tab_selected_bar_left_v4-9.50fe4c06ada5.png",
+      "size": 189,
+      "wire": 153,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/tab_selected_bar_right_v4.9.png",
+      "url": "tab_selected_bar_right_v4-9.50fe4c06ada5.png",
+      "size": 189,
+      "wire": 153,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/tab_selected_v4.9.png",
+      "url": "tab_selected_v4-9.90527b4af75f.png",
+      "size": 556,
+      "wire": 517,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/tab_unselected_v4.9.png",
+      "url": "tab_unselected_v4-9.7819e4571804.png",
+      "size": 387,
+      "wire": 345,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/title_bar_tall.9.png",
+      "url": "title_bar_tall-9.d1f0b5988b88.png",
+      "size": 255,
+      "wire": 204,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/unknown_image.png",
+      "url": "unknown_image.9916c2ad5939.png",
+      "size": 162,
+      "wire": 166,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/vpn_connected.png",
+      "url": "vpn_connected.807f76a0a693.png",
+      "size": 342,
+      "wire": 346,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/vpn_disconnected.png",
+      "url": "vpn_disconnected.4f8f9a570745.png",
+      "size": 360,
+      "wire": 364,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable-xhdpi-v4/zoom_plate.9.png",
+      "url": "zoom_plate-9.a69f782ff783.png",
+      "size": 2854,
+      "wire": 2689,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$$chooser_direct_share_icon_placeholder__0__0.xml",
+      "url": "-chooser_direct_share_icon_placeholder__0__0.30a91c8dba33.xml",
+      "size": 852,
+      "wire": 270,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$$chooser_direct_share_icon_placeholder__1__0.xml",
+      "url": "-chooser_direct_share_icon_placeholder__1__0.676a77665ff8.xml",
+      "size": 424,
+      "wire": 215,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$$loading_spinner__1__0.xml",
+      "url": "-loading_spinner__1__0.34d63c88e894.xml",
+      "size": 412,
+      "wire": 210,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$chooser_direct_share_icon_placeholder__0.xml",
+      "url": "-chooser_direct_share_icon_placeholder__0.9df436dc6ecb.xml",
+      "size": 1652,
+      "wire": 594,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$chooser_direct_share_icon_placeholder__1.xml",
+      "url": "-chooser_direct_share_icon_placeholder__1.ca0132745af2.xml",
+      "size": 664,
+      "wire": 317,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$loading_spinner__0.xml",
+      "url": "-loading_spinner__0.0021e49eccdf.xml",
+      "size": 1572,
+      "wire": 612,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$loading_spinner__1.xml",
+      "url": "-loading_spinner__1.58e44ab38235.xml",
+      "size": 748,
+      "wire": 319,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/$loading_spinner__2.xml",
+      "url": "-loading_spinner__2.6614aff13df1.xml",
+      "size": 704,
+      "wire": 298,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/accessibility_magnification_thumbnail_background_bg.xml",
+      "url": "accessibility_magnification_thumbnail_background_bg.8a67eccf7ce2.xml",
+      "size": 760,
+      "wire": 269,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/accessibility_magnification_thumbnail_background_fg.xml",
+      "url": "accessibility_magnification_thumbnail_background_fg.d78873066e5d.xml",
+      "size": 668,
+      "wire": 262,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/accessibility_magnification_thumbnail_bg.xml",
+      "url": "accessibility_magnification_thumbnail_bg.e3ef3d1e7660.xml",
+      "size": 760,
+      "wire": 271,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/autofill_bottomsheet_background.xml",
+      "url": "autofill_bottomsheet_background.3283637f1537.xml",
+      "size": 536,
+      "wire": 230,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/autofill_dataset_picker_background.xml",
+      "url": "autofill_dataset_picker_background.7a8d262bbc1f.xml",
+      "size": 556,
+      "wire": 218,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/bilingual_language_item_selection_indicator.xml",
+      "url": "bilingual_language_item_selection_indicator.00079fa96e93.xml",
+      "size": 616,
+      "wire": 301,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/bottomsheet_background.xml",
+      "url": "bottomsheet_background.672f736059e0.xml",
+      "size": 536,
+      "wire": 232,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/btn_clock_material.xml",
+      "url": "btn_clock_material.b2c90d06b9df.xml",
+      "size": 780,
+      "wire": 389,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/btn_keyboard_key_trans.xml",
+      "url": "btn_keyboard_key_trans.f4d34db1b1eb.xml",
+      "size": 676,
+      "wire": 245,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/btn_leanback.xml",
+      "url": "btn_leanback.c202fb46e073.xml",
+      "size": 484,
+      "wire": 196,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/btn_tonal.xml",
+      "url": "btn_tonal.03d4ca56a6f7.xml",
+      "size": 484,
+      "wire": 198,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/btn_zoom_down.xml",
+      "url": "btn_zoom_down.5a89174c70a5.xml",
+      "size": 904,
+      "wire": 275,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/btn_zoom_up.xml",
+      "url": "btn_zoom_up.3bf4d00eb8aa.xml",
+      "size": 904,
+      "wire": 279,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_action_button_bg.xml",
+      "url": "chooser_action_button_bg.2deb96eefb3e.xml",
+      "size": 920,
+      "wire": 343,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_content_preview_rounded.xml",
+      "url": "chooser_content_preview_rounded.ffc084521881.xml",
+      "size": 736,
+      "wire": 295,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_dialog_background.xml",
+      "url": "chooser_dialog_background.583873083f34.xml",
+      "size": 484,
+      "wire": 197,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_direct_share_icon_placeholder.xml",
+      "url": "chooser_direct_share_icon_placeholder.0ff58f3f9a0a.xml",
+      "size": 536,
+      "wire": 243,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_direct_share_label_placeholder.xml",
+      "url": "chooser_direct_share_label_placeholder.fa5ccbfdf1f6.xml",
+      "size": 960,
+      "wire": 348,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_file_generic.xml",
+      "url": "chooser_file_generic.a6b583d06dae.xml",
+      "size": 648,
+      "wire": 323,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_group_background.xml",
+      "url": "chooser_group_background.e48f55307e4a.xml",
+      "size": 524,
+      "wire": 224,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_pinned_background.xml",
+      "url": "chooser_pinned_background.2865623f5721.xml",
+      "size": 560,
+      "wire": 242,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/chooser_row_layer_list.xml",
+      "url": "chooser_row_layer_list.076c4d5e4476.xml",
+      "size": 776,
+      "wire": 274,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/emergency_icon.xml",
+      "url": "emergency_icon.6f3a220ac45e.xml",
+      "size": 1736,
+      "wire": 612,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/emulator_circular_window_overlay.xml",
+      "url": "emulator_circular_window_overlay.e552f38bd803.xml",
+      "size": 264,
+      "wire": 137,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/focus_event_pressed_key_background.xml",
+      "url": "focus_event_pressed_key_background.98bf14d977f9.xml",
+      "size": 688,
+      "wire": 276,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ft_avd_toarrow.xml",
+      "url": "ft_avd_toarrow.445cba3cb896.xml",
+      "size": 2016,
+      "wire": 575,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ft_avd_toarrow_animation.xml",
+      "url": "ft_avd_toarrow_animation.1f9d519a28ed.xml",
+      "size": 1428,
+      "wire": 357,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ft_avd_tooverflow.xml",
+      "url": "ft_avd_tooverflow.1e76aa10714f.xml",
+      "size": 2244,
+      "wire": 588,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ft_avd_tooverflow_animation.xml",
+      "url": "ft_avd_tooverflow_animation.c7aca8660bf1.xml",
+      "size": 1420,
+      "wire": 351,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_24dp.xml",
+      "url": "ic_accessibility_24dp.633832d4d234.xml",
+      "size": 748,
+      "wire": 384,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_color_correction.xml",
+      "url": "ic_accessibility_color_correction.76f56d9fb17f.xml",
+      "size": 556,
+      "wire": 216,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_color_correction_foreground.xml",
+      "url": "ic_accessibility_color_correction_foreground.9911dacc6515.xml",
+      "size": 992,
+      "wire": 474,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_color_inversion.xml",
+      "url": "ic_accessibility_color_inversion.b22920f4d497.xml",
+      "size": 556,
+      "wire": 217,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_color_inversion_foreground.xml",
+      "url": "ic_accessibility_color_inversion_foreground.ea310af73e27.xml",
+      "size": 2608,
+      "wire": 940,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_hearing_aid.xml",
+      "url": "ic_accessibility_hearing_aid.6e1dafbd8bae.xml",
+      "size": 556,
+      "wire": 217,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_hearing_aid_foreground.xml",
+      "url": "ic_accessibility_hearing_aid_foreground.21378d41f791.xml",
+      "size": 1176,
+      "wire": 556,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_magnification.xml",
+      "url": "ic_accessibility_magnification.dfe211b61015.xml",
+      "size": 556,
+      "wire": 216,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_magnification_foreground.xml",
+      "url": "ic_accessibility_magnification_foreground.3f59c51fe783.xml",
+      "size": 1184,
+      "wire": 488,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_one_handed.xml",
+      "url": "ic_accessibility_one_handed.6a0b79cc1dec.xml",
+      "size": 556,
+      "wire": 216,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_one_handed_foreground.xml",
+      "url": "ic_accessibility_one_handed_foreground.f610e7e29892.xml",
+      "size": 1244,
+      "wire": 563,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_reduce_bright_colors.xml",
+      "url": "ic_accessibility_reduce_bright_colors.8280986fdba7.xml",
+      "size": 556,
+      "wire": 216,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_accessibility_reduce_bright_colors_foreground.xml",
+      "url": "ic_accessibility_reduce_bright_colors_foreground.21a5d265681d.xml",
+      "size": 2980,
+      "wire": 883,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_account_circle.xml",
+      "url": "ic_account_circle.2e44179e7487.xml",
+      "size": 1000,
+      "wire": 457,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_arrow_forward.xml",
+      "url": "ic_arrow_forward.f58c8c4e09bd.xml",
+      "size": 636,
+      "wire": 302,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_audio_ring_notif.xml",
+      "url": "ic_audio_ring_notif.e70eedde037c.xml",
+      "size": 860,
+      "wire": 408,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_audio_ring_notif_mute.xml",
+      "url": "ic_audio_ring_notif_mute.9e1e347258f5.xml",
+      "size": 928,
+      "wire": 450,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_audio_ring_notif_vibrate.xml",
+      "url": "ic_audio_ring_notif_vibrate.02cd9e786903.xml",
+      "size": 960,
+      "wire": 424,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_audio_vol.xml",
+      "url": "ic_audio_vol.6ba633e3adf7.xml",
+      "size": 872,
+      "wire": 418,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_audio_vol_mute.xml",
+      "url": "ic_audio_vol_mute.e37d37269bad.xml",
+      "size": 1084,
+      "wire": 529,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_battery.xml",
+      "url": "ic_battery.66ff4f4d2e71.xml",
+      "size": 716,
+      "wire": 355,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_camera_blocked.xml",
+      "url": "ic_camera_blocked.48679ccf230a.xml",
+      "size": 836,
+      "wire": 427,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_check_24dp.xml",
+      "url": "ic_check_24dp.5f510c1ea97a.xml",
+      "size": 600,
+      "wire": 286,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_check_circle_24px.xml",
+      "url": "ic_check_circle_24px.8fc328657df1.xml",
+      "size": 720,
+      "wire": 338,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_chevron_end.xml",
+      "url": "ic_chevron_end.5945506a7fbd.xml",
+      "size": 672,
+      "wire": 324,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_chevron_start.xml",
+      "url": "ic_chevron_start.f79a96c6c61d.xml",
+      "size": 672,
+      "wire": 329,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_chooser_group_arrow.xml",
+      "url": "ic_chooser_group_arrow.5328fa58ed81.xml",
+      "size": 600,
+      "wire": 268,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_chooser_pin.xml",
+      "url": "ic_chooser_pin.4c2f7cba759f.xml",
+      "size": 724,
+      "wire": 341,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_chooser_pin_dialog.xml",
+      "url": "ic_chooser_pin_dialog.1c6e0b3318ea.xml",
+      "size": 816,
+      "wire": 409,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_clone_badge.xml",
+      "url": "ic_clone_badge.a87bd5c2a88a.xml",
+      "size": 1080,
+      "wire": 450,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_clone_icon_badge.xml",
+      "url": "ic_clone_icon_badge.231526e20ce0.xml",
+      "size": 1308,
+      "wire": 515,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_close.xml",
+      "url": "ic_close.69fba6f2d64c.xml",
+      "size": 776,
+      "wire": 362,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_collapse_notification.xml",
+      "url": "ic_collapse_notification.22bbdf0ad692.xml",
+      "size": 608,
+      "wire": 284,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_badge.xml",
+      "url": "ic_corp_badge.1d92a8a8c5ba.xml",
+      "size": 576,
+      "wire": 262,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_badge_case.xml",
+      "url": "ic_corp_badge_case.c85e17c980ea.xml",
+      "size": 540,
+      "wire": 246,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_badge_no_background.xml",
+      "url": "ic_corp_badge_no_background.5adb56fbde37.xml",
+      "size": 540,
+      "wire": 238,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_badge_off.xml",
+      "url": "ic_corp_badge_off.de05b4933165.xml",
+      "size": 1032,
+      "wire": 479,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_icon_badge_case.xml",
+      "url": "ic_corp_icon_badge_case.368074bbe3d7.xml",
+      "size": 1008,
+      "wire": 393,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_icon_badge_color.xml",
+      "url": "ic_corp_icon_badge_color.047de8364996.xml",
+      "size": 852,
+      "wire": 354,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_corp_icon_badge_shadow.xml",
+      "url": "ic_corp_icon_badge_shadow.51eb53c07c99.xml",
+      "size": 1792,
+      "wire": 407,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_dnd_block_notifications.xml",
+      "url": "ic_dnd_block_notifications.0786de83c134.xml",
+      "size": 1848,
+      "wire": 637,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_apk.xml",
+      "url": "ic_doc_apk.59a2073afb48.xml",
+      "size": 1156,
+      "wire": 543,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_audio.xml",
+      "url": "ic_doc_audio.0af701c842ee.xml",
+      "size": 792,
+      "wire": 399,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_certificate.xml",
+      "url": "ic_doc_certificate.c8d44bfc293e.xml",
+      "size": 2368,
+      "wire": 985,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_codes.xml",
+      "url": "ic_doc_codes.7a130495d36c.xml",
+      "size": 648,
+      "wire": 311,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_compressed.xml",
+      "url": "ic_doc_compressed.a8848e4ca40f.xml",
+      "size": 704,
+      "wire": 342,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_contact.xml",
+      "url": "ic_doc_contact.a8442acc93b3.xml",
+      "size": 764,
+      "wire": 388,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_document.xml",
+      "url": "ic_doc_document.203330f46e83.xml",
+      "size": 692,
+      "wire": 345,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_event.xml",
+      "url": "ic_doc_event.634ea61e15c6.xml",
+      "size": 696,
+      "wire": 351,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_excel.xml",
+      "url": "ic_doc_excel.91280541b26b.xml",
+      "size": 712,
+      "wire": 355,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_folder.xml",
+      "url": "ic_doc_folder.32bca51256ee.xml",
+      "size": 648,
+      "wire": 318,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_font.xml",
+      "url": "ic_doc_font.85c8d1c081da.xml",
+      "size": 728,
+      "wire": 370,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_generic.xml",
+      "url": "ic_doc_generic.a6b583d06dae.xml",
+      "size": 648,
+      "wire": 323,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_image.xml",
+      "url": "ic_doc_image.353b1e15458a.xml",
+      "size": 680,
+      "wire": 342,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_pdf.xml",
+      "url": "ic_doc_pdf.066157ecfcf7.xml",
+      "size": 840,
+      "wire": 420,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_powerpoint.xml",
+      "url": "ic_doc_powerpoint.da055f791bb3.xml",
+      "size": 844,
+      "wire": 432,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_presentation.xml",
+      "url": "ic_doc_presentation.137501267213.xml",
+      "size": 656,
+      "wire": 320,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_spreadsheet.xml",
+      "url": "ic_doc_spreadsheet.578d92ef1704.xml",
+      "size": 672,
+      "wire": 340,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_text.xml",
+      "url": "ic_doc_text.73566803166a.xml",
+      "size": 684,
+      "wire": 347,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_video.xml",
+      "url": "ic_doc_video.b41c0b834995.xml",
+      "size": 664,
+      "wire": 328,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_doc_word.xml",
+      "url": "ic_doc_word.326013606467.xml",
+      "size": 728,
+      "wire": 367,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_drag_handle.xml",
+      "url": "ic_drag_handle.55342bff9b4a.xml",
+      "size": 484,
+      "wire": 196,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_dual_screen.xml",
+      "url": "ic_dual_screen.91740773e3cc.xml",
+      "size": 1148,
+      "wire": 499,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_eject_24dp.xml",
+      "url": "ic_eject_24dp.aaf769a8472a.xml",
+      "size": 876,
+      "wire": 407,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_expand_more_48dp.xml",
+      "url": "ic_expand_more_48dp.69135b59e454.xml",
+      "size": 616,
+      "wire": 299,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_expand_notification.xml",
+      "url": "ic_expand_notification.0c374b1de2ff.xml",
+      "size": 608,
+      "wire": 289,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_feedback.xml",
+      "url": "ic_feedback.8cee4f8825a0.xml",
+      "size": 912,
+      "wire": 383,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_file_copy.xml",
+      "url": "ic_file_copy.43229533418b.xml",
+      "size": 748,
+      "wire": 379,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_ime_nav_back.xml",
+      "url": "ic_ime_nav_back.290527c4f288.xml",
+      "size": 660,
+      "wire": 309,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_ime_switcher.xml",
+      "url": "ic_ime_switcher.e129f5eb1fc1.xml",
+      "size": 720,
+      "wire": 316,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_info_outline.xml",
+      "url": "ic_info_outline.b1a0ad497bfc.xml",
+      "size": 720,
+      "wire": 360,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_info_outline_24.xml",
+      "url": "ic_info_outline_24.aacb2919eb44.xml",
+      "size": 720,
+      "wire": 357,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_done.xml",
+      "url": "ic_input_extract_action_done.8a1f19372bdf.xml",
+      "size": 604,
+      "wire": 289,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_go.xml",
+      "url": "ic_input_extract_action_go.e2af1a73b996.xml",
+      "size": 616,
+      "wire": 302,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_next.xml",
+      "url": "ic_input_extract_action_next.834a2606f7a6.xml",
+      "size": 640,
+      "wire": 315,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_previous.xml",
+      "url": "ic_input_extract_action_previous.f4ef425958d0.xml",
+      "size": 636,
+      "wire": 307,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_return.xml",
+      "url": "ic_input_extract_action_return.08276ca982b5.xml",
+      "size": 616,
+      "wire": 296,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_search.xml",
+      "url": "ic_input_extract_action_search.279683a7f118.xml",
+      "size": 792,
+      "wire": 403,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_input_extract_action_send.xml",
+      "url": "ic_input_extract_action_send.d1780d20f0fb.xml",
+      "size": 588,
+      "wire": 280,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_instant_icon_badge_bolt.xml",
+      "url": "ic_instant_icon_badge_bolt.539ee150d43b.xml",
+      "size": 1064,
+      "wire": 432,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_lock.xml",
+      "url": "ic_lock.821f5ce794e8.xml",
+      "size": 1128,
+      "wire": 462,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_lock_airplane_mode.xml",
+      "url": "ic_lock_airplane_mode.89b28ddd258e.xml",
+      "size": 300,
+      "wire": 161,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_lock_airplane_mode_off.xml",
+      "url": "ic_lock_airplane_mode_off.5f44ba7ce63c.xml",
+      "size": 340,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_lock_bugreport.xml",
+      "url": "ic_lock_bugreport.a721b1f63c29.xml",
+      "size": 1460,
+      "wire": 629,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_menu_cc.xml",
+      "url": "ic_menu_cc.d4e45b4c9239.xml",
+      "size": 308,
+      "wire": 165,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_menu_refresh.xml",
+      "url": "ic_menu_refresh.801df5d245fb.xml",
+      "size": 776,
+      "wire": 393,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_mic_blocked.xml",
+      "url": "ic_mic_blocked.354a483aad77.xml",
+      "size": 984,
+      "wire": 498,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_pan_tool.xml",
+      "url": "ic_pan_tool.96d0f98a5a54.xml",
+      "size": 952,
+      "wire": 463,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_permission.xml",
+      "url": "ic_permission.263dbdc8d445.xml",
+      "size": 652,
+      "wire": 290,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_phone_disabled.xml",
+      "url": "ic_phone_disabled.b799279c04e4.xml",
+      "size": 1872,
+      "wire": 652,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_print_error.xml",
+      "url": "ic_print_error.35e7826fc36e.xml",
+      "size": 752,
+      "wire": 366,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_refresh.xml",
+      "url": "ic_refresh.83d5c20889bb.xml",
+      "size": 984,
+      "wire": 488,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_restart.xml",
+      "url": "ic_restart.741b84afd247.xml",
+      "size": 1032,
+      "wire": 488,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_schedule.xml",
+      "url": "ic_schedule.84b965b69d8e.xml",
+      "size": 924,
+      "wire": 416,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_screenshot_edit.xml",
+      "url": "ic_screenshot_edit.dddfc23446d6.xml",
+      "size": 724,
+      "wire": 359,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_settings_24dp.xml",
+      "url": "ic_settings_24dp.5f219223c25f.xml",
+      "size": 2556,
+      "wire": 951,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_signal_cellular_alt_24px.xml",
+      "url": "ic_signal_cellular_alt_24px.65d16b1e3052.xml",
+      "size": 1148,
+      "wire": 451,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_test_badge_experiment.xml",
+      "url": "ic_test_badge_experiment.e0c08da868d2.xml",
+      "size": 988,
+      "wire": 467,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_test_badge_no_background.xml",
+      "url": "ic_test_badge_no_background.94d653964cb5.xml",
+      "size": 868,
+      "wire": 419,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_test_icon_badge_experiment.xml",
+      "url": "ic_test_icon_badge_experiment.ed4b15052276.xml",
+      "size": 880,
+      "wire": 437,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_text_dot.xml",
+      "url": "ic_text_dot.1de3c3b29f36.xml",
+      "size": 624,
+      "wire": 249,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_thermostat.xml",
+      "url": "ic_thermostat.65c6c7b42dd9.xml",
+      "size": 1092,
+      "wire": 523,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_usb_48dp.xml",
+      "url": "ic_usb_48dp.262d5cc36976.xml",
+      "size": 876,
+      "wire": 428,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_user_secure.xml",
+      "url": "ic_user_secure.7d3d796c1ca9.xml",
+      "size": 820,
+      "wire": 398,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_visibility.xml",
+      "url": "ic_visibility.7e52178deab7.xml",
+      "size": 820,
+      "wire": 391,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_wifi_signal_0.xml",
+      "url": "ic_wifi_signal_0.2135d632a5aa.xml",
+      "size": 696,
+      "wire": 342,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_wifi_signal_1.xml",
+      "url": "ic_wifi_signal_1.5a1d779f229c.xml",
+      "size": 956,
+      "wire": 456,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_wifi_signal_2.xml",
+      "url": "ic_wifi_signal_2.b608d2fe386e.xml",
+      "size": 944,
+      "wire": 439,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_wifi_signal_3.xml",
+      "url": "ic_wifi_signal_3.f5484932597d.xml",
+      "size": 936,
+      "wire": 427,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_wifi_signal_4.xml",
+      "url": "ic_wifi_signal_4.d1f235eee1d6.xml",
+      "size": 612,
+      "wire": 292,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/ic_zen_24dp.xml",
+      "url": "ic_zen_24dp.476af1eb5999.xml",
+      "size": 680,
+      "wire": 330,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/iconfactory_adaptive_icon_drawable_wrapper.xml",
+      "url": "iconfactory_adaptive_icon_drawable_wrapper.184611768ce0.xml",
+      "size": 604,
+      "wire": 256,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/immersive_cling_bg_circ.xml",
+      "url": "immersive_cling_bg_circ.940410bd2ea2.xml",
+      "size": 516,
+      "wire": 210,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/immersive_cling_light_bg_circ.xml",
+      "url": "immersive_cling_light_bg_circ.dd981bf1a862.xml",
+      "size": 516,
+      "wire": 214,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/item_background_activated_holo_dark.xml",
+      "url": "item_background_activated_holo_dark.47058dd628db.xml",
+      "size": 1140,
+      "wire": 297,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/jog_tab_bar_left_generic.xml",
+      "url": "jog_tab_bar_left_generic.633ebda54773.xml",
+      "size": 632,
+      "wire": 219,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/jog_tab_bar_right_generic.xml",
+      "url": "jog_tab_bar_right_generic.58ab3b3b87a6.xml",
+      "size": 632,
+      "wire": 219,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/jog_tab_left_generic.xml",
+      "url": "jog_tab_left_generic.ad3f397ffb7b.xml",
+      "size": 632,
+      "wire": 219,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/jog_tab_right_generic.xml",
+      "url": "jog_tab_right_generic.275d6e7741b8.xml",
+      "size": 632,
+      "wire": 219,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/language_picker_item_bg_selected.xml",
+      "url": "language_picker_item_bg_selected.38f23ec63551.xml",
+      "size": 756,
+      "wire": 279,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/language_picker_item_text_color2_selector.xml",
+      "url": "language_picker_item_text_color2_selector.283f9ad63874.xml",
+      "size": 464,
+      "wire": 207,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/language_picker_item_text_color_selector.xml",
+      "url": "language_picker_item_text_color_selector.8e7978d17b90.xml",
+      "size": 464,
+      "wire": 208,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/loading_spinner.xml",
+      "url": "loading_spinner.fc67b5f2eb47.xml",
+      "size": 664,
+      "wire": 277,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/lockscreen_notselected.xml",
+      "url": "lockscreen_notselected.b09135a34d82.xml",
+      "size": 3664,
+      "wire": 776,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/lockscreen_selected.xml",
+      "url": "lockscreen_selected.b09135a34d82.xml",
+      "size": 3664,
+      "wire": 776,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/messaging_user.xml",
+      "url": "messaging_user.943b2f3d5cd8.xml",
+      "size": 1128,
+      "wire": 482,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/red_shield.xml",
+      "url": "red_shield.3aa792eeacde.xml",
+      "size": 1704,
+      "wire": 659,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/resolver_button_bg.xml",
+      "url": "resolver_button_bg.0746ea154d9a.xml",
+      "size": 1332,
+      "wire": 395,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/resolver_icon_placeholder.xml",
+      "url": "resolver_icon_placeholder.946cdf1a02b1.xml",
+      "size": 516,
+      "wire": 210,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/resolver_outlined_button_bg.xml",
+      "url": "resolver_outlined_button_bg.e8492fa239bd.xml",
+      "size": 920,
+      "wire": 342,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/resolver_profile_tab_bg.xml",
+      "url": "resolver_profile_tab_bg.b82b96b239f2.xml",
+      "size": 1648,
+      "wire": 404,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/search_spinner.xml",
+      "url": "search_spinner.f57426085e42.xml",
+      "size": 436,
+      "wire": 211,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/silent_mode_indicator.xml",
+      "url": "silent_mode_indicator.232fdb9fc6c6.xml",
+      "size": 488,
+      "wire": 198,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/stat_notify_disabled_data.xml",
+      "url": "stat_notify_disabled_data.f8b2bdbc3f78.xml",
+      "size": 836,
+      "wire": 425,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/stat_sys_battery.xml",
+      "url": "stat_sys_battery.4896ca2bceb3.xml",
+      "size": 1084,
+      "wire": 244,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/stat_sys_battery_charge.xml",
+      "url": "stat_sys_battery_charge.96d036a1e911.xml",
+      "size": 1084,
+      "wire": 244,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/stat_sys_vitals.xml",
+      "url": "stat_sys_vitals.881d95517ef1.xml",
+      "size": 1076,
+      "wire": 492,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/tab_bottom_left_v4.xml",
+      "url": "tab_bottom_left_v4.0e36671a801f.xml",
+      "size": 608,
+      "wire": 221,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/tab_bottom_right_v4.xml",
+      "url": "tab_bottom_right_v4.31b6ed19df48.xml",
+      "size": 648,
+      "wire": 230,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/tab_indicator_resolver.xml",
+      "url": "tab_indicator_resolver.e9a74bc35c29.xml",
+      "size": 1216,
+      "wire": 384,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/tab_indicator_v4.xml",
+      "url": "tab_indicator_v4.c3bfcec62c6c.xml",
+      "size": 996,
+      "wire": 264,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/work_mode_emergency_button_background.xml",
+      "url": "work_mode_emergency_button_background.93029a99ad10.xml",
+      "size": 636,
+      "wire": 257,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/drawable/work_widget_mask_view_background.xml",
+      "url": "work_widget_mask_view_background.45d8566fa5d1.xml",
+      "size": 484,
+      "wire": 197,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/accelerate_quart.xml",
+      "url": "accelerate_quart.993ad5f3493b.xml",
+      "size": 284,
+      "wire": 156,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/activity_close_dim.xml",
+      "url": "activity_close_dim.3f4384d50af6.xml",
+      "size": 400,
+      "wire": 201,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/emphasized_accelerate.xml",
+      "url": "emphasized_accelerate.b9907bb1dff8.xml",
+      "size": 400,
+      "wire": 204,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/ft_avd_toarrow_animation_interpolator_1.xml",
+      "url": "ft_avd_toarrow_animation_interpolator_1.4de92811d87e.xml",
+      "size": 324,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/ft_avd_toarrow_animation_interpolator_2.xml",
+      "url": "ft_avd_toarrow_animation_interpolator_2.e16c716f45da.xml",
+      "size": 472,
+      "wire": 254,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/ft_avd_toarrow_animation_interpolator_5.xml",
+      "url": "ft_avd_toarrow_animation_interpolator_5.4de92811d87e.xml",
+      "size": 324,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/ft_avd_toarrow_animation_interpolator_6.xml",
+      "url": "ft_avd_toarrow_animation_interpolator_6.7c0840bbbb4c.xml",
+      "size": 384,
+      "wire": 226,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/screen_rotation.xml",
+      "url": "screen_rotation.75cbb9cb7eb2.xml",
+      "size": 400,
+      "wire": 200,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/screen_rotation_alpha_in.xml",
+      "url": "screen_rotation_alpha_in.14f1ddfa5fd1.xml",
+      "size": 400,
+      "wire": 207,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/interpolator/screen_rotation_alpha_out.xml",
+      "url": "screen_rotation_alpha_out.8d234903b6db.xml",
+      "size": 400,
+      "wire": 212,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout-land/icon_menu_layout.xml",
+      "url": "icon_menu_layout.fefafc25d664.xml",
+      "size": 548,
+      "wire": 267,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout-land/ssl_certificate.xml",
+      "url": "ssl_certificate.89e7b0eb467f.xml",
+      "size": 6196,
+      "wire": 839,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout-port/icon_menu_layout.xml",
+      "url": "icon_menu_layout.c8a3a67a312b.xml",
+      "size": 548,
+      "wire": 268,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/accessibility_button_chooser.xml",
+      "url": "accessibility_button_chooser.e820e79807fe.xml",
+      "size": 1976,
+      "wire": 655,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/accessibility_button_chooser_item.xml",
+      "url": "accessibility_button_chooser_item.dbff3a279407.xml",
+      "size": 1456,
+      "wire": 558,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/accessibility_enable_service_warning.xml",
+      "url": "accessibility_enable_service_warning.e893f7838f76.xml",
+      "size": 4000,
+      "wire": 799,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/accessibility_shortcut_chooser_item.xml",
+      "url": "accessibility_shortcut_chooser_item.e4f3ee4e63ef.xml",
+      "size": 1580,
+      "wire": 516,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/action_bar_up_container.xml",
+      "url": "action_bar_up_container.6d19f3709b24.xml",
+      "size": 440,
+      "wire": 213,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/activity_chooser_view.xml",
+      "url": "activity_chooser_view.6b10564d17ed.xml",
+      "size": 1620,
+      "wire": 465,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/activity_chooser_view_list_item.xml",
+      "url": "activity_chooser_view_list_item.e6293cc1c8f2.xml",
+      "size": 1304,
+      "wire": 484,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/activity_list.xml",
+      "url": "activity_list.6b8c74ebf348.xml",
+      "size": 764,
+      "wire": 290,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/activity_list_item_2.xml",
+      "url": "activity_list_item_2.0ac893ef9d18.xml",
+      "size": 616,
+      "wire": 294,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/alert_dialog_button_bar_leanback.xml",
+      "url": "alert_dialog_button_bar_leanback.c95f1cf4328a.xml",
+      "size": 1464,
+      "wire": 470,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/alert_dialog_leanback.xml",
+      "url": "alert_dialog_leanback.6ee46995c276.xml",
+      "size": 2016,
+      "wire": 564,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/alert_dialog_leanback_button_panel_side.xml",
+      "url": "alert_dialog_leanback_button_panel_side.184ed21d0453.xml",
+      "size": 3524,
+      "wire": 823,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/app_anr_dialog.xml",
+      "url": "app_anr_dialog.d78bd8a71ae2.xml",
+      "size": 1068,
+      "wire": 336,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/app_error_dialog.xml",
+      "url": "app_error_dialog.205fb0c6760f.xml",
+      "size": 1428,
+      "wire": 362,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/app_language_picker_current_locale_item.xml",
+      "url": "app_language_picker_current_locale_item.3a4d88f67b44.xml",
+      "size": 1132,
+      "wire": 400,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/app_not_authorized.xml",
+      "url": "app_not_authorized.135ea4459600.xml",
+      "size": 1532,
+      "wire": 523,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/app_permission_item_old.xml",
+      "url": "app_permission_item_old.385887efd988.xml",
+      "size": 1188,
+      "wire": 431,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/autofill_dataset_picker.xml",
+      "url": "autofill_dataset_picker.b64ba883dbb2.xml",
+      "size": 728,
+      "wire": 305,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/autofill_dataset_picker_fullscreen.xml",
+      "url": "autofill_dataset_picker_fullscreen.57f7ca91ef47.xml",
+      "size": 2168,
+      "wire": 610,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/autofill_dataset_picker_header_footer.xml",
+      "url": "autofill_dataset_picker_header_footer.bd5dcad49e93.xml",
+      "size": 1304,
+      "wire": 406,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/autofill_fill_dialog.xml",
+      "url": "autofill_fill_dialog.65d8d937651f.xml",
+      "size": 2888,
+      "wire": 756,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/autofill_save.xml",
+      "url": "autofill_save.391d868ed259.xml",
+      "size": 2556,
+      "wire": 711,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/calendar_view.xml",
+      "url": "calendar_view.fb06de0e28a7.xml",
+      "size": 2756,
+      "wire": 645,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/cascading_menu_item_layout.xml",
+      "url": "cascading_menu_item_layout.a2d361a3d82e.xml",
+      "size": 1972,
+      "wire": 586,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/cascading_menu_item_layout_material.xml",
+      "url": "cascading_menu_item_layout_material.f738a9842e58.xml",
+      "size": 2036,
+      "wire": 617,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/character_picker.xml",
+      "url": "character_picker.27b52dbfa693.xml",
+      "size": 1296,
+      "wire": 496,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/character_picker_button.xml",
+      "url": "character_picker_button.8116f528b80e.xml",
+      "size": 524,
+      "wire": 248,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/choose_account.xml",
+      "url": "choose_account.d2a008b7098c.xml",
+      "size": 800,
+      "wire": 330,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/choose_account_row.xml",
+      "url": "choose_account_row.db7a16e7a91a.xml",
+      "size": 884,
+      "wire": 340,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/choose_account_type.xml",
+      "url": "choose_account_type.5d7506d8b36d.xml",
+      "size": 820,
+      "wire": 325,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/choose_type_and_account.xml",
+      "url": "choose_type_and_account.078b6c05c5a7.xml",
+      "size": 2224,
+      "wire": 703,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_action_button.xml",
+      "url": "chooser_action_button.d218780374cb.xml",
+      "size": 760,
+      "wire": 343,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_action_row.xml",
+      "url": "chooser_action_row.b187217e06e9.xml",
+      "size": 444,
+      "wire": 222,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_az_label_row.xml",
+      "url": "chooser_az_label_row.e357528ab1c2.xml",
+      "size": 520,
+      "wire": 247,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_dialog.xml",
+      "url": "chooser_dialog.7de909b15fac.xml",
+      "size": 1748,
+      "wire": 629,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_dialog_item.xml",
+      "url": "chooser_dialog_item.77bb9ef7304b.xml",
+      "size": 1212,
+      "wire": 490,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_grid.xml",
+      "url": "chooser_grid.e1ea116e7240.xml",
+      "size": 2664,
+      "wire": 779,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_grid_preview_file.xml",
+      "url": "chooser_grid_preview_file.547944befade.xml",
+      "size": 2032,
+      "wire": 640,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_grid_preview_image.xml",
+      "url": "chooser_grid_preview_image.e26474e7a52a.xml",
+      "size": 2300,
+      "wire": 624,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_grid_preview_text.xml",
+      "url": "chooser_grid_preview_text.c9f8000eda41.xml",
+      "size": 2576,
+      "wire": 801,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_list_per_profile.xml",
+      "url": "chooser_list_per_profile.84aa9d9fec5a.xml",
+      "size": 932,
+      "wire": 388,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_profile_row.xml",
+      "url": "chooser_profile_row.82789f6b21ce.xml",
+      "size": 664,
+      "wire": 286,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_row.xml",
+      "url": "chooser_row.ba4cc00d9f6a.xml",
+      "size": 656,
+      "wire": 280,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/chooser_row_direct_share.xml",
+      "url": "chooser_row_direct_share.32ec11b48d06.xml",
+      "size": 364,
+      "wire": 186,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/date_picker_dialog.xml",
+      "url": "date_picker_dialog.3736317da52a.xml",
+      "size": 532,
+      "wire": 266,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/date_picker_month_item_material.xml",
+      "url": "date_picker_month_item_material.d9de26c72c64.xml",
+      "size": 540,
+      "wire": 247,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/day_picker_content_material.xml",
+      "url": "day_picker_content_material.e55244462fe0.xml",
+      "size": 1248,
+      "wire": 402,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/expanded_menu_layout.xml",
+      "url": "expanded_menu_layout.e7c52166f738.xml",
+      "size": 392,
+      "wire": 205,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/floating_popup_container.xml",
+      "url": "floating_popup_container.64e215f8cd51.xml",
+      "size": 612,
+      "wire": 266,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/floating_popup_menu_button.xml",
+      "url": "floating_popup_menu_button.dc63abada2cd.xml",
+      "size": 1712,
+      "wire": 591,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/floating_popup_overflow_button.xml",
+      "url": "floating_popup_overflow_button.89b9bbaeedc2.xml",
+      "size": 640,
+      "wire": 284,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/fragment_bread_crumbs.xml",
+      "url": "fragment_bread_crumbs.adde9ed2cf6b.xml",
+      "size": 404,
+      "wire": 196,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/global_actions_item.xml",
+      "url": "global_actions_item.d7e821f23876.xml",
+      "size": 1432,
+      "wire": 473,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/global_actions_silent_mode.xml",
+      "url": "global_actions_silent_mode.f6c779155301.xml",
+      "size": 2424,
+      "wire": 534,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/grant_credentials_permission.xml",
+      "url": "grant_credentials_permission.b44850a481ef.xml",
+      "size": 3436,
+      "wire": 811,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/harmful_app_warning_dialog.xml",
+      "url": "harmful_app_warning_dialog.cc92ff060712.xml",
+      "size": 1664,
+      "wire": 555,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/heavy_weight_switcher.xml",
+      "url": "heavy_weight_switcher.f5c593fa0272.xml",
+      "size": 3032,
+      "wire": 664,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/icon_menu_item_layout.xml",
+      "url": "icon_menu_item_layout.d837290b5ac0.xml",
+      "size": 640,
+      "wire": 288,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/immersive_mode_cling.xml",
+      "url": "immersive_mode_cling.2217183adab1.xml",
+      "size": 2344,
+      "wire": 638,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_extract_view.xml",
+      "url": "input_method_extract_view.7f3f7bac46eb.xml",
+      "size": 1176,
+      "wire": 419,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_nav_back.xml",
+      "url": "input_method_nav_back.f1cf30ca4171.xml",
+      "size": 616,
+      "wire": 281,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_nav_home_handle.xml",
+      "url": "input_method_nav_home_handle.0a27c0287532.xml",
+      "size": 528,
+      "wire": 254,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_nav_ime_switcher.xml",
+      "url": "input_method_nav_ime_switcher.69070e8373ea.xml",
+      "size": 616,
+      "wire": 281,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_navigation_bar.xml",
+      "url": "input_method_navigation_bar.e1409b9403a4.xml",
+      "size": 720,
+      "wire": 267,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_navigation_layout.xml",
+      "url": "input_method_navigation_layout.91b4b4b340ea.xml",
+      "size": 1264,
+      "wire": 373,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_switch_dialog_title.xml",
+      "url": "input_method_switch_dialog_title.7f142fd8933a.xml",
+      "size": 2584,
+      "wire": 710,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/input_method_switch_item.xml",
+      "url": "input_method_switch_item.db1225b07305.xml",
+      "size": 1424,
+      "wire": 455,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/js_prompt.xml",
+      "url": "js_prompt.5ab8af8eff0e.xml",
+      "size": 908,
+      "wire": 351,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/language_picker_bilingual_item.xml",
+      "url": "language_picker_bilingual_item.918a3ee4a2bf.xml",
+      "size": 1556,
+      "wire": 530,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/language_picker_bilingual_section_header.xml",
+      "url": "language_picker_bilingual_section_header.d66a8a934e39.xml",
+      "size": 556,
+      "wire": 268,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/language_picker_item.xml",
+      "url": "language_picker_item.b0b61b14d9cb.xml",
+      "size": 732,
+      "wire": 333,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/language_picker_section_header.xml",
+      "url": "language_picker_section_header.82f9ad66a982.xml",
+      "size": 628,
+      "wire": 291,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/launch_warning.xml",
+      "url": "launch_warning.33e87165c59b.xml",
+      "size": 1616,
+      "wire": 424,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/list_menu_item_checkbox.xml",
+      "url": "list_menu_item_checkbox.979409c2f083.xml",
+      "size": 528,
+      "wire": 239,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/list_menu_item_fixed_size_icon.xml",
+      "url": "list_menu_item_fixed_size_icon.84062dd66ba2.xml",
+      "size": 680,
+      "wire": 290,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/list_menu_item_icon.xml",
+      "url": "list_menu_item_icon.09c66976b24e.xml",
+      "size": 680,
+      "wire": 291,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/list_menu_item_radio.xml",
+      "url": "list_menu_item_radio.83f0315f559d.xml",
+      "size": 532,
+      "wire": 244,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/locale_picker_item.xml",
+      "url": "locale_picker_item.6bdd0a7b1337.xml",
+      "size": 804,
+      "wire": 343,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/media_controller.xml",
+      "url": "media_controller.23c849194456.xml",
+      "size": 2280,
+      "wire": 592,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/media_route_chooser_dialog.xml",
+      "url": "media_route_chooser_dialog.fc107c339bd3.xml",
+      "size": 1664,
+      "wire": 500,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/media_route_controller_dialog.xml",
+      "url": "media_route_controller_dialog.63cfd377328a.xml",
+      "size": 1456,
+      "wire": 487,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/media_route_list_item.xml",
+      "url": "media_route_list_item.a456f3cfbc7b.xml",
+      "size": 1300,
+      "wire": 437,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/miniresolver.xml",
+      "url": "miniresolver.926a234db5ef.xml",
+      "size": 3824,
+      "wire": 1074,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/notification_template_messaging_group.xml",
+      "url": "notification_template_messaging_group.e4d3d84f624d.xml",
+      "size": 2236,
+      "wire": 655,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/notification_template_messaging_image_message.xml",
+      "url": "notification_template_messaging_image_message.13d57659591d.xml",
+      "size": 480,
+      "wire": 240,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/notification_template_messaging_text_message.xml",
+      "url": "notification_template_messaging_text_message.36807e2f296d.xml",
+      "size": 380,
+      "wire": 206,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/overlay_display_window.xml",
+      "url": "overlay_display_window.dde6a60758e7.xml",
+      "size": 692,
+      "wire": 266,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/permissions_package_list_item.xml",
+      "url": "permissions_package_list_item.4ce582f55dac.xml",
+      "size": 908,
+      "wire": 369,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/popup_menu_header_item_layout.xml",
+      "url": "popup_menu_header_item_layout.0d659bda6a8f.xml",
+      "size": 848,
+      "wire": 364,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/popup_menu_item_layout.xml",
+      "url": "popup_menu_item_layout.81e40abf6725.xml",
+      "size": 2212,
+      "wire": 697,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/remote_views_adapter_default_loading_view.xml",
+      "url": "remote_views_adapter_default_loading_view.35c62bbb704a.xml",
+      "size": 668,
+      "wire": 296,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolve_grid_item.xml",
+      "url": "resolve_grid_item.4b7a712954ba.xml",
+      "size": 1608,
+      "wire": 522,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolve_list_item.xml",
+      "url": "resolve_list_item.65e18d56804d.xml",
+      "size": 1832,
+      "wire": 570,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolver_different_item_header.xml",
+      "url": "resolver_different_item_header.bdef91d202f0.xml",
+      "size": 768,
+      "wire": 342,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolver_empty_states.xml",
+      "url": "resolver_empty_states.dde4088dc8a0.xml",
+      "size": 2480,
+      "wire": 719,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolver_list.xml",
+      "url": "resolver_list.72fe888cf47e.xml",
+      "size": 4840,
+      "wire": 1279,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolver_list_per_profile.xml",
+      "url": "resolver_list_per_profile.25be28d74775.xml",
+      "size": 1036,
+      "wire": 412,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolver_list_with_default.xml",
+      "url": "resolver_list_with_default.037d362feb2d.xml",
+      "size": 5400,
+      "wire": 1290,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/resolver_profile_tab_button.xml",
+      "url": "resolver_profile_tab_button.74d09c323053.xml",
+      "size": 664,
+      "wire": 302,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/safe_mode.xml",
+      "url": "safe_mode.184ca288a88b.xml",
+      "size": 556,
+      "wire": 262,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/search_bar.xml",
+      "url": "search_bar.9f7fc3c9168f.xml",
+      "size": 1692,
+      "wire": 536,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/side_fps_toast.xml",
+      "url": "side_fps_toast.75812e534074.xml",
+      "size": 1216,
+      "wire": 449,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/simple_account_item.xml",
+      "url": "simple_account_item.97cee1bf2c97.xml",
+      "size": 1608,
+      "wire": 538,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/sms_short_code_confirmation_dialog.xml",
+      "url": "sms_short_code_confirmation_dialog.03fc79a98784.xml",
+      "size": 2456,
+      "wire": 629,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/splash_screen_view.xml",
+      "url": "splash_screen_view.ad34be992356.xml",
+      "size": 1044,
+      "wire": 381,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/ssl_certificate.xml",
+      "url": "ssl_certificate.2cdfa17e31dc.xml",
+      "size": 6108,
+      "wire": 713,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/system_user_home.xml",
+      "url": "system_user_home.8972737151ef.xml",
+      "size": 1276,
+      "wire": 498,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/tab_content.xml",
+      "url": "tab_content.49fa6872439e.xml",
+      "size": 868,
+      "wire": 295,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/tab_indicator_resolver.xml",
+      "url": "tab_indicator_resolver.eaff2abfa177.xml",
+      "size": 828,
+      "wire": 337,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/text_edit_action_popup_text.xml",
+      "url": "text_edit_action_popup_text.ffb4c04b195b.xml",
+      "size": 692,
+      "wire": 299,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/thumbnail_background_view.xml",
+      "url": "thumbnail_background_view.29823510022f.xml",
+      "size": 624,
+      "wire": 246,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/time_picker_dialog.xml",
+      "url": "time_picker_dialog.d16f9017e31a.xml",
+      "size": 440,
+      "wire": 219,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/time_picker_text_input_material.xml",
+      "url": "time_picker_text_input_material.8b8fc06e54a4.xml",
+      "size": 2496,
+      "wire": 672,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/tooltip.xml",
+      "url": "tooltip.b47009228f14.xml",
+      "size": 968,
+      "wire": 408,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/unsupported_compile_sdk_dialog_content.xml",
+      "url": "unsupported_compile_sdk_dialog_content.7c32a8da6c7b.xml",
+      "size": 676,
+      "wire": 283,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/unsupported_display_size_dialog_content.xml",
+      "url": "unsupported_display_size_dialog_content.e40836e18279.xml",
+      "size": 676,
+      "wire": 283,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/user_switching_dialog.xml",
+      "url": "user_switching_dialog.5d3d9375f720.xml",
+      "size": 1520,
+      "wire": 508,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/voice_interaction_session.xml",
+      "url": "voice_interaction_session.4227ad5f2987.xml",
+      "size": 356,
+      "wire": 176,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/webview_find.xml",
+      "url": "webview_find.c537b4a6c4b4.xml",
+      "size": 1032,
+      "wire": 416,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/work_widget_mask_view.xml",
+      "url": "work_widget_mask_view.99f2bc4e0fb8.xml",
+      "size": 1116,
+      "wire": 423,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/year_label_text_view.xml",
+      "url": "year_label_text_view.890a3ebdc79e.xml",
+      "size": 516,
+      "wire": 239,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/zoom_container.xml",
+      "url": "zoom_container.7cf03282575b.xml",
+      "size": 584,
+      "wire": 258,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/layout/zoom_controls.xml",
+      "url": "zoom_controls.352d449e4d15.xml",
+      "size": 608,
+      "wire": 221,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/menu/language_selection_list.xml",
+      "url": "language_selection_list.7a70b437640b.xml",
+      "size": 524,
+      "wire": 247,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/menu/webview_find.xml",
+      "url": "webview_find.b1054597ca9a.xml",
+      "size": 584,
+      "wire": 223,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/mipmap-xhdpi-v4/sym_def_app_icon.png",
+      "url": "sym_def_app_icon.d2c57ef44ca9.png",
+      "size": 4366,
+      "wire": 4370,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/raw/color_fade_frag.frag",
+      "url": "color_fade_frag.79061dea72fc.frag",
+      "size": 317,
+      "wire": 190,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/raw/color_fade_vert.vert",
+      "url": "color_fade_vert.65ee0a597d87.vert",
+      "size": 315,
+      "wire": 151,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/raw/fallback_categories.csv",
+      "url": "fallback_categories.1e6b46f20004.csv",
+      "size": 192,
+      "wire": 107,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/raw/fallbackring.ogg",
+      "url": "fallbackring.0d41d18c4fb4.ogg",
+      "size": 14611,
+      "wire": 13765,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/raw/remote_views_color_resources.arsc",
+      "url": "remote_views_color_resources.aa2c803891d3.arsc",
+      "size": 3992,
+      "wire": 727,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml-en/autotext.xml",
+      "url": "autotext.eb679a2d5dd0.xml",
+      "size": 23304,
+      "wire": 3267,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/apns.xml",
+      "url": "apns.809d413efc85.xml",
+      "size": 152,
+      "wire": 79,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/audio_assets.xml",
+      "url": "audio_assets.b8757b94e09e.xml",
+      "size": 1728,
+      "wire": 436,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/autotext.xml",
+      "url": "autotext.fa9a15124b51.xml",
+      "size": 116,
+      "wire": 65,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/bookmarks.xml",
+      "url": "bookmarks.18b85ff3b061.xml",
+      "size": 1368,
+      "wire": 343,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/color_extraction.xml",
+      "url": "color_extraction.35161eea8b58.xml",
+      "size": 16788,
+      "wire": 3808,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/config_user_types.xml",
+      "url": "config_user_types.d30d36ae6c07.xml",
+      "size": 124,
+      "wire": 68,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/config_webview_packages.xml",
+      "url": "config_webview_packages.4d0134fd7511.xml",
+      "size": 380,
+      "wire": 175,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/default_zen_mode_config.xml",
+      "url": "default_zen_mode_config.63e327406b00.xml",
+      "size": 1760,
+      "wire": 617,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/global_keys.xml",
+      "url": "global_keys.a85e279fa5cc.xml",
+      "size": 156,
+      "wire": 80,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/irq_device_map.xml",
+      "url": "irq_device_map.adb08f3706d6.xml",
+      "size": 128,
+      "wire": 80,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/password_kbd_extension.xml",
+      "url": "password_kbd_extension.672bfa36943a.xml",
+      "size": 2480,
+      "wire": 524,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/power_profile.xml",
+      "url": "power_profile.962905006180.xml",
+      "size": 6508,
+      "wire": 1080,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/power_profile_test.xml",
+      "url": "power_profile_test.f4367b2491cb.xml",
+      "size": 5016,
+      "wire": 857,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/sms_7bit_translation_table.xml",
+      "url": "sms_7bit_translation_table.6f9f0380ffee.xml",
+      "size": 25184,
+      "wire": 1888,
+      "later": true
+    },
+    {
+      "name": "/image/framework-res.apk.parts/res/xml/sms_short_codes.xml",
+      "url": "sms_short_codes.078c2c719819.xml",
+      "size": 15516,
+      "wire": 3703,
+      "later": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/14",
+      "url": "14.c272c16ce977",
+      "size": 258284,
+      "wire": 92824,
+      "later": true
+    },
+    {
+      "name": "/image/framework/classes.dex.parts/8",
+      "url": "8.d0cfc9440845",
+      "size": 262932,
+      "wire": 87795,
+      "later": true
+    },
+    {
+      "name": "/image/framework/classes2.dex.parts/2",
+      "url": "2.447e8dc6ef0f",
+      "size": 89100,
+      "wire": 37416,
+      "later": true
+    },
+    {
+      "name": "/image/input/keychars/Virtual.kcm",
+      "url": "Virtual.6356265ec24b.kcm",
+      "size": 15716,
+      "wire": 1444,
+      "later": true
+    },
+    {
+      "name": "/image/input/keylayout/Generic.kl",
+      "url": "Generic.9928fb8dfa1d.kl",
+      "size": 10126,
+      "wire": 2721,
+      "later": true
+    },
+    {
+      "name": "/image/rest/0.dex",
+      "url": "0.360c1a7eebda.dex",
+      "size": 752948,
+      "wire": 197544,
+      "later": true
+    },
+    {
+      "name": "/image/rest/10.dex",
+      "url": "10.e2b73eda6a24.dex",
+      "size": 760640,
+      "wire": 164777,
+      "later": true
+    },
+    {
+      "name": "/image/rest/11.dex",
+      "url": "11.d601fe2850c5.dex",
+      "size": 724904,
+      "wire": 173325,
+      "later": true
+    },
+    {
+      "name": "/image/rest/12.dex",
+      "url": "12.27c3506bae7e.dex",
+      "size": 906772,
+      "wire": 154056,
+      "later": true
+    },
+    {
+      "name": "/image/rest/13.dex",
+      "url": "13.e159c9096186.dex",
+      "size": 927700,
+      "wire": 164180,
+      "later": true
+    },
+    {
+      "name": "/image/rest/14.dex",
+      "url": "14.c1d93b71d6f4.dex",
+      "size": 788236,
+      "wire": 166210,
+      "later": true
+    },
+    {
+      "name": "/image/rest/15.dex",
+      "url": "15.584084810ac6.dex",
+      "size": 787020,
+      "wire": 184063,
+      "later": true
+    },
+    {
+      "name": "/image/rest/18.dex",
+      "url": "18.102d31882523.dex",
+      "size": 436104,
+      "wire": 128447,
+      "later": true
+    },
+    {
+      "name": "/image/rest/19.dex",
+      "url": "19.2a479e881860.dex",
+      "size": 950144,
+      "wire": 295040,
+      "later": true
+    },
+    {
+      "name": "/image/rest/2.dex",
+      "url": "2.e5fdf93286ff.dex",
+      "size": 914028,
+      "wire": 247754,
+      "later": true
+    },
+    {
+      "name": "/image/rest/20.dex",
+      "url": "20.4fbfc6ec33a5.dex",
+      "size": 819396,
+      "wire": 261964,
+      "later": true
+    },
+    {
+      "name": "/image/rest/21.dex",
+      "url": "21.9ee4e0f26161.dex",
+      "size": 875216,
+      "wire": 330278,
+      "later": true
+    },
+    {
+      "name": "/image/rest/22.dex",
+      "url": "22.c9fc26ee2c9f.dex",
+      "size": 256672,
+      "wire": 84578,
+      "later": true
+    },
+    {
+      "name": "/image/rest/23.dex",
+      "url": "23.ebe2ba4adafe.dex",
+      "size": 735052,
+      "wire": 221685,
+      "later": true
+    },
+    {
+      "name": "/image/rest/24.dex",
+      "url": "24.5f7d2c9267ce.dex",
+      "size": 730656,
+      "wire": 240216,
+      "later": true
+    },
+    {
+      "name": "/image/rest/25.dex",
+      "url": "25.c6f753301b23.dex",
+      "size": 670804,
+      "wire": 208561,
+      "later": true
+    },
+    {
+      "name": "/image/rest/26.dex",
+      "url": "26.e1fb6f91dc64.dex",
+      "size": 837460,
+      "wire": 226154,
+      "later": true
+    },
+    {
+      "name": "/image/rest/27.dex",
+      "url": "27.ff129be572c6.dex",
+      "size": 880072,
+      "wire": 262210,
+      "later": true
+    },
+    {
+      "name": "/image/rest/28.dex",
+      "url": "28.6810c61a65cd.dex",
+      "size": 862328,
+      "wire": 281588,
+      "later": true
+    },
+    {
+      "name": "/image/rest/29.dex",
+      "url": "29.6fb9a96efad1.dex",
+      "size": 565204,
+      "wire": 178231,
+      "later": true
+    },
+    {
+      "name": "/image/rest/3.dex",
+      "url": "3.23ad4b40320b.dex",
+      "size": 508508,
+      "wire": 145944,
+      "later": true
+    },
+    {
+      "name": "/image/rest/30.dex",
+      "url": "30.89916a7b81dd.dex",
+      "size": 901488,
+      "wire": 258172,
+      "later": true
+    },
+    {
+      "name": "/image/rest/31.dex",
+      "url": "31.3f0597fa619c.dex",
+      "size": 456580,
+      "wire": 129657,
+      "later": true
+    },
+    {
+      "name": "/image/rest/32.dex",
+      "url": "32.b64191d33f39.dex",
+      "size": 919424,
+      "wire": 281893,
+      "later": true
+    },
+    {
+      "name": "/image/rest/33.dex",
+      "url": "33.1d18a6d1d0d0.dex",
+      "size": 882028,
+      "wire": 267368,
+      "later": true
+    },
+    {
+      "name": "/image/rest/34.dex",
+      "url": "34.810a22d20c64.dex",
+      "size": 881960,
+      "wire": 262752,
+      "later": true
+    },
+    {
+      "name": "/image/rest/35.dex",
+      "url": "35.9fddcfba56a1.dex",
+      "size": 742928,
+      "wire": 222992,
+      "later": true
+    },
+    {
+      "name": "/image/rest/36.dex",
+      "url": "36.084bf3ff6077.dex",
+      "size": 872320,
+      "wire": 259375,
+      "later": true
+    },
+    {
+      "name": "/image/rest/37.dex",
+      "url": "37.eaefe5c55967.dex",
+      "size": 452236,
+      "wire": 141955,
+      "later": true
+    },
+    {
+      "name": "/image/rest/38.dex",
+      "url": "38.6744a4ac8b63.dex",
+      "size": 903820,
+      "wire": 265272,
+      "later": true
+    },
+    {
+      "name": "/image/rest/39.dex",
+      "url": "39.b61f76384cb9.dex",
+      "size": 898968,
+      "wire": 254644,
+      "later": true
+    },
+    {
+      "name": "/image/rest/4.dex",
+      "url": "4.425b86e7ee09.dex",
+      "size": 831240,
+      "wire": 201898,
+      "later": true
+    },
+    {
+      "name": "/image/rest/40.dex",
+      "url": "40.8aa4b4a2c1bf.dex",
+      "size": 925044,
+      "wire": 308090,
+      "later": true
+    },
+    {
+      "name": "/image/rest/43.dex",
+      "url": "43.f12cf8bf426f.dex",
+      "size": 475952,
+      "wire": 144708,
+      "later": true
+    },
+    {
+      "name": "/image/rest/44.dex",
+      "url": "44.c0453021a3f0.dex",
+      "size": 1033904,
+      "wire": 324545,
+      "later": true
+    },
+    {
+      "name": "/image/rest/45.dex",
+      "url": "45.6950ad6745c1.dex",
+      "size": 728568,
+      "wire": 206058,
+      "later": true
+    },
+    {
+      "name": "/image/rest/46.dex",
+      "url": "46.b34509b13682.dex",
+      "size": 1001724,
+      "wire": 341502,
+      "later": true
+    },
+    {
+      "name": "/image/rest/47.dex",
+      "url": "47.8ceea88ce73a.dex",
+      "size": 873136,
+      "wire": 300273,
+      "later": true
+    },
+    {
+      "name": "/image/rest/48.dex",
+      "url": "48.9d2a2829547f.dex",
+      "size": 773820,
+      "wire": 262096,
+      "later": true
+    },
+    {
+      "name": "/image/rest/49.dex",
+      "url": "49.af3ef4f40c82.dex",
+      "size": 971140,
+      "wire": 334013,
+      "later": true
+    },
+    {
+      "name": "/image/rest/5.dex",
+      "url": "5.0f4487c194df.dex",
+      "size": 803252,
+      "wire": 230898,
+      "later": true
+    },
+    {
+      "name": "/image/rest/50.dex",
+      "url": "50.bea0a48591b9.dex",
+      "size": 274548,
+      "wire": 68729,
+      "later": true
+    },
+    {
+      "name": "/image/rest/51.dex",
+      "url": "51.1d79a9540279.dex",
+      "size": 1149388,
+      "wire": 346854,
+      "later": true
+    },
+    {
+      "name": "/image/rest/52.dex",
+      "url": "52.3f20b4a5b719.dex",
+      "size": 1110864,
+      "wire": 358045,
+      "later": true
+    },
+    {
+      "name": "/image/rest/53.dex",
+      "url": "53.f6d157252d8b.dex",
+      "size": 857144,
+      "wire": 275240,
+      "later": true
+    },
+    {
+      "name": "/image/rest/54.dex",
+      "url": "54.5e343ded14ae.dex",
+      "size": 1015696,
+      "wire": 320828,
+      "later": true
+    },
+    {
+      "name": "/image/rest/55.dex",
+      "url": "55.2d8b11d0b4e6.dex",
+      "size": 1059436,
+      "wire": 353952,
+      "later": true
+    },
+    {
+      "name": "/image/rest/56.dex",
+      "url": "56.dfccfa69ba68.dex",
+      "size": 1007912,
+      "wire": 379289,
+      "later": true
+    },
+    {
+      "name": "/image/rest/57.dex",
+      "url": "57.5d87bb285d92.dex",
+      "size": 406304,
+      "wire": 143906,
+      "later": true
+    },
+    {
+      "name": "/image/rest/58.dex",
+      "url": "58.7c5a98e0370e.dex",
+      "size": 939212,
+      "wire": 338889,
+      "later": true
+    },
+    {
+      "name": "/image/rest/59.dex",
+      "url": "59.03da0dee75ac.dex",
+      "size": 829800,
+      "wire": 297373,
+      "later": true
+    },
+    {
+      "name": "/image/rest/6.dex",
+      "url": "6.b7312fa43850.dex",
+      "size": 794348,
+      "wire": 236925,
+      "later": true
+    },
+    {
+      "name": "/image/rest/60.dex",
+      "url": "60.4e7f8402c17d.dex",
+      "size": 1319664,
+      "wire": 491738,
+      "later": true
+    },
+    {
+      "name": "/image/rest/61.dex",
+      "url": "61.5c4a1a005ed3.dex",
+      "size": 978428,
+      "wire": 370297,
+      "later": true
+    },
+    {
+      "name": "/image/rest/62.dex",
+      "url": "62.bc2d66faee88.dex",
+      "size": 1178640,
+      "wire": 422719,
+      "later": true
+    },
+    {
+      "name": "/image/rest/63.dex",
+      "url": "63.e6e91fd405db.dex",
+      "size": 941980,
+      "wire": 311807,
+      "later": true
+    },
+    {
+      "name": "/image/rest/64.dex",
+      "url": "64.ecf69ed73de8.dex",
+      "size": 786548,
+      "wire": 279758,
+      "later": true
+    },
+    {
+      "name": "/image/rest/65.dex",
+      "url": "65.b0710807a77e.dex",
+      "size": 1277920,
+      "wire": 438578,
+      "later": true
+    },
+    {
+      "name": "/image/rest/66.dex",
+      "url": "66.45c6f20cbde8.dex",
+      "size": 952744,
+      "wire": 324476,
+      "later": true
+    },
+    {
+      "name": "/image/rest/67.dex",
+      "url": "67.6c4c95764adc.dex",
+      "size": 1000904,
+      "wire": 361228,
+      "later": true
+    },
+    {
+      "name": "/image/rest/68.dex",
+      "url": "68.4cd428dfeaea.dex",
+      "size": 1024464,
+      "wire": 350882,
+      "later": true
+    },
+    {
+      "name": "/image/rest/69.dex",
+      "url": "69.fa1aa4e2fbaf.dex",
+      "size": 1135760,
+      "wire": 411085,
+      "later": true
+    },
+    {
+      "name": "/image/rest/7.dex",
+      "url": "7.fbabaf2bb41e.dex",
+      "size": 881772,
+      "wire": 268581,
+      "later": true
+    },
+    {
+      "name": "/image/rest/70.dex",
+      "url": "70.601bae215851.dex",
+      "size": 1315840,
+      "wire": 270607,
+      "later": true
+    },
+    {
+      "name": "/image/rest/71.dex",
+      "url": "71.753ae0d9d7b0.dex",
+      "size": 857472,
+      "wire": 226041,
+      "later": true
+    },
+    {
+      "name": "/image/rest/72.dex",
+      "url": "72.ca3587c965e4.dex",
+      "size": 77464,
+      "wire": 25310,
+      "later": true
+    },
+    {
+      "name": "/image/rest/73.dex",
+      "url": "73.37b6510f7409.dex",
+      "size": 1163440,
+      "wire": 439226,
+      "later": true
+    },
+    {
+      "name": "/image/rest/74.dex",
+      "url": "74.6ed3dc53d7c5.dex",
+      "size": 1174164,
+      "wire": 422465,
+      "later": true
+    },
+    {
+      "name": "/image/rest/75.dex",
+      "url": "75.b760e17f57f0.dex",
+      "size": 1029628,
+      "wire": 376021,
+      "later": true
+    },
+    {
+      "name": "/image/rest/76.dex",
+      "url": "76.737e1949638e.dex",
+      "size": 1066428,
+      "wire": 363654,
+      "later": true
+    },
+    {
+      "name": "/image/rest/77.dex",
+      "url": "77.890ebe53c9b9.dex",
+      "size": 1070216,
+      "wire": 377832,
+      "later": true
+    },
+    {
+      "name": "/image/rest/78.dex",
+      "url": "78.51545f08756a.dex",
+      "size": 797980,
+      "wire": 278690,
+      "later": true
+    },
+    {
+      "name": "/image/rest/79.dex",
+      "url": "79.3e34e50ddd5b.dex",
+      "size": 1183524,
+      "wire": 443013,
+      "later": true
+    },
+    {
+      "name": "/image/rest/80.dex",
+      "url": "80.d75a37917174.dex",
+      "size": 1240764,
+      "wire": 457175,
+      "later": true
+    },
+    {
+      "name": "/image/rest/81.dex",
+      "url": "81.5d31d8e4fee2.dex",
+      "size": 983424,
+      "wire": 348152,
+      "later": true
+    },
+    {
+      "name": "/image/rest/82.dex",
+      "url": "82.48cf1072d50f.dex",
+      "size": 841612,
+      "wire": 297993,
+      "later": true
+    },
+    {
+      "name": "/image/rest/83.dex",
+      "url": "83.4cf9c043294d.dex",
+      "size": 824408,
+      "wire": 278541,
+      "later": true
+    },
+    {
+      "name": "/image/rest/84.dex",
+      "url": "84.bfbfcc3ef4ed.dex",
+      "size": 956764,
+      "wire": 349707,
+      "later": true
+    },
+    {
+      "name": "/image/rest/85.dex",
+      "url": "85.0b5682313854.dex",
+      "size": 219960,
+      "wire": 75698,
+      "later": true
+    },
+    {
+      "name": "/image/rest/9.dex",
+      "url": "9.0f3a717fc5cd.dex",
+      "size": 888528,
+      "wire": 246408,
+      "later": true
+    },
+    {
+      "name": "/image/tz/tz/tz_version",
+      "url": "tz_version.317c05f23d53",
+      "size": 17,
+      "wire": 21,
+      "later": true
+    },
+    {
+      "name": "/image/tz/tz/tzdata",
+      "url": "tzdata.ba7c17de7b4c",
+      "size": 429558,
+      "wire": 45971,
+      "later": true
+    },
+    {
+      "name": "/image/tz/tz/tzlookup.xml",
+      "url": "tzlookup.87f08ee77a53.xml",
+      "size": 36753,
+      "wire": 5633,
+      "later": true
+    }
+  ],
+  "apps": [
+    {
+      "name": "io.github.zk_haunt.twistcubee_5.apk",
+      "url": "io-github-zk_haunt-twistcubee_5.ba61a6d81120.apk",
+      "size": 311183,
+      "wire": 311183,
+      "license": "io-github-zk_haunt-twistcubee_5-apk.b05f575dd319.txt"
+    }
+  ],
+  "papers": [
+    {
+      "name": "licenses/base.txt",
+      "url": "licenses.c900d33becc4/base.txt",
+      "size": 28879,
+      "wire": 28879
+    },
+    {
+      "name": "licenses/core-sources.tar.gz",
+      "url": "licenses.c900d33becc4/core-sources.tar.gz",
+      "size": 5373820,
+      "wire": 5373820
+    },
+    {
+      "name": "licenses/icu.txt",
+      "url": "licenses.c900d33becc4/icu.txt",
+      "size": 21001,
+      "wire": 21001
+    },
+    {
+      "name": "licenses/libcore.txt",
+      "url": "licenses.c900d33becc4/libcore.txt",
+      "size": 427261,
+      "wire": 427261
+    },
+    {
+      "name": "licenses/noto.txt",
+      "url": "licenses.c900d33becc4/noto.txt",
+      "size": 10620,
+      "wire": 10620
+    },
+    {
+      "name": "licenses/platform.md",
+      "url": "licenses.c900d33becc4/platform.md",
+      "size": 2820,
+      "wire": 2820
+    },
+    {
+      "name": "licenses/roboto.txt",
+      "url": "licenses.c900d33becc4/roboto.txt",
+      "size": 11359,
+      "wire": 11359
+    },
+    {
+      "name": "licenses/timezone.txt",
+      "url": "licenses.c900d33becc4/timezone.txt",
+      "size": 25750,
+      "wire": 25750
+    }
+  ]
+}

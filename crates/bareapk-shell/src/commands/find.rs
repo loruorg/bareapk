@@ -225,7 +225,7 @@ impl Walk<'_> {
         }
         match self.env.run_words(&command) {
             Err(Stop::Closed) => Err(Stop::Closed),
-            done => Ok(crate::code(done) == 0),
+            done => Ok(crate::start::code(done) == 0),
         }
     }
 

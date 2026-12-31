@@ -256,7 +256,7 @@ pub fn write(
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let bytes = build(part, key, pieces, cells)?;
     let mut own = path.as_os_str().to_owned();
-    own.push(format!(".{}-{}.new", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    own.push(format!(".{}-{}.new", bareapk_mem::process_id(), NEXT.fetch_add(1, Relaxed)));
     let work = || -> io::Result<()> {
         let mut file = File::create_new(&own)?;
         file.write_all(&bytes)?;

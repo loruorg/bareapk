@@ -56,6 +56,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
+| `bareapk-wasm` | the program for a web page: a session whose controller is the page | `framework`, `vm`, `os`, `control`, `mem` |
 
 `dex`, `apk`, `image`, `gfx`, `media` and `sql` have no knowledge of the runtime and also build for `wasm32-unknown-unknown`.
 
@@ -720,3 +721,32 @@ does in its zygote, and what a start image can bring along.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.
+
+## In a browser
+
+`bareapk-wasm` is the engine as one program for the target `wasm32-wasip1-threads`. In the code this system is
+`cfg(target_os = "wasi")`, a third one beside Unix and Windows. Each layer that talks to the host has one file for it, and all
+other code does not know it. What a page cannot have is a feature of the crate that needs it, on by default: guest machine
+code, the compiler, the browser for web pages, sockets. `crates/bareapk-framework/src/without` has what takes their place.
+
+- The page is the host (`site/src/demo/host`). It gives threads as workers, files, the clock and a queue of messages, which are
+  those of a session process. Node runs the same host for tests and for the build of the page.
+- There is one linear memory, and nothing in it is reserved or protected. The memory range of the runtime begins at address 0, so
+  the number of an object is its address. The first 16 MB belong to the program itself. The program takes the range before it does
+  anything else (`prepare_memory`), and the allocator gets what lies behind it. `mem/web/layout.rs` has the places.
+- WebAssembly keeps local variables where nobody can read them, also not the collector. So the last step of a build is
+  `cargo xtask web-roots`: before each call that can lead to a collection, a function writes its numbers to the stack in linear
+  memory. A program without this step loses objects.
+- A panic cannot unwind there. `bareapk_mem::attempt` asks the page to call a function, and the page catches the trap.
+- The browser does not say how much stack is left. A thread counts how deep native methods and Java code have called each
+  other, and throws `StackOverflowError` at a fixed number.
+- Files are in memory (`bareapk-os/src/own_files`). The names of the downloaded ones are there from the start. A file can be marked as
+  one for later. The first thread that reads it waits until the page has it.
+- `bareapk_dex::parts` takes the code of methods that hardly any app calls out of the DEX files of the platform. Zeros take its
+  place, so all offsets stay and cost nothing when the file is compressed. `X.dex.parts` has that code in files for later. A method
+  without instructions fetches its code when it runs for the first time. `Vm::used_methods` gives the list of what a session has
+  called.
+- The start image has structures with addresses of 32 bits, so the web program makes it itself, in Node, with the command `image`.
+  Its key has a digest of the program, which the host gives in `BAREAPK_PROGRAM`.
+- Pictures go to the page through three buffers and a block of words at a fixed address (`bareapk-wasm/src/screen.rs`). Neither
+  side waits for the other.

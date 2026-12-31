@@ -12,7 +12,7 @@ const { name, icon } = Astro.props;
 
 <div class="stage" id="stage">
   <div class="slot">
-    {name && <AppWindow name={name} icon={icon}><slot /></AppWindow>}
+    {name && <AppWindow name={name} icon={icon} closable><slot /></AppWindow>}
     <Skin />
   </div>
   <div class="side"><slot name="side" /></div>

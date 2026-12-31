@@ -22,8 +22,8 @@ mod stores;
 mod support;
 mod trust;
 mod view;
-pub(crate) mod worker;
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -32,11 +32,12 @@ use bareapk_control::Network;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
+use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 
 use crate::natives::os::looper;
 use crate::session::Session;
-use worker::Worker;
+use crate::worker::Worker;
 
 /// The version that a page sees when no browser tells its own.
 const VERSION: &str = "113.0.5672.136";
@@ -78,8 +79,16 @@ pub(crate) fn web(env: &Env) -> Arc<Web> {
 }
 
 /// The folder in a profile for everything that pages store.
-pub(crate) fn folder(profile: &Path) -> PathBuf {
+fn folder(profile: &Path) -> PathBuf {
     profile.join("web")
+}
+
+/// Deletes what pages have stored.
+pub(crate) fn erase(profile: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder(profile)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// Where the browser of a profile has its files.
@@ -139,7 +148,9 @@ impl Web {
         host.set_loopback(ports::Ports::new(vm.os()));
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
         let engines = Engines::new(host.clone(), move || {
-            platform.get_or_init(|| texts.for_pages().map(Arc::new)).clone()
+            platform
+                .get_or_init(|| texts.for_pages().map(|(fonts, rules)| Arc::new(Platform { fonts, rules })))
+                .clone()
         });
         Self {
             vm: Arc::downgrade(vm),

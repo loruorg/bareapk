@@ -1,6 +1,6 @@
 import { peek, type Stage } from "../peel/stage";
 import { type App, type Engine, EngineError, type Progress, type Session } from "./engine";
-import { errorText, megabytes, missingText } from "./texts";
+import { errorText, missingText, readyText } from "./texts";
 
 /** Part of the peel that the download takes off. The start takes the rest, and the first picture lets it fall. */
 const DOWNLOADED = 0.9;
@@ -20,31 +20,16 @@ interface Parts {
   main: HTMLButtonElement;
   back: HTMLButtonElement;
   stop: HTMLButtonElement;
-  choose: HTMLButtonElement;
   install: HTMLElement;
   say: HTMLElement;
   bar: HTMLProgressElement;
   own: HTMLElement;
-  file: HTMLInputElement;
   screen: HTMLCanvasElement;
   under: HTMLElement;
   title: HTMLElement;
 }
 
-const NAMES = [
-  "main",
-  "back",
-  "stop",
-  "choose",
-  "install",
-  "say",
-  "bar",
-  "own",
-  "file",
-  "screen",
-  "under",
-  "title",
-] as const;
+const NAMES = ["main", "back", "stop", "install", "say", "bar", "own", "screen", "under", "title"] as const;
 
 function find(root: ParentNode, stage: HTMLElement): Parts {
   const found = NAMES.map((name) => {
@@ -67,6 +52,7 @@ export function mountDemo(
 ) {
   const { element, peel, still } = stage;
   const parts = find(root, element);
+  const papers = root.querySelector('[data-demo="papers"]');
   let session: Session | undefined;
   let running: AbortController | undefined;
   let last: URL | File = own.url;
@@ -83,6 +69,8 @@ export function mountDemo(
     parts.stop.hidden = !busy && !runs;
     parts.back.hidden = !runs;
     parts.own.hidden = busy || runs || state.kind === "missing";
+    // On a phone the button for the stop and the app then fit into one view.
+    papers?.toggleAttribute("hidden", busy || runs);
     parts.install.hidden = !(state.kind === "error" && (state.error.kind === "needs" || state.error.kind === "memory"));
     parts.screen.tabIndex = runs ? 0 : -1;
     parts.say.textContent = text(state);
@@ -108,7 +96,7 @@ export function mountDemo(
       case "ready":
         return state.again
           ? "Everything is here already, so nothing is downloaded again."
-          : `A real Android app, in this browser. ${megabytes(engine.size + own.size)} to download, nothing to install.`;
+          : readyText(engine.size + own.size);
       case "missing":
         return state.text;
       case "download":
@@ -118,7 +106,7 @@ export function mountDemo(
       case "run":
         return last instanceof File
           ? `${state.app.label} ${state.app.version} runs in this browser. Your file stays on this computer.`
-          : "It runs in this browser. Drag across the cube to turn a layer. Then try Scramble and Solve.";
+          : "It runs in this browser. Press Free play and drag across the cube to turn a layer. Scramble and Solve are below it.";
       case "closed":
         return `${state.app} has closed itself.`;
       case "error":
@@ -228,17 +216,14 @@ export function mountDemo(
     if (!parts.main.hidden) press();
   };
   parts.stop.addEventListener("click", () => (session ? session.stop() : running?.abort()));
+  element.querySelector(".close")?.addEventListener("click", () => {
+    if (session) session.stop();
+    else if (peel.done && !running) rest();
+  });
   parts.back.addEventListener("click", () => {
     session?.back();
     parts.screen.focus({ preventScroll: true });
   });
-  parts.choose.addEventListener("click", () => parts.file.click());
-  parts.file.addEventListener("change", () => {
-    const [file] = parts.file.files ?? [];
-    parts.file.value = "";
-    if (file) start(file);
-  });
-
   const missing = engine.missing();
   if (missing.length) {
     root.hidden = false;
@@ -246,7 +231,7 @@ export function mountDemo(
     return false;
   }
 
-  drop(element, parts.say, (file) => {
+  takeFiles(root, element, parts.say, (file) => {
     if (session) {
       const open = session;
       open.stop();
@@ -262,13 +247,23 @@ export function mountDemo(
   root.hidden = false;
   stage.open = stage.alone = false;
   show({ kind: "ready", again: false });
+  if (root.classList.contains("pressed")) press();
   if (still.matches) peel.restore();
   else peek(stage);
   return true;
 }
 
-/** An APK from the visitor's own computer. The whole page takes it, so that a miss does not open the file. */
-function drop(element: HTMLElement, say: HTMLElement, open: (file: File) => void) {
+/** An APK from the visitor's own computer, when the page offers that. All of the page takes it, so a miss opens nothing. */
+function takeFiles(root: HTMLElement, element: HTMLElement, say: HTMLElement, open: (file: File) => void) {
+  const choose = root.querySelector<HTMLButtonElement>('[data-demo="choose"]');
+  const input = root.querySelector<HTMLInputElement>('[data-demo="file"]');
+  if (!choose || !input) return;
+  choose.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    const [file] = input.files ?? [];
+    input.value = "";
+    if (file) open(file);
+  });
   let before: string | null = null;
   const files = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
   const over = (now: boolean) => {

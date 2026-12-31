@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use socket2::{InterfaceIndexOrAddress, SockRef};
 
+use super::sockets::{InterfaceIndexOrAddress, SockRef, TcpKeepalive};
 use crate::abi::*;
 use crate::errno::{Errno, Result};
 
@@ -184,12 +184,8 @@ pub(crate) fn apply(socket: &SockRef<'_>, level: i32, name: i32, value: &[u8], d
             socket.set_linger(on.then(|| Duration::from_secs(time.max(0) as u64)))
         }
         (IPPROTO_TCP, TCP_NODELAY) => socket.set_tcp_nodelay(on),
-        (IPPROTO_TCP, TCP_KEEPIDLE) => {
-            socket.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(secs()))
-        }
-        (IPPROTO_TCP, TCP_KEEPINTVL) => {
-            socket.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_interval(secs()))
-        }
+        (IPPROTO_TCP, TCP_KEEPIDLE) => socket.set_tcp_keepalive(&TcpKeepalive::new().with_time(secs())),
+        (IPPROTO_TCP, TCP_KEEPINTVL) => socket.set_tcp_keepalive(&TcpKeepalive::new().with_interval(secs())),
         (IPPROTO_IP, IP_TTL) if domain == AF_INET => socket.set_ttl_v4(n as u32),
         (IPPROTO_IPV6, IPV6_UNICAST_HOPS) if n > 0 => socket.set_unicast_hops_v6(n as u32),
         (IPPROTO_IP, IP_MULTICAST_TTL) if domain == AF_INET => socket.set_multicast_ttl_v4(n as u32),

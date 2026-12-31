@@ -7,13 +7,15 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
-use bareapk_dex::{Dex, Live};
+use bareapk_dex::Live;
 use bareapk_os::Os;
 
 use crate::class::at::At;
+use crate::class::boot::open_boot_files;
 use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
+use crate::class::rest::Rest;
 use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::{Ahead, Part};
 use crate::compiled::evict::Evictions;
@@ -250,6 +252,8 @@ pub struct Vm {
     pub(crate) linker: OnceLock<Box<dyn NativeLinker>>,
     /// How many DEX files the table of the session has. Java code has their numbers, which start at 1.
     dex_files: Mutex<usize>,
+    /// Classes of the platform beside its boot files. See [`Vm::rest`].
+    rest: OnceLock<Option<Rest>>,
     pub(crate) host_memory: HostMemory,
     pub(crate) target_sdk: AtomicI32,
     pub(crate) api_level: OnceLock<Option<i32>>,
@@ -416,6 +420,7 @@ impl Vm {
             missing: Mutex::default(),
             linker: OnceLock::new(),
             dex_files: Mutex::default(),
+            rest: OnceLock::new(),
             host_memory: HostMemory::default(),
             target_sdk: AtomicI32::new(0),
             api_level: OnceLock::new(),
@@ -728,6 +733,18 @@ impl Vm {
         Some(file)
     }
 
+    /// The classes that the platform has beside its boot files, if it has any.
+    pub(crate) fn rest(&self) -> Option<&Rest> {
+        let open = || match Rest::of(&self.options.image) {
+            Ok(rest) => rest,
+            Err(error) => {
+                self.note_missing(&format!("the classes in `rest`: {error}"));
+                None
+            }
+        };
+        self.rest.get_or_init(open).as_ref()
+    }
+
     /// Leaves out numbers of DEX files, so that the next one gets this number or a higher one.
     pub(crate) fn skip_dex_files_to(&self, number: u32) {
         let mut count = self.dex_files.lock().unwrap_or_else(|e| e.into_inner());
@@ -896,73 +913,11 @@ impl Memory {
         let mut files = Vec::new();
         let boot = open_boot_files(&space, image)?;
         let start = space.files_end();
-        for (dex, location) in boot {
-            let made = DexFile::new(&space, dex, &location);
+        for file in boot {
+            let made = DexFile::of_boot(&space, file);
             files.push(made.map_err(|e| StartError::Damaged { path: image.into(), reason: e.to_string() })?);
         }
         let tables = (start, space.files_end());
         Ok(Memory { space, files, tables, roots: None, key: None, code: None })
-    }
-}
-
-/// Maps the files of the boot class path one after another. The result is the same in each session.
-pub(crate) fn open_boot_files(
-    space: &Space,
-    image: &Path,
-) -> Result<Vec<(Dex<'static>, String)>, StartError> {
-    let list = image.join("framework/boot.json");
-    let text =
-        std::fs::read_to_string(&list).map_err(|error| StartError::Image { path: list.clone(), error })?;
-    let rows = boot_list(&text).ok_or_else(|| StartError::Damaged {
-        path: list.clone(),
-        reason: "it is not a list of files".into(),
-    })?;
-    let mut files = Vec::new();
-    for (file, jar) in rows {
-        let path = image.join(&file);
-        let map = || {
-            let file = std::fs::File::open(&path)?;
-            let len = file.metadata()?.len() as usize;
-            space.add_file(&file, 0, len)
-        };
-        let bytes = map().map_err(|error| StartError::Image { path: path.clone(), error })?;
-        let made = Dex::parse_all(bytes)
-            .map_err(|e| StartError::Damaged { path: path.clone(), reason: e.to_string() })?;
-        files.extend(made.into_iter().map(|dex| (dex, jar.clone())));
-    }
-    Ok(files)
-}
-
-/// The pairs of `file` and `jar` in a list of flat objects with strings.
-fn boot_list(text: &str) -> Option<Vec<(String, String)>> {
-    let mut rows = Vec::new();
-    for object in text.trim().strip_prefix('[')?.strip_suffix(']')?.split('}') {
-        let mut strings = object.split('"').skip(1).step_by(2);
-        let (mut file, mut jar) = (None, None);
-        while let (Some(key), Some(value)) = (strings.next(), strings.next()) {
-            match key {
-                "file" => file = Some(value.to_string()),
-                "jar" => jar = Some(value.to_string()),
-                _ => {}
-            }
-        }
-        if let Some(file) = file {
-            rows.push((file.clone(), jar.unwrap_or(file)));
-        }
-    }
-    (!rows.is_empty()).then_some(rows)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_list_of_boot_files() {
-        let text = r#"[ {"file": "a.dex", "jar": "/x/a.jar"}, { "jar": "/x/b.jar", "file": "b.dex" } ]"#;
-        let want =
-            [("a.dex", "/x/a.jar"), ("b.dex", "/x/b.jar")].map(|(a, b)| (a.to_string(), b.to_string()));
-        assert_eq!(boot_list(text).unwrap(), want);
-        assert!(boot_list("{}").is_none());
     }
 }

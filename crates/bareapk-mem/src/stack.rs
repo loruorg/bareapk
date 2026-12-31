@@ -35,6 +35,8 @@ pub fn stack_bounds() -> (usize, usize) {
         unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
         (low, high)
     }
+    #[cfg(target_os = "wasi")]
+    crate::web::stack_bounds()
 }
 
 /// Gives the part of the stack that this thread does not use now back to the system. The start of an app needs much more of it
@@ -74,16 +76,20 @@ pub fn with_named_stack<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Starts a thread of the runtime. `stack` is the most that it can use. Only pages that it touches cost memory.
+/// Starts a thread of the runtime. `stack` is the most that it can use. Only pages that it touches cost memory. A program in a
+/// browser gives it less, see `web::stack_size`.
 pub fn spawn<T: Send + 'static>(
     name: &str,
     stack: usize,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> io::Result<JoinHandle<T>> {
+    #[cfg(target_os = "wasi")]
+    let (stack, f) = (crate::web::stack_size(stack), || crate::web::watch_stack(f));
     Builder::new().name(name.to_owned()).stack_size(stack).spawn(move || with_named_stack(f))
 }
 
-#[cfg(test)]
+// In a browser no stack is given back, and that of the test would be too small for its calls.
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use super::*;
 
