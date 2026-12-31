@@ -70,6 +70,8 @@ export type FromThread =
   | { type: "write"; turn: number; name: string; at: number; bytes: Uint8Array }
   /** More threads than workers. */
   | { type: "grow" }
+  /** The program begins to play the ring at this place, or ends that with 0. */
+  | { type: "sound"; turn: number; at: number }
   /** A file that is not here yet. */
   | { type: "load"; file: number }
   | { type: "exit"; turn: number; code: number }

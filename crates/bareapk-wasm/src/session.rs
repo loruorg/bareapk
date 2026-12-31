@@ -58,6 +58,7 @@ fn next() -> Result<FromController, Failure> {
 
 /// Runs the app that the first message names, until it ends or the page stops it.
 pub fn run() -> Result<(), String> {
+    bareapk_media::device::provide(crate::sound::open);
     let (end, ended) = mpsc::channel();
     let page = Arc::new(Page { has_ended: AtomicBool::new(false), end: end.clone() });
     let start = || {

@@ -32,6 +32,8 @@ export interface Surroundings {
   hand(hear: (message: FromThread) => void, fail: (reason: string) => void): Hand;
   tell(text: string, payload: Uint8Array): void;
   output(stream: 1 | 2, bytes: Uint8Array): void;
+  /** The program plays the ring of sound at this place in its memory, or nothing. */
+  sound?(at: number | undefined): void;
   write?(name: string, at: number, bytes: Uint8Array): void;
 }
 
@@ -44,6 +46,8 @@ export interface Program {
 export interface MachineOptions {
   readonly program: Program | { module: WebAssembly.Module; limits: { initial: number; maximum: number } };
   readonly files: readonly MachineFile[];
+  /** Names exactly this program, so that it takes only a start image of its own. */
+  readonly digest: string;
   readonly args?: readonly string[];
   readonly environment?: readonly string[];
   /** Workers at the start. */
@@ -84,7 +88,7 @@ export class Machine {
         ({ name, size, data }): HostFile => ({ name, size, data: data ?? new SharedArrayBuffer(size) }),
       ),
       args: options.args ?? ["bareapk"],
-      environment: [`RUST_MIN_STACK=${STACK}`, ...(options.environment ?? [])],
+      environment: [`RUST_MIN_STACK=${STACK}`, `BAREAPK_PROGRAM=${options.digest}`, ...(options.environment ?? [])],
       start: performance.timeOrigin + performance.now(),
       takesFiles: options.takesFiles ?? false,
     };
@@ -155,6 +159,9 @@ export class Machine {
         return;
       case "write":
         this.#surroundings.write?.(message.name, message.at, message.bytes);
+        return;
+      case "sound":
+        this.#surroundings.sound?.(message.at === 0 ? undefined : message.at);
         return;
       case "grow":
         // One message can stand for several threads, and some of them have found a worker by now.
