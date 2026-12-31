@@ -161,15 +161,17 @@ const EXT_CODE_POINTS: u32 = 0x1f_0000;
 const EXT_ROUND_TRIP: u32 = 1 << 23;
 
 impl Table {
-    pub fn load(p: &Package, name: &str) -> Option<Table> {
-        let body = p.item(&format!("{name}.cnv"))?.body;
+    /// The error is the name of a table that is not there or not of a kind that this reads: this one, or one that it adds to.
+    pub fn load(p: &Package, name: &str) -> Result<Table, String> {
+        let bytes = p.table(name).ok_or(name)?;
+        let body = Data(&bytes);
         let at = |i: usize| body.0.get(i).copied().unwrap_or(0);
         let size = body.u32(0) as usize;
         let (max, kind) = (at(71), at(69));
         let substitute = (0..usize::from(at(76)).min(4)).map(|i| at(72 + i)).collect();
         // Only the kind with state tables is in the platform's data, besides those that are written above.
         if kind != 2 {
-            return None;
+            return Err(name.to_owned());
         }
         let d = body.from(size);
         let words = if at(size) == 5 { (d.u32(32) & 0x3f) as usize } else { 8 };
@@ -187,7 +189,7 @@ impl Table {
             // This file only has additions to the table of another one, whose name follows its header.
             let base = String::from_utf8_lossy(d.text(words * 4)).into_owned();
             let base = Table::load(p, &base)?;
-            return Some(Table { substitute, extension, reverse: Default::default(), max, ..base });
+            return Ok(Table { substitute, extension, reverse: Default::default(), max, ..base });
         }
         let count = d.u32(4) as usize;
         let row = |s: usize| std::array::from_fn(|i| d.u32(words * 4 + (s * 256 + i) * 4) as i32);
@@ -196,7 +198,7 @@ impl Table {
         // Without a table from Unicode, the place of the next part says where the units end.
         let ends = [d.u32(16), d.u32(20), flags >> 8].map(|e| e as usize);
         let end = ends.into_iter().filter(|e| *e > units_at).min().unwrap_or(units_end);
-        Some(Table {
+        Ok(Table {
             min: at(70),
             max,
             substitute,
@@ -396,10 +398,31 @@ impl Table {
     }
 }
 
+const ISO_2022_JP: &str = "ISO_2022,locale=ja,version=0";
+/// It has the characters for the one above.
+const EUC_JP: &str = "euc-jp-2007";
+/// The beginnings of the names of character sets that need no table. No platform has all of them.
+const COMPUTED: [&str; 12] = [
+    "BOCU",
+    "CESU",
+    "HZ",
+    "IMAP",
+    "ISCII",
+    "ISO-8859-1",
+    "ISO_2022",
+    "LMBCS",
+    "SCSU",
+    "US-ASCII",
+    "UTF-",
+    "x11",
+];
+
 impl Kind {
     /// The character set for one of the names that ICU gives its converters.
-    pub fn open(p: &Package, name: &str) -> Option<Kind> {
-        Some(match name {
+    ///
+    /// The error is the name of a table that is not there.
+    pub fn open(p: &Package, name: &str) -> Result<Kind, String> {
+        Ok(match name {
             "UTF-8" => Kind::Utf8,
             "CESU-8" => Kind::Cesu8,
             "UTF-16" => Kind::Utf16 { big: true, mark: true },
@@ -411,9 +434,23 @@ impl Kind {
             "UTF-32LE" => Kind::Utf32 { big: false, mark: false },
             "US-ASCII" => Kind::Direct(0x7f),
             "ISO-8859-1" => Kind::Direct(0xff),
-            "ISO_2022,locale=ja,version=0" => Kind::Jis(Arc::new(Table::load(p, "euc-jp-2007")?)),
+            ISO_2022_JP => Kind::Jis(Arc::new(Table::load(p, EUC_JP)?)),
             _ => Kind::Table(Arc::new(Table::load(p, name)?)),
         })
+    }
+
+    /// Whether there is a character set for such a name. It reads no table, because a list of all sets asks for each.
+    pub fn is_there(p: &Package, name: &str) -> bool {
+        Self::table_of(name).map_or_else(|| Self::open(p, name).is_ok(), |table| p.has_table(table))
+    }
+
+    /// The table that a character set needs, if it needs one.
+    pub fn table_of(name: &str) -> Option<&str> {
+        match name {
+            ISO_2022_JP => Some(EUC_JP),
+            _ if COMPUTED.iter().any(|start| name.starts_with(start)) => None,
+            _ => Some(name),
+        }
     }
 
     /// True if each ASCII byte is its character, whatever was there before.
@@ -703,6 +740,58 @@ mod tests {
         let (mut state, mut out) = (State::new(), Vec::new());
         assert!("a\u{666}".chars().all(|c| kind.encode(c, &mut state, &mut out)));
         assert_eq!(out, [0xff, 0xfe, 0, 0, 0x61, 0, 0, 0, 0x66, 0x06, 0, 0]);
+    }
+
+    #[test]
+    fn each_set_in_the_list_opens() {
+        let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let package = Package::open(&std::path::Path::new(&image).join("icu")).unwrap();
+        let package: &'static Package = Box::leak(Box::new(package));
+        let aliases = Aliases::load(package).unwrap();
+        for name in aliases.converters() {
+            assert_eq!(Kind::is_there(package, name), Kind::open(package, name).is_ok(), "{name}");
+        }
+    }
+
+    /// The file of a table as it lies beside a package.
+    fn file_of(package: &Package, name: &str) -> Vec<u8> {
+        let table = package.table(name).unwrap();
+        // The end of a table in the package is not known, and none is longer.
+        [&[32][..], &[0; 31], &table[..table.len().min(300_000)]].concat()
+    }
+
+    #[test]
+    fn a_table_beside_the_package_is_the_same() {
+        let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let all = Package::open(&std::path::Path::new(&image).join("icu")).unwrap();
+        let folder = std::env::temp_dir().join(format!("bareapk-tables-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("tables")).unwrap();
+        std::fs::write(folder.join("icudt72l.dat"), crate::natives::icu::data::tests::package("a.res"))
+            .unwrap();
+        let small = Package::open(&folder).unwrap();
+        let text = "a\u{6f22}\u{5b57}\u{3042}\u{30a2}";
+        for name in ["ibm-943_P15A-2003", "ibm-1386_P100-2001"] {
+            assert!(!small.has_table(name));
+            assert_eq!(Kind::open(&small, name).err().as_deref(), Some(name));
+            std::fs::write(folder.join(format!("tables/{name}.cnv")), file_of(&all, name)).unwrap();
+            assert!(small.has_table(name));
+            let bytes = |package: &Package| -> Vec<Vec<u8>> {
+                let table = Table::load(package, name).unwrap();
+                text.chars().map(|c| table.code_of(c).unwrap().to_vec()).collect()
+            };
+            assert_eq!(bytes(&small), bytes(&all), "{name}");
+            let (one, other) = (Table::load(&small, name).unwrap(), Table::load(&all, name).unwrap());
+            for code in bytes(&all) {
+                assert_eq!(one.decode(&code, &mut 0), other.decode(&code, &mut 0), "{name} {code:x?}");
+            }
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
