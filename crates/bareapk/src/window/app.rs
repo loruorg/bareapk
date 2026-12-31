@@ -728,7 +728,7 @@ impl ApplicationHandler<Note> for App {
             self.settle();
         }
         if due(self.front.end()) {
-            self.front.give_up();
+            self.front.give_up(self.window.as_deref());
         }
         if due(self.end_pinch) {
             self.end_pinch = None;

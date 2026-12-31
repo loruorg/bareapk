@@ -225,7 +225,7 @@ fn come_to_the_front(desk: &dyn Desk, session: &mut Session, window: &dyn Window
         assert!(activation_token.is_some(), "the compositor gives no token");
         answer = session.try_to(Request::ShowWindow { activation_token });
     }
-    assert_eq!(answer, Ok(Reply::Done));
+    assert_eq!(answer, Ok(Reply::Done), "the desk has it in front: {}", window.is_in_front());
     wait_for("the window in front", || window.is_in_front().then_some(()));
     session.wait_for_states(if away == Away::Minimized { &[Shown, Minimized, Shown] } else { &[Shown] });
 }
