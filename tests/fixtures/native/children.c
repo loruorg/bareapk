@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -51,6 +52,49 @@ static void *late(void *unused) {
 static void on_child(int s) {
     (void)s;
     ended++;
+}
+
+// A copy of a process changes what is its own: variables, the heap, other memory, and memory that it gives back.
+static int own_memory(void) {
+    static int number = 1;
+    const size_t size = 1 << 20, half = size / 2;
+    char *text = strdup("heap");
+    char *page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memset(page, 'a', half);
+    int out[2];
+    if (pipe(out)) return 1;
+    pid_t pid = fork();
+    if (!pid) {
+        // More than a pipe holds.
+        for (int i = 0; i < 200; i++)
+            if (write(out[1], page, 1000) != 1000) _exit(9);
+        number = 2;
+        strcpy(text, "copy");
+        free(text);
+        memset(page, 'c', size);
+        mprotect(page, half, PROT_READ);
+        munmap(page, size);
+        for (int i = 0; i < 2000; i++)
+            if (!strdup("a text for the heap of the copy")) _exit(8);
+        pid = fork();
+        if (!pid) {
+            number = 3;
+            _exit(number + 1);
+        }
+        _exit(!strcmp(wait_for(pid), "exit 4") && number == 2 ? 6 : 7);
+    }
+    close(out[1]);
+    char part[1000];
+    ssize_t length;
+    size_t sum = 0;
+    while ((length = read(out[0], part, sizeof part)) > 0) sum += length;
+    say("  a copy: %s, %zu bytes came\n", wait_for(pid), sum);
+    int is_same = page[0] == 'a' && page[half - 1] == 'a' && !page[half] && !page[size - 1];
+    page[0] = 'b';
+    say("  here is %d %s %d\n", number, text, is_same);
+    free(text);
+    for (int i = 0; i < 2000; i++) free(strdup("a text for the heap"));
+    return munmap(page, size);
 }
 
 // The program as a child.
@@ -99,6 +143,7 @@ static int child(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(mode, "crash")) abort();
+    if (!strcmp(mode, "copies")) return own_memory();
     if (!strcmp(mode, "folder")) {
         char folder[PATH_MAX];
         say("  works in %s\n", getcwd(folder, sizeof folder));
@@ -131,6 +176,7 @@ static void programs(void) {
     say("again: %s\n", wait_for(START("p", "again")));
     say("threads: %s\n", wait_for(START("p", "threads")));
     say("crash: %s\n", wait_for(START("p", "crash")));
+    say("copies: %s\n", wait_for(START("p", "copies")));
 }
 
 static void copies(void) {

@@ -7,6 +7,9 @@ again: exit 6
   a thread goes on without the main thread
 threads: exit 0
 crash: signal 6
+  a copy: exit 6, 200000 bytes came
+  here is 1 heap 1
+copies: exit 0
 fork: exit 5, the parent has 1
 vfork: exit 21
   works in /

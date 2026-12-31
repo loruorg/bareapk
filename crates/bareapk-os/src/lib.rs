@@ -85,6 +85,8 @@ pub struct Os {
     pub(crate) identity: Identity,
     /// The app has started this process, and it is not the app itself.
     pub(crate) is_child: bool,
+    /// A copy of a process that has not started a program. Its parent waits for it.
+    pub(crate) is_copy: bool,
     pub(crate) children: Arc<child::Children>,
     pub(crate) fds: fd::FdTable,
     pub(crate) locks: Arc<fd::LockTable>,
@@ -148,6 +150,7 @@ impl Os {
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
             is_child: false,
+            is_copy: false,
             children: Arc::default(),
             fds: fd::FdTable::default(),
             locks: Arc::default(),
