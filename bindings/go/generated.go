@@ -16,8 +16,14 @@ type StartOptions struct {
 	Dark *bool `json:"dark,omitempty"`
 	// Dots per inch.
 	Density *int `json:"density,omitempty"`
+	// Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.
+	FixedScreen *bool `json:"fixed_screen,omitempty"`
+	// Change between light and dark together with this computer. This needs a window.
+	FollowTheme *bool `json:"follow_theme,omitempty"`
 	// Height of the screen in pixels.
 	Height *int `json:"height,omitempty"`
+	// Show the notifications of the app as notifications of this computer. This needs a window.
+	HostNotifications *bool `json:"host_notifications,omitempty"`
 	// Language tag such as `de-DE`.
 	Locale string `json:"locale,omitempty"`
 	// Let the app hear the microphone of this computer. Without it the app records silence.
@@ -50,6 +56,14 @@ type StartOptions struct {
 	Window *bool `json:"window,omitempty"`
 }
 
+// IconOptions are the optional arguments of [App.Icon].
+type IconOptions struct {
+	// ID of a shortcut, for its icon. One without an icon has that of the app.
+	Shortcut string `json:"shortcut,omitempty"`
+	// Width and height in pixels, at most 1024.
+	Size *int `json:"size,omitempty"`
+}
+
 // WaitForOptions are the optional arguments of [App.WaitFor].
 type WaitForOptions struct {
 	// How long to wait for the view, in milliseconds.
@@ -59,7 +73,7 @@ type WaitForOptions struct {
 // WaitForIdleOptions are the optional arguments of [App.WaitForIdle].
 type WaitForIdleOptions struct {
 	// How long the app has to be quiet.
-	QuietMs   *int `json:"quiet_ms,omitempty"`
+	QuietMs *int `json:"quiet_ms,omitempty"`
 	TimeoutMs *int `json:"timeout_ms,omitempty"`
 }
 
@@ -102,16 +116,16 @@ type TypeTextOptions struct {
 // SendIntentOptions are the optional arguments of [App.SendIntent].
 type SendIntentOptions struct {
 	// For example `android.intent.action.VIEW`.
-	Action     string   `json:"action,omitempty"`
+	Action string `json:"action,omitempty"`
 	Categories []string `json:"categories,omitempty"`
 	// Class name of the receiver, full or as `.Name`.
 	Component string `json:"component,omitempty"`
 	// Address of the data.
-	Data   string         `json:"data,omitempty"`
+	Data string `json:"data,omitempty"`
 	Extras map[string]any `json:"extras,omitempty"`
-	Flags  *int           `json:"flags,omitempty"`
+	Flags *int `json:"flags,omitempty"`
 	// One of activity, service, broadcast.
-	Kind     string `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
 }
 
@@ -158,7 +172,7 @@ type AnswerInstallOptions struct {
 type LogsOptions struct {
 	// Least important level. One of verbose, debug, info, warn, error, fatal.
 	Level string `json:"level,omitempty"`
-	Limit *int   `json:"limit,omitempty"`
+	Limit *int `json:"limit,omitempty"`
 }
 
 // Info: Package, version, visible activity, screen size and state of the app.
@@ -182,6 +196,14 @@ func (app *App) Screenshot(ctx context.Context) ([]byte, error) {
 	arguments := map[string]any{}
 	var result picture
 	err := app.act(ctx, "screenshot", arguments, nil, &result)
+	return result.PNG, err
+}
+
+// Icon: The icon of the app or of one of its shortcuts, as a picture.
+func (app *App) Icon(ctx context.Context, options *IconOptions) ([]byte, error) {
+	arguments := map[string]any{}
+	var result picture
+	err := app.act(ctx, "icon", arguments, options, &result)
 	return result.PNG, err
 }
 
