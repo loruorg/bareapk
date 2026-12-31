@@ -127,7 +127,7 @@ fn layers(app: &mut App, end: &str) -> Vec<u8> {
     gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR));
     let frame = picture(app);
     app.clear([0.1, 0.2, 0.3, 1.0]);
-    let mut shape = |program: u32, color: [f32; 4], [x, y, right, top]: [f32; 4], lean: f32, z: f32| {
+    let shape = |app: &mut App, program: u32, color: [f32; 4], [x, y, right, top]: [f32; 4], lean: f32, z: f32| {
         gl!(app, glUseProgram(program));
         let paint = app.uniform(program, "paint");
         gl!(app, glUniform4f(paint, color[0], color[1], color[2], color[3]));
@@ -141,11 +141,11 @@ fn layers(app: &mut App, end: &str) -> Vec<u8> {
     gl!(app, glEnable(BLEND));
     gl!(app, glBlendFunc(ONE, ONE_MINUS_SRC_ALPHA));
     // The first one is in front, so that the others are cut at its edges, between pixels and between groups.
-    shape(plain, [0.9, 0.1, 0.0, 1.0], [-0.51, -0.42, 0.13, 0.37], 0.2, 0.1);
-    shape(textured, [1.0; 4], [-0.93, -0.88, 0.71, 0.9], 0.0, 0.5);
-    shape(plain, [0.0, 0.2, 0.4, 0.5], [-0.7, -0.2, 0.99, 0.6], -0.13, 0.3);
-    shape(textured, [0.5, 0.5, 0.5, 0.5], [-1.0, -1.0, 1.0, 1.0], 0.0, 0.4);
-    shape(plain, [0.0, 1.0, 0.0, 1.0], [0.2, -0.95, 0.23, 0.95], 0.0, 0.05);
+    shape(app, plain, [0.9, 0.1, 0.0, 1.0], [-0.51, -0.42, 0.13, 0.37], 0.2, 0.1);
+    shape(app, textured, [1.0; 4], [-0.93, -0.88, 0.71, 0.9], 0.0, 0.5);
+    shape(app, plain, [0.0, 0.2, 0.4, 0.5], [-0.7, -0.2, 0.99, 0.6], -0.13, 0.3);
+    shape(app, textured, [0.5, 0.5, 0.5, 0.5], [-1.0, -1.0, 1.0, 1.0], 0.0, 0.4);
+    shape(app, plain, [0.0, 1.0, 0.0, 1.0], [0.2, -0.95, 0.23, 0.95], 0.0, 0.05);
     gl!(app, glDisable(DEPTH_TEST));
     gl!(app, glDisable(BLEND));
     joined(app, frame)
