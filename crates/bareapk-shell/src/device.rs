@@ -190,6 +190,14 @@ pub trait Device: Send + Sync {
     /// Forgets the log.
     fn clear_logs(&self);
 
+    /// If the screen stays as the device is held, whatever activities ask for.
+    fn ignores_orientation(&self) -> bool {
+        false
+    }
+
+    /// Makes the screen listen to activities, or not.
+    fn ignore_orientation(&self, on: bool) -> Result<(), Failure>;
+
     /// Charge in percent, and if the battery is being charged.
     fn battery(&self) -> (u8, bool);
 

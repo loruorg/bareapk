@@ -54,6 +54,9 @@ pub(super) const WRITABLE: [&str; 24] = [
     "tags",
 ];
 
+/// The next number of a change. Apps ask for all that is newer than the last one that they know.
+pub(super) const NEXT: &str = "(SELECT coalesce(max(generation_modified), 0) + 1 FROM files)";
+
 /// Changes the tables of the first layout, and forgets the sizes of pictures, sounds and films, so that all of them are read again.
 pub(super) const UPGRADE: &str = "
 ALTER TABLE files ADD COLUMN genre_id INTEGER;
@@ -84,6 +87,7 @@ CREATE TABLE IF NOT EXISTS files (
     _count INTEGER
 );
 CREATE INDEX IF NOT EXISTS files_type ON files(media_type);
+CREATE INDEX IF NOT EXISTS files_generation ON files(generation_modified);
 CREATE TABLE IF NOT EXISTS thumbnails (_id INTEGER PRIMARY KEY, _data TEXT, image_id INTEGER, video_id INTEGER, kind INTEGER,
     width INTEGER, height INTEGER);
 CREATE TABLE IF NOT EXISTS album_art (album_id INTEGER PRIMARY KEY, _data TEXT);

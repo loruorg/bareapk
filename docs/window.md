@@ -36,6 +36,9 @@ app needs none of them.
 | Pinch on a trackpad, or turn the wheel with Ctrl | two fingers |
 | Touch a touch screen | up to 10 fingers |
 
+A game can take the mouse for itself, for example to look around. The pointer is not on the screen then, and all buttons go to the
+game. Change to another window with the keyboard to get the mouse back.
+
 ## Keyboard
 
 Text goes to the text field that has the focus, with the layout, the dead keys and the input methods of your system. Everything

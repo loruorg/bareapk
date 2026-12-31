@@ -122,6 +122,21 @@ pub enum Request {
         /// Wheel steps, positive away from the user.
         dy: f32,
     },
+    /// The mouse of an app that has it alone, see [`Event::PointerCapture`](crate::Event::PointerCapture).
+    CapturedMouse {
+        /// Movement to the right.
+        #[serde(default)]
+        dx: f32,
+        /// Movement down.
+        #[serde(default)]
+        dy: f32,
+        /// The buttons that are down: 1 left, 2 right, 4 middle, 8 back, 16 forward, added.
+        #[serde(default)]
+        buttons: i32,
+        /// Wheel steps, positive away from the user.
+        #[serde(default)]
+        scroll: f32,
+    },
     /// A key with a number from `android.view.KeyEvent`.
     Key {
         /// Press, down or up.

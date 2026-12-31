@@ -19,6 +19,8 @@ pub(crate) struct NodePeer {
     pub node: Arc<Node>,
     /// Vector pictures that move in the window of a root node.
     pub vectors: VectorAnimators,
+    /// Where the pivot was when somebody last asked for it. A side that nobody sets stays there.
+    pivot: Mutex<(f32, f32)>,
 }
 
 /// Those that frames have taken over come first.
@@ -29,7 +31,7 @@ const CLASS: &str = "android/graphics/RenderNode";
 
 impl NodePeer {
     pub fn new(name: &str) -> Self {
-        Self { node: Node::new(name), vectors: VectorAnimators::default() }
+        Self { node: Node::new(name), vectors: VectorAnimators::default(), pivot: Mutex::default() }
     }
 
     /// Changes a property. True when it had another value.
@@ -110,8 +112,6 @@ fn register_getters(reg: &mut Registry) {
         "nGetScaleX", "(J)F" => |p| p.scale[0];
         "nGetScaleY", "(J)F" => |p| p.scale[1];
         "nGetCameraDistance", "(J)F" => |p| p.camera_distance;
-        "nGetPivotX", "(J)F" => |p| p.pivot().0;
-        "nGetPivotY", "(J)F" => |p| p.pivot().1;
         "nIsPivotExplicitlySet", "(J)Z" => |p| p.pivot.is_some();
         "nGetLeft", "(J)I" => |p| p.left;
         "nGetTop", "(J)I" => |p| p.top;
@@ -130,10 +130,16 @@ fn register_getters(reg: &mut Registry) {
     );
 }
 
-/// Sets a side of the pivot. The other one stays where it is now.
+fn pivot(n: &NodePeer) -> (f32, f32) {
+    let now = n.get(Properties::pivot);
+    *n.pivot.lock() = now;
+    now
+}
+
+/// Sets a side of the pivot.
 fn set_pivot(n: &NodePeer, change: impl Fn((f32, f32)) -> (f32, f32)) -> bool {
-    let next = n.get(|p| change(p.pivot.unwrap_or_default()));
-    n.set(Some(next), |p| &mut p.pivot)
+    let before = n.get(|p| p.pivot).unwrap_or_else(|| *n.pivot.lock());
+    n.set(Some(change(before)), |p| &mut p.pivot)
 }
 
 fn set_edges(_: &Env, n: N, l: i32, t: i32, r: i32, b: i32) -> bool {
@@ -159,6 +165,8 @@ fn round_outline(_: &Env, n: N, l: i32, t: i32, r: i32, b: i32, radius: f32, alp
 
 fn register_shapes(reg: &mut Registry) {
     reg.class(CLASS)
+        .method("nGetPivotX", "(J)F", |_: &Env, n: N| pivot(&n).0)
+        .method("nGetPivotY", "(J)F", |_: &Env, n: N| pivot(&n).1)
         .method("nSetPivotX", "(JF)Z", |_: &Env, n: N, x: f32| set_pivot(&n, |p| (x, p.1)))
         .method("nSetPivotY", "(JF)Z", |_: &Env, n: N, y: f32| set_pivot(&n, |p| (p.0, y)))
         .method("nResetPivot", "(J)Z", |_: &Env, n: N| n.set(None, |p| &mut p.pivot))

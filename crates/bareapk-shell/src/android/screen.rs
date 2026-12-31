@@ -142,7 +142,11 @@ pub(super) fn uiautomator(env: &mut Env, arguments: &[String]) -> Done {
 }
 
 pub(super) fn wm(env: &mut Env, arguments: &[String]) -> Done {
-    let words: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| *a != "-d" && *a != "0").collect();
+    let mut words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    // The number of a display. There is only one.
+    if let Some(at) = words.iter().position(|w| *w == "-d") {
+        words.drain(at..words.len().min(at + 2));
+    }
     let Some(info) = info(env) else { return env.fail(1, "wm: the session does not answer") };
     let is_wide = rotation(&info) % 2 == 1;
     // The size of the device as it was made, which turning it does not change.
@@ -162,7 +166,7 @@ pub(super) fn wm(env: &mut Env, arguments: &[String]) -> Done {
             Ok(density) => order(env, "wm", Request::Resize { width, height, density }),
             Err(_) => env.fail(255, format!("Error: bad density {density}")),
         },
-        ["user-rotation" | "set-user-rotation", "free"] => Ok(0),
+        ["user-rotation" | "set-user-rotation", "free" | "lock"] => Ok(0),
         ["user-rotation"] => env.print(format!("lock {}\n", rotation(&info))).map(|()| 0),
         ["user-rotation" | "set-user-rotation", "lock", turn] => {
             let orientation = match turn {
@@ -174,13 +178,22 @@ pub(super) fn wm(env: &mut Env, arguments: &[String]) -> Done {
             };
             order(env, "wm", Request::Rotate { orientation })
         }
-        [
-            "dismiss-keyguard"
-            | "fixed-to-user-rotation"
-            | "set-fix-to-user-rotation"
-            | "set-ignore-orientation-request",
-            ..,
-        ] => Ok(0),
+        ["get-ignore-orientation-request"] => {
+            let on = env.device.ignores_orientation();
+            env.print(format!("ignoreOrientationRequest {on} for displayId=0\n")).map(|()| 0)
+        }
+        ["set-ignore-orientation-request", value] => {
+            let on = match value {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return env.fail(255, format!("Error: expected true, 1, false, 0, but got {value}")),
+            };
+            match env.device.ignore_orientation(on) {
+                Ok(()) => Ok(0),
+                Err(e) => env.fail(1, format!("wm: {}", e.message)),
+            }
+        }
+        ["dismiss-keyguard" | "fixed-to-user-rotation" | "set-fix-to-user-rotation", ..] => Ok(0),
         _ => env.fail(255, "usage: wm size|density|user-rotation|dismiss-keyguard"),
     }
 }

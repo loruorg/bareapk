@@ -4,28 +4,33 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use bareapk_control::Event;
+use bareapk_control::{Event, LogLevel};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::alarm;
+use super::{activity, alarm};
 use crate::java;
 use crate::natives::os::looper;
 use crate::session::session;
+use crate::system;
 
 /// How long the notification service of a phone shows a toast, in milliseconds.
 const SHORT: i64 = 2000;
 const LONG: i64 = 3500;
 /// `Toast.LENGTH_LONG`.
 const LENGTH_LONG: i32 = 1;
+/// So many toasts of an app wait at most, with the one on the screen. A phone drops more.
+const MOST: usize = 5;
+/// From this version on, an app that nobody sees cannot show views of its own.
+const BLOCKS_VIEWS: i32 = 30;
 /// `Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL`, and the distance from the edge in dp.
 const PLACE: i32 = 0x51;
 const DISTANCE: i32 = 64;
 
 #[derive(Clone)]
 enum What {
-    /// The text of a toast that the system draws.
-    Text(Arc<Global>),
+    /// The text of a toast that the system draws, and the `ITransientNotificationCallback` that hears about it, or null.
+    Text(Arc<Global>, Arc<Global>),
     /// `ITransientNotification` of a toast that the app draws.
     View(Arc<Global>),
 }
@@ -52,10 +57,16 @@ fn toasts(env: &Env) -> Arc<Toasts> {
     env.vm().extension::<Toasts>()
 }
 
-pub(super) fn show_text(env: &Env, token: Ref, text: Ref, duration: i32) -> Result<(), Thrown> {
+pub(super) fn show_text(
+    env: &Env,
+    token: Ref,
+    text: Ref,
+    duration: i32,
+    listener: Ref,
+) -> Result<(), Thrown> {
     let words = java::string(env, text)?.unwrap_or_default();
     session(env).host.event(Event::Toast { text: words });
-    add(env, token, What::Text(Arc::new(env.global(text))), duration);
+    add(env, token, What::Text(Arc::new(env.global(text)), Arc::new(env.global(listener))), duration);
     Ok(())
 }
 
@@ -89,9 +100,33 @@ fn texts(env: &Env, view: Ref, out: &mut Vec<String>) -> Result<(), Thrown> {
 }
 
 fn add(env: &Env, token: Ref, what: What, duration: i32) {
-    let token = Arc::new(env.global(token));
-    toasts(env).0.lock().waiting.push_back(Toast { token, what, duration });
+    {
+        let all = toasts(env);
+        let mut state = all.0.lock();
+        // The same toast again changes nothing while it is on the screen, and keeps its place while it waits.
+        if state.shown.as_ref().is_some_and(|(t, ..)| t.token.get(env) == token) {
+            return;
+        }
+        if let Some(known) = state.waiting.iter_mut().find(|t| t.token.get(env) == token) {
+            known.duration = duration;
+            return;
+        }
+        if state.waiting.len() + usize::from(state.shown.is_some()) >= MOST {
+            let text = format!("Package has already queued {MOST} toasts. Not showing more.");
+            session(env).log.write(0, LogLevel::Error, "NotificationService".into(), text);
+            return;
+        }
+        state.waiting.push_back(Toast { token: Arc::new(env.global(token)), what, duration });
+    }
     later(env, next);
+}
+
+/// If the highest activity belongs to an app, and a person can see it.
+fn is_seen(env: &Env) -> bool {
+    let first = activity::states(env.vm()).into_iter().next();
+    first.is_some_and(|(package, _, state)| {
+        package != system::PACKAGE && !matches!(state, "STOPPED" | "DESTROYING")
+    })
 }
 
 /// Views belong to the main thread, and any thread can show a toast.
@@ -109,7 +144,14 @@ fn next(env: &Env) -> Result<(), Thrown> {
         if state.shown.is_some() {
             return Ok(());
         }
+        let blocks_views = session(env).app.manifest.target_sdk >= BLOCKS_VIEWS && !is_seen(env);
         let Some(toast) = state.waiting.pop_front() else { return Ok(()) };
+        if blocks_views && matches!(toast.what, What::View(_)) {
+            let text = "Blocking custom toast from an app that is not in the foreground";
+            session(env).log.write(0, LogLevel::Warn, "NotificationService".into(), text.into());
+            drop(state);
+            return next(env);
+        }
         state.count += 1;
         let number = state.count;
         state.shown = Some((toast.clone(), number, None));
@@ -126,8 +168,8 @@ fn put_on_screen(env: &Env, all: &Toasts, toast: &Toast) -> Result<(), Thrown> {
     let window = env.new_object("android/os/Binder", "()V", ())?;
     match &toast.what {
         What::View(object) => env.call(object.get(env), "show", "(Landroid/os/IBinder;)V", (window,)),
-        What::Text(text) => {
-            let presenter = present(env, toast, text.get(env), window)?;
+        What::Text(text, listener) => {
+            let presenter = present(env, toast, text.get(env), window, listener.get(env))?;
             if let Some(shown) = &mut all.0.lock().shown {
                 shown.2 = Some(Arc::new(env.global(presenter)));
             }
@@ -137,7 +179,7 @@ fn put_on_screen(env: &Env, all: &Toasts, toast: &Toast) -> Result<(), Thrown> {
 }
 
 /// Puts a text on the screen. Gives the `ToastPresenter` that can take it away.
-fn present(env: &Env, toast: &Toast, text: Ref, window: Ref) -> Result<Ref, Thrown> {
+fn present(env: &Env, toast: &Toast, text: Ref, window: Ref, listener: Ref) -> Result<Ref, Thrown> {
     const CLASS: &str = "android/widget/ToastPresenter";
     let context: Ref = env.call_static(
         "android/app/ActivityThread",
@@ -156,7 +198,7 @@ fn present(env: &Env, toast: &Toast, text: Ref, window: Ref) -> Result<Ref, Thro
     let descriptor = "(Landroid/view/View;Landroid/os/IBinder;Landroid/os/IBinder;IIIIFF\
                       Landroid/app/ITransientNotificationCallback;)V";
     let arguments =
-        (view, toast.token.get(env), window, toast.duration, PLACE, 0, distance, 0.0f32, 0.0f32, Ref::NULL);
+        (view, toast.token.get(env), window, toast.duration, PLACE, 0, distance, 0.0f32, 0.0f32, listener);
     env.call::<()>(presenter, "show", descriptor, arguments)?;
     Ok(presenter)
 }
@@ -167,11 +209,11 @@ fn hide(env: &Env, number: u64) -> Result<(), Thrown> {
     };
     match (&toast.what, presenter) {
         (What::View(object), _) => env.call::<()>(object.get(env), "hide", "()V", ())?,
-        (What::Text(_), Some(presenter)) => {
+        (What::Text(_, listener), Some(presenter)) => {
             let descriptor = "(Landroid/app/ITransientNotificationCallback;)V";
-            env.call::<()>(presenter.get(env), "hide", descriptor, (Ref::NULL,))?;
+            env.call::<()>(presenter.get(env), "hide", descriptor, (listener.get(env),))?;
         }
-        (What::Text(_), None) => {}
+        (What::Text(..), None) => {}
     }
     next(env)
 }
