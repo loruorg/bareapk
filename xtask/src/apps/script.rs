@@ -22,6 +22,8 @@ pub struct Script {
     pub mailbox: Option<Mailbox>,
     /// Parts of log lines with exceptions that a phone logs too.
     pub allowed: Vec<String>,
+    /// The app draws always, as a game does, so it is of no use to wait long for its rest.
+    pub is_restless: bool,
     pub steps: Vec<Step>,
 }
 
@@ -245,6 +247,10 @@ impl Script {
                     out.allowed.push(rest.into());
                     continue;
                 }
+                "restless" => {
+                    out.is_restless = true;
+                    continue;
+                }
                 "file" => {
                     out.files.push(File { name: rest.into(), content: Content::default() });
                     block = Some(Block::File);
@@ -348,7 +354,8 @@ mod tests {
              > start {\"dark\":true}\n> tap text=A & class=Button\n< \"checked\":true\n~ no\n! \"text\":\"Saved\"\n> set_theme dark\n",
         )
         .unwrap();
-        assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
+        assert_eq!((s.apk.as_str(), s.allowed.len(), s.is_restless), ("a.apk", 1, false));
+        assert!(script("restless\n> start").unwrap().is_restless);
         assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
         assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
         assert!(s.files[2].name == "b.flac" && matches!(s.files[2].content, Content::Bytes(_)));

@@ -159,6 +159,7 @@ impl Os {
             children: own.children,
             fds: fd::FdTable::new(own.files),
             locks: self.locks.clone(),
+            behind: crate::behind::Behind::default(),
             limits: Mutex::new(*self.limits.lock()),
             tasks: own.tasks,
             clocks: clock::Clocks::new(),

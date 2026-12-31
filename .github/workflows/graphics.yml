@@ -1,0 +1,38 @@
+name: graphics
+
+# The scenes of OpenGL ES on the systems that the tests of `ci` do not name: they pass there also without a graphics card.
+on:
+  push:
+    branches: [main]
+    paths: [crates/bareapk-gl/**, Cargo.lock, .github/workflows/graphics.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphics-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: metal, os: macos-latest }
+          # Windows brings a driver that draws on the processor.
+          - { name: dx12, os: windows-latest }
+    name: test ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      BAREAPK_GL: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p bareapk-gl --no-fail-fast
