@@ -121,9 +121,7 @@ function objectReader(state: State, kind: string): Handler {
   };
   const names = all[kind.toLowerCase()];
   if (!names) throw new Error(`${kind} is no kind of an object`);
-  return kind === kind.toLowerCase()
-    ? (call) => names.get(call.int()) ?? NOTHING
-    : (call) => names.bound(call.int());
+  return kind === kind.toLowerCase() ? (call) => names.get(call.int()) ?? NOTHING : (call) => names.bound(call.int());
 }
 
 function addressReader(name: string): Handler {

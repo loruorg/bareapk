@@ -81,10 +81,7 @@ export function questions(state: State): Special {
       case ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH:
         return longest(count(gl.ACTIVE_UNIFORM_BLOCKS), (i) => gl.getActiveUniformBlockName(object, i) ?? undefined);
       case TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH:
-        return longest(
-          count(gl.TRANSFORM_FEEDBACK_VARYINGS),
-          (i) => gl.getTransformFeedbackVarying(object, i)?.name,
-        );
+        return longest(count(gl.TRANSFORM_FEEDBACK_VARYINGS), (i) => gl.getTransformFeedbackVarying(object, i)?.name);
       case PROGRAM_BINARY_LENGTH:
         return 0;
       default:
