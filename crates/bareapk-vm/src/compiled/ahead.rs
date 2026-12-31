@@ -33,7 +33,9 @@ use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
 use crate::hash::Map;
-use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE, Source, Space};
+use crate::mem::space::{
+    CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE, Source, Space,
+};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";

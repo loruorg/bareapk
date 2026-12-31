@@ -76,8 +76,7 @@ fn take(image: ImageFile, key: Key, platform: &Path, is_small: bool) -> Result<M
     }
     let space = Arc::new(Space::with_image(is_small, Some(&image))?);
     space.tables().set_space(&space);
-    let files: Vec<(Dex<'static>, String)> =
-        open_boot_files(&space, platform).map_err(|_| Refused::Old)?;
+    let files: Vec<(Dex<'static>, String)> = open_boot_files(&space, platform).map_err(|_| Refused::Old)?;
     if space.files_end() != tables.place {
         return Err(Refused::Old);
     }

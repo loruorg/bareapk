@@ -7,8 +7,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-pub use bareapk_framework::Addresses;
 use bareapk_control::{ExitReason, Network, NextStart, OpenPorts, SessionOptions};
+pub use bareapk_framework::Addresses;
 
 use crate::{App, Failure, FailureKind, Result};
 
@@ -72,7 +72,10 @@ pub(crate) fn run_before_first_start(program: &Path, usual: SessionOptions) -> R
     for _ in 0..RUNS {
         let failed = |e| Failure::new(FailureKind::Internal, format!("no folder for a run of the app: {e}"));
         let folder = tempfile::Builder::new().prefix("bareapk-").tempdir().map_err(failed)?;
-        let app = App::start(program, SessionOptions { profile: folder.path().join("profile"), ..options.clone() })?;
+        let app = App::start(
+            program,
+            SessionOptions { profile: folder.path().join("profile"), ..options.clone() },
+        )?;
         let next = wait_for_next(&app)?;
         app.stop()?;
         app.wait();

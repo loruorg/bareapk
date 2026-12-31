@@ -46,14 +46,17 @@ fn natives() -> Registry {
     registry
         .class("android/os/SystemClock")
         .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
-    registry.class("android/util/Log").method("isLoggable", "(Ljava/lang/String;I)Z", |_: &Env, _: Ref, level: i32| level > 3).method(
-        "println_native",
-        "(IILjava/lang/String;Ljava/lang/String;)I",
-        |_: &Env, _: i32, _: i32, tag: Option<String>, text: Option<String>| {
-            eprintln!("{}: {}", tag.unwrap_or_default(), text.unwrap_or_default());
-            0
-        },
-    );
+    registry
+        .class("android/util/Log")
+        .method("isLoggable", "(Ljava/lang/String;I)Z", |_: &Env, _: Ref, level: i32| level > 3)
+        .method(
+            "println_native",
+            "(IILjava/lang/String;Ljava/lang/String;)I",
+            |_: &Env, _: i32, _: i32, tag: Option<String>, text: Option<String>| {
+                eprintln!("{}: {}", tag.unwrap_or_default(), text.unwrap_or_default());
+                0
+            },
+        );
     // Libraries of tests ask what device this is.
     let property = |env: &Env, name: &str| env.vm().os().property(name).filter(|value| !value.is_empty());
     registry
@@ -66,9 +69,14 @@ fn natives() -> Registry {
         .method("native_get_int", "(Ljava/lang/String;I)I", move |env: &Env, name: String, default: i32| {
             property(env, &name).and_then(|value| value.parse().ok()).unwrap_or(default)
         })
-        .method("native_get_boolean", "(Ljava/lang/String;Z)Z", move |env: &Env, name: String, default: bool| {
-            property(env, &name).map_or(default, |value| matches!(&value[..], "1" | "y" | "yes" | "on" | "true"))
-        });
+        .method(
+            "native_get_boolean",
+            "(Ljava/lang/String;Z)Z",
+            move |env: &Env, name: String, default: bool| {
+                property(env, &name)
+                    .map_or(default, |value| matches!(&value[..], "1" | "y" | "yes" | "on" | "true"))
+            },
+        );
     registry.class("android/util/StatsLog").method(
         "writeImpl",
         "([BII)V",

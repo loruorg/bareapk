@@ -7,7 +7,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use bareapk_control::{
-    Failure, FailureKind, LogLevel, LogLine, NextStart, Orientation, Payload, Reply, Request, SessionInfo, ViewNode,
+    Failure, FailureKind, LogLevel, LogLine, NextStart, Orientation, Payload, Reply, Request, SessionInfo,
+    ViewNode,
 };
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{ActivityState, App, Content, Device, Report, Row, Tests};

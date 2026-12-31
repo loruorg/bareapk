@@ -21,8 +21,8 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use bareapk_control::{
-    Engine, EngineHost, ExitReason, Failure, FailureKind, MemoryPart, MemoryReport, MemorySite, NextStart, Payload,
-    Reply, Request, SessionInfo, SessionOptions, Stats,
+    Engine, EngineHost, ExitReason, Failure, FailureKind, MemoryPart, MemoryReport, MemorySite, NextStart,
+    Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};

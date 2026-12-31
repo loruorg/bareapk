@@ -413,7 +413,8 @@ fn remove_others(folder: &Path, start: &str, wanted: &Path) {
     for old in entries.filter(|e| e.path() != wanted) {
         let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         let is_old = age.is_some_and(|age| age > LONG);
-        if old.file_name().to_str().is_some_and(|n| n.starts_with(start) || n.starts_with(PARTIAL) && is_old) {
+        if old.file_name().to_str().is_some_and(|n| n.starts_with(start) || n.starts_with(PARTIAL) && is_old)
+        {
             // It costs only space until the next version comes.
             let _ = std::fs::remove_dir_all(old.path());
         }

@@ -9,8 +9,8 @@ use std::{
 };
 
 use bareapk::{
-    Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NextStart, NotificationInfo, PointerAction,
-    Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
+    Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NextStart, NotificationInfo,
+    PointerAction, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
 };
 use bareapk_control::{Engine, EngineHost, FrameView};
 

@@ -74,9 +74,8 @@ pub(crate) fn remove_unused(all: &Path) {
 }
 
 fn remove_older(all: &Path, kept: Duration) {
-    let is_name = |name: &str| {
-        name.len() == NAME && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    };
+    let is_name =
+        |name: &str| name.len() == NAME && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     for folder in std::fs::read_dir(all).into_iter().flatten().flatten().map(|e| e.path()) {
         if !folder.file_stem().and_then(|n| n.to_str()).is_some_and(is_name) {
             continue;
