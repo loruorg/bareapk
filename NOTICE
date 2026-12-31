@@ -17,6 +17,8 @@ From frameworks/base, android-14.0.0_r1 (Copyright 2005-2023 The Android Open So
   AttributeResolution in libs/androidfw.
 - crates/bareapk-apk/src/manifest/attr.rs: resource IDs of core/res/res/values/public-final.xml.
 
+- crates/bareapk/src/drawable: resource IDs and colors of core/res/res/values, the mask of config_icon_mask, and where the
+  drawables of graphics/java/android/graphics/drawable put their layers, insets and gradients.
 - crates/bareapk-framework/src/natives: what the native methods of core/jni and libs/hwui/jni do, for example the flags of
   Paint, the metrics of fonts, key character maps, parcels, message queues and motion events.
 - crates/bareapk-framework/src/natives/media: what the native methods of core/jni and media/jni do for sound and pictures.
