@@ -9,7 +9,6 @@ export interface Place {
   readonly top: number;
   readonly width: number;
   readonly height: number;
-  readonly opacity: number;
 }
 
 /** From a thread of the program to the page. */

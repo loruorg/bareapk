@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use bareapk_gfx::geom::IRect;
-use bareapk_gfx::raster::rows::{Cover, Px, fill_row, over_color, over_row, over_row_alpha};
+use bareapk_gfx::raster::rows::{Cover, Px, fill_row, over_color, over_row, over_row_alpha, scale_row};
 
 use crate::sheet::{Look, Sheet};
 
@@ -24,8 +24,9 @@ pub(crate) struct Piece {
 }
 
 impl Piece {
-    pub fn hole(x: i32, y: i32, size: (u32, u32), dim: f32) -> Self {
-        Self { picture: Arc::new(Sheet::new(1, 1)), x, y, alpha: 1.0, dim, hole: Some(size) }
+    /// `alpha` is how much the picture of the host hides of what lies behind it.
+    pub fn hole(x: i32, y: i32, size: (u32, u32), alpha: f32, dim: f32) -> Self {
+        Self { picture: Arc::new(Sheet::new(1, 1)), x, y, alpha, dim, hole: Some(size) }
     }
 
     /// Whether it has exactly the place of the screen.
@@ -143,6 +144,11 @@ impl<'a> Stack<'a> {
             let to = &mut to[(from - left) as usize..(end - left) as usize];
             if opaque && alpha >= 1.0 {
                 layer.copy(to, y, from, end);
+                continue;
+            }
+            if layer.piece.hole.is_some() {
+                // The host lies below everything, so it shines through as much as is taken away here.
+                scale_row(to, 255 - part(alpha));
                 continue;
             }
             let pixels = layer.pixels(y, from, end);
@@ -279,7 +285,7 @@ mod tests {
         let window = piece((6, 1), vec![WHITE, CLEAR, CLEAR, CLEAR, CLEAR, WHITE], (0, 0), 1.0, 0.0);
         let pieces = [
             block(6, [9, 9, 9, 255], (0, 0), 1.0, 0.0),
-            Piece::hole(1, 0, (4, 1), 0.0),
+            Piece::hole(1, 0, (4, 1), 1.0, 0.0),
             window,
             block(1, [7, 7, 7, 255], (2, 0), 1.0, 0.0),
         ];
@@ -288,5 +294,10 @@ mod tests {
         let mut row = vec![1; 24];
         stack.mix(&mut row, IRect::new(0, 0, 6, 1));
         assert_eq!(row.as_chunks::<4>().0, [WHITE, CLEAR, [7, 7, 7, 255], CLEAR, CLEAR, WHITE]);
+        // A picture that fades lets what is behind it stay as much as it goes.
+        let pieces = [block(2, [200, 100, 0, 255], (0, 0), 1.0, 0.0), Piece::hole(0, 0, (1, 2), 0.6, 0.0)];
+        let mut row = vec![1; 8];
+        Stack::new(&pieces, 2, 1).mix(&mut row, IRect::new(0, 0, 2, 1));
+        assert_eq!(row.as_chunks::<4>().0, [[80, 40, 0, 102], [200, 100, 0, 255]]);
     }
 }

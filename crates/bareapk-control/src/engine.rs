@@ -43,8 +43,6 @@ pub struct OwnPicture {
     pub width: f32,
     /// The part of the height.
     pub height: f32,
-    /// 1 for a picture that hides what is behind it.
-    pub opacity: f32,
 }
 
 /// What an engine needs from its surroundings.

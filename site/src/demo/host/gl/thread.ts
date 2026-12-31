@@ -45,10 +45,10 @@ export function glCalls(kit: Kit, post: Post): Record<string, Call> {
       return Atomics.wait(words, done, 0, PATIENCE) === "timed-out" ? 0 : 1;
     },
 
-    /** The place is in parts of the screen. An opacity below 0 hides the picture. */
-    gl_place: (context: number, left: number, top: number, width: number, height: number, opacity: number): void => {
+    /** The place is in parts of the screen. A picture without a size is hidden. */
+    gl_place: (context: number, left: number, top: number, width: number, height: number): void => {
       if (!kit.hasGl) return;
-      const place = opacity < 0 ? undefined : { left, top, width, height, opacity };
+      const place = width > 0 && height > 0 ? { left, top, width, height } : undefined;
       post({ type: "gl", message: { type: "place", context, place } });
     },
   };

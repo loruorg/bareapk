@@ -73,7 +73,6 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (te
     style.top = part(place.top);
     style.width = part(place.width);
     style.height = part(place.height);
-    style.opacity = String(place.opacity);
   };
 
   return {

@@ -134,7 +134,7 @@ impl Part {
         if let Content::Card(card) = &self.content
             && cards::is_hole(&card.frame)
         {
-            return Piece::hole(self.x, self.y, self.size, self.dim);
+            return Piece::hole(self.x, self.y, self.size, self.alpha, self.dim);
         }
         let mut picture = self.content.picture();
         if (picture.width, picture.height) != self.size {

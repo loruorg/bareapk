@@ -13,7 +13,7 @@ mod page {
     unsafe extern "C" {
         pub fn gl_send(context: u32, block: *mut u32, before: *mut u32) -> i32;
         pub fn gl_wait(block: *mut u32) -> i32;
-        pub fn gl_place(context: u32, left: f32, top: f32, width: f32, height: f32, opacity: f32);
+        pub fn gl_place(context: u32, left: f32, top: f32, width: f32, height: f32);
     }
 }
 
@@ -44,13 +44,14 @@ pub fn place(pictures: &[OwnPicture]) {
     if *shown == pictures {
         return;
     }
-    let put = |p: &OwnPicture, opacity: f32| {
+    let put = |context: u32, [left, top, width, height]: [f32; 4]| {
         // SAFETY: the page takes only numbers.
-        unsafe { page::gl_place(p.context, p.left, p.top, p.width, p.height, opacity) };
+        unsafe { page::gl_place(context, left, top, width, height) };
     };
-    // An opacity below 0 takes a picture away.
+    // A picture without a size goes away.
     let gone = shown.iter().filter(|old| pictures.iter().all(|p| p.context != old.context));
-    gone.for_each(|old| put(old, -1.0));
-    pictures.iter().filter(|p| !shown.contains(p)).for_each(|p| put(p, p.opacity));
+    gone.for_each(|old| put(old.context, [0.0; 4]));
+    let new = pictures.iter().filter(|p| !shown.contains(p));
+    new.for_each(|p| put(p.context, [p.left, p.top, p.width, p.height]));
     *shown = pictures.to_vec();
 }

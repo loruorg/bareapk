@@ -37,7 +37,6 @@ pub(super) fn tell(session: &Session, parts: &[Part], (width, height): (u32, u32
             top: part(p.y, height),
             width: part(p.size.0 as i32, width),
             height: part(p.size.1 as i32, height),
-            opacity: p.alpha,
         })
         .collect();
     session.host.place_own(&own);
