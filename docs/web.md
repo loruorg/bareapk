@@ -15,17 +15,19 @@ other pages from the app that have no script. For all other pages it uses a brow
 Firefox and Safari do not work for this.
 
 The browser has no window. It starts with the first page that needs it, which takes about half a second, and ends 10 seconds
-after the last such page is closed. It needs about 400 MB of memory while it runs.
+after the last such page is closed, or with the app. When `stop` returns, no process of it is left. It needs about 400 MB of
+memory while it runs.
 
 ## Your data
 
 BareAPK never opens your own browser profile. The pages of an app cannot see your logins, cookies or extensions. Their cookies and
-files are in the profile of the app, in the folder `web`. When you delete the profile, they are gone too. A snap may not use
-that folder, so with the Chromium snap of Ubuntu the files of pages are in `~/snap/chromium/common/bareapk`. BareAPK removes
-those of a deleted profile when the next app shows a page.
+files are in the profile of the app, in the folder `web`. When you delete the profile or the data of the app, they are gone
+too. A snap may not use that folder, so with the Chromium snap of Ubuntu the files of pages are in
+`~/snap/chromium/common/bareapk`. BareAPK removes those of a deleted profile when the next app shows a page.
 
 Pages use the network settings of the app. With `--proxy` they go through the proxy, and without a network they load nothing.
-An app without the `INTERNET` permission gets no page from the network.
+An app without the `INTERNET` permission gets no page from the network. The browser loads only what pages ask for: BareAPK
+turns off its own requests for updates, accounts and the time.
 
 ## Servers of an app
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, List, Mapping, Optional, Sequence, Type, TypeVar
@@ -151,3 +152,52 @@ class ShellResult(_Record):
 
     code: int
     output: str
+
+
+@dataclass(frozen=True)
+class AppPackage(_Record):
+    """What an APK file is."""
+
+    package: str
+    label: str
+    version_name: str
+    version_code: int
+    min_sdk: int
+    target_sdk: int
+    abis: Sequence[str] = ()
+    """Processors that its machine code is for. It is empty when the app has no machine code."""
+    permissions: Sequence[str] = ()
+    main_activity: Optional[str] = None
+    icon: Optional[bytes] = None
+    """A PNG file. It is None without ``icon_size``, and when the resources are not enough to draw it."""
+
+    @classmethod
+    def _read(cls, data: Mapping[str, Any]) -> AppPackage:
+        icon = data.get("icon")
+        return super()._read({**data, "icon": None if icon is None else base64.b64decode(icon)})
+
+
+@dataclass(frozen=True)
+class PlatformStatus(_Record):
+    """Whether apps can start."""
+
+    installed: bool
+    api: int
+    abis: Sequence[str] = ()
+    """Processor types whose libraries are there."""
+    reason: Optional[str] = None
+    """Why a setup is needed: ``missing``, ``incomplete``, ``outdated`` or ``missing_abi``."""
+    message: Optional[str] = None
+    """The same for people."""
+    download_size: Optional[int] = None
+    """Bytes that a setup downloads. It is None when Google's list could not be read."""
+    setup: Optional[Mapping[str, Any]] = None
+    """The last event of a setup that runs, or ``failed`` with the ``error`` of the last one."""
+
+
+@dataclass(frozen=True)
+class License(_Record):
+    """Google's license for the platform files."""
+
+    id: str
+    text: str

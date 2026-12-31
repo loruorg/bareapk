@@ -48,7 +48,8 @@ fn fields<'a>(all: impl Iterator<Item = &'a Argument>) -> String {
     text
 }
 
-fn method(action: &Action) -> String {
+/// A method of `App` or of `Runtime`. `receiver` is the one in Go, and `ask` is what sends the request.
+fn method(action: &Action, receiver: &str, ask: &str) -> String {
     let name = public(&action.name);
     let mut head = String::new();
     for argument in action.required() {
@@ -63,23 +64,31 @@ fn method(action: &Action) -> String {
         let _ = write!(body, "\"{}\": {}, ", argument.name, local(&argument.name));
     }
     body = body.trim_end_matches(", ").to_owned() + "}\n";
-    let options = if has_options { "options" } else { "nil" };
+    let mut options = if has_options { "options" } else { "nil" }.to_owned();
+    if action.has_events {
+        head += ", onEvent func(SetupEvent)";
+        options += ", onEvent";
+    } else if ask == "r.call" {
+        options += ", nil";
+    }
     let _ = match action.output {
         Output::Nothing => {
-            writeln!(body, "\treturn app.act(ctx, \"{}\", arguments, {options}, nil)", action.name)
+            writeln!(body, "\treturn {ask}(ctx, \"{}\", arguments, {options}, nil)", action.name)
         }
         _ => write!(
             body,
-            "\tvar result {}\n\terr := app.act(ctx, \"{}\", arguments, {options}, &result)\n\treturn result{}, err\n",
+            "\tvar result {}\n\terr := {ask}(ctx, \"{}\", arguments, {options}, &result)\n\treturn result{}, err\n",
             match action.output {
                 Output::Png => "picture",
                 Output::Clipboard => "clipboard",
+                Output::Flag(_) => "flag",
                 other => output(other),
             },
             action.name,
             match action.output {
                 Output::Png => ".PNG",
                 Output::Clipboard => ".Text",
+                Output::Flag(_) => ".is()",
                 _ => "",
             }
         ),
@@ -89,7 +98,7 @@ fn method(action: &Action) -> String {
         other => format!("({}, error)", output(other)),
     };
     format!(
-        "\n// {name}: {}\nfunc (app *App) {name}(ctx context.Context{head}) {result} {{\n{body}}}\n",
+        "\n// {name}: {}\nfunc ({receiver}) {name}(ctx context.Context{head}) {result} {{\n{body}}}\n",
         action.help
     )
 }
@@ -111,6 +120,10 @@ fn output(output: Output) -> &'static str {
         Output::LogLines => "[]LogLine",
         Output::Clipboard => "string",
         Output::Shell => "ShellResult",
+        Output::Package => "AppPackage",
+        Output::Platform => "PlatformStatus",
+        Output::License => "License",
+        Output::Flag(_) => "bool",
     }
 }
 
@@ -123,18 +136,22 @@ pub fn generate(api: &Api) -> String {
         "\n// StartOptions says what to start, and how.\ntype StartOptions struct {{\n{}}}\n",
         fields(api.start.iter())
     );
-    for action in &api.actions {
+    let of_app = api.actions.iter().map(|action| ("App", action));
+    for (class, action) in of_app.chain(api.methods.iter().map(|action| ("Runtime", action))) {
         if action.optional().next().is_some() {
             let name = public(&action.name);
             let fields = fields(action.optional());
             let _ = write!(
                 text,
-                "\n// {name}Options are the optional arguments of [App.{name}].\ntype {name}Options struct {{\n{fields}}}\n"
+                "\n// {name}Options are the optional arguments of [{class}.{name}].\ntype {name}Options struct {{\n{fields}}}\n"
             );
         }
     }
     for action in &api.actions {
-        text += &method(action);
+        text += &method(action, "app *App", "app.act");
+    }
+    for action in &api.methods {
+        text += &method(action, "r *Runtime", "r.call");
     }
     text
 }

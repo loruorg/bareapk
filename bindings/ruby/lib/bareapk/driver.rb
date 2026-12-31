@@ -31,17 +31,21 @@ module BareAPK
       @lock.synchronize { @events[app] ||= Queue.new }
     end
 
+    # The block gets the events of a request that takes long.
     def ask(method, params)
-      answer = Queue.new
+      messages = Queue.new
       @lock.synchronize do
         raise Error.new("ended", "the bareapk program has ended") if @closed
 
         @last += 1
-        @waiting[@last] = answer
+        @waiting[@last] = messages
         @pipe.puts(JSON.generate(id: @last, method: method, params: params))
         @pipe.flush
       end
-      message = answer.pop
+      # The block runs here and not in the thread that reads, so it can use the runtime.
+      while (message = messages.pop)[:event]
+        yield message[:event] if block_given?
+      end
       raise Error.new(message[:error][:kind], message[:error][:message]) if message[:error]
 
       message[:result]
@@ -58,8 +62,10 @@ module BareAPK
     def read
       while (line = @pipe.gets)
         message = JSON.parse(line, symbolize_names: true)
-        if message[:event]
+        if message[:app]
           events(message[:app]) << message[:event]
+        elsif message[:request]
+          @lock.synchronize { @waiting[message[:request]] }&.push(message)
         else
           @lock.synchronize { @waiting.delete(message[:id]) }&.push(message)
         end
@@ -67,7 +73,7 @@ module BareAPK
       @lock.synchronize do
         @closed = true
         ended = { error: { kind: "ended", message: "the bareapk program has ended" } }
-        @waiting.each_value { |answer| answer << ended }
+        @waiting.each_value { |messages| messages << ended }
         @events.each_value { |events| events << nil }
       end
     end

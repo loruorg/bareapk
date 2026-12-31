@@ -18,7 +18,7 @@ This file fixes the decisions that more than one crate depends on. Change it in 
 | guest | code of the app or of the platform image |
 | image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
 | session | one running app: APK, data folder, device settings. One session is one host process |
-| profile | the data folder of a session. Two sessions of one app with two profiles do not see each other |
+| profile | the data folder of a session, which locks it while it runs. Two sessions of one app with two profiles do not see each other |
 
 ## Requirements that shape the design
 
@@ -452,6 +452,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
+- Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.
+  `Host::end` asks it to close, and after 2 seconds it kills the group of its processes, on Windows their job. A session that is
+  killed cannot do that. Then the controller does it with the number in `web/browser.pid` (`browser/process.rs`).
+- The browser must ask nobody by itself. Arguments that turn off updates and accounts are not enough, so the addresses for
+  both lead to a closed port. The test `a_browser_asks_nobody_by_itself` has a proxy that hears everything.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
@@ -609,8 +614,9 @@ built-in app, and `cargo xtask window` with an APK. On Linux they start servers 
 session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
 there is no port, no path and no permission to manage, and a session ends when its controller ends. Only `adb` needs a
 port. The session opens it when the options ask for one, on 127.0.0.1, for the `adb` keys of the current user. Screens
-travel through a memory-mapped file with a sequence counter. The session puts its layers together and writes pixels only
-while somebody looks.
+travel through mapped memory with a sequence counter. On Linux it belongs to no file of a disk, because a write to such a file
+waits while the disk is busy, and the app would stand still meanwhile. The session puts its layers together and writes pixels
+only while somebody looks.
 
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language

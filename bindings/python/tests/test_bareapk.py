@@ -1,3 +1,5 @@
+from typing import Any, Mapping
+
 import pytest
 
 from bareapk import App, BareApkError, Runtime
@@ -40,3 +42,28 @@ def test_events_and_errors(app: App) -> None:
 def test_many_apps(runtime: Runtime, apk: str) -> None:
     apps = [runtime.start(apk) for _ in range(5)]
     assert len({app.id for app in apps}) == 5
+
+
+def test_what_needs_no_app(runtime: Runtime, apk: str) -> None:
+    status = runtime.platform(abi="x86_64")
+    assert (status.installed, status.reason, status.abis) == (False, "missing", [])
+    assert runtime.cancel_setup() is False
+    assert runtime.forget("/no/such.apk") is False
+    for call in (lambda: runtime.inspect(apk, icon_size=48), lambda: runtime.setup(False)):
+        with pytest.raises(BareApkError) as error:
+            call()
+        assert error.value.kind == "invalid_request"
+
+
+def test_events_of_a_setup(runtime_with_platform: Runtime) -> None:
+    runtime = runtime_with_platform
+    kinds = []
+
+    def note(event: Mapping[str, Any]) -> None:
+        kinds.append(event["event"])
+        # The callback can use the runtime.
+        assert runtime.platform().installed
+
+    status = runtime.setup(True, on_event=note)
+    assert kinds == ["prepare", "finished"]
+    assert (status.installed, status.api, status.download_size, status.setup) == (True, 34, 0, None)
