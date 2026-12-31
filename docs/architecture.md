@@ -622,7 +622,10 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   program of the app starts them.
 - `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
   what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
-  that goes on for more than 10 seconds without a program is ended. The log names it.
+  of the app that goes on for more than 10 seconds without a program is ended. The log names it.
+- A program with one thread, such as a shell, keeps what is in its memory at `fork`, and gets it back afterwards
+  (`fork/memory.rs`). So its children can work for up to 10 minutes without a program of their own. The parent waits
+  meanwhile, so a pipe takes up to 64 MB from such a child without a reader.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
