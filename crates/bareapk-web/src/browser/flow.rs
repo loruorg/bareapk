@@ -105,6 +105,11 @@ impl Flow {
         }
     }
 
+    /// Somebody asks for a picture now, whatever is wanted. Another one comes by itself with the answer.
+    pub fn asks(&mut self, now: Instant) {
+        self.asked = Some(now);
+    }
+
     /// Whether a picture is wanted that nobody has asked for yet.
     pub fn is_awaited(&self) -> bool {
         self.wish.is_some()
