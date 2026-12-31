@@ -48,6 +48,8 @@ struct Slot {
     config: Option<Config>,
     /// What the app has asked for.
     client_version: i32,
+    /// What the app wants to hear when the card starts again.
+    reset: i32,
     shared: Arc<Shared>,
     state: Mutex<State>,
 }
@@ -190,6 +192,7 @@ impl Egl {
         self.check(display)?;
         let config = if config == 0 { None } else { Some(config::find(config).ok_or(egl::BAD_CONFIG)?) };
         let (mut major, mut minor, mut debug) = (1, 0, false);
+        let (mut robust, mut reset) = (false, egl::NO_RESET_NOTIFICATION);
         for (what, value) in attributes {
             match *what {
                 egl::CONTEXT_MAJOR_VERSION => major = *value,
@@ -197,13 +200,19 @@ impl Egl {
                 egl::CONTEXT_OPENGL_DEBUG => debug = *value != 0,
                 // The lowest bit means the same.
                 egl::CONTEXT_FLAGS_KHR => debug |= value & 1 != 0,
+                egl::CONTEXT_OPENGL_ROBUST_ACCESS | egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT => {
+                    robust = *value != 0;
+                }
+                egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
+                | egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT => {
+                    if !matches!(*value, egl::NO_RESET_NOTIFICATION | egl::LOSE_CONTEXT_ON_RESET) {
+                        return Err(egl::BAD_ATTRIBUTE);
+                    }
+                    reset = *value;
+                }
                 egl::CONTEXT_PRIORITY_LEVEL_IMG
                 | egl::CONTEXT_OPENGL_NO_ERROR_KHR
                 | egl::CONTEXT_OPENGL_FORWARD_COMPATIBLE
-                | egl::CONTEXT_OPENGL_ROBUST_ACCESS
-                | egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT
-                | egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
-                | egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT
                 | egl::PROTECTED_CONTENT_EXT => {}
                 _ => return Err(egl::BAD_ATTRIBUTE),
             }
@@ -218,13 +227,19 @@ impl Egl {
         let shared = if share == 0 {
             Arc::default()
         } else {
-            self.contexts.lock().get(&share).ok_or(egl::BAD_CONTEXT)?.shared.clone()
+            let contexts = self.contexts.lock();
+            let other = contexts.get(&share).ok_or(egl::BAD_CONTEXT)?;
+            if other.reset != reset {
+                return Err(egl::BAD_MATCH);
+            }
+            other.shared.clone()
         };
         let mut context = Context::new(self.device()?, shared.clone(), version);
         context.images = self.images.clone();
         context.write_messages(debug);
+        (context.robust, context.tells_reset) = (robust, reset == egl::LOSE_CONTEXT_ON_RESET);
         let state = State { idle: Some(Box::new(context)), destroyed: false };
-        let slot = Slot { config, client_version: major, shared, state: Mutex::new(state) };
+        let slot = Slot { config, client_version: major, reset, shared, state: Mutex::new(state) };
         let name = self.next();
         self.contexts.lock().insert(name, Arc::new(slot));
         Ok(name)
@@ -292,13 +307,14 @@ impl Egl {
         self.check(display)?;
         let config = config::find(config).ok_or(egl::BAD_CONFIG)?;
         let (mut width, mut height) = (0, 0);
+        let mut texture = [egl::NO_TEXTURE; 2];
         for (what, value) in attributes {
             match *what {
                 egl::WIDTH => width = *value,
                 egl::HEIGHT => height = *value,
+                egl::TEXTURE_FORMAT => texture[0] = *value,
+                egl::TEXTURE_TARGET => texture[1] = *value,
                 egl::LARGEST_PBUFFER
-                | egl::TEXTURE_FORMAT
-                | egl::TEXTURE_TARGET
                 | egl::MIPMAP_TEXTURE
                 | egl::GL_COLORSPACE_KHR
                 | egl::PROTECTED_CONTENT_EXT => {}
@@ -307,6 +323,10 @@ impl Egl {
         }
         if width < 0 || height < 0 {
             return Err(egl::BAD_PARAMETER);
+        }
+        // No configuration can be the picture of a texture.
+        if texture != [egl::NO_TEXTURE; 2] {
+            return Err(egl::BAD_MATCH);
         }
         let size = (width as u32, height as u32);
         let surface = Surface::new(config, surface::Place::Memory, size, self.device()?);
@@ -329,11 +349,29 @@ impl Egl {
         self.surfaces.lock().get(&surface).cloned().ok_or(egl::BAD_SURFACE)
     }
 
-    pub fn query_surface(&self, display: u64, surface: u64, what: i32) -> Done<i32> {
+    /// Whether the display, the configuration and the surface exist. None for those that a function does not have.
+    pub fn check_all(&self, display: u64, config: Option<i32>, surface: Option<u64>) -> Done<()> {
+        self.check(display)?;
+        config.map_or(Ok(()), |c| config::find(c).map(drop).ok_or(egl::BAD_CONFIG))?;
+        surface.map_or(Ok(()), |s| self.surface(s).map(drop))
+    }
+
+    /// None for what only a surface in memory has, when this is a window. Then the app keeps the number that it had.
+    pub fn query_surface(&self, display: u64, surface: u64, what: i32) -> Done<Option<i32>> {
         self.check(display)?;
         let s = self.surface(surface)?;
         let (width, height) = s.size();
-        Ok(match what {
+        let of_memory = [
+            egl::LARGEST_PBUFFER,
+            egl::MIPMAP_TEXTURE,
+            egl::MIPMAP_LEVEL,
+            egl::TEXTURE_FORMAT,
+            egl::TEXTURE_TARGET,
+        ];
+        if matches!(s.place, surface::Place::Window(_)) && of_memory.contains(&what) {
+            return Ok(None);
+        }
+        Ok(Some(match what {
             egl::WIDTH => width as i32,
             egl::HEIGHT => height as i32,
             egl::CONFIG_ID => s.config.id,
@@ -349,12 +387,14 @@ impl Egl {
                     egl::BUFFER_DESTROYED
                 }
             }
-            // The content of a new picture is not known.
-            egl::BUFFER_AGE_KHR => 0,
+            egl::VG_COLORSPACE => egl::VG_COLORSPACE_SRGB,
+            egl::VG_ALPHA_FORMAT => egl::VG_ALPHA_FORMAT_NONPRE,
+            // Without the old picture, the content of a new one is not known.
+            egl::BUFFER_AGE_KHR => s.repeats_front().into(),
             egl::GL_COLORSPACE_KHR => egl::GL_COLORSPACE_LINEAR_KHR,
             egl::TIMESTAMPS_ANDROID | egl::PROTECTED_CONTENT_EXT => 0,
             _ => return Err(egl::BAD_ATTRIBUTE),
-        })
+        }))
     }
 
     pub fn surface_attribute(&self, display: u64, surface: u64, what: i32, value: i32) -> Done<()> {
@@ -388,6 +428,7 @@ impl Egl {
 const NEWEST: u32 = 32;
 
 const EXTENSIONS: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL_KHR_gl_texture_2D_image \
+    EGL_KHR_gl_texture_cubemap_image \
     EGL_KHR_gl_renderbuffer_image EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_KHR_create_context \
     EGL_KHR_config_attribs EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
     EGL_KHR_swap_buffers_with_damage EGL_KHR_get_all_proc_addresses EGL_EXT_create_context_robustness \

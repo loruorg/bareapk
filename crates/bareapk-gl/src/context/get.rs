@@ -11,6 +11,9 @@ use crate::gl;
 use crate::limits;
 use crate::pixels::format;
 
+const LOSE_CONTEXT_ON_RESET: u32 = 0x8252;
+const CONTEXT_ROBUST_ACCESS: u32 = 0x90f3;
+
 /// Values of a setting, with the type that they have here.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Values {
@@ -418,7 +421,10 @@ impl Context {
             gl::FRAGMENT_INTERPOLATION_OFFSET_BITS => one(4),
             gl::MULTISAMPLE_LINE_WIDTH_RANGE => Ok(Values::Float(vec![1.0, limits::LINE_WIDTH])),
             gl::MULTISAMPLE_LINE_WIDTH_GRANULARITY => Ok(Values::Float(vec![1.0])),
-            gl::RESET_NOTIFICATION_STRATEGY => one(gl::NO_RESET_NOTIFICATION),
+            gl::RESET_NOTIFICATION_STRATEGY => {
+                one(if self.tells_reset { LOSE_CONTEXT_ON_RESET } else { gl::NO_RESET_NOTIFICATION })
+            }
+            CONTEXT_ROBUST_ACCESS => Ok(Values::Bool(vec![self.robust])),
             gl::PRIMITIVE_BOUNDING_BOX => Ok(Values::Float(self.state.bounding_box.to_vec())),
             _ => return Ok(None),
         }?))

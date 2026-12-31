@@ -94,9 +94,17 @@ impl Shared {
     }
 }
 
+/// A picture that several contexts and textures have.
+#[derive(Clone)]
+pub struct Image {
+    pub picture: Arc<dyn device::Texture>,
+    /// The format that the app knows. None for a picture from outside, which has all four components.
+    pub internal: Option<crate::pixels::format::Internal>,
+}
+
 /// Pictures that `eglCreateImage` gave names to.
 #[derive(Default)]
-pub struct Images(pub Mutex<std::collections::HashMap<u64, Arc<dyn device::Texture>>>);
+pub struct Images(pub Mutex<std::collections::HashMap<u64, Image>>);
 
 /// What a context draws into when no framebuffer object is bound: the surface of a window, or memory.
 pub trait DefaultFramebuffer: Send + Sync {
@@ -124,6 +132,10 @@ pub struct Context {
     pub(crate) es1: Option<Box<crate::es1::Fixed>>,
     /// Pictures from outside.
     pub images: Arc<Images>,
+    /// Reads and writes outside of a buffer have no effect outside. They never have, but the app can ask for its wish.
+    pub robust: bool,
+    /// The app wants to know when the card has started again.
+    pub tells_reset: bool,
     pub(crate) messages: debug::Messages,
     /// Texts about calls that went wrong, for the log.
     notes: Vec<String>,
@@ -147,6 +159,8 @@ impl Context {
             strings: strings::Strings::default(),
             es1: (version < 20).then(Box::default),
             images: Arc::default(),
+            robust: false,
+            tells_reset: false,
             messages: debug::Messages::default(),
             notes: Vec::new(),
         }

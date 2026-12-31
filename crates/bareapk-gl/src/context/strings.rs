@@ -65,6 +65,7 @@ const EXTENSIONS: &[&str] = &[
     "GL_EXT_map_buffer_range",
     "GL_EXT_occlusion_query_boolean",
     "GL_EXT_read_format_bgra",
+    "GL_EXT_robustness",
     "GL_EXT_sRGB",
     "GL_EXT_shader_texture_lod",
     "GL_EXT_shadow_samplers",

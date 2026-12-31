@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::texture::{Content, Texture};
-use super::{Context, sampler::Sampling};
+use super::{Context, Image, sampler::Sampling};
 use crate::device::{self, Channel, Description, Device, Kind, Region, Sampled, SamplerState};
 use crate::glsl::lower::BUFFER_TEXTURE_WIDTH;
 use crate::glsl::types::{Dim, Sampler};
@@ -320,14 +320,35 @@ impl Context {
         }
     }
 
-    /// The picture of a texture with one level, for `eglCreateImage`.
-    pub fn picture_of_texture(&mut self, name: u32) -> Option<Arc<dyn device::Texture>> {
+    /// The picture of a texture, or of one side of a cube, for `eglCreateImage`.
+    pub fn image_of_texture(&mut self, name: u32, side: Option<u32>) -> Option<Image> {
         let texture = self.shared.textures.lock().get(name)?;
-        (texture.shape().kind == Kind::D2).then(|| self.prepare(&texture)).flatten()
+        let kind = if side.is_some() { Kind::Cube } else { Kind::D2 };
+        if texture.shape().kind != kind {
+            return None;
+        }
+        let picture = self.prepare(&texture)?;
+        let own = texture.content.lock();
+        let internal = Some(own.level(side.unwrap_or(0) as usize, 0)?.internal);
+        let Some(side) = side else { return Some(Image { picture, internal }) };
+        // No back end shows one side of a cube as a picture of its own, so this is a copy.
+        let cube = picture.description();
+        let description =
+            Description { kind: Kind::D2, depth: 1, levels: 1, target: true, ..cube.clone() };
+        let (size, copy) = ([cube.width, cube.height, 1], self.device.texture(description).ok()?);
+        let region = |layer| Region { level: 0, at: [0, 0, layer], size };
+        copy.copy(region(0), &picture, region(side));
+        Some(Image { picture: copy, internal })
     }
 
-    pub fn picture_of_renderbuffer(&mut self, name: u32) -> Option<Arc<dyn device::Texture>> {
-        self.shared.renderbuffers.lock().get(name)?.store()
+    pub fn image_of_renderbuffer(&mut self, name: u32) -> Option<Image> {
+        let object = self.shared.renderbuffers.lock().get(name)?;
+        let own = object.0.lock();
+        own.as_ref().map(|s| Image { picture: s.store.clone(), internal: Some(s.internal) })
+    }
+
+    fn image(&self, name: u64) -> crate::api::Gl<Image> {
+        self.images.0.lock().get(&name).cloned().ok_or(crate::api::Stop::Error(crate::gl::INVALID_VALUE))
     }
 
     /// `glEGLImageTargetTexture2DOES`
@@ -335,9 +356,35 @@ impl Context {
         if !matches!(target, crate::gl::TEXTURE_2D | crate::gl::TEXTURE_EXTERNAL_OES) {
             return super::fail(crate::gl::INVALID_ENUM);
         }
-        let picture = self.images.0.lock().get(&image).cloned();
-        let Some(picture) = picture else { return super::fail(crate::gl::INVALID_VALUE) };
-        self.set_external(target, Some(picture));
+        let image = self.image(image)?;
+        self.set_external(target, Some(image));
+        Ok(())
+    }
+
+    /// `glEGLImageTargetRenderbufferStorageOES`
+    pub(crate) fn image_target_renderbuffer(&mut self, target: u32, image: u64) -> crate::api::Gl<()> {
+        if target != crate::gl::RENDERBUFFER {
+            return super::fail(crate::gl::INVALID_ENUM);
+        }
+        let Image { picture, internal } = self.image(image)?;
+        let Some(object) = self.framebuffers.renderbuffer.object.clone() else {
+            return super::fail(crate::gl::INVALID_OPERATION);
+        };
+        let d = picture.description();
+        let internal = internal.or_else(|| crate::pixels::format::find(crate::gl::RGBA8));
+        let Some(internal) = internal.filter(|i| i.renderable && d.target) else {
+            return super::fail(crate::gl::INVALID_OPERATION);
+        };
+        let (width, height, samples) = (d.width, d.height, d.samples);
+        let revision = device::next_target_number();
+        *object.0.lock() = Some(super::framebuffer::Stored {
+            internal,
+            width,
+            height,
+            samples,
+            store: picture,
+            revision,
+        });
         Ok(())
     }
 
@@ -354,26 +401,28 @@ impl Context {
         picture: Option<Arc<dyn device::Texture>>,
     ) -> crate::api::Gl<()> {
         self.bind_texture(crate::gl::TEXTURE_EXTERNAL_OES, name)?;
-        self.set_external(crate::gl::TEXTURE_EXTERNAL_OES, picture);
+        let image = picture.map(|picture| Image { picture, internal: None });
+        self.set_external(crate::gl::TEXTURE_EXTERNAL_OES, image);
         Ok(())
     }
 
     /// Puts a picture from outside behind a texture: a frame of a video, or an image of EGL.
-    pub fn set_external(&mut self, target: u32, picture: Option<Arc<dyn device::Texture>>) -> bool {
+    pub fn set_external(&mut self, target: u32, image: Option<Image>) -> bool {
         let Ok(texture) = self.texture_at(target) else { return false };
         let mut own = texture.content.lock();
         own.revision += 1;
-        if let (false, Some(p)) = (texture.shape().external, &picture) {
+        if let (false, Some(image)) = (texture.shape().external, &image) {
             // The texture has the size of the picture from now on.
-            let d = p.description();
-            let Some(internal) = crate::pixels::format::find(crate::gl::RGBA8) else { return false };
+            let d = image.picture.description();
+            let internal = image.internal.or_else(|| crate::pixels::format::find(crate::gl::RGBA8));
+            let Some(internal) = internal else { return false };
             let internal = Internal { format: d.format, ..internal };
             let level =
                 super::texture::Level { internal, size: [d.width, d.height, 1], samples: 1, data: None };
             own.levels = Default::default();
             own.levels[0] = vec![Some(level)];
         }
-        own.store = picture;
+        own.store = image.map(|i| i.picture);
         true
     }
 }

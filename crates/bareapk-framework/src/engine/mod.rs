@@ -157,6 +157,7 @@ impl Runtime {
             process.end();
         }
         guest::end(&self.vm);
+        bareapk_gl::auto::finish_opening(FAREWELL);
         self.vm.os().end();
     }
 
