@@ -437,6 +437,9 @@ same result, and tests compare them with single instructions and random programs
 
 - A block runs in the interpreter first. After 20 runs it is translated together with the blocks that it jumps to. All
   threads share the translations.
+- On x86-64 hosts, eight registers of the guest stay in the same registers of the host everywhere, and the code behind a
+  call belongs to the piece of code with the call. A call of the guest is a call of the host too, so the processor can
+  predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
 - On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `app/code` of the profile. The

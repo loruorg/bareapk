@@ -8,9 +8,10 @@ use bareapk_os::fault::Context;
 
 use super::super::code::{Options, Translation};
 use super::super::cpu::{Cpu, FPSR_MASK};
+use super::super::notes::Reader;
 use super::super::region::Region;
 use super::asm::{STACK, frame, jump, slot, store};
-use super::emit::Place;
+use super::emit::borrowed_of;
 
 /// Kinds of translations of the same code.
 pub const KINDS: usize = 1;
@@ -21,7 +22,8 @@ pub fn kind(_: &Cpu) -> usize {
 
 /// What a fault in a region needs to know.
 pub struct Recovery {
-    pub places: Vec<Place>,
+    /// See [`notes`](super::super::notes). The second number of a place has the borrowed registers.
+    pub notes: Box<[u8]>,
 }
 
 /// Things at the start of each piece of code memory.
@@ -163,13 +165,11 @@ pub fn enter(cpu: &mut Cpu, entry: u64, _way_in: u64) -> u32 {
 /// Copied code calls no functions, so there is nothing to do.
 pub fn fault_in_helper(_: &mut Cpu) {}
 
-/// Puts the registers of the guest back into the state after a fault at `at` in the code of a region.
-pub fn recover(context: &mut Context<'_>, i: &Recovery, region: &Region, at: u32, cpu: &mut Cpu) -> bool {
-    let known = i.places.partition_point(|p| p.at <= at);
-    let Some(&Place { index, borrowed, .. }) = known.checked_sub(1).and_then(|k| i.places.get(k)) else {
-        return false;
-    };
-    cpu.pc = region.pcs[index as usize];
+/// Puts the registers of the guest back into the state after a fault at `at` in the code of the region that begins at `entry`.
+pub fn recover(context: &mut Context<'_>, notes: &[u8], entry: u64, at: u32, cpu: &mut Cpu) -> bool {
+    let Some(place) = Reader(notes).find(entry, at) else { return false };
+    let borrowed = borrowed_of(place.set);
+    cpu.pc = place.pc;
     let frame = context.register(31);
     // SAFETY: the stack pointer of the host points at the frame while copied code runs.
     let field = |offset: u32| unsafe { ((frame + offset as u64) as usize as *const u64).read() };

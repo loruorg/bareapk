@@ -14,6 +14,8 @@ pub mod engine;
 mod files;
 pub mod inst;
 pub mod interp;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod notes;
 pub mod ops;
 pub mod region;
 pub mod uses;
