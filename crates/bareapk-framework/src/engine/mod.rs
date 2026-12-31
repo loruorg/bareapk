@@ -395,6 +395,8 @@ impl Runtime {
 
 /// What the memory of this process is used for.
 fn memory(vm: &Vm) -> MemoryReport {
+    // The parts take a while on a busy computer. Those of a runtime that falls asleep meanwhile are from before its sleep.
+    let asleep = vm.is_packed();
     let screen = screen::of(vm);
     let count =
         |f: fn(&crate::quiet::Quiet) -> &AtomicU32| screen.quiet.get().map_or(0, |q| f(q).load(Relaxed));
@@ -413,7 +415,7 @@ fn memory(vm: &Vm) -> MemoryReport {
         heap_gaps: heap.gaps as u64,
         heap_free: heap.free as u64,
         rests: count(|q| &q.rests),
-        asleep: vm.is_packed(),
+        asleep,
         releases: count(|q| &q.releases),
         sites: bareapk_mem::sites().into_iter().map(site).collect(),
     }
