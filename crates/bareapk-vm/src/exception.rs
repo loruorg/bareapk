@@ -103,7 +103,7 @@ impl Env {
     }
 
     /// An exception without a call of its constructor, for the time when even the reserve of the stack is used up.
-    fn bare_exception(&self, class: &str, message: &str) -> Result<Ref, Error> {
+    pub(crate) fn bare_exception(&self, class: &str, message: &str) -> Result<Ref, Error> {
         let e = self.alloc_object(self.find_class_static(class)?)?;
         self.set_field(e, "detailMessage", self.new_string(message)?)?;
         self.set_field(e, "cause", e)?;

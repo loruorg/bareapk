@@ -46,7 +46,10 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("getDeclaringClass", "()Ljava/lang/Class;", |env: &Env, this: Ref| {
             let class = env.class_static(this);
-            // A class inside of a method has an enclosing method, and no declaring class.
+            // A class inside of a method has an enclosing method, and no declaring class. One without a name has none either.
+            if is_anonymous(class) {
+                return Ok(None);
+            }
             type_value(env, class, b"Ldalvik/annotation/EnclosingClass;", "value")
         })
         .method("getEnclosingClass", "()Ljava/lang/Class;", |env: &Env, this: Ref| {
@@ -83,12 +86,7 @@ pub(super) fn register(reg: &mut Registry) {
                 _ => Ok(Ref::NULL),
             }
         })
-        .method("isAnonymousClass", "()Z", |env: &Env, this: Ref| {
-            matches!(
-                system_value(env.class_static(this), b"Ldalvik/annotation/InnerClass;", "name"),
-                Some(DexValue::Null)
-            )
-        })
+        .method("isAnonymousClass", "()Z", |env: &Env, this: Ref| is_anonymous(env.class_static(this)))
         .method("isRecord0", "()Z", |env: &Env, this: Ref| {
             find(
                 class_set(env.class_static(this)),
@@ -190,6 +188,10 @@ pub(super) fn register(reg: &mut Registry) {
             let f = env.field_of_object(this);
             signature(env, env.keep_class(f.class()), field_set(f))
         });
+}
+
+fn is_anonymous(class: &'static Class) -> bool {
+    matches!(system_value(class, b"Ldalvik/annotation/InnerClass;", "name"), Some(DexValue::Null))
 }
 
 fn dex(class: &Class) -> Option<&'static Dex<'static>> {
@@ -353,10 +355,18 @@ fn parameters(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let (Some(DexValue::Array(names)), Some(DexValue::Array(flags))) =
         (element(d, &a.value, "names"), element(d, &a.value, "accessFlags"))
     else {
-        return Ok(Ref::NULL);
+        let text = format!("Missing parameter metadata for names or access flags for {}", m.full_name());
+        return Err(env.throw_argument(&text));
     };
-    if names.len() != flags.len() || names.len() != m.letters().len() - 1 {
-        return Ok(Ref::NULL);
+    // Java code compares their number with that of the parameters.
+    if names.len() != flags.len() {
+        let text = format!(
+            "Inconsistent parameter metadata for {}. names length: {}, access flags length: {}",
+            m.full_name(),
+            names.len(),
+            flags.len()
+        );
+        return Err(env.throw_argument(&text));
     }
     let parameter = env.find_class_static("java/lang/reflect/Parameter")?;
     let list = env.ref_vec();

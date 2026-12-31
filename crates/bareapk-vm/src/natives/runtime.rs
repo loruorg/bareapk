@@ -12,25 +12,39 @@ use crate::mem::collect::Extent;
 use crate::object::{Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown, Vm};
 
+/// A class of the platform for a loader without a parent, which has nobody else to ask for it.
+fn of_platform(env: &Env, loader: Ref, descriptor: &[u8]) -> Result<Option<&'static Class>, Thrown> {
+    if loader.is_null() {
+        return Ok(None);
+    }
+    let has_files =
+        || Ok(env.is_instance(loader, env.find_class_static("dalvik/system/BaseDexClassLoader")?));
+    if !env.field::<Ref>(loader, "parent")?.is_null() || !has_files()? {
+        return Ok(None);
+    }
+    // After an error the loader looks into its own files, and the caller hears of what they have.
+    Ok(env.load(env.vm().boot_loader(), descriptor).unwrap_or_else(|thrown| {
+        env.catch(thrown);
+        None
+    }))
+}
+
 pub(super) fn register(reg: &mut Registry) {
     vm_runtime(reg);
     vm_debug(reg);
     dex_files(reg);
-    reg.class("java/lang/VMClassLoader")
-        .method(
-            "findLoadedClass",
-            "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;",
-            |env: &Env, loader: Ref, name: String| {
-                let known = env.loader_of_object(loader)?.known(&descriptor_of(&name.replace('.', "/")));
-                Ok(known.map(Class::object))
-            },
-        )
-        .method("getBootClassPathEntries", "()[Ljava/lang/String;", |env: &Env| {
-            // Java code opens these for resources. The image has those of all JARs in one file.
-            const RESOURCES: &str = "/system/framework/resources.jar";
-            let there = env.vm().os().stat(RESOURCES).is_ok();
-            env.new_string_array(if there { &[RESOURCES] } else { &[][..] })
-        });
+    reg.class("java/lang/VMClassLoader").method(
+        "findLoadedClass",
+        "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;",
+        |env: &Env, loader: Ref, name: String| {
+            let descriptor = descriptor_of(&name.replace('.', "/"));
+            let class = match env.loader_of_object(loader)?.known(&descriptor) {
+                None => of_platform(env, loader, &descriptor)?,
+                known => known,
+            };
+            Ok(class.map(Class::object))
+        },
+    );
     reg.class("sun/misc/Version")
         .method("getJdkVersionInfo", "()V", |env: &Env| {
             for name in [
@@ -216,10 +230,18 @@ fn vm_debug(reg: &mut Registry) {
             },
         )
         .method("getRuntimeStatInternal", "(I)Ljava/lang/String;", |env: &Env, id: i32| {
-            runtime_stats(env).get(id as usize).cloned()
+            runtime_stats(env).get(id as usize).cloned().flatten()
         })
         .method("getRuntimeStatsInternal", "()[Ljava/lang/String;", |env: &Env| {
-            env.new_string_array(&runtime_stats(env))
+            let stats = runtime_stats(env);
+            let out = env.new_object_array(env.vm().known().string, stats.len())?;
+            for (n, value) in stats.iter().enumerate() {
+                if let Some(value) = value {
+                    let text = env.new_string(value)?;
+                    env.elements::<Ref>(out)?.set(n, text);
+                }
+            }
+            Ok::<_, Thrown>(out)
         })
         .method("threadCpuTimeNanos", "()J", |env: &Env| {
             env.vm().os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or(-1)
@@ -241,13 +263,31 @@ fn dump_heap(env: &Env, path: String, fd: i32) -> Result<(), Thrown> {
     closed.map_err(|e| failed(e.message().to_string()))
 }
 
-/// In the order of the numbers that `VMDebug` has for them.
-fn runtime_stats(env: &Env) -> Vec<String> {
+/// In the order of the numbers that `VMDebug` has for them. Null for what nobody counts here.
+fn runtime_stats(env: &Env) -> [Option<String>; 11] {
     let s = env.vm().gc_stats();
-    let live = env.vm().heap().used();
-    [s.count, s.paused_us / 1000, live as u64, 0, s.count, s.paused_us / 1000, 0, 0]
-        .map(|v| v.to_string())
-        .to_vec()
+    let heap = env.vm().heap();
+    let (allocated, live) = (heap.handed_out(), heap.used() as u64);
+    let number = |v: u64| Some(v.to_string());
+    let (count, time) = (number(s.count), number(s.paused_us / 1000));
+    [
+        count.clone(),
+        time.clone(),
+        number(allocated),
+        number(allocated.saturating_sub(live)),
+        // Each one makes the app wait.
+        count,
+        time.clone(),
+        // How many there were in each 10 seconds.
+        None,
+        None,
+        // Allocated objects.
+        None,
+        // Threads that need memory wait for as long as a collection takes.
+        time,
+        // Those before an error about missing memory.
+        None,
+    ]
 }
 
 fn count_instances(env: &Env, classes: &[Ref], assignable: bool) -> Vec<i64> {

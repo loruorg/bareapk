@@ -1,6 +1,7 @@
 //! Answers the requests of a controller.
 
 pub(crate) mod again;
+mod captured;
 mod device;
 mod editor;
 mod host;
@@ -180,7 +181,10 @@ impl Runtime {
         let _ = told.recv_timeout(FAREWELL);
     }
 
-    fn change_device(&self, change: impl FnOnce(&mut State) + Send + 'static) -> Result<Reply, Failure> {
+    pub(super) fn change_device(
+        &self,
+        change: impl FnOnce(&mut State) + Send + 'static,
+    ) -> Result<Reply, Failure> {
         self.on_main(move |env| activity::stack(env).change_device(env, change))?;
         Ok(Reply::Done)
     }
@@ -239,6 +243,22 @@ impl Runtime {
         self.vm.plan_app_image(LEAST, has_news, || {
             self.keeper.as_ref().map(|k| k.notes_of_start(&self.vm)).unwrap_or_default()
         })
+    }
+
+    /// True if the app got its classes from its image.
+    pub fn has_app_image(&self) -> bool {
+        self.vm.has_app_image()
+    }
+
+    /// Writes down which pages of files the session has, for the next start of the app, see
+    /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
+    pub fn keep_pages(&self) -> std::io::Result<()> {
+        // A session that has rested has given most pages back, so it does not know what a start needs.
+        if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
+            return Ok(());
+        }
+        let _awake = self.vm.attach("prepare", true)?;
+        self.vm.keep_pages()
     }
 
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
@@ -381,6 +401,10 @@ impl Engine for Runtime {
             }
             Request::Scroll { x, y, dx, dy } => {
                 self.scroll((x, y), (dx, dy))?;
+                Reply::Done
+            }
+            Request::CapturedMouse { dx, dy, buttons, scroll } => {
+                self.captured_mouse((dx, dy), buttons, scroll)?;
                 Reply::Done
             }
             Request::Key { action, code, meta } => {

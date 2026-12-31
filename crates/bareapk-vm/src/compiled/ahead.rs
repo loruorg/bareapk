@@ -33,7 +33,7 @@ use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
 use crate::hash::Map;
-use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE};
+use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE, Source};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
@@ -61,6 +61,13 @@ impl Part {
     /// True if code of the file can lie at an offset.
     pub fn has(self, offset: u32) -> bool {
         self.code().contains(&offset)
+    }
+
+    fn source(self) -> Source {
+        match self {
+            Part::Platform => Source::StartImage,
+            Part::App => Source::AppImage,
+        }
     }
 
     /// The words in which the code remembers something.
@@ -335,8 +342,10 @@ impl Vm {
                 if sys::map_code(to, head.contents, &file, signature, self.listing.is_some())? {
                     self.space().note_mapped(to, head.contents);
                 }
+                self.space().note_area(part.code().start, head.contents as u32, part.source());
                 if cells > 0 {
                     sys::commit(self.space().at(part.cells().start), cells)?;
+                    self.space().note_area(part.cells().start, cells as u32, Source::Memory);
                     self.space().note_change();
                 }
                 Ok::<_, std::io::Error>(())

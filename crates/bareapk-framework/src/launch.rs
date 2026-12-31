@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
@@ -54,7 +55,12 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
     let zone = options.time_zone.clone().or_else(host_time_zone).unwrap_or_else(|| "UTC".into());
     let product =
         |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
-    let fingerprint = product("ro.system.build.fingerprint");
+    // The parts of the fingerprint are those that the other names say.
+    let [id, count, release, tags] = ["id", "version.incremental", "version.release", "tags"]
+        .map(|name| product(&format!("ro.build.{name}")));
+    let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{tags}");
+    let description = format!("bareapk-user {release} {id} {count} {tags}");
+    let first_api = device.api.to_string();
     let own = [
         ("ro.product.brand", "BareAPK"),
         ("ro.product.manufacturer", "BareAPK"),
@@ -66,7 +72,12 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("ro.hardware", "bareapk"),
         ("ro.bootloader", "unknown"),
         ("ro.serialno", "unknown"),
+        ("ro.product.first_api_level", &first_api),
         ("ro.build.fingerprint", &fingerprint),
+        ("ro.build.description", &description),
+        ("ro.build.display.id", &id),
+        ("ro.build.flavor", "bareapk-user"),
+        ("ro.build.product", "bareapk"),
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
@@ -194,6 +205,11 @@ pub(crate) struct Waiting {
     pub intent: Vec<u8>,
 }
 
+/// Where the images of the app are, in the folder of its data.
+fn app_images(app_folder: &Path) -> PathBuf {
+    app_folder.join("image")
+}
+
 pub(crate) fn start(
     options: SessionOptions,
     host: Arc<dyn EngineHost>,
@@ -208,9 +224,13 @@ pub(crate) fn start(
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
+    let app_folder = options.profile.join("app");
+    bareapk_vm::bring_program_ahead(&app_images(&app_folder));
+    // Thousands of entries, which need nothing of the session. The runtime takes them when all other things are ready.
+    let natives = std::thread::Builder::new().name("natives".into()).spawn(registry).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
-    bareapk_mem::keep_unpacked_files_in(options.profile.join("app").join("unpacked"));
+    bareapk_mem::keep_unpacked_files_in(app_folder.join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
     let app_locales =
@@ -231,8 +251,9 @@ pub(crate) fn start(
     let (give, given) = sync_channel(1);
     let start = Start {
         image: options.image.clone(),
-        app_folder: options.profile.join("app"),
+        app_folder,
         os: os.clone(),
+        natives,
         settings,
         timeline: timeline.clone(),
         given,
@@ -279,6 +300,8 @@ type Ready = (Arc<Vm>, Option<Keeper>);
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
+    /// None if there is no thread for them.
+    natives: Option<JoinHandle<Registry>>,
     /// Files that the runtime makes out of the app.
     app_folder: PathBuf,
     settings: Settings,
@@ -289,19 +312,19 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, os, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, os, natives, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
     options.heap_max = LARGE_HEAP;
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(app_folder.join("dex"));
-    options.app_images = Some(app_folder.join("image"));
+    options.app_images = Some(app_images(&app_folder));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
-    let registry = registry();
+    let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(registry);
     timeline.end(Part::Natives);
-    let env = match Vm::start(options, registry) {
+    let env = match Vm::start(options, natives) {
         Ok(env) => env,
         Err(error) => {
             // The caller waits for this answer, so it is there.

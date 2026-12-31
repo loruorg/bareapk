@@ -240,8 +240,9 @@ impl AssetManager {
                 spec.variants().for_each(&mut consider);
             } else if other_density {
                 spec.variants().filter(|v| v.config.matches(&wanted)).for_each(&mut consider);
-            } else if let Some(fitting) = member.fitting.get(usize::from(type_index)) {
-                fitting.iter().filter_map(|place| spec.at(place)).for_each(&mut consider);
+            } else {
+                let places = package.places(&member.fitting, type_index);
+                places.iter().filter_map(|place| spec.at(place)).for_each(&mut consider);
             }
         }
         let (member, variant, at) = best?;
