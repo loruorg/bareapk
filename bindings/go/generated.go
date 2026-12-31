@@ -175,6 +175,12 @@ type LogsOptions struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+// ShowWindowOptions are the optional arguments of [App.ShowWindow].
+type ShowWindowOptions struct {
+	// XDG activation token of the window that the user works with. Wayland needs it, the other systems do not.
+	ActivationToken string `json:"activation_token,omitempty"`
+}
+
 // Info: Package, version, visible activity, screen size and state of the app.
 func (app *App) Info(ctx context.Context) (Info, error) {
 	arguments := map[string]any{}
@@ -431,4 +437,10 @@ func (app *App) Pause(ctx context.Context) error {
 func (app *App) Resume(ctx context.Context) error {
 	arguments := map[string]any{}
 	return app.act(ctx, "resume", arguments, nil, nil)
+}
+
+// ShowWindow: Restores the window of the app when it is minimized, and brings it to the front. Fails for an app without a window, and where the system keeps another window in front.
+func (app *App) ShowWindow(ctx context.Context, options *ShowWindowOptions) error {
+	arguments := map[string]any{}
+	return app.act(ctx, "show_window", arguments, options, nil)
 }

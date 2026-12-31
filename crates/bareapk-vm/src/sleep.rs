@@ -158,13 +158,16 @@ impl Vm {
     pub fn pack_in_steps(&self) -> (usize, usize) {
         let mut sizes = (0, 0);
         let Some(cold) = self.cold_or_new() else { return sizes };
-        // Pages of the start image would come back when the threads go on.
-        let mut images: Vec<_> = self.space().images().iter().flat_map(|image| image.parts.clone()).collect();
-        images.sort_unstable();
         let page = bareapk_mem::page_size();
-        let images: Vec<_> =
-            images.into_iter().map(|(at, len, _)| (at, (at + len).next_multiple_of(page))).collect();
-        let own = || without(self.space().usable_parts(&cold.packed()), &images);
+        // Without the images, because their pages would come back when the threads go on. An app can map another one between two
+        // steps.
+        let own = || {
+            let images = self.space().images();
+            let ends = |(at, len, _): &(usize, usize, u64)| (*at, (at + len).next_multiple_of(page));
+            let mut images: Vec<_> = images.iter().flat_map(|image| image.parts.iter().map(ends)).collect();
+            images.sort_unstable();
+            without(self.space().usable_parts(&cold.packed()), &images)
+        };
         for place in bareapk_mem::changed_places(&own()) {
             std::thread::sleep(PAUSE);
             let _turn = locked(&self.sleep.turn);

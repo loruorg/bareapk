@@ -16,12 +16,14 @@ use objc2_core_graphics::{
     kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
 };
 
-use crate::{Desk, Picture, Window};
+use crate::{Away, Desk, Picture, Window};
 
 /// Between two events. Without it the window manager takes them as one.
 const PAUSE: Duration = Duration::from_millis(30);
 /// From the left side of a window to the middle of its red button.
 const RED: f64 = 15.0;
+/// The same for the yellow one.
+const YELLOW: f64 = 35.0;
 /// Numbers of keys, by their place on the keyboard.
 const ESCAPE: u16 = 53;
 const LETTERS: [u16; 26] =
@@ -155,6 +157,12 @@ impl Shown<'_> {
         bounds(&window)
     }
 
+    /// Clicks into the title bar, so many points from its left side.
+    fn click_title(&self, x: f64) {
+        let Some(CGRect { origin, .. }) = self.frame() else { return };
+        click_at(CGPoint::new(origin.x + x, origin.y + self.desk.title / 2.0));
+    }
+
     fn pixels(&self, points: f64) -> u32 {
         (points * self.desk.scale).round() as u32
     }
@@ -201,8 +209,20 @@ impl Window for Shown<'_> {
         mouse(CGEventType::LeftMouseUp, at(1.0));
     }
 
+    fn put_away(&self) -> Away {
+        self.click_title(YELLOW);
+        Away::Minimized
+    }
+
+    fn is_in_front(&self) -> bool {
+        // SAFETY: the names are constants of the system.
+        let (id, layer) = unsafe { (kCGWindowNumber, kCGWindowLayer) };
+        let windows = windows();
+        let first = windows.iter().find(|facts| number(facts, layer) == Some(0));
+        first.is_some_and(|facts| number(facts, id) == Some(self.id))
+    }
+
     fn close(&self) {
-        let Some(CGRect { origin, .. }) = self.frame() else { return };
-        click_at(CGPoint::new(origin.x + RED, origin.y + self.desk.title / 2.0));
+        self.click_title(RED);
     }
 }

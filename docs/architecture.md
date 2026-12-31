@@ -593,9 +593,9 @@ host. `EngineHost::beat` tells the frame clock of the app when the screen of the
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
 `tests/desk` looks at the windows of other programs and uses the mouse and the keyboard. The test `window` does so with a
-built-in app, and `cargo xtask window` with an APK. On Linux they start an X server and a Wayland compositor that nobody sees
-(`Xvfb`, `sway` and `grim`). On Windows and macOS they use the desktop, so they only run where `CI` is set. What a computer
-does not have is skipped with a message.
+built-in app, and `cargo xtask window` with an APK. On Linux they start servers that nobody sees: `Xvfb` with and without
+`openbox`, and `sway`, whose pictures come from `grim`. On Windows and macOS they use the desktop, so they only run where
+`CI` is set. What a computer does not have is skipped with a message.
 
 ## Sessions and control
 
