@@ -1,0 +1,26 @@
+Carry: ready
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":600}
+Carry: touch 0
+Carry: started true
+Carry: drag 1 label local
+> {"request":"pointer","action":"move","id":0,"x":540,"y":800}
+Carry: touch 3
+> {"request":"pointer","action":"move","id":0,"x":540,"y":1500}
+Carry: drag 5
+Carry: drag 2 at 540 500
+> {"request":"pointer","action":"move","id":0,"x":540,"y":700}
+Carry: drag 6
+> {"request":"pointer","action":"move","id":0,"x":500,"y":1600}
+Carry: drag 5
+Carry: drag 2 at 500 600
+> {"request":"pointer","action":"up","id":0,"x":500,"y":1600}
+Carry: drag 3 a text
+Carry: drag 4 true
+> {"request":"pointer","action":"down","id":0,"x":540,"y":600}
+Carry: touch 0
+Carry: started true
+Carry: drag 1 label local
+> {"request":"pointer","action":"up","id":0,"x":540,"y":2300}
+Carry: touch 3
+Carry: drag 4 false
