@@ -104,18 +104,19 @@ fn read_note(folder: &Path, since: SystemTime) -> Option<(u32, u32)> {
 
 /// Whether the first process still does something.
 fn is_running(child: &mut Child) -> bool {
-    if !matches!(child.try_wait(), Ok(None)) {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        has_handles(child.as_handle())
-    }
-    #[cfg(not(windows))]
-    {
-        true
-    }
+    matches!(child.try_wait(), Ok(None)) && can_write(child)
+}
+
+#[cfg(windows)]
+fn can_write(child: &Child) -> bool {
+    use std::os::windows::io::AsHandle;
+
+    has_handles(child.as_handle())
+}
+
+#[cfg(not(windows))]
+fn can_write(_: &Child) -> bool {
+    true
 }
 
 /// Whether a process still has anything open. Windows can need many seconds to end a process that was killed. It has no file any
@@ -349,7 +350,9 @@ impl Group {
         is_told != 0
             && count.ActiveProcesses > 0
             && Self::members(job).into_iter().any(|id| {
-                Self::find(id, Path::new("")).and_then(|own| own.first).is_some_and(|p| has_handles(p.as_handle()))
+                Self::find(id, Path::new(""))
+                    .and_then(|own| own.first)
+                    .is_some_and(|p| has_handles(p.as_handle()))
             })
     }
 
