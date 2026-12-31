@@ -339,9 +339,10 @@ mod tests {
         }
 
         fn make_images(&self) {
-            for (folder, names) in
-                [(self.images(), ["1.classes", "1.2.code", "1.lock"]), (self.starts(), ["1.image", "1.code", "lock"])]
-            {
+            for (folder, names) in [
+                (self.images(), ["1.classes", "1.2.code", "1.lock"]),
+                (self.starts(), ["1.image", "1.code", "lock"]),
+            ] {
                 fs::create_dir_all(&folder).unwrap();
                 names.iter().for_each(|name| fs::write(folder.join(name), name).unwrap());
             }

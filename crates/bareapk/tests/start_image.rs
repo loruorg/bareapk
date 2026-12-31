@@ -212,7 +212,10 @@ fn broken_images_go_after_a_crash() {
     assert!(!next.info().unwrap().start_image);
     says(&next, "The last sessions have died early. This one starts without images");
     let begin = Instant::now();
-    while std::fs::read_dir(&starts).unwrap().any(|f| f.unwrap().path().extension().is_some_and(|e| e == "image")) {
+    while std::fs::read_dir(&starts)
+        .unwrap()
+        .any(|f| f.unwrap().path().extension().is_some_and(|e| e == "image"))
+    {
         assert!(begin.elapsed() < PATIENCE, "the broken start image is still there");
         std::thread::sleep(Duration::from_millis(100));
     }
