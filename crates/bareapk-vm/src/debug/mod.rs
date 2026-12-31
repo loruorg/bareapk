@@ -175,6 +175,7 @@ impl Session {
         self.tell_life(env, true, env.main_thread());
         while let Some(command) = env.blocking(|| wire::read_command(from))? {
             env.vm().debug.asked.store(env.vm().nano_time() / 1_000_000, Relaxed);
+            let _scope = env.fresh.begin(true);
             let mut data = In(&command.data);
             let result = self.answer(env, command.set, command.number, command.id, &mut data);
             // Nothing that a command does leaves an exception.

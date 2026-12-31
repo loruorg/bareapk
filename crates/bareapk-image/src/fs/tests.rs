@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::*;
 use crate::disk::inflate::Inflate;
@@ -28,9 +27,6 @@ const DISKS: &[(&str, &str)] = &[
     ("extents-4k.ext4", "mke2fs EXT -N 256 -t ext4 -b 4096 -O ^has_journal -d ROOT OUT 400"),
     ("blocks-1k.ext2", "mke2fs EXT -N 256 -t ext2 -b 1024 -d ROOT OUT 1600"),
 ];
-const EROFS: &str = "--quiet -T0 -U00000000-0000-0000-0000-000000000000 --all-root";
-const EXT: &str = "-q -E hash_seed=00000000-0000-0000-0000-000000000000,root_owner=0:0 -U \
-                   00000000-0000-0000-0000-000000000000";
 
 fn noise(len: usize, seed: u32) -> Vec<u8> {
     let mut x = seed;
@@ -77,6 +73,10 @@ fn load(name: &str) -> Vec<u8> {
 #[test]
 #[ignore = "needs mkfs.erofs and mke2fs, and changes the files of the repository"]
 fn make_disks() {
+    use std::process::Command;
+    const EROFS: &str = "--quiet -T0 -U00000000-0000-0000-0000-000000000000 --all-root";
+    const EXT: &str = "-q -E hash_seed=00000000-0000-0000-0000-000000000000,root_owner=0:0 -U \
+                       00000000-0000-0000-0000-000000000000";
     let work = std::env::temp_dir().join(format!("bareapk-disks-{}", std::process::id()));
     let root = work.join("root");
     for (name, data) in files() {

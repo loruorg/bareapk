@@ -86,10 +86,37 @@ pub(super) fn protect(start: usize, len: usize, access: Access) -> bool {
         unsafe { libc::mprotect(start as *mut _, len, how) == 0 }
     }
     #[cfg(windows)]
-    // SAFETY: as above. Pages that are committed again contain zeros.
+    {
+        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+        // A part can go over several reservations, and no call may do that.
+        let (mut at, end) = (start, start + len);
+        while at < end {
+            // SAFETY: zeros are valid for the structure, and the call fills it.
+            let (found, info) = unsafe {
+                let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+                (VirtualQuery(at as *const _, &mut info, size_of_val(&info)), info)
+            };
+            let to = (info.BaseAddress as usize + info.RegionSize).min(end);
+            // SAFETY: as above.
+            if found == 0 || to <= at || !unsafe { protect_region(at, to - at, access) } {
+                return false;
+            }
+            at = to;
+        }
+        true
+    }
+}
+
+/// The same for pages of one reservation. Those that are committed again contain zeros.
+///
+/// # Safety
+/// As for [`Cold::close`](super::Cold::close).
+#[cfg(windows)]
+unsafe fn protect_region(start: usize, len: usize, access: Access) -> bool {
+    use windows_sys::Win32::System::Memory::*;
+    let (p, mut old) = (start as *mut std::ffi::c_void, 0);
+    // SAFETY: passed on to the caller.
     unsafe {
-        use windows_sys::Win32::System::Memory::*;
-        let (p, mut old) = (start as *mut std::ffi::c_void, 0);
         match access {
             Access::Nothing => VirtualFree(p, len, MEM_DECOMMIT) != 0,
             Access::Read => VirtualProtect(p, len, PAGE_READONLY, &mut old) != 0,
@@ -106,12 +133,12 @@ pub(super) fn protect(start: usize, len: usize, access: Access) -> bool {
 /// # Safety
 /// These are whole private pages whose contents nobody needs.
 pub(super) unsafe fn shut(start: usize, len: usize, is_mapped: bool) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     if !is_mapped {
         // A new mapping joins its neighbours. Otherwise each piece that came back once would stay a mapping of its own.
         // SAFETY: the caller gives the range away.
         let p = unsafe {
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE;
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | libc::MAP_NORESERVE;
             libc::mmap(start as *mut _, len, libc::PROT_NONE, flags, -1, 0)
         };
         if p != libc::MAP_FAILED {

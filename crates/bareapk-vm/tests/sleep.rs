@@ -1,5 +1,4 @@
-//! Which threads end the sleep of a runtime. The sleep exists on Linux only.
-#![cfg(target_os = "linux")]
+//! Which threads end the sleep of a runtime.
 
 use std::sync::mpsc::channel;
 use std::thread::spawn;
@@ -16,6 +15,10 @@ fn a_watcher_waits_for_another_thread() {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
+    if !Vm::CAN_SLEEP {
+        eprintln!("skipped: no runtime sleeps on this system");
+        return;
+    }
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     let os = bareapk_vm::plain_os(&image, vec![]).unwrap();

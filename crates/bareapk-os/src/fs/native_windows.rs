@@ -17,6 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::{Errno, Result, StatFs};
 use crate::abi::*;
 use crate::clock::Time;
+use crate::mem::Use;
 
 /// `stat` as the host gives it, with Linux file types.
 #[derive(Clone, Copy, Debug)]
@@ -110,10 +111,12 @@ pub fn make_dir(path: &Path) -> Result<()> {
 }
 
 pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> Result<usize> {
+    let _use = Use::of(buf);
     Ok(file.seek_read(buf, at)?)
 }
 
 pub fn write_at(file: &File, buf: &[u8], at: u64) -> Result<usize> {
+    let _use = Use::of(buf);
     Ok(file.seek_write(buf, at)?)
 }
 

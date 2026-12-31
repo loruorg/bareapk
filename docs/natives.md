@@ -52,8 +52,9 @@ where the Java code depends on something that BareAPK does not have.
 
 ## References and the collector
 
-`Ref` is a reference to an object, or null. Objects never move, and the collector finds references in local variables and
-arguments by itself. So this is safe without any guard:
+`Ref` is a reference to an object, or null. Objects never move. The collector finds references in local variables and
+arguments by itself, and each object that a native method makes, or gets from a call, lives until the method returns. So
+this is safe without any guard:
 
 ```rust
 let list = env.new_object("java/util/ArrayList", "()V", ())?;
@@ -61,8 +62,11 @@ let text = env.new_string("hello")?;
 env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (text,))?;
 ```
 
-A `Ref` in a `Box`, `Vec`, `Mutex`, thread or any other place on the Rust heap is not found, and its object can be
-freed. Use one of these there:
+A loop that makes very many objects puts each round into `env.round(|| ...)`, which lets the new objects of that round go
+at its end.
+
+A `Ref` in a `Box`, `Vec`, `Mutex`, thread or any other place on the Rust heap is not found. An object from a field or an
+array, or one that has to stay after the method, can be freed then. Use one of these there:
 
 - `env.global(r)` gives a `Global`. It is `Send` and `Sync`, and keeps the object alive.
 - `env.weak(r)` gives a `Weak`, whose `get` returns None after the object is gone.

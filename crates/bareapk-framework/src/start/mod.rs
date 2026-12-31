@@ -19,9 +19,9 @@ use crate::launch;
 
 pub(crate) use steps::STEPS;
 
-/// Sessions use a start image if there is one, and the program makes it. Not on Windows yet, because a test of the runtime ends
-/// there with an access violation. Tests ask for the image on every system.
-pub const USES_START_IMAGE: bool = !cfg!(windows);
+/// Sessions use a start image if there is one, and the program makes it. A system where that does not work gets a false here.
+/// Tests ask for the image on every system.
+pub const USES_START_IMAGE: bool = true;
 
 /// The classes that apps need at their start, in the order in which they need them.
 const CLASSES: &str = include_str!("classes.txt");

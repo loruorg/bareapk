@@ -94,6 +94,9 @@ x11rb.workspace = true
 bareapk-desk.workspace = true
 ureq.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-metal = { workspace = true, features = ["std", "MTLAllocation", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
 objc2-quartz-core = { workspace = true, features = ["CABase", "CARenderer", "objc2-core-video", "objc2-metal"] }

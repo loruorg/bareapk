@@ -43,6 +43,9 @@ impl Memory {
     /// Packs the private memory of the guest. Returns the bytes before and after, or
     /// None when there was nothing to win.
     pub fn pack(&self) -> Option<(usize, usize)> {
+        if !bareapk_mem::COMES_ALONE {
+            return None;
+        }
         let state = self.state.lock();
         let page = state.host.page_size();
         let is_meant = |a: &&Area| {
