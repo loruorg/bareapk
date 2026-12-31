@@ -468,7 +468,10 @@ fn drowsy() {
     eprintln!("{sleeps} times asleep");
     // `addr2line` finds the code: the number is a distance in this program.
     let place = Vm::last_sleep_fault();
-    assert_eq!(faults, 0, "code outside of managed state has used memory, {place:#x} behind `last_sleep_fault`");
+    assert_eq!(
+        faults, 0,
+        "code outside of managed state has used memory, {place:#x} behind `last_sleep_fault`"
+    );
     assert!(sleeps > 100 || places().is_none());
 }
 
