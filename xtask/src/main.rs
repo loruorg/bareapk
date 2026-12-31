@@ -43,11 +43,7 @@ const COMMANDS: &[Command] = &[
         "Build the guest programs of tests/fixtures/native with the NDK. Names pick some.",
         native_fixtures::run,
     ),
-    (
-        "licenses",
-        "Write the licenses of the crates in the program: `licenses FILE [TARGET]`.",
-        licenses::run,
-    ),
+    ("licenses", "Write the licenses of the crates in the program: `licenses FILE [TARGET]`.", licenses::run),
     ("no-c", "Fail when a dependency compiles C on a system that the project builds for.", no_c::run),
     (
         "profile",

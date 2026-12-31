@@ -64,7 +64,7 @@ fn page() -> String {
             words.push(if many { format!("{word}...") } else { word });
         }
         let about = command.get_about().map(ToString::to_string).unwrap_or_default();
-        let _ = write!(out, "\n## {name}\n\n{about}\n\n```sh\n{}\n```\n", words.join(" "));
+        let _ = write!(out, "\n## {name}\n\n{about}.\n\n```sh\n{}\n```\n", words.join(" "));
         table(command, &mut out);
     }
     out += "\n## Options of every command\n";
