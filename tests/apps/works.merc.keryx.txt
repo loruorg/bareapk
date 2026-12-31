@@ -1,0 +1,49 @@
+# One reader. Every device. Local-first RSS reader with optional cloud sync.
+apk works.merc.keryx_300099.apk
+sha256 a0a437a1ac0bfcfb3defa9050837b5bd6f6b7706b6d4e0aa978a2b96d355deee
+serve https://news.example/feed.xml application/rss+xml
+| <?xml version="1.0"?><rss version="2.0"><channel><title>Village news</title><link>https://news.example</link><description>All of it</description>
+| <item><title>New bridge opens</title><link>https://news.example/1</link><guid>1</guid><pubDate>Thu, 01 Jan 2026 10:00:00 GMT</pubDate><description>It crosses the river at the mill.</description></item>
+| <item><title>Rain on Sunday</title><link>https://news.example/2</link><guid>2</guid><pubDate>Fri, 02 Jan 2026 10:00:00 GMT</pubDate><description>Take an umbrella.</description></item></channel></rss>
+
+> start
+> wait_for text=Welcome to Keryx
+> picture welcome
+> tap text=Start
+> picture start
+> tap desc~=Add
+> picture add
+> type_text {"selector":"class=EditText","text":"https://news.example/feed.xml"}
+> press_key enter
+> wait_for text=Subscribe
+> picture feed
+> tap text=Subscribe
+> wait_for text=Village news
+> picture list
+> tap text=Village news
+> wait_for text~=New bridge
+> picture articles
+> tap text~=New bridge
+> wait_for text~=It crosses the river
+> picture article
+> press_key back
+> wait_for text~=Rain on Sunday
+
+> rotate landscape
+> wait_for text~=Rain on Sunday
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=Rain on Sunday
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=Rain on Sunday
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=Rain on Sunday
+> picture large
+
+> stop
+> start
+> wait_for text=Village news

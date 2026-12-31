@@ -1,0 +1,59 @@
+# Encrypt text on your phone and share it as a link only the passphrase can open.
+apk run.txtshr.txtshr_72.apk
+sha256 ed12da1f59d8745f7bad96b46a90d6829143a7a2f814b806df995fb3aa4f6269
+
+> start
+> wait_for desc=Next
+> picture start
+> tap desc=About
+> wait_for desc=Got it
+> picture about
+> tap desc=Got it
+> gone desc=Got it
+> tap class=EditText
+> type_text Meet me at the mill
+> wait {"ms":600}
+> picture typed
+> tap desc=Next
+> wait_for desc=Options
+> tap desc~=Use renderer
+> wait {"ms":800}
+> picture options
+> tap desc~=Use renderer
+> wait {"ms":800}
+> tap desc=Skip
+> wait {"ms":1000}
+> picture passphrase
+> type_text {"selector":"class=EditText","text":"blue river"}
+> wait {"ms":500}
+> tap desc~=Confirm passphrase
+> wait {"ms":800}
+> picture secret
+> tap desc=Generate link
+> wait {"ms":3000}
+> wait_for text~=https://txtshr.run/
+> picture link
+> tap desc=Copy link
+
+> rotate landscape
+> wait_for desc=Your link
+> wait {"ms":600}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for desc=Your link
+> wait {"ms":600}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Your link
+> wait {"ms":600}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Your link
+> wait {"ms":600}
+> picture large
+
+> stop
+> start
+> wait_for desc=Next

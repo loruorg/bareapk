@@ -1,7 +1,12 @@
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 use super::constants as egl;
-use super::{DISPLAY, Egl};
+use super::surface::Place;
+use super::{DISPLAY, Egl, Frame, Surface, Window, config};
+use crate::context::DefaultFramebuffer;
+use crate::soft;
 
 /// Without a device, everything works that needs no context.
 fn without_device() -> Egl {
@@ -36,4 +41,55 @@ fn errors_wait_for_the_app() {
     assert_eq!((e.take_error(), e.take_error()), (egl::NOT_INITIALIZED, egl::SUCCESS));
     assert_eq!(e.make_current(DISPLAY, 0, 0, 0), Ok(()));
     assert_eq!(e.current_context(), 0);
+}
+
+/// A window that keeps the pictures it gets.
+#[derive(Default)]
+struct Wall {
+    size: Mutex<(u32, u32)>,
+    shown: Mutex<Option<Frame>>,
+}
+
+impl Window for Wall {
+    fn size(&self) -> (u32, u32) {
+        *self.size.lock()
+    }
+
+    fn set_format(&self, _: i32) {}
+
+    fn show(&self, frame: Frame, _: bool) {
+        *self.shown.lock() = Some(frame);
+    }
+
+    fn number(&self) -> u64 {
+        1
+    }
+}
+
+#[test]
+fn pictures_have_the_size_of_the_window() {
+    let device = Arc::new(soft::open(soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth }));
+    let wall = Arc::new(Wall::default());
+    for (samples, touches) in [(0, true), (0, false), (4, true), (4, false)] {
+        *wall.size.lock() = (6, 3);
+        let config = config::all().find(|c| c.samples == samples).unwrap();
+        let surface = Surface::new(config, Place::Window(wall.clone()), (6, 3), device.clone());
+        // The screen turns after some frames, also when a part of the next one is drawn already.
+        for size in [(6, 3), (3, 6), (6, 3)] {
+            *wall.size.lock() = size;
+            for frame in 0..5 {
+                let target = surface.target().unwrap();
+                let color = target.colors[0].as_ref().unwrap().texture.description();
+                assert_eq!((color.width, color.height), (target.width, target.height), "{size:?} {frame}");
+                assert!(surface.swap());
+                let shown = wall.shown.lock().clone().unwrap();
+                assert_eq!(shown.pixels().len() as u32, shown.width * shown.height * 4);
+                let is_right = (shown.width, shown.height) == size;
+                assert!(is_right || frame == 0, "{size:?} after {frame} frames: {}", shown.width);
+            }
+            if touches {
+                surface.target();
+            }
+        }
+    }
 }

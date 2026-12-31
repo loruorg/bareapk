@@ -29,6 +29,9 @@ When several views fit, the first one of the top window counts. Views without a 
 `tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there. `find` looks once and returns a list.
 `view_tree` returns every view on the screen with its state and its bounds.
 
+Some toolkits paint their widgets by themselves, for example Flutter. They describe them only while assistive technology is on.
+The first look at the views of such an app switches that on until the app ends.
+
 ## Points
 
 `tap_at`, `long_press_at`, `swipe`, `pinch` and `scroll` take pixels of the screen as the app is held now. A pixel of a screenshot
