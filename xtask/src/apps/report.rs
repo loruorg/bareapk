@@ -102,7 +102,9 @@ pub fn exception(events: &[Value], allowed: &[String]) -> Option<String> {
         !is_busy && tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive")
     };
     let found = texts.find(|(tag, message)| {
-        let is_fault = message.contains("\n\tat ") || hangs(tag, message);
+        // A long message has several parts, and the first one tells what it is.
+        let is_trace = message.contains("\n\tat ") && !message.starts_with("\tat ");
+        let is_fault = is_trace || hangs(tag, message);
         is_fault && !allowed.iter().any(|a| message.contains(a) || tag.contains(a))
     });
     found.map(|(tag, message)| format!("the log has an exception: {tag}: {message}"))
@@ -158,6 +160,7 @@ mod tests {
         assert_eq!(missing(&events), ["a.B.c()V"]);
         assert!(exception(&events, &[]).unwrap().contains("App: java.io.IOException"));
         assert_eq!(exception(&events, &["java.io.IOException: no".into()]), None);
+        assert_eq!(exception(&[line("App", "\tat a.b\n\tat a.c")], &[]), None);
         let hangs = line("SurfaceSyncGroup", "Failed to receive transaction ready in 1000ms. Marking");
         let start = |ms: u64| json!({ "event": "first_frame", "after_ms": ms });
         assert!(exception(&[start(200), hangs.clone()], &[]).is_some());

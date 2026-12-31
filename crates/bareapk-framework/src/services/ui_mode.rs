@@ -12,8 +12,8 @@ use parking_lot::Mutex;
 use super::activity::broadcasts::broadcasts;
 use super::provider::settings;
 use super::{Context, alarm};
-use crate::java;
 use crate::session::Session;
+use crate::{java, kept};
 
 /// `UiModeManager.MODE_NIGHT_*`.
 const AUTO: i32 = 0;
@@ -51,21 +51,20 @@ pub(crate) fn theme_file(profile: &Path) -> PathBuf {
 
 /// The theme that the app has chosen for itself, now or in an earlier session.
 pub(crate) fn kept_theme(profile: &Path) -> Option<Theme> {
-    match std::fs::read_to_string(theme_file(profile)).unwrap_or_default().trim() {
-        "light" => Some(Theme::Light),
-        "dark" => Some(Theme::Dark),
+    match kept::bytes(&theme_file(profile)).trim_ascii() {
+        b"light" => Some(Theme::Light),
+        b"dark" => Some(Theme::Dark),
         _ => None,
     }
 }
 
 fn keep_theme(profile: &Path, theme: Option<Theme>) {
-    let file = theme_file(profile);
-    // A profile that cannot be written loses this only at its next start.
-    let _ = match theme {
-        Some(Theme::Light) => std::fs::write(file, "light"),
-        Some(Theme::Dark) => std::fs::write(file, "dark"),
-        None => std::fs::remove_file(file),
+    let text = match theme {
+        Some(Theme::Light) => "light",
+        Some(Theme::Dark) => "dark",
+        None => "",
     };
+    bareapk_os::save(theme_file(profile), text.into());
 }
 
 /// How day and night are chosen.

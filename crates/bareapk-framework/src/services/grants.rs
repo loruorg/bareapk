@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Context;
 use crate::java;
+use crate::kept;
 
 const FILE: &str = "grants.json";
 
@@ -30,12 +31,9 @@ struct Grants {
 struct Slot(OnceLock<Arc<Grants>>);
 
 fn grants(env: &Env) -> Arc<Grants> {
-    let make = || {
-        let file = crate::session::session(env).options.profile.join(FILE);
-        let all = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        Arc::new(Grants { file, all: Mutex::new(all) })
-    };
-    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+    let file = || crate::session::session(env).options.profile.join(FILE);
+    let make = |file, all| Arc::new(Grants { file, all: Mutex::new(all) });
+    kept::slot(&env.vm().extension::<Slot>().0, file, make).clone()
 }
 
 /// The addresses that the app may use since an earlier run.
@@ -47,10 +45,7 @@ impl Grants {
     fn change(&self, change: impl FnOnce(&mut Vec<Grant>)) {
         let mut all = self.all.lock();
         change(&mut all);
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*all) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*all);
     }
 
     fn take(&self, env: &Env, uri: Ref, mode: i32) -> Result<(), Thrown> {

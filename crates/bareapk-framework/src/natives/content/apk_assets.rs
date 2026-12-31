@@ -45,12 +45,19 @@ fn note_provider(env: &Env, provider: Ref) {
     }
 }
 
-fn from_bytes(format: i32, data: Bytes, path: Option<String>, flags: i32) -> bareapk_apk::Result<ApkAssets> {
-    match format {
+fn from_bytes(
+    env: &Env,
+    format: i32,
+    data: Bytes,
+    path: Option<String>,
+    flags: i32,
+) -> bareapk_apk::Result<ApkAssets> {
+    // A compressed table is unpacked into a file, and the disk can take long.
+    env.blocking(|| match format {
         FORMAT_APK => ApkAssets::from_archive(Archive::new(data)?, path, usage(flags)),
         FORMAT_ARSC => ApkAssets::from_table(data, usage(flags)),
         other => Err(bareapk_apk::Error::unsupported("asset format", other.to_string())),
-    }
+    })
 }
 
 fn load(env: &Env, format: i32, path: String, flags: i32, provider: Ref) -> Result<Peer<Loaded>, Thrown> {
@@ -74,7 +81,7 @@ fn load(env: &Env, format: i32, path: String, flags: i32, provider: Ref) -> Resu
     let data = env.disk(|os| files::map(os, &path));
     let data =
         data.map_err(|e| env.throw_io(&format!("Failed to load asset path {path}: {}", e.message())))?;
-    finish(env, from_bytes(format, data, Some(path.clone()), flags), path)
+    finish(env, from_bytes(env, format, data, Some(path.clone()), flags), path)
 }
 
 fn load_fd(
@@ -106,7 +113,7 @@ fn load_fd(
     };
     let data: bareapk_os::Result<Vec<u8>> = env.blocking(read);
     let data = data.map_err(|e| env.throw_io(&format!("Failed to load asset {name}: {}", e.message())))?;
-    finish(env, from_bytes(format, data.into(), None, flags), name)
+    finish(env, from_bytes(env, format, data.into(), None, flags), name)
 }
 
 fn load_whole_fd(

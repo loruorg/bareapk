@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::activity::broadcasts::{broadcasts, exist};
 use super::provider::settings;
 use crate::java;
+use crate::kept;
 use crate::session::{Session, session};
 
 pub(crate) const PERMISSION: &str = "android.permission.ACCESS_NOTIFICATION_POLICY";
@@ -102,13 +103,9 @@ pub(crate) struct Disturb {
 struct Slot(OnceLock<Arc<Disturb>>);
 
 pub(crate) fn disturb(env: &Env) -> Arc<Disturb> {
-    let make = || {
-        let file = session(env).options.profile.join(FILE);
-        let text = std::fs::read(&file).unwrap_or_default();
-        // A damaged file makes the device as loud as a new one.
-        Arc::new(Disturb { file, state: Mutex::new(serde_json::from_slice(&text).unwrap_or_default()) })
-    };
-    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+    let file = || session(env).options.profile.join(FILE);
+    let make = |file, state| Arc::new(Disturb { file, state: Mutex::new(state) });
+    kept::slot(&env.vm().extension::<Slot>().0, file, make).clone()
 }
 
 fn tell(env: &Env, what: &str) -> Result<(), Thrown> {
@@ -125,10 +122,7 @@ impl Disturb {
             let mut state = self.state.lock();
             let before = state.now();
             let result = change(&mut state);
-            // A profile that cannot be written loses this only at its next start.
-            if let Ok(text) = serde_json::to_vec(&*state) {
-                let _ = std::fs::write(&self.file, text);
-            }
+            kept::write(&self.file, &*state);
             (result, before, state.now())
         };
         if before != now {

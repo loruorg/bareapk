@@ -13,6 +13,7 @@ use super::Context;
 use super::app_ops::app_ops;
 use super::needs::check;
 use crate::java;
+use crate::kept;
 use crate::session::Session;
 use crate::system::PACKAGE;
 
@@ -49,14 +50,12 @@ pub(crate) struct Roles {
 struct Slot(OnceLock<Arc<Roles>>);
 
 pub(crate) fn roles(env: &Env) -> Arc<Roles> {
-    let make = || {
-        let session = crate::session::session(env);
-        let file = session.options.profile.join(FILE);
-        let chosen = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        let chosen = Mutex::new(chosen.unwrap_or_default());
-        Arc::new(Roles { session, file, chosen, listeners: Mutex::default() })
+    let session = crate::session::session(env);
+    let path = session.options.profile.join(FILE);
+    let make = |file, chosen| {
+        Arc::new(Roles { session, file, chosen: Mutex::new(chosen), listeners: Mutex::default() })
     };
-    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+    kept::slot(&env.vm().extension::<Slot>().0, || path, make).clone()
 }
 
 fn any(all: &[Component], fits: impl Fn(&IntentFilter) -> bool) -> bool {
@@ -141,10 +140,7 @@ impl Roles {
                 Some(package) => chosen.insert(role.to_owned(), package.to_owned()),
                 None => chosen.remove(role),
             };
-            // A profile that cannot be written loses this only at its next start.
-            if let Ok(text) = serde_json::to_vec(&*chosen) {
-                let _ = std::fs::write(&self.file, text);
-            }
+            kept::write(&self.file, &*chosen);
         }
         if role == SMS
             && let Some(app) = package.and_then(|package| self.session.package(package))

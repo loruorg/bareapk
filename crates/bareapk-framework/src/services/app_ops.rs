@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use super::Context;
 use super::needs::check;
 use crate::app::InstalledApp;
+use crate::kept;
 use crate::session::Session;
 use crate::{java, permission};
 
@@ -51,14 +52,12 @@ pub(crate) struct AppOps {
 struct Slot(OnceLock<Arc<AppOps>>);
 
 pub(crate) fn app_ops(env: &Env) -> Arc<AppOps> {
-    let make = || {
-        let session = crate::session::session(env);
-        let file = session.options.profile.join(FILE);
-        let modes = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        let modes = Mutex::new(modes.unwrap_or_default());
-        Arc::new(AppOps { session, file, modes, watchers: Mutex::default() })
+    let session = crate::session::session(env);
+    let path = session.options.profile.join(FILE);
+    let make = |file, modes| {
+        Arc::new(AppOps { session, file, modes: Mutex::new(modes), watchers: Mutex::default() })
     };
-    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+    kept::slot(&env.vm().extension::<Slot>().0, || path, make).clone()
 }
 
 /// The operation that decides about another one.
@@ -191,10 +190,7 @@ impl AppOps {
     fn keep<R>(&self, change: impl FnOnce(&mut BTreeMap<String, i32>) -> R) {
         let mut modes = self.modes.lock();
         change(&mut modes);
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*modes) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*modes);
     }
 
     fn tell(&self, env: &Env, op: i32, package: &str) -> Result<(), Thrown> {

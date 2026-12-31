@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::alarm;
+use crate::kept;
 use crate::session::{Session, session};
 
 const FILE: &str = "clock.json";
@@ -48,14 +49,9 @@ pub(crate) struct Clock {
 struct Slot(OnceLock<Arc<Clock>>);
 
 pub(crate) fn clock(env: &Env) -> Arc<Clock> {
-    let make = || {
-        let file = session(env).options.profile.join(FILE);
-        let text = env.blocking(|| std::fs::read(&file)).unwrap_or_default();
-        // A damaged file has no alarms, as a new device.
-        let list = serde_json::from_slice(&text).unwrap_or_default();
-        Arc::new(Clock { file, list: Mutex::new(list), turn: AtomicU64::new(0) })
-    };
-    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+    let file = || session(env).options.profile.join(FILE);
+    let make = |file, list| Arc::new(Clock { file, list: Mutex::new(list), turn: AtomicU64::new(0) });
+    kept::slot(&env.vm().extension::<Slot>().0, file, make).clone()
 }
 
 /// Goes on with the alarms of the last session. Most devices have none.
@@ -102,15 +98,12 @@ impl Clock {
 
     /// Changes the list, saves it and waits for the next one.
     fn change<R>(&self, env: &Env, change: impl FnOnce(&mut Vec<Entry>) -> R) -> Result<R, Thrown> {
-        let (result, text) = {
+        let result = {
             let mut list = self.list.lock();
             let result = change(&mut list);
-            (result, serde_json::to_vec(&*list))
+            kept::write(&self.file, &*list);
+            result
         };
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = text {
-            let _ = env.blocking(|| std::fs::write(&self.file, text));
-        }
         self.wait(env)?;
         Ok(result)
     }

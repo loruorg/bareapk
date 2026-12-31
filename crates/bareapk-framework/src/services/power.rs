@@ -9,6 +9,7 @@ use super::activity::sleep;
 use super::awake::Locks;
 use super::enabled::Enabled;
 use super::idle::is_idle;
+use crate::kept;
 use crate::session::Session;
 
 fn is_on(_: &Locks, env: &Env) -> bool {
@@ -46,8 +47,8 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 struct Slot(OnceLock<Enabled>);
 
 fn unlimited<R>(env: &Env, run: impl FnOnce(&Enabled) -> R) -> R {
-    let open = || Enabled::open(&crate::session::session(env), "unlimited.json");
-    run(env.vm().extension::<Slot>().0.get_or_init(open))
+    let file = || crate::session::session(env).options.profile.join("unlimited.json");
+    run(kept::slot(&env.vm().extension::<Slot>().0, file, Enabled::new))
 }
 
 /// If a person lets a package run in the background without limits.

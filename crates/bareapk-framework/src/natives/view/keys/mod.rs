@@ -29,9 +29,15 @@ impl std::ops::Deref for Keys {
     type Target = KeyMap;
 
     fn deref(&self) -> &KeyMap {
-        self.map.get_or_init(|| match &self.file {
-            Some(file) => KeyMap::parse(&std::fs::read_to_string(file).unwrap_or_default()),
-            None => KeyMap::default(),
+        if let Some(known) = self.map.get() {
+            return known;
+        }
+        // Another thread can read it already, and a collection must not wait for that one.
+        bareapk_vm::outside(|| {
+            self.map.get_or_init(|| match &self.file {
+                Some(file) => KeyMap::parse(&std::fs::read_to_string(file).unwrap_or_default()),
+                None => KeyMap::default(),
+            })
         })
     }
 }

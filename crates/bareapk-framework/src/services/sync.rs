@@ -13,6 +13,7 @@ use super::bound::{self, Bound};
 use super::{alarm, tag};
 use crate::callback::callback;
 use crate::java;
+use crate::kept;
 use crate::natives::os::binder;
 use crate::session::Session;
 
@@ -197,8 +198,7 @@ pub(super) fn account_removed(env: &Env, name: &str, kind: &str) -> Result<(), T
 impl Syncs {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Arc<Self>, Thrown> {
         let file = session.options.profile.join(FILE);
-        let text = std::fs::read(&file).ok();
-        let saved: Saved = text.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let saved: Saved = kept::read(&file);
         let pairs: Vec<Pair> =
             saved.rules.iter().filter(|r| !r.periods.is_empty()).map(|r| r.pair.clone()).collect();
         let new = Arc::new(Self {
@@ -221,10 +221,7 @@ impl Syncs {
     fn change<R>(&self, change: impl FnOnce(&mut Saved) -> R) -> R {
         let mut saved = self.saved.lock();
         let out = change(&mut saved);
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*saved) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*saved);
         out
     }
 

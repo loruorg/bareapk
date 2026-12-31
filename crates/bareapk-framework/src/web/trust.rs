@@ -24,7 +24,9 @@ fn public_key(env: &Env, certificate: &[u8]) -> Result<Vec<u8>, Thrown> {
 
 /// The public keys of the added authorities. A file that is no certificate is left out.
 pub(super) fn authorities(env: &Env, image: &Path) -> Vec<Vec<u8>> {
-    let files = std::fs::read_dir(image.join(ADDED)).into_iter().flatten().flatten();
-    let certificates = files.filter_map(|file| std::fs::read(file.path()).ok());
-    certificates.filter_map(|bytes| env.ignore(public_key(env, &bytes))).collect()
+    let certificates: Vec<_> = env.blocking(|| {
+        let files = std::fs::read_dir(image.join(ADDED)).into_iter().flatten().flatten();
+        files.filter_map(|file| std::fs::read(file.path()).ok()).collect()
+    });
+    certificates.into_iter().filter_map(|bytes| env.ignore(public_key(env, &bytes))).collect()
 }

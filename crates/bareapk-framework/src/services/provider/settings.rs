@@ -13,6 +13,7 @@ use super::media::USUAL_SOUNDS;
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::java;
+use crate::kept;
 use crate::services::{effects, switched};
 use crate::session::Session;
 
@@ -40,15 +41,12 @@ const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
 const CONFIG: &str = "config";
 
 impl Settings {
-    fn new(session: &Session) -> Self {
+    /// `changes` are those of the file. Without it, the device has the settings of a new one.
+    fn new(session: &Session, file: PathBuf, changes: Changes) -> Self {
         let table = |list: &[(&str, &str)]| {
             Mutex::new(list.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
         };
         let id = android_id(session);
-        let file = session.options.profile.join(FILE);
-        // Without the file, the device has the settings of a new one.
-        let changes: Changes =
-            std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
         let out = Self {
             file,
             config_version: AtomicU32::new(1),
@@ -139,10 +137,7 @@ impl Settings {
         }
         let mut changes = self.changes.lock();
         changes.insert(format!("{table}/{name}"), value.map(str::to_owned));
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*changes) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*changes);
     }
 
     /// `GET_secure`, `PUT_system`, `DELETE_global`, `LIST_global` and others.
@@ -408,12 +403,17 @@ struct Slot(std::sync::OnceLock<Arc<Settings>>);
 /// The settings of a session.
 pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
     let session = crate::session::of(vm)?;
-    Some(vm.extension::<Slot>().0.get_or_init(|| Arc::new(Settings::new(&session))).clone())
+    let make = |file, changes| Arc::new(Settings::new(&session, file, changes));
+    Some(kept::slot(&vm.extension::<Slot>().0, || session.options.profile.join(FILE), make).clone())
 }
 
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let class = "com/bareapk/service/settings_provider";
-    let settings = of(env.vm()).unwrap_or_else(|| Arc::new(Settings::new(session)));
+    let settings = of(env.vm()).unwrap_or_else(|| {
+        let file = session.options.profile.join(FILE);
+        let changes = kept::read(&file);
+        Arc::new(Settings::new(session, file, changes))
+    });
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
