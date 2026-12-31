@@ -455,7 +455,7 @@ impl Vm {
             let _ = vm.ahead[Part::Platform as usize].set(code);
         }
         vm.read_ahead();
-        vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
+        env.round(|| vm.first_classes(&env, files, roots)).map_err(|_| vm.start_error(&env))?;
         vm.list_ahead(Part::Platform);
         Ok(env)
     }

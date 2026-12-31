@@ -51,8 +51,10 @@ fn measure(image: &Path) -> Result<(), String> {
     let object = env.find_class("java/lang/Object").unwrap();
     let all = env.global(env.new_object_array(object, GROUPS).unwrap());
     let put = |i: usize| {
-        let new = group(&env);
-        env.elements::<Ref>(all.get(&env)).unwrap().set(i, new);
+        env.round(|| {
+            let new = group(&env);
+            env.elements::<Ref>(all.get(&env)).unwrap().set(i, new);
+        });
     };
     (0..GROUPS).for_each(put);
     let built = env.vm().gc_stats();

@@ -65,6 +65,8 @@ impl Env {
             early.get_or_insert_with(|| format!("{class}: {message}"));
             return Thrown(std::marker::PhantomData);
         }
+        // The exception itself is pending then, so nothing of this has to stay.
+        let _scope = self.fresh.begin(true);
         match self.make_exception(class, message) {
             Ok(e) => self.throw_object(e),
             // Making it failed with another exception, which is as good a report.
@@ -139,7 +141,9 @@ impl Env {
 
     /// Ends the pending exception and returns it.
     pub fn catch(&self, _thrown: Error) -> Ref {
-        self.exception.replace(Ref::NULL)
+        let exception = self.exception.replace(Ref::NULL);
+        self.fresh.note(exception);
+        exception
     }
 
     /// Runs Java code whose exceptions do not matter. Returns None after one, and writes it to the log of the host.

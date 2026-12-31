@@ -396,14 +396,8 @@ impl Space {
             parts.extend(packed.iter().filter(|(start, _)| {
                 (self.at(META_START) as usize..self.at(CELLS_END) as usize).contains(start)
             }));
-            parts.sort_unstable();
-            // A piece that came back is a mapping of its own.
-            parts.dedup_by(|next, last| {
-                let is_next = last.0 + last.1 == next.0;
-                last.1 += if is_next { next.1 } else { 0 };
-                is_next
-            });
-            *usable = (changes, parts);
+            // A piece that came back is a mapping of its own. It is in both lists when it did so a moment ago.
+            *usable = (changes, bareapk_mem::joined(parts));
         }
         usable.1.clone()
     }
