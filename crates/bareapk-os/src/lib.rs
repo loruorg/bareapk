@@ -32,6 +32,9 @@ mod futex;
 mod inotify;
 mod mem;
 pub mod net;
+#[cfg(any(target_os = "wasi", test))]
+#[cfg_attr(not(target_os = "wasi"), allow(dead_code))]
+mod own_files;
 mod parker;
 mod pipe;
 mod poll;

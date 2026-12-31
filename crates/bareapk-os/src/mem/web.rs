@@ -1,16 +1,29 @@
-//! Memory for mappings in a browser. It comes from the allocator, and there are no permissions. A mapped file is a copy.
+//! Memory for mappings in a browser. It comes from the allocator, and there are no permissions. A private mapping of a file is a
+//! copy. One that is shared is the place where the file itself has its bytes, so two of them have the same address.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::os::fd::AsRawFd;
 
 use super::{Errno, Result, Table};
 use crate::abi::{GUEST_PAGE, PROT_WRITE};
+use crate::own_files::{self, Keeper};
 
 pub struct Host {
     pub native_code: bool,
     /// What the allocator gave: the length of each part by its start, and how much of it is unmapped.
     parts: BTreeMap<usize, (usize, usize)>,
+    shared: Vec<Shared>,
+}
+
+/// A shared mapping of a file.
+struct Shared {
+    start: usize,
+    len: usize,
+    /// How much of it is unmapped.
+    gone: usize,
+    _keeper: Keeper,
 }
 
 fn layout(len: usize) -> Result<Layout> {
@@ -33,7 +46,7 @@ fn read_full(file: &File, mut to: &mut [u8], mut at: u64) -> Result<()> {
 
 impl Host {
     pub fn new(_end: usize) -> Host {
-        Host { native_code: false, parts: BTreeMap::new() }
+        Host { native_code: false, parts: BTreeMap::new(), shared: Vec::new() }
     }
 
     pub fn page_size(&self) -> usize {
@@ -56,9 +69,17 @@ impl Host {
         Ok(at)
     }
 
-    /// Two mappings of one file do not see what the other one writes. So a shared one that can be written is refused.
-    fn check(prot: i32, shared: bool) -> Result<()> {
-        if shared && prot & PROT_WRITE != 0 { Err(Errno::ENODEV) } else { Ok(()) }
+    /// The place of a shared mapping. None when a copy is as good.
+    fn share(&mut self, len: usize, prot: i32, file: &File, offset: u64) -> Result<Option<usize>> {
+        let number = file.as_raw_fd() as u32;
+        let found = own_files::share(number, offset, len, prot & PROT_WRITE != 0).map_err(|e| match e {
+            own_files::Error::Invalid => Errno::EINVAL,
+            _ => Errno::ENOMEM,
+        })?;
+        Ok(found.map(|(at, keeper)| {
+            self.shared.push(Shared { start: at, len, gone: 0, _keeper: keeper });
+            at
+        }))
     }
 
     pub fn map_file(
@@ -70,7 +91,9 @@ impl Host {
         offset: u64,
         shared: bool,
     ) -> Result<usize> {
-        Self::check(prot, shared)?;
+        if shared && let Some(at) = self.share(len, prot, file, offset)? {
+            return Ok(at);
+        }
         let at = self.map_zero(hint, len, prot)?;
         // SAFETY: the part is new, and nobody else knows it.
         let to = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) };
@@ -99,7 +122,10 @@ impl Host {
         offset: u64,
         shared: bool,
     ) -> Result<()> {
-        Self::check(prot, shared)?;
+        // The place of a file that is shared cannot be chosen.
+        if shared && prot & PROT_WRITE != 0 {
+            return Err(Errno::ENODEV);
+        }
         self.map_zero_at(table, at, len, prot)?;
         // SAFETY: `map_zero_at` has checked that the range is mapped, and it belongs to the new mapping.
         let to = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) };
@@ -114,6 +140,14 @@ impl Host {
 
     /// `table` no longer has the range. The allocator gets a part back when all of it is unmapped.
     pub fn unmap(&mut self, _table: &Table, at: usize, len: usize) -> Result<()> {
+        let is_in = |s: &Shared| s.start <= at && at + len <= s.start + s.len;
+        if let Some(i) = self.shared.iter().position(is_in) {
+            self.shared[i].gone += len;
+            if self.shared[i].gone >= self.shared[i].len {
+                self.shared.swap_remove(i);
+            }
+            return Ok(());
+        }
         let Some((start, part)) = self.part_of(at, len) else { return Err(Errno::EINVAL) };
         part.1 += len;
         if part.1 < part.0 {

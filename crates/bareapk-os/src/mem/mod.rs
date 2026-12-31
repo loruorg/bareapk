@@ -110,6 +110,8 @@ impl Table {
     }
 
     /// The permissions that a host page needs: `None` when no guest page in it is mapped.
+    // Pages have no permissions in a browser.
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
     fn union(&self, start: usize, end: usize) -> Option<i32> {
         self.overlapping(start, end).map(|a| a.prot).reduce(|a, b| a | b)
     }
