@@ -17,6 +17,7 @@ use crate::device::Device;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, Waiting};
 use crate::timeline::Timeline;
+use crate::trial::Trial;
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
@@ -82,6 +83,7 @@ pub(crate) struct Session {
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
     updater: OnceLock<Box<dyn Updater>>,
+    trial: OnceLock<Trial>,
 }
 
 /// The permissions of the shell that a test has taken for its process.
@@ -101,6 +103,12 @@ impl ShellRights {
             Self::All => true,
         }
     }
+}
+
+/// Whether a fault has ended the app. One in machine code ends it with 128 and the number of a signal: `SIGILL`, `SIGABRT`,
+/// `SIGBUS`, `SIGFPE` or `SIGSEGV`.
+fn is_crash(reason: &ExitReason) -> bool {
+    matches!(reason, ExitReason::Crashed { .. } | ExitReason::Finished { code: 132 | 134 | 135 | 136 | 139 })
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -162,7 +170,17 @@ impl Session {
             retired: AtomicBool::new(false),
             jni: OnceLock::new(),
             updater: OnceLock::new(),
+            trial: OnceLock::new(),
         })
+    }
+
+    /// Watches the first seconds of the session, which use what earlier ones have left.
+    pub fn set_trial(&self, trial: Trial) {
+        if let Some(news) = trial.news {
+            self.log.write(0, LogLevel::Warn, "BareAPK".into(), news.into());
+        }
+        // A session has one start.
+        let _ = self.trial.set(trial);
     }
 
     pub fn network(&self) -> Network {
@@ -279,6 +297,10 @@ impl Session {
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
+            // The host can end the process when it hears of the end.
+            if let Some(trial) = self.trial.get() {
+                trial.end(is_crash(&reason));
+            }
             self.stop_helpers();
             self.host.event(Event::Ended(reason));
         }
