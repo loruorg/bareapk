@@ -8,6 +8,9 @@ mod check;
 mod host;
 #[cfg(target_os = "wasi")]
 mod java;
+// Its tests run on all systems.
+#[cfg(any(test, target_os = "wasi"))]
+mod screen;
 #[cfg(target_os = "wasi")]
 mod session;
 
