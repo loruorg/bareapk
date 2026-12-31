@@ -14,6 +14,7 @@ use crate::class::dexfile::DexFile;
 use crate::class::loader::{BootPath, Loader, hash_of};
 use crate::class::{Class, Method};
 use crate::compiled::ahead::{Digest32, Part};
+use crate::mem::mark::object_size;
 use crate::mem::space::{APP_OBJECTS, Fixed};
 use crate::object::Ref;
 use crate::registry::Registry;
@@ -206,6 +207,9 @@ fn roots_of(vm: &Vm, own: &[&'static Class], others: &[&'static Class]) -> Resul
     }
     for class in others.iter().filter(|c| c.object().offset() >= APP_OBJECTS) {
         vm.heap().forget_object(class.object().offset(), class.mirror_size.next_multiple_of(8));
+    }
+    if let Some(o) = vm.heap().object_in_two_blocks(|o| object_size(vm, o)) {
+        return Err(MakeError::Native(format!("a {} lies in two blocks of the heap", vm.class_at(o).name())));
     }
     let objects_end = vm.heap().app_part_end();
     let starts = vm.heap().app_part_starts(objects_end);

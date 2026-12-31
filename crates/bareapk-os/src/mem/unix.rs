@@ -175,6 +175,19 @@ impl Host {
         if shared && !fits {
             return Err(Errno::EINVAL);
         }
+        if shared {
+            // A copy at an edge would not be shared, so the mapping gets the whole host page when nobody else has a part of it.
+            let (from, to) = (self.down(at), self.up(at + len));
+            let is_free = |from: usize, to: usize| from == to || table.union(from, to).is_none();
+            if is_free(from, at) && is_free(at + len, to) {
+                let place = Some((file, offset - (at - from) as u64));
+                let flags = libc::MAP_SHARED | libc::MAP_FIXED;
+                return self.raw(from, to - from, prot, flags, place).map(drop);
+            }
+            if prot & PROT_WRITE != 0 {
+                return Err(Errno::ENOMEM);
+            }
+        }
         let copy = |from: usize, to: usize| {
             // SAFETY: the callers have made this range writable, and it belongs to the new mapping.
             let buf = unsafe { std::slice::from_raw_parts_mut(from as *mut u8, to - from) };
@@ -315,4 +328,34 @@ fn read_full(file: &File, mut buf: &mut [u8], mut at: u64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a host whose pages are larger than those of the guest.
+    #[test]
+    fn a_shared_part_of_a_page_is_shared() {
+        let page = 4 * Host::new().page;
+        let mut host = Host { page, native_code: false };
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(2 * page as u64).unwrap();
+        let table = Table::default();
+        let whole = host.map_zero(0, 3 * page, 0).unwrap();
+        let start = whole.next_multiple_of(page);
+        // At the start of a page, in its middle, and across the end of one.
+        for (from, len) in [(0, GUEST_PAGE), (GUEST_PAGE, 2 * GUEST_PAGE), (GUEST_PAGE, page)] {
+            let at = start + from;
+            host.map_file_at(&table, at, len, RW, &file, from as u64, true).unwrap();
+            let last = from + len - 8;
+            // SAFETY: the range was mapped for writing in the line before.
+            unsafe { ((start + last) as *mut u64).write_volatile(last as u64) };
+            let mut seen = [0; 8];
+            read_full(&file, &mut seen, last as u64).unwrap();
+            assert_eq!(u64::from_ne_bytes(seen), last as u64, "{from:#x} with {len:#x} bytes");
+        }
+        // SAFETY: the mappings were made here, and nobody uses them any more.
+        unsafe { libc::munmap(whole as *mut _, 3 * page) };
+    }
 }
