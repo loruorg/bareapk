@@ -2,6 +2,7 @@ package com.bareapk.systemtest;
 
 import android.accounts.Account;
 import android.accounts.AccountManager;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.LocaleManager;
@@ -163,6 +164,9 @@ public class Screens extends Activity {
                 break;
             case "language":
                 getSystemService(LocaleManager.class).setApplicationLocales(LocaleList.forLanguageTags("ar"));
+                break;
+            case "speed":
+                log("speed " + ValueAnimator.getDurationScale());
                 break;
             default:
                 log("unknown " + step);
@@ -398,6 +402,10 @@ public class Screens extends Activity {
     @Override
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        if (configuration.fontScale != 1) {
+            log("texts " + configuration.fontScale);
+            return;
+        }
         log("language " + configuration.getLocales().toLanguageTags() + " " + configuration.getLayoutDirection() + " "
                 + getSystemService(LocaleManager.class).getApplicationLocales().toLanguageTags());
     }

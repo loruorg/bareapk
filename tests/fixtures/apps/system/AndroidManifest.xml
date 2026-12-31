@@ -11,7 +11,7 @@
     <application android:label="@string/app_name" android:theme="@android:style/Theme.DeviceDefault"
         android:networkSecurityConfig="@xml/network">
         <activity android:name=".Screens" android:exported="true"
-            android:configChanges="locale|layoutDirection">
+            android:configChanges="fontScale|locale|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

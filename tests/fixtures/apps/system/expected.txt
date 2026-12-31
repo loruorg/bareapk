@@ -124,3 +124,9 @@ Screens: reader off
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a language >/dev/null"}
 < "code":0
 Screens: language ar,en-US 1 ar
+> {"request": "shell", "command": "settings put system font_scale 1.5; settings put global animator_duration_scale 0; settings get system font_scale"}
+< "output":"1.5\n"
+Screens: texts 1.5
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a speed >/dev/null"}
+< "code":0
+Screens: speed 0.0
