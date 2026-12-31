@@ -1,6 +1,5 @@
 //! Decoders for compressed sound and pictures.
 
-mod av1;
 pub mod encode;
 pub mod film;
 pub mod h264;
@@ -8,15 +7,16 @@ pub mod h265;
 mod nal;
 mod picture;
 mod sound;
-mod vpx;
+#[cfg_attr(not(feature = "video"), path = "no_video.rs")]
+mod video;
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use encode::{Coded, SoundEncoder, sound_encoder};
 pub use nal::{BitReader, start_codes, to_start_codes};
 pub use picture::{Colors, Picture, PictureDecoder, Plane};
 pub use sound::{Pcm, SoundDecoder};
+pub use video::picture_decoder;
 
 /// What a stream of packets is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,8 +112,7 @@ pub type Result<T> = std::result::Result<T, BadMedia>;
 /// Runs a decoder on data that nobody has checked. A fault inside of it is an error of the stream.
 pub(crate) fn guard<T>(name: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     // The callers make a new decoder after an error, so a half finished state is never used again.
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|_| Err(BadMedia(format!("the {name} decoder has failed"))))
+    bareapk_mem::attempt(f).unwrap_or_else(|| Err(BadMedia(format!("the {name} decoder has failed"))))
 }
 
 /// Makes the decoder for a stream of sound. `config` are the packets that come before the first one, as Android gives them in
@@ -125,16 +124,4 @@ pub fn sound_decoder(
     channels: usize,
 ) -> Result<Box<dyn SoundDecoder>> {
     sound::make(codec, config, rate, channels)
-}
-
-/// Makes the decoder for a stream of pictures.
-pub fn picture_decoder(codec: Codec) -> Result<Box<dyn PictureDecoder>> {
-    Ok(match codec {
-        Codec::H264 => Box::new(h264::Decoder::default()),
-        Codec::H265 => Box::new(h265::Decoder::default()),
-        Codec::Vp8 => Box::new(vpx::Vp8::default()),
-        Codec::Vp9 => Box::new(vpx::Vp9::default()),
-        Codec::Av1 => Box::new(av1::Decoder::new()?),
-        other => return Err(BadMedia(format!("{} is not for pictures", other.mime()))),
-    })
 }

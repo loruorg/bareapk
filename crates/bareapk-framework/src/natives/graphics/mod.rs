@@ -15,6 +15,10 @@ mod nine_patch;
 mod node;
 mod paint;
 mod path;
+#[cfg(feature = "pdf")]
+mod pdf;
+#[cfg(not(feature = "pdf"))]
+#[path = "../../without/pdf.rs"]
 mod pdf;
 pub(crate) mod peers;
 mod picture;

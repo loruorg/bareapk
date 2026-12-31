@@ -202,8 +202,28 @@ mod host {
     }
 }
 
+/// A browser says how much time has passed, and not how much of it a thread had a processor. So both are the same here.
+#[cfg(target_os = "wasi")]
+mod host {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    fn passed() -> i64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_nanos() as i64
+    }
+
+    pub fn since_boot() -> (i64, i64) {
+        (passed(), passed())
+    }
+
+    pub fn cpu_time(_thread: bool) -> i64 {
+        passed()
+    }
+}
+
 /// Processor time of all threads of this process, in nanoseconds.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "wasi"))]
 pub(crate) fn process_time() -> i64 {
     host::cpu_time(false)
 }

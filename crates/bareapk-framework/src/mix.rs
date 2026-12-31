@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use bareapk_gfx::geom::IRect;
-use bareapk_gfx::raster::rows::{Cover, Px, fill_row, over_color, over_row, over_row_alpha};
+use bareapk_gfx::raster::rows::{Cover, Px, fill_row, over_color, over_row, over_row_alpha, scale_row};
 
 use crate::sheet::{Look, Sheet};
 
 const BLACK: Px = [0, 0, 0, 255];
+const CLEAR: Px = [0; 4];
 
 /// One picture and its place.
 pub(crate) struct Piece {
@@ -18,12 +19,20 @@ pub(crate) struct Piece {
     pub alpha: f32,
     /// How dark everything behind it gets, from 0 to 1.
     pub dim: f32,
+    /// The size of a hole in the place of a picture. What the host has behind the screen is seen there.
+    pub hole: Option<(u32, u32)>,
 }
 
 impl Piece {
+    /// `alpha` is how much the picture of the host hides of what lies behind it.
+    pub fn hole(x: i32, y: i32, size: (u32, u32), alpha: f32, dim: f32) -> Self {
+        Self { picture: Arc::new(Sheet::new(1, 1)), x, y, alpha, dim, hole: Some(size) }
+    }
+
     /// Whether it has exactly the place of the screen.
     pub fn fits(&self, width: u32, height: u32) -> bool {
-        (self.x, self.y, self.picture.width, self.picture.height) == (0, 0, width, height)
+        self.hole.is_none()
+            && (self.x, self.y, self.picture.width, self.picture.height) == (0, 0, width, height)
     }
 }
 
@@ -43,6 +52,10 @@ struct Layer<'a> {
 impl Layer<'_> {
     /// What the row `y` of the screen shows, with its first and last column on the screen.
     fn row(&self, y: i32) -> Option<(i32, i32, bool)> {
+        if let Some((width, height)) = self.piece.hole {
+            let is_there = (self.piece.y..self.piece.y.saturating_add(height as i32)).contains(&y);
+            return is_there.then(|| (self.piece.x, self.piece.x.saturating_add(width as i32), true));
+        }
         let row = self.rows.get(usize::try_from(y.checked_sub(self.piece.y)?).ok()?)?;
         let at = |x: u32| self.piece.x.saturating_add(x as i32);
         (row.from < row.to && self.piece.alpha > 0.0).then(|| (at(row.from), at(row.to), row.opaque))
@@ -52,6 +65,14 @@ impl Layer<'_> {
     fn hides(&self, y: i32, left: i32, right: i32) -> bool {
         self.piece.alpha >= 1.0
             && self.row(y).is_some_and(|(from, to, opaque)| opaque && from <= left && to >= right)
+    }
+
+    /// Puts a part of a row that nothing shines through into a row of the screen.
+    fn copy(&self, to: &mut [Px], y: i32, from: i32, end: i32) {
+        match self.piece.hole {
+            Some(_) => fill_row(to, CLEAR),
+            None => to.copy_from_slice(self.pixels(y, from, end)),
+        }
     }
 
     /// The pixels of a row of the screen from one column on to another one, both inside of the picture.
@@ -103,7 +124,7 @@ impl<'a> Stack<'a> {
         let right = left + to.len() as i32;
         let mut above = &self.layers[..];
         if let Some(lowest) = above.iter().rposition(|l| l.hides(y, left, right)) {
-            to.copy_from_slice(above[lowest].pixels(y, left, right));
+            above[lowest].copy(to, y, left, right);
             above = &above[lowest + 1..];
         } else {
             // Black, as a screen without a picture.
@@ -121,11 +142,18 @@ impl<'a> Stack<'a> {
                 continue;
             }
             let to = &mut to[(from - left) as usize..(end - left) as usize];
+            if opaque && alpha >= 1.0 {
+                layer.copy(to, y, from, end);
+                continue;
+            }
+            if layer.piece.hole.is_some() {
+                // The host lies below everything, so it shines through as much as is taken away here.
+                scale_row(to, 255 - part(alpha));
+                continue;
+            }
             let pixels = layer.pixels(y, from, end);
             if alpha < 1.0 {
                 over_row_alpha(to, pixels, part(alpha));
-            } else if opaque {
-                to.copy_from_slice(pixels);
             } else {
                 over_row(to, pixels);
             }
@@ -141,7 +169,7 @@ mod tests {
 
     fn piece(size: (u32, u32), pixels: Vec<Px>, at: (i32, i32), alpha: f32, dim: f32) -> Piece {
         let picture = Picture { width: size.0, height: size.1, pixels: pixels.into_flattened() };
-        Piece { picture: finished(picture), x: at.0, y: at.1, alpha, dim }
+        Piece { picture: finished(picture), x: at.0, y: at.1, alpha, dim, hole: None }
     }
 
     fn block(width: u32, color: Px, at: (i32, i32), alpha: f32, dim: f32) -> Piece {
@@ -248,5 +276,28 @@ mod tests {
         assert_eq!(alone(&[below(), block(1, [255; 4], (3, 3), 1.0, 0.0)]), None);
         // The right pixels, but rows of another length.
         assert_eq!(alone(&[block(6, [5, 5, 5, 255], (-1, -1), 1.0, 0.0)]), None);
+    }
+
+    #[test]
+    fn a_hole_lets_through_what_the_host_has() {
+        const WHITE: Px = [255; 4];
+        // A window over the whole row with a hole of its own, and a button above it.
+        let window = piece((6, 1), vec![WHITE, CLEAR, CLEAR, CLEAR, CLEAR, WHITE], (0, 0), 1.0, 0.0);
+        let pieces = [
+            block(6, [9, 9, 9, 255], (0, 0), 1.0, 0.0),
+            Piece::hole(1, 0, (4, 1), 1.0, 0.0),
+            window,
+            block(1, [7, 7, 7, 255], (2, 0), 1.0, 0.0),
+        ];
+        let stack = Stack::new(&pieces, 6, 1);
+        assert!(stack.alone().is_none());
+        let mut row = vec![1; 24];
+        stack.mix(&mut row, IRect::new(0, 0, 6, 1));
+        assert_eq!(row.as_chunks::<4>().0, [WHITE, CLEAR, [7, 7, 7, 255], CLEAR, CLEAR, WHITE]);
+        // A picture that fades lets what is behind it stay as much as it goes.
+        let pieces = [block(2, [200, 100, 0, 255], (0, 0), 1.0, 0.0), Piece::hole(0, 0, (1, 2), 0.6, 0.0)];
+        let mut row = vec![1; 8];
+        Stack::new(&pieces, 2, 1).mix(&mut row, IRect::new(0, 0, 2, 1));
+        assert_eq!(row.as_chunks::<4>().0, [[80, 40, 0, 102], [200, 100, 0, 255]]);
     }
 }

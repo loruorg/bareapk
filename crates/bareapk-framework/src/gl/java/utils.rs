@@ -2,12 +2,11 @@
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::raster::PixelFormat;
-use bareapk_gl::api::{self, Args};
-use bareapk_gl::context::Store;
+use bareapk_gl::api::{Args, Store};
 use bareapk_gl::gl;
 use bareapk_vm::{Env, Peer, Ref, Thrown};
 
-use super::super::{Gl, JAVA_MEMORY};
+use super::super::{Gl, JavaMemory, calls};
 use super::Native;
 use crate::natives::graphics::bitmap::BitmapPeer;
 use crate::raw::Words;
@@ -49,7 +48,7 @@ fn plain_format(internal: u32) -> u32 {
 
 /// Calls a function of OpenGL with the pixels as its last argument, whatever the app has said about rows of its own data.
 fn upload(env: &Env, gl: &Gl, name: &str, numbers: &[i32; 8], bitmap: &Bitmap) -> u64 {
-    let Some(function) = api::find(name) else { return WRONG };
+    let Some(function) = calls::find(name) else { return WRONG };
     let row_length = (bitmap.stride() / bitmap.info().format.bytes()) as u32;
     let rows = Store { alignment: 1, row_length, ..Store::default() };
     env.blocking(|| {
@@ -60,7 +59,7 @@ fn upload(env: &Env, gl: &Gl, name: &str, numbers: &[i32; 8], bitmap: &Bitmap) -
         let mut rooms = [usize::MAX; 9];
         rooms[8] = bytes.len();
         let before = gl.egl.with_context(|c| c.replace_unpack(rows));
-        let done = gl.egl.call(function, &Args::new(&values, &rooms, &JAVA_MEMORY));
+        let done = gl.egl.call(function, &Args::new(&values, &rooms, &JavaMemory));
         if let Some(before) = before {
             gl.egl.with_context(|c| c.replace_unpack(before));
         }

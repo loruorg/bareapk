@@ -5,7 +5,7 @@ use std::cell::Cell;
 use crate::Env;
 use crate::class::dexfile::Tables;
 use crate::class::{Class, Method};
-use crate::compiled::Site;
+use crate::compiled::{PERIOD, Site};
 use crate::mem::sys;
 use crate::object::Ref;
 
@@ -43,6 +43,8 @@ pub(crate) struct Region {
     pub low: usize,
     pub high: usize,
     pub outer: *const Region,
+    /// How many of these there are on the stack, with this one.
+    pub depth: u32,
 }
 
 impl Frame {
@@ -137,13 +139,45 @@ pub(super) unsafe fn copy_args(regs: *const u32, args: *mut u32, ins: usize, ins
 pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
     let mut out = 0;
     // The registers of the callers can hold references. The loop's own part of the stack starts below their copies.
-    sys::with_registers(&mut |high| out = run_loop(env, entry, high));
+    sys::with_registers(&mut |high| {
+        out = run_loop(env, entry, high);
+        while let Some(frame) = env.next_call() {
+            out = run_loop(env, frame, high);
+        }
+    });
     out
+}
+
+/// The number of calls and rounds that says that the loop begins again. No compiler has such a period.
+const AGAIN: i32 = i32::MAX;
+
+impl Env {
+    /// True if the interpreter's loop should end here and begin again with the youngest activation, whose position is in it. It
+    /// asks this now and then: a thread can stay in one call of the loop as long as the app runs.
+    #[inline(always)]
+    pub(super) fn begins_again(&self) -> bool {
+        // With a debugger it is always time to look, and nobody would get any further.
+        let begins = sys::CODE_GETS_BETTER && self.fuel.get() > 1;
+        if begins {
+            self.fuel.set(AGAIN);
+        }
+        begins
+    }
+
+    #[inline(always)]
+    fn next_call(&self) -> Option<*mut Frame> {
+        if !sys::CODE_GETS_BETTER || self.fuel.get() != AGAIN {
+            return None;
+        }
+        self.fuel.set(PERIOD);
+        Some(self.frame.get())
+    }
 }
 
 #[inline(never)]
 fn run_loop(env: &Env, entry: *mut Frame, high: usize) -> u64 {
-    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get() };
+    let depth = env.depth() + 1;
+    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get(), depth };
     env.region.set(&region);
     let out = super::interpret(env, entry);
     env.region.set(region.outer);

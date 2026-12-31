@@ -3,7 +3,7 @@
 mod common;
 
 use common::words::*;
-use common::{BLACK, BLUE, GREEN, RED as R, WHITE, everywhere};
+use common::{BLACK, BLUE, GREEN, RED as R, WHITE, everywhere, on_devices};
 
 const PLAIN: &str =
     "attribute vec4 at; attribute vec4 color; varying vec4 c; void main() { c = color; gl_Position = at; }";
@@ -394,14 +394,16 @@ fn points_are_squares_with_coordinates() {
 
 #[test]
 fn lines_are_one_pixel_wide() {
-    everywhere(20, |app| {
+    // Browsers choose which pixels a line has.
+    on_devices(20, |app| {
         let p = app.program(PLAIN, COLORED);
         let (at, color) = (app.attribute(p, "at"), app.attribute(p, "color"));
         app.clear([0.0, 0.0, 0.0, 1.0]);
         gl!(app, glVertexAttrib4f(color, 1.0, 1.0, 1.0, 1.0));
         // A box whose lines go through the middles of pixels.
         let (x, y) = (20.5 / 32.0 - 1.0, 10.5 / 24.0 - 1.0);
-        app.floats(at, 2, &[x, y, -x, y, -x, -y, x, -y]);
+        let corners = [x, y, -x, y, -x, -y, x, -y];
+        app.floats(at, 2, &corners);
         gl!(app, glDrawArrays(LINE_LOOP, 0, 4));
         app.expect(30, 10, WHITE);
         app.expect(20, 24, WHITE);
@@ -486,11 +488,12 @@ fn a_cube_has_six_sides() {
 
 #[test]
 fn wrong_calls_are_errors() {
-    everywhere(20, |app| {
+    // A page has version 3.0, where some of these calls are right.
+    on_devices(20, |app| {
         let mut wrong = |name: &str, args: &[u64], error: u32| {
             app.call(name, args);
-            assert_eq!(app.context.take_error(), error, "{name} {args:?}");
-            app.context.take_notes();
+            assert_eq!(app.take_error(), error, "{name} {args:?}");
+            app.take_notes();
         };
         wrong("glEnable", &[0], 0x500);
         wrong("glEnable", &[u64::from(PRIMITIVE_RESTART_FIXED_INDEX)], 0x500);
@@ -508,7 +511,8 @@ fn wrong_calls_are_errors() {
 
 #[test]
 fn lines_can_be_wide() {
-    everywhere(20, |app| {
+    // Browsers have no wide lines.
+    on_devices(20, |app| {
         let vertex = "attribute vec4 at; varying float part; void main() { part = at.z; gl_Position = vec4(at.xy, 0, 1); }";
         let fragment = "precision mediump float; varying float part; void main() { gl_FragColor = vec4(part, 1.0, 0.0, 1.0); }";
         let p = app.program(vertex, fragment);
@@ -544,7 +548,8 @@ fn lines_can_be_wide() {
 fn a_blend_uses_the_constant_color_and_its_alpha() {
     const CONSTANT_COLOR: u32 = 0x8001;
     const ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004;
-    everywhere(20, |app| {
+    // WebGL refuses the constant color and its alpha in one blend.
+    on_devices(20, |app| {
         let vertex = "attribute vec4 at; void main() { gl_Position = at; }";
         let fragment = "precision mediump float; void main() { gl_FragColor = vec4(2.0, 1.0, 1.0, 1.0); }";
         let p = app.program(vertex, fragment);

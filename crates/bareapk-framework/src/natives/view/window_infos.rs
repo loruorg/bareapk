@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use crate::java;
 use crate::services::window;
 use crate::session::session;
-use crate::web::worker::Worker;
+use crate::worker::Worker;
 
 const CLASS: &str = "android/window/WindowInfosListener";
 const DISPLAY: &str = "android/window/WindowInfosListener$DisplayInfo";

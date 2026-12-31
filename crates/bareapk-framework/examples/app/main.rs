@@ -3,8 +3,9 @@
 //! [--methods FILE.txt] [--timing] [--hot] [--samples FILE] [--wakes TIME]
 //! [--shared DIR] [--software] [--profile DIR] [--request JSON] [--network] app.apk`.
 //!
-//! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
-//! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
+//! `--classes FILE` writes the names of the platform's classes that the app used, and `--used-code FILE` where the code of the
+//! methods lies that it called. `--make-image` makes the start image of the platform folder, from the built-in list or from
+//! the list in the file that follows. `--survey` lists the natives that keep
 //! classes of such a list out of the image, and `--no-image` starts without it.
 //!
 //! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
@@ -18,8 +19,8 @@
 //! `--timing` prints the parts of the start after SECONDS and ends. `--hot` prints which Java code ran in it, and
 //! `--hot-of WORD` who called the methods with WORD in their name.
 //! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
-//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
-//! the session after its start, and can be there several times.
+//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card, and `--bars` shows the bars of the
+//! system. `--request` sends a request to the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -67,9 +68,11 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut timing, mut hot, mut hot_of, mut wakes) = (false, false, None, None);
-    let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
+    let (mut classes, mut used_code) = (None::<String>, None::<String>);
+    let (mut make, mut survey, mut use_image) = (false, false, true);
     let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
+    let mut bars = false;
     let mut network = Network::Off;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -87,6 +90,7 @@ fn main() -> ExitCode {
             "--hot-of" => (hot, hot_of) = (true, args.next()),
             "--wakes" => wakes = args.next().and_then(|v| v.parse().ok()),
             "--classes" => classes = args.next(),
+            "--used-code" => used_code = args.next(),
             "--make-image" => make = true,
             "--survey" => survey = true,
             "--link" => link = true,
@@ -97,6 +101,7 @@ fn main() -> ExitCode {
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
+            "--bars" => bars = true,
             "--network" => network = Network::Host,
             "--offline" => network = Network::Off,
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
@@ -130,15 +135,17 @@ fn main() -> ExitCode {
         asked_at,
         shared_folder: shared,
         software_graphics: software,
+        system_bars: bars,
         network,
         ..SessionOptions::new(&image, first, profile)
     };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     // The image has methods that are compiled, and classes that this app does not use.
-    let is_survey = methods.is_some() || classes.is_some();
+    let is_survey = methods.is_some() || classes.is_some() || used_code.is_some();
     let mut settings = Settings { start_image: use_image && !is_survey, lists_code, ..Settings::default() };
-    if methods.is_some() {
+    // A method inside of another one that is compiled does not count as called.
+    if methods.is_some() || used_code.is_some() {
         settings.compiler = bareapk_jit::Options::count();
     }
     if jit_log {
@@ -223,6 +230,9 @@ fn main() -> ExitCode {
     if let Some(file) = classes {
         let saved = std::fs::write(&file, engine.runtime().used_classes());
         println!("classes {file}: {saved:?}");
+    }
+    if let Some(file) = used_code {
+        println!("code {file}: {:?}", std::fs::write(&file, engine.runtime().used_methods()));
     }
     if missing {
         for (name, count) in engine.runtime().missing() {

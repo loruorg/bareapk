@@ -328,6 +328,21 @@ impl Vm {
     }
 }
 
+impl Vm {
+    /// The methods of the boot class path that this session has called so far, also those that the maker of its start image has
+    /// called. Each line has the name of a DEX file and the offset of the code in it, for a platform without the other code.
+    pub fn used_methods(&self) -> String {
+        let mut used = BTreeSet::new();
+        for class in self.classes().iter() {
+            let has_run = |m: &&'static Method| m.code_off != 0 && m.kind() != crate::class::Kind::Slow as u8;
+            for m in class.methods_and_copies().filter(has_run).filter(|m| m.class().loader().is_boot()) {
+                used.extend(m.class().file().map(|file| (file.name.as_str(), m.code_off)));
+            }
+        }
+        used.iter().map(|(file, off)| format!("{file} {off}\n")).collect()
+    }
+}
+
 fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
     let vm = env.vm();
     vm.peers.set_apart(true);
@@ -539,6 +554,15 @@ fn write(
     let maker = vm.maker.as_ref().expect("this runtime makes an image");
     let (journal, proxies) = (&maker.journal, maker.proxies());
     let_go(env)?;
+    // The code from a part has another place in each session, so there the first call looks for it again.
+    for class in vm.classes().iter() {
+        let has_run = |m: &&'static Method| m.kind() == crate::class::Kind::Bytecode as u8;
+        for m in class.methods_and_copies().filter(has_run) {
+            if m.class().file().is_some_and(|file| file.lacks(m.code_off)) {
+                m.kind.store(crate::class::Kind::Slow as u8, Release);
+            }
+        }
+    }
     vm.heap().clear_free(|o| object_size(vm, o));
     check(env)?;
 

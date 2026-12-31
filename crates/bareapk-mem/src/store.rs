@@ -62,7 +62,7 @@ fn in_folder<E>(
     let bytes = unpack()?;
     // Another session or thread can do the same at this moment. The second one of a process keeps the bytes in memory.
     let prefix = format!("{plain}-{sum:08x}-");
-    let partial = folder.join(format!("{prefix}{}{PARTIAL}", std::process::id()));
+    let partial = folder.join(format!("{prefix}{}{PARTIAL}", crate::process_id()));
     let write = || {
         std::fs::create_dir_all(folder)?;
         // A session that ended early has left its file. One that still runs loses only the name, and we give that.
@@ -105,7 +105,8 @@ fn finish(file: File, partial: PathBuf, path: PathBuf) {
     work();
 }
 
-#[cfg(test)]
+// The files of a program in a browser are made by `bareapk-os`.
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use std::time::{Duration, Instant};
 

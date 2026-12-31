@@ -1,0 +1,123 @@
+/** Runs the calls of one OpenGL ES context with WebGL 2. */
+
+import { Call } from "./call.ts";
+import { type Handler, handlers } from "./functions.ts";
+import { head } from "./shared.ts";
+import { State } from "./state.ts";
+
+/** The browser has no WebGL 2 for this worker. */
+export class NoWebGl extends Error {}
+
+/** What a block has left behind. */
+type After = "open" | "shown" | "ended";
+
+export class Painter {
+  /** Nobody sees it. Its pictures go to the page one by one. */
+  readonly #canvas = new OffscreenCanvas(1, 1);
+  readonly #call: Call;
+  #names: string[] = [];
+  #state: State | undefined;
+  #run: (Handler | undefined)[] = [];
+  /** The size of the next frame. A canvas forgets its picture with a new size, so it gets that after the picture has left. */
+  #size: { width: number; height: number } | undefined;
+  #after: After = "open";
+
+  /** `lost` hears that the browser has taken the context away. */
+  constructor(memory: WebAssembly.Memory, lost: () => void) {
+    this.#call = new Call(memory);
+    this.#canvas.addEventListener("webglcontextlost", lost);
+  }
+
+  /** Takes the picture of the last frame out of the canvas. */
+  take(): ImageBitmap {
+    return this.#canvas.transferToImageBitmap();
+  }
+
+  /** Runs a block and those behind it, up to the end of the frame. */
+  draw(first: number): Exclude<After, "open"> {
+    let block = first;
+    for (;;) {
+      this.#runBlock(block);
+      if (this.#after !== "open") return this.#after;
+      const next = (block >>> 2) + head.next;
+      const words = this.#call.words(block + 4 * head.calls);
+      Atomics.wait(words, next, 0);
+      block = Atomics.load(words, next) >>> 0;
+    }
+  }
+
+  #runBlock(block: number): void {
+    const call = this.#call;
+    const start = block >>> 2;
+    const count = call.words(block + 4 * head.calls)[start + head.words] ?? 0;
+    const words = call.words(block + 4 * count);
+    this.#after = "open";
+    this.#resize();
+    let result = 0;
+    for (let at = start + head.calls; at < start + count; ) {
+      call.at = at;
+      const number = call.int();
+      at += call.int();
+      result = this.#one(number, call);
+    }
+    words[start + head.result] = result;
+    words[start + head.result + 1] = result < 0 ? -1 : 0;
+    Atomics.store(words, start + head.done, 1);
+    Atomics.notify(words, start + head.done);
+  }
+
+  /** The first function has the number 0 for ever, and tells the names of all. */
+  #one(number: number, call: Call): number {
+    if (number === 0) {
+      this.#names = call.text().split("\n");
+      return 0;
+    }
+    const [name = ""] = (this.#names[number] ?? "").split(" ");
+    switch (name) {
+      case "createContext":
+        return this.#create(call);
+      case "destroyContext":
+        this.#state?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+        this.#after = "ended";
+        return 0;
+      case "setSize":
+        this.#size = { width: call.int(), height: call.int() };
+        this.#resize();
+        return 0;
+      case "showFrame":
+        this.#size = { width: call.int(), height: call.int() };
+        this.#after = "shown";
+        if (this.#state) this.#state.waits = 0;
+        return 0;
+    }
+    const run = this.#run[number];
+    if (!run) throw new Error(`the call ${name || number} has no function in this page`);
+    const result = run(call);
+    return typeof result === "number" ? result : Number(result === true);
+  }
+
+  #create(call: Call): number {
+    call.int();
+    const [alpha, depth, stencil, samples] = [call.int(), call.int(), call.int(), call.int()];
+    const gl = this.#canvas.getContext("webgl2", {
+      alpha: alpha > 0,
+      depth: depth > 0,
+      stencil: stencil > 0,
+      antialias: samples > 1,
+      powerPreference: "high-performance",
+    });
+    // The page ends the app, so the app gets no answer. It would tell of a crash.
+    if (!gl) throw new NoWebGl();
+    this.#state = new State(gl);
+    this.#run = this.#names.map((line) => handlers(this.#state as State, line));
+    return 1;
+  }
+
+  #resize(): void {
+    const size = this.#size;
+    this.#size = undefined;
+    if (!size || (size.width === this.#canvas.width && size.height === this.#canvas.height)) return;
+    this.#canvas.width = Math.max(size.width, 1);
+    this.#canvas.height = Math.max(size.height, 1);
+  }
+}

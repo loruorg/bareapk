@@ -85,7 +85,8 @@ jobs:
     uses: ./.github/workflows/try.yml
     with: { os: "${{ matrix.os }}", target: "${{ matrix.target }}", npm: "${{ matrix.npm }}" }
 
-  # No job waits for this one, because a machine with macOS often does not come.
+  # A machine with macOS often does not come, and then this job is cancelled. Start the failed jobs of the run again: nothing is
+  # published before every system has been tried, because no registry takes a version back.
   try-macos:
     needs: build-macos
     uses: ./.github/workflows/try.yml
@@ -93,7 +94,7 @@ jobs:
 
   crates:
     if: github.ref_type == 'tag'
-    needs: [version, build, build-macos, try]
+    needs: [version, build, build-macos, try, try-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
@@ -129,7 +130,7 @@ jobs:
 
   npm:
     if: github.ref_type == 'tag'
-    needs: [version, build, build-macos, try]
+    needs: [version, build, build-macos, try, try-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -175,7 +176,7 @@ jobs:
 
   pypi:
     if: github.ref_type == 'tag'
-    needs: [version, build, build-macos, try]
+    needs: [version, build, build-macos, try, try-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -190,7 +191,7 @@ jobs:
 
   github:
     if: github.ref_type == 'tag'
-    needs: [version, build, build-macos, try, crates]
+    needs: [version, build, build-macos, try, try-macos, crates]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

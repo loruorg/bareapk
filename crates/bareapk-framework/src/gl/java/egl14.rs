@@ -116,12 +116,12 @@ pub(super) fn window_of(env: &Env, surface: Ref) -> Result<Arc<SurfaceWindow>, T
         );
     }
     let target = target_of(env, surface)?;
-    Ok(Arc::new(SurfaceWindow::new((*target).clone(), None, &session(env))))
+    Ok(Arc::new(SurfaceWindow::new((*target).clone(), &session(env))))
 }
 
 pub(super) fn window_of_texture(env: &Env, texture: Ref) -> Result<Arc<SurfaceWindow>, Thrown> {
     let target = new_target(env, &texture_of(env, texture)?.layer);
-    let window = SurfaceWindow::new((*target).clone(), None, &session(env));
+    let window = SurfaceWindow::new((*target).clone(), &session(env));
     target.free();
     Ok(Arc::new(window))
 }
@@ -209,7 +209,7 @@ fn create_image(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
 
 /// `EGL14.eglWaitGL` and its relatives: all commands before are done when they return.
 fn wait(env: &Env, gl: &Gl, _: &mut Words<'_>) -> Answer {
-    env.blocking(|| gl.egl.with_context(|c| c.device().fence()).map(|f| f.wait(1_000_000_000)));
+    env.blocking(|| gl.egl.finish_calls());
     done(gl, Ok(()))
 }
 

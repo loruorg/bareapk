@@ -12,6 +12,11 @@ readme = "README.md"
 keywords = ["android", "dalvik", "vm", "interpreter", "runtime"]
 categories = ["emulators", "virtualization"]
 
+[features]
+default = ["tls"]
+# Connections with TLS. Without it apps can choose settings for them, and each one fails at its start.
+tls = ["dep:rustls-rustcrypto"]
+
 [dependencies]
 aead.workspace = true
 aes.workspace = true
@@ -42,7 +47,7 @@ p521 = { workspace = true, features = ["ecdh"] }
 rand_core.workspace = true
 rsa = { workspace = true, features = ["hazmat"] }
 rustls.workspace = true
-rustls-rustcrypto.workspace = true
+rustls-rustcrypto = { workspace = true, optional = true }
 sha1.workspace = true
 sha2.workspace = true
 x25519-dalek.workspace = true

@@ -162,7 +162,7 @@ export class Rope {
 
 function join({ a, b, apart, force, push }: Link, rest: number) {
   const wanted = rest * apart * (push ? 0.92 : 1);
-  if (wanted < 0.01) return;
+  if (push && wanted < 0.01) return;
   const x = b.x - a.x;
   const y = b.y - a.y;
   const now = Math.hypot(x, y) || 0.001;

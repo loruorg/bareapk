@@ -12,7 +12,6 @@ use bareapk_apk::native::{self, AbiChoice};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Failure, FailureKind};
-use bareapk_native::Abi;
 use bareapk_os::patiently;
 use parking_lot::RwLock;
 
@@ -175,9 +174,7 @@ impl Chosen {
                     has.join(", "),
                     abis.join(", ")
                 );
-                let has_code = |abi: &Abi| has.iter().any(|name| Abi::from_name(name) == Some(*abi));
-                let missing = bareapk_native::engine::offered().into_iter().find(has_code);
-                return Err(match missing.map(Abi::name) {
+                return Err(match crate::code::can_be_added(&has) {
                     Some(abi) => Failure::missing_abi(
                         abi,
                         format!(
@@ -457,7 +454,7 @@ fn unpack(parts: &[Part], abi: &str, all: bool, made: &Path) -> Result<Option<Pa
         return Ok(Some(done));
     }
     // Only a complete folder gets the name that the next start looks for.
-    let partial = folder.join(format!("{PARTIAL}{}", std::process::id()));
+    let partial = folder.join(format!("{PARTIAL}{}", bareapk_mem::process_id()));
     remove_others(&folder, &format!("{abi}-"), &done);
     std::fs::create_dir_all(&partial).map_err(&fail)?;
     for (archive, library) in wanted {
@@ -513,7 +510,7 @@ fn place(parts: &[Part], files: &[PathBuf], made: &Path, dir: &str) -> Result<Ve
                 if !is_there() {
                     std::fs::create_dir_all(&folder).map_err(&fail)?;
                     // Another session can have a file with the right name open, or write it now.
-                    let own = folder.join(format!("{name}.{}.new", std::process::id()));
+                    let own = folder.join(format!("{name}.{}.new", bareapk_mem::process_id()));
                     std::fs::write(&own, part.archive.data()).map_err(&fail)?;
                     let named = patiently(|| {
                         std::fs::rename(&own, &file).or_else(|e| if is_there() { Ok(()) } else { Err(e) })

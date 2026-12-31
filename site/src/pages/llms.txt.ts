@@ -10,7 +10,7 @@ export const GET = async () => {
 
 > ${site.description}
 
-BareAPK is free, has the license Apache-2.0, and needs no account. Version ${site.version} is the first release, so commands and interfaces can still change.
+BareAPK is free, has the license Apache-2.0, and needs no account. The version is ${site.version}. Commands and interfaces can still change.
 
 Start:
 
