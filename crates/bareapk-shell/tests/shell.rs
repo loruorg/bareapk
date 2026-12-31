@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{IntentValue, Orientation, Request};
-use bareapk_shell::{Shell, Size, Streams, User};
+use bareapk_shell::{Shell, Size, Stopper, Streams, User};
 use plain::Plain;
 
 /// A stream that keeps what is written to it.
@@ -89,6 +89,43 @@ fn streams_end_commands() {
 }
 
 #[test]
+fn programs_with_machine_code_get_files() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("rose"), b"\x7fELF\x02\x01").unwrap();
+    std::fs::write(folder.path().join("thorn"), b"\x01\x00\x02").unwrap();
+    let device = Plain::new(Some(folder.path()));
+    let (code, output, error) = run_on(device.clone(), "/work/rose a 'b c'; echo \" $?\"", "red");
+    assert_eq!((code, output.as_str()), (0, "/work/rose [\"/work/rose\", \"a\", \"b c\"] / 5\n"));
+    assert_eq!(error, "red");
+    // Its output can go into a file and into a pipe.
+    let (_, output, _) = run_on(
+        device.clone(),
+        "/work/rose >/work/out </dev/null; cat /work/out; /work/rose | tr a-z A-Z",
+        "",
+    );
+    assert_eq!(output, "/work/rose [\"/work/rose\"] //WORK/ROSE [\"/WORK/ROSE\"] /");
+    let (code, _, error) = run_on(device, "/work/thorn", "");
+    assert_eq!((code, error.as_str()), (126, "/system/bin/sh: /work/thorn: not executable: magic 010002\n"));
+}
+
+#[test]
+fn a_stopped_command_tells_who_works_for_it() {
+    let stopper = Stopper::default();
+    let (tell, told) = std::sync::mpsc::channel();
+    let hook = |n: i32| {
+        let tell = tell.clone();
+        move || tell.send(n).unwrap()
+    };
+    let _first = stopper.then(hook(1));
+    drop(stopper.then(hook(2)));
+    stopper.stop();
+    let _late = stopper.then(hook(3));
+    stopper.stop();
+    drop(tell);
+    assert_eq!(told.into_iter().collect::<Vec<_>>(), [1, 3]);
+}
+
+#[test]
 fn android_commands_reach_the_session() {
     let device = Plain::new(None);
     let ask = |command: &str| run_on(device.clone(), command, "");
@@ -115,6 +152,9 @@ fn android_commands_reach_the_session() {
     assert!(device.asked.lock().contains(&Request::Rotate { orientation: Orientation::Portrait }));
     let stubborn = "wm set-ignore-orientation-request -d 0 1; wm get-ignore-orientation-request";
     assert_eq!(ask(stubborn), (0, "ignoreOrientationRequest true for displayId=0\n".into(), String::new()));
+    let readers = "for a in allow disallow; do cmd notification ${a}_listener a.b/.C; settings get secure enabled_notification_listeners; done";
+    assert_eq!(ask(readers).1.lines().next(), Some("a.b/.C"));
+    assert_eq!(ask("cmd notification fly").0, 255);
     assert_eq!(ask("am start -n com.example/.Missing").0, 1);
     assert_eq!(ask("am start -n org.other/.Main").2.lines().next(), None);
     assert_eq!(ask("pm path com.example").1, "package:/data/app/com.example/base.apk\n");
@@ -236,12 +276,8 @@ fn exec_takes_arguments_as_they_are() {
     let streams = Streams::new(std::io::empty(), output.clone(), std::io::sink());
     assert_eq!(shell.exec(&words, Some("/tmp"), &[], streams), 0);
     assert_eq!(output.text(), "a b|$x;|*|");
-    assert!(
-        shell.has("logcat")
-            && shell.has("/system/bin/sh")
-            && !shell.has("su")
-            && !shell.has("/system/xbin/su")
-    );
+    let found = ["logcat", "/system/bin/sh", "su", "/system/xbin/su"].map(|name| shell.find(name));
+    assert_eq!(found, [Some("/system/bin/logcat".into()), Some("/system/bin/sh".into()), None, None]);
     let streams = Streams::new(std::io::empty(), std::io::sink(), std::io::sink());
     assert_eq!(shell.exec(&["su".to_owned()], None, &[], streams), 127);
 }

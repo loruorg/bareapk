@@ -5,11 +5,17 @@ import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.LocaleManager;
+import android.app.NotificationManager;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.pm.PackageManager;
+import android.content.pm.verify.domain.DomainVerificationManager;
+import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -30,6 +36,9 @@ import android.util.Log;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Arrays;
 
 /** Uses the screens and the content that belong to the system of a phone. */
@@ -53,6 +62,8 @@ public class Screens extends Activity {
                     + written(() -> Settings.Secure.putInt(getContentResolver(), "own_value", 1)) + ", system "
                     + written(() -> Settings.System.putInt(getContentResolver(), name[0], 9)));
         }
+        links(getPackageName());
+        links("com.example.nobody");
     }
 
     // An app without the permission for settings may only read them.
@@ -62,6 +73,17 @@ public class Screens extends Activity {
             return "written";
         } catch (SecurityException e) {
             return "refused";
+        }
+    }
+
+    /** The web addresses that an app wants to open. */
+    private void links(String name) {
+        try {
+            DomainVerificationUserState links =
+                    getSystemService(DomainVerificationManager.class).getDomainVerificationUserState(name);
+            log("links " + links.isLinkHandlingAllowed() + " " + links.getHostToStateMap());
+        } catch (PackageManager.NameNotFoundException e) {
+            log("no links of " + e.getMessage());
         }
     }
 
@@ -114,6 +136,11 @@ public class Screens extends Activity {
                 break;
             case "media":
                 media();
+                break;
+            case "readers":
+                NotificationManager notifications = getSystemService(NotificationManager.class);
+                log("readers " + Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners") + " "
+                        + notifications.isNotificationListenerAccessGranted(new ComponentName(this, Reader.class)));
                 break;
             case "accounts":
                 accounts();
@@ -169,7 +196,7 @@ public class Screens extends Activity {
             } else if (request == 3) {
                 Uri folder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 Uri made = DocumentsContract.createDocument(resolver, folder, "text/plain", "in tree");
-                log("made " + DocumentsContract.getDocumentId(made));
+                log("made " + DocumentsContract.getDocumentId(made) + " " + DocumentsContract.isDocumentUri(this, made));
                 Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
                 try (Cursor rows = resolver.query(children, new String[] {"_display_name"}, null, null, null)) {
                     String[] names = new String[rows.getCount()];
@@ -242,6 +269,49 @@ public class Screens extends Activity {
             log("images " + rows.getCount());
         }
         sound(resolver);
+        playlist(resolver);
+    }
+
+    /** A playlist with two songs, whose files come later. One of them changes its place. */
+    private void playlist(ContentResolver resolver) throws IOException {
+        ContentValues values = new ContentValues();
+        long[] songs = new long[2];
+        for (int i = 0; i < songs.length; i++) {
+            values.clear();
+            values.put(MediaStore.MediaColumns.DATA, "/storage/emulated/0/Music/song" + i + ".mp3");
+            values.put(MediaStore.MediaColumns.TITLE, "Song " + i);
+            songs[i] = ContentUris.parseId(resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values));
+        }
+        values.clear();
+        values.put(MediaStore.Audio.Playlists.NAME, "Mix");
+        Uri list = resolver.insert(MediaStore.Audio.Playlists.EXTERNAL_CONTENT_URI, values);
+        long id = ContentUris.parseId(list);
+        Uri members = MediaStore.Audio.Playlists.Members.getContentUri("external", id);
+        for (long song : songs) {
+            values.clear();
+            values.put(MediaStore.Audio.Playlists.Members.AUDIO_ID, song);
+            values.put(MediaStore.Audio.Playlists.Members.PLAY_ORDER, 99);
+            resolver.insert(members, values);
+        }
+        StringBuilder text = new StringBuilder("list " + MediaStore.Audio.Playlists.Members.moveItem(resolver, id, 1, 0));
+        try (Cursor rows = resolver.query(list, new String[] {"name", "_display_name"}, null, null, null)) {
+            rows.moveToFirst();
+            text.append(' ').append(rows.getString(0)).append(' ').append(rows.getString(1));
+        }
+        try (Cursor rows = resolver.query(members, new String[] {"title", "play_order"}, null, null, "play_order")) {
+            while (rows.moveToNext()) {
+                text.append(", ").append(rows.getString(0)).append(" at ").append(rows.getInt(1));
+            }
+        }
+        log(text.toString());
+        byte[] file = Files.readAllBytes(Paths.get("/storage/emulated/0/Music/Mix.m3u"));
+        log("list file " + new String(file, StandardCharsets.UTF_8).replace('\n', '|'));
+        String[] first = {Long.toString(songs[0])};
+        log("list removed " + resolver.delete(members, "audio_id = ?", first) + " " + count(members) + " "
+                + resolver.delete(list, null, null) + " " + count(members));
+        for (long song : songs) {
+            resolver.delete(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song), null, null);
+        }
     }
 
     private int count(Uri uri) {

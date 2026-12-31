@@ -3,6 +3,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+use super::fragments;
+use super::mail::Mailbox;
 use super::make;
 use super::server::HOST;
 
@@ -16,8 +18,12 @@ pub struct Script {
     pub files: Vec<File>,
     /// Pages of the web server.
     pub pages: Vec<Page>,
+    /// What the mail server has.
+    pub mailbox: Option<Mailbox>,
     /// Parts of log lines with exceptions that a phone logs too.
     pub allowed: Vec<String>,
+    /// The app draws always, as a game does, so it is of no use to wait long for its rest.
+    pub is_restless: bool,
     pub steps: Vec<Step>,
 }
 
@@ -78,9 +84,10 @@ fn made(kind: &str, numbers: &str) -> Result<Vec<u8>, String> {
         ("tone", &[hertz, millis]) => Ok(make::tone(hertz, millis)),
         ("image", &[width, height]) => make::image(width, height),
         ("film", &[width, height, millis]) => make::film(width, height, millis),
+        ("fragments", &[width, height, millis]) => fragments::fragments(make::film(width, height, millis)?),
         ("tone" | "image", _) => Err(format!("`{kind}` needs two numbers")),
-        ("film", _) => Err("`film` needs three numbers".into()),
-        _ => Err(format!("nothing makes `{kind}`, only `tone`, `image` and `film`")),
+        ("film" | "fragments", _) => Err(format!("`{kind}` needs three numbers")),
+        _ => Err(format!("nothing makes `{kind}`, only `tone`, `image`, `film` and `fragments`")),
     }
 }
 
@@ -191,6 +198,10 @@ fn arguments(name: &str, text: &str) -> Result<Value, String> {
 }
 
 impl Script {
+    pub fn has_server(&self) -> bool {
+        !self.pages.is_empty() || self.mailbox.is_some()
+    }
+
     /// Reads a script. An error names the line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut out = Self::default();
@@ -199,10 +210,17 @@ impl Script {
         for (at, line) in text.lines().enumerate() {
             let fail = |why: String| format!("line {}: {why}", at + 1);
             if let Some(more) = line.strip_prefix('|') {
+                if let (Some(Block::Letter), Some(mailbox)) = (&block, &mut out.mailbox)
+                    && let Some(letter) = mailbox.letters.last_mut()
+                {
+                    letter.push_str(more.strip_prefix(' ').unwrap_or(more));
+                    letter.push('\n');
+                    continue;
+                }
                 let content = match block {
                     Some(Block::File) => out.files.last_mut().map(|f| &mut f.content),
                     Some(Block::Page) => out.pages.last_mut().map(|p| &mut p.content),
-                    None => None,
+                    Some(Block::Letter) | None => None,
                 };
                 let content = content
                     .ok_or_else(|| fail("`|` needs a line with `file` or `serve` before it".into()))?;
@@ -227,6 +245,10 @@ impl Script {
                 }
                 "allow" => {
                     out.allowed.push(rest.into());
+                    continue;
+                }
+                "restless" => {
+                    out.is_restless = true;
                     continue;
                 }
                 "file" => {
@@ -273,6 +295,22 @@ impl Script {
                     block = Some(Block::Page);
                     continue;
                 }
+                "mail" => {
+                    let (address, password) = rest
+                        .split_once(' ')
+                        .ok_or_else(|| fail("`mail` needs an address and a password".into()))?;
+                    let (address, password) = (address.to_owned(), password.to_owned());
+                    out.mailbox = Some(Mailbox { address, password, letters: Vec::new() });
+                    continue;
+                }
+                "letter" => {
+                    let mailbox = out.mailbox.as_mut();
+                    let mailbox =
+                        mailbox.ok_or_else(|| fail("`letter` needs a line with `mail` before it".into()))?;
+                    mailbox.letters.push(String::new());
+                    block = Some(Block::Letter);
+                    continue;
+                }
                 ">" => {
                     let (name, text) = rest.split_once(' ').unwrap_or((rest, ""));
                     What::Do { name: name.into(), arguments: arguments(name, text.trim()).map_err(fail)? }
@@ -296,6 +334,7 @@ impl Script {
 enum Block {
     File,
     Page,
+    Letter,
 }
 
 #[cfg(test)]
@@ -315,7 +354,8 @@ mod tests {
              > start {\"dark\":true}\n> tap text=A & class=Button\n< \"checked\":true\n~ no\n! \"text\":\"Saved\"\n> set_theme dark\n",
         )
         .unwrap();
-        assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
+        assert_eq!((s.apk.as_str(), s.allowed.len(), s.is_restless), ("a.apk", 1, false));
+        assert!(script("restless\n> start").unwrap().is_restless);
         assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
         assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
         assert!(s.files[2].name == "b.flac" && matches!(s.files[2].content, Content::Bytes(_)));
@@ -354,10 +394,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_letters() {
+        let text = "mail rose@example.org Secret 1\nletter\n| Subject: One\nletter\n| Subject: Two\n|\n| Hello\n> start\n";
+        let mailbox = script(text).unwrap().mailbox.unwrap();
+        assert_eq!((&mailbox.address[..], &mailbox.password[..]), ("rose@example.org", "Secret 1"));
+        assert_eq!(mailbox.letters, ["Subject: One\n", "Subject: Two\n\nHello\n"]);
+    }
+
+    #[test]
     fn names_the_line_of_a_mistake() {
         for (steps, part) in [
             ("tap a", "line 4: no line begins with `tap`"),
             ("| a", "line 4: `|` needs"),
+            ("letter", "line 4: `letter` needs"),
             ("song a.flac 440 x One", "line 4: `song` needs"),
             ("> swipe left", "takes its arguments as JSON"),
             ("> tap {a", "not JSON"),

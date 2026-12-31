@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{Errno, Fd, Os, fault};
@@ -21,7 +22,8 @@ use crate::cpu::Cpu;
 use crate::elf::{Builder, Header, Loaded, Symbol};
 use crate::engine::Shared;
 use crate::keeper::{self, Keeper};
-use crate::signal::Signals;
+use crate::program::{Commands, Next};
+use crate::signal::{self, Info, Signals};
 use crate::thread::{Exit, Thread, ThreadLink};
 use crate::user;
 
@@ -170,6 +172,14 @@ pub struct Process {
     symbols: RwLock<HashMap<String, u64>>,
     libraries: Mutex<HashMap<String, Arc<Loaded>>>,
     exit: OnceLock<i32>,
+    /// The signal that has ended the process.
+    pub(crate) died_of: OnceLock<i32>,
+    /// Threads of the host that run threads which the guest has made.
+    made: (Mutex<usize>, Condvar),
+    options: Start,
+    /// A program that the app has started, so it can put another program in its own place.
+    pub(crate) is_program: AtomicBool,
+    pub(crate) next: Mutex<Option<Next>>,
     /// True while no guest code may run. Threads that are frozen wait for the end of it.
     frozen: (AtomicBool, Mutex<()>, Condvar),
     /// Calls and options that nobody has written yet, with their number of uses.
@@ -208,12 +218,16 @@ impl Functions {
 pub struct Start {
     /// The processor type of the program. The kernel of the session must have the files of the same type.
     pub abi: Abi,
-    /// More variables, beside those of the session.
-    pub environment: Vec<(String, String)>,
+    /// All variables. Without a list, the program gets those of the session.
+    pub environment: Option<Vec<(String, String)>>,
     /// Libraries that the program needs beside the C library.
     pub needed: Vec<String>,
+    /// What [`Process::execute`] gives as the name of the program, when that is not its path.
+    pub name: Option<String>,
     /// Arguments of [`Process::execute`], without the name of the program.
     pub arguments: Vec<String>,
+    /// Programs of the platform that the host runs when the guest starts them.
+    pub commands: Option<Arc<dyn Commands>>,
     /// Never translates guest code. For comparisons, because it is slow.
     pub interpret_only: bool,
     /// Translates all guest code before it runs for the first time. For tests, because it is slow too.
@@ -221,6 +235,16 @@ pub struct Start {
     /// Where translations of libraries stay from session to session. Only the user and the app may write there, because the
     /// files have machine code.
     pub code_folder: Option<PathBuf>,
+}
+
+/// A thread that the guest has made and that has not ended yet.
+pub(crate) struct Made(Arc<Process>);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        *self.0.made.0.lock() -= 1;
+        self.0.made.1.notify_all();
+    }
 }
 
 impl Drop for Process {
@@ -275,16 +299,25 @@ impl Process {
     pub fn execute(os: Arc<Os>, path: &str, start: &Start) -> Result<(Arc<Process>, Exit), NativeError> {
         os.become_main_thread();
         let process = Process::new(os, start)?;
-        let cpu = process.load_program(path, start)?;
-        let mut main = Thread::new(process.clone(), process.os.task(), cpu);
-        let exit = main.run();
-        if process.keeper.is_some() {
-            keeper::save(&process);
-        }
+        let exit = process.main_thread(path, start)?.run();
+        process.keep_code();
         Ok((process, exit))
     }
 
-    fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
+    /// Loads a program. The calling thread is to run it.
+    pub(crate) fn main_thread(self: &Arc<Process>, path: &str, start: &Start) -> Result<Thread, NativeError> {
+        let cpu = self.load_program(path, start)?;
+        Ok(Thread::new(self.clone(), self.os.task(), cpu))
+    }
+
+    /// Keeps translations for the next start.
+    pub(crate) fn keep_code(&self) {
+        if self.keeper.is_some() {
+            keeper::save(self);
+        }
+    }
+
+    pub(crate) fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         fault::install();
         let abi = start.abi;
         if !abi.is_wide() {
@@ -314,6 +347,11 @@ impl Process {
             symbols: RwLock::default(),
             libraries: Mutex::default(),
             exit: OnceLock::new(),
+            died_of: OnceLock::new(),
+            made: Default::default(),
+            options: start.clone(),
+            is_program: AtomicBool::new(false),
+            next: Mutex::new(None),
             frozen: Default::default(),
             missing: Mutex::default(),
             on_exit: Mutex::new(None),
@@ -522,14 +560,14 @@ impl Process {
             user::write_bytes(top, b).map(|()| top)
         };
         let mut text = |s: &str| push(&[s.as_bytes(), &[0]].concat());
-        let name = text(path)?;
-        let mut arguments = vec![name];
+        let file = text(path)?;
+        let mut arguments = vec![text(start.name.as_deref().unwrap_or(path))?];
         for a in &start.arguments {
             arguments.push(text(a)?);
         }
         let platform = text(self.abi.platform())?;
         let mut variables = vec![];
-        for (k, v) in os.environment().iter().chain(&start.environment) {
+        for (k, v) in start.environment.as_deref().unwrap_or(os.environment()) {
             variables.push(text(&format!("{k}={v}"))?);
         }
         let mut random = [0; 16];
@@ -553,7 +591,7 @@ impl Process {
             (17, 100),
             (23, 0),
             (25, random),
-            (31, name),
+            (31, file),
             (0, 0),
         ];
         let mut words = vec![arguments.len() as u64];
@@ -659,6 +697,47 @@ impl Process {
         if let Some(f) = &*self.on_exit.lock() {
             f(code);
         }
+    }
+
+    /// Sends a signal to the process.
+    pub(crate) fn signal(&self, info: Info) {
+        let threads = self.threads.lock();
+        let link = threads.get(&self.os.getpid()).or_else(|| threads.values().next()).cloned();
+        drop(threads);
+        if let Some(link) = link {
+            signal::send(&link, info);
+        }
+    }
+
+    /// The options that it has started with, which its children get too.
+    pub(crate) fn start_options(&self) -> &Start {
+        &self.options
+    }
+
+    /// Counts a thread that the guest makes, until the result goes away.
+    pub(crate) fn count_thread(self: &Arc<Process>) -> Made {
+        *self.made.0.lock() += 1;
+        Made(self.clone())
+    }
+
+    /// Waits until all threads have ended that the guest has made. Without a limit, it also comes back when somebody ends the
+    /// process. False when some are left.
+    pub(crate) fn wait_for_threads(&self, limit: Option<Duration>) -> bool {
+        let until = limit.map(|l| Instant::now() + l);
+        let mut left = self.made.0.lock();
+        while *left > 0 {
+            match until {
+                Some(until) => {
+                    if self.made.1.wait_until(&mut left, until).timed_out() {
+                        break;
+                    }
+                }
+                None if self.exit_code().is_some() => break,
+                // The end of the process does not tell this queue.
+                None => drop(self.made.1.wait_for(&mut left, Duration::from_millis(100))),
+            }
+        }
+        *left == 0
     }
 
     /// Ends the process from outside, also one that is frozen. Its threads end when they notice it.

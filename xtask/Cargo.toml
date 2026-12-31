@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 bareapk-apk.workspace = true
+bareapk-desk.workspace = true
 bareapk-media.workspace = true
 base64.workspace = true
 getrandom.workspace = true

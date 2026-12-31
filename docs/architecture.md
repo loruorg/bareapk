@@ -140,7 +140,14 @@ collection. Then the changed pages of class data, of the Java heap and of the li
 the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free
 places between objects count as zeros. The world stays stopped, and the first thread that wants to run managed code wakes the
 others. After that a piece comes back when a thread touches it, so a short job costs little, and what the app does not use
-again stays packed. The next sleep packs only the pieces that came back.
+again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds gets a second,
+tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
+(`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of the
+kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and
+nothing is packed meanwhile.
+
+An app that never stops gets the same after 32, 64, 128 seconds and so on. The memory of its runtime is packed in steps
+(`Vm::pack_in_steps`). For each the threads stand still for about a millisecond, and what they use comes back at once.
 
 The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it sleeps again
 after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first
@@ -424,7 +431,8 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
 - A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
   program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
-  an address and give it to the embedder.
+  an address and give it to the embedder. For `mailto:`, `tel:` and others like them, the settings of the browser name
+  an address of ours in place of a program.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
@@ -452,6 +460,9 @@ descriptor table, one mount table and one set of rules serve them, so a file tha
   symbolic links, permission bits, names with `:`), and this crate hides that.
 - Errors are Linux `errno` numbers on every host.
 - Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
+- `FileDescriptor.sync` waits a tenth of a second at most, and the write goes on behind the app (`behind.rs`). The main thread of an
+  app waits there for its settings, and a Linux file system that other programs keep busy can take many seconds. Databases wait
+  to the end.
 
 ## Guest machine code
 
@@ -490,6 +501,21 @@ same result, and tests compare them with single instructions and random programs
   find a function by its name when it is first called (`HostLibrary::rest`).
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
+
+### Programs beside the app
+
+An app can start programs: with `ProcessBuilder`, with commands of the shell, or in C with `fork` and `execve`. Each one is a
+Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, `bareapk-native/src/program.rs`).
+
+- It has a kernel, a memory map and threads of its own, and shares the files, the network and the properties with the app.
+  When it has ended, its memory goes back, and its parent gets the code from `wait4`.
+- The shell and its commands are no machine code. `/system/bin/sh` and the others run as threads of the host, also when a
+  program of the app starts them.
+- `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
+  what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
+  that goes on for more than 10 seconds without a program is ended. The log names it.
+- A program has the libraries of the image. Functions of libraries that the host makes for the app, such as `libandroid.so`,
+  only report the call there.
 
 ### Other processors than arm64
 
@@ -544,6 +570,11 @@ host. `EngineHost::beat` tells the frame clock of the app when the screen of the
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
 
+`tests/desk` looks at the windows of other programs and uses the mouse and the keyboard. The test `window` does so with a
+built-in app, and `cargo xtask window` with an APK. On Linux they start an X server and a Wayland compositor that nobody sees
+(`Xvfb`, `sway` and `grim`). On Windows and macOS they use the desktop, so they only run where `CI` is set. What a computer
+does not have is skipped with a message.
+
 ## Sessions and control
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
@@ -568,6 +599,8 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 `am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
+
+When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 
 `timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
 does in its zygote, and what a start image can bring along.

@@ -16,6 +16,7 @@ use socket2::Socket;
 use crate::Os;
 use crate::abi::*;
 use crate::errno::{Errno, Result};
+use crate::mem::Use;
 use crate::wait::WaitQueue;
 
 struct Shared {
@@ -166,6 +167,7 @@ impl HostSocket {
     }
 
     pub fn receive(&self, buf: &mut [u8], peek: bool) -> io::Result<(usize, Option<std::net::SocketAddr>)> {
+        let _use = Use::of(buf);
         // SAFETY: the bytes are initialized, and the socket only writes to them.
         let raw = unsafe { &mut *(std::ptr::from_mut(buf) as *mut [MaybeUninit<u8>]) };
         let r = if peek { self.socket.peek_from(raw) } else { self.socket.recv_from(raw) };

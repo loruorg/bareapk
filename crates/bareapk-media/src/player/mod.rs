@@ -222,7 +222,8 @@ impl Player {
     pub fn pause(&self) {
         let mut s = self.shared.state.lock();
         s.playing = false;
-        s.clock.stop();
+        let now = self.shared.now(&s);
+        s.clock.stop_at(now);
         self.shared.with_track(Track::pause);
         drop(s);
         self.shared.changed.notify_all();

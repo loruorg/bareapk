@@ -13,20 +13,11 @@ pub(crate) struct Enabled {
 }
 
 impl Enabled {
-    /// If somebody has switched something on in this file, now or in an earlier session.
-    pub fn exists(session: &Session, file: &str) -> bool {
-        session.options.profile.join(file).exists()
-    }
-
     pub fn open(session: &Session, file: &str) -> Self {
         let file = session.options.profile.join(file);
         let text = std::fs::read(&file).unwrap_or_default();
         // A damaged file switches all of them off, which the person sees.
         Self { file, names: Mutex::new(serde_json::from_slice(&text).unwrap_or_default()) }
-    }
-
-    pub fn all(&self) -> Vec<String> {
-        self.names.lock().clone()
     }
 
     pub fn has(&self, name: &str) -> bool {

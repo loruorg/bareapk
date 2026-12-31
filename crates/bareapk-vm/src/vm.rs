@@ -570,8 +570,9 @@ impl Vm {
         if self.boot_loader().path.get().is_some_and(|p| p.index.get().is_some()) {
             return;
         }
-        let vm = Arc::downgrade(self);
+        let (vm, awake) = (Arc::downgrade(self), self.stay_awake());
         let build = move || {
+            let _awake = awake;
             if let Some(vm) = vm.upgrade()
                 && let Some(path) = vm.boot_loader().path.get()
                 && let Err(e) = path.build_index(&vm.space)
@@ -724,6 +725,11 @@ impl Vm {
     /// The file of a number that Java code has.
     pub(crate) fn dex_file(&self, number: i64) -> Option<&'static DexFile> {
         self.space.tables().file(u32::try_from(number).ok()?)
+    }
+
+    /// The variables of the process, with the changes of the app.
+    pub fn variables(&self) -> Vec<(String, String)> {
+        self.environment.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Sets what finds the code of native methods in the libraries of an app. Only the first one counts.
