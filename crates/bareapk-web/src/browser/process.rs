@@ -21,6 +21,8 @@ pub(super) struct Process {
     group: Group,
     /// Says whom to end when the app was killed.
     note: PathBuf,
+    /// Somebody has asked the browser to close, so it may write its files.
+    is_asked: AtomicBool,
     is_gone: AtomicBool,
 }
 
@@ -34,18 +36,25 @@ impl Process {
             group: Group::of(&child, folder),
             child: Mutex::new(child),
             note,
+            is_asked: AtomicBool::new(false),
             is_gone: AtomicBool::new(false),
         }
     }
 
-    /// Waits until this time for the end of all processes, and kills those that are left.
+    pub fn asks(&self) {
+        self.is_asked.store(true, Ordering::Release);
+    }
+
+    /// Waits until this time for the end of all processes, and kills those that are left. One that nobody has asked is about to
+    /// start and has nothing to write, so it is killed at once.
     pub fn end(&self, until: Instant) {
         // Another program can have the number by now.
         if self.is_gone.load(Ordering::Acquire) {
             return;
         }
         // The system keeps the number of the first one until somebody has asked how it ended.
-        let is_alive = || matches!(self.child.lock().try_wait(), Ok(None)) || self.group.is_alive();
+        let is_alive = || is_running(&mut self.child.lock()) || self.group.is_alive();
+        let until = if self.is_asked.load(Ordering::Acquire) { until } else { Instant::now() };
         if !ends_by(until, is_alive) {
             self.group.kill();
             // It has ended a moment ago, or it was killed with its group.
@@ -91,6 +100,36 @@ fn read_note(folder: &Path, since: SystemTime) -> Option<(u32, u32)> {
     let text = std::fs::read_to_string(&note).ok().filter(|_| written + COARSE >= since)?;
     let (browser, session) = text.trim().split_once(' ')?;
     Some((browser.parse().ok()?, session.parse().ok()?))
+}
+
+/// Whether the first process still does something.
+fn is_running(child: &mut Child) -> bool {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        has_handles(child.as_handle())
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Whether a process still has anything open. Windows can need many seconds to end a process that was killed. It has no file any
+/// more in that time.
+#[cfg(windows)]
+fn has_handles(process: std::os::windows::io::BorrowedHandle<'_>) -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    let mut count = 0;
+    // SAFETY: the handle is open, and the pointer is that of a number.
+    let is_told = unsafe {
+        windows_sys::Win32::System::Threading::GetProcessHandleCount(process.as_raw_handle(), &raw mut count)
+    };
+    is_told != 0 && count > 0
 }
 
 fn note_of(folder: &Path) -> PathBuf {
@@ -242,10 +281,12 @@ impl Group {
     fn find(id: u32, _: &Path) -> Option<Self> {
         use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
 
         // SAFETY: the call has no conditions.
-        let first = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
+        let first = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
         if first.is_null() {
             return None;
         }
@@ -253,8 +294,33 @@ impl Group {
         Some(Self { job: None, first: Some(unsafe { OwnedHandle::from_raw_handle(first) }) })
     }
 
-    fn is_alive(&self) -> bool {
+    /// The numbers of the processes in the job. More than these are never there for one app.
+    fn members(job: &std::os::windows::io::OwnedHandle) -> Vec<u32> {
         use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicProcessIdList, QueryInformationJobObject,
+        };
+
+        /// The structure begins with two numbers of 32 bits: how many there are, and how many are in the list.
+        const HEAD: usize = 8 / size_of::<usize>();
+        let mut list = [0_usize; HEAD + 256];
+        // SAFETY: the handle is open, and the memory has the alignment of the structure and the size that is told.
+        let is_told = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                list.as_mut_ptr().cast(),
+                size_of_val(&list) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        let ids = list[HEAD..].iter().filter(|id| **id != 0);
+        if is_told == 0 { Vec::new() } else { ids.filter_map(|id| u32::try_from(*id).ok()).collect() }
+    }
+
+    fn is_alive(&self) -> bool {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
 
         use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
         use windows_sys::Win32::System::JobObjects::{
@@ -265,7 +331,8 @@ impl Group {
 
         if let Some(first) = &self.first {
             // SAFETY: the handle is open.
-            return unsafe { WaitForSingleObject(first.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+            let is_there = unsafe { WaitForSingleObject(first.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+            return is_there && has_handles(first.as_handle());
         }
         let Some(job) = &self.job else { return false };
         let mut count = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
@@ -279,7 +346,11 @@ impl Group {
                 std::ptr::null_mut(),
             )
         };
-        is_told != 0 && count.ActiveProcesses > 0
+        is_told != 0
+            && count.ActiveProcesses > 0
+            && Self::members(job).into_iter().any(|id| {
+                Self::find(id, Path::new("")).and_then(|own| own.first).is_some_and(|p| has_handles(p.as_handle()))
+            })
     }
 
     fn kill(&self) {
@@ -340,6 +411,22 @@ mod tests {
         process.end(Instant::now() + Duration::from_millis(50));
         assert!(!process.group.is_alive() && !root.path().join("browser.pid").exists());
         assert!(!matches!(process.child.lock().try_wait(), Ok(None)));
+    }
+
+    #[test]
+    fn only_a_browser_that_was_asked_gets_time() {
+        for is_asked in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join("written");
+            let script = format!("sleep 0.3; echo x > '{}'", file.display());
+            let child = Command::new("sh").args(["-c", &script]).process_group(0).spawn().unwrap();
+            let process = Process::new(child, &root.path().join("browser"));
+            if is_asked {
+                process.asks();
+            }
+            process.end(Instant::now() + Duration::from_secs(20));
+            assert_eq!(file.exists(), is_asked);
+        }
     }
 
     #[test]
