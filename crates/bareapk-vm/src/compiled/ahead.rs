@@ -26,6 +26,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
+use bareapk_os::patiently;
 use sha2::{Digest, Sha256};
 
 use super::feedback::{Path as Calls, Seen};
@@ -260,16 +261,15 @@ pub fn write(
         let mut file = File::create_new(&own)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        std::fs::rename(&own, path)
-    };
-    if let Err(e) = work() {
-        // The first error counts. A file that stays behind has a name that nobody opens.
-        let _ = std::fs::remove_file(&own);
+        drop(file);
         // Windows keeps the name of a file that somebody has mapped. If it is the same file, it does the same service.
-        if !std::fs::read(path).is_ok_and(|there| there == bytes) {
-            return Err(e.into());
-        }
-    }
+        let is_there = || std::fs::read(path).is_ok_and(|there| there == bytes);
+        patiently(|| std::fs::rename(&own, path).or_else(|e| if is_there() { Ok(()) } else { Err(e) }))
+    };
+    let done = work();
+    // It is gone when it got its name. Else it has one that nobody opens, and the error of the work counts.
+    let _ = std::fs::remove_file(&own);
+    done?;
     Ok(Head::read(part, &bytes)?.name)
 }
 
@@ -324,7 +324,7 @@ pub(crate) fn map(
     name: Option<Digest32>,
     is_listed: bool,
 ) -> Result<Ahead, Refused> {
-    let mut file = File::open(path)?;
+    let mut file = patiently(|| File::open(path))?;
     let mut bytes = [0; HEAD];
     file.read_exact(&mut bytes)?;
     let head = Head::read(part, &bytes)?;

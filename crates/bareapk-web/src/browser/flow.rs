@@ -17,6 +17,19 @@ const TRIES: u32 = 5;
 const SIGN: Duration = Duration::from_millis(500);
 /// So often in a row the browser is told again to send pictures.
 const STARTS: u32 = 3;
+/// For a question the browser draws the page again and sends that too, often twice, until so long after the answer.
+const ECHO: Duration = Duration::from_millis(500);
+/// A question that has no answer after this time never gets one.
+const UNANSWERED: Duration = Duration::from_secs(5);
+
+/// Whether the browser took a picture only because of the last question. It can differ a little from the answer, and it is no
+/// movement of the page.
+pub fn is_echo(taken: Instant, asked: Option<Instant>, answered: Option<Instant>) -> bool {
+    asked.is_some_and(|asked| {
+        let is_open = answered.is_none_or(|at| at < asked) && taken < asked + UNANSWERED;
+        taken >= asked && (is_open || answered.is_some_and(|at| at >= asked && taken < at + ECHO))
+    })
+}
 
 struct Wish {
     /// A picture has to be newer than this.
@@ -52,6 +65,8 @@ pub struct Flow {
     asked: Option<Instant>,
     tries: u32,
     starts: u32,
+    /// There was a question since the page has changed.
+    has_looked: bool,
 }
 
 impl Flow {
@@ -70,8 +85,10 @@ impl Flow {
         (self.tries < TRIES).then(|| self.want(now))
     }
 
-    /// Counts a picture that came by itself. True if the page needs fast pictures from now on.
-    pub fn came(&mut self, taken: Instant, now: Instant) -> bool {
+    /// Counts a picture that came by itself. `is_new` is false for one that shows nothing new, or only came because of a
+    /// question. True if the page needs fast pictures from now on.
+    pub fn came(&mut self, taken: Instant, now: Instant, is_new: bool) -> bool {
+        self.has_looked &= !is_new;
         let was_asked_for = self.asked.take_if(|asked| *asked <= taken).is_some();
         self.starts = 0;
         // Three can be on their way at the same time.
@@ -79,7 +96,9 @@ impl Flow {
         let gap = self.last.map(|last| taken.saturating_duration_since(last));
         self.last = self.last.max(Some(taken));
         let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
-        if !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause)) {
+        let is_alone = !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause));
+        // Without this, each question about a still page would lead to the next one.
+        if self.has_looked || is_alone {
             self.close_ones = 0;
             return false;
         }
@@ -105,6 +124,11 @@ impl Flow {
         }
     }
 
+    /// Somebody asks for a picture now, whatever is wanted. Another one comes by itself with the answer.
+    pub fn asks(&mut self, now: Instant) {
+        (self.asked, self.has_looked) = (Some(now), true);
+    }
+
     /// Whether a picture is wanted that nobody has asked for yet.
     pub fn is_awaited(&self) -> bool {
         self.wish.is_some()
@@ -123,7 +147,8 @@ impl Flow {
             if now < wish.due {
                 return Step::Wait(wish.due);
             }
-            (self.wish, self.asked) = (None, Some(now));
+            self.wish = None;
+            self.asks(now);
             self.tries += 1;
             return Step::Ask;
         }
@@ -166,12 +191,12 @@ mod tests {
         assert_eq!(flow.want(at(0)), at(80));
         assert_eq!(flow.next(at(10)), Step::Wait(at(80)));
         assert_eq!(flow.next(at(80)), Step::Ask);
-        assert!(!flow.came(at(85), at(95)));
+        assert!(!flow.came(at(85), at(95), true));
         flow.answered(at(80));
         assert_eq!(flow.next(at(100)), Step::Nothing);
         // One that came by itself is as good.
         flow.want(at(200));
-        flow.came(at(210), at(230));
+        flow.came(at(210), at(230), true);
         assert_eq!(flow.next(at(300)), Step::Nothing);
     }
 
@@ -179,13 +204,13 @@ mod tests {
     fn asks_after_a_short_movement() {
         let at = times();
         let mut flow = Flow::default();
-        assert!(!flow.came(at(0), at(20)));
+        assert!(!flow.came(at(0), at(20), true));
         assert_eq!(flow.next(at(500)), Step::Nothing);
-        assert!(!flow.came(at(1000), at(1020)) && !flow.came(at(1016), at(1040)));
+        assert!(!flow.came(at(1000), at(1020), true) && !flow.came(at(1016), at(1040), true));
         assert_eq!(flow.next(at(1040)), Step::Wait(at(1136)));
         assert_eq!(flow.next(at(1136)), Step::Ask);
         // The browser draws the page for the question. That is no movement, and so the questions end.
-        assert!(!flow.came(at(1140), at(1160)));
+        assert!(!flow.came(at(1140), at(1160), true));
         assert!(!flow.is_newest(at(1136)));
         flow.answered(at(1136));
         flow.is_right();
@@ -197,7 +222,7 @@ mod tests {
         let at = times();
         let mut flow = Flow::default();
         // Each picture needs 300 ms, so these three belong together.
-        assert!(!flow.came(at(0), at(300)) && !flow.came(at(400), at(700)));
+        assert!(!flow.came(at(0), at(300), true) && !flow.came(at(400), at(700), true));
         assert_eq!(flow.next(at(700)), Step::Wait(at(1300)));
     }
 
@@ -206,11 +231,11 @@ mod tests {
         let at = times();
         let mut flow = Flow::default();
         // Nobody read the first picture until the second one was there, so the browser can have left out a third one.
-        assert!(!flow.came(at(0), at(3000)) && !flow.came(at(2500), at(3010)));
+        assert!(!flow.came(at(0), at(3000), true) && !flow.came(at(2500), at(3010), true));
         assert!(matches!(flow.next(at(3010)), Step::Wait(_)));
         assert_eq!(flow.next(at(4100)), Step::Ask);
         // The answer is read before the next one is taken, and that is the end.
-        assert!(!flow.came(at(4110), at(4130)));
+        assert!(!flow.came(at(4110), at(4130), true));
         flow.answered(at(4100));
         assert_eq!(flow.next(at(5000)), Step::Nothing);
     }
@@ -219,10 +244,10 @@ mod tests {
     fn a_page_that_moves_gets_fast_pictures() {
         let at = times();
         let mut flow = Flow::default();
-        let turns: Vec<_> = (0..6).map(|i| flow.came(at(i * 16), at(i * 16 + 10))).collect();
+        let turns: Vec<_> = (0..6).map(|i| flow.came(at(i * 16), at(i * 16 + 10), true)).collect();
         assert_eq!(turns, [false, false, false, true, false, false]);
         flow.want(at(81));
-        flow.came(at(96), at(106));
+        flow.came(at(96), at(106), true);
         assert_eq!(flow.next(at(106)), Step::Wait(at(216)));
         assert_eq!(flow.next(at(216)), Step::Start);
         assert!(!flow.is_fast());
@@ -242,8 +267,42 @@ mod tests {
             assert_eq!(flow.next(at(start + 580)), expected);
         }
         flow.want(at(5000));
-        flow.came(at(5010), at(5020));
+        flow.came(at(5010), at(5020), true);
         assert_eq!(flow.next(at(5080)), Step::Nothing);
+    }
+
+    #[test]
+    fn a_still_page_ends_the_questions() {
+        let at = times();
+        let mut flow = Flow::default();
+        flow.came(at(0), at(20), true);
+        flow.came(at(16), at(40), true);
+        let mut asked = Vec::new();
+        for ms in (40..20_000).step_by(10) {
+            if flow.next(at(ms)) == Step::Ask {
+                asked.push(ms);
+                // The browser took the second one before anybody read the first one.
+                flow.came(at(ms + 10), at(ms + 40), false);
+                flow.came(at(ms + 25), at(ms + 45), false);
+            }
+        }
+        assert_eq!(asked, [140]);
+        // The page moves again.
+        flow.came(at(30_000), at(30_020), true);
+        flow.came(at(30_016), at(30_040), true);
+        assert_eq!(flow.next(at(30_200)), Step::Ask);
+    }
+
+    #[test]
+    fn knows_what_only_a_question_has_caused() {
+        let at = times();
+        let is_echo = |taken, answered: Option<u64>| is_echo(at(taken), Some(at(1000)), answered.map(&at));
+        assert!(!is_echo(990, None) && !is_echo(990, Some(1300)), "it is from before the question");
+        assert!(is_echo(1010, None) && is_echo(1010, Some(400)), "nobody has answered yet");
+        assert!(is_echo(1010, Some(1300)) && is_echo(1700, Some(1300)));
+        assert!(!is_echo(1900, Some(1300)), "the page has changed later");
+        assert!(!is_echo(6100, None), "nobody will answer");
+        assert!(!super::is_echo(at(5), None, None));
     }
 
     #[test]

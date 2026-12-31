@@ -38,6 +38,7 @@ mod poll;
 mod proc;
 mod props;
 mod remote;
+mod shared_file;
 mod shm;
 mod stream;
 mod sysinfo;
@@ -46,13 +47,13 @@ mod wait;
 mod waits;
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
 pub use actor::{Actor, act_as};
-pub use behind::{save, wait_for_saves};
+pub use behind::{on_its_way, save, wait_for_saves};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
 pub use clock::{NANOS, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
@@ -68,6 +69,7 @@ pub use net::{
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use remote::Remote;
+pub use shared_file::patiently;
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use usage::{Usage, usage};
 pub use wait::{Task, deadline_after};
@@ -103,13 +105,14 @@ pub struct Os {
     pub(crate) futexes: futex::Futexes,
     pub(crate) fifos: Arc<pipe::Fifos>,
     pub(crate) watchers: Arc<inotify::Watchers>,
+    pub(crate) storage_changes: Arc<AtomicU64>,
     pub(crate) net: Arc<net::Net>,
     pub(crate) temp_dir: PathBuf,
     pub(crate) boot_id: [u8; 16],
     pub(crate) uname: Uname,
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
-    pub(crate) start_stack: std::sync::atomic::AtomicU64,
+    pub(crate) start_stack: AtomicU64,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
@@ -161,13 +164,14 @@ impl Os {
             futexes: futex::Futexes::new(),
             fifos: Arc::default(),
             watchers: Arc::default(),
+            storage_changes: Arc::default(),
             net: Arc::default(),
             temp_dir: config.temp_dir,
             boot_id,
             uname: config.uname,
             command_line: Mutex::new(vec![config.process_name]),
             auxv: Mutex::default(),
-            start_stack: std::sync::atomic::AtomicU64::new(0),
+            start_stack: AtomicU64::new(0),
             crash_log: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),

@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_jit::Keeper;
-use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
+use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
 use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
@@ -17,6 +17,8 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
+use crate::processor;
+use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 
@@ -27,6 +29,9 @@ const MAIN_STACK: usize = 64 << 20;
 /// The Java heap of an app that asks for a large one, and that of all others, as on a phone with 8 GB.
 const LARGE_HEAP: usize = 512 << 20;
 const HEAP: usize = 256 << 20;
+
+/// `Build.TAGS` of a device that is sold. Apps take the keys for tests as a sign of a changed device.
+const TAGS: &str = "release-keys";
 
 fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, error.to_string())
@@ -39,12 +44,18 @@ fn read_properties(path: &Path) -> Vec<(String, String)> {
     lines.filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect()
 }
 
-/// The properties of the platform, and what this device says about itself.
-pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
+/// The properties of the platform, and what this device says about itself. `own` is the processor type of the app.
+pub(crate) fn properties(
+    options: &SessionOptions,
+    image: &Image,
+    device: &Device,
+    own: Option<&str>,
+) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
+    let abis = processor::own_first(&image.abis, own);
     let list = |wide: Option<bool>| {
-        let abis = image.abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
+        let abis = abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
         let mut names: Vec<_> =
             abis.filter(|abi| wide.is_none_or(|w| w == abi.is_wide())).map(|abi| abi.name()).collect();
         // Every device with the newer 32-bit type also runs libraries for the older one.
@@ -57,10 +68,10 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
     let product =
         |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
     // The parts of the fingerprint are those that the other names say.
-    let [id, count, release, tags] = ["id", "version.incremental", "version.release", "tags"]
-        .map(|name| product(&format!("ro.build.{name}")));
-    let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{tags}");
-    let description = format!("bareapk-user {release} {id} {count} {tags}");
+    let [id, count, release] =
+        ["id", "version.incremental", "version.release"].map(|name| product(&format!("ro.build.{name}")));
+    let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{TAGS}");
+    let description = format!("bareapk-user {release} {id} {count} {TAGS}");
     let first_api = device.api.to_string();
     let own = [
         ("ro.product.brand", "BareAPK"),
@@ -81,11 +92,14 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("ro.build.product", "bareapk"),
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
+        ("ro.build.tags", TAGS),
+        ("ro.build.user", "bareapk"),
+        ("ro.build.host", "bareapk"),
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
         ("fw.revocable_fd", "true"),
         ("ro.debuggable", "0"),
         ("ro.secure", "1"),
-        ("ro.product.cpu.abi", image.abis.first().map_or("", String::as_str)),
+        ("ro.product.cpu.abi", abis.first().map_or("", String::as_str)),
         ("ro.product.cpu.abilist", &list(None)),
         ("ro.product.cpu.abilist64", &list(Some(true))),
         ("ro.product.cpu.abilist32", &list(Some(false))),
@@ -104,9 +118,22 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("dalvik.vm.heapsize", "512m"),
         ("dalvik.vm.heapgrowthlimit", "256m"),
     ];
-    for (name, value) in own {
+    let mut set = |name: &str, value: &str| {
         out.retain(|(k, _)| k != name);
         out.push((name.to_owned(), value.to_owned()));
+    };
+    own.into_iter().for_each(|(name, value)| set(name, value));
+    // Each part of the system says the same. An app that finds two makers takes the device for a changed one.
+    for part in ["bootimage", "odm", "product", "system", "system_ext", "vendor"] {
+        for (name, value) in [("fingerprint", fingerprint.as_str()), ("type", "user"), ("tags", TAGS)] {
+            set(&format!("ro.{part}.build.{name}"), value);
+        }
+        for name in ["brand", "manufacturer", "model"] {
+            set(&format!("ro.product.{part}.{name}"), "BareAPK");
+        }
+        for name in ["device", "name"] {
+            set(&format!("ro.product.{part}.{name}"), "bareapk");
+        }
     }
     out
 }
@@ -145,7 +172,7 @@ fn kernel(
     };
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
-    config.properties = properties(options, image, device);
+    config.properties = properties(options, image, device, app.abi.as_deref());
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
         match &begin.cause {
@@ -154,6 +181,9 @@ fn kernel(
             Cause::Update | Cause::Restart => {}
         }
     }
+    // Apps cannot write there. It belongs to the command line.
+    let shell = MountSource::Memory { mode: 0o775, uid: 0, gid: SHELL_UID as u32 };
+    config.mounts.push(Mount { at: "/tmp".into(), source: shell });
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
         config.mounts.push(Mount::host(COMPUTER, HostFolder::shared(folder, uid)));
@@ -240,9 +270,9 @@ pub(crate) fn start(
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
-    let app_locales =
-        std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
-    let app_theme = crate::services::power::kept_theme(&options.profile);
+    let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
+    let app_locales = String::from_utf8(app_locales).unwrap_or_default();
+    let app_theme = crate::services::ui_mode::kept_theme(&options.profile);
     device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
     let chosen = Chosen::open(&options.apks, &made.path, &image, &config)?;
@@ -286,6 +316,7 @@ pub(crate) fn start(
     for error in errors {
         session.log_error("PackageManager", &error);
     }
+    session.follow_internet();
     let hears = Arc::downgrade(&session);
     session.os.set_port_sink(Box::new(move |ports| {
         if let Some(session) = hears.upgrade() {
@@ -362,7 +393,16 @@ fn main_thread(start: Start) {
         Ok(()) => ExitReason::Finished { code: 0 },
         // Another process has taken the place of this one, or nobody has the app any more.
         Err(_) if env.vm().is_over() => return,
-        Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
+        Err(thrown) => {
+            let error = env.catch(thrown);
+            let trace = env.describe(error);
+            let told = crate::java::dispatch_uncaught(&env, error);
+            if env.vm().is_over() {
+                return;
+            }
+            env.ignore(told);
+            ExitReason::Crashed { trace }
+        }
     };
     session.end(reason);
 }
@@ -371,10 +411,10 @@ fn main_thread(start: Start) {
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     crate::engine::samples::note_main_thread(env)?;
     env.run_steps(crate::start::STEPS)?;
-    env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
+    processor::name_own_first(env, session)?;
     if let Some(window) = session.host.window() {
         session.device.change(|state| {
             (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));

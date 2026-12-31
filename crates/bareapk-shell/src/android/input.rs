@@ -8,6 +8,9 @@ use super::{ask, order};
 use crate::io::Done;
 use crate::run::Env;
 
+/// `ViewConfiguration.getLongPressTimeout`, and a little more.
+const LONG_PRESS: Duration = Duration::from_millis(450);
+
 /// Names of keys behind `KEYCODE_`, those that commands use.
 const KEYS: &[(&str, i32)] = &[
     ("SOFT_LEFT", 1),
@@ -197,7 +200,9 @@ pub(super) fn input(env: &mut Env, arguments: &[String]) -> Done {
                         let press = |action| order(env, "input", Request::Key { action, code, meta: 0 });
                         if long {
                             press(KeyAction::Down)?;
-                            std::thread::sleep(Duration::from_millis(600));
+                            std::thread::sleep(LONG_PRESS);
+                            // The key repeats, which is what an app takes for a long press.
+                            press(KeyAction::Down)?;
                             press(KeyAction::Up)?;
                         } else {
                             for _ in 0..=usize::from(twice) {

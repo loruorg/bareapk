@@ -11,6 +11,8 @@ use crate::natives::view::keys;
 const TOUCH_SCREEN: i32 = 1;
 /// `KeyCharacterMap.VIRTUAL_KEYBOARD`.
 const KEYBOARD: i32 = -1;
+/// The keys that a phone has beside its screen: `KeyEvent.KEYCODE_VOLUME_UP`, `KEYCODE_VOLUME_DOWN` and `KEYCODE_POWER`.
+const SIDE_KEYS: [i32; 3] = [24, 25, 26];
 /// `InputDevice.SOURCE_KEYBOARD`.
 const SOURCE_KEYBOARD: i32 = 0x101;
 /// `InputDevice.SOURCE_TOUCHSCREEN`.
@@ -64,6 +66,15 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
     env.call(builder, "build", "()Landroid/view/InputDevice;", ())
 }
 
+/// Writes for each key code if the device has the key.
+fn has_keys(_: &(), env: &Env, _device: i32, _source: i32, keys: Ref, out: Ref) -> Result<bool, Thrown> {
+    let (keys, out) = (env.elements::<i32>(keys)?, env.elements::<bool>(out)?);
+    for (n, key) in keys.iter().enumerate().take(out.len()) {
+        out.set(n, SIDE_KEYS.contains(&key));
+    }
+    Ok(true)
+}
+
 /// The shape for a number of `PointerIcon.TYPE_*`.
 fn shape(kind: i32) -> PointerShape {
     use PointerShape as P;
@@ -106,6 +117,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))
+        .method("hasKeys", has_keys)
+        // The host gives keys by their place already.
+        .method("getKeyCodeForKeyLocation", |_: &(), _: &Env, _device: i32, key: i32| key)
         .method("isInputDeviceEnabled", |_: &(), _: &Env, _id: i32| true)
         .method("registerInputDevicesChangedListener", |_: &(), _: &Env| {})
         .method("getVelocityTrackerStrategy", |_: &(), _: &Env| Ref::NULL)

@@ -25,6 +25,7 @@ const DOWN: i32 = 0;
 const UP: i32 = 1;
 const MOVE: i32 = 2;
 const CANCEL: i32 = 3;
+const OUTSIDE: i32 = 4;
 const POINTER_DOWN: i32 = 5;
 const POINTER_UP: i32 = 6;
 /// `KeyEvent.KEYCODE_HOME`.
@@ -85,7 +86,13 @@ pub(crate) fn inject(env: &Env, event: Ref, mode: i32) -> Result<bool, Thrown> {
             held.clone()
         } else {
             let at = |axis| event.axis(axis, 0, CURRENT, false).unwrap_or_default();
-            windows_of(env.vm()).and_then(|w| w.touched(at(axis::X), at(axis::Y)).0)
+            let touched = windows_of(env.vm()).map(|w| w.touched(at(axis::X), at(axis::Y)));
+            let (window, outside) = touched.unwrap_or_default();
+            for other in outside.into_iter().filter(|_| action == DOWN) {
+                let event = Motion { action: OUTSIDE, ..event.clone() };
+                other.channel.send(InputEvent::Motion(event.for_window((other.left, other.top))));
+            }
+            window
         };
         if action == DOWN {
             held.clone_from(&found);

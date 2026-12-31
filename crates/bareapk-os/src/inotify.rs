@@ -1,6 +1,7 @@
 //! `inotify`: the session tells its own changes to files. What other programs of the host change is not seen.
 
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
@@ -148,7 +149,24 @@ impl FileObject for Inotify {
 
 pub(crate) type Watchers = Mutex<Vec<Weak<Watcher>>>;
 
+/// The storage that all apps share, and the folders in it that an app keeps for itself.
+const SHARED: &str = "/storage/emulated/0/";
+const PRIVATE: [&str; 2] = ["Android/data/", "Android/obb/"];
+
 impl Os {
+    /// Counts the changes that programs of this session make to files that all apps share: new files, files that were written
+    /// and closed, other names, and files that go away.
+    pub fn storage_changes(&self) -> u64 {
+        self.storage_changes.load(Ordering::Relaxed)
+    }
+
+    fn count_change(&self, path: &str) {
+        let shared = path.strip_prefix(SHARED);
+        if shared.is_some_and(|path| !PRIVATE.iter().any(|folder| path.starts_with(folder))) {
+            self.storage_changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// `inotify_init1`.
     pub fn inotify_init(&self, flags: i32) -> Result<Fd> {
         if flags & !(O_NONBLOCK | O_CLOEXEC) != 0 {
@@ -225,6 +243,9 @@ impl Os {
     /// Something happened to the file at `path`. Watches of the folder and of the file itself hear it.
     pub(crate) fn changed(&self, path: &str, mask: u32, dir: bool) {
         let bits = if dir { mask | IN_ISDIR } else { mask };
+        if mask & (IN_CREATE | IN_DELETE | IN_CLOSE_WRITE) != 0 {
+            self.count_change(path);
+        }
         self.each_watcher(|w| {
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
             w.tell(parent, bits, 0, name);
@@ -240,7 +261,9 @@ impl Os {
 
     pub(crate) fn moved(&self, from: &str, to: &str, dir: bool) {
         static COOKIE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-        let cookie = COOKIE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cookie = COOKIE.fetch_add(1, Ordering::Relaxed);
+        self.count_change(from);
+        self.count_change(to);
         let bits = if dir { IN_ISDIR } else { 0 };
         self.each_watcher(|w| {
             let (a, name_a) = from.rsplit_once('/').unwrap_or(("", from));
@@ -265,7 +288,7 @@ impl Os {
     }
 
     pub(crate) fn watched_file_closed(&self, file: &OpenFile) {
-        if self.watchers.lock().is_empty() {
+        if !file.can_write() && self.watchers.lock().is_empty() {
             return;
         }
         let path = file.path();

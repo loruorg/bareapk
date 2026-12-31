@@ -7,39 +7,45 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bareapk_apk::bundle::{Bundle, Part};
-use bareapk_apk::manifest::Manifest;
 use bareapk_apk::manifest::attr::LABEL;
+use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_os::{Errno, Os};
+use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, App as AppInfo, Content, Device, Executable, Report, Row, Stopper, Tests as Asked,
+    ActivityState, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row, Stopper, Tasks,
+    Tests as Asked,
 };
 
 use super::Runtime;
 use super::again::App;
+use crate::app::InstalledApp;
 use crate::beside;
 use crate::files;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::services::activity::loading;
+use crate::services::package::news;
 use crate::session::{Other, Prepared, Update};
 
 /// Folder in the profile with the files of updates.
 const UPDATES: &str = "updates";
 
-/// If a version may take the place of the app. An error is the reason of the package manager against it.
-fn check(own: &Runtime, base: &Part, downgrade: bool) -> Result<(), String> {
-    let (app, api) = (&own.session.app, own.session.device.api);
+/// If a version may be installed, in the place of `old` if there is one. An error is the reason of the package manager against
+/// it.
+fn check(own: &Runtime, base: &Part, old: Option<&InstalledApp>, downgrade: bool) -> Result<(), String> {
+    let api = own.session.device.api;
     if base.min_sdk > api as i32 {
         return Err(format!(
             "INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #{} (current version is #{api})",
             base.min_sdk
         ));
     }
+    let Some(app) = old else { return Ok(()) };
     let present = app.manifest.version_code;
-    if i64::from(base.version_code as u32) < present && !downgrade && !Device::app(own).debuggable {
+    let may_go_back = downgrade || app.manifest.application.debuggable;
+    if i64::from(base.version_code as u32) < present && !may_go_back {
         return Err(format!(
             "INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code {} is older than current {present}",
             base.version_code
@@ -90,17 +96,65 @@ fn keep(own: &Runtime, apks: &[String]) -> std::io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// The name of a version and of its app. Without a name there is a number, or the package.
-fn names_of(base: &Part) -> (String, String) {
+/// If a package defines permissions or groups that belong to somebody with another key, or a permission for a group that nobody
+/// has.
+fn check_permissions(own: &Runtime, base: &Part, new: &Manifest) -> Result<(), String> {
+    /// Since Android 12 the rules for groups hold, too.
+    const ANDROID_12: i32 = 31;
+    let signature = sign::signers(&base.archive, own.session.device.api).ok();
+    let others: Vec<_> =
+        own.session.packages().into_iter().filter(|other| other.package() != new.package).collect();
+    let is_foreign = |other: &InstalledApp| match (&other.signature, &signature) {
+        (Some(other), Some(own)) => !own.may_replace(other),
+        _ => false,
+    };
+    let owner = |name: &str, list: fn(&Manifest) -> &[Permission]| {
+        let has = |other: &&Arc<InstalledApp>| list(&other.manifest).iter().any(|p| p.name == name);
+        others.iter().find(has)
+    };
+    let package = &new.package;
+    for permission in &new.defined_permissions {
+        let name = &permission.name;
+        if let Some(other) = owner(name, |m| &m.defined_permissions).filter(|other| is_foreign(other)) {
+            return Err(format!(
+                "INSTALL_FAILED_DUPLICATE_PERMISSION: Package {package} attempting to redeclare permission {name} already owned by {}",
+                other.package()
+            ));
+        }
+    }
+    if new.target_sdk < ANDROID_12 {
+        return Ok(());
+    }
+    for group in &new.permission_groups {
+        let name = &group.name;
+        if let Some(other) = owner(name, |m| &m.permission_groups).filter(|other| is_foreign(other)) {
+            return Err(format!(
+                "INSTALL_FAILED_DUPLICATE_PERMISSION_GROUP: Package {package} attempting to redeclare permission group {name} already owned by {}",
+                other.package()
+            ));
+        }
+    }
+    let is_known = |group: &str| {
+        group.starts_with("android.permission-group.")
+            || new.permission_groups.iter().any(|own| own.name == group)
+            || owner(group, |m| &m.permission_groups).is_some()
+    };
+    for permission in &new.defined_permissions {
+        if let Some(group) = permission.group.as_deref().filter(|group| !is_known(group)) {
+            return Err(format!(
+                "INSTALL_FAILED_BAD_PERMISSION_GROUP: Package {package} attempting to declare permission {} in non-existing group {group}",
+                permission.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn manifest_of(base: &Part) -> Option<Manifest> {
     let mut assets = AssetManager::new();
     let own = ApkAssets::from_archive(base.archive.clone(), None, Usage::default());
-    let manifest = own.ok().and_then(|own| {
-        assets.set_apks(vec![Arc::new(own)]);
-        Manifest::read(&mut assets, 0).ok()
-    });
-    let label = manifest.as_ref().and_then(|m| m.application.attributes.text(LABEL));
-    let version = manifest.and_then(|m| m.version_name).unwrap_or_else(|| base.version_code.to_string());
-    (version, label.unwrap_or_else(|| base.package.clone()))
+    assets.set_apks(vec![Arc::new(own.ok()?)]);
+    Manifest::read(&mut assets, 0).ok()
 }
 
 /// Checks another version of the app, or another app, and keeps its files in the profile.
@@ -109,11 +163,18 @@ pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result
     let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
     let base = bundle.parts.iter().find(|p| p.split.is_none());
     let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
-    let (version, label) = names_of(base);
+    check(own, base, own.session.package(&base.package).as_deref(), downgrade)?;
+    // Without texts there is a number, or the package.
+    let manifest = manifest_of(base);
+    if let Some(manifest) = &manifest {
+        check_permissions(own, base, manifest)?;
+    }
     if base.package != own.session.app.package() {
+        let label = manifest.and_then(|m| m.application.attributes.text(LABEL));
+        let label = label.unwrap_or_else(|| base.package.clone());
         return Ok(Prepared::Other(Other { files, package: base.package.clone(), label }));
     }
-    check(own, base, downgrade)?;
+    let version = manifest.and_then(|m| m.version_name).unwrap_or_else(|| base.version_code.to_string());
     Ok(Prepared::Update(Update { files, version }))
 }
 
@@ -125,20 +186,83 @@ impl App {
         }
         let own = self.runtime();
         let options = &own.session.options;
-        beside::keep(&options.profile, &new.package, &new.files)?;
+        // Tools install their packages with every permission.
+        beside::keep(&options.profile, &new.package, &new.files, true)?;
         if own.session.tests.is_some() || loading::is_loaded(&own.vm, &new.package) {
             return self.restart(&own.session);
         }
-        let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
-        let image = Image::open(&options.image).map_err(fail)?;
-        let config = own.session.device.state().config(image.api);
-        let app = beside::read(&options.profile, &new.package, &image, &config, own.vm.os()).map_err(fail)?;
-        own.session.add_package(app);
+        let replaces = own.session.package(&new.package).is_some();
+        take_in(&own, &new.package)?;
+        let package = new.package.clone();
+        // An app that has not started yet has nobody who listens.
+        let _ = own.on_main(move |env| news::added(env, &package, replaces));
         Ok(())
     }
 }
 
+/// Shows a package of the profile to the app that runs.
+fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
+    let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
+    let options = &own.session.options;
+    let image = Image::open(&options.image).map_err(fail)?;
+    let config = own.session.device.state().config(image.api);
+    let app = beside::read(&options.profile, package, &image, &config, own.vm.os()).map_err(fail)?;
+    own.session.add_package(app);
+    Ok(())
+}
+
+/// Installs a package for tests that run in this process.
+pub(super) fn install_for_tests(own: &Runtime, apks: &[String], grant: bool) -> Result<(), String> {
+    match prepare(own, apks, false)? {
+        Prepared::Other(new) => install_here(own, &new, grant),
+        Prepared::Update(_) => {
+            Err("INSTALL_FAILED_INTERNAL_ERROR: tests cannot replace the package that they run in".into())
+        }
+    }
+}
+
+/// Installs a package beside the app. The process goes on, so nothing that runs in it can be replaced.
+pub(crate) fn install_here(own: &Runtime, new: &Other, grant: bool) -> Result<(), String> {
+    let done = if new.package == crate::system::PACKAGE || loading::is_loaded(&own.vm, &new.package) {
+        Err(format!("INSTALL_FAILED_INTERNAL_ERROR: code of {} runs in this process", new.package))
+    } else {
+        beside::keep(&own.session.options.profile, &new.package, &new.files, grant)
+            .and_then(|()| take_in(own, &new.package))
+    };
+    if let Some(folder) = new.files.first().and_then(|f| f.parent()) {
+        // The package has its own copies now.
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    done
+}
+
+/// Tells the apps of the session that a package is gone. One that has no main thread yet has nobody who listens.
+pub(super) fn tell_removed(own: &Runtime, package: &str) -> Result<(), String> {
+    let package = package.to_owned();
+    let _ = own.on_main(move |env| news::removed(env, &package));
+    Ok(())
+}
+
+/// Takes a package away that was installed beside the app, with its data. Its code goes on when some of it runs.
+pub(crate) fn uninstall(own: &Runtime, package: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("DELETE_FAILED_INTERNAL_ERROR: {e}");
+    own.session.remove_package(package);
+    if beside::remove(&own.session.options.profile, package).map_err(fail)? {
+        Ok(())
+    } else {
+        Err("not installed for 0".into())
+    }
+}
+
 impl Device for App {
+    fn tasks(&self) -> Tasks {
+        App::tasks(self)
+    }
+
+    fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
+        Device::film(&self.runtime(), size, file)
+    }
+
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
         Device::execute(&self.runtime(), program, stopper)
     }
@@ -173,6 +297,22 @@ impl Device for App {
 
     fn set_setting(&self, table: &str, name: &str, value: Option<&str>) {
         self.runtime().set_setting(table, name, value);
+    }
+
+    fn app_op(&self, package: &str, op: &str, mode: Option<&str>) -> Result<String, String> {
+        Device::app_op(&self.runtime(), package, op, mode)
+    }
+
+    fn command(&self, service: &str, words: &[String]) -> Result<String, String> {
+        Device::command(&self.runtime(), service, words)
+    }
+
+    fn reset_app_ops(&self, package: Option<&str>) {
+        Device::reset_app_ops(&self.runtime(), package);
+    }
+
+    fn features(&self) -> Vec<String> {
+        Device::features(&self.runtime())
     }
 
     fn keyboards(&self) -> Vec<String> {
@@ -223,15 +363,19 @@ impl Device for App {
         self.runtime().databases()
     }
 
-    fn clear_data(&self) -> Result<(), String> {
-        self.runtime().clear_data()
+    fn clear_data(&self, package: &str) -> Result<(), String> {
+        Device::clear_data(&self.runtime(), package)
+    }
+
+    fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
+        Device::set_permission(&self.runtime(), package, name, granted)
     }
 
     fn packages(&self) -> Vec<AppInfo> {
         Device::packages(&self.runtime())
     }
 
-    fn install(&self, apks: &[String], downgrade: bool) -> Result<(), String> {
+    fn install(&self, apks: &[String], downgrade: bool, _grant: bool) -> Result<(), String> {
         match prepare(&self.runtime(), apks, downgrade)? {
             Prepared::Update(update) => self.update(update.files),
             Prepared::Other(other) => {
@@ -247,13 +391,9 @@ impl Device for App {
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
-        let fail = |e: std::io::Error| format!("DELETE_FAILED_INTERNAL_ERROR: {e}");
         let is_loaded = loading::is_loaded(&own.vm, package) || own.session.tests.is_some();
-        own.session.remove_package(package);
-        if !beside::remove(&own.session.options.profile, package).map_err(fail)? {
-            return Err("not installed for 0".into());
-        }
-        if is_loaded { self.restart(&own.session) } else { Ok(()) }
+        uninstall(&own, package)?;
+        if is_loaded { self.restart(&own.session) } else { tell_removed(&own, package) }
     }
 
     fn instrument(&self, asked: Asked) -> Result<Receiver<Report>, String> {

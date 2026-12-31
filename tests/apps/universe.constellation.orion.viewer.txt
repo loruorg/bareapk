@@ -1,0 +1,59 @@
+# Read PDF and DjVu files.
+apk universe.constellation.orion.viewer_2526.apk
+sha256 5dd963b807b8f8cc88b62fe6ee9ba500fa39e151b1ecc0ca434297b76475bd10
+file book.pdf
+| %PDF-1.4
+| 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+| 2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+| 3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 5 0 R/Resources<</Font<</F 7 0 R>>>>>> endobj
+| 4 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 6 0 R/Resources<</Font<</F 7 0 R>>>>>> endobj
+| 5 0 obj <</Length 64>> stream
+| BT /F 32 Tf 40 300 Td (Tulips) Tj ET 0.8 0.1 0.2 rg 40 100 90 90 re f
+| endstream endobj
+| 6 0 obj <</Length 64>> stream
+| BT /F 32 Tf 40 300 Td (Violets) Tj ET 0.3 0.2 0.7 rg 40 100 90 90 re f
+| endstream endobj
+| 7 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+| trailer <</Root 1 0 R/Size 8>>
+| %%EOF
+
+> start
+> tap text=INTERNAL STORAGE
+> scroll_to text=Computer
+> tap text=Computer
+> tap text=book.pdf
+> wait_for text=Main menu
+> picture zones
+> tap text=Main menu
+> wait_for id=page & text=1
+# The book draws its pages itself: a red square on the first one, and a violet one on the second.
+> pixel {"at":"240 1400 #cc1933"}
+> picture page
+> tap_at {"x":950,"y":2200}
+> wait_for id=page & text=2
+> pixel {"at":"240 1400 #4c33b2"}
+> picture next
+> tap_at {"x":540,"y":1200}
+> wait_for_idle
+> picture menu
+> tap_at {"x":540,"y":1200}
+> wait_for_idle
+> tap_at {"x":100,"y":200}
+> wait_for id=page & text=1
+> rotate landscape
+> wait_for id=page & text=1
+> picture landscape
+> rotate portrait
+> resize {"width":720,"height":1280,"density":320}
+> wait_for id=page & text=1
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for id=page & text=1
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+
+> stop
+> start
+> tap text=History
+> wait_for text=book.pdf
+> picture history

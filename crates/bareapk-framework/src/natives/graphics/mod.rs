@@ -23,6 +23,7 @@ mod places;
 mod recording;
 mod region;
 pub(crate) mod renderer;
+mod renderscript;
 mod shader;
 pub(crate) mod streams;
 pub(crate) mod texture;
@@ -51,6 +52,7 @@ pub(super) fn register(reg: &mut Registry) {
     recording::register(reg);
     region::register(reg);
     renderer::register(reg);
+    renderscript::register(reg);
     shader::register(reg);
     texture::register(reg);
     vector::register(reg);

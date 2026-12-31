@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -31,6 +31,11 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const LONGEST_HEAD: usize = 1 << 20;
 /// Many connections are open at the same time and do nothing.
 const BLOCK: usize = 16 << 10;
+/// After a redirect the browser goes to the new address at once. The server gets so much time to say the rest of its answer, as
+/// from a browser that keeps the connection. Otherwise it would write to nobody and fail.
+const REST: Duration = Duration::from_secs(5);
+/// And the rest may have so many bytes.
+const LONGEST_REST: usize = 16 << 10;
 /// How long the end of the old connections may take.
 const CHANGE: Duration = Duration::from_secs(2);
 /// The reason for a failure is asked for soon after it.
@@ -82,8 +87,8 @@ impl Line {
             Line::Open { browser, server } => {
                 // What the system has not sent yet must not leave either.
                 let _ = socket2::SockRef::from(&**server).set_linger(Some(Duration::ZERO));
-                let _ = server.shutdown(Shutdown::Both);
-                let _ = browser.shutdown(Shutdown::Both);
+                server.end();
+                browser.end();
             }
         }
     }
@@ -277,6 +282,8 @@ impl Shared {
 
     /// Cuts what is older than the way, and waits until it is gone.
     fn end_old(&self, lines: &mut parking_lot::MutexGuard<'_, Lines>) -> Result<(), String> {
+        /// A thread that begins to wait at the same moment as its connection is cut hears nothing of that, so it is cut again.
+        const AGAIN: Duration = Duration::from_millis(20);
         let end = Instant::now() + CHANGE;
         loop {
             let age = lines.age;
@@ -286,9 +293,10 @@ impl Shared {
             if count == 0 {
                 return Ok(());
             }
-            if self.gone.wait_until(lines, end).timed_out() {
+            if Instant::now() >= end {
                 return Err(format!("{count} connections of the old network do not end"));
             }
+            self.gone.wait_for(lines, AGAIN);
         }
     }
 
@@ -374,19 +382,33 @@ impl Shared {
             write_all(&*server, &head.for_server(proxy.as_deref()))?;
         }
         write_all(&*server, rest)?;
-        let (from, to) = (browser.clone(), server.clone());
+        let (from, to, state) = (browser.clone(), server.clone(), Arc::new(Answer::default()));
+        let answer = state.clone();
         let up = spawn("web-line-up", move || {
             copy(&*from, &*to);
-            to.end();
+            let end = Instant::now() + REST;
+            // The other thread may begin to wait for the server at this moment.
+            while !answer.is_over.load(Ordering::Acquire) {
+                if !answer.is_redirect.load(Ordering::Acquire) || Instant::now() >= end {
+                    to.end();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         })?;
         let answered =
-            if head.is_tunnel { Ok(true) } else { answer_once(&*server, browser, proxy.is_some()) };
+            if head.is_tunnel { Ok(true) } else { answer_once(&*server, browser, proxy.is_some(), &state) };
         match answered {
-            Ok(true) => copy(&*server, &**browser),
+            Ok(true) => {
+                copy(&*server, &**browser);
+                if state.is_redirect.load(Ordering::Acquire) {
+                    read_rest(&*server);
+                }
+            }
             Ok(false) => self.note(&head.host, head.port, "net::ERR_PROXY_CONNECTION_FAILED"),
             // The connection has ended in the middle of an answer.
             Err(_) => {}
         }
+        state.is_over.store(true, Ordering::Release);
         server.end();
         // What was written still arrives.
         let _ = browser.shutdown(Shutdown::Write);
@@ -394,6 +416,14 @@ impl Shared {
         let _ = up.join();
         Ok(())
     }
+}
+
+/// What the two threads of a connection know about the answer of the server.
+#[derive(Default)]
+struct Answer {
+    /// It sends the browser to another address.
+    is_redirect: AtomicBool,
+    is_over: AtomicBool,
 }
 
 /// The first lines of a request to a proxy.
@@ -487,7 +517,12 @@ fn read_head(from: &dyn Stream, mut all: Vec<u8>) -> io::Result<Option<(Vec<u8>,
 
 /// Gives the head of an answer to the browser, which must not use this connection for another request. False if the proxy
 /// behind the relay wants to know who asks: the browser would tell it the password of the relay.
-fn answer_once(server: &dyn Stream, browser: &TcpStream, is_proxy: bool) -> io::Result<bool> {
+fn answer_once(
+    server: &dyn Stream,
+    browser: &TcpStream,
+    is_proxy: bool,
+    answer: &Answer,
+) -> io::Result<bool> {
     let mut before = Vec::new();
     loop {
         let Some((head, rest)) = read_head(server, before)? else { return Ok(true) };
@@ -508,13 +543,21 @@ fn answer_once(server: &dyn Stream, browser: &TcpStream, is_proxy: bool) -> io::
             out.extend(b"Connection: close\r\n");
         }
         out.extend(b"\r\n");
+        // The browser can end the connection as soon as it has the head.
+        answer.is_redirect.store(is_redirect(status), Ordering::Release);
         write_all(browser, &out)?;
         if is_last {
-            write_all(browser, &rest)?;
+            // The browser may have gone already. The rest of a redirect is read all the same.
+            let _ = write_all(browser, &rest);
             return Ok(true);
         }
         before = rest;
     }
+}
+
+/// Whether the browser goes to another address after this answer. A 304 has no more to say.
+fn is_redirect(status: &[u8]) -> bool {
+    [&b"301"[..], b"302", b"303", b"307", b"308"].contains(&status)
 }
 
 /// Answers without a server, and ends the connection when the browser has read that.
@@ -541,6 +584,17 @@ fn copy(from: &dyn Stream, to: &dyn Stream) {
     let mut block = vec![0; BLOCK];
     while let Ok(count @ 1..) = from.read(&mut block) {
         if write_all(to, &block[..count]).is_err() {
+            return;
+        }
+    }
+}
+
+/// Reads what the server still says, for nobody.
+fn read_rest(server: &dyn Stream) {
+    let (mut block, mut seen) = ([0; 4096], 0);
+    while let Ok(count @ 1..) = server.read(&mut block) {
+        seen += count;
+        if seen >= LONGEST_REST {
             return;
         }
     }
@@ -578,8 +632,23 @@ impl Stream for TcpStream {
     fn end(&self) {
         // The other side may have ended it already.
         let _ = self.shutdown(Shutdown::Both);
+        wake(self);
     }
 }
+
+/// Ends the calls of other threads that wait for a connection. On Windows, they do not hear that this side has shut it down.
+#[cfg(windows)]
+fn wake(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+
+    // SAFETY: the socket is open as long as the stream. Without a structure, the call means everything that waits for it.
+    unsafe {
+        windows_sys::Win32::System::IO::CancelIoEx(stream.as_raw_socket() as _, std::ptr::null());
+    }
+}
+
+#[cfg(not(windows))]
+fn wake(_: &TcpStream) {}
 
 #[cfg(test)]
 mod tests;

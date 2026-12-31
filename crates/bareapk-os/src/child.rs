@@ -175,6 +175,7 @@ impl Os {
             futexes: futex::Futexes::new(),
             fifos: self.fifos.clone(),
             watchers: self.watchers.clone(),
+            storage_changes: self.storage_changes.clone(),
             net: self.net.clone(),
             temp_dir: self.temp_dir.clone(),
             boot_id: self.boot_id,

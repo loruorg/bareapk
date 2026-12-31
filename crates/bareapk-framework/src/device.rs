@@ -16,6 +16,7 @@ mod value {
     pub const HIDDEN_YES: i32 = 2;
     pub const NAVIGATION_NONE: i32 = 1;
     pub const UI_NORMAL: i32 = 1;
+    pub const UI_CAR: i32 = 3;
     pub const UI_DAY: i32 = 0x10;
     pub const UI_NIGHT: i32 = 0x20;
     /// Neither a wide range of colours nor of brightness.
@@ -45,6 +46,8 @@ pub(crate) struct State {
     pub locale: String,
     /// Languages that the app has chosen for itself, as a list of tags with commas. Empty for those of the device.
     pub app_locales: String,
+    /// How large texts are, as a factor.
+    pub font_scale: f32,
     pub battery_percent: u8,
     pub charging: bool,
     /// Where the device is, once a controller has said it.
@@ -53,6 +56,8 @@ pub(crate) struct State {
     pub sequence: i32,
     /// If the screen has the bars of a phone.
     pub system_bars: bool,
+    /// An app has said that the device is in a car.
+    pub in_car: bool,
 }
 
 /// Left, top, right and bottom in pixels of the screen.
@@ -74,6 +79,12 @@ const NAVIGATION_BAR: f32 = 48.0;
 const TABLET: i32 = 600;
 
 impl State {
+    /// The same for a display that an app has made: its own size, always upright, without the bars of a phone.
+    pub fn on(self, display: Display) -> Self {
+        let orientation = Orientation::Portrait;
+        Self { display, orientation, ignores_requests: true, system_bars: false, ..self }
+    }
+
     /// Width and height in pixels, as the device is held now.
     pub fn size(&self) -> (i32, i32) {
         let (w, h) = (self.display.width as i32, self.display.height as i32);
@@ -192,7 +203,8 @@ impl State {
     }
 
     fn ui_mode(&self) -> i32 {
-        value::UI_NORMAL | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
+        let kind = if self.in_car { value::UI_CAR } else { value::UI_NORMAL };
+        kind | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
     }
 
     /// The configuration for resources that are read before the app runs.
@@ -238,11 +250,13 @@ impl Device {
             app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
             app_locales: String::new(),
+            font_scale: 1.0,
             battery_percent: 100,
             charging: true,
             position: None,
             sequence: 1,
             system_bars: options.system_bars,
+            in_car: false,
         };
         Self { state: RwLock::new(state), api }
     }
@@ -269,11 +283,15 @@ impl Device {
 
     /// Makes a `android.content.res.Configuration` for the present state.
     pub fn configuration(&self, env: &Env) -> Result<Ref, Thrown> {
-        let state = self.state();
+        self.configuration_of(env, &self.state())
+    }
+
+    /// `Configuration` for a display in this state.
+    pub fn configuration_of(&self, env: &Env, state: &State) -> Result<Ref, Thrown> {
         let (w, h) = state.size();
         let object = env.new_object("android/content/res/Configuration", "()V", ())?;
         let set = |name: &str, value: i32| env.set_field(object, name, value);
-        env.set_field(object, "fontScale", 1.0f32)?;
+        env.set_field(object, "fontScale", state.font_scale)?;
         // The languages of the device come after those of the app.
         let tags = match state.app_locales.as_str() {
             "" => state.locale.clone(),
@@ -350,11 +368,13 @@ mod tests {
             app_theme: None,
             locale: "en-US".into(),
             app_locales: String::new(),
+            font_scale: 1.0,
             battery_percent: 100,
             charging: true,
             position: None,
             sequence: 1,
             system_bars: false,
+            in_car: false,
         }
     }
 

@@ -1,6 +1,7 @@
 //! `IUriGrantsManager`: the addresses that the app may use for good, because a person chose them. They stay in the profile.
 
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Context;
 use crate::java;
+use crate::kept;
 
 const FILE: &str = "grants.json";
 
@@ -25,14 +27,25 @@ struct Grants {
     all: Mutex<Vec<Grant>>,
 }
 
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Grants>>);
+
+fn grants(env: &Env) -> Arc<Grants> {
+    let file = || crate::session::session(env).options.profile.join(FILE);
+    let make = |file, all| Arc::new(Grants { file, all: Mutex::new(all) });
+    kept::slot(&env.vm().extension::<Slot>().0, file, make).clone()
+}
+
+/// The addresses that the app may use since an earlier run.
+pub(super) fn kept(env: &Env, fits: impl Fn(&str) -> bool) -> bool {
+    grants(env).all.lock().iter().any(|grant| fits(&grant.uri))
+}
+
 impl Grants {
     fn change(&self, change: impl FnOnce(&mut Vec<Grant>)) {
         let mut all = self.all.lock();
         change(&mut all);
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*all) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*all);
     }
 
     fn take(&self, env: &Env, uri: Ref, mode: i32) -> Result<(), Thrown> {
@@ -55,7 +68,7 @@ impl Grants {
     }
 
     /// `UriPermission`s of what the app holds. It has given none to others.
-    fn list(&self, env: &Env, _package: Ref, incoming: bool) -> Result<Ref, Thrown> {
+    fn list(&self, env: &Env, incoming: bool) -> Result<Ref, Thrown> {
         let all = if incoming { self.all.lock().clone() } else { Vec::new() };
         let list = java::list(env, all, |g| {
             let uri: Ref = env.call_static(
@@ -71,13 +84,16 @@ impl Grants {
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let file = context.session.options.profile.join(FILE);
-    let all = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    type G = Arc<Grants>;
     context
-        .service(Grants { file, all: Mutex::new(all) })
-        .method("takePersistableUriPermission", Grants::take)
-        .method("releasePersistableUriPermission", Grants::release)
-        .method("getUriPermissions", Grants::list)
-        .method("getGrantedUriPermissions", |_: &Grants, env: &Env| java::empty_slice(env))
+        .service(grants(env))
+        .method("takePersistableUriPermission", |g: &G, env: &Env, uri: Ref, mode: i32| {
+            g.take(env, uri, mode)
+        })
+        .method("releasePersistableUriPermission", |g: &G, env: &Env, uri: Ref, mode: i32| {
+            g.release(env, uri, mode)
+        })
+        .method("getUriPermissions", |g: &G, env: &Env, _package: Ref, incoming: bool| g.list(env, incoming))
+        .method("getGrantedUriPermissions", |_: &G, env: &Env| java::empty_slice(env))
         .build(env)
 }

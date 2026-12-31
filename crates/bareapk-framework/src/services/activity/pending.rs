@@ -23,6 +23,10 @@ const UPDATE_CURRENT: i32 = 1 << 27;
 const CANCEL_CURRENT: i32 = 1 << 28;
 const NO_CREATE: i32 = 1 << 29;
 const ONE_SHOT: i32 = 1 << 30;
+const MUTABLE: i32 = 1 << 25;
+const ALLOW_UNSAFE_IMPLICIT_INTENT: i32 = 1 << 24;
+/// Since Android 14 others may only change an intent that says who gets it.
+const NO_MUTABLE_IMPLICIT: i64 = 236_704_164;
 const IMMUTABLE: i32 = 1 << 26;
 /// `Intent.FLAG_ACTIVITY_NEW_TASK`.
 const NEW_TASK: i32 = 0x1000_0000;
@@ -42,6 +46,8 @@ struct Sender {
     intents: Vec<Arc<Global>>,
     types: Vec<Option<String>>,
     flags: i32,
+    /// `IResultReceiver`s that hear when nobody can send it any more.
+    ends: Vec<Arc<Global>>,
 }
 
 #[derive(Default)]
@@ -81,6 +87,14 @@ pub(crate) struct Wanted {
     pub flags: i32,
 }
 
+impl Wanted {
+    /// One use of an activity, for a sender that nobody changes.
+    pub fn of_activity(intents: Ref) -> Self {
+        let flags = ONE_SHOT | IMMUTABLE;
+        Self { kind: ACTIVITY, to: Ref::NULL, who: None, request: 1, intents, types: Ref::NULL, flags }
+    }
+}
+
 /// Each binder is a different pending intent for the Java side.
 fn new_object(env: &Env) -> Result<Ref, Thrown> {
     let binder = env.new_object("android/os/Binder", "()V", ())?;
@@ -89,6 +103,26 @@ fn new_object(env: &Env) -> Result<Ref, Thrown> {
     let text = "(Landroid/os/IInterface;Ljava/lang/String;)V";
     env.call::<()>(binder, "attachInterface", text, (object, env.new_string(INTERFACE)?))?;
     Ok(object)
+}
+
+/// Refuses an intent that everybody can change and that names nobody.
+fn check_open(env: &Env, wanted: &Wanted, intent: Ref) -> Result<(), Thrown> {
+    let is_open = wanted.flags & (MUTABLE | ALLOW_UNSAFE_IMPLICIT_INTENT) == MUTABLE
+        && wanted.kind != ACTIVITY_RESULT
+        && env.field::<Ref>(intent, "mComponent")?.is_null()
+        && java::text_field(env, intent, "mPackage")?.is_none();
+    let session = crate::session::session(env);
+    if !is_open || !session.has_change(NO_MUTABLE_IMPLICIT, 34) {
+        return Ok(());
+    }
+    let text = format!(
+        "{}: Targeting U+ (version 34 and above) disallows creating or retrieving a PendingIntent with FLAG_MUTABLE, an \
+         implicit Intent within and without FLAG_NO_CREATE and FLAG_ALLOW_UNSAFE_IMPLICIT_INTENT for security reasons. To \
+         retrieve an already existing PendingIntent, use FLAG_NO_CREATE, however, to create a new PendingIntent with an \
+         implicit Intent use FLAG_IMMUTABLE.",
+        session.app.package()
+    );
+    Err(env.throw_argument(&text))
 }
 
 impl Senders {
@@ -131,7 +165,7 @@ impl Senders {
         if let Some(known) = self.same(env, wanted, last.get(env))? {
             let object = known.object.get(env);
             if wanted.flags & CANCEL_CURRENT != 0 {
-                self.cancel(env, object);
+                self.cancel(env, object)?;
             } else {
                 if wanted.flags & UPDATE_CURRENT != 0 {
                     let mut list = self.list.lock();
@@ -145,6 +179,7 @@ impl Senders {
         if wanted.flags & NO_CREATE != 0 {
             return Ok(Ref::NULL);
         }
+        check_open(env, wanted, last.get(env))?;
         let object = new_object(env)?;
         self.list.lock().push(Sender {
             object: Arc::new(env.global(object)),
@@ -155,6 +190,7 @@ impl Senders {
             intents,
             types,
             flags: wanted.flags,
+            ends: Vec::new(),
         });
         Ok(object)
     }
@@ -163,8 +199,27 @@ impl Senders {
         self.list.lock().iter().find(|s| s.object.get(env) == object).cloned()
     }
 
-    pub fn cancel(&self, env: &Env, object: Ref) {
-        self.list.lock().retain(|s| s.object.get(env) != object);
+    pub fn cancel(&self, env: &Env, object: Ref) -> Result<(), Thrown> {
+        let ends = {
+            let mut list = self.list.lock();
+            let at = list.iter().position(|s| s.object.get(env) == object);
+            at.map(|at| list.remove(at).ends).unwrap_or_default()
+        };
+        ends.iter()
+            .try_for_each(|end| env.call(end.get(env), "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL)))
+    }
+
+    /// Tells `end` when a sender is cancelled. False when that is so already.
+    pub fn watch(&self, env: &Env, object: Ref, end: Ref) -> bool {
+        let mut list = self.list.lock();
+        let own = list.iter_mut().find(|s| s.object.get(env) == object);
+        own.map(|s| s.ends.push(Arc::new(env.global(end)))).is_some()
+    }
+
+    pub fn unwatch(&self, env: &Env, object: Ref, end: Ref) {
+        if let Some(own) = self.list.lock().iter_mut().find(|s| s.object.get(env) == object) {
+            own.ends.retain(|known| known.get(env) != end);
+        }
     }
 
     /// Sends one. `extra` adds to the intent, if its maker allows it.
@@ -186,7 +241,7 @@ impl Senders {
         let Sending { code, extra, mime, finished, flags: (mask, values), options } = sending;
         let Some(sender) = self.find(env, object) else { return Ok(CANCELED) };
         if sender.flags & ONE_SHOT != 0 {
-            self.cancel(env, object);
+            self.cancel(env, object)?;
         }
         let (mut last, mut result) = (Ref::NULL, 0);
         for (n, intent) in sender.intents.iter().enumerate() {
@@ -273,6 +328,20 @@ impl Senders {
         self.kind(env, object) == ACTIVITY
     }
 
+    /// If the device knows who gets it. As on a phone, an intent that names both a package and a component does not count.
+    pub fn has_target(&self, env: &Env, object: Ref) -> Result<bool, Thrown> {
+        let known = self.list.lock().iter().find(|s| s.object.get(env) == object).map(|s| s.intents.clone());
+        let Some(intents) = known else { return Ok(false) };
+        for intent in &intents {
+            let intent = intent.get(env);
+            let has = |field: &str| env.field::<Ref>(intent, field).map(|value| !value.is_null());
+            if !intent.is_null() && has("mPackage")? && has("mComponent")? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// `ActivityManager.PendingIntentInfo`.
     pub fn info(&self, env: &Env, object: Ref) -> Result<Ref, Thrown> {
         let Some(sender) = self.find(env, object) else { return Ok(Ref::NULL) };
@@ -280,4 +349,21 @@ impl Senders {
         let arguments = (package, env.vm().os().getuid() as i32, sender.flags & IMMUTABLE != 0, sender.kind);
         env.new_object("android/app/ActivityManager$PendingIntentInfo", "(Ljava/lang/String;IZI)V", arguments)
     }
+}
+
+/// Sends a `PendingIntent` with what `fill` puts into its extras.
+pub(crate) fn fire(
+    env: &Env,
+    intent: Ref,
+    fill: impl FnOnce(Ref) -> Result<(), Thrown>,
+) -> Result<(), Thrown> {
+    let extras = env.new_object("android/content/Intent", "()V", ())?;
+    fill(extras)?;
+    let types = "()Landroid/app/Application;";
+    let context: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    let types = "(Landroid/content/Context;ILandroid/content/Intent;)V";
+    let sent = env.call::<()>(intent, "send", types, (context, 0, extras));
+    // The app has canceled it.
+    env.ignore(sent);
+    Ok(())
 }

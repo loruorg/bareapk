@@ -856,3 +856,11 @@ aa
 :usr:bin
 y
 plus
+====
+printf 0123456789 > d1; dd if=d1 of=d2 bs=4K iflag=skip_bytes,count_bytes skip=2 count=5 2>/dev/null; cat d2; echo; printf abc | dd of=d1 bs=1 seek=3 conv=notrunc status=none; cat d1; echo; printf xyz | dd of=d1 bs=1 seek=2 status=none; cat d1; echo; printf abcdef | dd bs=2 skip=1 count=1 status=none; echo; dd iflag=fast 2>&1; rm d1 d2
+---- 0
+23456
+012abc6789
+01xyz
+cd
+dd: unknown iflag 'fast'

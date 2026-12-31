@@ -10,7 +10,7 @@ use bareapk_control::{
     WindowSize,
 };
 use bareapk_os::NetworkPolicy;
-use bareapk_shell::{Shell, User};
+use bareapk_shell::{Shell, Tasks, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 
@@ -56,6 +56,8 @@ struct Keeper {
     /// None until the first runtime has started.
     now: Mutex<Option<Now>>,
     changed: Condvar,
+    /// A command of the shell goes on when the app gets another process.
+    tasks: Tasks,
 }
 
 struct Now {
@@ -89,7 +91,13 @@ impl App {
         host: Arc<dyn EngineHost>,
         settings: Settings,
     ) -> Result<App, Failure> {
-        let keeper = Arc::new(Keeper { host, settings, now: Mutex::default(), changed: Condvar::new() });
+        let keeper = Arc::new(Keeper {
+            host,
+            settings,
+            now: Mutex::default(),
+            changed: Condvar::new(),
+            tasks: Tasks::default(),
+        });
         {
             // An app that ends at once waits here until its runtime is known.
             let mut now = keeper.now.lock();
@@ -116,6 +124,10 @@ impl App {
             && !self.keeper.changed.wait_until(&mut now, end).timed_out()
         {}
         now.as_ref().map(|n| n.runtime.clone()).expect("an app has a runtime from its start on")
+    }
+
+    pub(super) fn tasks(&self) -> Tasks {
+        self.keeper.tasks.clone()
     }
 
     /// The shell of the device, for a user such as [`User::SHELL`]. It works as long as the session.

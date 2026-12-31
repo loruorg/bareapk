@@ -243,11 +243,10 @@ impl Egl {
                 _ => return Err(egl::BAD_ATTRIBUTE),
             }
         }
-        // A version 3 context can do all that the highest one can, as on phones.
+        // As on phones, each context can do all of version 3.2. Apps ask for version 2 and use functions of 3.
         let version = match (major, minor) {
             (1, 0 | 1) => 11,
-            (2, 0) => 20,
-            (3, 0..=2) => NEWEST,
+            (2, 0) | (3, 0..=2) => NEWEST,
             _ => return Err(egl::BAD_MATCH),
         };
         let shared = if share == 0 {
@@ -463,13 +462,13 @@ impl Egl {
         if s.swap() { Ok(()) } else { Err(egl::BAD_NATIVE_WINDOW) }
     }
 
-    /// The version of the context that the app has asked for, with the lowest number that counts for it.
+    /// OpenGL ES is the only interface for pictures.
     pub fn bind_api(&self, api: i32) -> Done<()> {
         if api == egl::OPENGL_ES_API { Ok(()) } else { Err(egl::BAD_PARAMETER) }
     }
 }
 
-/// The version of contexts for apps that ask for version 3.
+/// The version of contexts for apps that ask for version 2 or 3.
 const NEWEST: u32 = 32;
 
 const EXTENSIONS: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL_KHR_gl_texture_2D_image \

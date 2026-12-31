@@ -13,6 +13,7 @@ use super::bound::{self, Bound};
 use super::{alarm, tag};
 use crate::callback::callback;
 use crate::java;
+use crate::kept;
 use crate::natives::os::binder;
 use crate::session::Session;
 
@@ -156,11 +157,48 @@ impl Saved {
     }
 }
 
+/// `ContentResolver.SYNC_EXTRAS_INITIALIZE`.
+const INITIALIZE: &str = "initialize";
+
+/// The one of the runtime, once its service exists.
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Syncs>>);
+
+/// The adapters for accounts, or None for an app that has no adapter.
+fn of_app(env: &Env) -> Result<Option<Arc<Syncs>>, Thrown> {
+    let session = crate::session::session(env);
+    if bound::components(&session, ACTION).next().is_none() {
+        return Ok(None);
+    }
+    super::find(env, "content")?;
+    Ok(env.vm().extension::<Slot>().0.get().cloned())
+}
+
+/// Sets up the adapters for a new account. That needs no permission of a person, as on a phone.
+pub(super) fn account_added(env: &Env, name: &str, kind: &str) -> Result<(), Thrown> {
+    let Some(syncs) = of_app(env)? else { return Ok(()) };
+    for adapter in syncs.adapters(env)?.iter().filter(|a| a.kind == kind && !a.always) {
+        let pair = Pair { name: name.into(), kind: kind.into(), authority: adapter.authority.clone() };
+        if syncs.look(&pair, |rule| rule.syncable).unwrap_or(-1) < 0 {
+            let extras = with_flag(env, new_bundle(env)?, INITIALIZE)?;
+            syncs.run(env, adapter, pair, extras, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// Forgets what was set for an account that is gone. One with the same name starts from the beginning.
+pub(super) fn account_removed(env: &Env, name: &str, kind: &str) -> Result<(), Thrown> {
+    if let Some(syncs) = of_app(env)? {
+        syncs.change(|saved| saved.rules.retain(|rule| rule.pair.name != name || rule.pair.kind != kind));
+    }
+    Ok(())
+}
+
 impl Syncs {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Arc<Self>, Thrown> {
         let file = session.options.profile.join(FILE);
-        let text = std::fs::read(&file).ok();
-        let saved: Saved = text.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let saved: Saved = kept::read(&file);
         let pairs: Vec<Pair> =
             saved.rules.iter().filter(|r| !r.periods.is_empty()).map(|r| r.pair.clone()).collect();
         let new = Arc::new(Self {
@@ -175,16 +213,15 @@ impl Syncs {
             plan: Mutex::default(),
         });
         pairs.iter().for_each(|pair| new.plan(env, pair));
+        // The service is made once for each runtime.
+        let _ = env.vm().extension::<Slot>().0.set(new.clone());
         Ok(new)
     }
 
     fn change<R>(&self, change: impl FnOnce(&mut Saved) -> R) -> R {
         let mut saved = self.saved.lock();
         let out = change(&mut saved);
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*saved) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &*saved);
         out
     }
 
@@ -279,19 +316,29 @@ impl Syncs {
         if syncable < 0 && adapter.always {
             self.change(|s| s.rule(&pair).syncable = 1);
         }
-        let is_first = syncable < 0 && !adapter.always;
-        let kept = Arc::new(env.global(extras));
         // The first run sets the adapter up. The wanted one comes after it.
-        let (extras, next) = if is_first {
-            (with_flag(env, extras, "initialize")?, Some(kept.clone()))
+        if syncable < 0 && !adapter.always {
+            let next = Arc::new(env.global(extras));
+            self.run(env, adapter, pair, with_flag(env, extras, INITIALIZE)?, Some(next))
         } else {
-            (extras, None)
-        };
+            self.run(env, adapter, pair, extras, None)
+        }
+    }
+
+    /// Starts an adapter, or lets it run once more when it runs already.
+    fn run(
+        self: &Arc<Self>,
+        env: &Env,
+        adapter: &Adapter,
+        pair: Pair,
+        extras: Ref,
+        next: Option<Arc<Global>>,
+    ) -> Result<(), Thrown> {
         let context = self.context(env, pair.clone())?;
         {
             let mut runs = self.runs.lock();
             if let Some(run) = runs.iter_mut().find(|r| r.pair == pair) {
-                run.next = Some(kept);
+                run.next = Some(next.unwrap_or_else(|| Arc::new(env.global(extras))));
                 return Ok(());
             }
             runs.push(Run {

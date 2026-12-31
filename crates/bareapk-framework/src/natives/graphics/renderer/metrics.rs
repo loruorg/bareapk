@@ -57,14 +57,14 @@ impl Times {
         self.0[DRAW] = env.vm().os().monotonic_nanos();
     }
 
+    /// All commands are there. On a phone the card draws now, while the frame goes to the screen.
     pub fn begin_pixels(&mut self, os: &Os) {
-        self.0[PIXELS_BEGIN] = os.monotonic_nanos();
+        let now = os.monotonic_nanos();
+        (self.0[PIXELS_BEGIN], self.0[SWAP]) = (now, now);
     }
 
-    /// The pixels are there, and go to the screen now.
     pub fn end_pixels(&mut self, os: &Os) {
-        let now = os.monotonic_nanos();
-        (self.0[PIXELS_DONE], self.0[SWAP]) = (now, now);
+        self.0[PIXELS_DONE] = os.monotonic_nanos();
     }
 
     pub fn shown(&mut self, os: &Os) {

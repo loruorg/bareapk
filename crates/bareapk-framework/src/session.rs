@@ -185,6 +185,11 @@ impl Session {
         self.beside.read().iter().find(|b| b.package() == name).cloned()
     }
 
+    /// Lets the kernel give internet sockets only to an app that may have them.
+    pub fn follow_internet(&self) {
+        self.os.forbid_internet(!self.may("android.permission.INTERNET"));
+    }
+
     /// If the process may do something: its packages share a user, and so their permissions.
     pub fn may(&self, permission: &str) -> bool {
         self.shell_rights.read().cover(permission)
@@ -193,16 +198,19 @@ impl Session {
 
     pub fn set_shell_rights(&self, rights: ShellRights) {
         *self.shell_rights.write() = rights;
+        self.follow_internet();
     }
 
     /// Adds a package beside the app, in the place of its older version.
     pub fn add_package(&self, new: InstalledApp) {
         self.remove_package(new.package());
         self.beside.write().push(Arc::new(new));
+        self.follow_internet();
     }
 
     pub fn remove_package(&self, name: &str) {
         self.beside.write().retain(|b| b.package() != name);
+        self.follow_internet();
     }
 
     /// The package that this process started with: that of the app, or the one that the tests are for.
@@ -212,7 +220,15 @@ impl Session {
 
     /// Changes of the platform that are off for the app. The first call reads them from files.
     pub fn disabled_changes(&self) -> &[i64] {
-        self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        // Another thread can read them already, and a collection must not wait for that one.
+        bareapk_vm::outside(|| {
+            self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        })
+    }
+
+    /// If a change of the platform is on for the app. `since` is the version that brought it.
+    pub fn has_change(&self, id: i64, since: u32) -> bool {
+        self.device.api >= since && self.disabled_changes().binary_search(&id).is_err()
     }
 
     /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
@@ -232,6 +248,18 @@ impl Session {
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
         // A runtime has one session for its whole life, so a second call changes nothing.
         let _ = vm.extension::<Slot>().0.set(self.clone());
+        let own = Arc::downgrade(self);
+        vm.log_to(move |level, text| {
+            let level = match level {
+                'E' => LogLevel::Error,
+                'F' => LogLevel::Fatal,
+                'I' => LogLevel::Info,
+                _ => LogLevel::Warn,
+            };
+            if let Some(session) = own.upgrade() {
+                session.log.write(0, level, "System".into(), text.into());
+            }
+        });
     }
 
     pub fn set_jni(&self, jni: Arc<Jni>) {
@@ -269,8 +297,11 @@ impl Session {
         }
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
-        for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
-            let _ = std::fs::remove_file(file);
+        for file in [crate::services::locale::file(profile), crate::services::ui_mode::theme_file(profile)] {
+            // An empty one is the same as none, and it takes the place of a text that is still on its way.
+            if bareapk_os::on_its_way(&file).is_some() || file.exists() {
+                bareapk_os::save(file, Vec::new());
+            }
         }
         // So does what pages have stored, once their browser is gone.
         self.stop_helpers();

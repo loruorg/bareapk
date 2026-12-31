@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use bareapk::{App, Network, Runtime};
 
-const PATIENCE: Duration = Duration::from_secs(30);
+pub const PATIENCE: Duration = Duration::from_secs(30);
 
 pub struct Session {
     pub app: App,

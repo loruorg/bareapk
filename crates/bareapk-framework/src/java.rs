@@ -30,16 +30,17 @@ pub(crate) fn set_text(env: &Env, object: Ref, name: &str, value: Option<&str>) 
     env.set_field(object, name, value)
 }
 
+/// The texts of a `String[]`. Null has none, and a null in it is an empty text.
+pub(crate) fn strings(env: &Env, array: Ref) -> Result<Vec<String>, Thrown> {
+    if array.is_null() {
+        return Ok(Vec::new());
+    }
+    env.elements::<Ref>(array)?.iter().map(|text| Ok(string(env, text)?.unwrap_or_default())).collect()
+}
+
 /// Sets a field that some versions of the platform do not have.
 pub(crate) fn set_known<T: JavaType>(env: &Env, object: Ref, name: &str, value: T) -> Result<(), Thrown> {
-    let mut class = Some(env.class_of(object));
-    while let Some(c) = class {
-        if c.declared_fields().iter().any(|f| f.name() == name) {
-            return env.set_field(object, name, value);
-        }
-        class = c.superclass();
-    }
-    Ok(())
+    if env.has_field(object, name) { env.set_field(object, name, value) } else { Ok(()) }
 }
 
 /// A `java.util.ArrayList` of objects that `each` makes.
@@ -68,6 +69,18 @@ pub(crate) fn array<T>(
         refs.push(each(item)?);
     }
     refs.to_array(env.find_class(class)?)
+}
+
+/// Gives an exception that nobody caught to the handlers of this thread: that of the app, which can show a report, and that
+/// of the platform, which writes the log and ends the process.
+pub(crate) fn dispatch_uncaught(env: &Env, error: Ref) -> Result<(), Thrown> {
+    let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
+    env.call(thread, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V", (error,))
+}
+
+/// Adds to a `java.util.List`.
+pub(crate) fn add(env: &Env, list: Ref, item: Ref) -> Result<(), Thrown> {
+    env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (item,)).map(drop)
 }
 
 /// A `ParceledListSlice`, in which services send long lists.

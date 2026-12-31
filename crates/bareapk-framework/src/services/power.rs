@@ -1,45 +1,44 @@
-//! Power, heat and the mode of the user interface.
+//! Power and heat.
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use bareapk_control::Theme;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::activity::sleep;
+use super::awake::Locks;
 use super::enabled::Enabled;
+use super::idle::is_idle;
+use crate::kept;
 use crate::session::Session;
 
-fn is_on(_: &(), env: &Env) -> bool {
+fn is_on(_: &Locks, env: &Env) -> bool {
     !sleep::is_asleep(env.vm())
-}
-
-/// Nothing puts the device to sleep but a person or a lock, so a wake lock only matters when it turns the screen on.
-fn acquire(_: &(), env: &Env, _lock: Ref, flags: i32) -> Result<(), Thrown> {
-    // `PowerManager.ACQUIRE_CAUSES_WAKEUP`.
-    if flags & 0x1000_0000 != 0 { sleep::wake(env, false) } else { Ok(()) }
 }
 
 /// Power saving is off, and the screen stays on until somebody turns it off.
 pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let saver = |_: &(), env: &Env| {
+    let saver = |_: &Locks, env: &Env| {
         let builder = env.new_object("android/os/PowerSaveState$Builder", "()V", ())?;
         env.call::<Ref>(builder, "build", "()Landroid/os/PowerSaveState;", ())
     };
     context
-        .service(())
+        .service(Locks::default())
         .method("isInteractive", is_on)
         .method("isDisplayInteractive", is_on)
-        .method("isPowerSaveMode", |_: &(), _: &Env| false)
+        .method("isPowerSaveMode", |_: &Locks, _: &Env| false)
+        // `PowerManager.POWER_SAVE_MODE_TRIGGER_PERCENTAGE`.
+        .method("getPowerSaveModeTrigger", |_: &Locks, _: &Env| 0)
+        .method("getBatteryDischargePrediction", |_: &Locks, _: &Env| Ref::NULL)
         .method("getPowerSaveState", saver)
-        .method("isDeviceIdleMode", |_: &(), _: &Env| false)
-        .method("isLightDeviceIdleMode", |_: &(), _: &Env| false)
-        .method("isWakeLockLevelSupported", |_: &(), _: &Env| true)
-        .method("acquireWakeLock", acquire)
-        .method("releaseWakeLock", |_: &(), _: &Env| {})
-        .method("updateWakeLockWorkSource", |_: &(), _: &Env| {})
-        .method("userActivity", |_: &(), _: &Env| {})
+        .method("isDeviceIdleMode", |_: &Locks, env: &Env| is_idle(env.vm()))
+        .method("isLightDeviceIdleMode", |_: &Locks, _: &Env| false)
+        .method("isWakeLockLevelSupported", |_: &Locks, _: &Env| true)
+        .method("acquireWakeLock", Locks::acquire)
+        .method("updateWakeLockCallback", Locks::listen)
+        .method("releaseWakeLock", Locks::release)
+        .method("updateWakeLockWorkSource", |_: &Locks, _: &Env| {})
+        .method("userActivity", |_: &Locks, _: &Env| {})
         .build(env)
 }
 
@@ -48,8 +47,8 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 struct Slot(OnceLock<Enabled>);
 
 fn unlimited<R>(env: &Env, run: impl FnOnce(&Enabled) -> R) -> R {
-    let open = || Enabled::open(&crate::session::session(env), "unlimited.json");
-    run(env.vm().extension::<Slot>().0.get_or_init(open))
+    let file = || crate::session::session(env).options.profile.join("unlimited.json");
+    run(kept::slot(&env.vm().extension::<Slot>().0, file, Enabled::new))
 }
 
 /// If a person lets a package run in the background without limits.
@@ -80,56 +79,6 @@ pub(super) fn thermal(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerThermalStatusListener", |_: &(), _: &Env| true)
         .method("unregisterThermalStatusListener", |_: &(), _: &Env| true)
         .method("getThermalHeadroom", |_: &(), _: &Env| f32::NAN)
-        .build(env)
-}
-
-/// The file with the theme that the app has chosen for itself.
-pub(crate) fn theme_file(profile: &Path) -> PathBuf {
-    profile.join("theme.txt")
-}
-
-/// The theme that the app has chosen for itself, now or in an earlier session.
-pub(crate) fn kept_theme(profile: &Path) -> Option<Theme> {
-    match std::fs::read_to_string(theme_file(profile)).unwrap_or_default().trim() {
-        "light" => Some(Theme::Light),
-        "dark" => Some(Theme::Dark),
-        _ => None,
-    }
-}
-
-fn keep_theme(profile: &Path, theme: Option<Theme>) {
-    let file = theme_file(profile);
-    // A profile that cannot be written loses this only at its next start.
-    let _ = match theme {
-        Some(Theme::Light) => std::fs::write(file, "light"),
-        Some(Theme::Dark) => std::fs::write(file, "dark"),
-        None => std::fs::remove_file(file),
-    };
-}
-
-/// `UiModeManager.MODE_NIGHT_NO` and `MODE_NIGHT_YES`.
-pub(super) fn ui_mode(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    type S = Arc<Session>;
-    let night = |s: &S, _: &Env| if s.device.state().is_dark() { 2 } else { 1 };
-    // 1 and 2 are light and dark for this app. Any other number takes its wish back.
-    let own = |s: &S, env: &Env, mode: i32| {
-        let wish = match mode {
-            1 => Some(Theme::Light),
-            2 => Some(Theme::Dark),
-            _ => None,
-        };
-        if wish != s.device.state().app_theme {
-            keep_theme(&s.options.profile, wish);
-        }
-        super::activity::stack(env).change_device(env, |state| state.app_theme = wish)
-    };
-    context
-        .service(context.session.clone())
-        .method("getCurrentModeType", |_: &S, _: &Env| 1)
-        .method("getNightMode", night)
-        .method("setApplicationNightMode", own)
-        .method("getContrast", |_: &S, _: &Env| 0.0f32)
-        .method("addCallback", |_: &S, _: &Env| {})
         .build(env)
 }
 

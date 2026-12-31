@@ -7,15 +7,17 @@ use std::time::Duration;
 
 use bareapk_apk::bundle::{Bundle, Device as BundleDevice, Part};
 use bareapk_apk::crc32_more;
-use bareapk_apk::manifest::{Component, ComponentKind, Manifest};
+use bareapk_apk::manifest::{Component, ComponentKind, Manifest, attr};
 use bareapk_apk::native::{self, AbiChoice};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Failure, FailureKind};
 use bareapk_native::Abi;
+use bareapk_os::patiently;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
+use crate::kept;
 use crate::made::Made;
 use crate::permission;
 use crate::services::package::Filters;
@@ -70,6 +72,27 @@ const MOST_REFUSALS: u32 = 2;
 struct Decision {
     granted: bool,
     refusals: u32,
+    /// `PackageManager.FLAG_PERMISSION_*`, once a tool has set some.
+    #[serde(default)]
+    flags: Option<i32>,
+}
+
+/// `PackageManager.FLAG_PERMISSION_*`: a person has answered, the app may not ask again, and what an app for an old version has
+/// with a permission that nobody has looked at, or that came with another one.
+const USER_SET: i32 = 1;
+const USER_FIXED: i32 = 1 << 1;
+const REVOKE_ON_UPGRADE: i32 = 1 << 3;
+const REVIEW_REQUIRED: i32 = 1 << 6;
+const REVOKE_WHEN_REQUESTED: i32 = 1 << 7;
+
+impl Decision {
+    fn answered(&self) -> i32 {
+        match self.refusals {
+            0 => 0,
+            MOST_REFUSALS.. => USER_SET | USER_FIXED,
+            _ => USER_SET,
+        }
+    }
 }
 
 /// What a person decided about permissions. It stays so when the app starts the next time.
@@ -81,15 +104,11 @@ struct Decisions {
 impl Decisions {
     fn read(profile: &Path) -> Self {
         let file = profile.join(DECISIONS);
-        let text = std::fs::read(&file).unwrap_or_default();
-        Self { answers: serde_json::from_slice(&text).unwrap_or_default(), file }
+        Self { answers: kept::read(&file), file }
     }
 
     fn save(&self) {
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&self.answers) {
-            let _ = std::fs::write(&self.file, text);
-        }
+        kept::write(&self.file, &self.answers);
     }
 }
 
@@ -102,8 +121,7 @@ struct Switches {
 impl Switches {
     fn read(profile: &Path) -> Self {
         let file = profile.join(SWITCHES);
-        let text = std::fs::read(&file).unwrap_or_default();
-        Self { states: serde_json::from_slice(&text).unwrap_or_default(), file }
+        Self { states: kept::read(&file), file }
     }
 }
 
@@ -215,7 +233,9 @@ impl InstalledApp {
         for cookie in 2..=parts.len() {
             manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
         }
-        let label = manifest.application.attributes.text(bareapk_apk::manifest::attr::LABEL);
+        manifest.permissions =
+            permission::of_device(&manifest, image.api as i32, crate::services::package::has_feature);
+        let label = manifest.application.attributes.text(attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
 
@@ -226,12 +246,19 @@ impl InstalledApp {
         };
         let libraries = libraries(&manifest, image)?;
         let granted = manifest.permissions.iter().map(|p| p.name.clone());
+        // Before Android 6 nobody was asked while an app ran.
+        let grant_all = grant_all || manifest.target_sdk < 23;
         let mut granted: BTreeSet<String> =
             granted.filter(|name| permission::is_given(name, grant_all)).collect();
         let decisions = Decisions::read(profile);
-        for (name, decision) in &decisions.answers {
+        // A new version of the app may no longer ask for something.
+        let asks = |name: &str| manifest.permissions.iter().any(|asked| asked.name == name);
+        for (name, decision) in decisions.answers.iter().filter(|(name, _)| asks(name)) {
             if decision.granted {
                 granted.insert(name.clone());
+                // A new version of the app can ask for less in one name, and then it gets what came with that before.
+                let brought = permission::brought_by(name, manifest.target_sdk);
+                granted.extend(brought.into_iter().filter(|new| !decisions.answers.contains_key(new)));
             } else {
                 granted.remove(name);
             }
@@ -310,10 +337,13 @@ impl InstalledApp {
         } else {
             all.states.insert(class, state);
         }
-        // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&all.states) {
-            let _ = std::fs::write(&all.file, text);
-        }
+        kept::write(&all.file, &all.states);
+    }
+
+    /// If the app sees the shared storage as it was before Android 10.
+    pub fn has_old_storage(&self) -> bool {
+        let (m, wish) = (&self.manifest, attr::REQUEST_LEGACY_EXTERNAL_STORAGE);
+        m.target_sdk < 29 || m.target_sdk < 30 && m.application.attributes.bool(wish).unwrap_or(false)
     }
 
     pub fn has_permission(&self, name: &str) -> bool {
@@ -331,29 +361,67 @@ impl InstalledApp {
         }
         let mut decisions = self.decisions.write();
         // A person who switches it may be asked again.
-        decisions.answers.insert(name, Decision { granted, refusals: 0 });
+        let flags = decisions.answers.get(&name).and_then(|old| old.flags);
+        decisions.answers.insert(name, Decision { granted, refusals: 0, flags });
         decisions.save();
     }
 
-    /// Keeps what a person answered when the app asked.
+    /// Forgets what a person decided, as with the data of the app. It has to ask again.
+    pub fn forget_permissions(&self) {
+        let mut decisions = self.decisions.write();
+        decisions.answers.clear();
+        decisions.save();
+        self.granted.write().retain(|name| !permission::is_dangerous(name) || self.manifest.target_sdk < 23);
+    }
+
+    /// `PackageManager.FLAG_PERMISSION_*` of a permission.
+    pub fn permission_flags(&self, name: &str) -> i32 {
+        let known = self.decisions.read().answers.get(name).copied();
+        let answered = known.map_or(0, |d| d.answered());
+        if let Some(flags) = known.and_then(|d| d.flags) {
+            return flags | answered;
+        }
+        let asks = self.manifest.permissions.iter().find(|p| p.name == name);
+        let Some(asks) = asks.filter(|_| permission::is_dangerous(name)) else { return answered };
+        let old = if self.manifest.target_sdk < 23 { REVOKE_ON_UPGRADE | REVIEW_REQUIRED } else { 0 };
+        answered | old | if asks.implied { REVOKE_WHEN_REQUESTED } else { 0 }
+    }
+
+    /// Changes those flags of a permission that are in `mask`.
+    pub fn set_permission_flags(&self, name: &str, mask: i32, values: i32) {
+        let flags = Some(self.permission_flags(name) & !mask | values & mask);
+        let granted = self.has_permission(name);
+        let mut decisions = self.decisions.write();
+        // The flags say it all from now on.
+        decisions.answers.insert(name.to_owned(), Decision { granted, refusals: 0, flags });
+        decisions.save();
+    }
+
+    /// Keeps what a person answered when the app asked. The answer counts for the permissions that come with this one too.
     pub fn decide(&self, name: &str, granted: bool) {
         let refusals = self.decisions.read().answers.get(name).map_or(0, |d| d.refusals);
         self.set_permission(name.to_owned(), granted);
+        if granted {
+            let brought = permission::brought_by(name, self.manifest.target_sdk);
+            brought.into_iter().for_each(|name| self.set_permission(name, true));
+        }
         if !granted {
             let mut decisions = self.decisions.write();
-            decisions.answers.insert(name.to_owned(), Decision { granted, refusals: refusals + 1 });
+            if let Some(decision) = decisions.answers.get_mut(name) {
+                decision.refusals = refusals + 1;
+            }
             decisions.save();
         }
     }
 
     /// If a person said no so often that the app cannot ask any more.
     pub fn is_refused(&self, name: &str) -> bool {
-        self.decisions.read().answers.get(name).is_some_and(|d| d.refusals >= MOST_REFUSALS)
+        self.permission_flags(name) & USER_FIXED != 0
     }
 
     /// If the app should explain why it needs a permission: after the first refusal.
     pub fn may_explain(&self, name: &str) -> bool {
-        self.decisions.read().answers.get(name).is_some_and(|d| (1..MOST_REFUSALS).contains(&d.refusals))
+        self.permission_flags(name) & (USER_SET | USER_FIXED) == USER_SET && !self.has_permission(name)
     }
 }
 
@@ -396,12 +464,13 @@ fn unpack(parts: &[Part], abi: &str, all: bool, made: &Path) -> Result<Option<Pa
         let content = archive.read(&library.entry).map_err(refused)?;
         std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
     }
-    if let Err(error) = std::fs::rename(&partial, &done) {
-        let _ = std::fs::remove_dir_all(&partial);
-        if !done.is_dir() {
-            return Err(fail(error));
-        }
-    }
+    // Another session can have been faster.
+    let named = patiently(|| {
+        std::fs::rename(&partial, &done).or_else(|e| if done.is_dir() { Ok(()) } else { Err(e) })
+    });
+    // It is gone when it got its name.
+    let _ = std::fs::remove_dir_all(&partial);
+    named.map_err(fail)?;
     Ok(Some(done))
 }
 
@@ -440,17 +509,18 @@ fn place(parts: &[Part], files: &[PathBuf], made: &Path, dir: &str) -> Result<Ve
                 let folder = made.join(part.version_code.to_string());
                 let file = folder.join(&name);
                 let size = part.archive.data().len() as u64;
-                if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
+                let is_there = || std::fs::metadata(&file).is_ok_and(|m| m.len() == size);
+                if !is_there() {
                     std::fs::create_dir_all(&folder).map_err(&fail)?;
                     // Another session can have a file with the right name open, or write it now.
                     let own = folder.join(format!("{name}.{}.new", std::process::id()));
                     std::fs::write(&own, part.archive.data()).map_err(&fail)?;
-                    if let Err(error) = std::fs::rename(&own, &file) {
-                        let _ = std::fs::remove_file(&own);
-                        if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
-                            return Err(fail(error));
-                        }
-                    }
+                    let named = patiently(|| {
+                        std::fs::rename(&own, &file).or_else(|e| if is_there() { Ok(()) } else { Err(e) })
+                    });
+                    // It is gone when it got its name.
+                    let _ = std::fs::remove_file(&own);
+                    named.map_err(&fail)?;
                 }
                 file
             }

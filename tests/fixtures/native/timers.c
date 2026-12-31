@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -104,6 +105,23 @@ int main(void) {
     timer_settime(t, 0, &s, NULL);
     printf("alarm %d\n", wait_for(1));
     timer_delete(t);
+
+    // The older timer, which each process has once.
+    count = 0;
+    struct itimerval often = {{0, 3000}, {0, 3000}}, off = {{0, 0}, {0, 0}}, was;
+    printf("itimer %d", setitimer(ITIMER_REAL, &often, NULL));
+    printf(" came %d", wait_for(3));
+    getitimer(ITIMER_REAL, &was);
+    printf(" every %ld", (long)was.it_interval.tv_usec);
+    setitimer(ITIMER_REAL, &off, &was);
+    printf(" was %ld", (long)was.it_interval.tv_usec);
+    usleep(10000);
+    now = count;
+    usleep(20000);
+    printf(" stops %d", now == count);
+    count = 0;
+    alarm(1);
+    printf(" alarm %d\n", wait_for(1));
 
     // Ends that nobody takes are counted, and there is one signal for all of them.
     sigset_t set;

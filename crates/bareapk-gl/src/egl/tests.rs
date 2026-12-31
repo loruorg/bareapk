@@ -7,6 +7,7 @@ use super::surface::Place;
 use super::{DISPLAY, Egl, Frame, Surface, Window, config};
 use crate::context::DefaultFramebuffer;
 use crate::device::{Clear, Device, Rect, Region};
+use crate::gl;
 use crate::soft;
 
 /// Without a device, everything works that needs no context.
@@ -42,6 +43,21 @@ fn errors_wait_for_the_app() {
     assert_eq!((e.take_error(), e.take_error()), (egl::NOT_INITIALIZED, egl::SUCCESS));
     assert_eq!(e.make_current(DISPLAY, 0, 0, 0), Ok(()));
     assert_eq!(e.current_context(), 0);
+}
+
+#[test]
+fn a_context_of_version_2_can_do_all() {
+    let settings = || soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth };
+    let e = Egl::new(Box::new(move || Some(Arc::new(soft::open(settings())))));
+    e.initialize(DISPLAY).unwrap();
+    for (wish, version) in [(1, "OpenGL ES-CM 1.1 "), (2, "OpenGL ES 3.2 "), (3, "OpenGL ES 3.2 ")] {
+        let context = e.create_context(DISPLAY, 1, 0, &[(egl::CONTEXT_CLIENT_VERSION, wish)]).unwrap();
+        e.make_current(DISPLAY, 0, 0, context).unwrap();
+        let text = e.with_context(|c| c.text(gl::VERSION).unwrap()).unwrap();
+        assert!(text.starts_with(version), "{wish}: {text}");
+        assert_eq!(e.query_context(DISPLAY, context, egl::CONTEXT_CLIENT_VERSION), Ok(wish));
+    }
+    e.release_thread();
 }
 
 /// A window that keeps the pictures it gets.

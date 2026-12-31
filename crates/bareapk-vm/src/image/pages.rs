@@ -7,6 +7,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bareapk_os::patiently;
+
 use super::format::Key;
 use super::key;
 use crate::Vm;
@@ -117,7 +119,7 @@ impl List {
     }
 
     fn open(file: &Path) -> Option<List> {
-        List::read(&std::fs::read(file).ok()?)
+        List::read(&patiently(|| std::fs::read(file)).ok()?)
     }
 
     /// Brings the pages of the program from a thread of its own.
@@ -320,7 +322,7 @@ fn write(file: &Path, list: &List) -> io::Result<()> {
     }
     let new = file.with_extension(format!("{}.new", std::process::id()));
     std::fs::write(&new, list.write())?;
-    std::fs::rename(&new, file)
+    patiently(|| std::fs::rename(&new, file))
 }
 
 #[cfg(test)]

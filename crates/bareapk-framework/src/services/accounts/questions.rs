@@ -124,6 +124,35 @@ pub(super) fn with_features(
     go_on(a, env, &Arc::new(search))
 }
 
+/// The only account of a type that has all of some features. A phone lets a person choose when there are several.
+pub(super) fn one_with_features(
+    a: &A,
+    env: &Env,
+    response: Ref,
+    kind: Option<String>,
+    features: Ref,
+) -> Result<(), Thrown> {
+    let to = env.global(response);
+    let told = callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
+        if &*call.method().name() == "onResult" {
+            let key = env.new_string("accounts")?;
+            let types = "(Ljava/lang/String;)[Landroid/os/Parcelable;";
+            let found: Ref = env.call(call.get::<Ref>(env, 0)?, "getParcelableArray", types, (key,))?;
+            let found = env.elements::<Ref>(found)?;
+            let out = match found.iter().next() {
+                Some(first) => {
+                    let (name, kind) = read(env, first)?;
+                    bundle(env, &[("authAccount", &name), ("accountType", &kind)])?
+                }
+                None => bundle(env, &[])?,
+            };
+            answer(env, to.get(env), out)?;
+        }
+        Ok(Value::Void)
+    })?;
+    with_features(a, env, told, kind, features)
+}
+
 /// Asks about the next account, or answers when there is none left.
 fn go_on(a: &A, env: &Env, search: &Arc<Search>) -> Result<(), Thrown> {
     let next = search.left.lock().pop();

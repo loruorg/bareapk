@@ -186,7 +186,10 @@ impl Receiver {
             InputEvent::TouchMode(on) => return env.call(receiver, "onTouchModeChanged", "(Z)V", (on,)),
             InputEvent::Capture(on) => return env.call(receiver, "onPointerCaptureEvent", "(Z)V", (on,)),
             InputEvent::Motion(event) => motion::object(env, event)?,
-            InputEvent::Key(key) => key_object(env, &key, FROM_SYSTEM)?,
+            // A key that is held comes a second time when its long press begins.
+            InputEvent::Key(key) => {
+                key_object(env, &key, if key.repeat == 1 { FROM_SYSTEM | LONG_PRESS } else { FROM_SYSTEM })?
+            }
         };
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         env.call(receiver, "dispatchInputEvent", "(ILandroid/view/InputEvent;)V", (number, object))
@@ -198,6 +201,8 @@ const SOURCE_KEYBOARD: i32 = 0x101;
 const VIRTUAL_KEYBOARD: i32 = -1;
 /// `KeyEvent.FLAG_FROM_SYSTEM`.
 pub(crate) const FROM_SYSTEM: i32 = 0x8;
+/// `KeyEvent.FLAG_LONG_PRESS`.
+const LONG_PRESS: i32 = 0x80;
 
 pub(crate) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
     let arguments = (
