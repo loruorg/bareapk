@@ -370,6 +370,10 @@ impl Device for Auto {
         self.now().rest();
     }
 
+    fn has_card(&self) -> bool {
+        self.now.read().is_some()
+    }
+
     fn leave(&self) {
         self.come_back();
         self.now().rest();

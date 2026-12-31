@@ -4,6 +4,7 @@ use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::{FLAG_NEW_TASK, RESULT_CANCELED, Stack, StartOptions};
+use crate::quiet;
 use crate::services::package::info;
 use crate::services::window;
 
@@ -40,6 +41,7 @@ impl Stack {
             None => crate::system::home(env)?,
         };
         self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
+        quiet::unseen(env.vm());
         Ok(())
     }
 

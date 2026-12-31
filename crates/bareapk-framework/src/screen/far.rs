@@ -13,6 +13,10 @@ use crate::session::Session;
 pub(crate) fn rest(_: &Vm) {}
 
 /// The card belongs to the page.
+pub(crate) fn has_card(_: &Vm) -> bool {
+    false
+}
+
 pub(crate) fn leave_card(_: &Vm) {}
 
 /// Nobody here has the pixels.
