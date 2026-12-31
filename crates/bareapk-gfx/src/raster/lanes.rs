@@ -1,6 +1,6 @@
 //! Blocks of pixels with one array for each channel, which is the form that loops over floats like best.
 
-use super::simd::kernels;
+use super::simd::{kernels, larger, smaller};
 
 /// Pixels in one block.
 pub const N: usize = 64;
@@ -83,7 +83,7 @@ kernels! {
     fn clamp01(q: &mut Quad, _n: usize) {
         for ch in [&mut q.r, &mut q.g, &mut q.b, &mut q.a] {
             for v in &mut ch.0 {
-                *v = v.max(0.0).min(1.0);
+                *v = smaller(larger(*v, 0.0), 1.0);
             }
         }
     }

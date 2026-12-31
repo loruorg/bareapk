@@ -50,3 +50,26 @@ export async function* framesOf(stream: AsyncIterable<Uint8Array>): AsyncGenerat
   }
   if (count > 0 || head) throw new Error("the stream ends in the middle of a message");
 }
+
+/** The first message, as far as this side reads it. The program gets all the rest as it is. */
+export interface Start {
+  readonly type: "start";
+  readonly options: {
+    readonly image: string;
+    readonly apks: readonly string[];
+    readonly display?: { readonly width: number; readonly height: number };
+  };
+}
+
+function isStart(message: unknown): message is Start {
+  if (typeof message !== "object" || message === null || !("type" in message) || message.type !== "start") return false;
+  if (!("options" in message) || typeof message.options !== "object" || message.options === null) return false;
+  const { options } = message;
+  return "image" in options && typeof options.image === "string" && "apks" in options && Array.isArray(options.apks);
+}
+
+export function startOf(first: Frame | undefined): Start {
+  const message: unknown = first && JSON.parse(first.text);
+  if (!isStart(message)) throw new Error("the first message must say what to start");
+  return message;
+}
