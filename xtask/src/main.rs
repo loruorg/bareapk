@@ -12,6 +12,7 @@ mod profile;
 mod start_classes;
 mod survey;
 mod version;
+mod web_roots;
 mod window;
 
 use std::process::ExitCode;
@@ -65,6 +66,11 @@ const COMMANDS: &[Command] = &[
         "version",
         "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
         version::run,
+    ),
+    (
+        "web-roots",
+        "Let the collector see the references of a program for the web: `web-roots FROM.wasm TO.wasm`.",
+        web_roots::run,
     ),
     (
         "window",
