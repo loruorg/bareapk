@@ -7,7 +7,7 @@ serve https://start.duckduckgo.com/ text/html
 serve https://garden.example.org/two.html text/html
 | <html><head><title>Second</title></head><body><h1>Second page</h1><p>The roses are red.</p><p>More roses follow.</p></body></html>
 serve https://duckduckgo.com/ac/ application/x-suggestions+json
-| ["roses",["roses","roses are red"]]
+| [{"phrase":"roses"},{"phrase":"roses are red"}]
 > start
 > wait_for {"selector":"text=Go on","timeout_ms":15000}
 > tap text=Go on
