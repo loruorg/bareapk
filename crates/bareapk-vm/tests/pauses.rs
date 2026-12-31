@@ -63,7 +63,8 @@ fn a_large_heap_has_short_pauses() {
     assert!((180..260).contains(&live), "{live} MB are alive");
     assert!(end.full >= 4);
     // Other programs can take the processor away in a pause, so the limit is for what the collector does in it.
-    assert!(work < 5_000, "{work} us of work in a pause");
+    assert!(work < 3_000, "{work} us of work in a pause");
+    assert!(end.most_work_us < 15_000, "{} us of work in the longest pause", end.most_work_us);
     // Far more than a busy computer needs, but a thread that does not stop for the collector takes longer.
     assert!(average < 200_000, "{average} us");
     let first = env.elements::<Ref>(all.get(&env)).unwrap().get(0);
