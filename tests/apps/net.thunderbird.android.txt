@@ -1,0 +1,105 @@
+# Reads and writes mail, and does what a person does with it on a desk: other sizes and zoom, another app in front, a break.
+apk net.thunderbird.android_36.apk
+sha256 d1c5e82481cfb1b3506c64da61c8788a94d2549ab6af5e007b8409322743d866
+
+mail rose@example.org Secret-1
+letter
+| From: Tulip Grower <tulip@example.org>
+| To: rose@example.org
+| Subject: Bulbs
+| Date: Mon, 28 Dec 2026 08:00:00 +0000
+| Message-ID: <1@example.org>
+| MIME-Version: 1.0
+| Content-Type: text/plain; charset=utf-8
+|
+| Two hundred bulbs are in the ground.
+
+> start
+> tap text=Get started
+> tap text=Add an email account
+> type_text {"selector":"class=EditText","text":"rose@example.org"}
+> tap text=Next
+> wait_for {"selector":"text=Configuration not found","timeout_ms":20000}
+> tap text=Configure manually
+> tap text=IMAP
+> tap text=POP3
+> clear class=EditText & nth=2
+> type_text {"selector":"class=EditText & nth=2","text":"mail.example.org"}
+> type_text {"selector":"class=EditText & nth=7","text":"Secret-1"}
+> picture incoming
+> tap text=Next
+> wait_for {"selector":"text=Outgoing server settings","timeout_ms":20000}
+> clear class=EditText & nth=1
+> type_text {"selector":"class=EditText & nth=1","text":"mail.example.org"}
+> picture outgoing
+> tap text=Next
+> wait_for {"selector":"text=Account name","timeout_ms":20000}
+> type_text {"selector":"class=EditText & nth=2","text":"Rose Gardener"}
+> tap text=Next
+> wait_for text=Sync options
+> picture sync
+> tap text=Next
+> wait_for {"selector":"text=Bulbs","timeout_ms":20000}
+> picture inbox
+
+# Read the letter.
+> tap text=Bulbs
+> wait_for {"selector":"text~=Two hundred bulbs are in the ground","timeout_ms":15000}
+> picture letter
+> press_key back
+
+# Write one.
+> tap desc=Compose
+> wait_for text=From
+> type_text {"text":"tulip@example.org"}
+> type_text {"selector":"id=subject","text":"Roses"}
+> type_text {"selector":"id=message_content","text":"The roses need water."}
+> picture compose
+> tap desc=Send
+> wait_for text=Inbox
+> requests
+< MAIL to <tulip@example.org>
+< Subject: Roses
+< The roses need water
+
+# The menu with the folders, a search, and the settings.
+> tap desc=Navigate up
+> wait_for text=Sent
+> picture folders
+> tap text=Sent
+> wait_for text=Roses
+> picture sent
+
+> press_key back
+> wait_for text=Inbox
+
+# Another app comes to the front, and then this one again.
+> press_key home
+> tap text=Thunderbird
+> wait_for text=Bulbs
+> wait {"ms":61000}
+> tap text=Bulbs
+> wait_for {"selector":"text~=Two hundred bulbs are in the ground","timeout_ms":15000}
+> press_key back
+> wait_for text=Bulbs
+
+> stop
+> start
+> wait_for text=Bulbs
+> rotate landscape
+> wait_for text=Bulbs
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Bulbs
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Bulbs
+> picture small
+> resize {"width":1600,"height":1000,"density":200}
+> wait_for text=Bulbs
+> picture desk
+> resize {"width":1600,"height":1000,"density":320}
+> wait_for text=Bulbs
+> picture zoom
