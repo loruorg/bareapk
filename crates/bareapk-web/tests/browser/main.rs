@@ -370,6 +370,25 @@ fn orders_are_no_questions() {
     s.wait("asks https://own.test/two redirect=false taken=true");
 }
 
+/// A request of the browser for the first page can come after the news that the second one has taken its place.
+#[test]
+fn a_second_order_is_no_question_either() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for name in ["one", "two"] {
+        s.book.file(&format!("https://own.test/{name}"), "text/html", &format!("<title>{name}</title>"));
+    }
+    s.book.taken.lock().unwrap().push("https://own.test".into());
+    for i in 0..60 {
+        s.page.load(Load::Url { url: "https://own.test/one".into(), headers: Vec::new() });
+        // In the middle of this time the browser begins with the first page.
+        std::thread::sleep(Duration::from_micros(i * 250));
+        s.page.load(Load::Url { url: "https://own.test/two".into(), headers: Vec::new() });
+        s.wait("finished https://own.test/two");
+    }
+    let lines = s.book.lines.lock().unwrap();
+    assert_eq!(lines.iter().find(|l| l.starts_with("asks")), None);
+}
+
 /// A person who types and taps, in all the ways in which apps use a page.
 #[test]
 fn no_tap_is_lost() {
