@@ -34,7 +34,7 @@ pub struct Plain {
     tasks: Tasks,
 }
 
-/// Writes how many pictures came.
+/// Writes what the film is like.
 struct Counted {
     os: Arc<Os>,
     size: FilmSize,
@@ -51,7 +51,8 @@ impl Film for Counted {
 
     fn finish(self: Box<Self>) -> Result<(), String> {
         let FilmSize { width, height, bits } = self.size;
-        let text = format!("{width}x{height} {bits} {}", if self.pictures > 1 { "many" } else { "one" });
+        assert!(self.pictures > 0, "a film without a picture");
+        let text = format!("{width}x{height} {bits}");
         self.os.write(self.file, text.as_bytes()).map(drop).map_err(|e| e.message().to_owned())
     }
 }

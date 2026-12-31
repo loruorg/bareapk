@@ -63,7 +63,8 @@ impl Tasks {
     /// Enters a command. `app` is the number of the process of the app, below all others.
     pub(crate) fn begin(&self, app: i32, uid: u32, name: &str, arguments: &[String]) -> Running {
         let pid = app + 1 + self.0.begun.fetch_add(1, Ordering::Relaxed);
-        let line = [&[name.to_owned()], arguments].concat().join(" ");
+        let words: Vec<&str> = std::iter::once(name).chain(arguments.iter().map(String::as_str)).collect();
+        let line = words.join(" ");
         let task = Arc::new(Task { pid, uid, line, signal: AtomicI32::new(0) });
         self.0.list.lock().push(task.clone());
         Running { all: self.clone(), task }

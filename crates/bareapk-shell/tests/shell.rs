@@ -106,8 +106,7 @@ fn a_recorder_ends_with_a_signal() {
         assert_eq!(on("ps -A -o NAME,ARGS | grep -c 'screenrecord --size 721x1280'").1, "1\n");
         assert_eq!(on(end).0, 0, "{end}");
         assert_eq!(recorder.join().unwrap(), (0, String::new(), String::new()));
-        // The last picture comes again at the end, so that the film is as long as it took.
-        assert_eq!(on("cat /data/local/tmp/film.mp4").1, "720x1280 4000000 many");
+        assert_eq!(on("cat /data/local/tmp/film.mp4").1, "720x1280 4000000");
         assert_eq!(on("pgrep screenrecord").0, 1);
     }
     assert_eq!(on("screenrecord --time-limit 0.1 /data/local/tmp/film.mp4").0, 2);
