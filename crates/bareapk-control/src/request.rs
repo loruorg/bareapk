@@ -330,6 +330,25 @@ pub enum Request {
     Stop,
 }
 
+impl Request {
+    /// Whether a person does this with the screen, the mouse or the keyboard. Such requests must keep their order, and all others
+    /// can wait without holding them back.
+    pub fn is_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointer { .. }
+                | Self::Scroll { .. }
+                | Self::CapturedMouse { .. }
+                | Self::Key { .. }
+                | Self::Text { .. }
+                | Self::Keyboard { .. }
+                | Self::Compose { .. }
+                | Self::Hover { .. }
+                | Self::Focus { .. }
+        )
+    }
+}
+
 fn one() -> f32 {
     1.0
 }
@@ -644,4 +663,23 @@ pub enum Reply {
         /// Standard output and error together.
         output: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_keeps_its_order() {
+        let text = || String::from("a");
+        let typing = [
+            Request::Keyboard { down: true, code: 29, meta: 0, text: Some(text()) },
+            Request::Compose { text: text() },
+            Request::Text { text: text() },
+            Request::Hover { at: None },
+            Request::Focus { focused: true },
+        ];
+        assert!(typing.iter().all(Request::is_input));
+        assert!(![Request::Info, Request::Redraw, Request::Stop].iter().any(Request::is_input));
+    }
 }
