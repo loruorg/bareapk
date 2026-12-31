@@ -21,6 +21,9 @@ fn a_watcher_waits_for_another_thread() {
     let os = bareapk_vm::plain_os(&image, vec![]).unwrap();
     let env = Vm::start(Options::new(image, os), registry).unwrap_or_else(|e| panic!("{e}"));
     let vm = env.vm().clone();
+    // A runtime sleeps only if that saves enough memory, and a small one saves too little.
+    let Ok(array) = env.new_array_from(&vec![7i32; 1 << 18]) else { panic!("no memory for an array") };
+    let _array = env.global(array);
     for (name, wakes) in [("FinalizerWatchdogDaemon", false), ("worker", true)] {
         let (go, wait) = channel::<()>();
         let (ready, is_ready) = channel::<()>();
