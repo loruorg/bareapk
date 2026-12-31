@@ -126,7 +126,9 @@ fn run() {
         if trim {
             // Pages that become free from now on ask again.
             TRIM_AT.store(0, SeqCst);
-            crate::trim();
+            if crate::heap::trim_spare() {
+                trim_soon();
+            }
             continue;
         }
         match next {

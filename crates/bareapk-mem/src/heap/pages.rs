@@ -55,6 +55,8 @@ struct State {
     low: usize,
     /// Free pages that can have contents.
     dirty: usize,
+    /// The least that `dirty` was since the last trim: nobody has needed so many of them.
+    spare: usize,
     in_use: usize,
     /// The start of the bitmaps.
     maps: *mut u64,
@@ -150,8 +152,16 @@ impl State {
 
 impl Pages {
     pub const fn new() -> Pages {
-        let state =
-            State { limit: 0, ready: 0, high: 0, low: 0, dirty: 0, in_use: 0, maps: std::ptr::null_mut() };
+        let state = State {
+            limit: 0,
+            ready: 0,
+            high: 0,
+            low: 0,
+            dirty: 0,
+            spare: 0,
+            in_use: 0,
+            maps: std::ptr::null_mut(),
+        };
         Pages {
             lock: Lock::new(),
             state: UnsafeCell::new(state),
@@ -256,6 +266,7 @@ impl Pages {
         self.mark_used(s, at, count);
         let dirty = s.set(Map::Dirty, at, count, true);
         s.dirty -= dirty;
+        s.spare = s.spare.min(s.dirty);
         if dirty == 0 && count < TOGETHER {
             self.populate(s, at, count);
         }
@@ -297,6 +308,7 @@ impl Pages {
         self.mark_used(s, from, new - count);
         let dirty = s.set(Map::Dirty, from, new - count, true);
         s.dirty -= dirty;
+        s.spare = s.spare.min(s.dirty);
         true
     }
 
@@ -317,7 +329,23 @@ impl Pages {
     pub fn trim(&self) {
         let guard = self.lock.lock();
         let s = self.state(&guard);
-        if s.dirty == 0 {
+        self.discard_free(s, 0);
+    }
+
+    /// The same for the free pages that nobody has needed since the last trim. Who works with large blocks, such as the
+    /// pictures of a film, gets the same ones again. True if so many stay that another trim makes sense.
+    pub fn trim_spare(&self) -> bool {
+        let guard = self.lock.lock();
+        let s = self.state(&guard);
+        let keep = s.dirty - s.spare;
+        self.discard_free(s, keep);
+        keep > KEEP
+    }
+
+    /// Discards free pages, but not the `keep` lowest ones, which are the next that somebody gets.
+    fn discard_free(&self, s: &mut State, mut keep: usize) {
+        if s.dirty <= keep {
+            s.spare = s.dirty;
             return;
         }
         let unit = (pages::page_size() / PAGE).max(1);
@@ -331,8 +359,10 @@ impl Pages {
                 continue;
             }
             end = end.min(used);
+            let kept = keep.min(end - at);
+            keep -= kept;
             // Pages of the host can be larger than those of the heap.
-            let (low, high) = (at.next_multiple_of(unit), end / unit * unit);
+            let (low, high) = ((at + kept).next_multiple_of(unit), end / unit * unit);
             if low < high {
                 // SAFETY: the pages are usable and nobody has them, and the lock keeps it so.
                 unsafe { pages::discard(self.address(low), (high - low) * PAGE) };
@@ -340,6 +370,7 @@ impl Pages {
             }
             at = end;
         }
+        s.spare = s.dirty;
     }
 
     /// All addresses that the heap has reserved.
