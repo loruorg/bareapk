@@ -175,6 +175,26 @@ type LogsOptions struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+// InspectOptions are the optional arguments of [Runtime.Inspect].
+type InspectOptions struct {
+	// Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.
+	IconSize *int `json:"icon_size,omitempty"`
+	// Split APKs of the same app.
+	Splits []string `json:"splits,omitempty"`
+}
+
+// PlatformOptions are the optional arguments of [Runtime.Platform].
+type PlatformOptions struct {
+	// Ask also for the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.
+	Abi string `json:"abi,omitempty"`
+}
+
+// SetupOptions are the optional arguments of [Runtime.Setup].
+type SetupOptions struct {
+	// Get also the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.
+	Abi string `json:"abi,omitempty"`
+}
+
 // Info: Package, version, visible activity, screen size and state of the app.
 func (app *App) Info(ctx context.Context) (Info, error) {
 	arguments := map[string]any{}
@@ -431,4 +451,44 @@ func (app *App) Pause(ctx context.Context) error {
 func (app *App) Resume(ctx context.Context) error {
 	arguments := map[string]any{}
 	return app.act(ctx, "resume", arguments, nil, nil)
+}
+
+// Inspect: What an APK file is, without starting it: package, name, version, permissions and icon.
+func (r *Runtime) Inspect(ctx context.Context, apk string, options *InspectOptions) (AppPackage, error) {
+	arguments := map[string]any{"apk": apk}
+	var result AppPackage
+	err := r.call(ctx, "inspect", arguments, options, nil, &result)
+	return result, err
+}
+
+// Platform: Whether the Android platform files are installed. Apps need them, and `setup` gets them.
+func (r *Runtime) Platform(ctx context.Context, options *PlatformOptions) (PlatformStatus, error) {
+	arguments := map[string]any{}
+	var result PlatformStatus
+	err := r.call(ctx, "platform", arguments, options, nil, &result)
+	return result, err
+}
+
+// License: Google's license for the platform files. The user has to accept it before `setup`.
+func (r *Runtime) License(ctx context.Context) (License, error) {
+	arguments := map[string]any{}
+	var result License
+	err := r.call(ctx, "license", arguments, nil, nil, &result)
+	return result, err
+}
+
+// Setup: Gets the platform files from Google, or what is missing of them. The download has about 700 MB.
+func (r *Runtime) Setup(ctx context.Context, acceptLicense bool, options *SetupOptions, onEvent func(SetupEvent)) (PlatformStatus, error) {
+	arguments := map[string]any{"accept_license": acceptLicense}
+	var result PlatformStatus
+	err := r.call(ctx, "setup", arguments, options, onEvent, &result)
+	return result, err
+}
+
+// CancelSetup: Cancels a setup. The next one goes on with the download.
+func (r *Runtime) CancelSetup(ctx context.Context) (bool, error) {
+	arguments := map[string]any{}
+	var result cancellation
+	err := r.call(ctx, "cancel_setup", arguments, nil, nil, &result)
+	return result.Cancelled, err
 }
