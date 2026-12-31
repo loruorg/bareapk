@@ -126,6 +126,14 @@ pub struct StencilSide {
     pub pass: StencilOp,
 }
 
+impl StencilSide {
+    /// No sample fails, and nothing changes. The operation for a sample that fails never runs then.
+    pub fn is_idle(&self) -> bool {
+        let keeps = [self.depth_fail, self.pass] == [StencilOp::Keep; 2];
+        self.compare == Compare::Always && (keeps || self.write_mask == 0)
+    }
+}
+
 impl Default for StencilSide {
     fn default() -> Self {
         let keep = StencilOp::Keep;

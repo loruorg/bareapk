@@ -113,6 +113,12 @@ impl Os {
     }
 }
 
+/// The address of the session in the network.
+fn own_address(os: &Os, v4: bool) -> Option<IpAddr> {
+    let all = os.interfaces().into_iter().flat_map(|i| i.addresses);
+    all.map(|(ip, _)| ip).find(|ip| !ip.is_loopback() && ip.is_ipv4() == v4)
+}
+
 fn is_inside(ip: IpAddr) -> bool {
     ip.is_loopback() || ip.is_unspecified()
 }
@@ -149,6 +155,8 @@ struct Outside {
     remote: Option<SocketAddr>,
     /// The connection goes through a proxy, and the address of the way there is not one of the guest.
     is_proxied: bool,
+    /// The address that its target gives to a packet socket.
+    own: Option<IpAddr>,
 }
 
 pub(crate) struct InetSocket {
@@ -226,6 +234,12 @@ impl InetSocket {
             return Err(Errno::EAFNOSUPPORT);
         }
         Ok(target_inside(plain(*a)))
+    }
+
+    /// The address that a target gives to a packet socket, if the app has not chosen one.
+    fn sends_from(&self, own: Option<IpAddr>) {
+        let is_open = matches!(self.end.local(), Some(SockAddr::Inet(a)) if a.ip().is_unspecified());
+        self.outside.lock().own = own.filter(|_| is_open);
     }
 
     /// Gives the socket a port if it has none.
@@ -451,7 +465,8 @@ impl Socket for InetSocket {
         if !self.tcp {
             if *to == SockAddr::Unspecified {
                 self.end.disconnect();
-                self.outside.lock().remote = None;
+                let mut o = self.outside.lock();
+                (o.remote, o.own) = (None, None);
                 return Ok(());
             }
             let to = self.target(to)?;
@@ -465,11 +480,15 @@ impl Socket for InetSocket {
                     Some(e) => self.end.aim(&e, to.into()),
                     None => self.end.set_remote(Some(to.into())),
                 }
+                self.sends_from(Some(to.ip()));
                 return Ok(());
             }
             os.net.policy.route(to)?;
+            self.ensure_bound(os, unspecified(self.domain).ip())?;
             self.udp_host(os)?;
             self.outside.lock().remote = Some(to);
+            // Apps read the address of the device from a socket that has a target.
+            self.sends_from(own_address(os, to.is_ipv4()));
             return Ok(());
         }
         if self.end.is_connected() {
@@ -530,18 +549,20 @@ impl Socket for InetSocket {
     }
 
     fn local_address(&self) -> Result<SockAddr> {
-        let is_proxied = self.outside.lock().is_proxied;
-        if self.tcp
-            && !is_proxied
-            && let Some(h) = self.host()
-            && let Some(a) = h.socket.local_addr().ok().and_then(|a| a.as_socket())
-        {
-            return Ok(shown(plain(a), self.domain).into());
+        let (is_proxied, own) = {
+            let o = self.outside.lock();
+            (o.is_proxied, o.own)
+        };
+        let host = if self.tcp && !is_proxied { self.host() } else { None };
+        let mut at = match (host.and_then(|h| h.socket.local_addr().ok()?.as_socket()), self.end.local()) {
+            (Some(a), _) => plain(a),
+            (None, Some(SockAddr::Inet(a))) => a,
+            _ => return Ok(unspecified(self.domain).into()),
+        };
+        if let Some(own) = own {
+            at.set_ip(own);
         }
-        Ok(match self.end.local() {
-            Some(SockAddr::Inet(a)) => shown(a, self.domain).into(),
-            _ => unspecified(self.domain).into(),
-        })
+        Ok(shown(at, self.domain).into())
     }
 
     fn remote_address(&self) -> Result<SockAddr> {

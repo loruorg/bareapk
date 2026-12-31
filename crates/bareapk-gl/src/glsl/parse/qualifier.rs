@@ -261,6 +261,9 @@ impl Parser {
                 return self.fail(format!("unknown layout: {key}"));
             }
         }
+        if q.layout.packing == Packing::Std430 && q.storage != Some(Storage::Buffer) {
+            return self.fail("only a storage buffer can be std430");
+        }
         if matches!(q.storage, Some(Storage::Uniform | Storage::Buffer)) {
             self.set_default_packing(q);
         }
@@ -304,11 +307,19 @@ impl Parser {
             _ if self.stage != Stage::TessEvaluation => return Ok(false),
             "equal_spacing" | "fractional_even_spacing" | "fractional_odd_spacing" => {
                 let number = ["equal_spacing", "fractional_even_spacing"].iter().position(|k| *k == key);
-                self.tessellation.spacing = Some(number.map_or(2, |n| n as u32));
+                let own = Some(number.map_or(2, |n| n as u32));
+                if self.tessellation.spacing.is_some_and(|s| Some(s) != own) {
+                    return self.fail("two layouts have different spacings");
+                }
+                self.tessellation.spacing = own;
                 return Ok(true);
             }
             "cw" | "ccw" => {
-                self.tessellation.clockwise = Some(key == "cw");
+                let own = Some(key == "cw");
+                if self.tessellation.clockwise.is_some_and(|c| Some(c) != own) {
+                    return self.fail("two layouts have different directions");
+                }
+                self.tessellation.clockwise = own;
                 return Ok(true);
             }
             "point_mode" => {

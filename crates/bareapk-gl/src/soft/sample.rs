@@ -107,7 +107,9 @@ fn reply(
     let (pictures, call, a, to, mask) =
         unsafe { (&*pictures.cast::<Pictures<'_>>(), &*call, &*arguments, &mut *to, &*mask) };
     match call.look {
-        Look::StoredFetch | Look::StoredSize | Look::Store => stored(pictures, call, a, to, mask),
+        Look::StoredFetch | Look::StoredSize | Look::StoredLayers | Look::Store => {
+            stored(pictures, call, a, to, mask)
+        }
         look => {
             let Some(Some(s)) = pictures.samplers.get(call.slot as usize) else {
                 // A texture that is not complete is black.
@@ -181,6 +183,10 @@ fn stored(pictures: &Pictures<'_>, call: &Call, a: &Arguments, to: &mut [Lanes; 
     let l = *view.level(*level);
     if call.look == Look::StoredSize {
         *to = [[l.width; 4], [l.height; 4], [l.depth; 4], [0; 4]];
+        return;
+    }
+    if call.look == Look::StoredLayers {
+        to[0] = [l.depth; 4];
         return;
     }
     let is_3d = view.texture.description().kind == Kind::D3;
@@ -304,10 +310,8 @@ impl Sight<'_> {
                 }
             }
             Look::Levels => to[0] = [self.named_levels; 4],
-            Look::Layers => {
-                let sides = if description.kind == Kind::CubeArray { 6 } else { 1 };
-                to[0] = [description.depth / sides; 4];
-            }
+            Look::Layers => to[0] = [description.depth; 4],
+            Look::Cubes => to[0] = [description.depth / 6; 4],
             _ => to[0] = [description.samples.max(1); 4],
         }
     }
@@ -619,6 +623,10 @@ impl Sight<'_> {
             if v.is_finite() { v.clamp(-1e9, 1e9).floor() as i32 } else { 0 }
         };
         let (x, y) = (first(0, l.width), first(1, l.height));
+        if spot_is_on_cube(self.kind()) && l.width == l.height {
+            let [a, b, c, d] = self.corners_of_cube(&l, spot, [x, y]);
+            return [c, d, b, a].map(|texel| texel[usize::from(component & 3)]);
+        }
         [(0, 1), (1, 1), (1, 0), (0, 0)].map(|(i, j)| {
             let (x, y) = (wrap(modes[0], x + i, l.width as i32), wrap(modes[1], y + j, l.height as i32));
             self.color(&l, spot, x, y, Some(spot.layer))[usize::from(component & 3)]

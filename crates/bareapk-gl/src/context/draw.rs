@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicU64;
 use super::buffer::{BufferObject, indexed};
 use super::compute::Counted;
 use super::program::Executable;
+use super::stand_in::StandIn;
 use super::{Context, convert, fail, positive};
 use crate::api::{Args, Gl, Stop};
 use crate::device::{
@@ -41,6 +42,8 @@ pub(crate) struct Lists {
     pub images: Vec<Stored>,
     /// Images that are buffers during the draw.
     pub counted: Vec<Counted>,
+    /// Images with another format than their texture.
+    pub stand_ins: Vec<StandIn>,
 }
 
 /// Where an attribute comes from, before the memory is read.
@@ -83,6 +86,17 @@ impl Context {
                 None => indexed(&self.buffers.storages, *binding as usize).range(),
             })
             .collect();
+        let mut stand_ins = Vec::new();
+        let slots = e.linked.images.iter().zip(&values.images);
+        let images = slots.zip(images).map(|((slot, unit), image)| {
+            if slot.block.is_some() {
+                return image;
+            }
+            let bound = self.textures.images.get(*unit as usize).map_or(0, |u| u.format);
+            let format = if slot.format == 0 { bound } else { slot.format };
+            self.with_format(image, format, !slot.readonly, &mut stand_ins)
+        });
+        let images = images.collect();
         let samplers = e.linked.samplers.iter().zip(&values.units);
         Lists {
             blocks: ranges(&values.blocks, &self.buffers.uniforms),
@@ -95,6 +109,7 @@ impl Context {
             samplers: samplers.map(|(s, unit)| self.sampled(s.ty, *unit as usize)).collect(),
             images,
             counted,
+            stand_ins,
         }
     }
 

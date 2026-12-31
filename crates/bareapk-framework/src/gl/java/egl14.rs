@@ -27,11 +27,15 @@ fn done(gl: &Gl, r: bareapk_gl::egl::Done<()>) -> Answer {
 }
 
 /// Writes one number where the caller wants it. False after an error.
-fn give(env: &Env, gl: &Gl, words: &mut Words<'_>, r: bareapk_gl::egl::Done<i32>) -> Answer {
+fn give(
+    env: &Env,
+    gl: &Gl,
+    words: &mut Words<'_>,
+    r: bareapk_gl::egl::Done<impl Into<Option<i32>>>,
+) -> Answer {
     let (to, first) = (words.object(), words.int());
     let ok = r.is_ok();
-    let value = gl.egl.answer(r);
-    if ok {
+    if let Some(value) = gl.egl.answer(r.map(Into::into)) {
         put(env, to, first, &[value])?;
     }
     Ok(ok.into())
@@ -168,10 +172,10 @@ fn query_string(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
     object(env.new_string(gl.egl.answer(r)))
 }
 
-fn create_sync(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
+fn create_sync(env: &Env, gl: &Gl, words: &mut Words<'_>, unknown: i32) -> Answer {
     let display = of(env, words.object())?;
-    let kind = words.int();
-    object(handles::new(env, Kind::Sync, gl.egl.answer(gl.egl.create_sync(display, kind))))
+    let made = gl.egl.create_sync(display, words.int(), &[], unknown);
+    object(handles::new(env, Kind::Sync, gl.egl.answer(made)))
 }
 
 fn sync_attribute(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
@@ -292,15 +296,18 @@ pub(super) fn find(name: &str, descriptor: &str) -> Option<Native> {
         "eglWaitNative" => nothing_wrong,
         // Textures over surfaces and copies into pixmaps exist on no phone.
         "eglBindTexImage" | "eglReleaseTexImage" | "eglCopyBuffers" => cannot,
-        "eglCreateSync" | "eglCreateSyncKHR" => create_sync,
+        "eglCreateSync" => |env, gl, words| create_sync(env, gl, words, egl::BAD_PARAMETER),
+        "eglCreateSyncKHR" => |env, gl, words| create_sync(env, gl, words, egl::BAD_ATTRIBUTE),
         "eglDestroySync" | "eglDestroySyncKHR" => |env, gl, words| {
             let (display, sync) = (of(env, words.object())?, of(env, words.object())?);
             done(gl, gl.egl.destroy_sync(display, sync))
         },
         "eglGetSyncAttrib" => sync_attribute,
         "eglClientWaitSync" => wait_sync,
-        // The card does all work in the order of the calls, so it never has to wait for an earlier one.
-        "eglWaitSync" => nothing_wrong,
+        "eglWaitSync" => |env, gl, words| {
+            let (display, sync) = (of(env, words.object())?, of(env, words.object())?);
+            done(gl, gl.egl.wait_on_card(display, sync, words.int()))
+        },
         "eglCreateImage" => create_image,
         "eglDestroyImage" => |env, gl, words| {
             let (display, image) = (of(env, words.object())?, of(env, words.object())?);

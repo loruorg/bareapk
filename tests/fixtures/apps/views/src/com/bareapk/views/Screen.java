@@ -2,12 +2,14 @@ package com.bareapk.views;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.graphics.PixelFormat;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.Layout;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.AbsListView;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
@@ -60,9 +62,31 @@ public final class Screen extends Activity implements TextWatcher, AbsListView.O
             rows[i] = "Row " + i;
         }
         list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, rows));
-        list.setOnItemClickListener((parent, view, position, id) -> say("row " + position));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            say("row " + position);
+            flash(10);
+        });
         list.setOnScrollListener(this);
         title.getViewTreeObserver().addOnGlobalLayoutListener(this::whenLaidOut);
+    }
+
+    /** Windows that end while their first picture is on its way to the screen. */
+    private void flash(int times) {
+        if (times == 0) {
+            say("windows gone");
+            return;
+        }
+        View view = new View(this);
+        view.getViewTreeObserver().addOnDrawListener(() -> view.getHandler().postAtFrontOfQueue(() -> {
+            if (view.isAttachedToWindow()) {
+                getWindowManager().removeViewImmediate(view);
+                findViewById(R.id.list).postDelayed(() -> flash(times - 1), 30);
+            }
+        }));
+        WindowManager.LayoutParams place = new WindowManager.LayoutParams(200, 200,
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        getWindowManager().addView(view, place);
     }
 
     private void whenLaidOut() {

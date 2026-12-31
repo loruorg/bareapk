@@ -143,8 +143,8 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
     match &mode.plans {
         Some(plans) => {
-            let methods = || keeper.map(|k| k.notes_of_start(env.vm())).unwrap_or_default();
-            plans.lock().unwrap().extend(env.vm().plan_app_image(1, false, methods));
+            let methods = || keeper.map(|k| k.notes_of_start(&env)).unwrap_or_default();
+            plans.lock().unwrap().extend(env.vm().plan_app_image(&env, 1, false, methods));
         }
         None if mode.app_images.is_some() && env.vm().app_classes_used() == 0 => {
             return Err("\nmissing: the image of the app".into());
@@ -482,9 +482,10 @@ fn noted() {
             all.lock().unwrap().push(r.text);
         }
     };
-    let jit = Some(Jit { explain: true, report: Some(Arc::new(report)), ..Jit::default() });
+    // Better code comes as soon as the first one has counted enough.
+    let jit = Jit { explain: true, report: Some(Arc::new(report)), bytes: u32::MAX, ..Jit::default() };
     let only = &["Notes", "ShortLived"];
-    if check("noted", &Mode { jit, is_harried: true, only, ..Mode::default() }).is_none() {
+    if check("noted", &Mode { jit: Some(jit), is_harried: true, only, ..Mode::default() }).is_none() {
         return;
     }
     let texts = texts.lock().unwrap();
@@ -534,14 +535,14 @@ fn kept() {
         assert_eq!(out.text(), want);
     };
     run();
-    assert!(keeper.has_news(env.vm()));
-    let notes = keeper.notes(env.vm());
+    assert!(keeper.has_news(&env));
+    let notes = keeper.notes(&env);
     let find = |name: &str| env.link_class(loader.get(&env), name);
     let make = |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, &find, &notes, path, key);
     let made = use_code(&env, Part::App, make).unwrap();
     assert!(made.methods > 30, "{made:?}");
-    assert!(!keeper.has_news(env.vm()));
-    assert_eq!(keeper.notes(env.vm()), notes);
+    assert!(!keeper.has_news(&env));
+    assert_eq!(keeper.notes(&env), notes);
     let seen = env.vm().seen_ahead(Part::App);
     assert!(
         seen.iter().any(|(_, calls)| calls.iter().any(|(_, classes)| !classes.is_empty())),

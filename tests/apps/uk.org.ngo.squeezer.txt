@@ -1,0 +1,48 @@
+# Remote control for Lyrion Music Server and players.
+apk uk.org.ngo.squeezer_164.apk
+sha256 e9511b4262f0626b919eb1501c9c4e518ec6adbe90237723dd6a7450fa0af04d
+# It looks for servers in the local network, which this script has not.
+allow Network is unreachable
+
+> start
+> wait_for text=Disconnected.
+> picture start
+> tap desc=More options
+> tap text=Settings
+> wait_for text=Theme
+> picture settings
+> tap text=Theme
+> wait_for_idle
+> picture themes
+> tap text=Light
+> wait_for_idle
+> picture light
+> press_key back
+> tap desc=More options
+> tap text=About
+> wait_for_idle
+> picture about
+> press_key back
+> type_text {"selector":"id=server_address","text":"music.example"}
+> tap text=CONNECT
+> wait {"ms":1500}
+> picture connect
+
+> rotate landscape
+> wait_for text=CONNECT
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=CONNECT
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=CONNECT
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=CONNECT
+> picture large
+
+> stop
+> start
+> wait_for text=CONNECT

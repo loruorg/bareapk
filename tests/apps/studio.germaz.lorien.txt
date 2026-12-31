@@ -1,6 +1,8 @@
 # A board without an end.
 apk studio.germaz.lorien_6.apk
 sha256 a2848166170851f36f76eb31ceb9182610f5fd7008171e518d1696d6e0b4f8ac
+# Android says this about every game whose engine starts for more than a second.
+allow SurfaceSyncGroup
 
 > start
 > pixel {"at":"100 1000 #202124","ms":20000}

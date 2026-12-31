@@ -18,11 +18,11 @@ use sha2::{Digest, Sha256};
 
 use super::format::{self, Key, Kind};
 use super::pages;
-use super::table::Row;
+use super::table::{self, Row};
 use crate::class::Class;
-use crate::class::at::{APP_LOADER, At, Many, offset_of};
+use crate::class::at::{self, APP_LOADER, At, Many, offset_of};
 use crate::class::dexfile::DexFile;
-use crate::class::loader::Loader;
+use crate::class::loader::{Loader, hash_of};
 use crate::compiled::ahead::{Digest32, Part};
 use crate::mem::space::{FILES_START, Source};
 use crate::object::Ref;
@@ -268,22 +268,29 @@ impl Vm {
     /// What [`make_app_image`](super::app_make::make_app_image) needs for the classes that this session has used, and the
     /// file for its result. `methods` names the methods that are worth machine code, in the form of the compiler, and
     /// `has_code` tells if many of them have none in the image. None if nothing is to do: without a start image, or when the
-    /// image has the code and all but `least` classes, or nearly all. The calling thread is attached.
+    /// image has the code and all but `least` classes, or nearly all.
     pub fn plan_app_image(
         &self,
+        env: &Env,
         least: usize,
         has_code: bool,
         methods: impl FnOnce() -> String,
     ) -> Option<(String, PathBuf)> {
         let (app, folder) = (self.app_image.get()?, self.options.app_images.as_ref()?);
-        let state = app.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (is_used, has_conflict, mut early) = {
+            let state = app.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.is_decided {
+                return None;
+            }
+            (state.is_used, state.has_conflict, state.early.clone())
+        };
         let (first, last) = (app.files.first()?.number, app.files.last()?.number);
         let all = self.classes()[self.ahead_classes.load(Relaxed)..].to_vec();
         let of_app = |c: &&'static Class| (first..=last).contains(&c.file_number());
         let used: Vec<&'static Class> = all.into_iter().filter(of_app).collect();
         let new = used.iter().filter(|c| c.id < FILES_START).count();
         let has_classes = new >= least.max(1) && new * 10 >= used.len();
-        if !state.is_decided || used.is_empty() || !has_classes && !has_code {
+        if used.is_empty() || !has_classes && !has_code {
             return None;
         }
         // Threads that run already go on with it, and nobody asks again.
@@ -293,14 +300,13 @@ impl Vm {
             // Another session of the app was faster.
             return None;
         }
-        let mut early = state.early.clone();
-        if app.roots.is_some() && !state.is_used {
-            if !state.has_conflict {
+        if app.roots.is_some() && !is_used {
+            if !has_conflict {
                 // The loader of this app finds other classes, and a new image would not change that.
                 return None;
             }
             // Sessions differ in what they do first. No string of the last ones gets a fixed place.
-            let last = std::fs::read_to_string(file.with_extension("plan")).ok();
+            let last = env.blocking(|| std::fs::read_to_string(file.with_extension("plan"))).ok();
             early.extend(last.and_then(|text| Plan::read(&text)).into_iter().flat_map(|plan| plan.early));
             early.sort_unstable();
             early.dedup();
@@ -377,8 +383,16 @@ impl Env {
                 others.extend(self.path_files(library)?);
             }
         }
-        let is_hidden = |c: &'static Class| others.iter().any(|f| f.find_class(c.desc()).is_some());
-        Ok(!roots.classes.get().iter().filter_map(At::get).any(is_hidden))
+        // The image has a table of its names, and a library has few classes.
+        let rows = roots.by_name.get();
+        let is_in_image = |name: &[u8]| {
+            table::find(rows, hash_of(name), |id| at::near::<Class>(rows, id).desc() == name).is_some()
+        };
+        let hides_one = |f: &DexFile| {
+            let mut types = (0..f.dex.class_count()).filter_map(|i| f.dex.class_def_type(i).ok());
+            types.any(|t| f.dex.type_name(t).is_ok_and(|name| is_in_image(name.as_bytes())))
+        };
+        Ok(!others.iter().any(|f| hides_one(f)))
     }
 
     fn take_classes(&self, loader: &'static Loader, roots: &'static AppRoots) {
