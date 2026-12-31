@@ -1,5 +1,5 @@
 import { type Place, paint, RADIUS, wind } from "./coil";
-import { type Pin, type Point, Rope } from "./rope";
+import { type Pin, type Point, type Room, Rope } from "./rope";
 import { BANDS, type Colors, cut, knife, type Strip, TURNS } from "./strip";
 
 /** The way that one turn of the hanging coil goes down, as a part of the width of the phone. */
@@ -207,10 +207,12 @@ export class Peel {
     this.#rolled += ((rest ? 1 : 0) - this.#rolled) * Math.min(1, seconds * 4);
 
     const hinge = this.#hinge();
+    // Before the move, because a fast strip is beside the phone for one frame only.
+    this.#sort(hinge.behind);
     if (this.turns > 0)
       this.#rope.step(seconds, {
         length: this.#length(),
-        room: this.#place.room,
+        room: this.#walls(),
         pins: this.#pins(hinge),
         roll: rest && !this.#hold,
         neck: !this.#loose,
@@ -248,6 +250,14 @@ export class Peel {
     this.#rope.push(460, -120);
   }
 
+  /** While the coil hangs on the phone it has room to go around it, also past the edge of a small screen. */
+  #walls(): Room {
+    const { room, x, width } = this.#place;
+    if (this.#loose) return room;
+    const around = RADIUS * width * 1.4;
+    return { ...room, left: Math.min(room.left, x - around), right: Math.max(room.right, x + width + around) };
+  }
+
   #pins(hinge: { x: number; y: number }): Pin[] {
     const pins = this.#hold ? [this.#hold] : [];
     const [first] = this.#rope.points;
@@ -283,7 +293,7 @@ export class Peel {
     const off = this.#off();
     const smooth = this.#rope.smooth(loose ? 2 : 3);
     const line = this.#rope.points.map(({ behind }, index) => ({ x: 0, y: 0, ...smooth[index], behind }));
-    const slices = this.turns > 0.02 ? wind(line, place, off, this.turns, loose) : [];
+    const slices = this.turns > 0.12 ? wind(line, place, off, this.turns, loose) : [];
     const view = { place, off, loose, zoom: this.#scale };
     if (slices.some(({ behind }) => behind)) {
       const { x, y, width, height } = place;

@@ -1,7 +1,7 @@
 /** What the page needs from the engine for the browser. The module is loaded only after the visitor asks for it. */
 
 /** Things a browser can lack. The page has one sentence for each. */
-export type Missing = "webassembly" | "threads" | "isolation" | "simd" | "memory" | "canvas";
+export type Missing = "webassembly" | "threads" | "isolation" | "simd" | "memory" | "canvas" | "webgl";
 
 export type ErrorKind =
   /** A file did not arrive. The same call can work a moment later. */

@@ -13,12 +13,13 @@ const lacks: Record<Missing, string> = {
   simd: "the vector instructions of WebAssembly",
   memory: "enough memory for one page",
   canvas: "a canvas that a thread can draw on",
+  webgl: "WebGL 2 (look for hardware acceleration in its settings)",
 };
 
 export const missingText = (missing: Missing[]) => {
   const names = [...new Set(missing.map((name) => lacks[name]))];
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  return `This browser cannot run the app here, because it lacks ${list}. A current Chrome, Edge, Firefox or Safari can. In the window is a recording.`;
+  return `This browser cannot run the app here, because it lacks ${list}. A current Chrome, Edge, Firefox or Safari can.`;
 };
 
 /** What happened, and what the visitor can do. `app` is the name of the app or of the file. */
@@ -31,6 +32,8 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
     case "apk":
       return `${app} is no APK, or it is damaged (${detail}).`;
     case "needs":
+      if (detail === "WebGL 2")
+        return `${app} needs WebGL 2, and this browser gave none. Look for hardware acceleration in its settings.`;
       return `${app} needs ${detail}, which BareAPK does not have in a browser. Installed on a computer it can do more.`;
     case "crash":
       return `${app} stopped with an error: ${detail}.`;

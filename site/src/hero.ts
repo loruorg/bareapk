@@ -1,5 +1,8 @@
+import { cube } from "./data/cube";
 import { mountDemo } from "./demo/demo";
 import type { Engine } from "./demo/engine";
+import { engineFor } from "./demo/host/index.ts";
+import { FOLDER, offer } from "./demo/pack";
 import { mount, peek, type Stage } from "./peel/stage";
 
 /** The first view: the peel, and what is in the window under it. */
@@ -32,9 +35,26 @@ interface Pick {
 async function pick(demo: HTMLElement): Promise<Pick | undefined> {
   if (import.meta.env.DEV && demo.dataset.standIn === "true") {
     const { standIn } = await import("./demo/stand-in");
-    return { engine: standIn, own: { url: new URL("/cube.apk", location.href), name: "Twist Cubee", size: 303_000 } };
+    return { engine: standIn, own: { url: new URL("/cube.apk", location.href), name: cube.name, size: 303_000 } };
   }
-  return undefined;
+  const pack = offer(cube.id);
+  if (!pack) return undefined;
+  const folder = new URL(FOLDER, location.href);
+  const { app, parts } = pack;
+  const engine = engineFor(parts, folder);
+  // The app draws with OpenGL. Better a word now than after the download.
+  const lacks = () => [...engine.missing(), ...(hasWebGl() ? [] : (["webgl"] as const))];
+  return {
+    engine: { ...engine, missing: lacks },
+    own: { url: new URL(app.url, folder), name: cube.name, size: app.wire },
+  };
+}
+
+function hasWebGl(): boolean {
+  if (typeof OffscreenCanvas !== "function") return false;
+  const context = new OffscreenCanvas(1, 1).getContext("webgl2");
+  context?.getExtension("WEBGL_lose_context")?.loseContext();
+  return context !== null;
 }
 
 /** The recording, with the buttons for it and for the phone. */
@@ -77,6 +97,9 @@ function film(stage: Stage, video: HTMLVideoElement) {
   toggle.addEventListener("click", () => {
     stage.alone = stage.alone && !off;
     stage.bare(!off);
+  });
+  stage.element.querySelector(".close")?.addEventListener("click", () => {
+    if (off) toggle.click();
   });
   name();
   say();
