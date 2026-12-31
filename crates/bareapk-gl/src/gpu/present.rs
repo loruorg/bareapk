@@ -51,6 +51,11 @@ impl Presenter {
         })
     }
 
+    /// Whether it can show pictures of this card.
+    pub fn is_on(&self, gpu: &Arc<Gpu>) -> bool {
+        Arc::ptr_eq(&self.gpu, gpu)
+    }
+
     /// The next picture of the window. None when it cannot be seen.
     fn next(&mut self, (width, height): (u32, u32)) -> Result<Option<wgpu::SurfaceTexture>, String> {
         let most = self.gpu.card.device.limits().max_texture_dimension_2d;

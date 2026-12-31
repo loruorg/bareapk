@@ -433,7 +433,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
   the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
   counters follow when a draw needs them. An app without a window comes back when it has rested for 30 s, because the
-  driver keeps 100 MB or more. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+  driver keeps 100 MB or more. One that nobody sees, because its window is minimized or the home screen is in front of it,
+  comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
+  a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
+  tests.
+- On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
+  draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
+  (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
+  writes the picture into memory when there is no window (`gpu/view.rs`). `bareapk-gl/tests/memory.rs` has the limit.
+- The depth and the stencil of a target have no memory on the card until a draw looks at them. Before that, a clear is only
+  noted.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.

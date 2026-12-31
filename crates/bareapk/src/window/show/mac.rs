@@ -3,7 +3,11 @@
 use std::{ffi::c_void, sync::Arc};
 
 use bareapk_control::{Bounds, FrameView};
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+use objc2::{
+    MainThreadMarker,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, NSObjectProtocol},
+};
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGColorSpace, kCGColorSpaceSRGB};
@@ -116,6 +120,13 @@ impl Layer {
         let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         view.setWantsLayer(true);
         let root = view.layer().ok_or("the view of the window has no layer")?;
+        // The layer of a graphics card stays in the window with its last pictures.
+        // SAFETY: nobody changes the list of layers, because this is the main thread.
+        let layers = unsafe { root.sublayers() };
+        if let Some(card) = AnyClass::get(c"CAMetalLayer") {
+            let old = layers.iter().flat_map(|l| l.iter()).filter(|l| l.isKindOfClass(card));
+            change(|| old.for_each(|l| l.removeFromSuperlayer()));
+        }
         Ok(Self::inside(&root, window.scale_factor()))
     }
 
@@ -142,6 +153,13 @@ impl Layer {
             origin: CGPoint { x: point(place.left), y: point(place.top) },
             size: CGSize { width: point(place.width), height: point(place.height) },
         }
+    }
+}
+
+impl Drop for Layer {
+    fn drop(&mut self) {
+        change(|| self.layer.removeFromSuperlayer());
+        CATransaction::flush();
     }
 }
 
