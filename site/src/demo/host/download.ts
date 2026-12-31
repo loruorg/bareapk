@@ -48,14 +48,32 @@ async function ask(url: URL, signal?: AbortSignal): Promise<Response> {
     answer = await fetch(url, { signal: signal ?? null });
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
-    throw new EngineError(
-      "network",
-      `${url.pathname} did not arrive (${error instanceof Error ? error.message : error})`,
-    );
+    throw new Broken("network", `${url.pathname} did not arrive (${error instanceof Error ? error.message : error})`);
   }
-  if (!answer.ok || !answer.body)
-    throw new EngineError("network", `the server says ${answer.status} for ${url.pathname}`);
+  if (!answer.ok || !answer.body) {
+    const Kind = answer.status >= 500 || answer.status === 429 ? Broken : EngineError;
+    throw new Kind("network", `the server says ${answer.status} for ${url.pathname}`);
+  }
   return answer;
+}
+
+/** Can work a moment later. */
+class Broken extends EngineError {}
+
+/** Milliseconds before each new try. They are short, because somebody waits. */
+const PAUSES = [300, 1000, 3000];
+
+/** Tries again when the connection has broken. */
+async function patiently<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (const pause of PAUSES) {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof Broken) || signal?.aborted) throw error;
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  }
+  return work();
 }
 
 /** Reads an answer into shared memory, or gives its pieces. `count` hears how many bytes have come. */
@@ -78,7 +96,7 @@ async function read(
     }
   } catch (error) {
     if (error instanceof EngineError) throw error;
-    throw new EngineError("network", `the connection broke (${error instanceof Error ? error.message : error})`);
+    throw new Broken("network", `the connection broke (${error instanceof Error ? error.message : error})`);
   }
   if (room && at !== room.length) throw new EngineError("network", `a file has ${at} bytes and not ${room.length}`);
 }
@@ -123,39 +141,64 @@ async function all(
   tell: (loaded: number, total: number) => void,
 ): Promise<Loaded> {
   // The size of an APK that is not in the list is known when its answer begins, so nothing is told before that.
-  const answer = apk instanceof File ? undefined : await ask(apk, signal);
+  let answer = apk instanceof File ? undefined : await patiently(() => ask(apk, signal), signal);
   const isPacked = answer?.headers.has("Content-Encoding") ?? false;
   const apkSize = isPacked ? 0 : Number(answer?.headers.get("Content-Length") ?? 0);
   const total = atOnce(parts).reduce((sum, part) => sum + part.wire, apkSize);
   let loaded = 0;
   tell(0, total);
-  const counted = (wire: number, size: number) => (bytes: number) => {
-    loaded += (bytes * wire) / size;
-    tell(Math.min(Math.round(loaded), total), total);
+  /** Gives a new count for each try of a file. Bytes that have come before do not count again. */
+  const counted = (wire: number, size: number) => {
+    let most = 0;
+    return () => {
+      let now = 0;
+      return (bytes: number) => {
+        now += bytes;
+        if (now <= most) return;
+        loaded += ((now - most) * wire) / size;
+        most = now;
+        tell(Math.min(Math.round(loaded), total), total);
+      };
+    };
   };
 
   const file = async (part: Part): Promise<MachineFile> => {
     const { name, size } = part;
     const url = new URL(part.url, folder);
     if (part.later) {
-      return { name, size, load: async (into) => void (await read(await ask(url), into, () => {})) };
+      return { name, size, load: (into) => patiently(async () => read(await ask(url), into, () => {})) };
     }
     const data = new SharedArrayBuffer(size);
-    await read(await ask(url, signal), new Uint8Array(data), counted(part.wire, size));
+    const count = counted(part.wire, size);
+    await patiently(async () => read(await ask(url, signal), new Uint8Array(data), count()), signal);
     return { name, size, data };
   };
   const program = async () => {
     const { url, wire, size } = parts.program;
-    const first = await ask(new URL(url, folder), signal);
-    // The browser keeps the compiled code only for an answer that it has read itself. The copy is for the count.
-    const copy = read(first.clone(), undefined, counted(wire, size));
-    const [module] = await Promise.all([WebAssembly.compileStreaming(first), copy]);
-    return module;
+    const count = counted(wire, size);
+    return patiently(async () => {
+      const first = await ask(new URL(url, folder), signal);
+      // The browser keeps the compiled code only for an answer that it has read itself. The copy is for the count.
+      const copy = read(first.clone(), undefined, count());
+      const compiled = WebAssembly.compileStreaming(first);
+      // The copy knows better what has happened to the connection.
+      compiled.catch(() => {});
+      await copy;
+      return compiled;
+    }, signal);
   };
   const app = async () => {
-    const pieces: Uint8Array[] = [];
-    if (answer) await read(answer, (piece) => pieces.push(piece), counted(apkSize, apkSize || 1));
-    else pieces.push(new Uint8Array(await (apk as File).arrayBuffer()));
+    if (apk instanceof File) {
+      const bytes = new Uint8Array(await apk.arrayBuffer());
+      return { size: bytes.length, data: join([bytes], bytes.length) };
+    }
+    const count = counted(apkSize, apkSize || 1);
+    const pieces = await patiently(async () => {
+      const [own, all]: [Response, Uint8Array[]] = [answer ?? (await ask(apk, signal)), []];
+      answer = undefined;
+      await read(own, (piece) => all.push(piece), count());
+      return all;
+    }, signal);
     const size = pieces.reduce((sum, piece) => sum + piece.length, 0);
     return { size, data: join(pieces, size) };
   };
