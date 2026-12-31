@@ -65,6 +65,21 @@ fn between(a: u64, b: u64, part: u64) -> u64 {
     ((a * (256 - part) + b * part + 0x0080_0080_0080_0080) >> 8) & BYTES
 }
 
+/// The most texels of a row that are made at once. The rows of pixels are half as long, so a picture can be shown at half of its
+/// size.
+const SPAN: usize = 520;
+
+/// Mixes the bytes of two colors. `part` is how much of the second one counts, of 256.
+#[inline(always)]
+pub fn mixed(a: u32, b: u32, part: u32) -> u32 {
+    // Two bytes at a time, with room between them.
+    let two = |shift: u32| {
+        let (a, b) = (a >> shift & 0x00ff_00ff, b >> shift & 0x00ff_00ff);
+        (a * (256 - part) + b * part + 0x0080_0080) >> 8 & 0x00ff_00ff
+    };
+    two(0) | two(8) << 8
+}
+
 impl Flat {
     /// Whether textures of a format can be read here.
     pub fn knows(format: Format) -> bool {
@@ -167,6 +182,9 @@ impl Flat {
         // The middle of a texel is its place. Half a part more gives the nearest part.
         let more = if self.smooth { 0.5 / f64::from(PARTS) - 0.5 } else { 0.0 };
         let [mut u, mut v] = [0, 1].map(|c| fixed(at[c] * size[c] + more));
+        if N == 4 && self.smooth && dv == 0 && self.upright_row(u, v, du, out) {
+            return;
+        }
         let rows = |v: i64| (self.row(whole(v)), self.row(whole(v).wrapping_add(1)));
         // Most pictures stand upright, so a row of the screen is one of the texture.
         let mut now = rows(v);
@@ -189,6 +207,51 @@ impl Flat {
             };
             (u, v) = (u.wrapping_add(du), v.wrapping_add(dv));
         }
+    }
+
+    /// A row of a smooth texture that stands upright, with four bytes for a texel. First both rows of the texture become one,
+    /// and then two texels beside each other. False when the row needs a texel outside of the texture, or very many.
+    #[inline(always)]
+    fn upright_row(&self, u: i64, v: i64, du: i64, out: &mut [u32]) -> bool {
+        let whole = |v: i64| (v >> WHOLE) as i32;
+        let part = |v: i64| (v >> (WHOLE - 8)) as u32 & 255;
+        let last = u.saturating_add(du.saturating_mul(out.len() as i64 - 1));
+        let (left, right) = (whole(u.min(last)), whole(u.max(last)).saturating_add(1));
+        if left < 0 || right >= self.size[0] || right - left >= SPAN as i32 {
+            return false;
+        }
+        let count = (right - left) as usize + 1;
+        let texels = |y: i32| {
+            // SAFETY: the row lies in the level, and so do its texels from `left` to `right`. They are four bytes each.
+            unsafe { std::slice::from_raw_parts(self.row(y).add(4 * left as usize).cast::<[u8; 4]>(), count) }
+        };
+        let mut room = [0u32; SPAN];
+        let row = &mut room[..count];
+        let (low, high, down) = (texels(whole(v)), texels(whole(v).wrapping_add(1)), part(v));
+        if down == 0 {
+            row.iter_mut().zip(low).for_each(|(to, a)| *to = u32::from_le_bytes(*a));
+        } else {
+            for ((to, a), b) in row.iter_mut().zip(low).zip(high) {
+                *to = mixed(u32::from_le_bytes(*a), u32::from_le_bytes(*b), down);
+            }
+        }
+        if du == 1 << WHOLE {
+            // The picture has its own size, so all pixels lie in the same way between their texels.
+            let across = part(u);
+            for (to, pair) in out.iter_mut().zip(row.windows(2)) {
+                *to = mixed(pair[0], pair[1], across);
+            }
+            return true;
+        }
+        let mut u = u - (i64::from(left) << WHOLE);
+        for to in out {
+            let x = whole(u) as usize;
+            if let Some([a, b]) = row.get(x..x + 2) {
+                *to = mixed(*a, *b, part(u));
+            }
+            u += du;
+        }
+        true
     }
 
     /// The colors at four places.
@@ -260,6 +323,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_upright_row_is_the_same_in_two_steps() {
+        let (width, height) = (600u32, 4u32);
+        let bytes: Vec<u8> = (0..width * height * 4).map(|i| (i * 89 % 253) as u8).collect();
+        let row = width as usize * 4;
+        let level = Level { start: 0, width, height, depth: 1, row, layer: row * height as usize };
+        // SAFETY: the bytes are those of the level.
+        let flat = unsafe { Flat::new(bytes.as_ptr(), &level, [Wrap::Clamp; 2], true) };
+        let texel = 1.0 / f64::from(width);
+        for (step, start) in [(1.0, 20.0), (1.0, 20.5), (0.37, 7.1), (1.9, 3.3), (-0.8, 500.2)] {
+            for y in [0.3, 0.375, 0.61] {
+                let (at, step) = ([start * texel, y], [step * texel, 0.0]);
+                let mut fast = [0; 256];
+                flat.row_of(Format::Rgba8, at, step, &mut fast);
+                // A small slope takes the other way, and moves less than a part of a texel.
+                let mut slow = [0; 256];
+                flat.row_of(Format::Rgba8, at, [step[0], 1e-9], &mut slow);
+                for (i, (a, b)) in fast.iter().zip(slow).enumerate() {
+                    let near = a.to_le_bytes().iter().zip(b.to_le_bytes()).all(|(a, b)| a.abs_diff(b) <= 2);
+                    assert!(near, "{start} {step:?} {y} {i}: {a:x} {b:x}");
+                }
+            }
+        }
+        // A picture in its own size keeps its bytes.
+        let mut same = [0; 256];
+        flat.row_of(Format::Rgba8, [10.5 * texel, 0.375], [texel, 0.0], &mut same);
+        let wanted = bytes[row + 40..][..1024].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c));
+        assert!(same.iter().copied().eq(wanted));
     }
 
     #[test]

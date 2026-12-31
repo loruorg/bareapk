@@ -441,6 +441,22 @@ fn the_shared_storage_ignores_case() {
 }
 
 #[test]
+fn the_shared_storage_keeps_its_modes() {
+    let s = session();
+    s.mkdir("/sdcard/saves", 0o770).unwrap();
+    put(&s, "/sdcard/saves/one", "1");
+    for path in ["/sdcard/saves", "/sdcard/saves/one"] {
+        let before = s.stat(path).unwrap().mode;
+        s.chmod(path, 0o700).unwrap();
+        assert_eq!(s.stat(path).unwrap().mode, before, "{path}");
+    }
+    let fd = s.open("/sdcard/saves/one", O_RDONLY, 0).unwrap();
+    s.fchmod(fd, 0o600).unwrap();
+    s.close(fd).unwrap();
+    assert_eq!(s.chmod("/sdcard/saves/two", 0o700), Err(Errno::ENOENT));
+}
+
+#[test]
 fn the_shared_storage_counts_its_changes() {
     let s = session();
     s.mkdir("/sdcard/DCIM", 0o770).unwrap();

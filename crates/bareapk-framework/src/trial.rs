@@ -16,10 +16,10 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bareapk_mem::Rest;
-use bareapk_os::patiently;
+use bareapk_os::{patiently, work_behind};
 use parking_lot::Mutex;
 
 /// A session that lives for so long has used all parts of its images that each start needs.
@@ -140,6 +140,7 @@ struct Held {
     images: PathBuf,
     starts: PathBuf,
     uses: Uses,
+    begin: SystemTime,
     /// None when the trial is over.
     run: Mutex<Option<(PathBuf, File)>>,
 }
@@ -152,7 +153,7 @@ impl Trial {
         let (doubt, has_died) = judge(&folder).unwrap_or_default();
         if doubt.uses < Uses::All {
             // If another session holds a file now, a later one removes it.
-            let _ = remove(images, OF_APP);
+            let _ = remove(images, OF_APP, None);
         }
         // Whoever has no image yet does not die of it.
         let uses = if doubt.uses == Uses::All && !has_image(images) { Uses::Platform } else { doubt.uses };
@@ -167,7 +168,8 @@ impl Trial {
         };
         // A folder that cannot be written has no new image either.
         let run = hold(&folder, uses).ok();
-        let held = Held { folder, images: images.into(), starts: starts.into(), uses, run: Mutex::new(run) };
+        let (images, starts, begin) = (images.into(), starts.into(), SystemTime::now());
+        let held = Held { folder, images, starts, uses, begin, run: Mutex::new(run) };
         let held = Arc::new(held);
         let end = Rest::after(TRIAL, {
             let held = held.clone();
@@ -190,9 +192,20 @@ impl Trial {
 
 impl Held {
     /// The session was good until now. `is_long` tells if it has lived for the whole trial.
-    fn live(&self, is_long: bool) {
+    ///
+    /// The end of a session does not wait for the disk. The file keeps its lock until it is empty, so a session that starts
+    /// meanwhile sees that this one has not died. If the process has to end before the disk answers, the next session does without
+    /// some images for once.
+    fn live(self: &Arc<Self>, is_long: bool) {
         let Some((path, file)) = self.run.lock().take() else { return };
-        forget(&path, file);
+        let held = self.clone();
+        work_behind(move || {
+            forget(&path, file);
+            held.note_life(is_long);
+        });
+    }
+
+    fn note_life(&self, is_long: bool) {
         let at = self.folder.join(DOUBT);
         let doubt = Doubt::read(&at);
         // A short one says too little about a file that all apps share.
@@ -201,8 +214,9 @@ impl Held {
         }
         let next = doubt.after_life(self.uses);
         if next.uses == Uses::All && doubt.uses != Uses::All {
-            let is_gone = remove(&self.images, OF_APP).is_ok()
-                && (self.uses != Uses::Nothing || remove(&self.starts, OF_PLATFORM).is_ok());
+            let has_no_start = || remove(&self.starts, OF_PLATFORM, Some(self.begin)).is_ok();
+            let is_gone =
+                remove(&self.images, OF_APP, None).is_ok() && (self.uses != Uses::Nothing || has_no_start());
             if !is_gone {
                 return;
             }
@@ -218,7 +232,7 @@ impl Drop for Held {
     /// A session that did not get far enough to have an end.
     fn drop(&mut self) {
         if let Some((path, file)) = self.run.get_mut().take() {
-            forget(&path, file);
+            work_behind(move || forget(&path, file));
         }
     }
 }
@@ -290,13 +304,19 @@ fn has_image(images: &Path) -> bool {
     files.any(|p| p.extension().is_some_and(|e| e == "classes" || e == "new"))
 }
 
-fn remove(folder: &Path, ends: &[&str]) -> io::Result<()> {
+/// Removes files with these endings, but not those that somebody has made since a time.
+fn remove(folder: &Path, ends: &[&str], since: Option<SystemTime>) -> io::Result<()> {
+    // A date in the future is that of a clock that was wrong.
+    let is_new = |path: &Path| {
+        let date = path.metadata().and_then(|file| file.modified());
+        since.zip(date.ok()).is_some_and(|(since, date)| (since..=SystemTime::now()).contains(&date))
+    };
     let files = match fs::read_dir(folder) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         files => files?,
     };
     for path in files.flatten().map(|e| e.path()) {
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ends.contains(&e)) {
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ends.contains(&e)) && !is_new(&path) {
             match patiently(|| fs::remove_file(&path)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -319,6 +339,11 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Waits for the work that goes on behind the end of a session.
+    fn settle() {
+        bareapk_os::wait_for_saves(Duration::from_secs(20));
     }
 
     impl App {
@@ -362,6 +387,7 @@ mod tests {
         fn live(&self) -> Uses {
             let trial = self.start();
             trial.held.live(true);
+            settle();
             trial.uses
         }
 
@@ -381,6 +407,7 @@ mod tests {
         assert!(!app.images().join("1.classes").exists() && !app.images().join("1.2.code").exists());
         assert!(app.images().join("1.lock").exists() && app.starts().join("1.image").exists());
         next.held.live(true);
+        settle();
         assert_eq!((app.live(), app.runs()), (Uses::All, 0));
     }
 
@@ -406,9 +433,25 @@ mod tests {
         assert!(app.starts().join("1.image").exists(), "nobody knows yet that it is the reason");
         // A short session does not say it either.
         next.end(false);
+        settle();
         assert!(app.starts().join("1.image").exists());
         assert_eq!(app.live(), Uses::Nothing);
         assert!(!app.starts().join("1.image").exists() && app.starts().join("lock").exists());
+        assert_eq!(app.live(), Uses::All);
+    }
+
+    #[test]
+    fn a_start_image_from_this_session_stays() {
+        let app = App::new();
+        assert_eq!((app.die(), app.die()), (Uses::All, Uses::Platform));
+        let next = app.start();
+        assert_eq!(next.uses, Uses::Nothing);
+        // The maker has found the damage, and its new file has the same name.
+        let image = File::create(app.starts().join("1.image")).unwrap();
+        image.set_modified(next.held.begin + Duration::from_nanos(1)).unwrap();
+        next.held.live(true);
+        settle();
+        assert!(app.starts().join("1.image").exists());
         assert_eq!(app.live(), Uses::All);
     }
 
@@ -436,12 +479,32 @@ mod tests {
         first.end(false);
         // It did not get far enough to have an end.
         drop(second);
+        settle();
         assert_eq!((app.runs(), app.live()), (0, Uses::All));
         // After the trial a crash says nothing about the images.
         let old = app.start();
         old.held.live(true);
+        settle();
         old.end(true);
         assert_eq!((app.runs(), app.live()), (0, Uses::All));
+    }
+
+    #[test]
+    fn a_start_during_a_slow_end_sees_no_death() {
+        let app = App::new();
+        let old = app.start();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        // The disk is busy with something else.
+        work_behind(move || _ = released.recv_timeout(Duration::from_secs(5)));
+        old.end(false);
+        let next = app.start();
+        assert_eq!((next.uses, next.news, app.runs()), (Uses::All, None, 2));
+        release.send(()).unwrap();
+        settle();
+        assert_eq!(app.runs(), 1);
+        next.end(false);
+        settle();
+        assert_eq!(app.runs(), 0);
     }
 
     #[test]
