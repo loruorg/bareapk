@@ -136,7 +136,8 @@ fn dead_large_objects_leave_no_marks() {
     heap.sweep(heap.close(true));
     // The first chunk leaves free addresses where large objects were, and the second one covers them while the next collection
     // works.
-    let fill = || (0..CHUNK / 1024).map(|_| heap.alloc(&bump, 1024, Until::Full).unwrap()).collect::<Vec<_>>();
+    let fill =
+        || (0..CHUNK / 1024).map(|_| heap.alloc(&bump, 1024, Until::Full).unwrap()).collect::<Vec<_>>();
     let first = fill();
     heap.forget(heap.next_found());
     let new = fill();
