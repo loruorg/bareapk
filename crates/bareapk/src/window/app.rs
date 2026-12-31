@@ -38,6 +38,7 @@ use super::{
     pointer::Pointers,
     saved::{File, Saved},
     show::Screen,
+    title,
     view::{View, first_size},
 };
 
@@ -217,12 +218,18 @@ impl App {
             Theme::Dark => Some(winit::window::Theme::Dark),
         };
         let mut attributes = Window::default_attributes()
-            .with_title(self.first_title())
+            .with_title(title::first(&self.options))
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(120.0, 120.0))
             .with_theme(theme)
             .with_maximized(self.saved.maximized)
             .with_visible(false);
+        // Task bars on Linux name an entry after this, and put windows with the same one together.
+        #[cfg(not(any(target_os = "macos", windows)))]
+        if let Some(title) = title::given(&self.options) {
+            attributes =
+                winit::platform::x11::WindowAttributesExtX11::with_name(attributes, title, "bareapk");
+        }
         let place = self.saved.place.filter(|at| is_on_a_monitor(events, *at));
         if let Some((x, y)) = place {
             attributes = attributes.with_position(LogicalPosition::new(x, y));
@@ -244,13 +251,7 @@ impl App {
     }
 
     fn title(&self) -> String {
-        self.window.as_ref().map_or_else(|| self.first_title(), |w| w.title())
-    }
-
-    /// The name of the app is not known before it runs.
-    fn first_title(&self) -> String {
-        let name = self.options.apks.first().and_then(|apk| apk.file_stem());
-        name.map_or_else(|| "BareAPK".to_owned(), |n| n.to_string_lossy().into_owned())
+        self.window.as_ref().map_or_else(|| title::first(&self.options), |w| w.title())
     }
 
     fn view(&self) -> View {
@@ -428,8 +429,9 @@ impl App {
 
     fn ready(&mut self, engine: Arc<dyn Engine>) {
         if let (Some(window), Ok((Reply::Info(info), _))) = (&self.window, engine.handle(Request::Info)) {
-            if !info.label.is_empty() {
-                window.set_title(&info.label);
+            let name = title::line(&info.label);
+            if !name.is_empty() && title::given(&self.options).is_none() {
+                window.set_title(&name);
             }
             self.info = Some(info);
         }

@@ -156,6 +156,9 @@ struct Run {
     /// ID of a shortcut to open instead of the main activity.
     #[arg(long, value_name = "ID", conflicts_with = "activity")]
     shortcut: Option<String>,
+    /// Title of the window in place of the name of the app.
+    #[arg(long, conflicts_with = "headless")]
+    title: Option<String>,
     /// Show no window. The app is then silent.
     #[arg(long)]
     headless: bool,
@@ -332,6 +335,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     }
     if let Some(id) = run.shortcut {
         app = app.shortcut(id);
+    }
+    if let Some(title) = run.title {
+        app = app.title(title);
     }
     if run.sound || run.mute {
         app = app.sound(run.sound);

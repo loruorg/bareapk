@@ -126,10 +126,11 @@ you want. Then answer with `answer_install` and the number. With an `error`, the
 ## An app in a window
 
 Start with `window` and the app has a window on this computer. You can still control it. The size of the screen follows the
-window. Three more options of the start change how the window behaves:
+window. More options of the start change the window:
 
 | Option | Meaning |
 |---|---|
+| `title` | the title of the window in place of the name of the app, for example for a second copy of it. Task bars on Linux and Windows show it too |
 | `fixed_screen` | the screen keeps `width`, `height` and `density`, and the window scales the picture |
 | `follow_theme` | the app changes between light and dark together with this computer |
 | `host_notifications` | the notifications of the app come as notifications of this computer |

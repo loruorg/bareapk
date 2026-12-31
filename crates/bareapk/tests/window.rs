@@ -71,13 +71,14 @@ struct Session {
 
 impl Session {
     /// None on a computer without the libraries that a window needs. The program names them.
-    fn start(desk: &dyn Desk, profile: &Path) -> Option<Self> {
+    fn start(desk: &dyn Desk, profile: &Path, title: Option<&str>) -> Option<Self> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bareapk-test-session"));
         desk.aim(&mut command);
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let streams = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
         let Channel { receiver, mut sender } = Channel::new(streams.0, streams.1);
-        let options = SessionOptions { window: true, ..SessionOptions::new(profile, "test.apk", profile) };
+        let mut options = SessionOptions::new(profile, "test.apk", profile);
+        (options.window, options.title) = (true, title.map(str::to_owned));
         sender.send(&FromController::Start { options: Box::new(options), frames: None }, &[]).unwrap();
         let mut out = Self { process: Running(child), sender, receiver, states: Vec::new() };
         let started = out.until(|message| match message {
@@ -161,7 +162,7 @@ fn wait_for_size(session: &mut Session, window: &dyn Window) -> SessionInfo {
 
 fn use_app(desk: &dyn Desk) {
     let profile = tempfile::tempdir().unwrap();
-    let Some(mut session) = Session::start(desk, profile.path()) else { return };
+    let Some(mut session) = Session::start(desk, profile.path(), None) else { return };
     let _witness = Witness(desk);
     let window = wait_for("the window", || desk.window("Test app"));
     let window = &*window;
@@ -231,6 +232,17 @@ fn come_to_the_front(desk: &dyn Desk, session: &mut Session, window: &dyn Window
     session.wait_for_states(if away == Away::Minimized { &[Shown, Minimized, Shown] } else { &[Shown] });
 }
 
+/// The name that a person has given to a copy of an app stays, and has one line.
+fn use_title(desk: &dyn Desk) {
+    let profile = tempfile::tempdir().unwrap();
+    let Some(mut session) = Session::start(desk, profile.path(), Some(" Notes\nof Ada ")) else { return };
+    let _witness = Witness(desk);
+    let window = wait_for("the window with a given title", || desk.window("Notes of Ada"));
+    // The app has told its own name before it answers.
+    wait_for_size(&mut session, &*window);
+    assert!(desk.window("Test app").is_none() && desk.window("Notes of Ada").is_some());
+}
+
 #[test]
 fn an_app_in_a_window() {
     if !KNOWN.contains(&std::env::consts::OS) {
@@ -238,7 +250,10 @@ fn an_app_in_a_window() {
     }
     for desk in bareapk_desk::desks() {
         match desk {
-            Ok(desk) => use_app(&*desk),
+            Ok(desk) => {
+                use_app(&*desk);
+                use_title(&*desk);
+            }
             Err(reason) => skipped("a desk", &reason),
         }
     }
