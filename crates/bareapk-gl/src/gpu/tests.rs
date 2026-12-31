@@ -46,7 +46,7 @@ fn a_wrong_command_costs_no_other_draw_after_the_first_time() {
         {
             let mut work = gpu.work.lock();
             work.part(&gpu);
-            let pass = work.pass(&gpu, &bad_target, None, None).expect("a pass");
+            let pass = work.pass(&gpu, &bad_target, None, None, false).expect("a pass");
             // No card takes this one.
             pass.pass.set_viewport(-1e9, 0.0, 1.0, 1.0, 0.0, 1.0);
             work.part(&gpu);
