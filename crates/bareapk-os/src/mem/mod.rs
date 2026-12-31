@@ -133,9 +133,10 @@ pub(crate) fn is_small(machine: &str) -> bool {
 }
 
 /// Where the addresses of a guest end. Programs for x86-64 know only 47 bits: some keep other data in the rest, and the kernel
-/// refuses a thread register above them. Linux on arm64 gives higher ones.
+/// refuses a thread register above them. Linux on arm64 gives higher ones. The last page stays free, so that the address behind a
+/// mapping is a good one too.
 fn end_of(machine: &str) -> usize {
-    if machine == "x86_64" { usize::try_from(1u64 << 47).unwrap_or(usize::MAX) } else { usize::MAX }
+    if machine == "x86_64" { usize::try_from((1u64 << 47) - GUEST_PAGE as u64).unwrap_or(usize::MAX) } else { usize::MAX }
 }
 
 fn round(len: usize) -> Result<usize> {
