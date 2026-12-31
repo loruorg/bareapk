@@ -14,6 +14,8 @@ use crate::image::{Image, Library};
 const PACKAGES: &str = "packages";
 /// Folder of a package with its files.
 const FILES: &str = "files";
+/// A file of a package that must ask a person for its permissions.
+const ASKS: &str = "asks";
 
 /// If a text can be the name of a package. Only such a name becomes the name of a folder.
 fn is_name(text: &str) -> bool {
@@ -32,8 +34,9 @@ fn failed(what: &str, error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, format!("{what}: {error}"))
 }
 
-/// Moves files into the folder of their package, in the place of those of an older version. Its data stays.
-pub(crate) fn keep(profile: &Path, package: &str, files: &[PathBuf]) -> Result<(), String> {
+/// Moves files into the folder of their package, in the place of those of an older version. Its data stays. With `grant` it
+/// has every permission that a person would be asked for.
+pub(crate) fn keep(profile: &Path, package: &str, files: &[PathBuf], grant: bool) -> Result<(), String> {
     if !is_name(package) {
         return Err(format!("INSTALL_PARSE_FAILED_BAD_PACKAGE_NAME: {package:?} is no name of a package"));
     }
@@ -52,6 +55,14 @@ pub(crate) fn keep(profile: &Path, package: &str, files: &[PathBuf]) -> Result<(
     let done = own.join(FILES);
     if done.exists() {
         std::fs::remove_dir_all(&done).map_err(no_room)?;
+    }
+    let asks = own.join(ASKS);
+    if grant {
+        if asks.exists() {
+            std::fs::remove_file(asks).map_err(no_room)?;
+        }
+    } else {
+        std::fs::write(asks, "").map_err(no_room)?;
     }
     std::fs::rename(&partial, &done).map_err(no_room)
 }
@@ -87,8 +98,8 @@ pub(crate) fn read(
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort_unstable();
     let chosen = Chosen::open(&files, &own, image, config)?;
-    // Tools install their packages with every permission.
-    let app = InstalledApp::install(chosen, &files, &own, image, config, true)?;
+    let grant = !own.join(ASKS).exists();
+    let app = InstalledApp::install(chosen, &files, &own, image, config, grant)?;
     mount(&app, &own, os).map_err(|e| failed("its folders cannot be made", e))?;
     mount_libraries(os, image, &app).map_err(|e| failed("its libraries cannot be shown", e.message()))?;
     Ok(app)

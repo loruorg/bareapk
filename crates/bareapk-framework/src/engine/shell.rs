@@ -312,6 +312,15 @@ impl Device for Runtime {
         });
     }
 
+    /// Only the commands of tests come here. The shell of a person has the device that outlives this process.
+    fn install(&self, files: &[String], _downgrade: bool, grant: bool) -> Result<(), String> {
+        super::device::install_for_tests(self, files, grant)
+    }
+
+    fn uninstall(&self, package: &str) -> Result<(), String> {
+        super::device::uninstall(self, package)
+    }
+
     fn features(&self) -> Vec<String> {
         package::FEATURES.iter().map(|name| (*name).to_owned()).collect()
     }

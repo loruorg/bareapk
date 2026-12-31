@@ -133,16 +133,52 @@ impl App {
         }
         let own = self.runtime();
         let options = &own.session.options;
-        beside::keep(&options.profile, &new.package, &new.files)?;
+        // Tools install their packages with every permission.
+        beside::keep(&options.profile, &new.package, &new.files, true)?;
         if own.session.tests.is_some() || loading::is_loaded(&own.vm, &new.package) {
             return self.restart(&own.session);
         }
-        let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
-        let image = Image::open(&options.image).map_err(fail)?;
-        let config = own.session.device.state().config(image.api);
-        let app = beside::read(&options.profile, &new.package, &image, &config, own.vm.os()).map_err(fail)?;
-        own.session.add_package(app);
+        take_in(&own, &new.package)
+    }
+}
+
+/// Shows a package of the profile to the app that runs.
+fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
+    let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
+    let options = &own.session.options;
+    let image = Image::open(&options.image).map_err(fail)?;
+    let config = own.session.device.state().config(image.api);
+    let app = beside::read(&options.profile, package, &image, &config, own.vm.os()).map_err(fail)?;
+    own.session.add_package(app);
+    Ok(())
+}
+
+/// Installs a package for tests that run in this process. The process goes on, so nothing that runs in it can be replaced.
+pub(super) fn install_for_tests(own: &Runtime, apks: &[String], grant: bool) -> Result<(), String> {
+    let Prepared::Other(new) = prepare(own, apks, false)? else {
+        return Err("INSTALL_FAILED_INTERNAL_ERROR: tests cannot replace the package that they run in".into());
+    };
+    let done = if new.package == crate::system::PACKAGE || loading::is_loaded(&own.vm, &new.package) {
+        Err(format!("INSTALL_FAILED_INTERNAL_ERROR: code of {} runs in this process", new.package))
+    } else {
+        beside::keep(&own.session.options.profile, &new.package, &new.files, grant)
+            .and_then(|()| take_in(own, &new.package))
+    };
+    if let Some(folder) = new.files.first().and_then(|f| f.parent()) {
+        // The package has its own copies now.
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    done
+}
+
+/// Takes a package away that was installed beside the app, with its data. Its code goes on when some of it runs.
+pub(super) fn uninstall(own: &Runtime, package: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("DELETE_FAILED_INTERNAL_ERROR: {e}");
+    own.session.remove_package(package);
+    if beside::remove(&own.session.options.profile, package).map_err(fail)? {
         Ok(())
+    } else {
+        Err("not installed for 0".into())
     }
 }
 
@@ -243,7 +279,7 @@ impl Device for App {
         Device::packages(&self.runtime())
     }
 
-    fn install(&self, apks: &[String], downgrade: bool) -> Result<(), String> {
+    fn install(&self, apks: &[String], downgrade: bool, _grant: bool) -> Result<(), String> {
         match prepare(&self.runtime(), apks, downgrade)? {
             Prepared::Update(update) => self.update(update.files),
             Prepared::Other(other) => {
@@ -259,12 +295,8 @@ impl Device for App {
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
-        let fail = |e: std::io::Error| format!("DELETE_FAILED_INTERNAL_ERROR: {e}");
         let is_loaded = loading::is_loaded(&own.vm, package) || own.session.tests.is_some();
-        own.session.remove_package(package);
-        if !beside::remove(&own.session.options.profile, package).map_err(fail)? {
-            return Err("not installed for 0".into());
-        }
+        uninstall(&own, package)?;
         if is_loaded { self.restart(&own.session) } else { Ok(()) }
     }
 

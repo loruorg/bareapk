@@ -241,7 +241,7 @@ impl Device for Plain {
         Ok(())
     }
 
-    fn install(&self, files: &[String], downgrade: bool) -> Result<(), String> {
+    fn install(&self, files: &[String], downgrade: bool, _grant: bool) -> Result<(), String> {
         let read = |path: &String| {
             let file = self.os.open(path, 0, 0).unwrap();
             let mut data = vec![0; 100];

@@ -243,9 +243,10 @@ pub trait Device: Send + Sync {
     fn clear_data(&self) -> Result<(), String>;
 
     /// Puts another version in the place of the app, which starts again with its data. `files` are paths on the device.
+    /// `grant` gives another package all permissions that a person would be asked for.
     /// An error has the form of the package manager, for example `INSTALL_FAILED_INVALID_APK: the reason`.
-    fn install(&self, files: &[String], downgrade: bool) -> Result<(), String> {
-        let _ = (files, downgrade);
+    fn install(&self, files: &[String], downgrade: bool, grant: bool) -> Result<(), String> {
+        let _ = (files, downgrade, grant);
         Err("INSTALL_FAILED_INTERNAL_ERROR: an app cannot install others here".into())
     }
 
