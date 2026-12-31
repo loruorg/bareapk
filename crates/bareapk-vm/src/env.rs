@@ -60,6 +60,8 @@ pub struct Env {
     is_deep: Cell<bool>,
     /// The thread makes the error for a full heap, and may use the reserve.
     is_full: Cell<bool>,
+    /// The thread belongs to the host and got its `java.lang.Thread` when it came, so it takes leave of its group itself.
+    pub(crate) is_guest: Cell<bool>,
     pub(crate) exception: Cell<Ref>,
     pub(crate) bump: Bump,
     /// The youngest activation of a method.
@@ -106,6 +108,7 @@ impl Env {
             guard: AtomicUsize::new(floor),
             is_deep: Cell::new(false),
             is_full: Cell::new(false),
+            is_guest: Cell::new(false),
             exception: Cell::new(Ref::NULL),
             bump: Bump::default(),
             frame: Cell::new(std::ptr::null_mut()),

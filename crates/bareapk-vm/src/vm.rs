@@ -782,7 +782,6 @@ impl Vm {
         let start = move || {
             if let Ok(env) = vm.attach_java("daemon start", true) {
                 env.ignore(env.call_static::<()>("java/lang/Daemons", "start", "()V", ()));
-                env.end_thread();
             }
         };
         if let Err(e) = std::thread::Builder::new().name("daemon start".into()).spawn(start) {
