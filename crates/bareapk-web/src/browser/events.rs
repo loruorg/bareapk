@@ -27,6 +27,16 @@ const SAME: Duration = Duration::from_millis(300);
 /// How long to wait before the next question in that time.
 const PAUSE: Duration = Duration::from_millis(4);
 
+/// Something for the embedder that waits until the history of the page is known. The first script of a document can call an
+/// object before that, and on a phone the embedder has heard of the document by then.
+pub(super) enum Held {
+    Event(Event),
+    /// A call of a script, with its number.
+    Call(String, ObjectCall),
+    /// For a port.
+    Message(u64, Message),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Cast {
@@ -90,11 +100,28 @@ impl Core {
         if self.is_closed() {
             return;
         }
-        if let Some(held) = &mut self.state.lock().held {
-            held.push_back(event);
-            return;
+        if let Some(event) = self.held_back(Held::Event(event)) {
+            self.tell(event);
         }
-        self.client.event(event);
+    }
+
+    /// Puts something behind that which waits. Gives it back if nothing waits.
+    pub(super) fn held_back(&self, news: Held) -> Option<Held> {
+        match &mut self.state.lock().held {
+            Some(held) => {
+                held.push_back(news);
+                None
+            }
+            None => Some(news),
+        }
+    }
+
+    pub(super) fn tell(&self, news: Held) {
+        match news {
+            Held::Event(event) => self.client.event(event),
+            Held::Call(id, call) => self.make_now(id, call),
+            Held::Message(port, message) => self.client.message(port, message),
+        }
     }
 
     /// Reads the history and reports it before `then`.
@@ -105,6 +132,7 @@ impl Core {
 
     /// Keeps all events back until the history is known.
     fn hold(&self, first: Vec<Event>) {
+        let first = first.into_iter().map(Held::Event);
         self.state.lock().held.get_or_insert_with(VecDeque::new).extend(first);
     }
 
@@ -154,7 +182,7 @@ impl Core {
                     next
                 };
                 match next {
-                    Some(event) if !me.is_closed() => me.client.event(event),
+                    Some(news) if !me.is_closed() => me.tell(news),
                     Some(_) => {}
                     None => return,
                 }

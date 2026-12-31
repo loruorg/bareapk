@@ -254,6 +254,24 @@ fn found_words_have_a_colour() {
     }
 }
 
+/// The first script of a page can call the app at once. The app has heard of the page by then.
+#[test]
+fn a_page_is_there_before_its_first_call() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.page.listen(50, "bridge".into(), vec!["https://own.test".into()]);
+    for _ in 0..20 {
+        let start = s.book.lines.lock().unwrap().len();
+        s.show("<script>bridge.postMessage('first'); early = App.add()</script>");
+        assert_eq!(s.evaluate("early"), "0.5");
+        s.wait("message 50");
+        let lines = s.book.lines.lock().unwrap()[start..].to_vec();
+        let at = |name: &str| lines.iter().position(|l| l.starts_with(name)).expect(name);
+        assert!(at("started") < at("call 7 add") && at("started") < at("message 50"), "{lines:#?}");
+        assert!(at("history") < at("started"), "{lines:#?}");
+    }
+}
+
 /// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
 #[test]
 fn pages_from_memory_start_no_program_either() {

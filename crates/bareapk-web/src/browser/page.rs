@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::calls::Calls;
 use super::cdp::Outcome;
 use super::content;
+use super::events::Held;
 use super::input::Inputs;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
@@ -123,7 +124,7 @@ pub(super) struct State {
     /// The document has finished before they had.
     pub ends_early: bool,
     /// Events that wait for the history, so that the embedder sees both together.
-    pub held: Option<VecDeque<Event>>,
+    pub held: Option<VecDeque<Held>>,
     /// Address and gesture of a window that is about to open.
     pub window: Option<(String, bool)>,
     /// Headers of the last document that is no page, for its download.
