@@ -618,6 +618,8 @@ impl Heap {
                 unsafe { std::ptr::write_bytes(self.space.at(b.high), 0, CHUNK as usize) };
                 b.high += CHUNK;
             }
+            // Large objects can have used a part of it. If that is packed, it must not come back over what is made there now.
+            bareapk_mem::bring_back(self.space.at(b.low) as usize, CHUNK as usize);
             self.space.commit(b.low, CHUNK).ok()?;
             b.clean.extend((0..CHUNK / BLOCK).rev().map(|i| b.low + i * BLOCK));
             for block in &b.clean {
