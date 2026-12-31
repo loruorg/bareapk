@@ -205,7 +205,7 @@ fn complete(row: &mut Row) {
 
 impl Contacts {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
-        Store::open(env, &session.options.profile.join("contacts.db"), schema::TABLES).map(Self)
+        Store::open(env, &session.options.profile.join("contacts.db"), schema::TABLES, &[]).map(Self)
     }
 
     fn unknown(env: &Env, uri: &Uri) -> Thrown {

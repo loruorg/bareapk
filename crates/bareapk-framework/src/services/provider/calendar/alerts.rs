@@ -1,5 +1,6 @@
 //! Reminders: when the time of one comes, its row is in `calendar_alerts` and the apps hear it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bareapk_sql::Value;
@@ -12,6 +13,8 @@ use crate::services::alarm;
 const MINUTE: i64 = 60_000;
 /// How far ahead events are looked at. The next look comes before the end of this time.
 const AHEAD: i64 = 7 * 24 * 60 * MINUTE;
+/// A reminder that is not older than this still comes, when its event is not over. The device can have been off.
+const LATE: i64 = 2 * 60 * MINUTE;
 /// `Reminders.MINUTES_DEFAULT` stands for the choice of the calendar.
 const DEFAULT_MINUTES: i64 = 10;
 /// Four weeks, the longest time before an event that calendars offer.
@@ -34,14 +37,25 @@ impl Calendar {
         if reminders.is_empty() {
             return Ok(Vec::new());
         }
+        let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
+        let sql = "SELECT event_id, begin, alarmTime FROM calendar_alerts WHERE alarmTime > ? AND alarmTime <= ?";
+        let known: HashSet<[i64; 3]> = self
+            .sql(env, sql, &[Value::Int(after), Value::Int(until)])?
+            .iter()
+            .map(|row| [row[0].to_int(), row[1].to_int(), row[2].to_int()])
+            .collect();
         let mut out = Vec::new();
-        for (event, begin) in self.occurrences(env, after, until + MOST_MINUTES * MINUTE)? {
+        for (event, begin) in self.occurrences(env, (after, until + MOST_MINUTES * MINUTE), true)? {
             for reminder in reminders.iter().filter(|r| r[0].to_int() == event.id) {
                 let given = Some(reminder[1].to_int()).filter(|m| (0..=MOST_MINUTES).contains(m));
                 let minutes = given.unwrap_or(DEFAULT_MINUTES);
                 let time = begin - minutes * MINUTE;
-                if time > after && time <= until {
-                    out.push(Alert { event: event.id, begin, end: begin + event.length(), minutes, time });
+                let end = begin + event.length();
+                // One whose time has come now belongs to an event that can be over at once.
+                let is_open = end >= now || now - time < 5 * MINUTE;
+                let is_open = is_open && !known.contains(&[event.id, begin, time]);
+                if time > after && time <= until && is_open {
+                    out.push(Alert { event: event.id, begin, end, minutes, time });
                 }
             }
         }
@@ -52,7 +66,7 @@ impl Calendar {
     /// Waits for the next reminder. A change of the calendar begins a new wait.
     pub(in super::super) fn wait_for_reminder(self: &Arc<Self>, env: &Env) -> Result<(), Thrown> {
         let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
-        self.wait_from(env, now)
+        self.wait_from(env, now - LATE)
     }
 
     fn wait_from(self: &Arc<Self>, env: &Env, from: i64) -> Result<(), Thrown> {

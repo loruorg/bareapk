@@ -158,9 +158,17 @@ fn is_plain(name: &str) -> bool {
 pub(super) struct Store(Mutex<Connection>);
 
 impl Store {
-    pub fn open(env: &Env, file: &Path, tables: &str) -> Result<Self, Thrown> {
+    /// Opens a file and makes the tables that it lacks. `upgrades` has the statements that lead an older file to each layout.
+    /// They run for a new file too. The file keeps the number of its layout as `user_version`.
+    pub fn open(env: &Env, file: &Path, tables: &str, upgrades: &[(i64, &str)]) -> Result<Self, Thrown> {
         let opened = env.blocking(|| {
             let mut base = Connection::open(&file.to_string_lossy())?;
+            let layout = base.query("PRAGMA user_version", &[])?[0][0].to_int();
+            let newer: Vec<_> = upgrades.iter().filter(|(to, _)| *to > layout).collect();
+            for (to, change) in newer {
+                base.execute(change)?;
+                base.execute(&format!("PRAGMA user_version = {to}"))?;
+            }
             base.execute(tables)?;
             Ok(base)
         });
