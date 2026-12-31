@@ -40,14 +40,8 @@ pub fn with_signal_stack<R>(f: impl FnOnce() -> R) -> R {
     // SAFETY: plain calls with structures on this stack. The system no longer uses the mapping when it is given back.
     unsafe {
         let access = libc::PROT_READ | libc::PROT_WRITE;
-        let place = libc::mmap(
-            std::ptr::null_mut(),
-            SIZE,
-            access,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
+        let place =
+            libc::mmap(std::ptr::null_mut(), SIZE, access, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
         if place == libc::MAP_FAILED {
             return f();
         }
