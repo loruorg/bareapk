@@ -207,19 +207,17 @@ impl FontFamily {
 
     /// The nearest style that a font of this family has. Opens no file.
     pub fn closest_style(&self, style: FontStyle) -> Option<FontStyle> {
-        self.fonts.iter().map(|f| f.style).min_by_key(|own| own.distance(style))
+        self.closest_entry(style).map(|entry| entry.style)
+    }
+
+    /// The font whose style is nearest, which stays closed.
+    pub fn closest_entry(&self, style: FontStyle) -> Option<&Arc<FontEntry>> {
+        self.fonts.iter().min_by_key(|own| own.style.distance(style))
     }
 
     /// The font whose style is nearest.
     pub fn closest(&self, style: FontStyle) -> Option<Chosen> {
-        let mut best: Option<(&FontEntry, u32)> = None;
-        for f in &self.fonts {
-            let d = f.style.distance(style);
-            if best.is_none_or(|b| d < b.1) {
-                best = Some((f, d));
-            }
-        }
-        let (entry, _) = best?;
+        let entry = self.closest_entry(style)?;
         let has = entry.style;
         Some(Chosen {
             face: entry.face()?.clone(),
@@ -230,14 +228,7 @@ impl FontFamily {
 
     /// The font whose characters stand for those of the family.
     fn sample(&self) -> Option<&Arc<Face>> {
-        let mut best: Option<(&FontEntry, u32)> = None;
-        for f in &self.fonts {
-            let d = f.style.distance(FontStyle::default());
-            if best.is_none_or(|b| d < b.1) {
-                best = Some((f, d));
-            }
-        }
-        best?.0.plain()
+        self.closest_entry(FontStyle::default())?.plain()
     }
 
     pub fn covers(&self, c: u32) -> bool {

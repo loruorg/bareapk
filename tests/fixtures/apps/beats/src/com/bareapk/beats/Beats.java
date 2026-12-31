@@ -10,14 +10,19 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
 import android.view.Choreographer;
+import android.view.Gravity;
 import android.view.View;
+import android.widget.PopupWindow;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
-/** Never stands still, with each kind of clock that apps use. Each one logs its beats, so a clock that stops is seen. */
+/**
+ * Never stands still, with each kind of clock that apps use. Each one logs its beats, so a clock that stops is seen. It also has a small
+ * red window, which goes to another place after a tap beside it.
+ */
 public class Beats extends Activity {
     private static final int PAUSE = 50;
 
@@ -65,7 +70,13 @@ public class Beats extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        setContentView(new Mover(this));
+        Mover mover = new Mover(this);
+        setContentView(mover);
+        View red = new View(this);
+        red.setBackgroundColor(Color.RED);
+        PopupWindow small = new PopupWindow(red, 200, 200);
+        mover.post(() -> small.showAtLocation(mover, Gravity.TOP | Gravity.LEFT, 100, 400));
+        mover.setOnClickListener(view -> small.update(400, 900, -1, -1));
         Choreographer clock = Choreographer.getInstance();
         clock.postFrameCallback(new Choreographer.FrameCallback() {
             @Override

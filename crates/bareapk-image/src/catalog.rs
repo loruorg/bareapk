@@ -8,6 +8,7 @@ use crate::{Error, Result};
 
 /// Folder of the packages. The list lies in it.
 pub(crate) const BASE: &str = "https://dl.google.com/android/repository/sys-img/android/";
+#[cfg(not(target_arch = "wasm32"))]
 const LIST: &str = "sys-img2-3.xml";
 const WHAT: &str = "package list";
 
@@ -23,6 +24,8 @@ pub struct License {
 /// Proof that the user accepted a licence text.
 #[derive(Clone, Debug)]
 pub struct Accepted {
+    /// Only the download compares it, and there is none in a browser.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) digest: String,
 }
 

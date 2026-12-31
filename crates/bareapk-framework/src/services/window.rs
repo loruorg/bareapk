@@ -76,6 +76,8 @@ struct Window {
     style: Style,
     /// On the screen.
     frame: Frame,
+    /// The size of its views, which counts when its parameters say none.
+    measured: (i32, i32),
     visible: bool,
     focused: bool,
     /// Token of the activity that it belongs to.
@@ -220,20 +222,23 @@ fn below_system(list: &[(i32, bool)]) -> usize {
     list.iter().position(|(kind, _)| *kind >= FIRST_SYSTEM).unwrap_or(list.len())
 }
 
-/// Gives a layer the place of its window. A window with a shadow has more pixels on each side, which it names in its
-/// parameters. True when the size is another one.
-fn place(
-    env: &Env,
-    layer: &Layer,
-    (left, top, right, bottom): (i32, i32, i32, i32),
-    params: Ref,
-) -> Result<bool, Thrown> {
+/// The corner of the pixels of a window, and their size.
+type Pixels = ((f32, f32), (i32, i32));
+
+/// A window with a shadow has more pixels on each side, which it names in its parameters.
+fn pixels_of(env: &Env, (left, top, right, bottom): Frame, params: Ref) -> Result<Pixels, Thrown> {
     let room: Ref = env.field(params, "surfaceInsets")?;
     let side = |name: &str| env.field::<i32>(room, name);
     let (left, top) = (left - side("left")?, top - side("top")?);
     let size = (right + side("right")? - left, bottom + side("bottom")? - top);
+    Ok(((left as f32, top as f32), size))
+}
+
+/// Gives a layer the place of its window. True when the size is another one.
+fn place(env: &Env, layer: &Layer, frame: Frame, params: Ref) -> Result<bool, Thrown> {
+    let (corner, size) = pixels_of(env, frame, params)?;
     let mut state = layer.state.lock();
-    (state.x, state.y) = (left as f32, top as f32);
+    (state.x, state.y) = corner;
     let changed = (state.width, state.height) != size;
     (state.width, state.height) = size;
     Ok(changed)
@@ -291,6 +296,7 @@ impl Windows {
             kind: env.field(params, "type")?,
             style: Style::read(env, params)?,
             frame: (0, 0, width, height),
+            measured: (width, height),
             visible: false,
             focused: false,
             owner: Arc::new(env.global(token)),
@@ -347,6 +353,9 @@ impl Windows {
                 w.params = Arc::new(env.global(params));
             }
             w.visible = visible;
+            if visible {
+                w.measured = (width, height);
+            }
             let first = visible && !w.has_surface;
             w.has_surface = visible;
             w.is_drawn &= visible && !first;
@@ -458,11 +467,11 @@ impl Windows {
             let fits = |w: &&Window| which(w.token.get(env));
             let copy = |w: &Window| {
                 let object = Arc::new(env.global(w.object.get(env)));
-                (object, w.token.get(env), w.params.clone(), w.layer.clone(), w.requested_types)
+                (object, w.token.get(env), w.params.clone(), w.layer.clone(), w.requested_types, w.measured)
             };
             list.iter().filter(fits).map(copy).collect()
         };
-        for (window, token, params, layer, types) in all {
+        for (window, token, params, layer, types, measured) in all {
             if self.is_held(env, token) {
                 continue;
             }
@@ -470,7 +479,7 @@ impl Windows {
             let insets = env.new_object("android/view/InsetsState", "()V", ())?;
             fill_insets(env, &state, types, insets)?;
             let frames = env.new_object("android/window/ClientWindowFrames", "()V", ())?;
-            let frame = compute_frames(env, &state, params.get(env), insets, state.size(), types, frames)?;
+            let frame = compute_frames(env, &state, params.get(env), insets, measured, types, frames)?;
             place(env, &layer, frame, params.get(env))?;
             self.with(env, window, |w| w.frame = frame);
             let config = self.report_config(env, window)?;
@@ -484,14 +493,48 @@ impl Windows {
         Ok(())
     }
 
-    /// The window has computed its place by itself, and only tells about its new look.
-    fn relayout_later(&self, env: &Env, window: Ref, params: Ref, visibility: i32) -> Result<(), Thrown> {
+    /// The window has another look or another place, but not another size and place at once. It has computed its place by itself,
+    /// and does not wait for this.
+    fn relayout_later(
+        &self,
+        env: &Env,
+        window: Ref,
+        params: Ref,
+        measured: (i32, i32),
+        visibility: i32,
+    ) -> Result<(), Thrown> {
         let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
-        self.with(env, window, |w| {
+        let visible = visibility == VISIBLE;
+        let known = self.with(env, window, |w| {
             w.style = style.unwrap_or(w.style);
-            w.visible = visibility == VISIBLE;
+            if !params.is_null() {
+                w.params = Arc::new(env.global(params));
+            }
+            w.visible = visible;
+            if visible {
+                w.measured = measured;
+            }
+            (w.layer.clone(), w.requested_types, w.params.clone())
         });
+        let mut has_moved = false;
+        if let Some((layer, types, params)) = known.filter(|_| visible) {
+            let (state, params) = (self.session.device.state(), params.get(env));
+            let insets = env.new_object("android/view/InsetsState", "()V", ())?;
+            fill_insets(env, &state, types, insets)?;
+            let frames = env.new_object("android/window/ClientWindowFrames", "()V", ())?;
+            let frame = compute_frames(env, &state, params, insets, measured, types, frames)?;
+            self.with(env, window, |w| w.frame = frame);
+            let (corner, _) = pixels_of(env, frame, params)?;
+            screen::of(env.vm()).together(|| {
+                let mut state = layer.state.lock();
+                has_moved = (state.x, state.y) != corner;
+                (state.x, state.y) = corner;
+            });
+        }
         self.changed(env);
+        if has_moved {
+            screen::of(env.vm()).show(&self.session);
+        }
         Ok(())
     }
 
@@ -741,8 +784,8 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             )
             .method(
                 "relayoutAsync",
-                |w: &W, env: &Env, window: Ref, params: Ref, _: i32, _: i32, visibility: i32| {
-                    w.relayout_later(env, window, params, visibility)
+                |w: &W, env: &Env, window: Ref, params: Ref, width: i32, height: i32, visibility: i32| {
+                    w.relayout_later(env, window, params, (width, height), visibility)
                 },
             )
             .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))

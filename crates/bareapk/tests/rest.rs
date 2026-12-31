@@ -6,8 +6,8 @@ mod common;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bareapk::{App, LogLevel, MemoryPart};
-use common::{Session, begin, start, until};
+use bareapk::{App, LogLevel, MemoryPart, MemoryReport};
+use common::{PATIENCE, Session, begin, start, until};
 
 /// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
 /// without a start image. With one, an app has about half of the first.
@@ -24,22 +24,33 @@ fn wait_for_rest(app: &App) {
     std::thread::sleep(WORK);
 }
 
-#[test]
-fn a_still_app_is_small() {
-    let Some(Session { app, _folder }) = start("hello", "id=open") else { return };
-    until("the runtime sleeps", || app.memory().unwrap().asleep);
-    std::thread::sleep(WORK);
-    let report = app.memory().unwrap();
+/// What is over its limit.
+fn too_much(report: &MemoryReport) -> Vec<String> {
     let mut over = Vec::new();
     for (name, limit, of) in LIMITS {
         let megabytes = report.parts.iter().map(of).sum::<u64>() as f64 / f64::from(1 << 20);
-        eprintln!("{megabytes:.1} MB {name}");
         if megabytes > limit {
             over.push(format!("{megabytes:.1} MB {name}, and {limit} are allowed"));
         }
     }
-    let largest: Vec<_> = report.parts.iter().take(12).collect();
-    assert!(over.is_empty(), "{over:?}: {largest:#?}");
+    over
+}
+
+#[test]
+fn a_still_app_is_small() {
+    let Some(Session { app, _folder }) = start("hello", "id=open") else { return };
+    let clock = Instant::now();
+    loop {
+        // It sleeps first, and then the pages of files go. On a busy computer there is time between the two.
+        let report = app.memory().unwrap();
+        let over = too_much(&report);
+        if report.asleep && over.is_empty() {
+            return;
+        }
+        let largest: Vec<_> = report.parts.iter().take(12).collect();
+        assert!(clock.elapsed() < PATIENCE, "asleep: {}, {over:?}: {largest:#?}", report.asleep);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
