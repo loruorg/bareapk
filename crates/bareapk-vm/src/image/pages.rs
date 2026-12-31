@@ -128,9 +128,14 @@ impl List {
 
     /// Brings the pages that lie in these parts of the range.
     pub fn bring(&self, space: &Space, areas: &[Area]) {
-        for run in areas.iter().flat_map(|area| within(&self.of_range, pages_of(area))) {
-            // SAFETY: the areas are mapped as long as `space` lives.
-            unsafe { bring(space.at(0), run) }
+        // A read brings the pages around along. To copy one of them afterwards would interrupt each thread of the process, so
+        // the pages that the session writes to come first.
+        for is_own in [true, false] {
+            let runs = areas.iter().flat_map(|area| within(&self.of_range, pages_of(area)));
+            for run in runs.filter(|run| run.is_own == is_own) {
+                // SAFETY: the areas are mapped as long as `space` lives.
+                unsafe { bring(space.at(0), run) }
+            }
         }
     }
 }

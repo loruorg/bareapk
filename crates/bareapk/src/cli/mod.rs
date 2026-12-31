@@ -226,7 +226,8 @@ pub fn run() -> Result<ExitCode> {
     if let Some(image) = cli.image {
         runtime = runtime.with_image(image);
     }
-    if let Some(program) = cli.session_program {
+    // The sessions run in this program, whatever its name is.
+    if let Some(program) = cli.session_program.or_else(|| std::env::current_exe().ok()) {
         runtime = runtime.with_program(program);
     }
     match cli.command {
