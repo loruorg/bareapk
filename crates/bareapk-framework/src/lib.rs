@@ -17,6 +17,7 @@ mod linker;
 mod made;
 mod mix;
 mod natives;
+mod permission;
 mod quiet;
 mod raw;
 mod screen;

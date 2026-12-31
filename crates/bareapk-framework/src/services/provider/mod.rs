@@ -124,6 +124,8 @@ pub(crate) struct Query {
     pub order: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// `MediaStore.MATCH_*` for files that are pending, in the trash, and favourites.
+    pub matches: [i64; 3],
 }
 
 fn texts(env: &Env, array: Ref) -> Result<Option<Vec<String>>, Thrown> {
@@ -169,6 +171,9 @@ impl Query {
             out.order = Some(columns.iter().map(|c| format!("{c}{end}")).collect::<Vec<_>>().join(", "));
         }
         (out.limit, out.offset) = (number("limit")?, number("offset")?);
+        for (to, name) in out.matches.iter_mut().zip(["match-pending", "match-trashed", "match-favorite"]) {
+            *to = number(name)?.unwrap_or(0);
+        }
         Ok(out)
     }
 }

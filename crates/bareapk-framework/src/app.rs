@@ -17,6 +17,7 @@ use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
 use crate::made::Made;
+use crate::permission;
 use crate::services::package::Filters;
 
 /// An APK of the app: its name on the device and its file on the host.
@@ -225,7 +226,8 @@ impl InstalledApp {
         };
         let libraries = libraries(&manifest, image)?;
         let granted = manifest.permissions.iter().map(|p| p.name.clone());
-        let mut granted: BTreeSet<String> = granted.filter(|name| grant_all || !is_dangerous(name)).collect();
+        let mut granted: BTreeSet<String> =
+            granted.filter(|name| permission::is_given(name, grant_all)).collect();
         let decisions = Decisions::read(profile);
         for (name, decision) in &decisions.answers {
             if decision.granted {
@@ -487,55 +489,4 @@ fn libraries(manifest: &Manifest, image: &Image) -> Result<Vec<Library>, Failure
     }
     out.reverse();
     Ok(out)
-}
-
-/// Permissions that a user must grant while the app runs.
-pub(crate) fn is_dangerous(name: &str) -> bool {
-    const NAMES: [&str; 41] = [
-        "ACCEPT_HANDOVER",
-        "ACCESS_BACKGROUND_LOCATION",
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_MEDIA_LOCATION",
-        "ACTIVITY_RECOGNITION",
-        "ANSWER_PHONE_CALLS",
-        "BLUETOOTH_ADVERTISE",
-        "BLUETOOTH_CONNECT",
-        "BLUETOOTH_SCAN",
-        "BODY_SENSORS",
-        "BODY_SENSORS_BACKGROUND",
-        "CALL_PHONE",
-        "CAMERA",
-        "GET_ACCOUNTS",
-        "NEARBY_WIFI_DEVICES",
-        "POST_NOTIFICATIONS",
-        "PROCESS_OUTGOING_CALLS",
-        "READ_CALENDAR",
-        "READ_CALL_LOG",
-        "READ_CONTACTS",
-        "READ_EXTERNAL_STORAGE",
-        "READ_MEDIA_AUDIO",
-        "READ_MEDIA_IMAGES",
-        "READ_MEDIA_VIDEO",
-        "READ_MEDIA_VISUAL_USER_SELECTED",
-        "READ_PHONE_NUMBERS",
-        "READ_PHONE_STATE",
-        "READ_SMS",
-        "RECEIVE_MMS",
-        "RECEIVE_SMS",
-        "RECEIVE_WAP_PUSH",
-        "RECORD_AUDIO",
-        "SEND_SMS",
-        "USE_SIP",
-        "UWB_RANGING",
-        "WRITE_CALENDAR",
-        "WRITE_CALL_LOG",
-        "WRITE_CONTACTS",
-        "WRITE_EXTERNAL_STORAGE",
-        "ADD_VOICEMAIL",
-    ];
-    let short = name
-        .strip_prefix("android.permission.")
-        .or_else(|| name.strip_prefix("com.android.voicemail.permission."));
-    short.is_some_and(|n| NAMES.contains(&n))
 }

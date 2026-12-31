@@ -247,7 +247,13 @@ fn times_and_hard_links() {
     assert_eq!(s.stat(&l).unwrap().ino, stat.ino);
     assert_eq!(s.stat(&l).unwrap().nlink, 2);
     assert_eq!(s.link(&f, &l), Err(Errno::EEXIST));
-    assert!(s.statfs(&f).unwrap().blocks > 0);
+    let disk = s.statfs(&f).unwrap().blocks;
+    assert!(disk > 0);
+    // Apps ask these folders how much room there is.
+    for folder in ["/data", "/data/local"] {
+        assert_eq!(s.statfs(folder).map(|s| s.blocks), Ok(disk), "{folder}");
+    }
+    assert!(s.statfs("/").unwrap().blocks > 0);
 }
 
 #[test]

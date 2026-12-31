@@ -211,6 +211,7 @@ impl Engine for TestApp {
             | Request::Focus { .. }
             | Request::Visible { .. }
             | Request::Scroll { .. }
+            | Request::CapturedMouse { .. }
             | Request::Rotate { .. }
             | Request::SetTheme { .. } => Reply::Done,
             Request::Stop => {

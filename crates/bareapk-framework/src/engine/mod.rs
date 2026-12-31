@@ -1,6 +1,7 @@
 //! Answers the requests of a controller.
 
 pub(crate) mod again;
+mod captured;
 mod device;
 mod editor;
 mod host;
@@ -181,7 +182,10 @@ impl Runtime {
         let _ = told.recv_timeout(FAREWELL);
     }
 
-    fn change_device(&self, change: impl FnOnce(&mut State) + Send + 'static) -> Result<Reply, Failure> {
+    pub(super) fn change_device(
+        &self,
+        change: impl FnOnce(&mut State) + Send + 'static,
+    ) -> Result<Reply, Failure> {
         self.on_main(move |env| activity::stack(env).change_device(env, change))?;
         Ok(Reply::Done)
     }
@@ -411,6 +415,10 @@ impl Engine for Runtime {
             }
             Request::Scroll { x, y, dx, dy } => {
                 self.scroll((x, y), (dx, dy))?;
+                Reply::Done
+            }
+            Request::CapturedMouse { dx, dy, buttons, scroll } => {
+                self.captured_mouse((dx, dy), buttons, scroll)?;
                 Reply::Done
             }
             Request::Key { action, code, meta } => {
