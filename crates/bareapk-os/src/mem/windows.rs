@@ -134,7 +134,8 @@ fn is_for_views(at: usize) -> bool {
 }
 
 impl Host {
-    pub fn new() -> Host {
+    /// Windows gives no address that a guest does not know.
+    pub fn new(_end: usize) -> Host {
         Host { blocks: BTreeMap::new(), native_code: false }
     }
 
