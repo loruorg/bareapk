@@ -457,7 +457,7 @@ fn unpack(parts: &[Part], abi: &str, all: bool, made: &Path) -> Result<Option<Pa
         return Ok(Some(done));
     }
     // Only a complete folder gets the name that the next start looks for.
-    let partial = folder.join(format!("{PARTIAL}{}", std::process::id()));
+    let partial = folder.join(format!("{PARTIAL}{}", bareapk_mem::process_id()));
     remove_others(&folder, &format!("{abi}-"), &done);
     std::fs::create_dir_all(&partial).map_err(&fail)?;
     for (archive, library) in wanted {
@@ -513,7 +513,7 @@ fn place(parts: &[Part], files: &[PathBuf], made: &Path, dir: &str) -> Result<Ve
                 if !is_there() {
                     std::fs::create_dir_all(&folder).map_err(&fail)?;
                     // Another session can have a file with the right name open, or write it now.
-                    let own = folder.join(format!("{name}.{}.new", std::process::id()));
+                    let own = folder.join(format!("{name}.{}.new", bareapk_mem::process_id()));
                     std::fs::write(&own, part.archive.data()).map_err(&fail)?;
                     let named = patiently(|| {
                         std::fs::rename(&own, &file).or_else(|e| if is_there() { Ok(()) } else { Err(e) })
