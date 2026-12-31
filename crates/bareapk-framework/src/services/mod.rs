@@ -24,6 +24,7 @@ mod fixed;
 mod grants;
 mod inject;
 mod input;
+pub(crate) mod idle;
 pub(crate) mod input_method;
 mod jobs;
 mod keystore;

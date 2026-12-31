@@ -84,14 +84,14 @@ pub(super) fn device_config(env: &mut Env, arguments: &[String]) -> Done {
     Ok(0)
 }
 
-/// `cmd role add-role-holder ROLE PACKAGE`, `get-role-holders ROLE` and others.
-pub(super) fn role(env: &mut Env, arguments: &[String]) -> Done {
+/// Commands that a service knows itself, such as `cmd role get-role-holders ROLE` and `cmd deviceidle force-idle`.
+pub(super) fn of_service(env: &mut Env, service: &str, arguments: &[String]) -> Done {
     let mut words = arguments.to_vec();
     // The device has one user.
     if let Some(at) = words.iter().position(|word| word == "--user") {
         words.drain(at..(at + 2).min(words.len()));
     }
-    match env.device.role(&words) {
+    match env.device.command(service, &words) {
         Ok(text) => env.print(text).map(|()| 0),
         Err(why) => env.fail(255, format!("Error: {}", why.lines().next().unwrap_or_default())),
     }

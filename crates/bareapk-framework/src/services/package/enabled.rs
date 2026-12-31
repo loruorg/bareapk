@@ -7,6 +7,9 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::{Packages, component_name, platform};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::services::activity::broadcasts;
+use crate::services::provider::Uri;
+use crate::services::widgets;
 
 const PERMISSION: &str = "android.permission.CHANGE_COMPONENT_ENABLED_STATE";
 /// `PackageManager.DONT_KILL_APP`.
@@ -44,8 +47,16 @@ impl Packages {
             let text = format!("Component class {class} does not exist in {package}");
             return Err(env.throw_argument(&text));
         }
-        app.set_switch(class, state);
-        Ok(())
+        let old = app.switch(&class);
+        app.set_switch(class.clone(), state);
+        if old == state {
+            return Ok(());
+        }
+        if package == self.session.app.package() {
+            let is_on = app.manifest.components().any(|c| c.name == class && app.is_enabled(c));
+            widgets::switched(env, &class, is_on)?;
+        }
+        changed(env, &package, &class)
     }
 
     pub(super) fn whole_enabled(&self, env: &Env, package: String) -> Result<i32, Thrown> {
@@ -57,8 +68,10 @@ impl Packages {
     }
 
     pub(super) fn set_whole_enabled(&self, env: &Env, package: String, state: i32) -> Result<(), Thrown> {
-        self.switchable(env, &package)?.set_switch(WHOLE.to_owned(), state);
-        Ok(())
+        let app = self.switchable(env, &package)?;
+        let old = app.switch(WHOLE);
+        app.set_switch(WHOLE.to_owned(), state);
+        if old == state { Ok(()) } else { changed(env, &package, &package) }
     }
 
     /// Switches several at once, or none of them when the list contradicts itself.
@@ -81,6 +94,24 @@ impl Packages {
             self.set_enabled(env, named(env, one)?, env.call(one, "getEnabledState", "()I", ())?)
         })
     }
+}
+
+/// Tells others, such as home screens, that a part of a package was switched. The whole package has its own name as `part`.
+fn changed(env: &Env, package: &str, part: &str) -> Result<(), Thrown> {
+    if !broadcasts::exist(env.vm()) {
+        return Ok(());
+    }
+    broadcasts::broadcasts(env).send_system(env, "android.intent.action.PACKAGE_CHANGED", |intent| {
+        let types = "(Landroid/net/Uri;)Landroid/content/Intent;";
+        env.call::<Ref>(intent, "setData", types, (Uri::object(env, &format!("package:{package}"))?,))?;
+        let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+        let one = (env.new_string("android.intent.extra.changed_component_name")?, env.new_string(part)?);
+        env.call::<Ref>(intent, "putExtra", types, one)?;
+        let types = "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;";
+        let key = env.new_string("android.intent.extra.changed_component_name_list")?;
+        env.call::<Ref>(intent, "putExtra", types, (key, env.new_string_array(&[part])?))?;
+        broadcasts::put_int(env, intent, "android.intent.extra.UID", env.vm().os().getuid() as i32)
+    })
 }
 
 /// The `ComponentName` of a `ComponentEnabledSetting`.

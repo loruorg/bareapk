@@ -20,7 +20,7 @@ use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{input_method, package};
+use crate::services::{alarm, idle, input_method, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -339,9 +339,15 @@ impl Device for Runtime {
         done.map_err(|e| e.message)
     }
 
-    fn role(&self, words: &[String]) -> Result<String, String> {
-        let words = words.to_vec();
-        self.on_main(move |env| roles(env).command(env, &words)).map_err(|e| e.message)
+    fn command(&self, service: &str, words: &[String]) -> Result<String, String> {
+        let (service, words) = (service.to_owned(), words.to_vec());
+        let run = move |env: &Env| match &*service {
+            "role" => roles(env).command(env, &words),
+            "alarm" => Ok(alarm::command(env, &words)),
+            "deviceidle" => idle::command(env, &words),
+            _ => Ok(String::new()),
+        };
+        self.on_main(run).map_err(|e| e.message)
     }
 
     fn reset_app_ops(&self, package: Option<&str>) {

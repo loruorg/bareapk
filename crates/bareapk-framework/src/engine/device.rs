@@ -289,8 +289,8 @@ impl Device for App {
         Device::app_op(&self.runtime(), package, op, mode)
     }
 
-    fn role(&self, words: &[String]) -> Result<String, String> {
-        Device::role(&self.runtime(), words)
+    fn command(&self, service: &str, words: &[String]) -> Result<String, String> {
+        Device::command(&self.runtime(), service, words)
     }
 
     fn reset_app_ops(&self, package: Option<&str>) {

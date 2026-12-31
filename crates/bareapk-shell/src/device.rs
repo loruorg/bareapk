@@ -187,8 +187,8 @@ pub trait Device: Send + Sync {
         Ok(String::new())
     }
 
-    /// `cmd role` with these words. Gives the text for the terminal.
-    fn role(&self, _words: &[String]) -> Result<String, String> {
+    /// `cmd SERVICE` with these words, for services that know their own commands. Gives the text for the terminal.
+    fn command(&self, _service: &str, _words: &[String]) -> Result<String, String> {
         Ok(String::new())
     }
 

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
@@ -23,6 +24,7 @@ pub(crate) struct Settings {
     /// What differs from the values of a new device, for the next session.
     changes: Mutex<Changes>,
     file: PathBuf,
+    config_version: AtomicU32,
 }
 
 /// Values by `table/name`. None stands for one that was removed.
@@ -49,6 +51,7 @@ impl Settings {
             std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
         let out = Self {
             file,
+            config_version: AtomicU32::new(1),
             changes: Mutex::default(),
             tables: [
                 table(&[
@@ -124,8 +127,16 @@ impl Settings {
         table.lock().get(name).cloned()
     }
 
+    /// Counts the changes of `DeviceConfig`.
+    pub fn config_version(&self) -> u32 {
+        self.config_version.load(Ordering::Relaxed)
+    }
+
     pub fn set(&self, table: &str, name: &str, value: Option<&str>) {
         self.put(table, name, value);
+        if table == CONFIG {
+            self.config_version.fetch_add(1, Ordering::Relaxed);
+        }
         let mut changes = self.changes.lock();
         changes.insert(format!("{table}/{name}"), value.map(str::to_owned));
         // A profile that cannot be written loses this only at its next start.

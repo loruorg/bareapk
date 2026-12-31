@@ -8,6 +8,7 @@ use super::Context;
 use super::activity::sleep;
 use super::awake::Locks;
 use super::enabled::Enabled;
+use super::idle::is_idle;
 use crate::session::Session;
 
 fn is_on(_: &Locks, env: &Env) -> bool {
@@ -26,7 +27,7 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isDisplayInteractive", is_on)
         .method("isPowerSaveMode", |_: &Locks, _: &Env| false)
         .method("getPowerSaveState", saver)
-        .method("isDeviceIdleMode", |_: &Locks, _: &Env| false)
+        .method("isDeviceIdleMode", |_: &Locks, env: &Env| is_idle(env.vm()))
         .method("isLightDeviceIdleMode", |_: &Locks, _: &Env| false)
         .method("isWakeLockLevelSupported", |_: &Locks, _: &Env| true)
         .method("acquireWakeLock", Locks::acquire)

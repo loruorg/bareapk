@@ -481,6 +481,33 @@ fn again(widgets: Arc<Widgets>, env: &Env, class: String, period: i64) {
     });
 }
 
+/// The app has switched one of its receivers on or off. Home screens hear it when it is a provider of widgets, and lose the
+/// widgets of one that is off.
+pub(crate) fn switched(env: &Env, class: &str, is_on: bool) -> Result<(), Thrown> {
+    if !exist(env.vm()) {
+        return Ok(());
+    }
+    let widgets = widgets(env);
+    if widgets.component(class).is_none() {
+        return Ok(());
+    }
+    let lost = if is_on { Vec::new() } else { widgets.ids_of(class) };
+    for id in lost {
+        let host = widgets.host_of(id);
+        {
+            let mut state = widgets.state.lock();
+            state.saved.widgets.retain(|w| w.id != id);
+            state.looks.retain(|l| l.id != id);
+            widgets.save(&state);
+        }
+        if let Some(host) = host {
+            env.call::<()>(host.get(env), "appWidgetRemoved", "(I)V", (id,))?;
+        }
+    }
+    let hosts: Vec<_> = widgets.state.lock().hosts.iter().map(|(_, host)| host.clone()).collect();
+    hosts.iter().try_for_each(|host| env.call::<()>(host.get(env), "providersChanged", "()V", ()))
+}
+
 /// If the app has something to put on a home screen.
 pub(crate) fn exist(vm: &Vm) -> bool {
     let has = |s: Arc<Session>| s.app.manifest.receivers.iter().any(is_provider);

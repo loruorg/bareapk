@@ -169,6 +169,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         }
         "notification" => notifications(env),
         "user" => USERS.to_owned(),
+        "deviceidle" if !words.is_empty() => return super::settings::of_service(env, name, rest),
         "deviceidle" => "  mState=ACTIVE\n  mLightState=ACTIVE\n".to_owned(),
         _ => String::new(),
     };
