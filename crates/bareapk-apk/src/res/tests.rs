@@ -253,3 +253,25 @@ fn framework_resources() {
     assert!(accent.value.is_int(), "{accent:?}");
     assert!(assets.locales(false, true).len() > 80);
 }
+
+#[test]
+fn a_platform_can_have_files_beside_its_apk() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/res/fixtures/app-plain.zip");
+    let folder = std::env::temp_dir().join(format!("bareapk-beside-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("a.apk.parts/res/raw")).unwrap();
+    std::fs::copy(source, folder.join("a.apk")).unwrap();
+    std::fs::write(folder.join("a.apk.parts/res/raw/late.txt"), "late").unwrap();
+    let open = |system| {
+        let usage = Usage { system, ..Usage::default() };
+        ApkAssets::open(folder.join("a.apk"), None, usage).unwrap()
+    };
+    let (platform, app) = (open(true), open(false));
+    let late = platform.open_file("res/raw/late.txt").unwrap();
+    assert_eq!((&late.data[..], late.mapped_at), (&b"late"[..], None));
+    assert!(platform.open_file("AndroidManifest.xml").is_ok());
+    for name in ["res/raw/other.txt", "../a.apk", "res/raw"] {
+        assert!(platform.open_file(name).is_err(), "{name}");
+    }
+    assert!(app.open_file("res/raw/late.txt").is_err(), "only the platform has such a folder");
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -15,7 +15,7 @@ const ARCHIVE: &str = "core-sources.tar.gz";
 /// What is made of which source: names of files, their content, and the source.
 const FILES: [(&str, &str, &[&Repository]); 9] = [
     ("`framework/*.dex`", "the core classes `java.*`, `javax.*`, `jdk.*` and `sun.*`", &[&LIBCORE]),
-    ("`framework/resources.jar`", "settings of the core classes", &[&LIBCORE]),
+    ("`framework/resources.jar`", "settings of the core classes, changed: without the provider BouncyCastle, which is not here", &[&LIBCORE]),
     ("`etc/build.prop`", "names and numbers, written for this demo", &[]),
     ("`etc/fonts.xml`", "the list of fonts, without those that are not here", &[&FRAMEWORK]),
     ("`fonts/Roboto-Regular.ttf`", "font, changed: only its weight can vary", &[&ROBOTO]),

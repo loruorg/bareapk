@@ -101,6 +101,8 @@ fn make(to: &Path, lists: Option<&[String]>) -> Result<()> {
         "release": "14",
         "security_patch": "2023-11-05",
         "abis": ["arm64-v8a"],
+        // A folder from a system image has `packages` in place of them.
+        "sources": sources::names(),
         "parts": parts,
     });
     write("image.json", &info)?;

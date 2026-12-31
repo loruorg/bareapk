@@ -21,6 +21,8 @@ const STRING: u8 = 3;
 /// Densities that are none: a picture for each screen, and one that is never scaled.
 const ANY: u16 = 0xfffe;
 const NONE: u16 = 0xffff;
+/// Place of the offset of the names in the head of a package.
+const KEYS: usize = 276;
 /// Place of the configuration in the chunk of a type.
 const CONFIG: usize = 20;
 /// From this width on a screen is that of a tablet.
@@ -296,6 +298,8 @@ enum Part<'a> {
 
 struct Package<'a> {
     number: u32,
+    /// The names of the values.
+    keys: Pool<'a>,
     parts: Vec<Part<'a>>,
 }
 
@@ -322,7 +326,9 @@ impl<'a> Package<'a> {
                 choose(variants, density);
             }
         }
-        Ok(Self { number: u32_at(chunk, 8)?, parts })
+        let keys = chunk.get(u32_at(chunk, KEYS)? as usize..).ok_or("the table has no names of values")?;
+        let keys = Pool::read(&keys[..u32_at(keys, 4)? as usize])?;
+        Ok(Self { number: u32_at(chunk, 8)?, keys, parts })
     }
 }
 
@@ -361,6 +367,13 @@ impl<'a> Table<'a> {
         })
     }
 
+    /// The name of a value, for example `Theme.Material`.
+    pub fn name(&self, id: u32, value: &[u8]) -> Option<String> {
+        let is_compact = u16_at(value, 2).ok()? & COMPACT != 0;
+        let key = if is_compact { u16_at(value, 0).ok()?.into() } else { u32_at(value, 4).ok()? };
+        self.packages.iter().find(|package| package.number == id >> 24)?.keys.short(key)
+    }
+
     /// The file of the package that a value names.
     pub fn file(&self, value: &[u8]) -> Option<String> {
         let mut out = None;
@@ -368,10 +381,11 @@ impl<'a> Table<'a> {
         self.pool.short(out?).filter(|text| text.starts_with("res/"))
     }
 
-    /// Takes out the files that `is_wanted` does not name by the number of their value. All other values stay.
-    pub fn retain_files(&mut self, is_wanted: impl Fn(u32) -> bool) {
-        let values = self.values().filter(|(id, value)| !is_wanted(*id) && self.file(value).is_some());
-        let gone: BTreeSet<u32> = values.map(|(id, _)| id).collect();
+    /// Takes out the files that `is_wanted` does not want. It gets the number of the value and the name. All other values stay.
+    pub fn retain_files(&mut self, is_wanted: impl Fn(u32, &str) -> bool) {
+        let is_gone = |id: u32, value: &[u8]| self.file(value).is_some_and(|file| !is_wanted(id, &file));
+        let gone: BTreeSet<u32> =
+            self.values().filter(|(id, value)| is_gone(*id, value)).map(|(id, _)| id).collect();
         for package in &mut self.packages {
             for part in &mut package.parts {
                 let Part::Type { number, variants, .. } = part else { continue };

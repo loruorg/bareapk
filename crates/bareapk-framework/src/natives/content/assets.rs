@@ -44,7 +44,12 @@ fn find(
     let search = || match cookie(java_cookie) {
         Some(only) => {
             let (n, apk) = one(only as usize).ok_or_else(|| bareapk_apk::Error::not_found("asset", name))?;
-            apk.open_file(name).map(|asset| (n, asset, apk))
+            let found = apk.open_file(name);
+            // A name with the number of its APK comes from a table, so only a small platform can lack the file.
+            if apk.usage().system && found.as_ref().is_err_and(bareapk_apk::Error::is_not_found) {
+                env.vm().note_missing(&format!("file of the platform {name}"));
+            }
+            found.map(|asset| (n, asset, apk))
         }
         None => {
             for (n, apk) in (0..apks.len()).rev().filter_map(one) {

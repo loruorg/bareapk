@@ -48,6 +48,11 @@ const CORE_RESOURCES: [(&str, &str); 4] = [
     ("ojluni/src/main/resources", "sun/nio/cs/standard-charsets"),
 ];
 
+/// The settings for cryptography.
+const PROVIDERS: &str = "java/security/security.properties";
+/// The picture behind a home screen, which this device does not have.
+const WALLPAPER: &str = "/default_wallpaper.";
+
 /// Parts of the JAR that are no resources of its classes, or that a phone in English does not ask for.
 const LEFT_OUT: [&str; 8] = [
     "META-INF/",
@@ -83,12 +88,18 @@ fn pack(tools: &Tools, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `framework-res.apk`: the resources that a phone in English uses.
+/// `framework-res.apk`: the resources that a phone in English uses. Pictures that few new apps show lie beside it as files of
+/// their own, in `framework-res.apk.parts`, and the engine gets one when an app opens it.
 fn resources(tools: &Tools, jar: &Archive, code: &[Vec<u8>], work: &Path, to: &Path) -> Result<()> {
     let all = jar.read_name("resources.arsc")?;
     let mut table = Table::read(&all, DENSITY)?;
     let wanted = reach::wanted(&table, |file| Ok(jar.read_name(file)?.to_vec()), code)?;
-    table.retain_files(|id| wanted.contains(&id));
+    table.retain_files(|id, file| wanted.all.contains(&id) && !file.contains(WALLPAPER));
+    let soon: BTreeSet<String> = table
+        .values()
+        .filter(|(id, _)| wanted.soon.contains(id))
+        .filter_map(|(_, value)| table.file(value))
+        .collect();
     let small = table.write()?;
     let folder = work.join("resources");
     if folder.exists() {
@@ -96,8 +107,10 @@ fn resources(tools: &Tools, jar: &Archive, code: &[Vec<u8>], work: &Path, to: &P
     }
     write(&folder.join("resources.arsc"), &small.table)?;
     let files = small.files.iter().map(String::as_str).filter(|name| jar.contains(name));
+    let late = to.join("framework-res.apk.parts");
     for name in files.chain(["AndroidManifest.xml"]) {
-        write(&folder.join(name), &jar.read_name(name)?)?;
+        let is_late = name.ends_with(".png") && !soon.contains(name);
+        write(&if is_late { &late } else { &folder }.join(name), &jar.read_name(name)?)?;
     }
     pack(tools, &folder, &to.join("framework-res.apk"))?;
     std::fs::remove_dir_all(folder)?;
@@ -132,6 +145,11 @@ fn class_resources(tools: &Tools, jar: &Archive, sources: &Path, work: &Path, to
         let data = std::fs::read(sources.join(LIBCORE.name).join(base).join(name))?;
         write(&folder.join(name), &data)?;
     }
+    let settings = folder.join(PROVIDERS);
+    let text = std::fs::read_to_string(&settings)?;
+    // Those of the sources of the core classes are always there.
+    let has = |class: &str| class.starts_with("sun.") || jar.contains(&format!("{}.class", class.replace('.', "/")));
+    write(&settings, providers(&text, has).as_bytes())?;
     pack(tools, &folder, &to.join("framework/resources.jar"))?;
     std::fs::remove_dir_all(folder)?;
     write(&to.join("etc/compatconfig/platform.xml"), (changes + "</config>\n").as_bytes())
@@ -142,6 +160,23 @@ fn class_resources(tools: &Tools, jar: &Archive, sources: &Path, work: &Path, to
 fn has_other_shape(font: &str) -> bool {
     let axis = |tag: &str| font.split(&format!("tag=\"{tag}\" stylevalue=\"")).nth(1)?.split('"').next();
     axis("ital").is_some_and(|value| value != "0") || axis("wdth").is_some_and(|value| value != "100")
+}
+
+/// The settings for cryptography without the providers whose classes `has` does not know. Java refuses to start when it cannot
+/// load one, and it stops reading at the first number that is missing.
+fn providers(settings: &str, has: impl Fn(&str) -> bool) -> String {
+    const START: &str = "security.provider.";
+    let mut count = 0;
+    let line = |line: &str| {
+        let Some((_, class)) = line.strip_prefix(START).and_then(|rest| rest.split_once('=')) else {
+            return Some(format!("{line}\n"));
+        };
+        has(class.trim()).then(|| {
+            count += 1;
+            format!("{START}{count}={class}\n")
+        })
+    };
+    settings.lines().filter_map(line).collect()
 }
 
 /// The list of fonts without those that the folder does not have. A family without fonts goes, and so do its other names.
@@ -220,6 +255,13 @@ pub fn make(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn providers_that_are_there_get_new_numbers() {
+        let text = "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Two\nsecurity.provider.3=x.Three\n";
+        let small = providers(text, |class| class != "x.Two");
+        assert_eq!(small, "a=b\nsecurity.provider.1=x.One\n# two\nsecurity.provider.2=x.Three\n");
+    }
 
     #[test]
     fn only_fonts_that_are_there_stay() {
