@@ -85,6 +85,14 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
     }
 }
 
+/// Writes the list of the pages that this start has needed. A start that goes on with a new image needs other ones, so this is
+/// for one that has its image, or that gets none.
+fn keep_pages(app: &bareapk_framework::App) {
+    if let Err(error) = app.runtime().keep_pages() {
+        eprintln!("the next start will not be faster: no list of pages: {error}");
+    }
+}
+
 /// Makes the image of an app that still runs, once in a session at most.
 fn make_for_app(
     platform: &Path,
@@ -99,8 +107,14 @@ fn make_for_app(
     for time in 1..=TIMES {
         std::thread::sleep(SETTLED);
         let Some(running) = app.upgrade() else { return Ok(()) };
+        if time == 1 && running.runtime().has_app_image() {
+            keep_pages(&running);
+        }
         if running.runtime().is_quiet() || time == TIMES {
             plan = running.runtime().plan_app_image();
+            if plan.is_none() {
+                keep_pages(&running);
+            }
             break;
         }
     }

@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
-use bareapk_os::{Stat, window};
+use bareapk_os::Stat;
 use sha2::{Digest, Sha256};
 
 use crate::engine::Shared;
 use crate::process::Process;
 use crate::user;
 
-/// How long no thread must have translated anything before the files are written.
+/// How long threads must have translated almost nothing before the files are written.
 const QUIET: Duration = Duration::from_secs(2);
 /// The time from one write to the next. A write makes whole files new, so the time grows.
 const PAUSES: [u64; 5] = [0, 10, 30, 60, 120];
@@ -48,10 +48,6 @@ impl Keeper {
             key.update(n.to_le_bytes());
         }
         key.update([is_c_library as u8]);
-        if window::contains(range.start as usize) || range.start >> 32 == 0 {
-            // The code has small addresses as numbers.
-            key.update((range.start as u32).to_le_bytes());
-        }
         for k in 0..SAMPLES {
             let inside = len.saturating_sub(SAMPLE as u64) * k / (SAMPLES - 1);
             let at = range.start + inside / 4096 * 4096;
@@ -89,7 +85,8 @@ fn write_all(process: &Weak<Process>) {
         loop {
             let Some(p) = process.upgrade() else { return };
             let fresh = p.engine.fresh();
-            if fresh != 0 && fresh == last {
+            // A few new ones do not count, because an app that moves something always makes some.
+            if fresh != 0 && fresh.saturating_sub(last) <= fresh / 16 {
                 if !save(&p) {
                     return;
                 }

@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering::*;
 
-use bareapk_dex::{FieldId, Insn, MethodId, access};
+use bareapk_dex::{Insn, MethodId, access};
 
 use super::at::Later;
 use super::dexfile::{DexFile, FieldEntry};
@@ -99,7 +99,7 @@ impl Env {
         let class = self.resolve_type(from, id.class)?;
         let name = file.dex.string(id.name).map_err(bad)?;
         let ty = file.dex.type_name(id.ty).map_err(bad)?;
-        let Some(field) = find_field(file, &id, class) else {
+        let Some(field) = class.find_field_of(file, &id) else {
             let text = format!(
                 "No field {name} of type {ty} in class {} or its superclasses (declaration of '{}' appears in {})",
                 dotted_slashes(class),
@@ -281,7 +281,7 @@ impl Vm {
         let file = from.file()?;
         let entry = file.tables().field(index).filter(|e| e.field().is_none())?;
         let id = file.dex.field(index).ok()?;
-        let field = find_field(file, &id, self.linked_type(from, id.class)?)?;
+        let field = self.linked_type(from, id.class)?.find_field_of(file, &id)?;
         from.may_use(field.class(), field.access_flags()).then(|| entry.set_field(field))
     }
 
@@ -323,18 +323,6 @@ impl Vm {
         };
         class.find_like(hash, same).or_else(of_object)
     }
-}
-
-fn find_field(file: &'static DexFile, id: &FieldId, class: &'static Class) -> Option<&'static Field> {
-    let (name, ty) = (file.dex.string(id.name).ok()?, file.dex.type_name(id.ty).ok()?);
-    class.find_field_by(&|f| {
-        if let Some(d) = f.class().file()
-            && std::ptr::eq(d, file)
-        {
-            return d.dex.field(f.index).is_ok_and(|x| x.name == id.name && x.ty == id.ty);
-        }
-        f.descriptor() == ty.as_bytes() && *f.name() == *name.to_str()
-    })
 }
 
 /// The rules of access, with the exception that everybody can copy an array.

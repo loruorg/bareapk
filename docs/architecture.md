@@ -103,7 +103,9 @@ older folders do not have. A start with a smaller number, or without a file or f
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
-- The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+- The heap range starts at an offset that small integers, colours and resource IDs do not hit. But a half of an address
+  outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
+  code that works further inside must hold the whole address (`Heap::find_by_half`).
 - An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
   the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
   writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
@@ -114,6 +116,7 @@ older folders do not have. A start with a smaller number, or without a file or f
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
   thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- A program that fills the heap leaves 1 MB for the `OutOfMemoryError` itself and for the code that handles it.
 - In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
 ## Memory of the process
@@ -251,11 +254,10 @@ through the page cache.
 - When an initializer calls another native, nothing of it may stay. The maker starts again without that class and without
   those that needed it, until no initializer does so. A session starts those classes when it needs them.
 - `ahead_again` is for natives that make objects of the host, such as fonts. The image has a list of these calls. A session
-  repeats them first, so the numbers in Java fields are right.
+  repeats them first and asks for the same numbers, so the Java fields are right. Calls for objects that the maker has freed
+  are not in the list. These natives do as little as possible then: a pattern compiles when somebody uses it.
 - Objects of the image are never freed. The collector follows their references as those of all others.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
-- A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
-  they have not started.
 - Steps (`image/steps.rs`) follow after the initializers: calls that each session makes before the main method of its app,
   such as those of the first process of a phone. They obey the same rules. A session does the steps that its image does not
   have.
@@ -266,8 +268,8 @@ The files are in the folder `start` of the platform, one for each version of a p
 that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
 natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
 Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
-if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
-images stay. The log and `info` of a session say if it has the image.
+if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The three newest
+images stay, and older ones as long as a session uses them. The log and `info` of a session say if it has the image.
 Apps with 32-bit code have an image of their own, which the first of them makes.
 
 An app gets an image too, in its profile (`image/app.rs`). When the app has been quiet for a second
@@ -290,6 +292,12 @@ gets all classes at once. Else it links them one by one, as without an image.
   does not have.
 - A string that sessions have already before the app starts gets no fixed place. A literal exists only once in a session.
 - Classes lie away from their methods and fields. A session writes to each class that it starts, and to few methods.
+
+Each page of a mapped file costs the thread that needs it first a fault, and a start needs thousands of them: of the
+images, the DEX files and the program. On Linux a session that has all images writes a list of the pages that it has
+(`image/pages.rs`), and in the next start another thread brings these into the memory of the process. Pages that the
+session wrote to get their private copy in the same way. The list also has a part for all apps, beside the start image.
+Other systems do not tell which pages a process has. There the thread brings the images as a whole.
 
 ## Natives
 

@@ -139,6 +139,11 @@ impl Quiet {
         self.check.used_a_little(self.frames.delay());
     }
 
+    /// True if pages of files have left the session since its start.
+    pub fn has_given_back(&self) -> bool {
+        self.rests.load(Relaxed) + self.releases.load(Relaxed) > 0
+    }
+
     /// Notes that somebody has looked at the screen, which needs memory but is no work of the app.
     pub fn look(&self) {
         self.rest.used_a_little(DELAY);
