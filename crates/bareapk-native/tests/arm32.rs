@@ -362,6 +362,12 @@ fn program(r: &mut Random, kind: Kind, good: &mut dyn FnMut(&[u16]) -> bool) -> 
             let mut all = vec![(0xbf00 | r.below(14) << 4 | mask) as u16];
             (0..inside).for_each(|_| all.extend(one(r)));
             parts.push(Part::Code(all));
+        } else if !is_thumb && r.below(5) == 0 {
+            // Two with the same condition. Those with `1111` in its place have none.
+            let cond = (r.below(14) << 12) as u16;
+            let mut two = [one(r), one(r)].concat();
+            two.chunks_mut(2).filter(|w| w[1] >> 12 != 15).for_each(|w| w[1] = w[1] & 0xfff | cond);
+            parts.push(Part::Code(two));
         } else {
             parts.push(Part::Code(one(r)));
         }
@@ -720,4 +726,42 @@ fn a_condition_outlives_a_fault() {
         }
     }
     assert!(wrong.is_empty(), "interpreted but translated:\n{wrong}");
+}
+
+/// The result of a calculation can go to the place of its second operand. When it faults, both operands must still be there.
+#[test]
+fn operands_outlive_a_fault() {
+    let mut memory = Memory::new();
+    // `vsub.f32 q5, q2, q5`, the same with `d10` and `d4`, `vsub.f32 s20, s8, s20`, `vdiv.f32 s20, s8, s20` and
+    // `vsub.f64 d10, d4, d10`.
+    let operations = [0xf224_ad4au32, 0xf224_ad0a, 0xee34_aa4a, 0xee84_aa0a, 0xee34_ab4a];
+    const INFINITE: u128 = 0x7f80_0000;
+    const LOUD: u128 = 0x7fa0_0000;
+    const WIDE_INFINITE: u128 = 0x7ff0_0000_0000_0000;
+    for how in [How::Best, How::Old] {
+        let (slow, fast) = (Shared::new(0..0, Abi::Arm32, how), Shared::new(0..0, Abi::Arm32, how));
+        slow.interpret_only();
+        fast.translate_all();
+        let (mut a_engine, mut b_engine) = (Engine::default(), Engine::default());
+        for operation in operations {
+            // `subs r9, r9, #1`, `bne` to the start, `svc #0`: in a loop, the numbers stay in registers of the host.
+            let words = [operation, 0xe259_9001, 0x1aff_fffc, 0xef00_0000];
+            let code: Vec<u16> = words.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]).collect();
+            let at = memory.put(&code).unwrap();
+            for v in [INFINITE, LOUD, WIDE_INFINITE] {
+                let mut c = Cpu::default();
+                (c.pc, c.x[COUNTER as usize]) = (at as u64, 3);
+                // Infinite less infinite is no number. The other lanes have plain results.
+                c.v[2] = v | 0x4040_0000_4000_0000 << 64;
+                c.v[5] = v | 0x3f80_0000_40a0_0000 << 64;
+                let mut d = c.clone();
+                assert!(finish(&mut a_engine, &slow, &mut c) && finish(&mut b_engine, &fast, &mut d));
+                assert_eq!(
+                    difference(&c, &d),
+                    None,
+                    "{operation:x}, {v:x}, {how:?}: interpreted but translated"
+                );
+            }
+        }
+    }
 }

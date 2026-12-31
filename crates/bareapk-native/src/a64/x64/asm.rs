@@ -699,6 +699,13 @@ impl Asm {
             }
             (2, 0x58 | 0x59 | 0x78 | 0x79, _) => self.repeat(op, reg, rm),
             _ if has_one_operand || reg == second => put(self, reg, rm),
+            // A calculation can fault, and then its operands must still be there. A constant behind the instruction comes from
+            // the caller, so nothing can follow. Those are comparisons, which work on temporary registers.
+            (_, _, Rm::Reg(from)) if from == reg && !is_general && after == 0 => {
+                self.vmov(SPARE, second);
+                put(self, SPARE, rm);
+                self.vmov(reg, SPARE);
+            }
             (_, _, Rm::Reg(from)) if from == reg && !is_general => {
                 self.vmov(SPARE, reg);
                 self.vmov(reg, second);
