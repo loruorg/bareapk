@@ -86,7 +86,7 @@ public class Programs extends Activity {
     }
 
     /** What apps ask about the device and their process. */
-    private void device() {
+    private void device() throws IllegalAccessException {
         StatFs data = new StatFs("/data");
         StatFs own = new StatFs(getFilesDir().getPath());
         log("room " + (data.getAvailableBytes() > 0) + " " + (data.getTotalBytes() == own.getTotalBytes()));
