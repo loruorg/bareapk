@@ -178,9 +178,10 @@ impl crate::Vm {
         all.filter(|(_, count)| *count > 0).collect()
     }
 
-    /// The methods that the interpreter has run at least once in a session that can leave an image of its app and has none.
-    pub fn ran_methods(&self) -> Vec<&'static Method> {
-        self.linked_methods().into_iter().filter(|m| m.has_run()).collect()
+    /// The methods that the interpreter has run at least so many times, three at most, in a session that can leave an image of
+    /// its app and has none.
+    pub fn ran_methods(&self, times: u32) -> Vec<&'static Method> {
+        self.linked_methods().into_iter().filter(|m| m.times_run() >= times).collect()
     }
 
     /// True if the image of an app can have code for the method: it belongs to the app, or to a class of the start image.
@@ -314,7 +315,7 @@ impl Method {
 
     /// How often the interpreter has noted the method. It goes on while the method waits for the compiler.
     pub fn heat(&self) -> u32 {
-        self.counter().load(Relaxed) & !super::RAN
+        self.counter().load(Relaxed) & !super::RUNS
     }
 
     /// The same without the mark that somebody has asked for code.
@@ -326,19 +327,21 @@ impl Method {
     #[inline(always)]
     pub(crate) fn mark_run(&self) {
         let counter = self.counter();
-        if counter.load(Relaxed) & super::RAN == 0 {
-            counter.fetch_or(super::RAN, Relaxed);
+        let runs = counter.load(Relaxed) & super::RUNS;
+        if runs != super::RUNS {
+            // Two threads can set the same bit. Then one run is lost, and nothing else.
+            counter.fetch_or((runs >> 1 | 1 << 31) & super::RUNS, Relaxed);
         }
     }
 
-    /// True if the interpreter has run the method while the session [looked](crate::Vm::ran_methods).
-    fn has_run(&self) -> bool {
-        self.counter().load(Relaxed) & super::RAN != 0
+    /// How often the interpreter has run the method while the session [looked](crate::Vm::ran_methods). It stops at three.
+    fn times_run(&self) -> u32 {
+        (self.counter().load(Relaxed) & super::RUNS).count_ones()
     }
 
     /// Lets the interpreter count from the start again.
     pub(super) fn forget_heat(&self) {
-        self.counter().fetch_and(super::RAN, Relaxed);
+        self.counter().fetch_and(super::RUNS, Relaxed);
     }
 
     /// The offset of its machine code, if it has any.

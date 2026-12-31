@@ -285,15 +285,17 @@ impl Keeper {
     }
 
     /// The methods that have code from this session, those that the interpreter has noted several times, and in the first
-    /// session of an app all that it has run. A method that runs once is slow in the interpreter too, because nothing of it is
-    /// in the caches of the processor, and the way there from machine code is long.
+    /// session of an app those that it has run several times. A method that runs rarely is slow in the interpreter too, because
+    /// nothing of it is in the caches of the processor, and the way there from machine code is long.
     fn worth_code(&self, vm: &Vm) -> BTreeMap<u32, &'static Method> {
         /// The interpreter notes a method about each 3 us, so this one has run for some microseconds.
         const TIMES: u32 = 3;
+        /// Methods that run only once, such as class initializers, are many and large.
+        const RUNS: u32 = 2;
         let mut methods = lock(&self.work.made).clone();
         let noted = vm.noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
         methods.extend(noted.map(|(m, _)| (m.number(), m)));
-        methods.extend(vm.ran_methods().into_iter().map(|m| (m.number(), m)));
+        methods.extend(vm.ran_methods(RUNS).into_iter().map(|m| (m.number(), m)));
         methods
     }
 

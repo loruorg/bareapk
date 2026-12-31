@@ -209,10 +209,10 @@ const MANY_MISSES: u32 = 2000;
 const MANY_VERSIONS: u32 = 4;
 
 /// `heat` of a method that has been asked for. Counting goes on from here, so the compiler can tell what is urgent.
-const ASKED: u32 = 1 << 30;
+const ASKED: u32 = 1 << 28;
 
-/// The interpreter has run the method, see [`Vm::marks_runs`].
-const RAN: u32 = 1 << 31;
+/// One bit for each of the first runs of the method in the interpreter, the highest first. See [`Vm::marks_runs`].
+const RUNS: u32 = 7 << 29;
 
 /// After this many more notes of a method that waits, the compiler hears of it again.
 const REMIND: u32 = 64;
@@ -441,11 +441,11 @@ impl Env {
         if self.vm().has_too_much_code() {
             self.collect_new_garbage();
         }
-        let heat = m.counter().fetch_add(1, Relaxed) & !RAN;
+        let heat = m.counter().fetch_add(1, Relaxed) & !RUNS;
         // Only one thread sees the number that starts the work.
         if heat < ASKED {
             // Threads can count at the same time, so only one of them sees the mark that it sets itself.
-            if compiler.is_worth(m, heat + 1) && m.counter().fetch_or(ASKED, Relaxed) & !RAN < ASKED {
+            if compiler.is_worth(m, heat + 1) && m.counter().fetch_or(ASKED, Relaxed) & !RUNS < ASKED {
                 compiler.request(self, m, None);
             }
         } else if heat.is_multiple_of(REMIND) {
