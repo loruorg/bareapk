@@ -251,6 +251,12 @@ impl<'a> Marker<'a> {
     }
 
     pub fn drain_parallel(&mut self, workers: usize) {
+        /// To start the threads takes about as long as these objects.
+        const FEW: usize = 8192;
+        for _ in 0..FEW {
+            let Some(o) = self.stack.pop() else { return };
+            self.scan(o);
+        }
         if workers < 2 {
             return self.drain();
         }
