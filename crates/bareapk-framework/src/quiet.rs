@@ -10,6 +10,7 @@ use bareapk_vm::Vm;
 use crate::gl::Gl;
 use crate::natives::media;
 use crate::natives::os::looper;
+use crate::services::shortcut;
 use crate::{natives, screen, session};
 
 /// How often the frames of an app are counted while it works.
@@ -191,6 +192,7 @@ fn give_up(vm: &Arc<Vm>) {
             quiet.look();
         }
     }
+    shortcut::save_later(vm);
     if let Some(gl) = vm.known_extension::<Gl>() {
         gl.egl.rest();
     }

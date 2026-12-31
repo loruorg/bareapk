@@ -4,7 +4,6 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_os::Fd;
-use bareapk_os::abi::{ASHMEM_SET_SIZE, O_CLOEXEC, O_RDWR};
 use bareapk_sql::{Aggregate, Connection, Error, Flags, Interrupt, OpenMode, Statement, Value, code};
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
@@ -28,6 +27,7 @@ const RETRIES: usize = 50;
 struct Database {
     connection: Arc<Mutex<Connection>>,
     interrupt: Interrupt,
+    loaded: collations::Loaded,
 }
 
 /// All open connections.
@@ -81,10 +81,10 @@ fn open(
     let opened = env.blocking(|| {
         let mut connection = Connection::open_with(files, &path, Flags { mode, auto_vacuum: AUTO_VACUUM })?;
         connection.set_busy_timeout(BUSY);
-        collations::register(&mut connection, env.vm(), &locale)?;
-        Ok::<_, Error>(connection)
+        let loaded = collations::register(&mut connection, env.vm(), &locale)?;
+        Ok::<_, Error>((connection, loaded))
     });
-    let connection = opened.map_err(|e| {
+    let (connection, loaded) = opened.map_err(|e| {
         let unknown = Error::new(e.code, "unknown error");
         throw(env, &unknown, "Could not open database")
     })?;
@@ -96,7 +96,7 @@ fn open(
     let connection = Arc::new(Mutex::new(connection));
     let connections = env.vm().extension::<Connections>();
     connections.0.lock().push(Arc::downgrade(&connection));
-    Ok(Peer::new(env, Database { connection, interrupt }))
+    Ok(Peer::new(env, Database { connection, interrupt, loaded }))
 }
 
 /// Gives a function of the app to the database.
@@ -220,7 +220,9 @@ fn run(
     };
     let result = env.blocking(|| {
         let params = statement.params.lock().clone();
-        db.connection.lock().run(&mut statement.statement.lock(), &params, &mut each)
+        let mut connection = db.connection.lock();
+        connection.run(&mut statement.statement.lock(), &params, &mut each)?;
+        collations::add_loaded(&mut connection, &db.loaded)
     });
     result.map_err(|e| throw(env, &e, ""))
 }
@@ -271,17 +273,7 @@ fn for_descriptor(env: &Env, db: Db, statement: Stmt) -> Result<Fd, Thrown> {
     if value.is_null() {
         return Ok(-1);
     }
-    let bytes = value.to_text();
-    let os = env.vm().os();
-    let made = (|| {
-        let fd = os.open("/dev/ashmem", O_RDWR | O_CLOEXEC, 0)?;
-        let written = os
-            .ioctl(fd, ASHMEM_SET_SIZE, bytes.len(), &mut [])
-            .and_then(|_| if bytes.is_empty() { Ok(0) } else { os.pwrite(fd, bytes.bytes(), 0) });
-        written.map(|_| fd).inspect_err(|_| {
-            let _ = os.close(fd);
-        })
-    })();
+    let made = env.vm().os().ashmem_with("SQLiteBlob", value.to_text().bytes());
     made.map_err(|error| env.throw_io(error.message()))
 }
 

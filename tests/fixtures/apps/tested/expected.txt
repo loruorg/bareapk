@@ -1,0 +1,39 @@
+Tested: opened with null
+> {"request": "shell", "command": "am instrument -w com.bareapk.tests/.Runner"}
+< Unable to find instrumentation info for: ComponentInfo{com.bareapk.tests/com.bareapk.tests.Runner}
+> {"request": "shell", "command": "pm install -t {apps}/tests.apk"}
+< "code":0,"output":"Success\n"
+> {"request": "shell", "command": "pm list packages -3; pm list instrumentation com.bareapk.tested; dumpsys package com.bareapk.tests | grep -o versionCode=."}
+< "output":"package:com.bareapk.tested\npackage:com.bareapk.tests\ninstrumentation:com.bareapk.tests/com.bareapk.tests.Runner (target=com.bareapk.tested)\nversionCode=3\n"
+> {"request": "shell", "command": "am instrument -w -r -e size small com.bareapk.tests/.Runner"}
+< "code":0,"output":"INSTRUMENTATION_STATUS: current=1\nINSTRUMENTATION_STATUS: test=press\nINSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_RESULT: added=before\nINSTRUMENTATION_RESULT: stream=all done\nINSTRUMENTATION_CODE: -1\n"
+Tests: argument small
+Tests: com.bareapk.tests tests com.bareapk.tested
+Tests: resources Tests of the app
+Tests: library /system/framework/android.test.base.jar
+Tested: opened with tests
+Tested: pressed
+Tests: button Pressed
+Tests: field abc
+Tests: touch mode false then true
+Tests: root of com.bareapk.tested
+Tests: node android.widget.Button android:id/button1 true
+Tested: pressed
+Tests: node Pressed
+Tests: picture true
+Tests: command one two
+Tests: focus after home false
+Tested: opened with null
+> {"request": "shell", "command": "am instrument -w com.bareapk.tests/.Alone"}
+< "code":0,"output":"INSTRUMENTATION_RESULT: longMsg=java.lang.IllegalStateException: a test that fails ends the process\nINSTRUMENTATION_RESULT: shortMsg=java.lang.IllegalStateException\nINSTRUMENTATION_CODE: 0\n"
+Tests: application of com.bareapk.tests
+Tests: alone in com.bareapk.tests
+Tested: opened with a tool
+Tests: windows 1 com.bareapk.tested
+Tested: pressed
+Tests: seen
+Tests: command true
+Tests: rights of the shell true then false
+Tested: opened with null
+> {"request": "shell", "command": "pm uninstall com.bareapk.tests; pm list packages -3"}
+< "output":"Success\npackage:com.bareapk.tested\n"

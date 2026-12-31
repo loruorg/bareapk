@@ -1,8 +1,10 @@
-//! `IPackageInstaller`: an app that brings its own update. The new version takes the place of the app once a person agrees.
+//! `IPackageInstaller`: an app that brings its own update, or another app. Once a person agrees, the new version takes the
+//! place of the app, and the host makes a session for another app.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use bareapk_control::Event;
 use bareapk_os::abi::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDONLY, O_WRONLY};
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value};
 use parking_lot::Mutex;
@@ -12,17 +14,20 @@ use crate::files;
 use crate::java;
 use crate::services::activity::pending::senders;
 use crate::services::provider::file_object;
-use crate::session::{Session, Update};
+use crate::session::{Other, Prepared, Session};
 
 const INTERFACE: &str = "android/content/pm/IPackageInstaller";
 /// `PackageInstaller.STATUS_*`.
 const PENDING_USER_ACTION: i32 = -1;
+const SUCCESS: i32 = 0;
 const FAILURE: i32 = 1;
 const ABORTED: i32 = 3;
 const INVALID: i32 = 4;
 const CONFLICT: i32 = 5;
 const STORAGE: i32 = 6;
 const INCOMPATIBLE: i32 = 7;
+/// Takes the place of a session whose question has its answer.
+const ANSWERED: i32 = -1;
 /// `PackageInstaller.EXTRA_*` begin with this.
 const EXTRA: &str = "android.content.pm.extra.";
 /// `PackageInstaller.SessionParams.MODE_FULL_INSTALL`.
@@ -37,7 +42,7 @@ struct Draft {
     /// `IIntentSender` that hears how it ends.
     status: Option<Arc<Global>>,
     /// The files, once they are checked.
-    update: Option<Update>,
+    prepared: Option<Prepared>,
 }
 
 /// The sessions of the app.
@@ -45,6 +50,8 @@ struct Draft {
 pub(crate) struct Drafts {
     list: Mutex<Vec<Draft>>,
     last: AtomicI32,
+    /// The session of each question to the host, whose number is the place in this list plus one.
+    asked: Mutex<Vec<i32>>,
 }
 
 type I = Arc<Session>;
@@ -127,14 +134,14 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
     let place = folder(session, id);
     let all: Vec<String> = names(env, session, id).iter().map(|n| format!("{place}/{n}")).collect();
     let checked = if mode == FULL {
-        env.blocking(|| session.prepare_update(&all, false))
+        env.blocking(|| session.prepare_install(&all))
     } else {
         Err("INSTALL_FAILED_INVALID_APK: only whole versions can be installed here".into())
     };
     match checked {
-        Ok(update) => {
+        Ok(prepared) => {
             if let Some(draft) = drafts(env).list.lock().iter_mut().find(|d| d.id == id) {
-                draft.update = Some(update);
+                draft.prepared = Some(prepared);
             }
             let screen = crate::system::install_intent(env, id)?;
             tell(env, session, id, PENDING_USER_ACTION, "", Some(screen))
@@ -147,9 +154,40 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
     }
 }
 
-/// The version that waits for the answer of a person.
-pub(crate) fn waiting(env: &Env, id: i32) -> Option<Update> {
-    drafts(env).list.lock().iter().find(|d| d.id == id)?.update.clone()
+/// What waits for the answer of a person.
+pub(crate) fn waiting(env: &Env, id: i32) -> Option<Prepared> {
+    drafts(env).list.lock().iter().find(|d| d.id == id)?.prepared.clone()
+}
+
+/// A person agreed to another app. The host makes a session for it. `id` is 0 for an app that came without a session of the
+/// installer.
+pub(crate) fn ask_host(env: &Env, id: i32, other: Other) {
+    let drafts = drafts(env);
+    let number = {
+        let mut asked = drafts.asked.lock();
+        asked.push(id);
+        asked.len() as u32
+    };
+    let Other { files, package, label } = other;
+    crate::session::session(env).host.event(Event::InstallApp { number, files, package, label });
+}
+
+/// The host has installed another app, or says why not. Gives false for a question that nobody asked.
+pub(crate) fn host_answers(env: &Env, number: u32, error: Option<String>) -> Result<bool, Thrown> {
+    let id = {
+        let drafts = drafts(env);
+        let mut asked = drafts.asked.lock();
+        let slot = (number as usize).checked_sub(1).and_then(|n| asked.get_mut(n));
+        slot.map(|id| std::mem::replace(id, ANSWERED))
+    };
+    let Some(id) = id.filter(|id| *id != ANSWERED) else { return Ok(false) };
+    if id != 0 {
+        let session = crate::session::session(env);
+        let status = if error.is_some() { FAILURE } else { SUCCESS };
+        tell(env, &session, id, status, error.as_deref().unwrap_or("INSTALL_SUCCEEDED"), None)?;
+        remove(env, &session, id);
+    }
+    Ok(true)
 }
 
 /// A person does not want the update.
@@ -172,7 +210,7 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
     }
     let package = java::text_field(env, params, "appPackageName")?;
     let mode = env.field(params, "mode")?;
-    drafts.list.lock().push(Draft { id, package, mode, status: None, update: None });
+    drafts.list.lock().push(Draft { id, package, mode, status: None, prepared: None });
     Ok(id)
 }
 

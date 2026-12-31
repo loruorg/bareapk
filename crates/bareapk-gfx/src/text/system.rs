@@ -165,8 +165,16 @@ fn attribute(t: &BytesStart<'_>, name: &str) -> Option<String> {
 /// All typefaces of the platform by name.
 #[derive(Clone, Debug)]
 pub struct SystemFonts {
-    typefaces: BTreeMap<String, Typeface>,
+    typefaces: BTreeMap<String, Named>,
     default: Typeface,
+}
+
+/// A typeface with the style of its family. Another name for one weight of a family has that weight, but the style of the
+/// family.
+#[derive(Clone, Debug)]
+struct Named {
+    face: Typeface,
+    style: FontStyle,
 }
 
 impl SystemFonts {
@@ -190,6 +198,16 @@ impl SystemFonts {
                 chains.push((name.clone(), vec![family]));
             }
         }
+        // The first family of the list stands behind the one that a typeface is named after, before all others.
+        if let Some(first) = list.families.first().and_then(|f| f.name.as_ref())
+            && let Some((_, chain)) = chains.iter().find(|(name, _)| name == first)
+        {
+            let own = &chain[0];
+            let behind =
+                FontFamily::new(own.fonts().to_vec(), own.locales().clone(), own.variant(), false, false);
+            let others = chains.iter_mut().filter(|(name, _)| name != first);
+            others.for_each(|(_, chain)| chain.extend(behind.clone()));
+        }
         for f in list.families.iter().filter(|f| f.name.is_none()) {
             let locales = LocaleList::new(&f.languages);
             let make = |wanted: Option<&str>| {
@@ -210,19 +228,20 @@ impl SystemFonts {
         let mut typefaces = BTreeMap::new();
         let mut default = None;
         for (name, chain) in chains {
+            let style = chain[0].closest_style(FontStyle::default()).unwrap_or_default();
             let Some(c) = FontCollection::new(chain, host.clone()) else { continue };
-            let t = Typeface::new(c, FontStyle::default());
+            let face = Typeface::new(c, style);
             if default.is_none() || name == "sans-serif" {
-                default = Some(t.clone());
+                default = Some(face.clone());
             }
-            typefaces.insert(name, t);
+            typefaces.insert(name, Named { face, style });
         }
         for a in &list.aliases {
             if let Some(t) = typefaces.get(&a.to) {
-                let mut t: Typeface = t.clone();
+                let mut t: Named = t.clone();
                 if let Some(w) = a.weight {
-                    t.base_weight = w;
-                    t.style.weight = w;
+                    t.face.base_weight = w;
+                    t.face.style.weight = w;
                 }
                 typefaces.entry(a.name.clone()).or_insert(t);
             }
@@ -250,13 +269,18 @@ impl SystemFonts {
     }
 
     pub fn typeface(&self, name: &str) -> Option<&Typeface> {
-        self.typefaces.get(name)
+        self.typefaces.get(name).map(|t| &t.face)
+    }
+
+    /// All typefaces in the order of their names, each with the style of its family.
+    pub fn typefaces(&self) -> impl Iterator<Item = (&str, &Typeface, FontStyle)> {
+        self.typefaces.iter().map(|(name, t)| (name.as_str(), &t.face, t.style))
     }
 
     /// The families of all typefaces, each one once.
     pub fn families(&self) -> Vec<Arc<FontFamily>> {
         let mut out: Vec<Arc<FontFamily>> = Vec::new();
-        for family in self.typefaces.values().flat_map(|t| t.fonts.families()) {
+        for family in self.typefaces.values().flat_map(|t| t.face.fonts.families()) {
             if !out.iter().any(|own| Arc::ptr_eq(own, family)) {
                 out.push(family.clone());
             }
@@ -294,5 +318,30 @@ mod tests {
         assert_eq!(list.aliases[0].weight, Some(100));
         assert!(FontList::parse("<familyset><family></font>").is_err());
         assert!(SystemFonts::load(&list, Path::new("/nowhere"), None).is_err());
+    }
+
+    #[test]
+    fn the_first_family_stands_behind_each_named_one() {
+        let folder = std::env::temp_dir().join(format!("bareapk-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let family = |name: &str, file: &str| {
+            std::fs::write(folder.join(file), "").unwrap();
+            format!(r#"<family{name}><font weight="400" style="normal">{file}</font></family>"#)
+        };
+        let families = [
+            family(r#" name="sans-serif""#, "A.ttf"),
+            family(r#" name="serif""#, "B.ttf"),
+            family(r#" lang="und-Arab""#, "C.ttf"),
+        ];
+        let list = FontList::parse(&format!("<familyset>{}</familyset>", families.concat())).unwrap();
+        let fonts = SystemFonts::load(&list, &folder, None).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let files = |name: &str| -> Vec<String> {
+            let families = fonts.typeface(name).unwrap().fonts.families();
+            let places = families.iter().flat_map(|f| f.fonts()).filter_map(|f| f.place());
+            places.map(|(path, ..)| path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(files("sans-serif"), ["A.ttf", "C.ttf"]);
+        assert_eq!(files("serif"), ["B.ttf", "A.ttf", "C.ttf"]);
     }
 }

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use bareapk_control::{
     Display, Failure, FailureKind, Network, OpenPorts, Orientation, SessionOptions, Theme,
@@ -195,6 +196,13 @@ impl AppBuilder {
         self
     }
 
+    /// Opens a shortcut of the app instead of its main activity.
+    #[must_use]
+    pub fn shortcut(mut self, id: impl Into<String>) -> Self {
+        self.options.shortcut = Some(id.into());
+        self
+    }
+
     /// Shows the app in a window of the host. Without this it is headless.
     #[must_use]
     pub fn window(mut self, window: bool) -> Self {
@@ -299,7 +307,8 @@ impl AppBuilder {
 
     /// Starts the app and returns when it answers requests.
     pub fn start(&self) -> Result<App> {
-        App::start(&self.runtime.program, self.options()?)
+        let asked = UNIX_EPOCH.elapsed().ok().and_then(|t| u64::try_from(t.as_micros()).ok());
+        App::start(&self.runtime.program, SessionOptions { asked_at: asked, ..self.options()? })
     }
 }
 

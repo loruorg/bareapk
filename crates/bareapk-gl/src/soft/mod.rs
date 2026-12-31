@@ -28,8 +28,8 @@ pub use self::passed::Passed;
 use self::pool::Pool;
 pub use self::shader::Compile;
 use self::shader::Shader;
-pub use self::texture::moved as moved_texture;
 use self::texture::{SoftTexture, own};
+pub use self::texture::{copy_of, moved as moved_texture};
 use crate::device::tools::Tools;
 use crate::device::{
     Attachment, Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory,

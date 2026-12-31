@@ -43,9 +43,11 @@ fn object(env: &Env, intent: &Intent) -> Result<Ref, Thrown> {
     }
     if let Some(name) = &intent.component {
         let session = session(env);
-        let package = session.app.package();
         // `package/.Name`, `.Name` and the full name are all in use.
-        let name = name.rsplit('/').next().unwrap_or(name);
+        let (package, name) = match name.rsplit_once('/') {
+            Some((package, name)) if !package.is_empty() => (package, name),
+            _ => (session.app.package(), name.trim_start_matches('/')),
+        };
         let class = if name.starts_with('.') { format!("{package}{name}") } else { name.to_owned() };
         let (package, class) = (env.new_string(package)?, env.new_string(&class)?);
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";

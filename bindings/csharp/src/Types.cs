@@ -79,6 +79,9 @@ public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBy
 /// <summary>A notification of an app.</summary>
 public sealed record Notification(int Id, string? Tag, string? Channel, string Title, string Text, IReadOnlyList<string> Actions, bool Ongoing);
 
+/// <summary>Something that an app offers to open from outside. The long label is for a place with more room.</summary>
+public sealed record Shortcut(string Id, string Label, string? LongLabel);
+
 /// <summary>A line of the log.</summary>
 public sealed record LogLine(long TimeMs, string Level, string Tag, string Message, int Thread);
 
@@ -86,8 +89,8 @@ public sealed record LogLine(long TimeMs, string Level, string Tag, string Messa
 public sealed record ShellResult(int Code, string Output);
 
 /// <summary>
-/// Something that happened in an app. The kind is started, first_frame, activity, log, toast, notifications, open_url,
-/// open_ports, resized, not_responding or ended.
+/// Something that happened in an app. The kind is started, first_frame, activity, log, toast, notifications, shortcuts, open_url,
+/// open_ports, install_app, resized, not_responding or ended.
 /// </summary>
 public sealed record AppEvent(string Kind, JsonElement Fields);
 

@@ -5,6 +5,7 @@
 //!
 //! The first row of a picture is the lowest one, as OpenGL has it, in every back end.
 
+pub mod advanced;
 mod buffer;
 pub mod driver;
 mod state;
@@ -130,6 +131,26 @@ pub struct Target {
     pub number: u64,
 }
 
+impl Target {
+    /// How many layers its pictures have together. Most targets have one.
+    pub fn layers(&self) -> u32 {
+        let all = self.colors.iter().flatten().chain(&self.depth).chain(&self.stencil);
+        all.map(|a| a.layers).max().unwrap_or(1)
+    }
+
+    /// One of the layers alone.
+    pub fn layer(&self, layer: u32) -> Self {
+        let one = |a: &Attachment| Attachment { layer: a.layer + layer, layers: 1, ..a.clone() };
+        Self {
+            colors: self.colors.iter().map(|a| a.as_ref().map(one)).collect(),
+            depth: self.depth.as_ref().map(one),
+            stencil: self.stencil.as_ref().map(one),
+            number: next_target_number(),
+            ..*self
+        }
+    }
+}
+
 static TARGETS: AtomicU64 = AtomicU64::new(1);
 
 /// A number that no other target has.
@@ -248,7 +269,10 @@ pub struct Sampled {
     /// None for a texture that is not complete. It is black.
     pub texture: Option<Arc<dyn Texture>>,
     pub first_level: u32,
+    /// Levels that the sampler uses.
     pub levels: u32,
+    /// Levels that the shader can name, also when the sampler uses only the first one.
+    pub named_levels: u32,
     /// Where each component comes from. The last two stand for 0 and 1.
     pub order: [Channel; 4],
     /// The stencil of a picture with depth.
@@ -281,6 +305,8 @@ pub struct Stored {
     pub level: u32,
     /// None for all layers.
     pub layer: Option<u32>,
+    /// Texels of a texture that is a buffer.
+    pub texels: u32,
 }
 
 /// The bytes of one index.
@@ -402,6 +428,8 @@ pub struct Draw<'a> {
     /// For the front and the back.
     pub stencil_reference: [u8; 2],
     pub line_width: f32,
+    /// The target is one of several layers, and only primitives that a geometry shader made for this one are drawn.
+    pub layer: Option<u32>,
     pub capture: Option<Capture<'a>>,
     /// Gets the number of primitives from a program with tessellation or a geometry shader. For all others it is known before.
     pub made: Option<&'a AtomicU64>,

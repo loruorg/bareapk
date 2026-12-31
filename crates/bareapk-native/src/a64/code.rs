@@ -24,6 +24,11 @@ use crate::functions::Function;
 
 #[cfg(target_arch = "x86_64")]
 mod kept;
+mod links;
+#[cfg(target_arch = "x86_64")]
+pub use kept::is_kept;
+#[cfg(target_arch = "x86_64")]
+mod range;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.
 const ARENA: usize = 64 << 20;
@@ -105,10 +110,15 @@ pub struct Translation {
 
 /// A translated region and what a fault in it needs to know.
 struct Installed {
-    region: Box<Region>,
+    /// The guest address where it begins.
+    entry: u64,
+    /// Where the code of the guest lies from which it comes: the start and the length of each part.
+    parts: Box<[(u64, u32)]>,
     range: Range<u64>,
     entries: Vec<(u64, u32)>,
     recovery: host::Recovery,
+    /// Operations whose addresses are in the code.
+    _rare: Vec<front::Rare>,
     /// The guest has changed or removed its code.
     is_old: bool,
     /// What a file needs beside the rest, for a region of a library that has one. The jumps with the guest addresses to which
@@ -119,11 +129,24 @@ struct Installed {
 
 const PAGE_BITS: u32 = 12;
 
-/// The pages with the code of a region, each once.
-fn pages_of(region: &Region) -> Vec<u64> {
-    let of = |b: &super::region::Block| b.bytes.start >> PAGE_BITS..=(b.bytes.end - 1) >> PAGE_BITS;
-    let mut all: Vec<u64> = region.blocks.iter().filter(|b| !b.bytes.is_empty()).flat_map(of).collect();
-    all.sort_unstable();
+/// Where the code of the guest lies from which a region comes. Parts that follow each other are one.
+fn parts_of(region: &Region) -> Box<[(u64, u32)]> {
+    let mut blocks: Vec<&Range<u64>> = region.blocks.iter().map(|b| &b.bytes).collect();
+    blocks.sort_unstable_by_key(|b| b.start);
+    let mut all: Vec<(u64, u32)> = vec![];
+    for b in blocks.into_iter().filter(|b| !b.is_empty()) {
+        match all.last_mut().filter(|p| b.start <= p.0 + p.1 as u64) {
+            Some(p) => p.1 = p.1.max((b.end - p.0) as u32),
+            None => all.push((b.start, (b.end - b.start) as u32)),
+        }
+    }
+    all.into_boxed_slice()
+}
+
+/// The pages with parts of a region, each once.
+fn pages_of(parts: &[(u64, u32)]) -> Vec<u64> {
+    let of = |p: &(u64, u32)| p.0 >> PAGE_BITS..=(p.0 + p.1 as u64 - 1) >> PAGE_BITS;
+    let mut all: Vec<u64> = parts.iter().flat_map(of).collect();
     all.dedup();
     all
 }
@@ -141,8 +164,7 @@ struct State {
     regions: BTreeMap<u64, Installed>,
     /// The same addresses by the pages with the code of the guest that the regions come from.
     pages: Addresses<Vec<u64>>,
-    /// Jumps that lead to a guest address, connected or not.
-    links: Addresses<Vec<u64>>,
+    links: links::Links,
     /// The addresses of libraries at the start of each code memory.
     #[cfg(target_arch = "x86_64")]
     slots: Vec<u64>,
@@ -188,9 +210,9 @@ pub struct Code {
     libraries: RwLock<Vec<super::files::Library>>,
     #[cfg(target_arch = "x86_64")]
     writer: std::sync::OnceLock<std::thread::Thread>,
-    /// How many places near the code memory are taken.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    places: AtomicU64,
+    /// The addresses for its code, when the system has given them.
+    #[cfg(target_arch = "x86_64")]
+    range: std::sync::OnceLock<Option<range::CodeRange>>,
 }
 
 // SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
@@ -223,20 +245,6 @@ fn code_memory(size: usize) -> Option<*mut u8> {
     Some(p.cast())
 }
 
-/// Gives memory for code back that nobody has used.
-#[cfg(all(unix, target_arch = "x86_64"))]
-fn free_code(p: *mut u8, size: usize) {
-    // SAFETY: the caller has it from `code_memory`, and nobody knows its address.
-    unsafe { libc::munmap(p.cast(), size) };
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn free_code(p: *mut u8, _: usize) {
-    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
-    // SAFETY: as above.
-    unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
-}
-
 #[cfg(windows)]
 fn code_memory(size: usize) -> Option<*mut u8> {
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
@@ -264,8 +272,8 @@ impl Code {
             libraries: RwLock::default(),
             #[cfg(target_arch = "x86_64")]
             writer: Default::default(),
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            places: AtomicU64::new(0),
+            #[cfg(target_arch = "x86_64")]
+            range: Default::default(),
         }
     }
 
@@ -304,8 +312,16 @@ impl Code {
         self.state.lock().regions.len()
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn range(&self) -> Option<&range::CodeRange> {
+        self.range.get_or_init(range::CodeRange::new).as_ref()
+    }
+
     fn arena<'a>(&self, state: &'a mut State) -> Option<&'a mut Arena> {
         if state.arenas.last().is_none_or(|a| a.used + LARGEST > ARENA) {
+            #[cfg(target_arch = "x86_64")]
+            let base = self.range().and_then(range::CodeRange::arena).or_else(|| code_memory(ARENA))?;
+            #[cfg(not(target_arch = "x86_64"))]
             let base = code_memory(ARENA)?;
             let (runtime, first) = host::Runtime::new(base as u64, self.options);
             host::write(base, &first);
@@ -328,15 +344,20 @@ impl Code {
         runnable: impl Fn(u64) -> bool,
     ) -> Option<u64> {
         let loose = |at: u64| self.loose.read().contains(&at);
+        let known = |at: u64| self.find(at).is_some();
         let base = bareapk_os::window::base();
         let mut region = Box::new(match (function, self.options.guest) {
             (Some(f), Abi::Arm32) => {
                 front::region::of_function::<crate::a32::op::Line>(pc, base, Abi::Arm32, f)
             }
             (Some(f), abi) => front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f),
-            (None, Abi::Arm64) => Region::build(pc, tagging, runnable),
-            (None, Abi::Arm32) => front::region::build::<crate::a32::op::Line>(pc, base, runnable, &loose),
-            (None, Abi::X86_64) => front::region::build::<crate::x86::decode::Inst>(pc, 0, runnable, &loose),
+            (None, Abi::Arm64) => Region::build(pc, tagging, runnable, &known),
+            (None, Abi::Arm32) => {
+                front::region::build::<crate::a32::op::Line>(pc, base, runnable, &known, &loose)
+            }
+            (None, Abi::X86_64) => {
+                front::region::build::<crate::x86::decode::Inst>(pc, 0, runnable, &known, &loose)
+            }
         });
         if region.code.is_empty() {
             return None;
@@ -366,15 +387,15 @@ impl Code {
             let entry = start + at as u64;
             // Another region may have this address already.
             if *entries.entry(pc).or_insert(entry) == entry {
-                for site in state.links.get(&pc).into_iter().flatten() {
-                    host::connect(*site, entry);
+                for site in state.links.to(pc) {
+                    host::connect(site, entry);
                 }
             }
         }
         #[cfg(target_arch = "x86_64")]
         let kept = library.and_then(|l| self.keep(&t, start, l.0));
         for (site, to) in t.links {
-            state.links.entry(to).or_default().push(site);
+            state.links.add(to, site);
             let there = entries.get(&to).copied();
             #[cfg(target_arch = "x86_64")]
             let there = there.or_else(|| self.find_kept(to));
@@ -385,17 +406,19 @@ impl Code {
         #[cfg(target_arch = "x86_64")]
         self.connect_kept(pc, entries.get(&pc).copied());
         let entry = entries.get(&pc).copied();
-        region.shrink();
-        for page in pages_of(&region) {
+        let parts = parts_of(&region);
+        for page in pages_of(&parts) {
             state.pages.entry(page).or_default().push(start);
         }
         state.regions.insert(
             start,
             Installed {
-                region,
+                entry: region.entry,
+                parts,
                 range,
                 entries: t.entries,
                 recovery: t.recovery,
+                _rare: std::mem::take(&mut region.rare),
                 is_old: false,
                 #[cfg(target_arch = "x86_64")]
                 kept,
@@ -417,8 +440,7 @@ impl Code {
     fn remove(&self, range: Range<u64>) -> bool {
         let mut state = self.state.lock();
         let hit = |i: &Installed| {
-            !i.is_old
-                && i.region.blocks.iter().any(|b| b.bytes.start < range.end && range.start < b.bytes.end)
+            !i.is_old && i.parts.iter().any(|(at, len)| *at < range.end && range.start < at + *len as u64)
         };
         let pages = range.start >> PAGE_BITS..=range.end.saturating_sub(1) >> PAGE_BITS;
         let candidates: Vec<u64> = if pages.end() - pages.start() < state.pages.len() as u64 {
@@ -442,15 +464,15 @@ impl Code {
             // into it any more. Its own jumps still change with their targets, so that such a thread finds the new code.
             let Some(i) = state.regions.get_mut(&start) else { continue };
             i.is_old = true;
-            for page in pages_of(&i.region) {
+            for page in pages_of(&i.parts) {
                 old.push((page, start));
             }
             let all = i.entries.clone();
             for (pc, at) in all {
                 if entries.get(&pc) == Some(&(start + at as u64)) {
                     entries.remove(&pc);
-                    for site in state.links.get(&pc).into_iter().flatten() {
-                        host::disconnect(*site);
+                    for site in state.links.to(pc) {
+                        host::disconnect(site);
                     }
                     #[cfg(target_arch = "x86_64")]
                     self.connect_kept(pc, None);
@@ -509,7 +531,7 @@ fn on_fault(context: &mut Context<'_>, fault: &Fault) -> Action {
         host::fault_in_helper(cpu);
         return Action::Unwind;
     };
-    if !host::recover(context, &i.recovery, &i.region, (pc - start) as u32, cpu) {
+    if !host::recover(context, &i.recovery.notes, i.entry, (pc - start) as u32, cpu) {
         return Action::Pass;
     }
     CAME_FROM_CODE.set(true);

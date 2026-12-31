@@ -6,6 +6,7 @@ use bareapk_gfx::animation::Endings;
 use bareapk_gfx::canvas::{Changes, Node};
 use bareapk_gfx::filter::Light;
 use bareapk_gfx::geom::IRect;
+use bareapk_os::Os;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::{Condvar, Mutex};
 
@@ -235,8 +236,7 @@ impl Window {
         let shown = self.shown.lock().update(env, &work.places, number);
         env.ignore(shown);
         work.times.drawing(env);
-        let drawn = env.blocking(|| self.draw(work.damage));
-        work.times.drawn(env);
+        let drawn = env.blocking(|| self.draw(env.vm().os(), work.damage, &mut work.times));
         if let Some(target) = target.filter(|_| !drawn) {
             // The picture does not come, so nothing can wait for it.
             apply_waiting(env, &target.layer, number);
@@ -281,8 +281,7 @@ impl Window {
         env.ignore(shown);
         let mut times = Times::of_animation(env, nanos);
         times.drawing(env);
-        let drawn = env.blocking(|| self.draw(damage));
-        times.drawn(env);
+        let drawn = env.blocking(|| self.draw(env.vm().os(), damage, &mut times));
         self.release();
         if changes.animates {
             self.animate_later(env);
@@ -303,7 +302,7 @@ impl Window {
     }
 
     /// False when nothing had to be drawn.
-    fn draw(self: &Arc<Self>, damage: IRect) -> bool {
+    fn draw(self: &Arc<Self>, os: &Os, damage: IRect, times: &mut Times) -> bool {
         let (target, scene) = {
             let state = self.state.lock();
             let Some(target) = state.target.clone() else { return false };
@@ -323,7 +322,13 @@ impl Window {
             };
             Box::new(draw) as Again
         };
-        target.present_in_place(damage, || self.buffers.lock().draw(&scene, size, damage, again));
+        times.begin_pixels(os);
+        target.present_in_place(damage, || {
+            let picture = self.buffers.lock().draw(&scene, size, damage, again);
+            times.end_pixels(os);
+            picture
+        });
+        times.shown(os);
         true
     }
 }

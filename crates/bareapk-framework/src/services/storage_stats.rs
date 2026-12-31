@@ -33,7 +33,7 @@ fn room(session: &Session, env: &Env, method: &str) -> Result<i64, Thrown> {
 
 /// `StorageStats` of the app, which is the only one of its user.
 fn stats(session: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
-    let app = info::application(env, session, 0)?;
+    let app = info::application(env, &session.app, 0)?;
     let os = env.vm().os();
     let place = |field: &str| java::text_field(env, app, field).map(Option::unwrap_or_default);
     let (code, data) = (place("sourceDir")?, place("dataDir")?);
