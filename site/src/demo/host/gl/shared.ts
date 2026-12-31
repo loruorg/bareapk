@@ -23,10 +23,18 @@ export type GlMessage =
 
 /** From the page to the worker of a context. */
 export type ToPainter =
-  { type: "start"; canvas: OffscreenCanvas; memory: WebAssembly.Memory } | { type: "port"; port: MessagePort };
+  | { type: "start"; memory: WebAssembly.Memory }
+  | { type: "port"; port: MessagePort }
+  /** One picture is in the page now. */
+  | { type: "seen" };
 
-/** Why nothing more comes from a context: the browser has no WebGL 2 for a worker, or something broke. */
-export type Failed = { type: "missing" } | { type: "failed"; text: string };
+/** Why nothing more comes from a context. */
+export type Failed =
+  /** The browser has no WebGL 2 for a worker. */
+  | { type: "missing" }
+  /** The app has shown a surface, and no picture of it came. */
+  | { type: "unseen" }
+  | { type: "failed"; text: string };
 
 /** From the worker of a context to the page. */
-export type FromPainter = { type: "ended" } | Failed;
+export type FromPainter = { type: "picture"; picture: ImageBitmap } | { type: "ended" } | Failed;

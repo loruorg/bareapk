@@ -5,19 +5,36 @@ import type { Failed, FromPainter, GlMessage, Place, ToPainter } from "./shared.
 
 export interface GlPage {
   hear(message: Exclude<GlMessage, { type: "missing" | "lacks" }>): void;
+  /** Whether each surface that the app shows has a picture. */
+  isComplete(): boolean;
   /** The size of the screen of the app. It can have another shape than the page has for it, and then it lies in the middle. */
   shape(width: number, height: number): void;
   /** Ends all workers and takes the canvases out of the page. */
   stop(): void;
 }
 
+export interface GlHost {
+  /** Nothing more comes from a surface. */
+  fail(why: Failed): void;
+  /** The first picture of a surface is there. */
+  seen(): void;
+}
+
 interface Surface {
   readonly canvas: HTMLCanvasElement;
   readonly worker: Hired<ToPainter, FromPainter>;
+  isSeen: boolean;
+  /** Runs while the app shows a surface without a picture. */
+  patience?: ReturnType<typeof setTimeout>;
 }
 
+/** Milliseconds until a visitor hears that a surface stays without a picture. */
+const PATIENCE = 3000;
+/** Milliseconds until a picture counts as seen when the page is hidden and gets no frames of the browser. */
+const HIDDEN = 100;
+
 /** Shows what apps draw with OpenGL inside of `under`, an element with the size of the screen that lies below it. */
-export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (why: Failed) => void): GlPage {
+export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlHost): GlPage {
   const surfaces = new Map<number, Surface>();
   const room = document.createElement("div");
   room.style.cssText = "position: absolute; inset: 0; container-type: size; display: grid; place-items: center";
@@ -36,14 +53,16 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
   const close = (context: number): void => {
     const surface = surfaces.get(context);
     surfaces.delete(context);
+    clearTimeout(surface?.patience);
     surface?.worker.end();
     surface?.canvas.remove();
   };
 
   const make = (context: number): Surface | undefined => {
     const canvas = document.createElement("canvas");
-    if (!("transferControlToOffscreen" in canvas)) {
-      fail({ type: "missing" });
+    const show = canvas.getContext("bitmaprenderer");
+    if (!show) {
+      host.fail({ type: "missing" });
       return undefined;
     }
     // It is there when the app says where.
@@ -51,21 +70,41 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
     screen.append(canvas);
     const worker = spare ?? hire();
     spare = undefined;
+    const surface: Surface = { canvas, worker, isSeen: false };
     worker.listen({
       hear(message) {
+        if (message.type === "picture") {
+          show.transferFromImageBitmap(message.picture);
+          answer(worker);
+          clearTimeout(surface.patience);
+          if (surface.isSeen) return;
+          surface.isSeen = true;
+          host.seen();
+          return;
+        }
         close(context);
-        if (message.type !== "ended") fail(message);
+        if (message.type !== "ended") host.fail(message);
       },
       fail(text) {
         close(context);
-        fail({ type: "failed", text });
+        host.fail({ type: "failed", text });
       },
     });
-    const own = canvas.transferControlToOffscreen();
-    worker.send({ type: "start", canvas: own, memory }, [own]);
-    const surface = { canvas, worker };
+    worker.send({ type: "start", memory });
     surfaces.set(context, surface);
     return surface;
+  };
+
+  /** Tells the worker of a picture when the browser is ready for the next one, so the worker has the speed of the page. */
+  const answer = (worker: Surface["worker"]): void => {
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timer);
+      worker.send({ type: "seen" });
+    });
+    const timer = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      worker.send({ type: "seen" });
+    }, HIDDEN);
   };
 
   const put = ({ style }: HTMLCanvasElement, place: Place | undefined): void => {
@@ -82,12 +121,20 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
     hear(message) {
       const surface = surfaces.get(message.context);
       if (message.type === "place") {
-        if (surface) put(surface.canvas, message.place);
+        if (!surface) return;
+        put(surface.canvas, message.place);
+        clearTimeout(surface.patience);
+        if (message.place && !surface.isSeen)
+          surface.patience = setTimeout(() => {
+            close(message.context);
+            host.fail({ type: "unseen" });
+          }, PATIENCE);
         return;
       }
       const { worker } = surface ?? make(message.context) ?? {};
       worker?.send({ type: "port", port: message.port }, [message.port]);
     },
+    isComplete: () => [...surfaces.values()].every(({ canvas, isSeen }) => isSeen || canvas.style.display === "none"),
     shape(width, height) {
       screen.style.height = "auto";
       screen.style.aspectRatio = `${width} / ${height}`;
