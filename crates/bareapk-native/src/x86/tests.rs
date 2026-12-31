@@ -519,7 +519,9 @@ fn programs_do_the_same_in_both_engines() {
                 list += &format!("  {at:3x}: {:02x?}\n", &code[at..at + i.len as usize]);
                 at += i.len as usize;
             }
-            panic!("program {n} differs, interpreted but translated:\n{text}{list}");
+            let state = |c: &Cpu| format!("{:x?} flags {:x}", &c.x[..16], c.host_flags);
+            let (from, to) = (state(&first), state(b));
+            panic!("program {n} differs, interpreted but translated:\n{text}{list}from {from}\nto {to}");
         }
     }
     assert!(done * 3 > count, "only {done} of {count} programs come to their end");

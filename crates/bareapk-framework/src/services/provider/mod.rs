@@ -15,6 +15,7 @@ mod uri;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bareapk_apk::manifest::Component;
 use bareapk_os::Fd;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
@@ -443,11 +444,14 @@ pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thr
 
 /// `ContentProviderHolder` for an authority, or null when no provider has it.
 pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Ref, Thrown> {
-    let providers = &session.app.manifest.providers;
-    let own = providers.iter().find(|p| p.authorities.iter().any(|a| a == authority));
-    let (info, provider) = if let Some(own) = own {
+    let has = |p: &&Component| p.authorities.iter().any(|a| a == authority);
+    let own = session.packages().into_iter().find(|app| app.manifest.providers.iter().any(|p| has(&p)));
+    let (info, provider) = if let Some(app) = own
+        && let Some(component) = app.manifest.providers.iter().find(has)
+    {
+        super::activity::loading::prepare(env, app.package())?;
         // The app makes its own provider when it gets no object here.
-        (super::package::info::component(env, session, own, 0)?, Ref::NULL)
+        (super::package::info::component(env, &app, component, 0)?, Ref::NULL)
     } else if let (Some(info), Some(object)) =
         (system_info(env, authority)?, system(env, session, authority)?)
     {

@@ -41,7 +41,8 @@ struct Place {
 /// Parts of a file that are private memory. When a changed page of them is dropped, it is again as in the file. So only the
 /// difference is packed, which is often a few words.
 pub struct Mapped {
-    pub file: File,
+    /// None if the process has no descriptor for it. Then the pages are packed as they are.
+    pub file: Option<File>,
     /// The address of each part, its length, and its place in the file.
     pub parts: Vec<(usize, usize, u64)>,
 }
@@ -279,25 +280,24 @@ impl Inner {
         // Nobody begins a new watch before the notes of this one are read.
         let watch = WATCHES.lock().unwrap_or_else(PoisonError::into_inner);
         let is_watched = self.watch == Some(*watch);
-        let mut own: Vec<Own> = Vec::new();
-        for &(start, len) in &self.parts {
-            // First the protection, so that no change comes after the list.
-            if !protect(start, len, Access::Read) {
-                return None;
-            }
-            // Pages of two parts never share a piece.
-            let first = own.len();
-            map::own_pages(start, len, |at, is_written| {
-                let (piece, bit) = (at / PIECE * PIECE, 1 << (at % PIECE / page));
-                if own.len() == first || own.last().is_some_and(|last| last.start != piece) {
-                    own.push(Own { start: piece, pages: 0, written: 0 });
-                }
-                if let Some(last) = own.last_mut() {
-                    last.pages |= bit;
-                    last.written |= if is_written { bit } else { 0 };
-                }
-            })?;
+        // First the protection, so that no change comes after the list.
+        if !self.parts.iter().all(|&(start, len)| protect(start, len, Access::Read)) {
+            return None;
         }
+        let mut own: Vec<Own> = Vec::new();
+        let mut last = (0, 0);
+        map::own_pages(&self.parts, |part, at, is_written| {
+            let (piece, bit) = (at / PIECE * PIECE, 1 << (at % PIECE / page));
+            // Pages of two parts never share a piece.
+            let is_next = std::mem::replace(&mut last, (part, piece)) != (part, piece);
+            if own.is_empty() || is_next {
+                own.push(Own { start: piece, pages: 0, written: 0 });
+            }
+            if let Some(own) = own.last_mut() {
+                own.pages |= bit;
+                own.written |= if is_written { bit } else { 0 };
+            }
+        })?;
         Some((own, is_watched))
     }
 
@@ -339,13 +339,17 @@ impl Inner {
                 // SAFETY: the page lies in a part, which can be read, and nobody can write to it now.
                 to.copy_from_slice(unsafe { std::slice::from_raw_parts(at as *const u8, page) });
                 dead.clear(at, to);
-                if contents.mapped.iter().any(|mapped| mapped.read(at, &mut before)) {
-                    change_by(&mut before, to);
-                    if is_small_change(&before) {
-                        to.copy_from_slice(&before);
-                        differences |= 1 << i;
+                let place = contents.mapped.iter().find_map(|mapped| Some((mapped, mapped.place(at)?)));
+                if let Some((mapped, offset)) = place {
+                    if mapped.read(offset, &mut before) {
+                        change_by(&mut before, to);
+                        if is_small_change(&before) {
+                            to.copy_from_slice(&before);
+                            differences |= 1 << i;
+                        }
                     }
                 } else if is_empty(to) {
+                    // Only a page without a file comes back like that.
                     continue;
                 }
                 pages |= 1 << i;
@@ -460,18 +464,21 @@ impl Dead<'_> {
 }
 
 impl Mapped {
-    /// Reads how a page was before somebody has changed it. False when it does not belong to one of the parts.
-    fn read(&self, start: usize, out: &mut [u8]) -> bool {
-        let is_in = |(at, len, _): &&(usize, usize, u64)| {
-            *at <= start && start + out.len() <= (at + len).next_multiple_of(out.len())
-        };
-        let Some((at, _, offset)) = self.parts.iter().find(is_in) else { return false };
+    /// The place of a page in the file.
+    fn place(&self, page: usize) -> Option<u64> {
+        let (at, _, offset) = self.parts.iter().find(|(at, len, _)| (*at..at + len).contains(&page))?;
+        Some(offset + (page - at) as u64)
+    }
+
+    /// Reads how a page was before somebody has changed it.
+    fn read(&self, offset: u64, out: &mut [u8]) -> bool {
+        let Some(file) = &self.file else { return false };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             use std::os::unix::fs::FileExt;
-            let (mut done, from) = (0, offset + (start - at) as u64);
+            let mut done = 0;
             while done < out.len() {
-                match self.file.read_at(&mut out[done..], from + done as u64) {
+                match file.read_at(&mut out[done..], offset + done as u64) {
                     // Behind its end a mapped file has zeros.
                     Ok(0) => {
                         out[done..].fill(0);
@@ -487,7 +494,7 @@ impl Mapped {
         // Elsewhere a dropped page does not become that of the file again.
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            let _ = (at, offset, &self.file);
+            let _ = (file, offset, out);
             false
         }
     }
@@ -717,7 +724,7 @@ mod tests {
             let mapped =
                 vec![(p as usize, half, 0), (p as usize + half + 8192, half - 100, half as u64 + 8192)];
             let less = cold
-                .close(Contents { parts, mapped: &[Mapped { file, parts: mapped }], dead: &[] })
+                .close(Contents { parts, mapped: &[Mapped { file: Some(file), parts: mapped }], dead: &[] })
                 .unwrap()
                 .1;
             assert!(less < whole / 4, "{less} and {whole} bytes");

@@ -31,7 +31,7 @@ pub use exif::Taken;
 pub use extras::{Insets, NinePatchFile, Orientation};
 pub use moving::{After, Look, Moving, Shape};
 pub use pair::YuvPair;
-pub use target::{Target, cut, decode_to, needs_scaling, redraw, resize};
+pub use target::{Target, cut, decode_later, decode_to, needs_scaling, redraw, resize};
 pub use yuv::{YuvLayout, encode_yuv};
 
 /// The kind of a picture file.

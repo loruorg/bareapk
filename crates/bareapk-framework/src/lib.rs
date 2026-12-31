@@ -2,6 +2,7 @@
 
 mod app;
 mod bars;
+mod beside;
 mod callback;
 mod device;
 mod engine;
@@ -9,6 +10,7 @@ mod files;
 mod gl;
 mod guest;
 mod image;
+mod instrument;
 mod java;
 mod launch;
 mod linker;
@@ -25,6 +27,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod text;
+mod timeline;
 mod web;
 
 use std::sync::Arc;

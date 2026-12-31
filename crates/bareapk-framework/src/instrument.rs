@@ -1,0 +1,157 @@
+//! Tests that run in the process of the app, as `am instrument` starts them.
+
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+use bareapk_shell::Report;
+use bareapk_vm::{Env, Ref, Thrown, Value};
+use parking_lot::Mutex;
+
+use crate::callback::callback;
+use crate::java;
+use crate::services::automation;
+use crate::session::Session;
+
+/// `Activity.RESULT_CANCELED`, the code of tests that did not come to their end.
+const CANCELED: i32 = 0;
+
+/// The tests of a process.
+pub(crate) struct Tests {
+    /// The package with the tests.
+    pub package: String,
+    /// The class of the `Instrumentation`.
+    pub class: String,
+    /// The package that they are for. It is the one that the process starts with.
+    pub target: String,
+    pub arguments: Vec<(String, String)>,
+    /// Gets what the tests say. Nobody is there any more after the last word.
+    report: Mutex<Option<Sender<Report>>>,
+    /// What the tests added to their result before the end.
+    results: Mutex<Vec<(String, String)>>,
+}
+
+impl Tests {
+    pub fn new(asked: bareapk_shell::Tests, target: String, report: Sender<Report>) -> Self {
+        let bareapk_shell::Tests { package, class, arguments } = asked;
+        let report = Mutex::new(Some(report));
+        Self { package, class, target, arguments, report, results: Mutex::default() }
+    }
+
+    fn status(&self, code: i32, values: Vec<(String, String)>) {
+        if let Some(report) = &*self.report.lock() {
+            // A shell that is gone does not end the tests.
+            let _ = report.send(Report::Status { code, values });
+        }
+    }
+
+    /// The last word of the tests. Nobody hears them after this call, and the shell gets the result from the closure.
+    fn end(&self, code: i32, values: Vec<(String, String)>) -> impl FnOnce() + use<> {
+        let mut all = std::mem::take(&mut *self.results.lock());
+        for (key, value) in values {
+            all.retain(|(k, _)| *k != key);
+            all.push((key, value));
+        }
+        all.sort_unstable();
+        let report = self.report.lock().take();
+        move || {
+            if let Some(report) = report {
+                // As above.
+                let _ = report.send(Report::Finished { code, values: all });
+            }
+        }
+    }
+
+    /// The process ends before the tests do.
+    pub fn crashed(&self) {
+        self.end(CANCELED, vec![("shortMsg".to_owned(), "Process crashed.".to_owned())])();
+    }
+}
+
+/// Names and texts of a `Bundle`, in the order of the names.
+fn texts(env: &Env, bundle: Ref) -> Result<Vec<(String, String)>, Thrown> {
+    if bundle.is_null() {
+        return Ok(Vec::new());
+    }
+    let keys: Ref = env.call(bundle, "keySet", "()Ljava/util/Set;", ())?;
+    let keys: Ref = env.call(keys, "toArray", "()[Ljava/lang/Object;", ())?;
+    let mut out = Vec::new();
+    for key in env.elements::<Ref>(keys)?.iter() {
+        let value: Ref = env.call(bundle, "get", "(Ljava/lang/String;)Ljava/lang/Object;", (key,))?;
+        let value: Ref = env.call_static(
+            "java/lang/String",
+            "valueOf",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+            (value,),
+        )?;
+        out.push((env.string(key)?, env.string(value)?));
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+fn bundle(env: &Env, values: &[(String, String)]) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/os/Bundle", "()V", ())?;
+    for (key, value) in values {
+        let pair = (env.new_string(key)?, env.new_string(value)?);
+        env.call::<()>(out, "putString", "(Ljava/lang/String;Ljava/lang/String;)V", pair)?;
+    }
+    Ok(out)
+}
+
+/// `IInstrumentationWatcher`, which hears what each test says.
+fn watcher(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
+    let session = Arc::downgrade(session);
+    callback(env, "android/app/IInstrumentationWatcher", move |env, call| {
+        if let Some(session) = session.upgrade()
+            && let Some(tests) = &session.tests
+            && call.method().name() == "instrumentationStatus"
+        {
+            tests.status(call.get(env, 1)?, texts(env, call.get(env, 2)?)?);
+        }
+        // `asBinder`: both sides are in one process, so nobody needs one.
+        Ok(if call.method().name() == "asBinder" { Value::Ref(Ref::NULL) } else { Value::Void })
+    })
+}
+
+/// Tells a new process what it has to test. Without tests it changes nothing.
+pub(crate) fn fill_bind_data(env: &Env, session: &Arc<Session>, data: Ref) -> Result<(), Thrown> {
+    let Some(tests) = &session.tests else { return Ok(()) };
+    let names = (env.new_string(&tests.package)?, env.new_string(&tests.class)?);
+    let types = "(Ljava/lang/String;Ljava/lang/String;)V";
+    let name = env.new_object("android/content/ComponentName", types, names)?;
+    env.set_field(data, "instrumentationName", name)?;
+    env.set_field(data, "instrumentationArgs", bundle(env, &tests.arguments)?)?;
+    env.set_field(data, "instrumentationWatcher", watcher(env, session)?)?;
+    env.set_field(data, "instrumentationUiAutomationConnection", automation::connection(env, session)?)
+}
+
+/// `IActivityManager.addInstrumentationResults`.
+pub(crate) fn add_results(env: &Env, session: &Session, results: Ref) -> Result<(), Thrown> {
+    if let Some(tests) = &session.tests {
+        let new = texts(env, results)?;
+        tests.results.lock().extend(new);
+    }
+    Ok(())
+}
+
+/// `IActivityManager.finishInstrumentation`: the app starts again as a person would open it, and the shell gets the result.
+pub(crate) fn finish(env: &Env, session: &Session, code: i32, results: Ref) -> Result<(), Thrown> {
+    let Some(tests) = &session.tests else { return Ok(()) };
+    let tell = tests.end(code, texts(env, results)?);
+    // The shell asks for the new process at once, so that comes first.
+    let restarted = session.restart();
+    tell();
+    restarted.map_err(|e| env.throw_state(&e))
+}
+
+/// The process of the tests has crashed. Gives false if it has none.
+pub(crate) fn crash(env: &Env, session: &Session, crash: Ref) -> Result<bool, Thrown> {
+    let Some(tests) = &session.tests else { return Ok(false) };
+    let class = java::text_field(env, crash, "exceptionClassName")?.unwrap_or_default();
+    let message = java::text_field(env, crash, "exceptionMessage")?;
+    let long = message.map_or_else(|| class.clone(), |m| format!("{class}: {m}"));
+    let tell = tests.end(CANCELED, vec![("shortMsg".to_owned(), class), ("longMsg".to_owned(), long)]);
+    let restarted = session.restart();
+    tell();
+    Ok(restarted.is_ok())
+}

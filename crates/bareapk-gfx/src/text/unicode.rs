@@ -2,8 +2,8 @@
 
 use icu_normalizer::properties::{CanonicalDecompositionBorrowed, Decomposed};
 use icu_properties::props::{
-    CanonicalCombiningClass, EmojiModifier, EmojiModifierBase, ExtendedPictographic, GeneralCategory,
-    GeneralCategoryGroup, GraphemeClusterBreak, Script,
+    BidiClass, BidiMirroringGlyph, CanonicalCombiningClass, EastAsianWidth, EmojiModifier, EmojiModifierBase,
+    ExtendedPictographic, GeneralCategory, GeneralCategoryGroup, GraphemeClusterBreak, Script,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 
@@ -38,6 +38,59 @@ pub fn is_low_surrogate(c: u16) -> bool {
 
 pub fn category(c: u32) -> GeneralCategory {
     CodePointMapData::<GeneralCategory>::new().get32(c)
+}
+
+/// The direction of a character by the numbers of `java.lang.Character`, `DIRECTIONALITY_*`.
+pub fn direction(c: u32) -> i8 {
+    const ALL: [BidiClass; 23] = [
+        BidiClass::LeftToRight,
+        BidiClass::RightToLeft,
+        BidiClass::ArabicLetter,
+        BidiClass::EuropeanNumber,
+        BidiClass::EuropeanSeparator,
+        BidiClass::EuropeanTerminator,
+        BidiClass::ArabicNumber,
+        BidiClass::CommonSeparator,
+        BidiClass::NonspacingMark,
+        BidiClass::BoundaryNeutral,
+        BidiClass::ParagraphSeparator,
+        BidiClass::SegmentSeparator,
+        BidiClass::WhiteSpace,
+        BidiClass::OtherNeutral,
+        BidiClass::LeftToRightEmbedding,
+        BidiClass::LeftToRightOverride,
+        BidiClass::RightToLeftEmbedding,
+        BidiClass::RightToLeftOverride,
+        BidiClass::PopDirectionalFormat,
+        BidiClass::LeftToRightIsolate,
+        BidiClass::RightToLeftIsolate,
+        BidiClass::FirstStrongIsolate,
+        BidiClass::PopDirectionalIsolate,
+    ];
+    number(&ALL, CodePointMapData::<BidiClass>::new().get32(c))
+}
+
+/// How wide a character is in East Asian text, by the numbers of `android.text.AndroidCharacter`, `EAST_ASIAN_WIDTH_*`.
+pub fn east_asian_width(c: u32) -> i8 {
+    const ALL: [EastAsianWidth; 6] = [
+        EastAsianWidth::Neutral,
+        EastAsianWidth::Ambiguous,
+        EastAsianWidth::Halfwidth,
+        EastAsianWidth::Fullwidth,
+        EastAsianWidth::Narrow,
+        EastAsianWidth::Wide,
+    ];
+    number(&ALL, CodePointMapData::<EastAsianWidth>::new().get32(c))
+}
+
+/// The place of a value among all of its kind. One of a newer Unicode counts as the first.
+fn number<T: PartialEq>(all: &[T], value: T) -> i8 {
+    all.iter().position(|one| *one == value).map_or(0, |at| at as i8)
+}
+
+/// The character that stands for this one in text that runs the other way. Most characters are their own.
+pub fn mirror(c: u32) -> u32 {
+    CodePointMapData::<BidiMirroringGlyph>::new().get32(c).mirroring_glyph.map_or(c, u32::from)
 }
 
 /// Marks that belong to the character before them.
@@ -118,5 +171,13 @@ mod tests {
         assert_eq!(first_of_decomposition(0xe9), Some('e' as u32));
         assert!(is_emoji_modifier(0x1f3fb) && is_emoji_modifier_base(0x1f44d));
         assert!(is_pictographic(0x1f600) && !is_pictographic('1' as u32));
+        assert_eq!(
+            ['a', '\u{5d0}', '\u{627}', '1', '\u{2069}'].map(|c| direction(c as u32)),
+            [0, 1, 2, 3, 22]
+        );
+        assert_eq!(
+            ['\u{c0}', '\u{a1}', '\u{ff21}', 'a', '\u{3042}'].map(|c| east_asian_width(c as u32)),
+            [0, 1, 3, 4, 5]
+        );
     }
 }

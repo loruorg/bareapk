@@ -53,7 +53,7 @@ impl Store {
     pub fn pack(&mut self) {
         let mut out = Vec::new();
         let bytes = self.pages.bytes();
-        if bytes.len() >= SMALL && bareapk_mem::pack(bytes, &mut out, bytes.len() / 2) {
+        if bytes.len() >= SMALL && bareapk_mem::pack_words(bytes, &mut out, bytes.len() / 2) {
             (self.packed, self.pages) = (Some(out.into()), Pages::default());
         }
     }
@@ -63,7 +63,7 @@ impl Store {
         let Some(mut pages) = Pages::new(self.len) else {
             handle_alloc_error(Layout::array::<u8>(self.len).unwrap_or(Layout::new::<u8>()));
         };
-        let whole = bareapk_mem::unpack(&packed, pages.bytes_mut());
+        let whole = bareapk_mem::unpack_words(&packed, pages.bytes_mut());
         debug_assert!(whole, "packed bytes come back");
         self.pages = pages;
     }

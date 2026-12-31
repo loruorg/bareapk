@@ -200,6 +200,20 @@ impl Motion {
         })
     }
 
+    /// The same event for a window whose top left corner is at a place of the screen.
+    pub fn for_window(mut self, (left, top): (i32, i32)) -> Self {
+        for sample in &mut self.samples {
+            for coords in &mut sample.coords {
+                let (x, y) = map(&self.transform, coords.get(axis::X), coords.get(axis::Y));
+                coords.set(axis::X, x);
+                coords.set(axis::Y, y);
+            }
+        }
+        self.transform = IDENTITY;
+        (self.transform[2], self.transform[5]) = (-left as f32, -top as f32);
+        self
+    }
+
     /// Whether the event only says where pointers are now, so that a later one can be added to it.
     pub fn can_wait(&self) -> bool {
         self.source & SOURCE_CLASS_POINTER != 0 && matches!(self.action, MOVE | HOVER_MOVE)
