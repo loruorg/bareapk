@@ -13,6 +13,7 @@ mod network;
 mod process;
 pub(crate) mod threads;
 mod time;
+pub(crate) mod timers;
 mod x86_64;
 
 use std::sync::atomic::Ordering;
@@ -131,6 +132,7 @@ fn dispatch(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
         memory::call,
         threads::call,
         time::call,
+        timers::call,
         process::call,
         network::call,
     ];

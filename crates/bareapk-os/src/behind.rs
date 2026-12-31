@@ -1,8 +1,10 @@
 //! Work for the disk that goes on behind an app which has waited long enough.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -26,6 +28,11 @@ impl Behind {
     /// gone on too.
     pub fn work(&self, limit: Duration, work: Work) -> Result<()> {
         let (tell, told) = sync_channel(1);
+        self.push(work, tell)?;
+        told.recv_timeout(limit).unwrap_or(Ok(()))
+    }
+
+    fn push(&self, work: Work, tell: SyncSender<Result<()>>) -> Result<()> {
         let mut queue = self.0.lock();
         if !queue.has_thread {
             let own = self.0.clone();
@@ -37,9 +44,41 @@ impl Behind {
             queue.has_thread = true;
         }
         queue.waiting.push_back((work, tell));
-        drop(queue);
-        told.recv_timeout(limit).unwrap_or(Ok(()))
+        Ok(())
     }
+}
+
+static SAVES: LazyLock<Behind> = LazyLock::new(Behind::default);
+
+/// Writes a small file behind the caller, who may hold locks and run code of an app. Files get to the disk in the order of the
+/// calls. Each is whole: a computer that loses its power has the old one or the new one.
+pub fn save(file: impl Into<PathBuf>, text: Vec<u8>) {
+    let file = file.into();
+    let work = move || {
+        let done = write_whole(&file, &text);
+        if let Err(e) = &done {
+            eprintln!("the next session has an older {}: {e}", file.display());
+        }
+        done.map_err(Into::into)
+    };
+    // Nobody waits for the result.
+    let _ = SAVES.push(Box::new(work), sync_channel(1).0);
+}
+
+/// Returns when all files from [`save`] are there, or after `limit`. For the end of a session, and for whoever reads them again.
+pub fn wait_for_saves(limit: Duration) {
+    // The work is empty and gives no error.
+    let _ = SAVES.work(limit, Box::new(|| Ok(())));
+}
+
+fn write_whole(file: &Path, text: &[u8]) -> std::io::Result<()> {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".partial");
+    let partial = PathBuf::from(name);
+    let mut out = std::fs::File::create(&partial)?;
+    out.write_all(text)?;
+    out.sync_all()?;
+    std::fs::rename(&partial, file)
 }
 
 fn run(queue: &Mutex<Queue>) {
@@ -62,6 +101,24 @@ mod tests {
 
     use super::*;
     use crate::errno::Errno;
+
+    #[test]
+    fn saved_files_are_whole_and_the_last_wins() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("names.json");
+        for n in 0..20 {
+            save(&file, format!("[{n}]").into_bytes());
+        }
+        // This folder is missing. The error stops nobody after it.
+        save(folder.path().join("none/a"), Vec::new());
+        save(folder.path().join("b"), b"b".to_vec());
+        wait_for_saves(Duration::from_secs(20));
+        assert_eq!(std::fs::read(&file).unwrap(), b"[19]");
+        let mut names: Vec<_> =
+            std::fs::read_dir(folder.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["b", "names.json"]);
+    }
 
     #[test]
     fn slow_work_goes_on_in_order() {

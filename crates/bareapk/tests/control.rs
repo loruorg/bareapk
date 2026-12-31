@@ -130,7 +130,11 @@ fn a_slow_request_does_not_hold_back_others() {
 #[test]
 fn many_apps_at_the_same_time() {
     let fixture = Fixture::new();
-    let apps: Vec<_> = (0..12).map(|_| fixture.start()).collect();
+    let start = |number: u32| {
+        let app = fixture.runtime.app(fixture.folder.path().join("test.apk"));
+        app.profile(format!("p{number}")).screen(720, 1280, 320).start().unwrap()
+    };
+    let apps: Vec<_> = (0..12).map(start).collect();
     for (taps, app) in apps.iter().enumerate() {
         for _ in 0..taps {
             app.tap(100.0, 400.0).unwrap();

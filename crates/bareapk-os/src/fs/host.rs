@@ -15,6 +15,7 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, FileObject, Io, MapSource, Stat, StatFs};
+use crate::waits::can_wait;
 
 /// How a folder of the host appears to guests.
 #[derive(Clone, Debug)]
@@ -125,6 +126,7 @@ impl HostFs {
     }
 
     fn native_stat(&self, path: &Path) -> Result<HostStat> {
+        can_wait();
         // The platform folder may be a tree of links that a package manager made. A private folder has none of its own.
         let s = native::stat(path, self.folder.read_only || self.single)?;
         if self.folder.private && s.kind != S_IFREG && s.kind != S_IFDIR { Err(Errno::ENOENT) } else { Ok(s) }
@@ -278,6 +280,7 @@ impl HostFs {
 
     fn list(&self, path: &str) -> Result<Vec<DirEntry>> {
         let dir = self.dir(path)?;
+        can_wait();
         let mut all = vec![];
         for e in std::fs::read_dir(dir)? {
             let e = e?;
@@ -570,6 +573,13 @@ impl HostFile {
         HostFile { file, home: None, stat, writable: true }
     }
 
+    /// Shared memory never waits for the disk.
+    fn can_wait(&self) {
+        if self.home.is_some() {
+            can_wait();
+        }
+    }
+
     /// Writes the contents to the disk, and gives the wait for the journal as work for another thread. It has a handle of its
     /// own, so that the app can close the file. None when the system has no such parts.
     pub(crate) fn sync_apart(&self) -> Result<Option<impl FnOnce() -> Result<()> + Send + 'static>> {
@@ -591,10 +601,12 @@ impl FileObject for HostFile {
     }
 
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.can_wait();
         native::read_at(&self.file, buf, at)
     }
 
     fn write_at(&self, buf: &[u8], at: u64, append: bool) -> Result<(usize, u64)> {
+        self.can_wait();
         let _guard = match &self.home {
             Some((fs, _)) if append => Some(fs.append.lock()),
             _ => None,
@@ -639,10 +651,12 @@ impl FileObject for HostFile {
         if !self.writable {
             return Err(Errno::EINVAL);
         }
+        self.can_wait();
         Ok(self.file.set_len(len)?)
     }
 
     fn sync(&self, data_only: bool) -> Result<()> {
+        self.can_wait();
         native::sync(&self.file, data_only)
     }
 

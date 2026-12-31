@@ -386,8 +386,10 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                         if a[1] != 0 {
                             let mut b = [0u32; 32];
                             (b[0], b[2]) = (info.signal as u32, info.code as u32);
-                            (b[4], b[5]) = (info.address as u32, (info.address >> 32) as u32);
-                            (b[6], b[7]) = (info.value as u32, (info.value >> 32) as u32);
+                            // With 64 bits, there is a gap before the two addresses.
+                            let at = if t.abi().is_wide() { 4 } else { 3 };
+                            (b[at], b[at + 1]) = (info.address as u32, (info.address >> 32) as u32);
+                            (b[at + 2], b[at + 3]) = (info.value as u32, (info.value >> 32) as u32);
                             user::write(a[1], b)?;
                         }
                         return Ok(info.signal.into());
