@@ -366,6 +366,36 @@ fn an_image_has_another_format_than_its_texture() {
 }
 
 #[test]
+fn blocks_come_from_plain_texels() {
+    const RGBA16UI: u32 = 0x8d76;
+    const COMPRESSED_RGB8_ETC2: u32 = 0x9274;
+    everywhere(32, |app| {
+        let [plain, blocks] = [app.object("glGenTextures"), app.object("glGenTextures")];
+        gl!(app, glBindTexture(TEXTURE_2D, plain));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 1, RGBA16UI, 2, 1));
+        // Two blocks of one color each: red, green and blue have four bits for both halves, and all texels get 2 more.
+        let texels = [[0x4488u16, 0x0022, 0, 0], [0x00ff, 0x0011, 0, 0]].concat();
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 0, 0, 2, 1, RGBA_INTEGER, UNSIGNED_SHORT, &texels[..]));
+        gl!(app, glBindTexture(TEXTURE_2D, blocks));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 1, COMPRESSED_RGB8_ETC2, 8, 4));
+        for name in [TEXTURE_MIN_FILTER, TEXTURE_MAG_FILTER] {
+            gl!(app, glTexParameteri(TEXTURE_2D, name, NEAREST));
+        }
+        gl!(app, glCopyImageSubData(plain, TEXTURE_2D, 0, 0, 0, 0, blocks, TEXTURE_2D, 0, 0, 0, 0, 2, 1, 1));
+        app.check();
+        let vertex = "in vec2 at; out vec2 uv; void main() { uv = at * 0.5 + 0.5; gl_Position = vec4(at, 0, 1); }";
+        let fragment = "in vec2 uv; out vec4 result; uniform sampler2D map; void main() { result = texture(map, uv); }";
+        let p = program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, fragment)]);
+        let at = app.attribute(p, "at");
+        app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        app.check();
+        app.expect(10, 20, [0x8a, 0x46, 0x24, 255]);
+        app.expect(50, 20, [255, 2, 0x13, 255]);
+    });
+}
+
+#[test]
 fn a_geometry_shader_reads_a_texture() {
     everywhere(32, |app| {
         let vertex = "void main() { gl_Position = vec4(0, 0, 0, 1); }";
