@@ -96,7 +96,9 @@ public sealed record AppEvent(string Kind, JsonElement Fields);
 
 /// <summary>
 /// What an APK file is. The ABIs are the processors that its machine code is for, and are empty when it has none. The icon is a
-/// PNG file. It is null without a size, and when the resources are not enough to draw it.
+/// PNG file. It is null without a size, and when the resources are not enough to draw it. The signers are the SHA-256 of each
+/// signing certificate, and empty without a valid signature. The lineage has the certificates that the maker used before, oldest
+/// first. The signature error says why the signature is not valid.
 /// </summary>
 public sealed record AppPackage(
     string Package,
@@ -108,7 +110,10 @@ public sealed record AppPackage(
     IReadOnlyList<string> Abis,
     IReadOnlyList<string> Permissions,
     string? MainActivity,
-    byte[]? Icon);
+    byte[]? Icon,
+    IReadOnlyList<string> Signers,
+    IReadOnlyList<string> Lineage,
+    string? SignatureError);
 
 /// <summary>
 /// Whether apps can start. The reason for a setup is missing, incomplete, outdated or missing_abi, and the message says it for

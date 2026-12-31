@@ -31,7 +31,8 @@ pub trait Desk {
     /// The window with a title, when it is on the screen.
     fn window(&self, title: &str) -> Option<Box<dyn Window + '_>>;
 
-    /// What the window with the focus gives to another one that may come to the front. Only Wayland has it.
+    /// What the window with the focus gives to another one that may come to the front. Only Wayland has it, and None is also the
+    /// answer of a compositor that lets nobody get one here.
     fn activation_token(&self) -> Option<String> {
         None
     }

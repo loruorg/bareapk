@@ -140,6 +140,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Title of the window in place of the name of the app. This needs a window. */
+    public StartOptions title(String title) {
+        values.put("title", title);
+        return this;
+    }
+
     /** Width of the screen in pixels. */
     public StartOptions width(int width) {
         values.put("width", width);

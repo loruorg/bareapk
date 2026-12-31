@@ -25,6 +25,7 @@ fn both_ways_give_the_same_icon() {
     // A program asks for it directly after the start.
     let from_app = pixels(&app.icon(SIZE, None).unwrap());
     let package = AppPackage::inspect(&[apk], Some(SIZE)).unwrap();
+    assert_eq!((package.signers.len(), package.lineage.len(), package.signature_error), (1, 0, None));
     let from_file = pixels(&package.icon.expect("the resources are enough"));
     assert_eq!(from_app.len(), from_file.len());
     let far = from_app.iter().zip(&from_file).filter(|(a, b)| a.abs_diff(**b) > 24).count();
