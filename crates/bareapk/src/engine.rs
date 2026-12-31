@@ -20,6 +20,10 @@ impl Engine for WithAdb {
         }
         Ok((reply, payload))
     }
+
+    fn leave(&self) {
+        self.app.leave();
+    }
 }
 
 /// Starts an app, and the `adb` server when the options name a port for it.

@@ -201,6 +201,10 @@ impl Engine for App {
             }
         }
     }
+
+    fn leave(&self) {
+        self.runtime().leave();
+    }
 }
 
 impl Keeper {

@@ -44,7 +44,8 @@ pub use attempt::attempt;
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_os = "unknown"))]
 pub use cold::{
-    COMES_ALONE, Cold, Contents, Mapped, Touch, bring_back, changed_places, on_fault, release_unchanged,
+    COMES_ALONE, Cold, Contents, Mapped, Touch, bring_back, bytes_back, changed_places, on_fault,
+    release_unchanged,
 };
 pub use file::MappedFile;
 #[cfg(not(target_os = "unknown"))]
@@ -79,6 +80,23 @@ pub use std::process::id as process_id;
 #[cfg(target_family = "wasm")]
 pub fn process_id() -> u32 {
     1
+}
+
+/// Ends the process at once, also while other threads work. A usual end lets the libraries of the system put away first what
+/// those threads still use. Printed text without a line end gets lost.
+#[cfg(any(unix, windows))]
+pub fn end_process(code: u8) -> ! {
+    #[cfg(unix)]
+    // SAFETY: the call does not come back, and no other code of the process runs after it.
+    unsafe {
+        libc::_exit(i32::from(code))
+    }
+    #[cfg(windows)]
+    loop {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: as above. The process may always end itself.
+        unsafe { TerminateProcess(GetCurrentProcess(), u32::from(code)) };
+    }
 }
 
 /// Prepares a process with the [`Allocator`]. Call it first, before there are other threads.

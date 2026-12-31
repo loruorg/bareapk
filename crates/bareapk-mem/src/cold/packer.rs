@@ -1,6 +1,7 @@
 //! Packs the pages of one piece.
 
 use std::fs::File;
+use std::sync::Arc;
 
 use super::bits;
 use crate::pages::page_size;
@@ -10,7 +11,7 @@ use crate::words::{self, Room};
 /// difference is packed, which is often a few words.
 pub struct Mapped {
     /// None if the process has no descriptor for it. Then the pages are packed as they are.
-    pub file: Option<File>,
+    pub file: Option<Arc<File>>,
     /// The address of each part, its length, and its place in the file.
     pub parts: Vec<(usize, usize, u64)>,
 }
@@ -107,6 +108,13 @@ impl Mapped {
         Some(offset + (page - at) as u64)
     }
 
+    /// The file and the place in it, when all pages of a range come from there one after the other.
+    pub fn source(&self, start: usize, end: usize) -> Option<(Arc<File>, u64)> {
+        let (file, first) = (self.file.as_ref()?, self.place(start)?);
+        let follows = |at: usize| self.place(at) == Some(first + (at - start) as u64);
+        (start..end).step_by(page_size()).all(follows).then(|| (file.clone(), first))
+    }
+
     /// Reads how a page was before somebody has changed it. False when it would have to wait for the disk, because all threads of
     /// a runtime can stand still meanwhile. Then the page is packed as it is.
     fn read(&self, offset: u64, out: &mut [u8]) -> bool {
@@ -180,7 +188,7 @@ mod tests {
     fn a_file_in_memory_is_read_and_ends() {
         let path = std::env::temp_dir().join(format!("bareapk-packer-{}", std::process::id()));
         std::fs::write(&path, vec![7; 5000]).unwrap();
-        let mapped = Mapped { file: Some(File::open(&path).unwrap()), parts: Vec::new() };
+        let mapped = Mapped { file: Some(Arc::new(File::open(&path).unwrap())), parts: Vec::new() };
         let mut page = [1; 4096];
         // What was written a moment ago is in memory. Behind the end there are zeros.
         assert!(mapped.read(0, &mut page) && page == [7; 4096]);

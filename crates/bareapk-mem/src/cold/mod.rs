@@ -10,7 +10,9 @@ mod packer;
 mod tests;
 
 use std::cell::{Cell, UnsafeCell};
-use std::sync::atomic::{AtomicU32, Ordering::*, fence};
+use std::fs::File;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*, fence};
 
 use crate::map;
 use crate::pages::page_size;
@@ -52,6 +54,14 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 /// Grows when memory leaves the parts of somebody. See [`is_late`].
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 
+/// Bytes of the pages that have come back since the start of the process.
+static BACK: AtomicUsize = AtomicUsize::new(0);
+
+/// How many bytes of packed pages have come back since the start of the process.
+pub fn bytes_back() -> usize {
+    BACK.load(Relaxed)
+}
+
 thread_local! {
     /// The [`CHANGES`] at the last fault of this thread that belonged to nobody.
     static SEEN: Cell<u32> = const { Cell::new(0) };
@@ -85,8 +95,10 @@ struct Piece {
     pages: u16,
     /// Pages of which the difference to the file is packed.
     differences: u16,
-    /// It has pages of a file, changed or not. Such a piece comes back before anybody uses it.
+    /// It has pages of a file, changed or not.
     is_mapped: bool,
+    /// The file and the place in it, when all of the pages come from there.
+    source: Option<(Arc<File>, u64)>,
     is_closed: bool,
     /// [`Cold::squeeze`] was there.
     is_squeezed: bool,
@@ -114,6 +126,13 @@ pub struct Contents<'a> {
     pub mapped: &'a [Mapped],
     /// Start and length of bytes that nobody needs, in order. They can come back as zeros.
     pub dead: &'a [(usize, usize)],
+}
+
+impl Piece {
+    /// Whether it can come back in one step. Then this happens when somebody uses it, and otherwise before anybody goes on.
+    fn comes_alone(&self) -> bool {
+        COMES_ALONE && (!self.is_mapped || self.source.is_some())
+    }
 }
 
 // SAFETY: only the thread that has set the state to `CHANGING` uses `inner`.
@@ -244,8 +263,8 @@ impl Cold {
                 return (state, ());
             }
             for i in 0..inner.pieces.len() {
-                // Two threads could see half of such a piece, because its pages stay in their place.
-                if inner.pieces[i].is_mapped || !COMES_ALONE {
+                // Two threads could see half of a piece whose pages stay in their place.
+                if !inner.pieces[i].comes_alone() {
                     inner.open_piece(i);
                 }
             }
@@ -478,6 +497,7 @@ impl Inner {
                     if pages != 0 {
                         let (from, to) = (own.base.max(start), (own.base + PIECE).min(start + len));
                         let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(from, to));
+                        let source = contents.mapped.iter().find_map(|mapped| mapped.source(from, to));
                         let (start, len) = (from, to - from);
                         let (is_closed, is_squeezed) = (true, false);
                         new.push(Piece {
@@ -486,6 +506,7 @@ impl Inner {
                             pages,
                             differences,
                             is_mapped,
+                            source,
                             is_closed,
                             is_squeezed,
                             bytes,
@@ -528,7 +549,7 @@ impl Inner {
         Some((before, after))
     }
 
-    /// Brings a piece back. Other threads see all of it or nothing, but for pieces of a file.
+    /// Brings a piece back. Other threads see all of it or nothing if it [comes alone](Piece::comes_alone).
     fn open_piece(&mut self, i: usize) {
         let page = page_size();
         let (piece, Some(Rooms { pages: room, words })) = (&mut self.pieces[i], &mut self.room) else {
@@ -537,14 +558,19 @@ impl Inner {
         if !std::mem::replace(&mut piece.is_closed, false) {
             return;
         }
+        BACK.fetch_add(piece.pages.count_ones() as usize * page, Relaxed);
         let used = &mut room[..piece.pages.count_ones() as usize * page];
         if !words::unpack(&piece.bytes, used, words) {
             // Somebody has written over the packed bytes.
             std::process::abort();
         }
         let base = piece.start / PIECE * PIECE;
-        // Pages of a file have to stay in their place. The others are made elsewhere and come all at once.
-        let new = if piece.is_mapped { None } else { crate::pages::new_usable(piece.len) };
+        // They are made elsewhere and come all at once.
+        let new = match &piece.source {
+            Some((file, offset)) => crate::pages::new_from_file(file, *offset, piece.len),
+            None if piece.is_mapped => None,
+            None => crate::pages::new_usable(piece.len),
+        };
         let place = new.unwrap_or_else(|| {
             make_usable(piece.start, piece.len);
             piece.start
