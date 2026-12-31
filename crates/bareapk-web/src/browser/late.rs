@@ -1,36 +1,48 @@
-//! A last look at a page that has become still. The browser leaves pictures out when it is busy, and it tells nobody. `flow.rs`
-//! knows when that happens. If it is ever wrong, the page must not keep an old picture until somebody touches it.
+//! Whether the picture that shows is certainly the present one. Only the answer to a question is certain, because the browser
+//! draws the page for it. A picture that it sends by itself can show less than its time says, and when the browser is busy it
+//! leaves some out and tells nobody. So a still page is asked for once more, until an answer has confirmed what shows.
 
 use std::time::{Duration, Instant};
 
 use super::flow::Step;
 
-/// The page is still when no picture has come by itself for so long. A clock with seconds never is.
+/// The page is still when no other picture has come for so long. A clock with seconds never is.
 const STILL: Duration = Duration::from_millis(1500);
-/// The browser draws the page again for the look, and that picture comes by itself within this time. Its pixels can differ a
-/// little from those of the answer.
-const ECHO: Duration = Duration::from_millis(500);
+/// So often the time doubles when the answers and the pictures that come with them never agree.
+const MOST: u32 = 5;
 
 #[derive(Default)]
 pub struct Late {
     due: Option<Instant>,
-    looked: Option<Instant>,
+    /// Questions in a row that have not ended the doubt.
+    rounds: u32,
 }
 
 impl Late {
-    /// Counts a picture with a change that the browser took at `taken` and sent by itself.
-    pub fn came(&mut self, taken: Instant, now: Instant) {
-        let is_echo = self.looked.is_some_and(|looked| taken >= looked && taken < looked + ECHO);
-        if !is_echo {
-            self.due = Some(now + STILL);
+    /// What shows is not confirmed. `is_new` is false for a picture that only came because of a question.
+    pub fn doubt(&mut self, now: Instant, is_new: bool) {
+        if is_new {
+            self.rounds = 0;
         }
+        self.due = Some(now + self.pause());
+    }
+
+    /// An answer shows, or it is the same as what shows.
+    pub fn confirm(&mut self) {
+        self.due = None;
+    }
+
+    fn pause(&self) -> Duration {
+        STILL * (1 << self.rounds.min(MOST))
     }
 
     pub fn next(&mut self, now: Instant) -> Step {
         match self.due {
             Some(due) if now < due => Step::Wait(due),
             Some(_) => {
-                (self.due, self.looked) = (None, Some(now));
+                self.rounds += 1;
+                // A question can stay without an answer.
+                self.due = Some(now + self.pause());
                 Step::Ask
             }
             None => Step::Nothing,
@@ -43,19 +55,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn looks_once_after_each_change() {
+    fn asks_until_an_answer_confirms() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut late = Late::default();
         assert_eq!(late.next(at(0)), Step::Nothing);
-        late.came(at(0), at(10));
+        late.doubt(at(10), true);
         // A page that moves has no last picture yet.
-        late.came(at(1000), at(1010));
+        late.doubt(at(1010), true);
         assert_eq!(late.next(at(1600)), Step::Wait(at(2510)));
         assert_eq!(late.next(at(2510)), Step::Ask);
-        late.came(at(2530), at(2560));
-        assert_eq!(late.next(at(9000)), Step::Nothing);
-        late.came(at(9000), at(9010));
-        assert_eq!(late.next(at(9020)), Step::Wait(at(10510)));
+        // Nobody answers.
+        assert_eq!(late.next(at(2520)), Step::Wait(at(5510)));
+        assert_eq!(late.next(at(5510)), Step::Ask);
+        late.confirm();
+        assert_eq!(late.next(at(90_000)), Step::Nothing);
+        // The picture that came with the answer is another one, each time.
+        late.doubt(at(90_000), false);
+        assert_eq!(late.next(at(90_000)), Step::Wait(at(96_000)));
+        late.doubt(at(100_000), true);
+        assert_eq!(late.next(at(100_000)), Step::Wait(at(101_500)));
     }
 }
