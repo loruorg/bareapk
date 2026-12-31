@@ -65,18 +65,27 @@ pub struct Surface {
     state: Mutex<State>,
 }
 
+/// A picture that was shown, with the number of its frame.
+type Shown = (Arc<dyn Texture>, u64);
+
 struct State {
     size: (u32, u32),
     /// None after a frame, until somebody draws again.
     target: Option<Arc<Target>>,
+    /// The frame that the target started with. None when nobody knows what is in it.
+    starts_with: Option<u64>,
+    /// Frames that were shown.
+    frames: u64,
+    /// What the app has done for a frame that changes only a part.
+    part: Part,
     /// The depth of the last target, for the next one.
     depth: Option<Attachment>,
     /// The next target starts with the picture that was shown last.
     repeats: bool,
     /// Pictures of this size that were shown. One that nobody holds is used again.
-    ring: Vec<Arc<dyn Texture>>,
+    ring: Vec<Shown>,
     /// The picture that was shown last.
-    front: Option<Arc<dyn Texture>>,
+    front: Option<Shown>,
     /// The new picture starts with the old one.
     preserve: bool,
     interval: i32,
@@ -87,11 +96,23 @@ struct State {
     touched: bool,
 }
 
+/// The steps to a frame that changes only a part, in their order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+enum Part {
+    #[default]
+    Unknown,
+    /// The app has asked how old the picture is.
+    Asked,
+    /// It has said which part it changes.
+    Told,
+}
+
 impl State {
     /// Nothing fits any more after this.
     fn resize(&mut self, size: (u32, u32)) {
         self.size = size;
         (self.target, self.depth, self.front, self.repeats) = (None, None, None, false);
+        self.starts_with = None;
         self.ring.clear();
     }
 }
@@ -104,6 +125,9 @@ impl Surface {
         let state = State {
             size,
             target: None,
+            starts_with: None,
+            frames: 0,
+            part: Part::Unknown,
             depth: None,
             repeats: false,
             ring: Vec::new(),
@@ -134,10 +158,28 @@ impl Surface {
         self.state.lock().preserve
     }
 
-    /// The next picture starts with the last one that was shown.
-    pub fn repeats_front(&self) -> bool {
-        let own = self.state.lock();
-        own.preserve && own.front.is_some()
+    /// How many frames ago the next picture was on the screen: 1 when it starts with the last one, and 0 when nobody knows what
+    /// is in it. An app that asks draws only the parts that have changed since then.
+    pub fn age(&self) -> i32 {
+        let mut own = self.state.lock();
+        own.part = own.part.max(Part::Asked);
+        if matches!(self.place, Place::Memory) || own.gone {
+            return 0;
+        }
+        // Several samples only stay when the app wants it.
+        if self.config.samples > 1 {
+            return (own.preserve && own.front.is_some()).into();
+        }
+        // The picture has to stay from now on.
+        own.touched = true;
+        self.open(&mut own);
+        own.starts_with.map_or(0, |frame| (own.frames - frame + 1).try_into().unwrap_or(0))
+    }
+
+    /// The app says that it changes only a part of the next picture. False when it is not the time for that.
+    pub fn change_part(&self) -> bool {
+        let mut own = self.state.lock();
+        std::mem::replace(&mut own.part, Part::Told) == Part::Asked
     }
 
     pub fn set_interval(&self, interval: i32) {
@@ -160,7 +202,7 @@ impl Surface {
         own.depth = None;
         let keeps = own.preserve && self.config.samples > 1;
         if matches!(self.place, Place::Window(_)) && !own.touched && !keeps {
-            own.target = None;
+            (own.target, own.starts_with) = (None, None);
         }
     }
 
@@ -197,7 +239,11 @@ impl Surface {
             // Several samples stay with the surface. Only their sum is shown.
             Some(t) if samples > 1 => t.colors[0].clone()?.texture,
             _ if samples > 1 => self.color(own.size, samples)?,
-            _ => self.next_picture(own)?,
+            _ => {
+                let (picture, frame) = self.next_picture(own)?;
+                own.starts_with = frame;
+                picture
+            }
         };
         let [.., depth, stencil] = self.config.bits;
         let format = match (depth, stencil) {
@@ -237,20 +283,36 @@ impl Surface {
         });
         own.target = Some(target.clone());
         if std::mem::take(&mut own.repeats)
-            && let Some(front) = own.front.clone()
+            && let Some((front, frame)) = own.front.clone()
         {
             self.repeat(own, &front);
+            own.starts_with = Some(frame);
         }
         Some(target)
     }
 
-    /// A picture that is not on the screen any more, or a new one.
-    fn next_picture(&self, own: &mut State) -> Option<Arc<dyn Texture>> {
-        // The ring has one name for the picture, and nobody else has one.
-        if let Some(i) = own.ring.iter().position(|t| Arc::strong_count(t) == 1) {
-            return Some(own.ring.swap_remove(i));
+    /// A picture that is not on the screen any more with its frame, or a new one.
+    fn next_picture(&self, own: &mut State) -> Option<(Arc<dyn Texture>, Option<u64>)> {
+        // The ring has one name for the picture, and nobody else has one. The youngest one needs the fewest changes.
+        let free = own.ring.iter().enumerate().filter(|(_, (t, _))| Arc::strong_count(t) == 1);
+        if let Some((i, _)) = free.max_by_key(|(_, (_, frame))| *frame) {
+            let (picture, frame) = own.ring.swap_remove(i);
+            return Some((picture, Some(frame)));
         }
-        self.color(own.size, 1)
+        Some((self.color(own.size, 1)?, None))
+    }
+
+    /// The target of the next frame, in the size that the window has now.
+    fn open(&self, own: &mut State) -> Option<Arc<Target>> {
+        if let Some(target) = &own.target {
+            return Some(target.clone());
+        }
+        if let Place::Window(w) = &self.place
+            && w.size() != own.size
+        {
+            own.resize(w.size());
+        }
+        self.build(own)
     }
 
     /// Shows the picture, and starts the next one. False when the window is gone.
@@ -261,23 +323,12 @@ impl Surface {
             if own.gone {
                 return false;
             }
-            let target = match own.target.clone() {
-                Some(target) => target,
-                None => {
-                    if window.size() != own.size {
-                        own.resize(window.size());
-                    }
-                    match self.build(&mut own) {
-                        Some(target) => target,
-                        // A window without a size shows nothing.
-                        None => return true,
-                    }
-                }
-            };
+            // A window without a size shows nothing.
+            let Some(target) = self.open(&mut own) else { return true };
             let Some(color) = target.colors[0].clone() else { return true };
             let picture = if target.samples > 1 {
                 match self.next_picture(&mut own) {
-                    Some(picture) => {
+                    Some((picture, _)) => {
                         self.join_samples(&target, &picture);
                         picture
                     }
@@ -293,7 +344,10 @@ impl Surface {
             own.fences.push(self.device.fence());
             let waits = if own.fences.len() > AHEAD { Some(own.fences.remove(0)) } else { None };
             let (width, height) = own.size;
-            let before = own.front.replace(picture.clone());
+            own.frames += 1;
+            own.part = Part::Unknown;
+            let shown = (picture.clone(), own.frames);
+            let before = own.front.replace(shown);
             own.ring.extend(before);
             // The window can have another size now.
             let size = window.size();
@@ -302,7 +356,7 @@ impl Surface {
             } else if target.samples <= 1 {
                 // The next target comes with the next draw. Until then the screen gives the picture before this one back.
                 own.depth = target.depth.clone();
-                (own.target, own.repeats) = (None, own.preserve);
+                (own.target, own.starts_with, own.repeats) = (None, None, own.preserve);
             }
             let opaque = self.config.bits[3] == 0;
             (Frame { picture, width, height, opaque }, own.interval > 0, waits)
@@ -359,15 +413,7 @@ impl DefaultFramebuffer for Surface {
             return None;
         }
         own.touched = true;
-        if let Some(target) = &own.target {
-            return Some(target.clone());
-        }
-        if let Place::Window(w) = &self.place
-            && w.size() != own.size
-        {
-            own.resize(w.size());
-        }
-        self.build(&mut own)
+        self.open(&mut own)
     }
 
     fn bits(&self) -> [u8; 6] {

@@ -6,6 +6,7 @@ use super::constants as egl;
 use super::surface::Place;
 use super::{DISPLAY, Egl, Frame, Surface, Window, config};
 use crate::context::DefaultFramebuffer;
+use crate::device::{Clear, Device, Rect, Region};
 use crate::soft;
 
 /// Without a device, everything works that needs no context.
@@ -92,4 +93,43 @@ fn pictures_have_the_size_of_the_window() {
             }
         }
     }
+}
+
+/// An app that asks for the age draws only what has changed since then, so the old picture has to be there.
+#[test]
+fn a_picture_is_as_old_as_it_says() {
+    let device = Arc::new(soft::open(soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth }));
+    let wall = Arc::new(Wall::default());
+    *wall.size.lock() = (4, 4);
+    let config = config::all().find(|c| c.samples == 0).unwrap();
+    let surface = Surface::new(config, Place::Window(wall), (4, 4), device.clone());
+    let mut frames: Vec<u8> = Vec::new();
+    // Draws a frame of one color, and gives the age that its picture had. The colors of the frames count up.
+    let mut draw = || {
+        assert!(!surface.change_part(), "the age comes first");
+        let age = surface.age();
+        assert_eq!((surface.age(), surface.change_part(), surface.change_part()), (age, true, false));
+        let target = surface.target().unwrap();
+        if age > 0 {
+            let region = Region { level: 0, at: [3, 3, 0], size: [1; 3] };
+            let there = target.colors[0].as_ref().unwrap().texture.read(region)[0];
+            assert_eq!(there, frames[frames.len() - age as usize], "frame {}", frames.len());
+        }
+        frames.push(frames.len() as u8 + 1);
+        let color = f32::from(frames.len() as u8) / 255.0;
+        let mut clear = Clear { area: Rect::new(0, 0, 4, 4), ..Clear::default() };
+        clear.colors[0] = Some(([color.to_bits(); 4], 15));
+        device.clear(&target, &clear);
+        assert!(surface.swap());
+        age
+    };
+    // The window has one picture and the surface another one.
+    assert_eq!([draw(), draw(), draw(), draw(), draw()], [0, 0, 2, 2, 2]);
+    surface.set_preserve(true);
+    draw();
+    assert_eq!([draw(), draw()], [1, 1]);
+    surface.set_preserve(false);
+    draw();
+    surface.rest();
+    assert_eq!([draw(), draw()], [0, 0]);
 }
