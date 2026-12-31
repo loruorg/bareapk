@@ -163,7 +163,11 @@ impl Env {
 
     #[inline(always)]
     fn next_call(&self) -> Option<*mut Frame> {
-        let next = if sys::CODE_GETS_BETTER { self.again.replace(std::ptr::null_mut()) } else { std::ptr::null_mut() };
+        let next = if sys::CODE_GETS_BETTER {
+            self.again.replace(std::ptr::null_mut())
+        } else {
+            std::ptr::null_mut()
+        };
         (!next.is_null()).then_some(next)
     }
 }
