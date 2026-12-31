@@ -60,11 +60,14 @@ impl Random {
     }
 }
 
+/// D0 to D15 and S0 to S31 with all their bits, and only those that share the first two vector registers.
+const ALL: u32 = 0x004f_f0af;
+const FEW: u32 = 0x0043_30a3;
+
 /// The part of an instruction that both sets share behind the condition: VFP.
-fn floats(r: &mut Random) -> u32 {
+fn floats(r: &mut Random, registers: u32) -> u32 {
     let wide = r.below(2);
-    // D0 to D15 and S0 to S31 with all their bits.
-    let regs = r.next() as u32 & 0x004f_f0af & !(if wide != 0 { 0x0040_00a0 } else { 0 });
+    let regs = r.next() as u32 & registers & !(if wide != 0 { 0x0040_00a0 } else { 0 });
     match r.below(12) {
         // `vmla` to `vdiv`. Fused operations are not here, because it is not fixed which NaN of several they give.
         0..6 => {
@@ -91,6 +94,30 @@ fn floats(r: &mut Random) -> u32 {
                 | (r.below(8) * 2)
         }
     }
+}
+
+/// Mostly numbers in few registers, in parts of each other, so that the results of one are the operands of the next.
+fn numbers(r: &mut Random) -> u32 {
+    let regs = r.next() as u32 & FEW;
+    let wide = r.below(2);
+    let v = match r.below(16) {
+        0..10 => floats(r, FEW),
+        // Several from and to memory.
+        10 => {
+            let count = 1 + r.below(6);
+            0x0c80_0a00 | r.below(2) << 20 | BUFFER << 16 | wide << 8 | regs & 0x0040_3000 | count << wide
+        }
+        // Two general registers, and one that becomes a part of a number.
+        11 => 0x0c40_0a10 | r.below(2) << 20 | wide << 8 | r.data() << 16 | r.data() << 12 | regs & 0x23,
+        12 => 0x0e00_0b10 | r.below(2) << 21 | r.data() << 12 | regs & 0x0003_0000,
+        // Numbers of 16 bits with a point, and numbers with a fraction.
+        13 => 0x0eb2_0a40 | r.below(2) << 16 | r.below(2) << 7 | regs & 0x0040_3023,
+        14 => {
+            0x0eba_0ac0 | r.below(2) << 18 | r.below(2) << 16 | wide << 8 | regs & 0x0040_3000 | r.below(16)
+        }
+        _ => return if r.below(2) == 0 { vectors(r) & !0x000c_c00c } else { arm(r) },
+    };
+    r.condition() << 28 | v
 }
 
 /// An operation of NEON in the form of A32, with random registers.
@@ -210,7 +237,7 @@ fn arm(r: &mut Random) -> u32 {
                 _ => cond | base | d << 12 | m,
             }
         }
-        14 => cond | floats(r),
+        14 => cond | floats(r, ALL),
         _ => vectors(r),
     }
 }
@@ -275,7 +302,7 @@ fn thumb(r: &mut Random) -> Vec<u16> {
             2 => long(0xfa80_f040 | r.below(2) << 20 | n << 16 | d << 8 | m),
             _ => long(0xfaa0_f080 | n << 16 | d << 8 | m),
         },
-        18 => long(ALWAYS << 28 | floats(r)),
+        18 => long(ALWAYS << 28 | floats(r, ALL)),
         _ => {
             let v = vectors(r);
             long(0xef00_0000 | (v >> 24 & 1) << 28 | v & 0x00ff_ffff)
@@ -294,8 +321,18 @@ enum Part {
     },
 }
 
+/// What a program consists of.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Arm,
+    Thumb,
+    /// A32 with many floating point numbers.
+    Numbers,
+}
+
 /// A program: one turn of a loop. Returns the half words, and where each part begins.
-fn program(r: &mut Random, is_thumb: bool, good: &mut dyn FnMut(&[u16]) -> bool) -> (Vec<u16>, Vec<usize>) {
+fn program(r: &mut Random, kind: Kind, good: &mut dyn FnMut(&[u16]) -> bool) -> (Vec<u16>, Vec<usize>) {
+    let is_thumb = kind == Kind::Thumb;
     let count = 4 + r.below(28) as usize;
     let mut parts = vec![];
     while parts.len() < count {
@@ -310,7 +347,8 @@ fn program(r: &mut Random, is_thumb: bool, good: &mut dyn FnMut(&[u16]) -> bool)
             let c = if is_thumb {
                 thumb(r)
             } else {
-                arm(r).to_le_bytes().as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
+                let one = if kind == Kind::Numbers { numbers(r) } else { arm(r) };
+                one.to_le_bytes().as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
             };
             if good(&c) {
                 return c;
@@ -486,7 +524,7 @@ fn finish(engine: &mut Engine, shared: &Shared, cpu: &mut Cpu) -> bool {
     matches!(engine.run(cpu, shared, 100_000, &|_| true), Ok(Stop::Service))
 }
 
-fn random_programs(is_thumb: bool, seed: u64, how: How) {
+fn random_programs(kind: Kind, seed: u64, how: How) {
     let number = |name: &str| std::env::var(name).ok().and_then(|s| s.parse().ok());
     let mut r = Random(number("SEED").unwrap_or(seed));
     let count = number("PROGRAMS").unwrap_or(4000);
@@ -500,6 +538,7 @@ fn random_programs(is_thumb: bool, seed: u64, how: How) {
     }
     let (mut a_engine, mut b_engine) = (Engine::default(), Engine::default());
     let mut memory = Memory::new();
+    let is_thumb = kind == Kind::Thumb;
     let set = is_thumb as u64;
     let end: &[u16] = if is_thumb { &[0xdf00] } else { &[0, 0xef00] };
     let mut skipped = 0;
@@ -518,7 +557,7 @@ fn random_programs(is_thumb: bool, seed: u64, how: How) {
             c.x[SP as usize] = c.x[STACK_MIDDLE as usize];
             finish(&mut a_engine, &slow, &mut c)
         };
-        let (code, starts) = program(&mut r, is_thumb, &mut good);
+        let (code, starts) = program(&mut r, kind, &mut good);
         let mut run = |code: &[u16]| {
             let at = memory.put(code).or_else(|| {
                 memory.restart([&slow, &fast]);
@@ -558,17 +597,30 @@ fn random_programs(is_thumb: bool, seed: u64, how: How) {
             continue;
         };
         if !text.is_empty() {
-            let mut out = format!("program {n} differs, interpreted but translated:\n{text}");
+            // Parts that change nothing in the result go away, and `nop` takes their place.
+            let nop: &[u16] = if is_thumb { &[0xbf00] } else { &[0, 0xe1a0] };
+            let (mut code, mut text) = (code, text);
             for w in starts.windows(2) {
+                let mut other = code.clone();
+                for (h, n) in other[w[0]..w[1]].iter_mut().zip(nop.iter().cycle()) {
+                    *h = *n;
+                }
+                if let Some(t) = run(&other).filter(|t| !t.is_empty()) {
+                    (code, text) = (other, t);
+                }
+            }
+            let mut out = format!("program {n} differs, interpreted but translated:\n{text}");
+            for w in starts.windows(2).filter(|w| !code[w[0]..w[1]].starts_with(nop)) {
                 let words: Vec<String> = code[w[0]..w[1]].iter().map(|h| format!("{h:04x}")).collect();
                 out += &format!("  {}\n", words.join(" "));
             }
-            // The shortest start of the program without its loop.
-            let short = starts.iter().enumerate().skip(1).find_map(|(k, at)| {
-                let text = run(&[&code[..*at], end].concat())?;
-                (!text.is_empty()).then(|| format!("{k} parts\n{text}"))
-            });
-            panic!("{out}shortest: {}", short.unwrap_or_else(|| "none without the loop".into()));
+            let registers: Vec<String> = first.x[..15].iter().map(|x| format!("{x:x}")).collect();
+            panic!(
+                "{out}from {} with flags {:x} and\n{:032x?}",
+                registers.join(" "),
+                first.nzcv >> 28,
+                &first.v[..16]
+            );
         }
     }
     assert!(skipped * 10 < count, "{skipped} of {count} programs do not run");
@@ -577,18 +629,24 @@ fn random_programs(is_thumb: bool, seed: u64, how: How) {
 
 #[test]
 fn arm_programs() {
-    random_programs(false, 0x1357_9bdf_0246_8ace, How::Best);
+    random_programs(Kind::Arm, 0x1357_9bdf_0246_8ace, How::Best);
 }
 
 #[test]
 fn thumb_programs() {
-    random_programs(true, 0x2468_ace1_3579_bdf1, How::Best);
+    random_programs(Kind::Thumb, 0x2468_ace1_3579_bdf1, How::Best);
+}
+
+#[test]
+fn programs_with_numbers() {
+    random_programs(Kind::Numbers, 0x3c4b_5a69_780f_1e2d, How::Best);
 }
 
 #[test]
 fn programs_on_older_processors() {
-    random_programs(false, 0x0f1e_2d3c_4b5a_6978, How::Old);
-    random_programs(true, 0x8796_a5b4_c3d2_e1f0, How::Old);
+    random_programs(Kind::Arm, 0x0f1e_2d3c_4b5a_6978, How::Old);
+    random_programs(Kind::Thumb, 0x8796_a5b4_c3d2_e1f0, How::Old);
+    random_programs(Kind::Numbers, 0x4b5a_6978_0f1e_2d3c, How::Old);
 }
 
 /// A piece of translated code has a limited number of instructions. The next piece needs the flags of a comparison also when
@@ -616,4 +674,50 @@ fn flags_pass_from_piece_to_piece() {
         assert_eq!(engine.run(&mut c, &shared, 10_000, &|_| true), Ok(Stop::Service));
         assert_eq!((c.x[3], c.x[5]), (before as u64, 0), "{before} instructions before the comparison");
     }
+}
+
+/// An operation with a NaN can fault in translated code. Then it runs again alone, and its condition must still be the same.
+#[test]
+fn a_condition_outlives_a_fault() {
+    let mut memory = Memory::new();
+    // On the registers `q2` and `q5`, or on parts of them: `vacgt.f32`, `vcgt.f32`, `vmax.f32`, `vadd.f32`, `vsqrt.f32` and
+    // `vcvt.s32.f32`.
+    let operations: [[u16; 2]; 6] = [
+        [0xff24, 0xae5a],
+        [0xff24, 0xae4a],
+        [0xef04, 0xaf4a],
+        [0xee34, 0xaa0a],
+        [0xeeb1, 0xaaca],
+        [0xeebd, 0xaaca],
+    ];
+    const QUIET: u128 = 0x7fc0_0000;
+    const LOUD: u128 = 0x7fa0_0000;
+    let mut wrong = String::new();
+    for how in [How::Best, How::Old] {
+        let (slow, fast) = (Shared::new(0..0, Abi::Arm32, how), Shared::new(0..0, Abi::Arm32, how));
+        slow.interpret_only();
+        fast.translate_all();
+        let (mut a_engine, mut b_engine) = (Engine::default(), Engine::default());
+        for operation in operations {
+            for condition in 0..14u16 {
+                // `cmp r0, r1`, `it`, the operation, `adds r2, r2, #0`, `svc #0`. So nobody reads the flags behind the operation.
+                let code = [0x4288, 0xbf08 | condition << 4, operation[0], operation[1], 0x1c12, 0xdf00];
+                let at = memory.put(&code).unwrap();
+                for (a, b) in [(1, 2), (2, 1), (1, 1), (0x8000_0000, 1)] {
+                    for v in [QUIET, LOUD, 0xc000_0000] {
+                        let mut c = Cpu::default();
+                        (c.pc, c.x[0], c.x[1]) = (at as u64 | 1, a, b);
+                        c.v[2] = 0x3f80_0000_bf80_0000_4000_0000_4040_0000;
+                        c.v[5] = v | v << 64;
+                        let mut d = c.clone();
+                        assert!(finish(&mut a_engine, &slow, &mut c) && finish(&mut b_engine, &fast, &mut d));
+                        if let Some(text) = difference(&c, &d) {
+                            wrong += &format!("{operation:x?}, condition {condition}, {a} and {b}:\n{text}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "interpreted but translated:\n{wrong}");
 }
