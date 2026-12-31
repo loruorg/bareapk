@@ -84,9 +84,13 @@ try {
         },
       );
       const under = document.getElementById("under") as HTMLElement;
-      surfaces = page.openGl(under, machine.kit.memory, (why) => {
-        failure = why.type === "missing" ? "this browser has no WebGL 2 in a worker" : why.text;
-        machine.stop();
+      surfaces = page.openGl(under, machine.kit.memory, {
+        fail(why) {
+          const texts = { missing: "this browser has no WebGL 2 in a worker", unseen: "no picture came" };
+          failure = why.type === "failed" ? why.text : texts[why.type];
+          machine.stop();
+        },
+        seen() {},
       });
       const end = await machine.ended;
       surfaces.stop();
