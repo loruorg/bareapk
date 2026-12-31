@@ -100,14 +100,18 @@ fn tell(
     message: &str,
     screen: Option<Ref>,
 ) -> Result<(), Thrown> {
-    let to = drafts(env).list.lock().iter().find(|d| d.id == id).and_then(|d| d.status.clone());
-    let Some(to) = to else { return Ok(()) };
+    let found = drafts(env).list.lock().iter().find(|d| d.id == id).map(|d| (d.status.clone(), d.prepared.clone()));
+    let Some((Some(to), prepared)) = found else { return Ok(()) };
+    let package = match prepared {
+        Some(Prepared::Other(other)) => other.package,
+        _ => session.app.package().to_owned(),
+    };
     let intent = env.new_object("android/content/Intent", "()V", ())?;
     for (name, value) in [("SESSION_ID", id), ("STATUS", status)] {
         let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
         env.call::<Ref>(intent, "putExtra", types, (env.new_string(&format!("{EXTRA}{name}"))?, value))?;
     }
-    for (name, value) in [("STATUS_MESSAGE", message), ("PACKAGE_NAME", session.app.package())] {
+    for (name, value) in [("STATUS_MESSAGE", message), ("PACKAGE_NAME", package.as_str())] {
         let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         let pair = (env.new_string(&format!("{EXTRA}{name}"))?, env.new_string(value)?);
         env.call::<Ref>(intent, "putExtra", types, pair)?;
@@ -140,8 +144,22 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
     };
     match checked {
         Ok(prepared) => {
+            let other = match &prepared {
+                Prepared::Other(other) if session.may(SILENT) => Some(other.clone()),
+                _ => None,
+            };
             if let Some(draft) = drafts(env).list.lock().iter_mut().find(|d| d.id == id) {
                 draft.prepared = Some(prepared);
+            }
+            if let Some(other) = other {
+                let done = env.blocking(|| install_silently(env, &other));
+                let (status, text) = match &done {
+                    Ok(()) => (SUCCESS, "INSTALL_SUCCEEDED"),
+                    Err(reason) => (status_of(reason), reason.as_str()),
+                };
+                tell(env, session, id, status, text, None)?;
+                remove(env, session, id);
+                return Ok(());
             }
             let screen = crate::system::install_intent(env, id)?;
             tell(env, session, id, PENDING_USER_ACTION, "", Some(screen))
@@ -152,6 +170,15 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
             Ok(())
         }
     }
+}
+
+/// Tests with the rights of the shell install without a question.
+const SILENT: &str = "android.permission.INSTALL_PACKAGES";
+
+fn install_silently(env: &Env, other: &Other) -> Result<(), String> {
+    let own = crate::engine::shell::engine(env.vm());
+    let own = own.ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session is not ready")?;
+    crate::engine::device::install_here(&own, other, false)
 }
 
 /// What waits for the answer of a person.

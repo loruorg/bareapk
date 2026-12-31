@@ -153,11 +153,18 @@ fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Installs a package for tests that run in this process. The process goes on, so nothing that runs in it can be replaced.
+/// Installs a package for tests that run in this process.
 pub(super) fn install_for_tests(own: &Runtime, apks: &[String], grant: bool) -> Result<(), String> {
-    let Prepared::Other(new) = prepare(own, apks, false)? else {
-        return Err("INSTALL_FAILED_INTERNAL_ERROR: tests cannot replace the package that they run in".into());
-    };
+    match prepare(own, apks, false)? {
+        Prepared::Other(new) => install_here(own, &new, grant),
+        Prepared::Update(_) => {
+            Err("INSTALL_FAILED_INTERNAL_ERROR: tests cannot replace the package that they run in".into())
+        }
+    }
+}
+
+/// Installs a package beside the app. The process goes on, so nothing that runs in it can be replaced.
+pub(crate) fn install_here(own: &Runtime, new: &Other, grant: bool) -> Result<(), String> {
     let done = if new.package == crate::system::PACKAGE || loading::is_loaded(&own.vm, &new.package) {
         Err(format!("INSTALL_FAILED_INTERNAL_ERROR: code of {} runs in this process", new.package))
     } else {

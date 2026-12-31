@@ -2,7 +2,7 @@
 
 pub(crate) mod again;
 mod captured;
-mod device;
+pub(crate) mod device;
 mod editor;
 mod host;
 mod idle;
