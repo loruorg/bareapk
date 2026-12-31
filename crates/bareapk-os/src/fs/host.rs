@@ -570,10 +570,14 @@ impl HostFile {
         HostFile { file, home: None, stat, writable: true }
     }
 
-    /// The write to the disk as work for another thread. It has a handle of its own, so that the app can close the file.
-    pub(crate) fn sync_apart(&self) -> Result<impl FnOnce() -> Result<()> + Send + 'static> {
+    /// Writes the contents to the disk, and gives the wait for the journal as work for another thread. It has a handle of its
+    /// own, so that the app can close the file. None when the system has no such parts.
+    pub(crate) fn sync_apart(&self) -> Result<Option<impl FnOnce() -> Result<()> + Send + 'static>> {
+        if !native::write_contents(&self.file) {
+            return Ok(None);
+        }
         let file = self.file.try_clone()?;
-        Ok(move || native::sync(&file, false))
+        Ok(Some(move || native::sync(&file, false)))
     }
 }
 

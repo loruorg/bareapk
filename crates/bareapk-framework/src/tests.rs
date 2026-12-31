@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
-use bareapk_os::{HostFolder, Mount};
+use bareapk_os::{HostFolder, Mount, Remote, abi};
 use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
@@ -54,6 +56,87 @@ pub(crate) fn runtime() -> Option<Attached> {
     let env = Vm::start(Options::new(image, os), registry).unwrap();
     session.attach(env.vm());
     Some(env)
+}
+
+/// A disk that other programs keep busy: it answers after three seconds, or when the test is over.
+pub(crate) struct Slow(Mutex<(Sender<()>, Receiver<()>)>);
+
+impl Slow {
+    const TIME: Duration = Duration::from_secs(3);
+
+    pub fn wait(&self) {
+        let own = self.0.lock().unwrap();
+        own.0.send(()).unwrap();
+        let _ = own.1.recv_timeout(Self::TIME);
+    }
+}
+
+/// Runs `work` on another thread of the app until it waits for the slow disk. A collection has to end meanwhile.
+pub(crate) fn others_go_on(env: &Env, work: impl FnOnce(&Env, Arc<Slow>) + Send + 'static) {
+    let ((enter, entered), (release, released)) = (channel(), channel());
+    let (vm, slow) = (env.vm().clone(), Arc::new(Slow(Mutex::new((enter, released)))));
+    let thread = std::thread::spawn(move || {
+        let env = vm.attach("slow", true).unwrap();
+        work(&env, slow);
+    });
+    env.blocking(|| entered.recv()).expect("the work waits for the disk");
+    let start = Instant::now();
+    env.collect_garbage();
+    let took = start.elapsed();
+    let _ = release.send(());
+    env.blocking(|| thread.join()).unwrap();
+    assert!(took < Slow::TIME / 2, "a collection waited {took:?} for the disk");
+}
+
+struct SlowFile(Arc<Slow>);
+
+impl Remote for SlowFile {
+    fn size(&self) -> bareapk_os::Result<u64> {
+        Ok(0)
+    }
+
+    fn read(&self, _: &mut [u8], _: u64) -> bareapk_os::Result<usize> {
+        self.0.wait();
+        Ok(0)
+    }
+
+    fn write(&self, buf: &[u8], _: u64) -> bareapk_os::Result<usize> {
+        self.0.wait();
+        Ok(buf.len())
+    }
+
+    fn sync(&self) -> bareapk_os::Result<()> {
+        self.0.wait();
+        Ok(())
+    }
+
+    fn close(&self) {}
+}
+
+#[test]
+fn a_slow_disk_stops_only_its_caller() {
+    let Some(env) = runtime() else { return };
+    let calls: [fn(&Env, Ref) -> Result<(), Thrown>; 3] = [
+        |env, fd| env.call::<()>(fd, "sync", "()V", ()),
+        |env, fd| {
+            let out = env.new_object("java/io/FileOutputStream", "(Ljava/io/FileDescriptor;)V", (fd,))?;
+            env.call::<()>(out, "write", "(I)V", (7,))
+        },
+        |env, fd| {
+            let input = env.new_object("java/io/FileInputStream", "(Ljava/io/FileDescriptor;)V", (fd,))?;
+            env.call::<i32>(input, "read", "()I", ()).map(drop)
+        },
+    ];
+    for call in calls {
+        others_go_on(&env, move |env, slow| {
+            let number = env.vm().os().open_remote(Box::new(SlowFile(slow)), abi::O_RDWR).unwrap();
+            let done = env.new_object("java/io/FileDescriptor", "()V", ()).and_then(|fd| {
+                env.set_field(fd, "descriptor", number)?;
+                call(env, fd)
+            });
+            done.unwrap_or_else(|thrown| panic!("{}", env.describe(env.catch(thrown))));
+        });
+    }
 }
 
 #[test]

@@ -357,13 +357,19 @@ impl Os {
         self.file(fd)?.object.sync(data_only)
     }
 
-    /// Like [`fsync`](Self::fsync), but it returns after `limit` at the latest, and the write goes on. Files get to the disk in
-    /// the order of the calls. A file system can write all that other programs have changed first, and then one small file
-    /// takes many seconds.
+    /// Like [`fsync`](Self::fsync), but it does not wait for long until the file system has noted the change in its journal. Linux
+    /// writes all that other programs have changed first, and then one small file takes many seconds.
+    ///
+    /// The contents are on the disk when this returns. A journal keeps its order, so after a power cut a later rename or
+    /// deletion is not there without them. For a database this is not enough: it also needs its writes in order.
     pub fn fsync_within(&self, fd: Fd, limit: Duration) -> Result<()> {
         let file = self.file(fd)?;
-        match file.object.as_any().downcast_ref::<HostFile>() {
-            Some(host) => self.behind.work(limit, Box::new(host.sync_apart()?)),
+        let work = match file.object.as_any().downcast_ref::<HostFile>() {
+            Some(host) => host.sync_apart()?,
+            None => None,
+        };
+        match work {
+            Some(work) => self.behind.work(limit, Box::new(work)),
             None => file.object.sync(false),
         }
     }
