@@ -378,7 +378,8 @@ class Running implements Session {
     const panic = [...this.#errors.matchAll(/panicked at [^\n]*\n([^\n]+)/g)].at(-1)?.[1];
     const text = end.type === "crash" ? end.text : "";
     if (text) console.warn(text);
-    const reason = panic ?? (text.split("\n")[0] || "the engine stopped");
+    const [lack] = /memory allocation of \d+ bytes failed/.exec(this.#errors) ?? [];
+    const reason = lack ?? panic ?? (text.split("\n")[0] || "the engine stopped");
     this.#finish(stopped(reason));
   }
 
