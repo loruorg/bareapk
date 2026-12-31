@@ -3,6 +3,12 @@ apk com.mendhak.gpslogger_138.apk
 sha256 1d92fd8639dfc0ec210b013a81cc7dc85fc8c73ef521f71b2a08ffa165d4e265
 
 > start
+> wait_for text=Permissions required
+> tap text=OK
+> wait_for text~=Allow all the time
+> tap text=OK
+> tap text~=always run in the background
+> press_key back
 > wait_for text=START LOGGING
 > set_location {"latitude":52.52,"longitude":13.405,"altitude":35}
 > tap id=btnActionProcess
@@ -49,9 +55,19 @@ sha256 1d92fd8639dfc0ec210b013a81cc7dc85fc8c73ef521f71b2a08ffa165d4e265
 > tap_at {"x":70,"y":120}
 > tap text=Logging details
 > wait_for text~=Log to
+> tap text=Log to KML
+> tap text=Log to CSV
+> tap text=Log to NMEA
 > picture details
 > press_key back
+> tap text=START LOGGING
+> wait {"ms":3000}
+> tap text=STOP LOGGING
 > wait_for text=START LOGGING
+> shell cd /sdcard/Android/data/com.mendhak.gpslogger/files; cat *.kml *.csv; grep GGA *.nmea
+< 13.415,52.53
+< ,52.53,13.415,
+< $GPGGA
 > stop
 > start
 > tap_at {"x":70,"y":120}
