@@ -45,7 +45,7 @@ mod usage;
 mod wait;
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
@@ -100,13 +100,14 @@ pub struct Os {
     pub(crate) futexes: futex::Futexes,
     pub(crate) fifos: Arc<pipe::Fifos>,
     pub(crate) watchers: Arc<inotify::Watchers>,
+    pub(crate) storage_changes: Arc<AtomicU64>,
     pub(crate) net: Arc<net::Net>,
     pub(crate) temp_dir: PathBuf,
     pub(crate) boot_id: [u8; 16],
     pub(crate) uname: Uname,
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
-    pub(crate) start_stack: std::sync::atomic::AtomicU64,
+    pub(crate) start_stack: AtomicU64,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
@@ -158,13 +159,14 @@ impl Os {
             futexes: futex::Futexes::new(),
             fifos: Arc::default(),
             watchers: Arc::default(),
+            storage_changes: Arc::default(),
             net: Arc::default(),
             temp_dir: config.temp_dir,
             boot_id,
             uname: config.uname,
             command_line: Mutex::new(vec![config.process_name]),
             auxv: Mutex::default(),
-            start_stack: std::sync::atomic::AtomicU64::new(0),
+            start_stack: AtomicU64::new(0),
             crash_log: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),

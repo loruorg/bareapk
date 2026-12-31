@@ -417,6 +417,38 @@ fn inotify_tells_about_changes() {
 }
 
 #[test]
+fn the_shared_storage_counts_its_changes() {
+    let s = session();
+    s.mkdir("/sdcard/DCIM", 0o770).unwrap();
+    let mut last = s.storage_changes();
+    let mut has_changed = |what: &str, wanted: bool| {
+        let now = s.storage_changes();
+        assert_eq!(now != last, wanted, "{what}");
+        last = now;
+    };
+    put(&s, "/sdcard/DCIM/a.jpg", "1");
+    has_changed("a new file", true);
+    let fd = s.open("/sdcard/DCIM/a.jpg", O_WRONLY, 0).unwrap();
+    s.write(fd, b"22").unwrap();
+    has_changed("an open file", false);
+    s.close(fd).unwrap();
+    has_changed("a file that was written", true);
+    assert_eq!(get(&s, "/sdcard/DCIM/a.jpg").unwrap(), "22");
+    has_changed("a file that was read", false);
+    s.rename("/sdcard/DCIM/a.jpg", "/sdcard/DCIM/b.jpg").unwrap();
+    has_changed("another name", true);
+    s.unlink("/sdcard/DCIM/b.jpg").unwrap();
+    has_changed("a file that is gone", true);
+    for folder in ["Android", "Android/data", "Android/data/a.b"] {
+        s.mkdir(format!("/sdcard/{folder}"), 0o770).unwrap();
+    }
+    has_changed("new folders", true);
+    put(&s, "/sdcard/Android/data/a.b/log", "1");
+    put(&s, &format!("{APP}/log"), "1");
+    has_changed("files of an app", false);
+}
+
+#[test]
 fn properties() {
     let s = session();
     s.set_property("ro.build.version.sdk", "34").unwrap();
