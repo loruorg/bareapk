@@ -37,6 +37,13 @@ fn join(last: &mut Request, new: &Request) -> bool {
             (*x, *y, *dx, *dy) = (*new_x, *new_y, *dx + more_x, *dy + more_y);
             return true;
         }
+        (
+            Request::CapturedMouse { dx, dy, buttons, scroll },
+            Request::CapturedMouse { dx: more_x, dy: more_y, buttons: new_buttons, scroll: more },
+        ) if buttons == new_buttons => {
+            (*dx, *dy, *scroll) = (*dx + more_x, *dy + more_y, *scroll + more);
+            return true;
+        }
         _ => return false,
     }
     *last = new.clone();
@@ -86,6 +93,18 @@ mod tests {
 
     fn finger(action: PointerAction, id: u32, x: f32) -> Request {
         Request::Pointer { action, id, x, y: 0.0, pressure: 1.0 }
+    }
+
+    #[test]
+    fn movements_of_a_captured_mouse_add_up_until_a_button_changes() {
+        let mouse = |dx, buttons, scroll| Request::CapturedMouse { dx, dy: 1.0, buttons, scroll };
+        let orders = Orders::default();
+        for order in [mouse(1.0, 0, 0.0), mouse(2.0, 0, 1.0), mouse(4.0, 1, 0.0)] {
+            orders.give(order);
+        }
+        orders.close();
+        let got: Vec<_> = std::iter::from_fn(|| orders.next()).collect();
+        assert_eq!(got, [Request::CapturedMouse { dx: 3.0, dy: 2.0, buttons: 0, scroll: 1.0 }, mouse(4.0, 1, 0.0)]);
     }
 
     #[test]

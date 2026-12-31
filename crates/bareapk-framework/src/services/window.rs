@@ -140,6 +140,8 @@ pub(crate) struct Windows {
     awake: AtomicBool,
     /// The user works with keys. Views show which one of them has the focus then.
     by_keys: AtomicBool,
+    /// The window that has the mouse alone. It is the one with the focus.
+    captor: Mutex<Option<Arc<Channel>>>,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -154,6 +156,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             away: AtomicBool::new(false),
             awake: AtomicBool::new(false),
             by_keys: AtomicBool::new(false),
+            captor: Mutex::default(),
         })
     };
     slot.0.get_or_init(make).clone()

@@ -1,6 +1,7 @@
 //! Answers the requests of a controller.
 
 pub(crate) mod again;
+mod captured;
 mod device;
 mod editor;
 mod host;
@@ -363,6 +364,10 @@ impl Engine for Runtime {
             }
             Request::Scroll { x, y, dx, dy } => {
                 self.scroll((x, y), (dx, dy))?;
+                Reply::Done
+            }
+            Request::CapturedMouse { dx, dy, buttons, scroll } => {
+                self.captured_mouse((dx, dy), buttons, scroll)?;
                 Reply::Done
             }
             Request::Key { action, code, meta } => {

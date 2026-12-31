@@ -7,7 +7,7 @@ use bareapk_control::{Failure, FailureKind, KeyAction, PointerAction};
 use bareapk_vm::{Env, Thrown};
 use parking_lot::Mutex;
 
-use super::{Runtime, editor};
+use super::{Runtime, captured::Captured, editor};
 use crate::bars::Button;
 use crate::natives::view::input::{InputEvent, Key};
 use crate::natives::view::keys;
@@ -51,7 +51,7 @@ const KEY_POWER: i32 = 26;
 const ENTER: i32 = 66;
 const NUMPAD_ENTER: i32 = 160;
 /// Number of the touch screen, as the input service has it.
-const DEVICE: i32 = 1;
+pub(super) const DEVICE: i32 = 1;
 
 #[derive(Clone, Copy)]
 struct Finger {
@@ -70,6 +70,8 @@ pub(super) struct Fingers {
     held: Mutex<HashMap<i32, (i64, i32)>>,
     /// The window that the mouse is above, and the last place.
     hover: Mutex<Option<(Touched, (f32, f32))>>,
+    /// The mouse of an app that has it alone.
+    pub(super) captured: Mutex<Captured>,
 }
 
 #[derive(Default)]
@@ -119,7 +121,7 @@ impl Gesture {
 }
 
 impl Runtime {
-    fn now(&self) -> i64 {
+    pub(super) fn now(&self) -> i64 {
         self.vm.os().monotonic_nanos()
     }
 

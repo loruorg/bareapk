@@ -174,6 +174,12 @@ pub enum Event {
         /// The new shape.
         shape: PointerShape,
     },
+    /// The app wants the mouse alone, or no longer: all its movements, and no pointer on the screen. Until it ends, the mouse goes
+    /// to the app with [`Request::CapturedMouse`](crate::Request::CapturedMouse).
+    PointerCapture {
+        /// Whether it has it now.
+        on: bool,
+    },
     /// The view that has the focus takes text, or no longer.
     Editor {
         /// Where the text goes on the screen.
