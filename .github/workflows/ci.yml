@@ -3,6 +3,8 @@ name: ci
 on:
   push:
     branches: [main]
+    # The site has its own workflow, and nothing here reads its files.
+    paths-ignore: [site/**]
   pull_request:
 
 permissions:
