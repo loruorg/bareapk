@@ -101,7 +101,16 @@ impl Library {
     /// `folder` has the files, and `key` names the library and everything that its translations depend on.
     pub fn new(range: Range<u64>, first: u64, slot: usize, folder: &Path, key: [u8; 32]) -> Library {
         let name: String = key[..16].iter().map(|b| format!("{b:02x}")).collect();
-        Library { range, first, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0, saved: 0 }
+        Library {
+            range,
+            first,
+            slot,
+            path: folder.join(name + ".code"),
+            key,
+            mapped: None,
+            fresh: 0,
+            saved: 0,
+        }
     }
 
     /// Takes the code out of the file, if there is one that fits. `map` gives the address of the code and the tables in
