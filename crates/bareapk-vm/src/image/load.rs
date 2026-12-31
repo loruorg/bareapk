@@ -3,19 +3,18 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bareapk_dex::Dex;
-
 use super::format::{self, ImageFile, Key, Kind, Refused};
 use super::key;
 use super::make::is_of_session;
 use super::ready::Ready;
 use super::roots::Roots;
+use crate::class::boot::open_boot_files;
 use crate::class::dexfile::DexFile;
 use crate::compiled::ahead::{self, Digest32, Part};
 use crate::mem::heap::HeapImage;
 use crate::mem::space::Space;
 use crate::registry::Natives;
-use crate::vm::{Memory, Options, StartImages, open_boot_files};
+use crate::vm::{Memory, Options, StartImages};
 
 impl Roots {
     /// The parts of the heap that the image has.
@@ -76,7 +75,7 @@ fn take(image: ImageFile, key: Key, platform: &Path, is_small: bool) -> Result<M
     }
     let space = Arc::new(Space::with_image(is_small, Some(&image))?);
     space.tables().set_space(&space);
-    let files: Vec<(Dex<'static>, String)> = open_boot_files(&space, platform).map_err(|_| Refused::Old)?;
+    let files = open_boot_files(&space, platform).map_err(|_| Refused::Old)?;
     if space.files_end() != tables.place {
         return Err(Refused::Old);
     }
