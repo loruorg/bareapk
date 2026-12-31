@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Mutex};
 
-use super::aside::{Aside, forget_starts};
+use super::aside::Aside;
 use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
 use super::steps::Step;
-use super::{AGAIN, STARTED_FOR_OTHERS, table};
+use super::{AGAIN, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, dotted, flag, mutf8_str};
@@ -370,9 +370,6 @@ fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
         }
     }
     vm.maker.iter().for_each(|maker| env.run_steps_ahead(maker, steps));
-    let others: Result<Vec<_>, _> =
-        STARTED_FOR_OTHERS.iter().map(|name| env.find_class_static(name)).collect();
-    forget_starts(vm, &others?);
     for m in guarded {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);

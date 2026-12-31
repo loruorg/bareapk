@@ -247,8 +247,6 @@ through the page cache.
   are not in the list. These natives do as little as possible then: a pattern compiles when somebody uses it.
 - Objects of the image are never freed. The collector follows their references as those of all others.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
-- A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
-  they have not started.
 - Steps (`image/steps.rs`) follow after the initializers: calls that each session makes before the main method of its app,
   such as those of the first process of a phone. They obey the same rules. A session does the steps that its image does not
   have.

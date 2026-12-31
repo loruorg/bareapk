@@ -45,13 +45,7 @@ pub(super) fn register(reg: &mut Registry) {
                 };
                 Ok(class.map(Class::object))
             },
-        )
-        .method("getBootClassPathEntries", "()[Ljava/lang/String;", |env: &Env| {
-            // Java code opens these for resources. The image has those of all JARs in one file.
-            const RESOURCES: &str = "/system/framework/resources.jar";
-            let there = env.vm().os().stat(RESOURCES).is_ok();
-            env.new_string_array(if there { &[RESOURCES] } else { &[][..] })
-        });
+        );
     reg.class("sun/misc/Version")
         .method("getJdkVersionInfo", "()V", |env: &Env| {
             for name in [
