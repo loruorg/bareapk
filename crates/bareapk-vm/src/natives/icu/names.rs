@@ -129,7 +129,7 @@ mod tests {
             (0x41, Some("LATIN CAPITAL LETTER A")),
             (0x1f600, Some("GRINNING FACE")),
             (0xffff, None),
-            (0x0a, None),
+            (0x0a, Some("<control-000A>")),
             (0x4e00, Some("CJK UNIFIED IDEOGRAPH-4E00")),
             (0x2a6df, Some("CJK UNIFIED IDEOGRAPH-2A6DF")),
             (0xac00, Some("HANGUL SYLLABLE GA")),
