@@ -21,6 +21,7 @@ impl Runtime {
         let screen = screen::of(&self.vm);
         // Right after the start there is no picture yet. An app without a window never has one.
         screen.wait_for_first(super::PATIENCE);
+        self.wait_for_pages();
         let picture = screen.picture(&self.session);
         let picture =
             picture.ok_or_else(|| Failure::new(FailureKind::Unsupported, "the app has drawn nothing"))?;

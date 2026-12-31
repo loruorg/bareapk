@@ -13,7 +13,24 @@ use crate::screen;
 /// How often the state is looked at. Shorter than a frame.
 const STEP: Duration = Duration::from_millis(4);
 
+/// How long the app may take to draw a new picture of a page.
+const FRAME: Duration = Duration::from_millis(500);
+
 impl Runtime {
+    /// Waits until the pages of the app show what the view tree says about them, also on the screen.
+    pub(super) fn wait_for_pages(&self) {
+        if !crate::web::wait_for_pictures(&self.vm) {
+            return;
+        }
+        // The main thread hears of new pictures in order, so after this it has asked for the frame.
+        let end = Instant::now() + FRAME;
+        if self.on_main(|_| Ok(())).is_ok() {
+            while (clock::is_awaited(&self.vm) || renderer::is_busy(&self.vm)) && Instant::now() < end {
+                std::thread::sleep(STEP);
+            }
+        }
+    }
+
     /// Returns when the main thread has slept, no frame was on its way and the screen has not changed for some time.
     pub(super) fn wait_for_idle(&self, quiet_ms: u64, timeout_ms: u64) -> Result<(), Failure> {
         let screen = screen::of(&self.vm);
@@ -26,7 +43,8 @@ impl Runtime {
             let asleep = looper::main(&self.vm).and_then(|main| main.asleep_since());
             // On a computer with much other work a frame can take longer than the time of quiet.
             let (is_awaited, draws) = (clock::is_awaited(&self.vm), renderer::is_busy(&self.vm));
-            if is_awaited || draws {
+            let has_page = crate::web::is_drawing(&self.vm);
+            if is_awaited || draws || has_page {
                 last_frame = Some(Instant::now());
             } else if let Some(asleep) = asleep {
                 let others = [screen.last_change(), last_frame];
@@ -39,6 +57,7 @@ impl Runtime {
                 let why = match asleep {
                     _ if draws => "a frame is being drawn",
                     _ if is_awaited => "the app waits for the next frame",
+                    _ if has_page => "a page is being drawn",
                     None => "the main thread works",
                     Some(_) => "the screen changes",
                 };

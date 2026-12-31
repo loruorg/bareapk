@@ -262,6 +262,8 @@ impl Core {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
             (state.inputs, state.calls) = (Inputs::default(), Calls::default());
+            state.told = None;
+            state.forget_waiting();
             state.place.take().is_some()
         };
         if had {
@@ -396,6 +398,8 @@ impl Core {
             "Page.javascriptDialogOpening" => self.dialog(place, value),
             "Page.fileChooserOpened" => self.choose_files(place, value),
             "Network.requestWillBeSent" => self.sent(&place, value),
+            // It is no request that waits for an answer from here.
+            "Network.webSocketCreated" => self.host.relay.want(value["url"].as_str().unwrap_or_default()),
             "Network.responseReceived" => self.responded(value),
             "Network.loadingFailed" => self.failed(value),
             "Network.loadingFinished" => {
@@ -461,7 +465,6 @@ impl Core {
             if is_last {
                 state.pending = None;
             }
-            state.asked_by_proxy.clear();
             state.refused.clear();
             // A document from memory without an address of its own.
             let document = state.arriving.take();

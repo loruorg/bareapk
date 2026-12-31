@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -80,10 +80,8 @@ fn a_browser_that_starts_ends_too() {
     }
 }
 
-/// The servers of the maker of the browser have no business with the user of an app, and that of a page only with what the app
-/// does not answer.
-#[test]
-fn a_browser_asks_nobody_by_itself() {
+/// Shows a page for this time, and gives what the browser wanted from servers.
+fn asked_by(program: Option<PathBuf>, time: Duration) -> Option<Vec<String>> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tell, asked) = channel();
@@ -97,9 +95,31 @@ fn a_browser_asks_nobody_by_itself() {
             }
         }
     });
-    let all = |o: &mut bareapk_web::browser::Options| o.proxy = Some(format!("http://127.0.0.1:{port}"));
-    let Some(mut s) = open_with(all, |_| {}) else { return };
+    let all = |o: &mut bareapk_web::browser::Options| {
+        (o.proxy, o.program) = (Some(format!("http://127.0.0.1:{port}")), program);
+    };
+    let mut s = open_with(all, |_| {})?;
     s.show("<link rel=preconnect href=https://other.test><p>Hello");
-    std::thread::sleep(Duration::from_secs(5));
-    assert_eq!(asked.try_iter().collect::<Vec<_>>(), Vec::<String>::new());
+    std::thread::sleep(time);
+    Some(asked.try_iter().collect())
+}
+
+/// The servers of the maker of the browser have no business with the user of an app, and that of a page only with what the app
+/// does not answer.
+#[test]
+fn a_browser_asks_nobody_by_itself() {
+    let Some(asked) = asked_by(None, Duration::from_secs(5)) else { return };
+    assert_eq!(asked, Vec::<String>::new());
+}
+
+/// Some things a browser does only after a minute. `BAREAPK_BROWSERS` has the programs, with a colon between them.
+#[test]
+#[ignore = "takes 80 seconds for each browser"]
+fn no_browser_asks_its_maker() {
+    let programs = std::env::var_os("BAREAPK_BROWSERS").expect("BAREAPK_BROWSERS names browsers");
+    for program in std::env::split_paths(&programs) {
+        let asked = asked_by(Some(program.clone()), Duration::from_secs(80)).expect("the browser is there");
+        eprintln!("{}: {asked:?}", program.display());
+        assert_eq!(asked, Vec::<String>::new(), "{}", program.display());
+    }
 }

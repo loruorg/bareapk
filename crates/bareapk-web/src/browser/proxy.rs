@@ -1,21 +1,43 @@
-//! The proxy of a session, as a browser takes it: the address without the name and the password in it, which would be
-//! visible to everybody in the list of processes.
+//! The proxy of a device, as the embedder names it.
 
-use crate::url::{decode_percent, host_and_port, is_loopback};
+use crate::url::{decode_percent, host_and_port};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Http,
+    Socks5,
+}
+
+#[derive(Clone, PartialEq)]
 pub(super) struct Proxy {
-    /// Such as `http://host:port`.
-    pub address: String,
+    pub kind: Kind,
+    pub host: String,
+    pub port: u16,
+    /// Name and password.
     pub login: Option<(String, String)>,
 }
 
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let login = if self.login.is_some() { " with login" } else { "" };
+        write!(f, "{:?} {}:{}{login}", self.kind, self.host, self.port)
+    }
+}
+
 impl Proxy {
-    pub fn read(text: &str) -> Proxy {
+    /// Reads `http://name:password@host:port` or `socks5://host:port`.
+    pub fn read(text: &str) -> Result<Proxy, String> {
         let (kind, rest) = text.split_once("://").unwrap_or(("http", text));
-        let (login, host) = match rest.rsplit_once('@') {
-            Some((login, host)) => (Some(login), host),
+        let (login, address) = match rest.rsplit_once('@') {
+            Some((login, address)) => (Some(login), address),
             None => (None, rest),
+        };
+        // The address can have a password, so the message has only its host.
+        let bad = || format!("the proxy {address} is not of the form http://host:port or socks5://host:port");
+        let kind = match kind.to_ascii_lowercase().as_str() {
+            "http" => Kind::Http,
+            "socks5" | "socks5h" | "socks" => Kind::Socks5,
+            _ => return Err(bad()),
         };
         let plain = |part: &str| {
             let decoded = decode_percent(part.as_bytes()).and_then(|bytes| String::from_utf8(bytes).ok());
@@ -25,25 +47,9 @@ impl Proxy {
             let (name, word) = login.split_once(':').unwrap_or((login, ""));
             (plain(name), plain(word))
         });
-        Proxy { address: format!("{kind}://{}", host.trim_end_matches('/')), login }
-    }
-
-    /// The arguments for the browser: the proxy, and a rule that finds it. `localhost` can be another place for pages than for
-    /// the browser, so a proxy there gets a name of its own.
-    pub fn arguments(&self) -> (String, Option<String>) {
-        const NAME: &str = "proxy.bareapk.invalid";
-        match host_and_port(&self.address.replacen("socks5", "http", 1)) {
-            Some((host, port)) if is_loopback(host) => {
-                let kind = self.address.split("://").next().unwrap_or("http");
-                (format!("{kind}://{NAME}:{port}"), Some(format!("MAP {NAME} {host}:{port}")))
-            }
-            _ => (self.address.clone(), None),
-        }
-    }
-
-    /// Whether the browser can say who it is. It has no way to do that at a SOCKS proxy.
-    pub fn takes_login(&self) -> bool {
-        self.login.is_none() || self.address.starts_with("http")
+        let url = format!("http://{}", address.trim_end_matches('/'));
+        let (host, port) = host_and_port(&url).filter(|(host, _)| !host.is_empty()).ok_or_else(bad)?;
+        Ok(Proxy { kind, host: host.trim_matches(['[', ']']).to_owned(), port, login })
     }
 }
 
@@ -52,20 +58,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logins_leave_the_address() {
+    fn reads_all_forms() {
         let me = |name: &str, word: &str| Some((name.to_owned(), word.to_owned()));
-        for (text, address, login) in [
-            ("http://host:3128", "http://host:3128", None),
-            ("host:3128", "http://host:3128", None),
-            ("http://me:a%40b@host:3128/", "http://host:3128", me("me", "a@b")),
-            ("socks5://me@host:1080", "socks5://host:1080", me("me", "")),
+        for (text, kind, host, port, login) in [
+            ("http://host:3128", Kind::Http, "host", 3128, None),
+            ("host:3128", Kind::Http, "host", 3128, None),
+            ("http://me:a%40b@host:3128/", Kind::Http, "host", 3128, me("me", "a@b")),
+            ("socks5://me@[::1]:1080", Kind::Socks5, "::1", 1080, me("me", "")),
+            ("socks5h://127.0.0.1:9050", Kind::Socks5, "127.0.0.1", 9050, None),
         ] {
-            assert_eq!(Proxy::read(text), Proxy { address: address.into(), login });
+            assert_eq!(Proxy::read(text), Ok(Proxy { kind, host: host.into(), port, login }), "{text}");
         }
-        let (server, rule) = Proxy::read("socks5://127.0.0.1:9050").arguments();
-        assert_eq!(server, "socks5://proxy.bareapk.invalid:9050");
-        assert_eq!(rule.as_deref(), Some("MAP proxy.bareapk.invalid 127.0.0.1:9050"));
-        assert_eq!(Proxy::read("http://far.test:1").arguments(), ("http://far.test:1".into(), None));
-        assert!(!Proxy::read("socks5://a:b@c:1").takes_login() && Proxy::read("socks5://c:1").takes_login());
+        let error = Proxy::read("ftp://me:secret@host:1").unwrap_err();
+        assert!(error.contains("host:1") && !error.contains("secret"), "{error}");
+        assert!(Proxy::read("http://").is_err());
+        assert!(!format!("{:?}", Proxy::read("http://me:secret@host:1")).contains("secret"));
     }
 }

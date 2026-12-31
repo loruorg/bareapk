@@ -9,6 +9,7 @@ use bareapk_control::{
     Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
     WindowSize,
 };
+use bareapk_os::NetworkPolicy;
 use bareapk_shell::{Shell, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
@@ -176,7 +177,17 @@ impl Engine for App {
             let (code, output) = run_command(&self.shell(User::SHELL), &command);
             return Ok((Reply::Shell { code, output }, Payload::default()));
         }
-        self.runtime().handle(request)
+        if !matches!(request, Request::SetNetwork { .. }) {
+            return self.runtime().handle(request);
+        }
+        loop {
+            let runtime = self.runtime();
+            let answer = runtime.handle(request.clone())?;
+            // A process that has taken its place meanwhile can have the network of before.
+            if Arc::ptr_eq(&runtime.session, &self.runtime().session) {
+                return Ok(answer);
+            }
+        }
     }
 }
 
@@ -225,13 +236,15 @@ impl Keeper {
             (options.display, options.orientation, options.theme) =
                 (state.display, state.orientation, state.theme);
             options.locale = Some(state.locale);
+            options.network = old.session.network();
             let os = old.vm.os();
+            // The connections of a process end with it.
+            os.set_network_policy(NetworkPolicy::Off);
             let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;
                 if let Ok(runtime) = &started {
-                    runtime.vm.os().set_network_policy(os.network_policy());
                     now.runtime = runtime.clone();
                     if now.unwanted {
                         runtime.retire();
