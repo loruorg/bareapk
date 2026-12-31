@@ -208,10 +208,11 @@ impl Senders {
             } else {
                 StartOptions { request_code: -1, ..Default::default() }
             };
-            result = self.send_one(env, &sender, intent, mime, code, options)?;
+            result = self.send_one(env, &sender, intent, mime, code, finished, options)?;
             last = intent;
         }
-        if !finished.is_null() {
+        // The end of a broadcast is when all receivers had it.
+        if !finished.is_null() && sender.kind != BROADCAST {
             let text = "(Landroid/content/Intent;ILjava/lang/String;Landroid/os/Bundle;ZZI)V";
             let arguments = (last, code, Ref::NULL, Ref::NULL, false, false, 0);
             env.call::<()>(finished, "performReceive", text, arguments)?;
@@ -219,6 +220,7 @@ impl Senders {
         Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)] // One caller, which has just taken all of them apart.
     fn send_one(
         &self,
         env: &Env,
@@ -226,12 +228,15 @@ impl Senders {
         intent: Ref,
         mime: Option<String>,
         code: i32,
+        finished: Ref,
         options: StartOptions,
     ) -> Result<i32, Thrown> {
         match sender.kind {
             BROADCAST => {
                 let outcome = Outcome { code, ..Outcome::default() };
-                broadcasts(env).send(env, intent, Options { mime, outcome, ..Options::default() })?;
+                let (result_to, ordered) = (finished, !finished.is_null());
+                let options = Options { mime, outcome, result_to, ordered, ..Options::default() };
+                broadcasts(env).send(env, intent, options)?;
             }
             ACTIVITY => {
                 if options.result_to.is_null() {
