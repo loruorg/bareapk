@@ -75,7 +75,7 @@ fn is_machine_code(os: &Os, path: &str) -> bool {
 
 /// Starts a program. A text without a first line that names its interpreter is one for the shell.
 fn run(env: &Env, mut program: Program) -> Result<i32, Errno> {
-    let result = programs::start(env.vm(), program.clone());
+    let result = env.blocking(|| programs::start(env.vm(), program.clone()));
     let path = &program.call.path;
     let from = if path.starts_with('/') { String::new() } else { format!("{}/", program.folder) };
     if result != Err(Errno::ENOEXEC) || env.disk(|os| is_machine_code(os, &format!("{from}{path}"))) {
@@ -83,7 +83,7 @@ fn run(env: &Env, mut program: Program) -> Result<i32, Errno> {
     }
     let script = std::mem::replace(&mut program.call.path, SHELL.to_owned());
     drop(program.call.arguments.splice(..1, [SHELL.to_owned(), script]));
-    programs::start(env.vm(), program)
+    env.blocking(|| programs::start(env.vm(), program))
 }
 
 #[allow(clippy::too_many_arguments)] // The method has them.

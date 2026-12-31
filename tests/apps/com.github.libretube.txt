@@ -1,0 +1,101 @@
+# Plays videos through a Piped server.
+apk com.github.libretube_72.apk
+sha256 792b1e37e7bd6a26d8da1c826a68677465c333633cb2198224cc96c84257d615
+
+serve https://pipedapi.kavin.rocks/trending application/json
+| [{"url":"/watch?v=rosesbloom1","type":"stream","title":"Roses in bloom","thumbnail":"https://pictures.example.org/roses.png","uploaderName":"Rose Garden","uploaderUrl":"/channel/UCrosegarden00000000001","uploaderAvatar":"https://pictures.example.org/roses.png","uploadedDate":"2 days ago","shortDescription":"","duration":30,"views":42,"uploaded":1798400000000,"uploaderVerified":false,"isShort":false}]
+
+serve https://pictures.example.org/roses.png image/png
+|~ image 320 180
+
+serve https://pipedapi.kavin.rocks/streams/rosesbloom1 application/json
+| {"title":"Roses in bloom","description":"How to plant them.","uploadDate":"2026-12-28T08:00:00Z","uploader":"Rose Garden","uploaderUrl":"/channel/UCrosegarden00000000001","uploaderAvatar":null,"thumbnailUrl":"https://pictures.example.org/roses.png","hls":"https://films.example.org/roses.m3u8","dash":null,"lbryId":null,"category":"Howto & Style","license":"YouTube licence","visibility":"public","tags":["roses"],"metaInfo":[],"uploaderVerified":false,"duration":30,"views":42,"likes":7,"dislikes":0,"uploaderSubscriberCount":12,"audioStreams":[],"videoStreams":[],"relatedStreams":[{"url":"/watch?v=tulipsbulb1","type":"stream","title":"Tulips in spring","thumbnail":"https://pictures.example.org/roses.png","uploaderName":"Rose Garden","uploaderUrl":"/channel/UCrosegarden00000000001","uploaderAvatar":null,"uploadedDate":"3 days ago","shortDescription":"","duration":30,"views":11,"uploaded":1798300000000,"uploaderVerified":false,"isShort":false}],"subtitles":[],"livestream":false,"uploaded":1798400000000,"proxyUrl":"https://proxy.example.org","chapters":[],"previewFrames":[]}
+
+serve https://pipedapi.kavin.rocks/comments/rosesbloom1 application/json
+| {"comments":[{"author":"Tulip Grower","thumbnail":"https://pictures.example.org/roses.png","commentId":"c1","commentText":"Mine have thorns.","commentedTime":"1 day ago","commentorUrl":"/channel/UCtulipgrower0000000001","repliesPage":null,"likeCount":2,"replyCount":0,"hearted":false,"pinned":false,"verified":false,"creatorReplied":false,"channelOwner":false}],"nextpage":null,"disabled":false,"commentCount":1}
+
+serve https://pipedapi.kavin.rocks/channel/UCrosegarden00000000001 application/json
+| {"id":"UCrosegarden00000000001","name":"Rose Garden","avatarUrl":null,"bannerUrl":null,"description":"All about roses.","subscriberCount":12,"verified":false,"nextpage":null,"relatedStreams":[{"url":"/watch?v=tulipsbulb1","type":"stream","title":"Tulips in spring","thumbnail":"https://pictures.example.org/roses.png","uploaderName":"Rose Garden","uploaderUrl":"/channel/UCrosegarden00000000001","uploaderAvatar":null,"uploadedDate":"3 days ago","shortDescription":"","duration":30,"views":11,"uploaded":1798300000000,"uploaderVerified":false,"isShort":false}],"tabs":[]}
+
+serve https://pipedapi.kavin.rocks/search application/json
+| {"items":[{"url":"/watch?v=tulipsbulb1","type":"stream","title":"Tulips in spring","thumbnail":"https://pictures.example.org/roses.png","uploaderName":"Rose Garden","uploaderUrl":"/channel/UCrosegarden00000000001","uploaderAvatar":null,"uploadedDate":"3 days ago","shortDescription":"","duration":30,"views":11,"uploaded":1798300000000,"uploaderVerified":false,"isShort":false}],"nextpage":null,"suggestion":null,"corrected":false}
+
+serve https://pipedapi.kavin.rocks/suggestions application/json
+| ["tulip","tulips"]
+
+serve https://films.example.org/roses.m3u8 application/vnd.apple.mpegurl
+| #EXTM3U
+| #EXT-X-VERSION:7
+| #EXT-X-TARGETDURATION:30
+| #EXT-X-PLAYLIST-TYPE:VOD
+| #EXTINF:30.0,
+| roses.mp4
+| #EXT-X-ENDLIST
+
+serve https://films.example.org/roses.mp4 video/mp4
+|~ fragments 320 180 30000
+# The feed of a subscription comes from another server.
+allow java.net.ConnectException
+
+> start
+> wait_for text=Change instance
+> tap desc=More options
+> tap text=Settings
+> tap text=Instance
+> tap text=Full local mode
+> tap text=Local stream extraction
+> picture instance
+> press_key back
+> press_key back
+> wait_for text=Roses in bloom
+> picture home
+> tap text=Roses in bloom
+> wait_for text=12 subscribers
+> wait {"ms":2000}
+> picture video
+> tap text=Comments
+> wait_for text=Mine have thorns.
+> picture comments
+> press_key back
+> tap id=player
+> wait {"ms":300}
+> picture controls
+> tap text=Subscribe
+> wait_for text=Unsubscribe
+> stop
+
+# The search, and what the app remembers.
+> start
+> wait_for text=Roses in bloom
+> tap id=action_search
+> type_text {"text":"tulip\n"}
+> wait_for text=Tulips in spring
+> picture search
+> press_key back
+> tap desc=Library
+> wait {"ms":1000}
+> picture library
+> view_tree
+> tap desc=Home
+> wait_for text=Roses in bloom
+
+> rotate landscape
+> wait_for text=Roses in bloom
+> picture landscape
+> rotate portrait
+# The app takes another theme with its next start.
+> set_theme dark
+> stop
+> start
+> wait_for text=Roses in bloom
+> picture dark
+> set_theme light
+> stop
+> start
+> wait_for text=Roses in bloom
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Roses in bloom
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Roses in bloom
+> picture large
