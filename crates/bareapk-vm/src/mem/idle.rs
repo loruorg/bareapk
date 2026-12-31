@@ -127,7 +127,7 @@ impl Vm {
         let _turn = self.gc_turn.lock().unwrap_or_else(|e| e.into_inner());
         // Pages that are packed come back as they were. Nobody packs them while this thread has the turn.
         if !self.is_packed() {
-            self.heap().trim();
+            self.heap().trim(|start, len| self.bring_back(start, len));
         }
     }
 
