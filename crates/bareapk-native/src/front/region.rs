@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::{Item, Line, Rare, follow};
 use crate::a64::decode::decode;
 use crate::a64::inst::Inst;
-use crate::a64::region::{Block, INNER, MOST_BLOCKS, Region, is_quiet, raw_of_rare};
+use crate::a64::region::{Block, Flags, GOES_ON, INNER, MOST_BLOCKS, Region, is_quiet, raw_of_rare};
 use crate::a64::uses::Uses;
 use crate::abi::Abi;
 use crate::functions::Function;
@@ -46,6 +46,21 @@ impl<F: Fn(u64) -> bool> Source<F> {
 
     /// The flags that the code at an address reads before it writes them.
     fn flags_read_at<L: Line>(&self, from: u64) -> u8 {
+        let (read, passed, _) = self.follow_flags::<L>(from);
+        read | passed
+    }
+
+    /// What the code at an address does with the flags.
+    fn flags_at<L: Line>(&self, from: u64) -> Flags {
+        match self.follow_flags::<L>(from) {
+            (0, 0, _) => Flags::Written,
+            (0, _, true) => Flags::Returned,
+            _ => Flags::Read,
+        }
+    }
+
+    /// The flags that the code at an address reads, those that it lets pass, and whether these go where nobody knows.
+    fn follow_flags<L: Line>(&self, from: u64) -> (u8, u8, bool) {
         let (mut at, mut open, mut read) = (from, L::FLAGS, 0);
         for _ in 0..LOOK {
             let Some(l) = self.line::<L>(at, false) else { break };
@@ -53,14 +68,14 @@ impl<F: Fn(u64) -> bool> Source<F> {
             read |= open & reads;
             open &= !writes;
             at = match (e.jump, e.call, e.next) {
-                _ if open == 0 => return read,
+                _ if open == 0 => return (read, 0, false),
                 (Some(to), false, None) | (None, _, Some(to)) => to,
                 // Two ways, or one that nobody knows.
-                (_, _, None) => return read | open & e.unknown,
+                (_, _, None) => return (read, open & e.unknown, true),
                 _ => break,
             };
         }
-        read | open
+        (read, open, false)
     }
 }
 
@@ -73,7 +88,13 @@ struct Run<L> {
 }
 
 /// The runs that can be reached from `entry` by direct jumps, in the order of their addresses.
-fn collect<L: Line, F: Fn(u64) -> bool>(source: &Source<F>, entry: u64) -> Vec<Run<L>> {
+/// `known` tells whether an address has a translation already, and `goes_on` whether the code behind calls takes part.
+fn collect<L: Line, F: Fn(u64) -> bool>(
+    source: &Source<F>,
+    entry: u64,
+    known: &dyn Fn(u64) -> bool,
+    goes_on: bool,
+) -> Vec<Run<L>> {
     // An address can have more parts than the place, which belong to the same instructions.
     let order = |at: u64| (L::place(0, at), at);
     let mut lines = BTreeMap::new();
@@ -81,10 +102,10 @@ fn collect<L: Line, F: Fn(u64) -> bool>(source: &Source<F>, entry: u64) -> Vec<R
     let mut next = 0;
     while next < starts.len() {
         let mut at = starts[next];
-        let mut known = false;
+        let mut is_near = false;
         next += 1;
-        while !lines.contains_key(&order(at)) && lines.len() < MOST {
-            let Some(l) = source.line::<L>(at, known && L::place(0, at) & PAGE != 0) else { break };
+        while !lines.contains_key(&order(at)) && lines.len() < MOST && (at == entry || !known(at)) {
+            let Some(l) = source.line::<L>(at, is_near && L::place(0, at) & PAGE != 0) else { break };
             lines.insert(order(at), l);
             let e = l.edges();
             if let Some(to) = e.jump.filter(|_| !e.call)
@@ -94,8 +115,12 @@ fn collect<L: Line, F: Fn(u64) -> bool>(source: &Source<F>, entry: u64) -> Vec<R
             {
                 starts.push(to);
             }
+            if goes_on && e.call && starts.len() < MOST_BLOCKS && !starts.contains(&l.next()) {
+                // The program comes back behind a call.
+                starts.push(l.next());
+            }
             let Some(on) = e.next else { break };
-            (at, known) = (on, true);
+            (at, is_near) = (on, true);
         }
     }
     let mut runs: Vec<Run<L>> = vec![];
@@ -153,21 +178,36 @@ fn follow_flags<L: Line, F: Fn(u64) -> bool>(source: &Source<F>, runs: &mut [Run
 }
 
 /// Collects the region that begins at `entry`, an address as the program counter has it. `base` is the start of the memory of
-/// the guest, and `runnable` tells for a place in this program whether it has code that may run.
+/// the guest, and `runnable` tells for a place in this program whether it has code that may run. `known` tells whether an
+/// address has a translation already.
 pub fn build<L: Line>(
     entry: u64,
     base: u64,
     runnable: impl Fn(u64) -> bool,
+    known: &dyn Fn(u64) -> bool,
     loose: &dyn Fn(u64) -> bool,
 ) -> Region {
     let source = Source { base, runnable };
-    let mut runs = collect::<L, _>(&source, entry);
-    follow_flags(&source, &mut runs);
+    let whole = make::<L, _>(&source, entry, known, loose, GOES_ON);
+    // As in `Region::build`.
+    if GOES_ON && whole.is_crowded() { make::<L, _>(&source, entry, known, loose, false) } else { whole }
+}
+
+fn make<L: Line, F: Fn(u64) -> bool>(
+    source: &Source<F>,
+    entry: u64,
+    known: &dyn Fn(u64) -> bool,
+    loose: &dyn Fn(u64) -> bool,
+    goes_on: bool,
+) -> Region {
+    let base = source.base;
+    let mut runs = collect::<L, _>(source, entry, known, goes_on);
+    follow_flags(source, &mut runs);
     let mut m = Maker { region: Region::expanded(entry, L::TEMPORARY), inner: 0, bytes: 0..0, open: false };
     for r in &runs {
         m.run(r, base, loose);
     }
-    m.region.finish(|to| source.flags_read_at::<L>(to) != 0);
+    m.region.finish(|to| source.flags_at::<L>(to));
     m.region
 }
 
@@ -192,7 +232,7 @@ pub fn of_function<L: Line>(entry: u64, base: u64, abi: Abi, f: Function) -> Reg
     let len = region.code.len();
     let place = L::place(base, entry);
     region.blocks.push(Block { pc: entry, len, bytes: place..place + 4, ..Block::default() });
-    region.finish(|_| false);
+    region.finish(|_| Flags::Written);
     region
 }
 

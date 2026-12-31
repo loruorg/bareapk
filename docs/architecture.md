@@ -67,7 +67,7 @@ releases never contain platform files.
 
 ```
 image/
-  image.json            format version, API level, release, ABI list, source packages
+  image.json            format version, number of the file rules, API level, release, ABI list, source packages, parts
   files.json            size and SHA-256 of each file
   framework/*.dex       every DEX file of the boot class path, uncompressed
   framework/boot.json   those files in boot order, each with the path of its JAR on a device
@@ -87,6 +87,9 @@ image/
 ```
 
 The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
+`rules` is the number of the rules that choose the files, `RULES` in `bareapk-image`. It grows when the runtime needs files that
+older folders do not have. A start with a smaller number, or without a file or folder that `parts` names, ends with
+`setup_needed` and the command that makes the folder again. The check is one listing of the folder.
 
 ## Object model and heap
 
@@ -129,8 +132,8 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 session empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
 again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
-their players. An app that never stops takes the pages of files out of its memory after 5, 20 and then
-every 64 seconds.
+their players. An app that never stops takes the pages of files out of its memory after 3, 5, 8, 16, 32
+and then every 64 seconds.
 
 At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
 collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
@@ -315,8 +318,8 @@ touches and keys.
 ## Screens of the system
 
 What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file
-picker, the list of apps for an intent, permissions, settings, printing to a PDF file, updates that the app brings
-itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
+picker, the list of apps for an intent, permissions, settings, contacts, the calendar, printing to a PDF file, updates
+that the app brings itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
 
@@ -444,6 +447,9 @@ same result, and tests compare them with single instructions and random programs
 
 - A block runs in the interpreter first. After 20 runs it is translated together with the blocks that it jumps to. All
   threads share the translations.
+- On x86-64 hosts, eight registers of the guest stay in the same registers of the host everywhere, and the code behind a
+  call belongs to the piece of code with the call. A call of the guest is a call of the host too, so the processor can
+  predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
 - On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `app/code` of the profile. The
@@ -532,6 +538,15 @@ process while an activity of another one waits, and when `pm install` or the app
 `engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
 shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
 gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
+
+`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile and share the
+process and the user of the app. `activity/loading.rs` makes the `Application` of such a package before its first part runs.
+`am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
+first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
+sends events and takes pictures.
+
+`timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
+does in its zygote, and what a start image can bring along.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.

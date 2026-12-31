@@ -1,6 +1,7 @@
 package com.bareapk.parts;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -23,12 +24,17 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.Process;
 import android.os.SystemClock;
+import android.webkit.MimeTypeMap;
+import java.nio.charset.Charset;
+import java.util.Map;
 
 /** Uses one part of the system after the other, and says what happened. */
 public final class Steps extends Activity {
@@ -78,7 +84,17 @@ public final class Steps extends Activity {
             startActivity(new Intent(this, Single.class));
         } else if (resumed == 3) {
             handler.post(this::services);
+        } else if (resumed == 5) {
+            // Another page at each return must not go on for ever.
+            page();
+            handler.post(this::finish);
         }
+    }
+
+    /** Another program shows a page, and then the app goes on. */
+    private void page() {
+        Say.it("page");
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://bareapk.com/")));
     }
 
     @Override
@@ -92,7 +108,29 @@ public final class Steps extends Activity {
         Say.it("result " + request + " " + result + " " + data.getIntExtra("answer", 0));
     }
 
+    /** Every service that the device lists can be used. */
+    private static String missingServices() {
+        StringBuilder out = new StringBuilder();
+        try {
+            Class<?> manager = Class.forName("android.os.ServiceManager");
+            for (String name : (String[]) manager.getMethod("listServices").invoke(null)) {
+                if (manager.getMethod("getService", String.class).invoke(null, name) == null) {
+                    out.append(' ').append(name);
+                }
+            }
+        } catch (ReflectiveOperationException e) {
+            out.append(' ').append(e.getCause() == null ? e : e.getCause());
+        }
+        return out.toString();
+    }
+
     private void services() {
+        Say.it("services missing" + missingServices());
+        MimeTypeMap types = MimeTypeMap.getSingleton();
+        Say.it("types " + types.getMimeTypeFromExtension("wav") + " " + types.getMimeTypeFromExtension("png") + " "
+                + types.getExtensionFromMimeType("audio/mpeg"));
+        Map<String, Charset> charsets = Charset.availableCharsets();
+        Say.it("charsets " + (charsets.size() > 100) + " " + charsets.containsKey("windows-1252"));
         ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
         Say.it("started " + name.getShortClassName());
         startService(new Intent(this, Counter.class).putExtra("text", "two"));
@@ -108,6 +146,10 @@ public final class Steps extends Activity {
         Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         Say.it("battery " + battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) + " of "
                 + battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1));
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        Debug.MemoryInfo memory = manager.getProcessMemoryInfo(new int[] {Process.myPid()})[0];
+        Say.it("memory " + (memory.dalvikPss > 0) + " " + (memory.getTotalPss() > memory.dalvikPss) + " "
+                + (memory.getTotalPss() < 1 << 20));
         IntentFilter filter = new IntentFilter(PING);
         filter.setPriority(9);
         registerReceiver(pings, filter, RECEIVER_NOT_EXPORTED);
@@ -256,7 +298,7 @@ public final class Steps extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         Say.it("permissions " + request + " " + String.join(" ", names) + " " + results[0] + " " + results[1]);
-        handler.post(this::finish);
+        handler.post(this::page);
     }
 
     @Override

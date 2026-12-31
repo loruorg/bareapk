@@ -1,6 +1,5 @@
 //! Tiles for the quick settings: the system side of `TileService`. `system::home` shows them.
 
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Component;
@@ -8,7 +7,8 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
 
 use super::bound::{self, Bound};
-use super::package::info;
+use super::enabled::Enabled;
+use super::package::{component_name, info};
 use crate::java;
 use crate::session::{Session, session};
 
@@ -31,8 +31,6 @@ type Listener = Arc<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
 
 #[derive(Default)]
 struct State {
-    /// Classes of tiles that the person has seen before.
-    added: Vec<String>,
     shown: Vec<Shown>,
     /// Hears of each change of a tile.
     listener: Option<Listener>,
@@ -40,6 +38,8 @@ struct State {
 
 pub(crate) struct Tiles {
     session: Arc<Session>,
+    /// Tiles that the person has seen before.
+    added: Enabled,
     state: Mutex<State>,
     /// `IQSService`.
     host: OnceLock<Global>,
@@ -60,17 +60,11 @@ type T = Arc<Tiles>;
 #[derive(Default)]
 struct Slot(OnceLock<T>);
 
-fn file(session: &Session) -> PathBuf {
-    session.options.profile.join(FILE)
-}
-
 pub(crate) fn tiles(env: &Env) -> T {
     let make = || {
         let session = session(env);
-        let text = std::fs::read(file(&session)).unwrap_or_default();
-        let added = serde_json::from_slice(&text).unwrap_or_default();
-        let state = Mutex::new(State { added, ..State::default() });
-        Arc::new(Tiles { session, state, host: OnceLock::new() })
+        let added = Enabled::open(&session, FILE);
+        Arc::new(Tiles { session, added, state: Mutex::default(), host: OnceLock::new() })
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
@@ -104,7 +98,7 @@ impl Tiles {
         if self.state.lock().shown.iter().any(|t| t.class == class) {
             return Ok(());
         }
-        let info = info::component(env, &self.session, component, info::get::META_DATA)?;
+        let info = info::component(env, &self.session.app, component, info::get::META_DATA)?;
         let packages: Ref = env.call(
             bound::application(env)?,
             "getPackageManager",
@@ -141,20 +135,11 @@ impl Tiles {
         const STUB: &str = "android/service/quicksettings/IQSTileService$Stub";
         let types = "(Landroid/os/IBinder;)Landroid/service/quicksettings/IQSTileService;";
         let service: Ref = env.call_static(STUB, "asInterface", types, (binder,))?;
-        let is_new = {
-            let mut state = self.state.lock();
-            let Some(tile) = state.shown.iter_mut().find(|t| t.class == class) else { return Ok(()) };
-            tile.service = Some(Arc::new(env.global(service)));
-            let is_new = !state.added.iter().any(|c| c == class);
-            if is_new {
-                state.added.push(class.to_owned());
-                // A profile that cannot be written tells the service again at its next start.
-                if let Ok(text) = serde_json::to_vec(&state.added) {
-                    let _ = std::fs::write(file(&self.session), text);
-                }
-            }
-            is_new
-        };
+        match self.state.lock().shown.iter_mut().find(|t| t.class == class) {
+            Some(tile) => tile.service = Some(Arc::new(env.global(service))),
+            None => return Ok(()),
+        }
+        let is_new = self.added.set(class, true);
         if is_new {
             env.call::<()>(service, "onTileAdded", "()V", ())?;
         }
@@ -187,6 +172,16 @@ impl Tiles {
             });
         }
         Ok(out)
+    }
+
+    /// The app wants to change a tile, by its `ComponentName`. A tile that nobody sees gets its turn when the screen opens.
+    pub fn listen_again(&self, env: &Env, name: Ref) -> Result<(), Thrown> {
+        let class = component_name(env, name)?.map(|(_, class)| class).unwrap_or_default();
+        let service = {
+            let state = self.state.lock();
+            state.shown.iter().find(|t| t.class == class).and_then(|t| t.service.clone())
+        };
+        service.map_or(Ok(()), |s| env.call(s.get(env), "onStartListening", "()V", ()))
     }
 
     /// A person taps a tile.

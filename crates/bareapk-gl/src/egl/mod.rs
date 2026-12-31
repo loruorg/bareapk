@@ -189,15 +189,16 @@ impl Egl {
     ) -> Done<u64> {
         self.check(display)?;
         let config = if config == 0 { None } else { Some(config::find(config).ok_or(egl::BAD_CONFIG)?) };
-        let (mut major, mut minor) = (1, 0);
+        let (mut major, mut minor, mut debug) = (1, 0, false);
         for (what, value) in attributes {
             match *what {
                 egl::CONTEXT_MAJOR_VERSION => major = *value,
                 egl::CONTEXT_MINOR_VERSION => minor = *value,
-                egl::CONTEXT_FLAGS_KHR
-                | egl::CONTEXT_PRIORITY_LEVEL_IMG
+                egl::CONTEXT_OPENGL_DEBUG => debug = *value != 0,
+                // The lowest bit means the same.
+                egl::CONTEXT_FLAGS_KHR => debug |= value & 1 != 0,
+                egl::CONTEXT_PRIORITY_LEVEL_IMG
                 | egl::CONTEXT_OPENGL_NO_ERROR_KHR
-                | egl::CONTEXT_OPENGL_DEBUG
                 | egl::CONTEXT_OPENGL_FORWARD_COMPATIBLE
                 | egl::CONTEXT_OPENGL_ROBUST_ACCESS
                 | egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT
@@ -221,6 +222,7 @@ impl Egl {
         };
         let mut context = Context::new(self.device()?, shared.clone(), version);
         context.images = self.images.clone();
+        context.write_messages(debug);
         let state = State { idle: Some(Box::new(context)), destroyed: false };
         let slot = Slot { config, client_version: major, shared, state: Mutex::new(state) };
         let name = self.next();

@@ -121,6 +121,37 @@ fn axes(env: &Env, from: T) -> Result<Ref, Thrown> {
     env.new_array_from(&tags.into_iter().collect::<Vec<_>>())
 }
 
+/// `SharedMemory` with the names of the platform's typefaces, in the form of `Typeface.serializeFontMap`: the size of the
+/// typefaces, then each name after its size. The system of a phone makes it once for all apps. The typefaces themselves are not
+/// in it, because [`read`] gives them in the same order. Null when the platform has no fonts.
+pub(crate) fn system_map(env: &Env) -> Result<Ref, Thrown> {
+    let Some(fonts) = env.blocking(|| shared(env).all_fonts()) else { return Ok(Ref::NULL) };
+    let mut bytes = 0i32.to_be_bytes().to_vec();
+    for name in fonts.names() {
+        bytes.extend((name.len() as i32).to_be_bytes());
+        bytes.extend(name.as_bytes());
+    }
+    let bytes: Vec<i8> = bytes.into_iter().map(|b| b as i8).collect();
+    const CLASS: &str = "android/os/SharedMemory";
+    let types = "(Ljava/lang/String;I)Landroid/os/SharedMemory;";
+    let memory: Ref =
+        env.call_static(CLASS, "create", types, (env.new_string("fontMap")?, bytes.len() as i32))?;
+    let buffer: Ref = env.call(memory, "mapReadWrite", "()Ljava/nio/ByteBuffer;", ())?;
+    env.call::<Ref>(buffer, "put", "([B)Ljava/nio/ByteBuffer;", (env.new_array_from(&bytes)?,))?;
+    env.call_static::<()>(CLASS, "unmap", "(Ljava/nio/ByteBuffer;)V", (buffer,))?;
+    Ok(memory)
+}
+
+/// The typefaces that belong to the names of [`system_map`], or null.
+fn read(env: &Env, _names: Ref, _at: i32) -> Result<Ref, Thrown> {
+    let Some(fonts) = env.blocking(|| shared(env).all_fonts()) else { return Ok(Ref::NULL) };
+    let number = |(_, face, family): (&str, &Typeface, FontStyle)| {
+        let style = style_of(family.weight.into(), family.italic);
+        Peer::new(env, TypefacePeer { face: Arc::new(face.clone()), style }).raw()
+    };
+    env.new_array_from(&fonts.typefaces().map(number).collect::<Vec<i64>>())
+}
+
 pub(super) fn register(reg: &mut Registry) {
     const CLASS: &str = "android/graphics/Typeface";
     reg.class(CLASS)
@@ -129,6 +160,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeCreateFromTypefaceWithVariation", "(JLjava/util/List;)J", with_axes)
         .method("nativeCreateWeightAlias", "(JI)J", with_weight)
         .method("nativeCreateFromArray", "([JJII)J", of_families)
+        .method("nativeReadTypefaces", "(Ljava/nio/ByteBuffer;I)[J", read)
         .method("nativeGetReleaseFunc", "()J", |env: &Env| T::finalizer(env))
         .method("nativeGetStyle", "(J)I", |_: &Env, face: T| face.style)
         .method("nativeGetWeight", "(J)I", |_: &Env, face: T| i32::from(face.face.style.weight))

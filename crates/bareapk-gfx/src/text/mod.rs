@@ -15,7 +15,7 @@ mod locale;
 mod measured;
 pub(crate) mod shape;
 mod system;
-mod unicode;
+pub mod unicode;
 
 pub(crate) use color::{box_of as color_glyph_box, draw as draw_color_glyph};
 

@@ -32,8 +32,11 @@ pub(super) fn register(reg: &mut Registry) {
         "isTitleCaseImpl" |p, c| p.category(c) == cat::TITLE;
         "isMirroredImpl" |p, c| p.is_mirrored(c);
         "isSpaceCharImpl" |p, c| p.is_in(c, SEPARATORS);
-        "isUnicodeIdentifierStartImpl" |p, c| starts_name(p, c);
-        "isUnicodeIdentifierPartImpl" |p, c| is_in_name(p, c);
+        "isUnicodeIdentifierStartImpl" |p, c| p.is_in(c, LETTERS | 1 << cat::LETTER_NUMBER);
+        "isUnicodeIdentifierPartImpl" |p, c| {
+            p.is_in(c, LETTERS | MARKS | 1 << cat::DECIMAL | 1 << cat::LETTER_NUMBER | 1 << cat::CONNECTOR)
+                || is_ignorable(p, c)
+        };
         "isWhitespaceImpl" |p, c| {
             p.is_in(c, SEPARATORS) && !matches!(c, 0xa0 | 0x2007 | 0x202f) || matches!(c, 9..=13 | 0x1c..=0x1f)
         };
@@ -76,18 +79,6 @@ pub(super) fn register(reg: &mut Registry) {
         .method("toUpperCase", two, |env: &Env, s: Ref, locale: String| change(env, s, &locale, Case::Upper));
 }
 
-/// `Character.isUnicodeIdentifierStart`.
-pub(crate) fn starts_name(p: &Props, c: u32) -> bool {
-    p.is_in(c, LETTERS | 1 << cat::LETTER_NUMBER)
-}
-
-/// `Character.isUnicodeIdentifierPart`.
-pub(crate) fn is_in_name(p: &Props, c: u32) -> bool {
-    p.is_in(c, LETTERS | MARKS | 1 << cat::DECIMAL | 1 << cat::LETTER_NUMBER | 1 << cat::CONNECTOR)
-        || is_ignorable(p, c)
-}
-
-/// `Character.isIdentifierIgnorable`.
 pub(crate) fn is_ignorable(p: &Props, c: u32) -> bool {
     matches!(c, 0..=8 | 0xe..=0x1b | 0x7f..=0x9f) || p.category(c) == cat::FORMAT
 }

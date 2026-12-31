@@ -149,7 +149,7 @@ impl Broadcasts {
         let mime = options.mime.as_deref();
         let component: Ref = env.field(intent, "mComponent")?;
         let package = java::text_field(env, intent, "mPackage")?;
-        if package.is_some_and(|p| p != self.session.app.package()) {
+        if package.is_some_and(|p| self.session.package(&p).is_none()) {
             return Ok(SUCCESS);
         }
         let registered = if component.is_null() { self.matching(env, intent, mime)? } else { Vec::new() };
@@ -297,6 +297,7 @@ impl Broadcasts {
     ) -> Result<(), Thrown> {
         let thread = self.stack.thread(env);
         let info = info.get(env);
+        super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let name = info::name_of(env, info)?;
         let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";

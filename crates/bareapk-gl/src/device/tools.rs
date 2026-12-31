@@ -13,7 +13,7 @@ use crate::glsl::{Stage, compile};
 use crate::pixels::format::{Base, Class};
 
 /// The corners of a rectangle, and where they lie in the source.
-const VERTEX: &str = "#version 310 es
+pub(super) const VERTEX: &str = "#version 310 es
 uniform vec4 place;
 uniform vec4 from;
 uniform float depth;
@@ -163,20 +163,79 @@ impl Default for Job<'_> {
     }
 }
 
-fn whole(target: &Target) -> Rect {
+pub(super) fn whole(target: &Target) -> Rect {
     Rect::new(0, 0, target.width as i32, target.height as i32)
+}
+
+/// A program that draws a rectangle with this fragment shader.
+pub(super) fn make_program(device: &dyn Device, fragment: &str) -> Option<Arc<dyn Program>> {
+    let one = |text: &str, stage| compile(text, stage, 320).map(Arc::new);
+    let shaders = [one(VERTEX, Stage::Vertex), one(fragment, Stage::Fragment)];
+    let shaders = shaders.into_iter().collect::<Result<Vec<_>, _>>().ok()?;
+    let linked = link(shaders, &Wishes::default()).ok()?;
+    device.program(Arc::new(linked)).ok()
+}
+
+/// Draws a rectangle with a program of [`make_program`].
+#[allow(clippy::too_many_arguments)] // They have nothing in common.
+pub(super) fn rectangle(
+    device: &dyn Device,
+    program: &Arc<dyn Program>,
+    values: &[(&str, &[u32])],
+    samplers: &[Sampled],
+    target: &Target,
+    raster: &Raster,
+    scissor: Rect,
+    reference: u8,
+) {
+    let linked = program.linked();
+    let mut uniforms = vec![0u8; linked.uniform_size as usize];
+    for (name, words) in values {
+        let Some(u) = linked.uniforms.iter().find(|u| u.name == *name) else { continue };
+        for (i, w) in words.iter().enumerate() {
+            let at = u.offset as usize + 4 * i;
+            if let Some(to) = uniforms.get_mut(at..at + 4) {
+                to.copy_from_slice(&w.to_le_bytes());
+            }
+        }
+    }
+    let attributes: [Option<Attribute<'_>>; 0] = [];
+    let draw = Draw {
+        target,
+        resources: Resources {
+            program,
+            uniforms: &uniforms,
+            uniforms_number: 0,
+            blocks: &[],
+            storage: &[],
+            counters: &[],
+            samplers,
+            images: &[],
+        },
+        attributes: &attributes,
+        topology: Topology::TriangleStrip,
+        vertices: Vertices::Plain { first: 0, count: 4 },
+        restart: false,
+        instances: 1,
+        raster,
+        viewport: whole(target),
+        depth_range: (0.0, 1.0),
+        scissor,
+        blend_color: [0.0; 4],
+        stencil_reference: [reference; 2],
+        line_width: 1.0,
+        layer: None,
+        capture: None,
+        made: None,
+        counter: None,
+    };
+    // A tool that fails leaves the pictures as they are. The device has noted why.
+    let _ = device.draw(&draw);
 }
 
 impl Tools {
     fn program(&self, device: &dyn Device, kernel: Kernel) -> Option<Arc<dyn Program>> {
-        let make = || {
-            let one = |text: &str, stage| compile(text, stage, 320).map(Arc::new);
-            let shaders = [one(VERTEX, Stage::Vertex), one(&kernel.text(), Stage::Fragment)];
-            let shaders = shaders.into_iter().collect::<Result<Vec<_>, _>>().ok()?;
-            let linked = link(shaders, &Wishes::default()).ok()?;
-            device.program(Arc::new(linked)).ok()
-        };
-        self.programs[kernel as usize].get_or_init(make).clone()
+        self.programs[kernel as usize].get_or_init(|| make_program(device, &kernel.text())).clone()
     }
 
     fn run(
@@ -193,24 +252,14 @@ impl Tools {
             return;
         }
         let Some(program) = self.program(device, job.kernel) else { return };
-        let linked = program.linked().clone();
-        let mut uniforms = vec![0u8; linked.uniform_size as usize];
-        let mut set = |name: &str, words: &[u32]| {
-            if let Some(u) = linked.uniforms.iter().find(|u| u.name == name) {
-                for (i, w) in words.iter().enumerate() {
-                    let at = u.offset as usize + 4 * i;
-                    if let Some(to) = uniforms.get_mut(at..at + 4) {
-                        to.copy_from_slice(&w.to_le_bytes());
-                    }
-                }
-            }
-        };
-        set("place", &job.place.map(f32::to_bits));
-        set("from", &job.from.map(f32::to_bits));
-        set("depth", &[job.depth.to_bits()]);
-        set("value", &job.value);
-        set("layer", &[job.layer.to_bits()]);
-        set("bit", &[job.bit]);
+        let values: [(&str, &[u32]); 6] = [
+            ("place", &job.place.map(f32::to_bits)),
+            ("from", &job.from.map(f32::to_bits)),
+            ("depth", &[job.depth.to_bits()]),
+            ("value", &job.value),
+            ("layer", &[job.layer.to_bits()]),
+            ("bit", &[job.bit]),
+        ];
         let samplers: Vec<Sampled> = job
             .source
             .iter()
@@ -218,6 +267,7 @@ impl Tools {
                 texture: Some(s.texture.clone()),
                 first_level: s.level,
                 levels: 1,
+                named_levels: 1,
                 order: if s.opaque {
                     [Channel::R, Channel::G, Channel::B, Channel::One]
                 } else {
@@ -235,37 +285,7 @@ impl Tools {
                 texels: 0,
             })
             .collect();
-        let attributes: [Option<Attribute<'_>>; 0] = [];
-        let draw = Draw {
-            target,
-            resources: Resources {
-                program: &program,
-                uniforms: &uniforms,
-                uniforms_number: 0,
-                blocks: &[],
-                storage: &[],
-                counters: &[],
-                samplers: &samplers,
-                images: &[],
-            },
-            attributes: &attributes,
-            topology: Topology::TriangleStrip,
-            vertices: Vertices::Plain { first: 0, count: 4 },
-            restart: false,
-            instances: 1,
-            raster,
-            viewport: whole(target),
-            depth_range: (0.0, 1.0),
-            scissor,
-            blend_color: [0.0; 4],
-            stencil_reference: [reference; 2],
-            line_width: 1.0,
-            capture: None,
-            made: None,
-            counter: None,
-        };
-        // A tool that fails leaves the pictures as they are. The device has noted why.
-        let _ = device.draw(&draw);
+        rectangle(device, &program, &values, &samplers, target, raster, scissor, reference);
     }
 
     /// Clears a part of a target, or some components.

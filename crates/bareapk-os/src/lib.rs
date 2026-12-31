@@ -35,9 +35,11 @@ mod pipe;
 mod poll;
 mod proc;
 mod props;
+mod remote;
 mod shm;
 mod stream;
 mod sysinfo;
+mod usage;
 mod wait;
 
 use std::path::PathBuf;
@@ -60,7 +62,9 @@ pub use net::{
 };
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
+pub use remote::Remote;
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
+pub use usage::{Usage, usage};
 pub use wait::{Task, deadline_after};
 
 /// Gets the number of the signal and the report when guest code crashes.
@@ -174,6 +178,11 @@ impl Os {
     /// What `/proc/self/cmdline` shows.
     pub fn set_command_line(&self, arguments: Vec<String>) {
         *self.command_line.lock() = arguments;
+    }
+
+    /// The name by which other programs find the process: the first part of `/proc/self/cmdline`.
+    pub fn process_name(&self) -> String {
+        self.command_line.lock().first().cloned().unwrap_or_default()
     }
 
     /// The program that `/proc/self/exe` leads to, as a guest path.

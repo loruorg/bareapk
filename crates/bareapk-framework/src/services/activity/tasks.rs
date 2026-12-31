@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use super::pending::{Sending, senders};
 use super::stack::{Stack, StartOptions};
-use super::{open_url, stack};
+use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
 use crate::services::package::info;
@@ -74,11 +74,7 @@ impl Tasks {
         _types: Ref,
         result_to: Ref,
     ) -> Result<i32, Thrown> {
-        let mut result = SUCCESS;
-        for intent in env.elements::<Ref>(intents)?.iter() {
-            result = open(env, intent, None, StartOptions { result_to, result_who: None, request_code: -1 })?;
-        }
-        Ok(result)
+        open_all(env, intents, result_to)
     }
 
     fn device_info(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -88,6 +84,19 @@ impl Tasks {
         env.set_field(out, "reqNavigation", 1)?;
         env.set_field(out, "reqGlEsVersion", 0x3_0002)?;
         Ok(out)
+    }
+
+    /// `ActivityManager.moveTaskToFront`. The app has one task.
+    fn to_front(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _package: Option<String>,
+        _task: i32,
+        _flags: i32,
+        _options: Ref,
+    ) -> Result<(), Thrown> {
+        stack(env).leave_home(env)
     }
 
     fn no_tasks(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -137,11 +146,21 @@ pub(crate) fn open(
     if shows && !data.is_null() {
         let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
         if let Some(url) = for_host(&env.string(url)?) {
-            open_url(&crate::session::session(env), url);
-            return Ok(SUCCESS);
+            return open_url(env, url).map(|()| SUCCESS);
         }
     }
     Ok(NOT_RESOLVED)
+}
+
+/// Starts the activities of an array of intents. The last one is in front, the others are what the back key leads to.
+pub(crate) fn open_all(env: &Env, intents: Ref, result_to: Ref) -> Result<i32, Thrown> {
+    stack(env).together(env, || {
+        let mut result = SUCCESS;
+        for intent in env.elements::<Ref>(intents)?.iter() {
+            result = open(env, intent, None, StartOptions { result_to, result_who: None, request_code: -1 })?;
+        }
+        Ok(result)
+    })
 }
 
 /// The address that a program of the host can open, if there is one. The store of a phone has the same pages on the web.
@@ -167,6 +186,7 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getDeviceConfigurationInfo", Tasks::device_info)
         .method("getLockTaskModeState", |_: &Tasks, _: &Env| 0)
         .method("isInLockTaskMode", |_: &Tasks, _: &Env| false)
+        .method("moveTaskToFront", Tasks::to_front)
         .method("getTasks", Tasks::no_tasks)
         .method("getAppTasks", Tasks::no_tasks)
         .build(env)
@@ -231,7 +251,7 @@ impl Controller {
         let Some(parent) = self.session.app.component(ComponentKind::Activity, &class) else {
             return Ok(false);
         };
-        let info = info::component(env, &self.session, parent, info::get::META_DATA)?;
+        let info = info::component(env, &self.session.app, parent, info::get::META_DATA)?;
         // The parent comes to the front, and everything above it goes.
         env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x0400_0000,))?;
         self.stack.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
@@ -297,9 +317,25 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 c.stack.set_translucent(env, token, false) == Some(true)
             })
             .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
-            .method("moveActivityTaskToBack", |c: &C, env: &Env, token: Ref, also_not_first: bool| {
-                c.to_background(env, token, also_not_first) || also_not_first || c.stack.is_root(env, token)
+            // Without a lock screen a device answers that there is nothing to leave.
+            .method("dismissKeyguard", |_: &C, env: &Env, _: Ref, callback: Ref| {
+                if callback.is_null() { Ok(()) } else { env.call(callback, "onDismissError", "()V", ()) }
             })
+            .method("moveActivityTaskToBack", |c: &C, env: &Env, token: Ref, also_not_first: bool| {
+                if !also_not_first && !c.stack.is_root(env, token) {
+                    return Ok::<_, Thrown>(false);
+                }
+                if !c.to_background(env, token, also_not_first) {
+                    c.stack.open_home(env)?;
+                }
+                Ok(true)
+            })
+            .method(
+                "setTurnScreenOn",
+                |_: &C, env: &Env, _: Ref, on: bool| {
+                    if on { sleep::wake(env, false) } else { Ok(()) }
+                },
+            )
             // These change nothing on a device with one app and without a list of recent tasks.
             .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})
             .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
@@ -308,7 +344,6 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("setRecentsScreenshotEnabled", |_: &C, _: &Env, _: Ref| {})
             .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
             .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
-            .method("setTurnScreenOn", |_: &C, _: &Env, _: Ref| {})
             .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

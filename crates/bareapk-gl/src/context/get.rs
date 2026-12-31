@@ -1,9 +1,9 @@
 //! `glGetIntegerv` and its relatives.
 
 use super::buffer::{Bound, indexed};
-use super::convert::{compare_name, equation_name, factor_name, stencil_name};
+use super::convert::{compare_name, factor_name, stencil_name};
 use super::texture::TARGETS;
-use super::{Context, fail};
+use super::{Context, debug, fail};
 use crate::api::{Gl, Stop};
 use crate::device::Culled;
 use crate::device::driver::MOST_POINT;
@@ -157,8 +157,8 @@ impl Context {
             gl::BLEND_DST_ALPHA => one(factor_name(blend.target[1])),
             gl::BLEND_SRC_RGB | gl::BLEND_SRC => one(factor_name(blend.source[0])),
             gl::BLEND_SRC_ALPHA => one(factor_name(blend.source[1])),
-            gl::BLEND_EQUATION_RGB => one(equation_name(blend.equation[0])),
-            gl::BLEND_EQUATION_ALPHA => one(equation_name(blend.equation[1])),
+            gl::BLEND_EQUATION_RGB => one(self.blend_equation_name(0, 0)),
+            gl::BLEND_EQUATION_ALPHA => one(self.blend_equation_name(0, 1)),
             gl::COLOR_CLEAR_VALUE => Ok(Values::Unit(s.clear_color.to_vec())),
             gl::COLOR_WRITEMASK => Ok(Values::Bool((0..4).map(|i| mask >> i & 1 != 0).collect())),
             gl::COMPRESSED_TEXTURE_FORMATS => {
@@ -292,7 +292,7 @@ impl Context {
             gl::MAX_VERTEX_UNIFORM_COMPONENTS => size(limits::VERTEX_UNIFORM_VECTORS * 4),
             gl::MAX_FRAGMENT_UNIFORM_COMPONENTS => size(limits::FRAGMENT_UNIFORM_VECTORS * 4),
             gl::MAX_VERTEX_UNIFORM_BLOCKS | gl::MAX_FRAGMENT_UNIFORM_BLOCKS => size(limits::UNIFORM_BLOCKS),
-            gl::MAX_COMBINED_UNIFORM_BLOCKS => size(limits::UNIFORM_BLOCKS * 2),
+            gl::MAX_COMBINED_UNIFORM_BLOCKS => size(limits::COMBINED_UNIFORM_BLOCKS),
             gl::MAX_UNIFORM_BUFFER_BINDINGS => size(limits::UNIFORM_BUFFER_BINDINGS),
             gl::MAX_UNIFORM_BLOCK_SIZE => size(limits::UNIFORM_BLOCK_SIZE),
             gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT => size(limits::UNIFORM_BUFFER_ALIGNMENT),
@@ -307,12 +307,13 @@ impl Context {
             gl::MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS => size(limits::FEEDBACK_COMPONENTS),
             gl::MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS => size(limits::FEEDBACK_BUFFERS),
             gl::MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS => size(limits::FEEDBACK_SEPARATE_COMPONENTS),
-            gl::MAX_DEBUG_MESSAGE_LENGTH => one(1024),
-            gl::MAX_DEBUG_LOGGED_MESSAGES => one(64),
-            gl::MAX_DEBUG_GROUP_STACK_DEPTH => one(64),
-            gl::MAX_LABEL_LENGTH => one(256),
-            gl::DEBUG_LOGGED_MESSAGES | gl::DEBUG_NEXT_LOGGED_MESSAGE_LENGTH => one(0),
-            gl::DEBUG_GROUP_STACK_DEPTH => one(1),
+            gl::MAX_DEBUG_MESSAGE_LENGTH => size(debug::MESSAGE),
+            gl::MAX_DEBUG_LOGGED_MESSAGES => size(debug::LOG),
+            gl::MAX_DEBUG_GROUP_STACK_DEPTH => size(debug::GROUPS),
+            gl::MAX_LABEL_LENGTH => size(debug::LABEL),
+            gl::DEBUG_LOGGED_MESSAGES => size(self.log_len()),
+            gl::DEBUG_NEXT_LOGGED_MESSAGE_LENGTH => size(self.next_message_len()),
+            gl::DEBUG_GROUP_STACK_DEPTH => size(self.group_depth()),
             _ => return Ok(None),
         }?))
     }
@@ -520,8 +521,8 @@ impl Context {
                     gl::BLEND_SRC_ALPHA => factor_name(blend.source[1]),
                     gl::BLEND_DST_RGB => factor_name(blend.target[0]),
                     gl::BLEND_DST_ALPHA => factor_name(blend.target[1]),
-                    gl::BLEND_EQUATION_RGB => equation_name(blend.equation[0]),
-                    _ => equation_name(blend.equation[1]),
+                    gl::BLEND_EQUATION_RGB => self.blend_equation_name(i, 0),
+                    _ => self.blend_equation_name(i, 1),
                 })
             }
             _ => fail(gl::INVALID_ENUM),

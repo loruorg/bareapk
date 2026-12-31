@@ -63,6 +63,7 @@ pub fn generate(api: &Api) -> String {
             Output::Notifications => {
                 ("Task<IReadOnlyList<Notification>>", "ActAsync<IReadOnlyList<Notification>>")
             }
+            Output::Shortcuts => ("Task<IReadOnlyList<Shortcut>>", "ActAsync<IReadOnlyList<Shortcut>>"),
             Output::LogLines => ("Task<IReadOnlyList<LogLine>>", "ActAsync<IReadOnlyList<LogLine>>"),
             Output::Clipboard => ("Task<string?>", "TextAsync"),
             Output::Shell => ("Task<ShellResult>", "ActAsync<ShellResult>"),

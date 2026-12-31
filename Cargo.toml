@@ -79,6 +79,7 @@ libc = "0.2.180"
 libm = "0.2.15"
 linesweeper = "0.5"
 md-5 = "0.11"
+mdns-sd = { version = "0.23.1", default-features = false }
 memmap2 = "0.9.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 naga = "31"

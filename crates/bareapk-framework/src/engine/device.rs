@@ -3,20 +3,26 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bareapk_apk::bundle::{Bundle, Part};
 use bareapk_apk::manifest::Manifest;
+use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_os::Os;
-use bareapk_shell::{ActivityState, App as AppInfo, Content, Device, Row};
+use bareapk_shell::{ActivityState, App as AppInfo, Content, Device, Report, Row, Tests as Asked};
 
 use super::Runtime;
 use super::again::App;
+use crate::beside;
 use crate::files;
-use crate::session::Update;
+use crate::image::Image;
+use crate::instrument::Tests;
+use crate::services::activity::loading;
+use crate::session::{Other, Prepared, Update};
 
 /// Folder in the profile with the files of updates.
 const UPDATES: &str = "updates";
@@ -29,18 +35,9 @@ fn is_from_same(old: &Signature, new: &Signature) -> bool {
     (all_in(&before, &now) && all_in(&now, &before)) || (!before.is_empty() && all_in(&before, &new.lineage))
 }
 
-/// The base of an update that may take the place of the app. An error is the reason of the package manager against it.
-fn check<'a>(own: &Runtime, bundle: &'a Bundle, downgrade: bool) -> Result<&'a Part, String> {
+/// If a version may take the place of the app. An error is the reason of the package manager against it.
+fn check(own: &Runtime, base: &Part, downgrade: bool) -> Result<(), String> {
     let (app, api) = (&own.session.app, own.session.device.api);
-    let base = bundle.parts.iter().find(|p| p.split.is_none());
-    let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
-    if base.package != app.package() {
-        return Err(format!(
-            "INSTALL_FAILED_INVALID_APK: this device runs only {}. Start {} as an app of its own",
-            app.package(),
-            base.package
-        ));
-    }
     if base.min_sdk > api as i32 {
         return Err(format!(
             "INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #{} (current version is #{api})",
@@ -68,7 +65,7 @@ fn check<'a>(own: &Runtime, bundle: &'a Bundle, downgrade: bool) -> Result<&'a P
             app.package()
         ));
     }
-    Ok(base)
+    Ok(())
 }
 
 /// Copies files of the device to a new folder in the profile.
@@ -99,23 +96,52 @@ fn keep(own: &Runtime, apks: &[String]) -> std::io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// The name of a version, or its number when it has none.
-fn version_of(base: &Part) -> String {
+/// The name of a version and of its app. Without a name there is a number, or the package.
+fn names_of(base: &Part) -> (String, String) {
     let mut assets = AssetManager::new();
     let own = ApkAssets::from_archive(base.archive.clone(), None, Usage::default());
-    let name = own.ok().and_then(|own| {
+    let manifest = own.ok().and_then(|own| {
         assets.set_apks(vec![Arc::new(own)]);
-        Manifest::read(&mut assets, 0).ok()?.version_name
+        Manifest::read(&mut assets, 0).ok()
     });
-    name.unwrap_or_else(|| base.version_code.to_string())
+    let label = manifest.as_ref().and_then(|m| m.application.attributes.text(LABEL));
+    let version = manifest.and_then(|m| m.version_name).unwrap_or_else(|| base.version_code.to_string());
+    (version, label.unwrap_or_else(|| base.package.clone()))
 }
 
-/// Checks another version of the app and keeps its files in the profile.
-pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result<Update, String> {
+/// Checks another version of the app, or another app, and keeps its files in the profile.
+pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result<Prepared, String> {
     let files = keep(own, apks).map_err(|e| format!("INSTALL_FAILED_INSUFFICIENT_STORAGE: {e}"))?;
     let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
-    let version = version_of(check(own, &bundle, downgrade)?);
-    Ok(Update { files, version })
+    let base = bundle.parts.iter().find(|p| p.split.is_none());
+    let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
+    let (version, label) = names_of(base);
+    if base.package != own.session.app.package() {
+        return Ok(Prepared::Other(Other { files, package: base.package.clone(), label }));
+    }
+    check(own, base, downgrade)?;
+    Ok(Prepared::Update(Update { files, version }))
+}
+
+impl App {
+    /// Installs a package beside the app. The app goes on, unless code of an older version of the package has run in it.
+    fn install_beside(&self, new: &Other) -> Result<(), String> {
+        if new.package == crate::system::PACKAGE {
+            return Err("INSTALL_FAILED_DUPLICATE_PACKAGE: android is the system itself".into());
+        }
+        let own = self.runtime();
+        let options = &own.session.options;
+        beside::keep(&options.profile, &new.package, &new.files)?;
+        if own.session.tests.is_some() || loading::is_loaded(&own.vm, &new.package) {
+            return self.restart(&own.session);
+        }
+        let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
+        let image = Image::open(&options.image).map_err(fail)?;
+        let config = own.session.device.state().config(image.api);
+        let app = beside::read(&options.profile, &new.package, &image, &config, own.vm.os()).map_err(fail)?;
+        own.session.add_package(app);
+        Ok(())
+    }
 }
 
 impl Device for App {
@@ -183,11 +209,53 @@ impl Device for App {
         self.runtime().content(question)
     }
 
+    fn databases(&self) -> String {
+        self.runtime().databases()
+    }
+
     fn clear_data(&self) -> Result<(), String> {
         self.runtime().clear_data()
     }
 
+    fn packages(&self) -> Vec<AppInfo> {
+        Device::packages(&self.runtime())
+    }
+
     fn install(&self, apks: &[String], downgrade: bool) -> Result<(), String> {
-        self.update(prepare(&self.runtime(), apks, downgrade)?.files)
+        match prepare(&self.runtime(), apks, downgrade)? {
+            Prepared::Update(update) => self.update(update.files),
+            Prepared::Other(other) => {
+                let done = self.install_beside(&other);
+                if let Some(folder) = other.files.first().and_then(|f| f.parent()) {
+                    // The package has its own copies now.
+                    let _ = std::fs::remove_dir_all(folder);
+                }
+                done
+            }
+        }
+    }
+
+    fn uninstall(&self, package: &str) -> Result<(), String> {
+        let own = self.runtime();
+        let fail = |e: std::io::Error| format!("DELETE_FAILED_INTERNAL_ERROR: {e}");
+        let is_loaded = loading::is_loaded(&own.vm, package) || own.session.tests.is_some();
+        own.session.remove_package(package);
+        if !beside::remove(&own.session.options.profile, package).map_err(fail)? {
+            return Err("not installed for 0".into());
+        }
+        if is_loaded { self.restart(&own.session) } else { Ok(()) }
+    }
+
+    fn instrument(&self, asked: Asked) -> Result<Receiver<Report>, String> {
+        let app = self.runtime().session.package(&asked.package);
+        let own =
+            app.as_ref().and_then(|a| a.manifest.instrumentation.iter().find(|i| i.name == asked.class));
+        let target = own.ok_or("there are no such tests")?.target_package.clone();
+        if self.runtime().session.package(&target).is_none() {
+            return Err(format!("the package {target}, which the tests are for, is not installed"));
+        }
+        let (tell, told) = channel();
+        self.test(Tests::new(asked, target, tell))?;
+        Ok(told)
     }
 }

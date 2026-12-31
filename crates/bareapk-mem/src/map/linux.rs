@@ -37,26 +37,28 @@ const SWAPPED: u64 = 1 << 62;
 const OF_FILE: u64 = 1 << 61;
 const WRITTEN: u64 = 1 << 55;
 
-/// Calls `see` for each page of a range that this process has for itself, in order. The second argument says whether somebody
-/// has written to it since [`watch_writes`]. None when the system does not answer.
-pub fn own_pages(start: usize, len: usize, mut see: impl FnMut(usize, bool)) -> Option<()> {
+/// Calls `see` for each page of some parts that this process has for itself, in order: the number of the part, the address,
+/// and whether somebody has written to the page since [`watch_writes`]. None when the system does not answer.
+pub fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usize, bool)) -> Option<()> {
     use std::os::unix::fs::FileExt;
     let page = crate::pages::page_size();
     let map = std::fs::File::open("/proc/self/pagemap").ok()?;
-    let mut entries = vec![0u8; (len / page * 8).min(32 << 10)];
-    let end = start + len;
-    let mut from = start;
-    while from < end {
-        let count = ((end - from) / page).min(entries.len() / 8);
-        let part = &mut entries[..count * 8];
-        map.read_exact_at(part, (from / page * 8) as u64).ok()?;
-        for (i, entry) in part.as_chunks::<8>().0.iter().enumerate() {
-            let entry = u64::from_ne_bytes(*entry);
-            if entry & (PRESENT | SWAPPED) != 0 && entry & OF_FILE == 0 {
-                see(from + i * page, entry & WRITTEN != 0);
+    let mut entries = [0u8; 16 << 10];
+    for (n, &(start, len)) in parts.iter().enumerate() {
+        let end = start + len;
+        let mut from = start;
+        while from < end {
+            let count = ((end - from) / page).min(entries.len() / 8);
+            let some = &mut entries[..count * 8];
+            map.read_exact_at(some, (from / page * 8) as u64).ok()?;
+            for (i, entry) in some.as_chunks::<8>().0.iter().enumerate() {
+                let entry = u64::from_ne_bytes(*entry);
+                if entry & (PRESENT | SWAPPED) != 0 && entry & OF_FILE == 0 {
+                    see(n, from + i * page, entry & WRITTEN != 0);
+                }
             }
+            from += count * page;
         }
-        from += count * page;
     }
     Some(())
 }
@@ -71,7 +73,7 @@ pub fn watch_writes() -> bool {
         std::hint::black_box(&mut some).fill(1);
         let first = (some.as_ptr() as usize).next_multiple_of(page);
         let mut is_noted = false;
-        own_pages(first, page, |_, is_written| is_noted = is_written).is_some() && is_noted
+        own_pages(&[(first, page)], |_, _, is_written| is_noted = is_written).is_some() && is_noted
     });
     *is_known && std::fs::write("/proc/self/clear_refs", "4").is_ok()
 }
@@ -80,7 +82,7 @@ pub fn watch_writes() -> bool {
 pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
     let page = crate::pages::page_size();
     let mut out: Vec<(usize, usize)> = Vec::new();
-    own_pages(start, len, |at, _| match out.last_mut() {
+    own_pages(&[(start, len)], |_, at, _| match out.last_mut() {
         Some((first, len)) if *first + *len == at => *len += page,
         _ => out.push((at, page)),
     })?;

@@ -1,19 +1,21 @@
-//! The home screen: the app with its icon, its widgets, its tiles, its notifications and the services that a phone switches
-//! on in its settings. An app without an activity for the home screen starts here. For the others it is behind the home key.
+//! The home screen: the app with its icon and shortcuts, its widgets, its tiles, its notifications and the services that a
+//! phone switches on in its settings. An app without an activity for the home screen starts here. For the others it is behind
+//! the home key.
 
 use std::sync::Arc;
 
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
-use super::ui;
+use super::{places, switches, ui};
 use crate::callback::callback;
 use crate::java;
+use crate::services::bound;
 use crate::services::input_method::keyboards;
 use crate::services::notification;
+use crate::services::shortcut;
 use crate::services::tiles::{self, Face};
 use crate::services::widgets::{self, widgets};
-use crate::services::{accessibility, bound};
 use crate::session::session;
 
 /// Number of this host of widgets.
@@ -43,6 +45,16 @@ fn page(env: &Env) -> Option<Arc<Page>> {
 }
 
 type Tap = Box<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
+
+/// Size of the text in sp and of the icon in dp.
+#[derive(Clone, Copy)]
+struct EntryLook {
+    text: f32,
+    icon: i32,
+}
+
+const APP: EntryLook = EntryLook { text: 20.0, icon: 48 };
+const SHORTCUT: EntryLook = EntryLook { text: 16.0, icon: 32 };
 
 pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     // `Window.FEATURE_NO_TITLE`: the name of the app is the first line of the content.
@@ -125,10 +137,7 @@ impl Page {
     }
 
     fn heading(&self, env: &Env, text: &str) -> Result<(), Thrown> {
-        let view = ui::paragraph(env, self.activity(env), text)?;
-        let bold: Ref = env.static_field("android/graphics/Typeface", "DEFAULT_BOLD")?;
-        env.call::<()>(view, "setTypeface", "(Landroid/graphics/Typeface;)V", (bold,))?;
-        self.add(env, view)
+        self.add(env, switches::heading(env, self.activity(env), text)?)
     }
 
     fn button(&self, env: &Env, row: Ref, label: &str, tap: Tap) -> Result<(), Thrown> {
@@ -147,39 +156,44 @@ impl Page {
         Ok(row)
     }
 
-    /// A switch with a text, over the whole width.
-    fn switch(
-        &self,
-        env: &Env,
-        text: &str,
-        on: bool,
-        changed: impl Fn(&Env, bool) -> Result<(), Thrown> + Send + Sync + 'static,
-    ) -> Result<(), Thrown> {
-        let activity = self.activity(env);
-        let view = env.new_object("android/widget/Switch", "(Landroid/content/Context;)V", (activity,))?;
-        ui::set_text(env, view, text)?;
-        env.call::<()>(view, "setTextSize", "(F)V", (16.0f32,))?;
-        env.call::<()>(view, "setChecked", "(Z)V", (on,))?;
-        let (side, top) = (ui::dp(env, activity, 16)?, ui::dp(env, activity, 12)?);
-        env.call::<()>(view, "setPadding", "(IIII)V", (side, top, side, top))?;
-        let listener =
-            callback(env, "android/widget/CompoundButton$OnCheckedChangeListener", move |env, call| {
-                changed(env, call.get::<bool>(env, 1)?).map(|()| Value::Void)
-            })?;
-        let types = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
-        env.call::<()>(view, "setOnCheckedChangeListener", types, (listener,))?;
-        self.add(env, view)
-    }
-
     /// Makes the content again.
     fn fill(&self, env: &Env) -> Result<(), Thrown> {
         env.call::<()>(self.content.get(env), "removeAllViews", "()V", ())?;
         self.app(env)?;
+        self.shortcuts(env)?;
         self.notifications(env)?;
         self.widgets(env)?;
         self.tiles(env)?;
         self.keyboards(env)?;
-        self.services(env)
+        self.records(env)?;
+        switches::add(env, self.activity(env), self.content.get(env), None)
+    }
+
+    /// Where a person enters the contacts and events that the app may read, and finds the files that it offers.
+    fn records(&self, env: &Env) -> Result<(), Thrown> {
+        let session = session(env);
+        let asks = |name: &str| {
+            let name = format!("android.permission.{name}");
+            session.app.manifest.permissions.iter().any(|p| p.name == name)
+        };
+        let shown: Vec<&str> = [
+            ("Contacts", asks("READ_CONTACTS") || asks("WRITE_CONTACTS")),
+            ("Calendar", asks("READ_CALENDAR") || asks("WRITE_CALENDAR")),
+            ("Files", places::exist(env)),
+        ]
+        .into_iter()
+        .filter_map(|(label, shown)| shown.then_some(label))
+        .collect();
+        if shown.is_empty() {
+            return Ok(());
+        }
+        self.heading(env, "On this device")?;
+        let row = self.row(env)?;
+        for label in shown {
+            let screen = env.global(self.activity(env));
+            self.button(env, row, label, Box::new(move |env| super::start(env, screen.get(env), label)))?;
+        }
+        Ok(())
     }
 
     /// The keyboards of the app. One of them can be in use.
@@ -193,13 +207,16 @@ impl Page {
             let label = label.unwrap_or_else(|| session(env).app.label.clone());
             let class = component.name.clone();
             let on = chosen.as_deref() == Some(component.name.as_str());
-            self.switch(env, &label, on, move |env, on| {
+            let switch = switches::switch(env, self.activity(env), &label, on, move |env, on| {
                 keyboards(env).choose(env, on.then_some(class.as_str()))?;
                 refresh(env)
             })?;
+            self.add(env, switch)?;
             if let Some(settings) = own.settings(env, &component.name)? {
                 let row = self.row(env)?;
-                self.button(env, row, "Settings", Box::new(move |env| open_part(env, &settings)))?;
+                let screen = env.global(self.activity(env));
+                let open = move |env: &Env| switches::open_part(env, screen.get(env), &settings);
+                self.button(env, row, "Settings", Box::new(open))?;
             }
         }
         self.add(env, trial.get(env))
@@ -207,12 +224,9 @@ impl Page {
 
     /// The icon of the app. It opens the app.
     fn app(&self, env: &Env) -> Result<(), Thrown> {
-        let (session, activity) = (session(env), self.activity(env));
-        let view = ui::paragraph(env, activity, &session.app.label)?;
-        env.call::<()>(view, "setTextSize", "(F)V", (20.0f32,))?;
-        env.call::<()>(view, "setGravity", "(I)V", (16,))?;
+        let session = session(env);
         let packages: Ref =
-            env.call(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
+            env.call(self.activity(env), "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
         let types = "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;";
         let info: Ref = env.call(
             bound::application(env)?,
@@ -221,16 +235,47 @@ impl Page {
             (),
         )?;
         let icon: Ref = env.call(info, "loadIcon", types, (packages,))?;
-        let size = ui::dp(env, activity, 48)?;
-        env.call::<()>(icon, "setBounds", "(IIII)V", (0, 0, size, size))?;
-        const ICON: &str = "Landroid/graphics/drawable/Drawable;";
-        let types = format!("({ICON}{ICON}{ICON}{ICON})V");
-        let icons = (icon, Ref::NULL, Ref::NULL, Ref::NULL);
-        env.call::<()>(view, "setCompoundDrawablesRelative", &types, icons)?;
-        env.call::<()>(view, "setCompoundDrawablePadding", "(I)V", (ui::dp(env, activity, 16)?,))?;
-        if session.app.manifest.main_activity().is_some() {
-            let open = callback(env, "android/view/View$OnClickListener", |env, _| {
-                crate::services::activity::stack(env).open_main(env).map(|()| Value::Void)
+        let open: Tap = Box::new(|env| crate::services::activity::stack(env).open_main(env));
+        let open = session.app.manifest.main_activity().map(|_| open);
+        self.entry(env, &session.app.label, icon, APP, open)
+    }
+
+    /// The shortcuts of the app, which a phone shows after a long press on the icon.
+    fn shortcuts(&self, env: &Env) -> Result<(), Thrown> {
+        for one in shortcut::infos(env)? {
+            let icon = shortcut::icon(env, &one.id)?;
+            let open: Tap = Box::new(move |env| shortcut::open(env, &one.id).map(|_| ()));
+            self.entry(env, one.long_label.as_deref().unwrap_or(&one.label), icon, SHORTCUT, Some(open))?;
+        }
+        Ok(())
+    }
+
+    /// A line with an icon that opens something.
+    fn entry(
+        &self,
+        env: &Env,
+        label: &str,
+        icon: Ref,
+        look: EntryLook,
+        open: Option<Tap>,
+    ) -> Result<(), Thrown> {
+        let activity = self.activity(env);
+        let view = ui::paragraph(env, activity, label)?;
+        env.call::<()>(view, "setTextSize", "(F)V", (look.text,))?;
+        // `Gravity.CENTER_VERTICAL`.
+        env.call::<()>(view, "setGravity", "(I)V", (16,))?;
+        if !icon.is_null() {
+            let size = ui::dp(env, activity, look.icon)?;
+            env.call::<()>(icon, "setBounds", "(IIII)V", (0, 0, size, size))?;
+            const ICON: &str = "Landroid/graphics/drawable/Drawable;";
+            let types = format!("({ICON}{ICON}{ICON}{ICON})V");
+            let icons = (icon, Ref::NULL, Ref::NULL, Ref::NULL);
+            env.call::<()>(view, "setCompoundDrawablesRelative", &types, icons)?;
+            env.call::<()>(view, "setCompoundDrawablePadding", "(I)V", (ui::dp(env, activity, 16)?,))?;
+        }
+        if let Some(open) = open {
+            let open = callback(env, "android/view/View$OnClickListener", move |env, _| {
+                open(env).map(|()| Value::Void)
             })?;
             let types = "(Landroid/view/View$OnClickListener;)V";
             env.call::<()>(view, "setOnClickListener", types, (open,))?;
@@ -401,57 +446,9 @@ impl Page {
                 Ok(())
             };
             // `Tile.STATE_ACTIVE`.
-            self.switch(env, &text, state == 2, tap)?;
+            self.add(env, switches::switch(env, self.activity(env), &text, state == 2, tap)?)?;
         }
         Ok(())
-    }
-
-    /// What the settings of a phone switch on.
-    fn services(&self, env: &Env) -> Result<(), Thrown> {
-        let all = accessibility::accessibility(env);
-        let found: Vec<_> = all.components().cloned().collect();
-        if found.is_empty() {
-            return Ok(());
-        }
-        self.heading(env, "Accessibility")?;
-        for component in found {
-            let info = all.info(env, &component)?;
-            let class = component.name.clone();
-            let label = component.attributes.text(bareapk_apk::manifest::attr::LABEL);
-            let label = label.unwrap_or_else(|| session(env).app.label.clone());
-            let on = all.is_on(&class);
-            self.switch(env, &label, on, move |env, on| {
-                accessibility::accessibility(env).switch(env, &class, on)
-            })?;
-            let packages: Ref = env.call(
-                self.activity(env),
-                "getPackageManager",
-                "()Landroid/content/pm/PackageManager;",
-                (),
-            )?;
-            let types = "(Landroid/content/pm/PackageManager;)Ljava/lang/String;";
-            let about = java::string(env, env.call(info, "loadDescription", types, (packages,))?)?;
-            if let Some(about) = about.filter(|a| !a.is_empty()) {
-                self.add(env, ui::paragraph(env, self.activity(env), &about)?)?;
-            }
-            let settings: Ref = env.call(info, "getSettingsActivityName", "()Ljava/lang/String;", ())?;
-            if let Some(settings) = java::string(env, settings)?.filter(|s| !s.is_empty()) {
-                let row = self.row(env)?;
-                self.button(env, row, "Settings", Box::new(move |env| open_part(env, &settings)))?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Opens an activity of the app by its name.
-fn open_part(env: &Env, name: &str) -> Result<(), Thrown> {
-    let session = session(env);
-    let class = session.app.full_name(name);
-    let intent = bound::intent_for(env, &session, "android.intent.action.MAIN", &class)?;
-    match page(env) {
-        Some(page) => env.call(page.activity(env), "startActivity", "(Landroid/content/Intent;)V", (intent,)),
-        None => Ok(()),
     }
 }
 

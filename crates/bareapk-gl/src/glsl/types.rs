@@ -56,6 +56,28 @@ pub struct Struct {
     pub id: u32,
 }
 
+/// `lowp`, `mediump` or `highp`, or none for types that have no precision. The code always calculates in full precision,
+/// but two shaders must agree on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Precision {
+    #[default]
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl Precision {
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "lowp" => Self::Low,
+            "mediump" => Self::Medium,
+            "highp" => Self::High,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Member {
     pub name: Arc<str>,
@@ -64,6 +86,9 @@ pub struct Member {
     pub row_major: bool,
     /// From `layout(offset = N)`.
     pub offset: Option<u32>,
+    /// From `layout(location = N)`, for members of blocks between two shaders.
+    pub location: Option<u32>,
+    pub precision: Precision,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -151,6 +176,18 @@ impl Type {
         }
     }
 
+    /// Whether the members of two equal types have the same precisions.
+    pub fn same_precision(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Array(a, _), Self::Array(b, _)) => a.same_precision(b),
+            (Self::Struct(a), Self::Struct(b)) => {
+                let mut pairs = a.members.iter().zip(&b.members);
+                pairs.all(|(a, b)| a.precision == b.precision && a.ty.same_precision(&b.ty))
+            }
+            _ => true,
+        }
+    }
+
     /// Whether the type is one of these, or has a part that is.
     pub fn contains(&self, test: &dyn Fn(&Self) -> bool) -> bool {
         test(self)
@@ -161,6 +198,15 @@ impl Type {
             }
     }
 
+    /// How many locations a uniform of this type takes.
+    pub fn locations(&self) -> u32 {
+        match self {
+            Self::Array(of, len) => of.locations().saturating_mul(len.unwrap_or(1)),
+            Self::Struct(s) => s.members.iter().fold(0, |n, m| n.saturating_add(m.ty.locations())),
+            _ => 1,
+        }
+    }
+
     /// Samplers, images and counters: names for something outside of the shader.
     pub fn is_opaque(&self) -> bool {
         self.contains(&|t| matches!(t, Self::Sampler(_) | Self::Image(_) | Self::AtomicCounter))
@@ -168,6 +214,16 @@ impl Type {
 
     pub fn is_array(&self) -> bool {
         matches!(self, Self::Array(..))
+    }
+
+    /// Fills the sizes that an array of arrays lacks from another type.
+    pub fn with_sizes_of(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Array(of, count), Self::Array(own, given)) => {
+                Self::Array(Arc::new(of.with_sizes_of(own)), count.or(*given))
+            }
+            _ => self.clone(),
+        }
     }
 
     pub fn is_unsized(&self) -> bool {

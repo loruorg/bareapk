@@ -1,6 +1,6 @@
 //! Services whose answers never change on this device, because it has nothing behind them.
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Service};
 
 use crate::java;
 
@@ -10,9 +10,6 @@ fn nothing(_: &(), _: &Env) -> Ref {
 }
 fn never(_: &(), _: &Env) -> bool {
     false
-}
-fn slice(_: &(), env: &Env) -> Result<Ref, Thrown> {
-    java::empty_slice(env)
 }
 
 /// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.
@@ -29,9 +26,13 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
         "game" => service.method("isAngleEnabled", never).method("notifyGraphicsEnvironmentSetup", no),
-        "textservices" => {
-            service.method("getCurrentSpellCheckerSubtype", nothing).method("isSpellCheckerEnabled", never)
-        }
+        "textservices" => service
+            .method("getCurrentSpellChecker", nothing)
+            .method("getCurrentSpellCheckerSubtype", nothing)
+            .method("getEnabledSpellCheckers", |_: &(), env: &Env| {
+                java::array(env, "android/view/textservice/SpellCheckerInfo", [(); 0], |()| Ok(Ref::NULL))
+            })
+            .method("isSpellCheckerEnabled", never),
         "isub" => service
             .method("getDefaultSubId", |_: &(), _: &Env| NO_CARD)
             .method("getDefaultDataSubId", |_: &(), _: &Env| NO_CARD)
@@ -65,41 +66,11 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
-        // No app is stopped here to save power.
-        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| true),
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
             .method("vibrate", no)
             .method("cancelVibrate", no),
-        // No other app shows widgets.
-        "appwidget" => service
-            .method("getAppWidgetIds", |_: &(), env: &Env| env.new_array::<i32>(0))
-            .method("getAppWidgetIdsForHost", |_: &(), env: &Env| env.new_array::<i32>(0))
-            .method("getInstalledProvidersForProfile", slice)
-            .method("notifyProviderInheritance", no)
-            .method("notifyAppWidgetViewDataChanged", no)
-            .method("updateAppWidgetIds", no)
-            .method("updateAppWidgetProvider", no)
-            .method("partiallyUpdateAppWidgetIds", no)
-            .method("isRequestPinAppWidgetSupported", never),
-        // A home screen would show them. The limits are those of a phone.
-        "shortcut" => service
-            .method("setDynamicShortcuts", |_: &(), _: &Env| true)
-            .method("addDynamicShortcuts", |_: &(), _: &Env| true)
-            .method("updateShortcuts", |_: &(), _: &Env| true)
-            .method("pushDynamicShortcut", no)
-            .method("removeDynamicShortcuts", no)
-            .method("removeAllDynamicShortcuts", no)
-            .method("removeLongLivedShortcuts", no)
-            .method("disableShortcuts", no)
-            .method("enableShortcuts", no)
-            .method("reportShortcutUsed", no)
-            .method("getShortcuts", slice)
-            .method("getMaxShortcutCountPerActivity", |_: &(), _: &Env| 15)
-            .method("getRemainingCallCount", |_: &(), _: &Env| 10)
-            .method("getIconMaxDimensions", |_: &(), _: &Env| 192)
-            .method("isRequestPinItemSupported", never),
         "restrictions" => service
             .method("getApplicationRestrictions", |_: &(), env: &Env| {
                 env.new_object("android/os/Bundle", "()V", ())
@@ -148,7 +119,9 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
         }),
         "country_detector" => service.method("addCountryListener", no).method("removeCountryListener", no),
-        "statusbar" => service.method("requestTileServiceListeningState", no),
+        "statusbar" => service.method("requestTileServiceListeningState", |_: &(), env: &Env, name: Ref| {
+            super::tiles::tiles(env).listen_again(env, name)
+        }),
         // Numbers of sessions whose statistics nobody reads.
         "media_metrics" => service
             .method("getPlaybackSessionId", |_: &(), _: &Env| "playback")
@@ -184,36 +157,10 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getState", nothing)
             .method("setDiscoveryRequest", no)
             .method("setSelectedRoute", no)
+            .method("isPlaybackActive", never)
             .method("getSystemRoutes", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
-        "servicediscovery" => {
-            service.method("connect", |_: &(), env: &Env, listener: Ref| discovery(env, listener))
-        }
         _ => service,
     }
-}
-
-/// `INsdServiceConnector` that can start nothing and says so to each request.
-fn discovery(env: &Env, listener: Ref) -> Result<Ref, Thrown> {
-    const CONNECTOR: &str = "android/net/connectivity/android/net/nsd/INsdServiceConnector";
-    /// `NsdManager.FAILURE_INTERNAL_ERROR`.
-    const FAILED: i32 = 0;
-    let listener = env.global(listener);
-    crate::callback::callback(env, CONNECTOR, move |env, call| {
-        let to = listener.get(env);
-        let tell = |name: &str| env.call::<()>(to, name, "(II)V", (call.get::<i32>(env, 0)?, FAILED));
-        match &*call.method().name() {
-            "discoverServices" => tell("onDiscoverServicesFailed")?,
-            "registerService" => tell("onRegisterServiceFailed")?,
-            "resolveService" => tell("onResolveServiceFailed")?,
-            "registerServiceInfoCallback" => tell("onServiceInfoCallbackRegistrationFailed")?,
-            "stopDiscovery" => tell("onStopDiscoveryFailed")?,
-            "stopResolution" => tell("onStopResolutionFailed")?,
-            "unregisterService" => tell("onUnregisterServiceFailed")?,
-            "asBinder" => return Ok(bareapk_vm::Value::Ref(Ref::NULL)),
-            _ => {}
-        }
-        Ok(bareapk_vm::Value::Void)
-    })
 }
 
 /// Names of services that a device without the hardware for them does not have.

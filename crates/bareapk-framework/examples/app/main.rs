@@ -1,7 +1,7 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON]
-//! [--offline] app.apk`.
+//! [--methods FILE.txt] [--timing] [--hot] [--samples FILE] [--wakes TIME]
+//! [--shared DIR] [--software] [--profile DIR] [--request JSON] [--network] app.apk`.
 //!
 //! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
@@ -12,20 +12,24 @@
 //! `--jit-log` prints what is compiled and how long that takes.
 //! `--list-code` writes the names of Java methods with machine code to `/tmp/perf-PID.map`, so that `perf` on Linux shows them.
 //!
+//! The app has no network without `--network`, so that repeated runs do not trouble the servers of others.
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
+//! `--timing` prints the parts of the start after SECONDS and ends. `--hot` prints which Java code ran in it.
+//! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
 //! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
 //! the session after its start, and can be there several times.
-//! `--offline` starts without a network. Whoever runs an app again and again uses it, for the sake of the servers.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
+mod samples;
+mod wakes;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
@@ -61,10 +65,11 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
+    let (mut timing, mut hot, mut wakes) = (false, false, None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
     let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
-    let mut network = Network::default();
+    let mut network = Network::Off;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -76,6 +81,9 @@ fn main() -> ExitCode {
             "--keep" => keep = true,
             "--shell" => commands.extend(args.next()),
             "--methods" => methods = args.next(),
+            "--timing" => timing = true,
+            "--hot" => hot = true,
+            "--wakes" => wakes = args.next().and_then(|v| v.parse().ok()),
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
             "--survey" => survey = true,
@@ -87,6 +95,7 @@ fn main() -> ExitCode {
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
+            "--network" => network = Network::Host,
             "--offline" => network = Network::Off,
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
@@ -113,8 +122,10 @@ fn main() -> ExitCode {
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
+    let asked_at = UNIX_EPOCH.elapsed().ok().and_then(|t| u64::try_from(t.as_micros()).ok());
     let options = SessionOptions {
         apks,
+        asked_at,
         shared_folder: shared,
         software_graphics: software,
         network,
@@ -140,6 +151,32 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if hot {
+        match engine.runtime().sample_start(Duration::from_micros(500), Duration::from_secs(20)) {
+            Ok(stacks) => {
+                println!("services: {}", engine.runtime().services_made().join(" "));
+                samples::print(&stacks);
+            }
+            Err(error) => println!("{error}"),
+        }
+    }
+    if timing {
+        let _ = ended.recv_timeout(Duration::from_secs(seconds));
+        if let Ok((Reply::Stats(stats), _)) = engine.handle(Request::Stats) {
+            for part in stats.start {
+                println!(
+                    "{:<12} {:>8.2} ms {:>8.2} ms cpu {:>7} faults",
+                    part.name, part.ms, part.cpu_ms, part.page_faults
+                );
+            }
+        }
+        std::process::exit(0)
+    }
+    if let Some(time) = wakes {
+        let _ = ended.recv_timeout(Duration::from_secs(seconds));
+        wakes::print(Duration::from_secs(time));
+        std::process::exit(0)
+    }
     for request in requests {
         let answer = serde_json::from_str::<Request>(&request).map(|r| {
             // The app needs a moment until it can take one.

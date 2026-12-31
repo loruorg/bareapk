@@ -285,8 +285,7 @@ impl Media {
             "READ_MEDIA_AUDIO",
             "MANAGE_EXTERNAL_STORAGE",
         ];
-        let app = &self.session.app;
-        let may = NAMES.iter().any(|n| app.has_permission(&format!("android.permission.{n}")));
+        let may = NAMES.iter().any(|n| self.session.may(&format!("android.permission.{n}")));
         if may { "1" } else { "owner_package_name IS NOT NULL" }
     }
 
@@ -405,7 +404,10 @@ impl Provider for Media {
         self.compare(env, false)?;
         let (condition, values) = self.condition(uri, table, id, query);
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
-        let query = Query { limit: query.limit.or(limit), ..query.clone() };
+        // The device brings no sounds or pictures of its own.
+        let is_empty = uri.path.first().is_some_and(|volume| volume == "internal");
+        let limit = if is_empty { Some(0) } else { query.limit.or(limit) };
+        let query = Query { limit, ..query.clone() };
         answer(env, &self.base, table, &condition, &values, &query)
     }
 

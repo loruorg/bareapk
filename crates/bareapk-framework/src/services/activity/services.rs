@@ -98,6 +98,7 @@ impl Services {
         if let Some(name) = self.with(&class, |s| s.name.clone()) {
             return Ok((class, name.get(env)));
         }
+        super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let name = info::name_of(env, info)?;
         self.list.lock().push(Running {
@@ -357,6 +358,11 @@ impl Services {
         let Some(at) = self.binding(env, &class, intent)? else { return Ok(Ref::NULL) };
         let binder = self.with(&class, |s| s.bindings.get(at).and_then(|b| b.binder.clone())).flatten();
         Ok(binder.map_or(Ref::NULL, |b| b.get(env)))
+    }
+
+    /// If a started service runs that shows a notification, or with `all` any started one.
+    pub fn any_goes_on(&self, all: bool) -> bool {
+        self.list.lock().iter().any(|s| s.started && (all || s.foreground.is_some()))
     }
 
     /// `startForeground`, or `stopForeground` without an ID.

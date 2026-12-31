@@ -687,14 +687,25 @@ pub fn estimate_reciprocal(a: u32) -> u32 {
     ((1 << 19) / a).div_ceil(2)
 }
 
+/// The results of [`estimate_root`]. Apps draw with them, and the search for one takes hundreds of steps.
+static ROOTS: [u16; 512] = {
+    let mut all = [0; 512];
+    let mut from = 128;
+    while from < all.len() {
+        let a = if from < 256 { from * 2 + 1 } else { ((from >> 1 << 1) + 1) * 2 };
+        let mut b = 512;
+        while a * (b + 1) * (b + 1) < 1 << 28 {
+            b += 1;
+        }
+        all[from] = b.div_ceil(2) as u16;
+        from += 1;
+    }
+    all
+};
+
 /// From 128..511, which stands for 0.25 to 1, to 256..511.
 pub fn estimate_root(a: u32) -> u32 {
-    let a = if a < 256 { a * 2 + 1 } else { ((a >> 1 << 1) + 1) * 2 };
-    let mut b = 512;
-    while a * (b + 1) * (b + 1) < 1 << 28 {
-        b += 1;
-    }
-    b.div_ceil(2)
+    ROOTS[a as usize % ROOTS.len()] as u32
 }
 
 /// `FRSQRTE`: 8 bits of `1 / sqrt(a)`.

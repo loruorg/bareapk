@@ -4,7 +4,7 @@
 //! at any instruction the state of the guest is known: what the region writes is in host registers, the rest is in memory.
 //! RBP points at the state, RAX, RCX, RDX and XMM0 to XMM2 are free for one instruction.
 //!
-//! Five registers of the guest have a place in the host for all regions, see [`fixed`]. They stay there from one region to the
+//! Eight registers of the guest have a place in the host for all regions, see [`fixed`]. They stay there from one region to the
 //! next, and what the state in memory has for them is old. A region that needs such a place for something else puts the
 //! register into memory at its entry, and back at every way out.
 
@@ -13,10 +13,11 @@ use std::mem::offset_of;
 use super::super::code::{Options, Translation};
 use super::super::cpu::Cpu;
 use super::super::inst::*;
+use super::super::notes::{self, Writer, can_fault};
 use super::super::region::{Flow, Region, Set, Ways, best};
 use super::asm::*;
 use super::consts::Consts;
-use super::run::Recovery;
+use super::run::{Hosts, Recovery};
 use crate::abi::Abi;
 
 /// RBP points this far into the state, so that the general registers need one byte for their distance.
@@ -31,13 +32,13 @@ const GENERAL: [u8; 11] = [RBX, RSI, RDI, 12, 13, 14, 15, 8, 9, 10, 11];
 const KEPT: usize = if cfg!(windows) { 7 } else { 5 };
 const VECTOR: [u8; 13] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-/// Host registers with a fixed meaning. Functions of the host keep them on every system.
-const HOMES: [u8; 5] = [RBX, 12, 13, 14, 15];
+/// Host registers with a fixed meaning. Functions of the host keep the first ones on every system.
+const HOMES: [u8; 8] = [RBX, 12, 13, 14, 15, RSI, RDI, 8];
 
-const fn at_home(guest: [u8; 5]) -> [(u8, u8); 5] {
-    let mut all = [(0, 0); 5];
+const fn at_home(guest: [u8; 8]) -> [(u8, u8); 8] {
+    let mut all = [(0, 0); 8];
     let mut k = 0;
-    while k < 5 {
+    while k < 8 {
         all[k] = (guest[k], HOMES[k]);
         k += 1;
     }
@@ -47,11 +48,12 @@ const fn at_home(guest: [u8; 5]) -> [(u8, u8); 5] {
 /// The registers of the guest that stay in one register of the host, as pairs: those that calls and returns use most.
 pub fn fixed(options: Options) -> &'static [(u8, u8)] {
     use crate::a32::expand::reg::BASE;
-    // Stack pointer, two arguments, one register that functions keep, and the frame.
-    static ARM64: [(u8, u8); 5] = at_home([31, 0, 1, 19, 29]);
-    static ARM32: [(u8, u8); 5] = at_home([BASE, 13, 0, 1, 4]);
-    // `rsp`, `rax`, `rdi`, `rsi` and `rbx`.
-    static X86_64: [(u8, u8); 5] = at_home([4, 0, 7, 6, 3]);
+    // Stack pointer, two arguments, one register that functions keep, the frame, the address for the return, and one more of
+    // both.
+    static ARM64: [(u8, u8); 8] = at_home([31, 0, 1, 19, 29, 30, 20, 2]);
+    static ARM32: [(u8, u8); 8] = at_home([BASE, 13, 0, 1, 4, 14, 5, 2]);
+    // `rsp`, `rax`, `rdi`, `rsi`, `rbx`, `rbp`, `rdx` and `rcx`.
+    static X86_64: [(u8, u8); 8] = at_home([4, 0, 7, 6, 3, 5, 2, 1]);
     match options.guest {
         _ if options.no_registers => &[],
         Abi::Arm64 => &ARM64,
@@ -74,15 +76,18 @@ pub struct Runtime {
     pub options: Options,
     /// The start of the code memory. The rest of these lie there.
     pub head: u64,
-    /// Leaves translated code with the reason in EAX.
-    pub leave: u64,
+    /// Leaves translated code with the reason in EDX. The guest goes on at the address in RAX.
+    pub leave_at: u64,
+    /// The same when there is no translation for that address yet.
+    pub leave_for_target: u64,
+    /// Goes on at the address in RAX when the stack of the host says something else.
+    pub lost: u64,
     /// Loads the registers with a fixed place, and goes to the address in RAX.
     pub enter: u64,
     /// The address of `extern "C" fn(*mut Cpu, *const Inst) -> u32`, which runs one instruction. Not zero when it did not work.
     pub helper: u64,
-    /// The same with an operation of a front end, and with a function of the C library.
+    /// The same with an operation of a front end.
     pub rare: u64,
-    pub function: u64,
     /// The processor has no AVX and nothing else from the years after it, and maybe no AES.
     pub is_old: bool,
     pub has_aes: bool,
@@ -122,9 +127,8 @@ pub enum Upper {
 
 /// What a function of the host gets beside the state.
 enum With {
-    /// The address of a rare operation, or of a function of the C library.
+    /// The address of a rare operation.
     Rare(u64),
-    Function(u64),
     /// The number of an instruction in the region.
     Inst(usize),
 }
@@ -141,6 +145,13 @@ struct Exit {
     pc: u64,
     what: u32,
     /// What it stores.
+    stores: Set,
+}
+
+/// A way from block to block on which registers go to memory.
+struct Way {
+    label: Label,
+    to: usize,
     stores: Set,
 }
 
@@ -177,6 +188,7 @@ pub struct Emit<'a> {
     blocks: Vec<Label>,
     cold: Vec<Cold>,
     exits: Vec<Exit>,
+    ways: Vec<Way>,
     /// Instructions that the interpreter runs, by their number, and where the code has their addresses.
     helped: Vec<(usize, usize)>,
     pub places: Vec<Place>,
@@ -200,7 +212,7 @@ macro_rules! field {
     };
 }
 
-mod exit;
+pub mod exit;
 
 /// Translates a region to the address `base`. `library` has the address of its library, and where the code finds that.
 pub fn translate(
@@ -235,6 +247,7 @@ pub fn translate(
         blocks: vec![],
         cold: vec![],
         exits: vec![],
+        ways: vec![],
         helped: vec![],
         places: vec![],
         links: vec![],
@@ -244,8 +257,10 @@ pub fn translate(
     e.place_general(&general_weights, best(&general_weights, count(GENERAL.len())));
     // The last one is for longer forms on older processors.
     let vectors = VECTOR.len() - runtime.is_old as usize;
-    for (g, h) in best(&vector_weights, count(vectors)).iter().zip(VECTOR) {
-        e.vector[*g as usize] = Some(h);
+    // One use is as good in memory.
+    let used = best(&vector_weights, count(vectors)).into_iter().filter(|g| vector_weights[*g as usize] > 1);
+    for (g, h) in used.zip(VECTOR) {
+        e.vector[g as usize] = Some(h);
     }
     for r in 0..32 {
         e.held.0 |= (e.general[r].is_some() as u32) << r;
@@ -258,20 +273,25 @@ pub fn translate(
     }
     let mut places = std::mem::take(&mut e.a.places);
     places.helped = e.helped.iter().map(|(at, index)| (*at as u32, region.raw[*index])).collect();
-    e.places.shrink_to_fit();
+    let mut notes = Writer::new(region.entry);
+    Hosts { general: e.general, vector: e.vector, settled: e.settled }.write(&mut notes);
+    // The settled ones are always in the host, and the ones without a register there are in memory.
+    let held = e.held & !Set(e.settled, 0);
+    for p in e.places.iter().filter(|p| can_fault(&region.code[p.index as usize])) {
+        let Set(general, vector) = e.flow.written[p.index as usize] & held;
+        notes.place(notes::Place {
+            at: p.at,
+            pc: region.pcs[p.index as usize],
+            kind: p.flags.map_or(3, |k| k as u8),
+            set: general as u64 | (vector as u64) << 32,
+        });
+    }
     Translation {
         code: e.a.code,
         places,
         links: e.links,
         entries: vec![(region.entry, 0)],
-        recovery: Recovery {
-            places: e.places,
-            general: e.general,
-            vector: e.vector,
-            held: e.held,
-            settled: e.settled,
-            _helped: helped,
-        },
+        recovery: Recovery { notes: notes.finish(), _helped: helped },
     }
 }
 
@@ -281,17 +301,13 @@ impl Emit<'_> {
         self.blocks = region.blocks.iter().map(|_| self.a.label()).collect();
         // The entry: a look at the flag for attention, and all registers.
         self.check_attention(region.entry, false);
-        for (g, h) in self.evicted.clone() {
-            self.a.store(3, home(g), h);
-        }
-        let load = self.flow.load & !region.temporary & !Set(self.settled, 0);
-        self.load_all(load.0, load.1);
         let entry = region.block_at(region.entry).unwrap_or(0);
+        self.settle_in(entry);
         if entry != 0 {
             let l = self.blocks[entry];
             self.a.jmp(l);
         }
-        let heads: Vec<usize> = (0..region.blocks.len()).filter_map(|k| region.loop_of(k)).collect();
+        let heads = region.heads();
         for (k, b) in region.blocks.iter().enumerate() {
             let l = self.blocks[k];
             self.a.bind(l);
@@ -300,7 +316,7 @@ impl Emit<'_> {
             self.sum = None;
             self.block = k;
             self.written = self.flow.at_start[k];
-            if heads.contains(&k) {
+            if heads[k] {
                 self.check_attention(b.pc, true);
             }
             for i in b.first..b.first + b.len {
@@ -317,11 +333,8 @@ impl Emit<'_> {
                 self.written = self.flow.written[i] | Set(u.writes, u.v_writes);
             }
             // A block that ends without a jump goes on behind it.
-            if let Some(next) = b.next
-                && region.blocks.get(k + 1).is_none_or(|n| n.pc != next)
-            {
-                let l = self.target(next);
-                self.a.jmp(l);
+            if let Some(next) = b.next {
+                self.go_to(next);
             }
         }
         self.finish_cold();
@@ -345,7 +358,11 @@ impl Emit<'_> {
         let later = self.region.flags_live[self.index] && !u.writes_flags;
         // This one can fault after it has read the flags, and the interpreter needs them then.
         let may_repeat = matches!(i, Inst::FpCondCompare { .. });
-        if !self.memory_flags && (may_repeat || (later && (!keeps || last && self.flags_go_to_memory()))) {
+        let returns = matches!(i, Inst::Ret { .. });
+        if !self.memory_flags
+            && !returns
+            && (may_repeat || (later && (!keeps || last && self.flags_go_to_memory())))
+        {
             self.save_flags();
         }
         if let Inst::Rare(n) = i {
@@ -462,8 +479,9 @@ impl Emit<'_> {
     /// Gives registers of the host to the `best` ones of the guest.
     fn place_general(&mut self, weights: &[u32; 32], best: Vec<u8>) {
         let homes = fixed(self.runtime.options);
-        let (at_home, others): (Vec<u8>, Vec<u8>) =
-            best.into_iter().partition(|g| homes.iter().any(|h| h.0 == *g));
+        // One use is as good in memory.
+        let best = best.into_iter().filter(|g| weights[*g as usize] > 1);
+        let (at_home, others): (Vec<u8>, Vec<u8>) = best.partition(|g| homes.iter().any(|h| h.0 == *g));
         let mut free = GENERAL.into_iter().filter(|h| homes.iter().all(|x| x.1 != *h));
         // Homes whose owner is not among the best, the least used one first.
         let mut lost: Vec<(u8, u8)> = homes.iter().copied().filter(|h| !at_home.contains(&h.0)).collect();
@@ -613,6 +631,15 @@ impl Emit<'_> {
         let set = self.lasting();
         self.store_all(set.0, set.1);
         self.settle_all();
+    }
+
+    /// The other way, for code that goes on at block `to`: its registers come from the places where other regions leave them.
+    fn settle_in(&mut self, to: usize) {
+        for (g, h) in self.evicted.clone() {
+            self.a.store(3, home(g), h);
+        }
+        let load = self.flow.live[to] & !self.region.temporary & !Set(self.settled, 0);
+        self.load_all(load.0, load.1);
     }
 
     /// The registers that lost their place in this region get it back.
@@ -862,7 +889,7 @@ pub fn home(r: u8) -> Rm {
 }
 
 /// The stack of the host at the start.
-fn stack() -> Rm {
+pub fn stack() -> Rm {
     Rm::Mem(RBP, None, offset_of!(Cpu, stack) as i32 - BIAS)
 }
 

@@ -2,6 +2,7 @@
 
 mod app;
 mod bars;
+mod beside;
 mod callback;
 mod device;
 mod engine;
@@ -9,6 +10,7 @@ mod files;
 mod gl;
 mod guest;
 mod image;
+mod instrument;
 mod java;
 mod launch;
 mod linker;
@@ -25,6 +27,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod text;
+mod timeline;
 mod web;
 
 use std::sync::Arc;
@@ -34,6 +37,7 @@ use bareapk_vm::Registry;
 
 pub use engine::again::App;
 pub use engine::{Runtime, Settings};
+pub use image::{FORMAT as IMAGE_FORMAT, RULES as IMAGE_RULES};
 pub use start::{Addresses, USES_START_IMAGE, make_app_image, make_start_image, survey_start_image};
 
 /// Adds the natives of the framework to a runtime that has not started yet.

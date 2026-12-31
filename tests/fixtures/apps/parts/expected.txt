@@ -10,6 +10,9 @@ Parts: single onResume
 Parts: single onNewIntent
 Parts: single onResume
 Parts: steps onResume 3
+Parts: services missing
+Parts: types audio/x-wav image/png mp3
+Parts: charsets true true
 Parts: started .Counter
 Parts: bound true
 Parts: service onCreate
@@ -21,6 +24,7 @@ Parts: service onUnbind
 Parts: stopped true
 Parts: service onDestroy
 Parts: battery 100 of 100
+Parts: memory true true true
 Parts: own receiver plain ordered false
 Parts: declared receiver plain ordered false
 Parts: own receiver ordered ordered true
@@ -52,5 +56,9 @@ Parts: jobs left 0
 Parts: steps onPause
 Parts: permissions 5 android.permission.CAMERA android.permission.RECORD_AUDIO 0 -1
 Parts: steps onResume 4
+Parts: page
+Parts: steps onPause
+Parts: steps onResume 5
+Parts: page
 Parts: steps onPause
 Parts: steps onDestroy

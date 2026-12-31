@@ -18,6 +18,7 @@ use crate::natives::view::surface::Layer;
 use crate::quiet::Quiet;
 use crate::session::Session;
 use crate::sheet::{self, Sheet};
+use crate::timeline;
 
 /// Premultiplied RGBA, rows from the top without gaps.
 pub(crate) struct Picture {
@@ -209,7 +210,8 @@ impl Screen {
             *self.last_change.lock() = Some(Instant::now());
             if before == 0 {
                 self.drawn.notify_all();
-                let after_ms = session.start.elapsed().as_millis() as u64;
+                session.timeline.end(timeline::Part::Picture);
+                let after_ms = session.timeline.elapsed().as_millis() as u64;
                 session.host.event(Event::FirstFrame { after_ms });
             }
         });
@@ -298,6 +300,8 @@ impl Screen {
     /// The present picture, or None before the app has drawn.
     pub fn picture(&self, session: &Session) -> Option<Picture> {
         let (width, height) = size(session);
+        // Nobody changes several layers meanwhile.
+        let _still = self.buffer.lock();
         let pieces: Vec<_> = self.parts(session).iter().map(Part::piece).collect();
         if pieces.is_empty() {
             return None;

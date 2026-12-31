@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
-use bareapk_os::Os;
+use bareapk_os::abi::MFD_CLOEXEC;
+use bareapk_os::{Errno, Os};
 use bareapk_shell::{ActivityState, App, Content, Device, Row, Shell, Streams, User};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Runtime;
+use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
 use crate::services::input_method;
@@ -61,13 +63,21 @@ pub(super) fn run_command(shell: &Shell, command: &str) -> (i32, String) {
     (if is_late { 124 } else { code }, output)
 }
 
+/// The engine for code that runs inside of the app. None before the session is ready.
+pub(crate) fn engine(vm: &Arc<Vm>) -> Option<Runtime> {
+    let session = crate::session::of(vm)?;
+    Some(Runtime { session, vm: vm.clone(), keeper: None, fingers: Arc::default(), frozen: Arc::default() })
+}
+
 /// The shell for programs that the app starts itself. None before the session is ready.
 pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
-    let session = crate::session::of(vm)?;
     let user = User::app(vm.os().getuid());
-    let vm = vm.clone();
-    let runtime = Runtime { session, vm, keeper: None, fingers: Arc::default(), frozen: Arc::default() };
-    Some(Shell::new(Arc::new(runtime), user))
+    Some(Shell::new(Arc::new(engine(vm)?), user))
+}
+
+/// The shell for the commands of tests, which have the rights of a person at a computer.
+pub(crate) fn of_tests(vm: &Arc<Vm>) -> Option<Shell> {
+    Some(Shell::new(Arc::new(engine(vm)?), User::SHELL))
 }
 
 fn text(env: &Env, value: &str) -> Result<Ref, Thrown> {
@@ -114,7 +124,8 @@ fn result(value: Option<String>) -> Vec<Row> {
     vec![vec![("result".to_owned(), value)]]
 }
 
-fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
+/// All rows of a cursor as texts, which it closes.
+pub(crate) fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
     let mut rows = Vec::new();
     if cursor.is_null() {
         return Ok(rows);
@@ -140,7 +151,7 @@ fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
     Ok(rows)
 }
 
-fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
+pub(crate) fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
     let resolver = resolver(env)?;
     let null = Ref::NULL;
     let optional = |value: &Option<String>| java::text(env, value.as_deref());
@@ -194,17 +205,30 @@ fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
     }
 }
 
-impl Device for Runtime {
-    fn os(&self) -> Arc<Os> {
-        self.vm.os().clone()
-    }
+/// Lets the app write about its databases into a file, and reads it.
+fn databases(env: &Env) -> Result<String, Thrown> {
+    let os = env.vm().os();
+    let fail = |e: Errno| env.throw_io(e.message());
+    let file = os.memfd_create("dbinfo", MFD_CLOEXEC).map_err(fail)?;
+    let result = (|| {
+        let types = "(I)Landroid/os/ParcelFileDescriptor;";
+        let copy: Ref = env.call_static("android/os/ParcelFileDescriptor", "fromFd", types, (file,))?;
+        let thread = activity::stack(env).thread(env);
+        let types = "(Landroid/os/ParcelFileDescriptor;[Ljava/lang/String;)V";
+        env.call::<()>(thread, "dumpDbInfo", types, (copy, env.new_string_array::<&str>(&[])?))?;
+        let size = os.fstat(file).map_err(fail)?.size.clamp(0, MOST_OUTPUT as i64) as usize;
+        let mut text = vec![0; size];
+        let count = os.pread(file, &mut text, 0).map_err(fail)?;
+        text.truncate(count);
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    })();
+    // Nothing was written to it that anybody else needs.
+    let _ = os.close(file);
+    result
+}
 
-    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
-        self.handle(request)
-    }
-
-    fn app(&self) -> App {
-        let app = &self.session.app;
+impl Runtime {
+    fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
         let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
         App {
@@ -234,15 +258,33 @@ impl Device for Runtime {
                 .iter()
                 .map(|p| (p.name.clone(), app.has_permission(&p.name)))
                 .collect(),
+            tests: m.instrumentation.iter().map(|i| (i.name.clone(), i.target_package.clone())).collect(),
         }
+    }
+}
+
+impl Device for Runtime {
+    fn os(&self) -> Arc<Os> {
+        self.vm.os().clone()
+    }
+
+    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
+        self.handle(request)
+    }
+
+    fn app(&self) -> App {
+        self.describe(&self.session.app)
+    }
+
+    fn packages(&self) -> Vec<App> {
+        self.session.packages().iter().map(|app| self.describe(app)).collect()
     }
 
     fn activities(&self) -> Vec<ActivityState> {
-        let package = self.session.app.package();
         let all = activity::states(&self.vm);
-        let shown = |(class, state): (String, &'static str)| {
-            let short = class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(&class);
-            ActivityState { intent: format!("cmp={package}/{short}"), state, class }
+        let shown = |(package, class, state): (String, String, &'static str)| {
+            let short = class.strip_prefix(&package).filter(|c| c.starts_with('.')).unwrap_or(&class);
+            ActivityState { intent: format!("cmp={package}/{short}"), state, package, class }
         };
         all.into_iter().map(shown).collect()
     }
@@ -304,6 +346,10 @@ impl Device for Runtime {
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {
         self.on_main(move |env| as_shell(|| ask_provider(env, question))).map_err(|e| e.message)
+    }
+
+    fn databases(&self) -> String {
+        self.on_main(databases).unwrap_or_default()
     }
 
     fn clear_data(&self) -> Result<(), String> {

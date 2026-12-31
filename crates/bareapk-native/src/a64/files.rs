@@ -17,8 +17,8 @@ const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// The part of a file that a session needs all the time.
 pub enum Bytes {
     Own(Vec<u8>),
-    /// Pages of the file, which stay as long as the process. Windows gets a copy.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// Pages of the file, which stay as long as the process.
+    #[cfg(target_os = "linux")]
     Shared(&'static [u8]),
 }
 
@@ -27,6 +27,7 @@ impl std::ops::Deref for Bytes {
     fn deref(&self) -> &[u8] {
         match self {
             Bytes::Own(b) => b,
+            #[cfg(target_os = "linux")]
             Bytes::Shared(b) => b,
         }
     }
@@ -59,6 +60,8 @@ impl Mapped {
 /// A part of the memory of the guest with the code of a library.
 pub struct Library {
     pub range: Range<u64>,
+    /// The first address, as the program counter has it.
+    pub first: u64,
     /// The number of the place at the start of the code memory that has the address of this library.
     pub slot: usize,
     path: PathBuf,
@@ -70,9 +73,9 @@ pub struct Library {
 
 impl Library {
     /// `folder` has the files, and `key` names the library and everything that its translations depend on.
-    pub fn new(range: Range<u64>, slot: usize, folder: &Path, key: [u8; 32]) -> Library {
+    pub fn new(range: Range<u64>, first: u64, slot: usize, folder: &Path, key: [u8; 32]) -> Library {
         let name: String = key[..16].iter().map(|b| format!("{b:02x}")).collect();
-        Library { range, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0 }
+        Library { range, first, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0 }
     }
 
     /// Takes the code out of the file, if there is one that fits. `map` gives the address of the code and the tables in
@@ -91,8 +94,9 @@ impl Library {
         self.mapped = Some(Mapped { code, head, tables, file: Mutex::new(file), hidden: HashSet::new() });
     }
 
-    fn offset(&self, pc: u64) -> Option<u32> {
-        self.range.contains(&pc).then(|| (pc - self.range.start) as u32)
+    /// The distance of a guest address from the first one, when it is in the library.
+    pub fn offset(&self, pc: u64) -> Option<u32> {
+        pc.checked_sub(self.first).filter(|d| *d < self.range.end - self.range.start).map(|d| d as u32)
     }
 
     /// The translation of a guest address.
@@ -104,7 +108,7 @@ impl Library {
 
     /// The guest addresses with a translation in the file.
     pub fn entries(&self) -> impl Iterator<Item = u64> + '_ {
-        self.mapped.iter().flat_map(|m| m.tables().units()).map(|u| self.range.start + u.entry as u64)
+        self.mapped.iter().flat_map(|m| m.tables().units()).map(|u| self.first + u.entry as u64)
     }
 
     /// Places of jumps in the code of the file that go to a guest address.
@@ -121,8 +125,8 @@ impl Library {
         }
     }
 
-    /// The region with a place in the code: where its code begins, and its state.
-    pub fn at_code(&self, at: u64) -> Option<(u64, Vec<u8>)> {
+    /// The region with a place in the code: where its code begins, its guest address, and its state.
+    pub fn at_code(&self, at: u64) -> Option<(u64, u64, Vec<u8>)> {
         let m = self.mapped.as_ref()?;
         let offset = at.checked_sub(m.code).filter(|o| *o < m.head.code_len as u64)? as u32;
         let has = |u: &Unit| u.code <= offset && offset - u.code < u.code_len;
@@ -131,7 +135,7 @@ impl Library {
         let mut file = m.file.lock();
         file.seek(SeekFrom::Start(m.head.states() as u64 + u.state as u64)).ok()?;
         file.read_exact(&mut state).ok()?;
-        Some((m.code + u.code as u64, state))
+        Some((m.code + u.code as u64, self.first + u.entry as u64, state))
     }
 
     /// What is necessary to write the file, without this library.

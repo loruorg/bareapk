@@ -1,7 +1,7 @@
 //! What the platform gets from ICU: characters, character sets, languages and regular expressions.
 
 pub(crate) mod bundle;
-pub(super) mod chars;
+pub(crate) mod chars;
 mod charset;
 pub(crate) mod convert;
 pub(crate) mod data;
