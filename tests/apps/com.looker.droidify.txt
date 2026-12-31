@@ -35,6 +35,8 @@ serve https://fdroid.example.org/repo/index-v1.jar application/java-archive
 # The app ends its own work when it starts.
 allow androidx.work.impl.WorkerStoppedException
 
+# The app loads its repositories at the same time. Each load makes this folder and ends the app if another one was faster.
+> shell mkdir -p /data/data/com.looker.droidify/cache/temporary
 > start
 > wait_for text=No available apps
 > tap text=Installed
