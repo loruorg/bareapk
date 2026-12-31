@@ -36,7 +36,10 @@ impl Vm {
     pub(super) fn check_marks(&self, env: &Env, others: &[&Env], places: &[Place]) {
         for (t, before) in others.iter().zip(places) {
             let (now, state) = (Place::of(t), t.state.load(Relaxed));
-            assert!(now == *before, "a thread went on during a collection, state {state}: {before:x?}, {now:x?}");
+            assert!(
+                now == *before,
+                "a thread went on during a collection, state {state}: {before:x?}, {now:x?}"
+            );
         }
         if let Some(o) = self.heap().early_mark() {
             panic!("a new object at {o:#x} would count as old");
