@@ -85,6 +85,17 @@ pub fn populate(start: usize, len: usize) -> bool {
     }
 }
 
+/// Gives memory of which nobody has written anything yet its pages at once, for somebody who writes to all of it. That takes less
+/// time than a fault for each page. Nothing happens when its beginning is in use.
+pub fn populate_new(bytes: &mut [u8]) {
+    let (start, page) = (bytes.as_ptr() as usize, page_size());
+    let from = (start.next_multiple_of(page) - start).min(bytes.len());
+    let len = (bytes.len() - from) / page * page;
+    if len > page && bytes[from..from + 16] == [0; 16] {
+        populate(start + from, len);
+    }
+}
+
 /// New private memory that can be used, for [`move_to`]. None when the system has none, or cannot move it.
 pub fn new_usable(len: usize) -> Option<usize> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -172,4 +183,29 @@ pub fn empty(bytes: &mut [u8]) {
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pages.fill(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contents_stay_or_become_zero() {
+        let mut bytes = vec![0u8; 100_000];
+        populate_new(&mut bytes);
+        assert!(bytes.iter().all(|b| *b == 0));
+        bytes.fill(7);
+        populate_new(&mut bytes);
+        assert!(bytes.iter().all(|b| *b == 7));
+        bytes[..20_000].fill(0);
+        populate_new(&mut bytes);
+        assert_eq!(bytes.iter().filter(|b| **b == 7).count(), 80_000);
+        empty(&mut bytes[10..90_000]);
+        assert!(bytes[..90_000].iter().all(|b| *b == 0) && bytes[90_000..].iter().all(|b| *b == 7));
+        for short in [&mut bytes[..0], &mut [1u8; 3]] {
+            populate_new(short);
+            empty(short);
+            assert!(short.iter().all(|b| *b == 0));
+        }
+    }
 }

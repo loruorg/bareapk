@@ -45,7 +45,7 @@ pub use map::{Part, forget_range, name_range, parts, writable_parts};
 pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};
 #[cfg(not(target_family = "wasm"))]
-pub use pages::{page_size, populate};
+pub use pages::{page_size, populate, populate_new};
 #[cfg(not(target_family = "wasm"))]
 pub use rest::Rest;
 #[cfg(not(target_family = "wasm"))]
