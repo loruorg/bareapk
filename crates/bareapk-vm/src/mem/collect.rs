@@ -19,7 +19,7 @@ use bareapk_dex::Live;
 use bareapk_os::abi::CLOCK_THREAD_CPUTIME_ID;
 
 use crate::class::{Class, Method, flag};
-use crate::interp::pretty;
+use crate::interp::call::pretty;
 use crate::object::Ref;
 use crate::{Env, Vm};
 
