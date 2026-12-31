@@ -153,7 +153,13 @@ impl Allocation {
 fn pixels_of(bitmap: &Bitmap) -> Vec<u8> {
     let row = bitmap.info().stride();
     let pixels = bitmap.read();
-    pixels.bytes().chunks(bitmap.stride()).take(bitmap.height() as usize).flat_map(|r| &r[..row]).copied().collect()
+    pixels
+        .bytes()
+        .chunks(bitmap.stride())
+        .take(bitmap.height() as usize)
+        .flat_map(|r| &r[..row])
+        .copied()
+        .collect()
 }
 
 /// Rows without gaps. Those that are not in both stay as they are.
@@ -188,7 +194,14 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
 
-fn make_type(env: &Env, c: C, element: Peer<Element>, width: i32, height: i32, depth: i32) -> Result<i64, Thrown> {
+fn make_type(
+    env: &Env,
+    c: C,
+    element: Peer<Element>,
+    width: i32,
+    height: i32,
+    depth: i32,
+) -> Result<i64, Thrown> {
     // A dimension that is not there is 0 for Java.
     let size = |v: i32| v.max(1) as usize;
     let of = Type { element: *element, width: size(width), height: size(height), depth: size(depth) };
@@ -280,7 +293,10 @@ macro_rules! raw {
 raw!(i8: 1, i16: 2, i32: 4, i64: 8, f32: 4);
 
 fn outside(env: &Env) -> Thrown {
-    env.throw("java/lang/ArrayIndexOutOfBoundsException", "the part is outside of the Allocation or the array")
+    env.throw(
+        "java/lang/ArrayIndexOutOfBoundsException",
+        "the part is outside of the Allocation or the array",
+    )
 }
 
 /// Copies between an array and a part of an allocation.
@@ -299,7 +315,11 @@ fn copy<T: Raw>(env: &Env, a: &A, part: Part, array: Ref, to_array: bool) -> Res
         let mut values = vec![T::ZERO; count];
         array.read(0, &mut values);
         let bytes = T::bytes(&values);
-        a.change(|all| rows.iter().zip(bytes.chunks(len.max(1))).for_each(|(at, row)| all[*at..][..row.len()].copy_from_slice(row)));
+        a.change(|all| {
+            rows.iter()
+                .zip(bytes.chunks(len.max(1)))
+                .for_each(|(at, row)| all[*at..][..row.len()].copy_from_slice(row))
+        });
     }
     Ok(())
 }
@@ -344,7 +364,9 @@ fn run(env: &Env, script: &S, inputs: Ref, out: &A, limits: Ref) -> Result<(), T
     let of = input.of;
     if !of.element.is_bytes() || of.len() != out.of.len() || of.width != out.of.width {
         env.vm().note_missing(&format!("RenderScript: the ready script {} for such elements", script.kind));
-        return Err(env.throw_argument("a ready script needs bytes, and an input and an output of the same size"));
+        return Err(
+            env.throw_argument("a ready script needs bytes, and an input and an output of the same size")
+        );
     }
     let shape = Shape { width: of.width, height: of.height, channels: of.element.channels };
     env.blocking(|| {
@@ -390,10 +412,18 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nDeviceCreate", "()J", |_: &Env, _this: Ref| 1i64)
         .method("nDeviceDestroy", "(J)V", |_: &Env, _this: Ref, _device: i64| ())
         .method("nDeviceSetConfig", "(JII)V", |_: &Env, _this: Ref, _device: i64, _name: i32, _value: i32| ())
-        .method("rsnContextCreate", "(JIII)J", |env: &Env, _this: Ref, _device: i64, _flags: i32, _sdk: i32, _kind: i32| {
-            Peer::new(env, Context::default())
-        })
-        .method("rsnContextSetCacheDir", "(JLjava/lang/String;)V", |_: &Env, _this: Ref, _c: C, _folder: Ref| ())
+        .method(
+            "rsnContextCreate",
+            "(JIII)J",
+            |env: &Env, _this: Ref, _device: i64, _flags: i32, _sdk: i32, _kind: i32| {
+                Peer::new(env, Context::default())
+            },
+        )
+        .method(
+            "rsnContextSetCacheDir",
+            "(JLjava/lang/String;)V",
+            |_: &Env, _this: Ref, _c: C, _folder: Ref| (),
+        )
         .method("rsnContextSetPriority", "(JI)V", |_: &Env, _this: Ref, _c: C, _priority: i32| ())
         .method("rsnContextFinish", "(J)V", |_: &Env, _this: Ref, _c: C| ())
         .method("rsnContextDump", "(JI)V", |_: &Env, _this: Ref, _c: C, _bits: i32| ())
@@ -415,15 +445,26 @@ pub(super) fn register(reg: &mut Registry) {
             c.state.lock().objects.retain(|known| *known != raw);
             env.free_peer(raw);
         })
-        .method("rsnElementCreate", "(JJIZI)J", |env: &Env, _this: Ref, c: C, kind: i64, _pixel: i32, _norm: bool, values: i32| {
-            c.keep(env, Element::new(kind as i32, values))
-        })
+        .method(
+            "rsnElementCreate",
+            "(JJIZI)J",
+            |env: &Env, _this: Ref, c: C, kind: i64, _pixel: i32, _norm: bool, values: i32| {
+                c.keep(env, Element::new(kind as i32, values))
+            },
+        )
         .method(
             "rsnTypeCreate",
             "(JJIIIZZI)J",
-            |env: &Env, _this: Ref, c: C, e: Peer<Element>, x: i32, y: i32, z: i32, _mips: bool, _faces: bool, _yuv: i32| {
-                make_type(env, c, e, x, y, z)
-            },
+            |env: &Env,
+             _this: Ref,
+             c: C,
+             e: Peer<Element>,
+             x: i32,
+             y: i32,
+             z: i32,
+             _mips: bool,
+             _faces: bool,
+             _yuv: i32| { make_type(env, c, e, x, y, z) },
         );
     scripts(reg);
     allocations(reg);
@@ -431,59 +472,94 @@ pub(super) fn register(reg: &mut Registry) {
 
 fn scripts(reg: &mut Registry) {
     reg.class(CLASS)
-        .method("rsnScriptIntrinsicCreate", "(JIJ)J", |env: &Env, _this: Ref, c: C, kind: i32, _element: i64| {
-            make_script(env, c, kind)
-        })
+        .method(
+            "rsnScriptIntrinsicCreate",
+            "(JIJ)J",
+            |env: &Env, _this: Ref, c: C, kind: i32, _element: i64| make_script(env, c, kind),
+        )
         .method(
             "rsnScriptCCreate",
             "(JLjava/lang/String;Ljava/lang/String;[BI)J",
-            |env: &Env, _this: Ref, _c: C, name: Ref, _folder: Ref, _code: Ref, _len: i32| -> Result<i64, Thrown> {
+            |env: &Env,
+             _this: Ref,
+             _c: C,
+             name: Ref,
+             _folder: Ref,
+             _code: Ref,
+             _len: i32|
+             -> Result<i64, Thrown> {
                 let name = if name.is_null() { String::new() } else { env.string(name)? };
                 env.vm().note_missing(&format!("RenderScript: the script {name} of the app"));
                 // Java throws `RSRuntimeException` for it.
                 Ok(0)
             },
         )
-        .method("rsnScriptSetVarF", "(JJIF)V", |_: &Env, _this: Ref, _c: C, script: S, _at: i32, value: f32| {
-            script.values.lock().radius = value;
-        })
-        .method("rsnScriptSetVarObj", "(JJIJ)V", |_: &Env, _this: Ref, _c: C, script: S, _at: i32, input: i64| {
-            script.values.lock().input = input;
-        })
-        .method("rsnScriptSetVarV", "(JJI[B)V", |env: &Env, _this: Ref, _c: C, script: S, at: i32, bytes: Ref| {
-            let bytes: Vec<u8> = env.read_array::<i8>(bytes)?.into_iter().map(|b| b as u8).collect();
-            let numbers = floats(&bytes);
-            let mut values = script.values.lock();
-            match (at, numbers.as_slice()) {
-                (1, [r, g, b, a, ..]) => values.more = [*r, *g, *b, *a],
-                _ => values.numbers = numbers,
-            }
-            Ok::<_, Thrown>(())
-        })
+        .method(
+            "rsnScriptSetVarF",
+            "(JJIF)V",
+            |_: &Env, _this: Ref, _c: C, script: S, _at: i32, value: f32| {
+                script.values.lock().radius = value;
+            },
+        )
+        .method(
+            "rsnScriptSetVarObj",
+            "(JJIJ)V",
+            |_: &Env, _this: Ref, _c: C, script: S, _at: i32, input: i64| {
+                script.values.lock().input = input;
+            },
+        )
+        .method(
+            "rsnScriptSetVarV",
+            "(JJI[B)V",
+            |env: &Env, _this: Ref, _c: C, script: S, at: i32, bytes: Ref| {
+                let bytes: Vec<u8> = env.read_array::<i8>(bytes)?.into_iter().map(|b| b as u8).collect();
+                let numbers = floats(&bytes);
+                let mut values = script.values.lock();
+                match (at, numbers.as_slice()) {
+                    (1, [r, g, b, a, ..]) => values.more = [*r, *g, *b, *a],
+                    _ => values.numbers = numbers,
+                }
+                Ok::<_, Thrown>(())
+            },
+        )
         .method(
             "rsnScriptForEach",
             "(JJI[JJ[B[I)V",
-            |env: &Env, _this: Ref, _c: C, script: S, _slot: i32, inputs: Ref, out: A, _more: Ref, limits: Ref| {
-                run(env, &script, inputs, &out, limits)
-            },
+            |env: &Env,
+             _this: Ref,
+             _c: C,
+             script: S,
+             _slot: i32,
+             inputs: Ref,
+             out: A,
+             _more: Ref,
+             limits: Ref| { run(env, &script, inputs, &out, limits) },
         );
 }
 
 fn allocations(reg: &mut Registry) {
     reg.class(CLASS)
-        .method("rsnAllocationCreateTyped", "(JJIIJ)J", |env: &Env, _this: Ref, c: C, of: Peer<Type>, _mips: i32, _use: i32, _at: i64| {
-            let bytes = vec![0; of.len().unwrap_or(0)];
-            c.keep(env, Allocation { of: *of, memory: Memory::Own(Mutex::new(bytes)) })
-        })
+        .method(
+            "rsnAllocationCreateTyped",
+            "(JJIIJ)J",
+            |env: &Env, _this: Ref, c: C, of: Peer<Type>, _mips: i32, _use: i32, _at: i64| {
+                let bytes = vec![0; of.len().unwrap_or(0)];
+                c.keep(env, Allocation { of: *of, memory: Memory::Own(Mutex::new(bytes)) })
+            },
+        )
         .method(
             "rsnAllocationCreateFromBitmap",
             "(JJILandroid/graphics/Bitmap;I)J",
-            |env: &Env, _this: Ref, c: C, of: Peer<Type>, _mips: i32, bitmap: Ref, _use: i32| from_bitmap(env, c, of, bitmap, false),
+            |env: &Env, _this: Ref, c: C, of: Peer<Type>, _mips: i32, bitmap: Ref, _use: i32| {
+                from_bitmap(env, c, of, bitmap, false)
+            },
         )
         .method(
             "rsnAllocationCreateBitmapBackedAllocation",
             "(JJILandroid/graphics/Bitmap;I)J",
-            |env: &Env, _this: Ref, c: C, of: Peer<Type>, _mips: i32, bitmap: Ref, _use: i32| from_bitmap(env, c, of, bitmap, true),
+            |env: &Env, _this: Ref, c: C, of: Peer<Type>, _mips: i32, bitmap: Ref, _use: i32| {
+                from_bitmap(env, c, of, bitmap, true)
+            },
         )
         .method(
             "rsnAllocationCopyToBitmap",
@@ -501,14 +577,37 @@ fn allocations(reg: &mut Registry) {
         .method(
             "rsnAllocationData1D",
             "(JJIIILjava/lang/Object;IIIZ)V",
-            |env: &Env, _this: Ref, _c: C, a: A, x: i32, _mip: i32, n: i32, array: Ref, _bytes: i32, kind: i32, _size: i32, _pad: bool| {
-                copy_array(env, &a, Part::row(x, n), array, kind, false)
-            },
+            |env: &Env,
+             _this: Ref,
+             _c: C,
+             a: A,
+             x: i32,
+             _mip: i32,
+             n: i32,
+             array: Ref,
+             _bytes: i32,
+             kind: i32,
+             _size: i32,
+             _pad: bool| { copy_array(env, &a, Part::row(x, n), array, kind, false) },
         )
         .method(
             "rsnAllocationData2D",
             "(JJIIIIIILjava/lang/Object;IIIZ)V",
-            |env: &Env, _this: Ref, _c: C, a: A, x: i32, y: i32, _mip: i32, _face: i32, width: i32, height: i32, array: Ref, _bytes: i32, kind: i32, _size: i32, _pad: bool| {
+            |env: &Env,
+             _this: Ref,
+             _c: C,
+             a: A,
+             x: i32,
+             y: i32,
+             _mip: i32,
+             _face: i32,
+             width: i32,
+             height: i32,
+             array: Ref,
+             _bytes: i32,
+             kind: i32,
+             _size: i32,
+             _pad: bool| {
                 copy_array(env, &a, Part { x, y, z: 0, width, height, depth: 1 }, array, kind, false)
             },
         )
@@ -522,14 +621,37 @@ fn allocations(reg: &mut Registry) {
         .method(
             "rsnAllocationRead1D",
             "(JJIIILjava/lang/Object;IIIZ)V",
-            |env: &Env, _this: Ref, _c: C, a: A, x: i32, _mip: i32, n: i32, array: Ref, _bytes: i32, kind: i32, _size: i32, _pad: bool| {
-                copy_array(env, &a, Part::row(x, n), array, kind, true)
-            },
+            |env: &Env,
+             _this: Ref,
+             _c: C,
+             a: A,
+             x: i32,
+             _mip: i32,
+             n: i32,
+             array: Ref,
+             _bytes: i32,
+             kind: i32,
+             _size: i32,
+             _pad: bool| { copy_array(env, &a, Part::row(x, n), array, kind, true) },
         )
         .method(
             "rsnAllocationRead2D",
             "(JJIIIIIILjava/lang/Object;IIIZ)V",
-            |env: &Env, _this: Ref, _c: C, a: A, x: i32, y: i32, _mip: i32, _face: i32, width: i32, height: i32, array: Ref, _bytes: i32, kind: i32, _size: i32, _pad: bool| {
+            |env: &Env,
+             _this: Ref,
+             _c: C,
+             a: A,
+             x: i32,
+             y: i32,
+             _mip: i32,
+             _face: i32,
+             width: i32,
+             height: i32,
+             array: Ref,
+             _bytes: i32,
+             kind: i32,
+             _size: i32,
+             _pad: bool| {
                 copy_array(env, &a, Part { x, y, z: 0, width, height, depth: 1 }, array, kind, true)
             },
         );
