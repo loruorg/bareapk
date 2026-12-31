@@ -219,8 +219,7 @@ impl Shortcuts {
             }
         }
         let text = serde_json::to_vec(&content).unwrap_or_default();
-        let path = file(&self.session);
-        if let Err(e) = env.blocking(|| std::fs::write(path, text)) {
+        if let Err(e) = std::fs::write(file(&self.session), text) {
             self.session.log_error("ShortcutService", &format!("cannot write {FILE}: {e}"));
         }
         Ok(())
