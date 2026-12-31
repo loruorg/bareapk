@@ -10,6 +10,8 @@ use bareapk_os::fault::Context;
 
 use super::super::cache::{HEAD, Head, MOST_LIBRARIES, Piece, Places, SLOTS};
 use super::super::cpu::Cpu;
+#[cfg(target_os = "linux")]
+use super::super::files::Pages;
 use super::super::files::{Bytes, Library, Plan};
 use super::super::region::Region;
 use super::super::x64::run::RAW;
@@ -278,12 +280,13 @@ fn share(to: *mut u8, file: &File, head: &Head) -> Option<Bytes> {
         &[][..]
     } else {
         let p = map(std::ptr::null_mut(), tables.len(), libc::PROT_READ, 0, tables.start)?;
-        // SAFETY: the pages stay as long as the process, and files with translations never change.
+        // SAFETY: the pages stay as long as their owner below, and files with translations never change.
         unsafe { std::slice::from_raw_parts(p, tables.len()) }
     };
     let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
     map(to, head.code_len as usize, all, libc::MAP_FIXED, HEAD)?;
-    Some(Bytes::Shared(bytes))
+    // SAFETY: the mapping was made above, and files with translations never change.
+    Some(Bytes::Shared(unsafe { Pages::new(bytes) }))
 }
 
 /// Writes the address of a library to its place at the start of a code memory.

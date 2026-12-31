@@ -17,9 +17,31 @@ const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// The part of a file that a session needs all the time.
 pub enum Bytes {
     Own(Vec<u8>),
-    /// Pages of the file, which stay as long as the process.
     #[cfg(target_os = "linux")]
-    Shared(&'static [u8]),
+    Shared(Pages),
+}
+
+/// Pages of a file in memory, which this value owns.
+#[cfg(target_os = "linux")]
+pub struct Pages(&'static [u8]);
+
+#[cfg(target_os = "linux")]
+impl Pages {
+    /// # Safety
+    /// The bytes are a whole mapping that nobody else knows, and the file never changes.
+    pub unsafe fn new(bytes: &'static [u8]) -> Pages {
+        Pages(bytes)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Pages {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            // SAFETY: only this value leads to the mapping, and nobody can have borrowed it any more.
+            unsafe { libc::munmap(self.0.as_ptr().cast_mut().cast(), self.0.len()) };
+        }
+    }
 }
 
 impl std::ops::Deref for Bytes {
@@ -28,7 +50,7 @@ impl std::ops::Deref for Bytes {
         match self {
             Bytes::Own(b) => b,
             #[cfg(target_os = "linux")]
-            Bytes::Shared(b) => b,
+            Bytes::Shared(b) => b.0,
         }
     }
 }
