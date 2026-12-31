@@ -234,7 +234,7 @@ impl Env {
         let out = self.invoke_code(m, args)?;
         drop(scope);
         if self.fresh.is_on() && m.letters()[0] == b'L' {
-            self.fresh.note(Ref::from_raw(out));
+            self.fresh.note(Ref::from_offset(out as u32));
         }
         Ok(out)
     }

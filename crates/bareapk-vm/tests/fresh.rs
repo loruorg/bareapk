@@ -25,7 +25,11 @@ fn keep(seen: &Seen, env: &Env) -> Result<Ref, Thrown> {
                 _ => env.catch(env.throw("java/lang/Exception", &n.to_string())),
             },
         ));
-        if n % 10 == 0 { env.collect_garbage() } else { env.collect_new_garbage() }
+        if n % 10 == 0 {
+            env.collect_garbage()
+        } else {
+            env.collect_new_garbage()
+        }
         // These go to the places of objects that are gone.
         for _ in 0..200 {
             env.round(|| env.new_string("a text that nobody wants").map(drop))?;
