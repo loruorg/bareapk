@@ -278,7 +278,8 @@ impl Memory {
 }
 
 impl Os {
-    /// `mmap`. `fd` is ignored with `MAP_ANONYMOUS`.
+    /// `mmap`. `fd` is ignored with `MAP_ANONYMOUS`. Compilers ask for `MAP_32BIT` when jumps with 32 bits must reach from each
+    /// piece of their code to the others. Such pieces get places in the window, which lie as near to each other.
     ///
     /// # Safety
     /// With `MAP_FIXED` the range replaces what is there. Nobody may use the old contents any more.
@@ -338,7 +339,8 @@ impl Os {
         let mut state = self.memory.state.lock();
         let State { table, host, small } = &mut *state;
         let (mut fixed, mut hint, mut end, mut flags) = (fixed, hint, end, flags);
-        if *small {
+        let near = flags & MAP_32BIT != 0 && !fixed;
+        if *small || near {
             window::open()?;
             if fixed {
                 if !window::is_for_guests(hint, end) {

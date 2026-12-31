@@ -5,6 +5,7 @@ use bareapk_os::{Errno, Result};
 
 use super::files::{here, not_here};
 use super::{Answer, Args, ok};
+use crate::abi::Abi;
 use crate::thread::Thread;
 use crate::user;
 
@@ -22,7 +23,11 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 // The heap at the end of the program does not exist. The C library uses `mmap`.
                 214 => Ok(0u64.into()),
                 222 => {
-                    let (prot, flags) = (a[2] as i32, a[3] as i32);
+                    let (prot, mut flags) = (a[2] as i32, a[3] as i32);
+                    // Only this processor has the flag. On others, the kernel does not look at the bit.
+                    if process.abi() != Abi::X86_64 {
+                        flags &= !MAP_32BIT;
+                    }
                     let fixed = flags & MAP_FIXED != 0;
                     if fixed && !t.can_replace(at, len, flags) {
                         return Err(Errno::ENOMEM);
