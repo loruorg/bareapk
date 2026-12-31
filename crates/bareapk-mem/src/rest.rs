@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-/// Free pages of the allocator go back to the system after this many milliseconds.
+/// Free pages of the allocator go back to the system after this many milliseconds. In a browser none do.
+#[cfg(not(target_os = "wasi"))]
 const PAGES: u64 = 100;
 /// The time for that, or 0.
 static TRIM_AT: AtomicU64 = AtomicU64::new(0);
@@ -54,6 +55,7 @@ fn wake() {
 }
 
 /// Lets the thread give free pages back. The allocator calls this with a lock, so nothing here allocates.
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn trim_soon() {
     if TRIM_AT.load(SeqCst) == 0 && THREAD.get().is_some() {
         TRIM_AT.store(now() + PAGES, SeqCst);

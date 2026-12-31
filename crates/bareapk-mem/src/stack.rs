@@ -35,6 +35,8 @@ pub fn stack_bounds() -> (usize, usize) {
         unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
         (low, high)
     }
+    #[cfg(target_os = "wasi")]
+    crate::web::stack_bounds()
 }
 
 /// Gives the part of the stack that this thread does not use now back to the system. The start of an app needs much more of it
