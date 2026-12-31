@@ -18,11 +18,11 @@ use sha2::{Digest, Sha256};
 
 use super::format::{self, Key, Kind};
 use super::pages;
-use super::table::Row;
+use super::table::{self, Row};
 use crate::class::Class;
-use crate::class::at::{APP_LOADER, At, Many, offset_of};
+use crate::class::at::{self, APP_LOADER, At, Many, offset_of};
 use crate::class::dexfile::DexFile;
-use crate::class::loader::Loader;
+use crate::class::loader::{Loader, hash_of};
 use crate::compiled::ahead::{Digest32, Part};
 use crate::mem::space::{FILES_START, Source};
 use crate::object::Ref;
@@ -370,8 +370,16 @@ impl Env {
                 others.extend(self.path_files(library)?);
             }
         }
-        let is_hidden = |c: &'static Class| others.iter().any(|f| f.find_class(c.desc()).is_some());
-        Ok(!roots.classes.get().iter().filter_map(At::get).any(is_hidden))
+        // The image has a table of its names, and a library has few classes.
+        let rows = roots.by_name.get();
+        let is_in_image = |name: &[u8]| {
+            table::find(rows, hash_of(name), |id| at::near::<Class>(rows, id).desc() == name).is_some()
+        };
+        let hides_one = |f: &DexFile| {
+            let mut types = (0..f.dex.class_count()).filter_map(|i| f.dex.class_def_type(i).ok());
+            types.any(|t| f.dex.type_name(t).is_ok_and(|name| is_in_image(name.as_bytes())))
+        };
+        Ok(!others.iter().any(|f| hides_one(f)))
     }
 
     fn take_classes(&self, loader: &'static Loader, roots: &'static AppRoots) {
