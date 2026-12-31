@@ -116,7 +116,7 @@ fn the_next_session_waits_for_a_slow_end() {
         old.join().unwrap();
     });
     assert!(begin.elapsed() > Duration::from_secs(3), "the old session ended at once");
-    // The mark of the old session says nothing about the new one.
+    // The end of the old session says nothing about the new one.
     let app = fixture.start("work").unwrap();
     assert!(is_in_use(fixture.start("work")));
     app.info().unwrap();
