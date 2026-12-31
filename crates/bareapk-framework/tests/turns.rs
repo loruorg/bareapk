@@ -113,7 +113,7 @@ fn ask(app: &App, request: Request) -> Reply {
     loop {
         match app.handle(request.clone()) {
             Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            answer => return answer.unwrap().0,
+            answer => return answer.unwrap_or_else(|e| panic!("{request:?}: {}", e.message)).0,
         }
     }
 }

@@ -469,16 +469,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             "enqueueTextToast",
             |_: &M,
              env: &Env,
-             _package: Ref,
+             package: String,
              token: Ref,
              text: Ref,
              duration: i32,
              _for_screen: bool,
              _display: i32,
-             listener: Ref| { toast::show_text(env, token, text, duration, listener) },
+             listener: Ref| { toast::show_text(env, package, token, text, duration, listener) },
         )
-        .method("enqueueToast", |_: &M, env: &Env, _: Ref, token: Ref, object: Ref, duration: i32| {
-            toast::show_view(env, token, object, duration)
+        .method("enqueueToast", |_: &M, env: &Env, package: String, token: Ref, object: Ref, duration: i32| {
+            toast::show_view(env, package, token, object, duration)
         })
         .method("cancelToast", |_: &M, env: &Env, _: Ref, token: Ref| toast::cancel(env, token))
         .method("finishToken", quiet)

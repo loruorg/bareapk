@@ -12,7 +12,6 @@ use super::{activity, alarm};
 use crate::java;
 use crate::natives::os::looper;
 use crate::session::session;
-use crate::system;
 
 /// How long the notification service of a phone shows a toast, in milliseconds.
 const SHORT: i64 = 2000;
@@ -37,6 +36,8 @@ enum What {
 
 #[derive(Clone)]
 struct Toast {
+    /// The package that shows it.
+    package: String,
     token: Arc<Global>,
     what: What,
     duration: i32,
@@ -59,6 +60,7 @@ fn toasts(env: &Env) -> Arc<Toasts> {
 
 pub(super) fn show_text(
     env: &Env,
+    package: String,
     token: Ref,
     text: Ref,
     duration: i32,
@@ -66,11 +68,17 @@ pub(super) fn show_text(
 ) -> Result<(), Thrown> {
     let words = java::string(env, text)?.unwrap_or_default();
     session(env).host.event(Event::Toast { text: words });
-    add(env, token, What::Text(Arc::new(env.global(text)), Arc::new(env.global(listener))), duration);
+    add(env, package, token, What::Text(Arc::new(env.global(text)), Arc::new(env.global(listener))), duration);
     Ok(())
 }
 
-pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) -> Result<(), Thrown> {
+pub(super) fn show_view(
+    env: &Env,
+    package: String,
+    token: Ref,
+    object: Ref,
+    duration: i32,
+) -> Result<(), Thrown> {
     // The object is that of the app itself, so its view can be read.
     let class = env.find_class("android/widget/Toast$TN")?;
     if env.class_of(object).is_subclass_of(class) {
@@ -79,7 +87,7 @@ pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) -> Re
         texts(env, env.call(view, "get", "()Ljava/lang/Object;", ())?, &mut words)?;
         session(env).host.event(Event::Toast { text: words.join(" ") });
     }
-    add(env, token, What::View(Arc::new(env.global(object))), duration);
+    add(env, package, token, What::View(Arc::new(env.global(object))), duration);
     Ok(())
 }
 
@@ -99,7 +107,7 @@ fn texts(env: &Env, view: Ref, out: &mut Vec<String>) -> Result<(), Thrown> {
     Ok(())
 }
 
-fn add(env: &Env, token: Ref, what: What, duration: i32) {
+fn add(env: &Env, package: String, token: Ref, what: What, duration: i32) {
     {
         let all = toasts(env);
         let mut state = all.0.lock();
@@ -116,17 +124,15 @@ fn add(env: &Env, token: Ref, what: What, duration: i32) {
             session(env).log.write(0, LogLevel::Error, "NotificationService".into(), text);
             return;
         }
-        state.waiting.push_back(Toast { token: Arc::new(env.global(token)), what, duration });
+        state.waiting.push_back(Toast { package, token: Arc::new(env.global(token)), what, duration });
     }
     later(env, next);
 }
 
-/// If the highest activity belongs to an app, and a person can see it.
-fn is_seen(env: &Env) -> bool {
+/// If the highest activity belongs to a package, and a person can see it.
+fn is_seen(env: &Env, package: &str) -> bool {
     let first = activity::states(env.vm()).into_iter().next();
-    first.is_some_and(|(package, _, state)| {
-        package != system::PACKAGE && !matches!(state, "STOPPED" | "DESTROYING")
-    })
+    first.is_some_and(|(owner, _, state)| owner == package && !matches!(state, "STOPPED" | "DESTROYING"))
 }
 
 /// Views belong to the main thread, and any thread can show a toast.
@@ -144,9 +150,10 @@ fn next(env: &Env) -> Result<(), Thrown> {
         if state.shown.is_some() {
             return Ok(());
         }
-        let blocks_views = session(env).app.manifest.target_sdk >= BLOCKS_VIEWS && !is_seen(env);
         let Some(toast) = state.waiting.pop_front() else { return Ok(()) };
-        if blocks_views && matches!(toast.what, What::View(_)) {
+        let target = session(env).package(&toast.package).map_or(0, |app| app.manifest.target_sdk);
+        let is_blocked = matches!(toast.what, What::View(_)) && target >= BLOCKS_VIEWS;
+        if is_blocked && !is_seen(env, &toast.package) {
             let text = "Blocking custom toast from an app that is not in the foreground";
             session(env).log.write(0, LogLevel::Warn, "NotificationService".into(), text.into());
             drop(state);
