@@ -34,7 +34,7 @@ pub(super) fn decode(table: &Table, b: &[u8], set: &mut u8) -> Step {
             one(c.into())
         }
         [c @ ..0x20, ..] => one(c.into()),
-        [0x80.., ..] => Step::Malformed(1),
+        [0x80..=0xff, ..] => Step::Malformed(1),
         [a, ref rest @ ..] if *set == WIDE => match rest {
             [] => Step::More,
             [z @ 0x21..0x7f, ..] if (0x21..0x7f).contains(&a) => match table.decode(&[a | 0x80, z | 0x80], &mut 0) {
@@ -72,7 +72,7 @@ pub(super) fn encode(table: &Table, c: char, set: &mut u8, out: &mut Vec<u8>) ->
         out.push(c as u8);
         return true;
     }
-    let Some([a @ 0xa1.., z @ 0xa1..]) = table.code_of(c) else { return false };
+    let Some([a @ 0xa1..=0xff, z @ 0xa1..=0xff]) = table.code_of(c) else { return false };
     switch(WIDE, set, out);
     out.extend([a & 0x7f, z & 0x7f]);
     true

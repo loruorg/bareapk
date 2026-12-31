@@ -103,7 +103,7 @@ fn cesu8(b: &[u8]) -> Step {
                 Err(_) => Step::Malformed(3),
             }
         }
-        [0xf0.., ..] => Step::Malformed(1),
+        [0xf0..=0xff, ..] => Step::Malformed(1),
         _ => utf8(b),
     }
 }
