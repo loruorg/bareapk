@@ -10,7 +10,7 @@ use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::{Context, alarm};
+use super::{Context, alarm, satellites};
 use crate::java;
 use crate::session::Session;
 
@@ -26,6 +26,8 @@ const COARSE: &str = "android.permission.ACCESS_COARSE_LOCATION";
 
 /// The receiver measures once in a second at most.
 const FASTEST_MS: i64 = 1000;
+/// Whoever asks this soon after a measurement gets it again. Timers of a second can be a little early.
+const FRESH_NS: i64 = 500_000_000;
 /// `LocationRequest.PASSIVE_INTERVAL`.
 const NEVER_MS: i64 = i64::MAX;
 /// Meters per second.
@@ -95,13 +97,37 @@ struct Request {
     turn: u64,
 }
 
+/// One measurement of the receiver. All who listen get the same one, with the same time: apps divide the way between two
+/// positions by the time between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fix {
+    position: Position,
+    /// Milliseconds since 1970.
+    time: i64,
+    /// Nanoseconds since the start of the device.
+    since_start: i64,
+}
+
 #[derive(Default)]
 struct State {
     next: u64,
+    fix: Option<Fix>,
     requests: Vec<Request>,
     /// `IGnssStatusListener`, and whether it knows of the first fix.
     watchers: Vec<(Arc<Global>, bool)>,
+    /// `IGnssNmeaListener`.
+    readers: Vec<Arc<Global>>,
     receiver_runs: bool,
+}
+
+impl State {
+    /// What the receiver has measured last. It measures again when that is old or somebody has moved.
+    fn measure(&mut self, now: Fix) -> Fix {
+        let is_fresh = |f: &Fix| f.position == now.position && now.since_start - f.since_start < FRESH_NS;
+        let fix = self.fix.filter(is_fresh).unwrap_or(now);
+        self.fix = Some(fix);
+        fix
+    }
 }
 
 pub(crate) struct Locations {
@@ -150,9 +176,18 @@ impl Locations {
         Err(env.throw("java/lang/SecurityException", &text))
     }
 
+    /// What the receiver knows now.
+    fn fix(&self, env: &Env) -> Result<Option<Fix>, Thrown> {
+        let Some(position) = self.position() else { return Ok(None) };
+        let time: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
+        let since_start = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default();
+        Ok(Some(self.state.lock().measure(Fix { position, time, since_start })))
+    }
+
     /// A `Location`, or null while there is none.
     fn location(&self, env: &Env, provider: &str) -> Result<Ref, Thrown> {
-        let Some(mut at) = self.position() else { return Ok(Ref::NULL) };
+        let Some(fix) = self.fix(env)? else { return Ok(Ref::NULL) };
+        let mut at = fix.position;
         if !self.session.may(FINE) {
             // About 2 km, as a phone does it for an app that may know only the rough place.
             const STEP: f64 = 0.02;
@@ -173,10 +208,8 @@ impl Locations {
         env.call::<()>(out, "setSpeed", "(F)V", (0f32,))?;
         env.call::<()>(out, "setSpeedAccuracyMetersPerSecond", "(F)V", (SPEED_ACCURACY,))?;
         env.call::<()>(out, "setVerticalAccuracyMeters", "(F)V", (at.accuracy * 1.5,))?;
-        let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
-        env.call::<()>(out, "setTime", "(J)V", (now,))?;
-        let since_start = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default();
-        env.call::<()>(out, "setElapsedRealtimeNanos", "(J)V", (since_start,))?;
+        env.call::<()>(out, "setTime", "(J)V", (fix.time,))?;
+        env.call::<()>(out, "setElapsedRealtimeNanos", "(J)V", (fix.since_start,))?;
         Ok(out)
     }
 
@@ -329,11 +362,27 @@ impl Locations {
         watchers.iter().try_for_each(|(w, _)| env.call::<()>(w.get(env), name, "()V", ()))
     }
 
-    fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
-        if !self.session.may(FINE) {
-            let uid = env.vm().os().getuid();
-            return Err(env.throw("java/lang/SecurityException", &format!("uid {uid} does not have {FINE}.")));
+    /// Only an app that may know the exact place gets anything from the receiver itself.
+    fn check_receiver(&self, env: &Env) -> Result<(), Thrown> {
+        if self.session.may(FINE) {
+            return Ok(());
         }
+        let uid = env.vm().os().getuid();
+        Err(env.throw("java/lang/SecurityException", &format!("uid {uid} does not have {FINE}.")))
+    }
+
+    fn read(&self, env: &Env, reader: Ref) -> Result<(), Thrown> {
+        self.check_receiver(env)?;
+        self.state.lock().readers.push(Arc::new(env.global(reader)));
+        Ok(())
+    }
+
+    fn stop_reading(&self, env: &Env, reader: Ref) {
+        self.state.lock().readers.retain(|r| r.get(env) != reader);
+    }
+
+    fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
+        self.check_receiver(env)?;
         let runs = {
             let mut state = self.state.lock();
             state.watchers.push((Arc::new(env.global(watcher)), false));
@@ -346,48 +395,43 @@ impl Locations {
         self.state.lock().watchers.retain(|(w, _)| w.get(env) != watcher);
     }
 
-    /// Tells about the first fix once, and about the satellites each time.
+    /// Tells about the first fix once, and about the satellites and in the words of the receiver each time.
     fn tell_watchers(&self, env: &Env) -> Result<(), Thrown> {
-        let watchers = {
+        let somebody_listens = {
+            let state = self.state.lock();
+            state.receiver_runs && !(state.watchers.is_empty() && state.readers.is_empty())
+        };
+        if !somebody_listens {
+            return Ok(());
+        }
+        let Some(fix) = self.fix(env)? else { return Ok(()) };
+        let (watchers, readers) = {
             let mut state = self.state.lock();
-            if !state.receiver_runs || state.watchers.is_empty() || self.position().is_none() {
-                return Ok(());
-            }
             let before = state.watchers.clone();
             state.watchers.iter_mut().for_each(|(_, knows)| *knows = true);
-            before
+            (before, state.readers.clone())
         };
-        let status = satellites(env)?;
-        for (watcher, knows) in watchers {
-            let watcher = watcher.get(env);
-            if !knows {
-                env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
+        if !watchers.is_empty() {
+            let status = satellites::status(env)?;
+            for (watcher, knows) in watchers {
+                let watcher = watcher.get(env);
+                if !knows {
+                    env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
+                }
+                env.call::<()>(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))?;
             }
-            env.call::<()>(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))?;
+        }
+        if !readers.is_empty() {
+            for text in satellites::sentences(&fix.position, fix.time) {
+                let text = env.new_string(&text)?;
+                for reader in &readers {
+                    let reader = reader.get(env);
+                    env.call::<()>(reader, "onNmeaReceived", "(JLjava/lang/String;)V", (fix.time, text))?;
+                }
+            }
         }
         Ok(())
     }
-}
-
-/// A `GnssStatus` with satellites of the kind GPS that are all in use.
-fn satellites(env: &Env) -> Result<Ref, Thrown> {
-    const COUNT: usize = 8;
-    /// `GnssStatus.CONSTELLATION_GPS`, and flags for known orbits and "used in fix".
-    const KIND: i32 = 1 << 8 | 0b111;
-    let each =
-        |value: fn(usize) -> f32| env.new_array_from::<f32>(&(0..COUNT).map(value).collect::<Vec<_>>());
-    let numbers: Vec<i32> = (0..COUNT).map(|n| (3 * n as i32 + 1) << 12 | KIND).collect();
-    let text = "(I[I[F[F[F[F[F)Landroid/location/GnssStatus;";
-    let arguments = (
-        COUNT as i32,
-        env.new_array_from(&numbers)?,
-        each(|n| 30.0 + n as f32)?,
-        each(|n| 20.0 + 8.0 * n as f32)?,
-        each(|n| 45.0 * n as f32)?,
-        each(|_| 1_575.42e6)?,
-        each(|n| 27.0 + n as f32)?,
-    );
-    env.call_static("android/location/GnssStatus", "wrap", text, arguments)
 }
 
 fn properties(env: &Env, name: &str) -> Result<Ref, Thrown> {
@@ -447,6 +491,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("registerGnssStatusCallback", |l: &L, env: &Env, watcher: Ref| l.watch(env, watcher))
         .method("unregisterGnssStatusCallback", |l: &L, env: &Env, watcher: Ref| l.unwatch(env, watcher))
+        .method("registerGnssNmeaCallback", |l: &L, env: &Env, reader: Ref| l.read(env, reader))
+        .method("unregisterGnssNmeaCallback", |l: &L, env: &Env, reader: Ref| l.stop_reading(env, reader))
         // Names of places come from a server that this device does not have.
         .method("geocoderIsPresent", |_: &L, _: &Env| false)
         .method("getGnssYearOfHardware", |_: &L, _: &Env| 2024)
@@ -460,6 +506,22 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_listeners_get_one_fix() {
+        let here = Position { latitude: 1.0, longitude: 2.0, altitude: 3.0, accuracy: 4.0 };
+        let at = |position, millis: i64| Fix { position, time: millis, since_start: millis * 1_000_000 };
+        let mut state = State::default();
+        let first = at(here, 7);
+        assert_eq!(state.measure(first), first);
+        assert_eq!(state.measure(at(here, 8)), first);
+        // Somebody has moved.
+        let there = at(Position { latitude: 1.5, ..here }, 9);
+        assert_eq!(state.measure(there), there);
+        // A second later.
+        let next = at(there.position, 1008);
+        assert_eq!(state.measure(next), next);
+    }
 
     #[test]
     fn measures_distances() {
