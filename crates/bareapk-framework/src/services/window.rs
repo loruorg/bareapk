@@ -17,6 +17,7 @@ use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
+use crate::natives::view::window_infos;
 use crate::screen::{self, Shown};
 use crate::session::Session;
 use crate::timeline::Part;
@@ -498,6 +499,7 @@ impl Windows {
             // The window is on the screen, whatever a service makes of it.
             env.ignore(services.windows_changed(env));
         }
+        window_infos::changed(env);
     }
 
     /// The app has drawn a window for the first time, or after a change.
@@ -510,8 +512,11 @@ impl Windows {
         if !transaction.is_null() {
             env.call::<()>(transaction, "apply", "()V", ())?;
         }
-        if is_first && let Some(services) = accessibility::of(env.vm()) {
-            env.ignore(services.windows_changed(env));
+        if is_first {
+            if let Some(services) = accessibility::of(env.vm()) {
+                env.ignore(services.windows_changed(env));
+            }
+            window_infos::changed(env);
         }
         match activity {
             Some(token) if is_first => super::activity::stack(env).entered(env, token),
