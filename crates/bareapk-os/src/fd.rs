@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{IoSlice, IoSliceMut};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
 
@@ -11,6 +12,7 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, OpenFile, Stat};
+use crate::fs::host::HostFile;
 use crate::wait::{Attempt, WaitQueue, wait_for};
 
 pub type Fd = i32;
@@ -22,6 +24,16 @@ const MAX_IO: usize = 0x7fff_f000;
 struct Slot {
     file: Arc<OpenFile>,
     cloexec: bool,
+}
+
+/// The files that a process begins with.
+pub(crate) struct Slots(Vec<Option<Slot>>);
+
+impl Slots {
+    /// These files, the first with the number 0.
+    pub fn of(files: Vec<Arc<OpenFile>>) -> Slots {
+        Slots(files.into_iter().map(|file| Some(Slot { file, cloexec: false })).collect())
+    }
 }
 
 #[derive(Default)]
@@ -58,6 +70,23 @@ impl FdTable {
         self.slots.write().get_mut(index)?.take()
     }
 
+    pub fn new(files: Slots) -> FdTable {
+        FdTable { slots: RwLock::new(files.0) }
+    }
+
+    /// The same open files for another process. `all` tells if those with `FD_CLOEXEC` are there too.
+    pub fn copy(&self, all: bool) -> Slots {
+        let slots = self.slots.read();
+        Slots(slots.iter().map(|s| s.clone().filter(|s| all || !s.cloexec)).collect())
+    }
+
+    /// Closes everything.
+    pub fn clear(&self) {
+        // The files close after the lock is gone, because their end can need the table.
+        let old = std::mem::take(&mut *self.slots.write());
+        drop(old);
+    }
+
     pub fn list(&self) -> Vec<(Fd, Arc<OpenFile>)> {
         let slots = self.slots.read();
         slots.iter().enumerate().filter_map(|(i, s)| Some((i as Fd, s.as_ref()?.file.clone()))).collect()
@@ -73,8 +102,8 @@ struct Lock {
     end: i64,
 }
 
-/// Locks between open files of the session, by device and inode. Locks of `F_SETLK` belong to a process. There is one, so
-/// they never collide.
+/// Locks between open files of the session, by device and inode. Locks of `F_SETLK` belong to a process. They always
+/// succeed, because the programs that an app starts almost never share a file with it in this way.
 #[derive(Default)]
 pub(crate) struct LockTable {
     whole: Mutex<HashMap<(u64, u64), Vec<Lock>>>,
@@ -353,6 +382,23 @@ impl Os {
 
     pub fn fsync(&self, fd: Fd, data_only: bool) -> Result<()> {
         self.file(fd)?.object.sync(data_only)
+    }
+
+    /// Like [`fsync`](Self::fsync), but it does not wait for long until the file system has noted the change in its journal. Linux
+    /// writes all that other programs have changed first, and then one small file takes many seconds.
+    ///
+    /// The contents are on the disk when this returns. A journal keeps its order, so after a power cut a later rename or
+    /// deletion is not there without them. For a database this is not enough: it also needs its writes in order.
+    pub fn fsync_within(&self, fd: Fd, limit: Duration) -> Result<()> {
+        let file = self.file(fd)?;
+        let work = match file.object.as_any().downcast_ref::<HostFile>() {
+            Some(host) => host.sync_apart()?,
+            None => None,
+        };
+        match work {
+            Some(work) => self.behind.work(limit, Box::new(work)),
+            None => file.object.sync(false),
+        }
     }
 
     pub fn futimens(&self, fd: Fd, atime: Option<Time>, mtime: Option<Time>) -> Result<()> {

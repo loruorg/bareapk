@@ -1,6 +1,7 @@
 # An editor for shaders with a live picture.
 apk de.markusfisch.android.shadereditor_95.apk
 sha256 84d735ffb3db71fae52e5bec33f9c558ced92ce7ced5ed6360e76ca8bf68013a
+restless
 
 > start
 > wait_for text=Default

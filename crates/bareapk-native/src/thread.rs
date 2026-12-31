@@ -12,6 +12,7 @@ use crate::abi::{Abi, Argument, Writer};
 use crate::cpu::{Cpu, Stop};
 use crate::elf::Symbol;
 use crate::engine::Engine;
+use crate::fork::Fork;
 use crate::process::{NativeError, Process, gate, hwcap};
 use crate::signal::{self, AltStack, Info};
 use crate::{syscall, user};
@@ -37,6 +38,8 @@ pub struct ThreadLink {
     pub(crate) queued: Mutex<Vec<Info>>,
     /// The registers of the thread, which have a flag that makes it leave guest code. Null when the thread is gone.
     cpu: AtomicPtr<Cpu>,
+    /// The task of the child that the thread is for now, after a `fork`.
+    pub(crate) forked: Mutex<Option<Arc<Task>>>,
     /// The thread of the host, while it runs guest code that does not look at the flag by itself.
     runner: crate::engine::Runner,
 }
@@ -46,6 +49,9 @@ impl ThreadLink {
     pub fn poke(&self) {
         self.look_up();
         self.task.interrupt();
+        if let Some(task) = &*self.forked.lock() {
+            task.interrupt();
+        }
     }
 
     /// Makes the thread leave guest code for a moment, and does not wake it when it waits.
@@ -74,6 +80,8 @@ pub struct Thread {
     pub(crate) robust_list: u64,
     /// The next `clone` of this thread is for a thread that the host has already.
     pub(crate) adopt: Option<Adoption>,
+    /// Set while the thread is its own child, see [`fork`](crate::fork).
+    pub(crate) fork: Option<Box<Fork>>,
     pub(crate) jni: crate::jni::ThreadState,
 }
 
@@ -96,6 +104,7 @@ impl Thread {
             pending: AtomicU64::new(0),
             queued: Mutex::default(),
             cpu: AtomicPtr::new(&raw mut *cpu),
+            forked: Mutex::default(),
             runner: Default::default(),
             task,
         });
@@ -111,6 +120,7 @@ impl Thread {
             clear_tid: 0,
             robust_list: 0,
             adopt: None,
+            fork: None,
             jni: Default::default(),
         }
     }
@@ -119,8 +129,15 @@ impl Thread {
         &self.process
     }
 
+    /// The kernel for the calls of this thread. After a `fork` it is that of the child, which has files and a number of its
+    /// own. The memory stays that of the process.
     pub fn os(&self) -> &Arc<Os> {
-        self.process.os()
+        self.fork.as_ref().map_or(self.process.os(), |f| &f.os)
+    }
+
+    /// The thread as the kernel of its calls sees it.
+    pub(crate) fn task(&self) -> &Arc<Task> {
+        self.fork.as_ref().map_or(&self.link.task, |f| &f.task)
     }
 
     /// Reads a row of `long`, the type with the size of an address in which the kernel has most of its values. Numbers of a
@@ -158,15 +175,28 @@ impl Thread {
     }
 
     pub fn tid(&self) -> i32 {
-        self.link.task.tid()
+        self.task().tid()
     }
 
     /// Runs guest code until it reaches a gate or ends.
     pub fn run(&mut self) -> Exit {
         loop {
+            let exit = self.run_code();
+            if let Some(exit) = self.end_fork(exit) {
+                return exit;
+            }
+        }
+    }
+
+    /// The same, and the end of a child that the thread is for now counts too.
+    fn run_code(&mut self) -> Exit {
+        loop {
             self.process.wait_for_thaw();
             if self.process.exit_code().is_some() {
                 return Exit::Process(self.process.exit_code().unwrap_or(0));
+            }
+            if self.is_late() {
+                return Exit::Process(0);
             }
             if let Err(e) = signal::deliver(self) {
                 return e;
@@ -333,7 +363,7 @@ impl Thread {
             let at = self.clear_tid;
             self.clear_tid = 0;
             if user::write(at, 0u32).is_ok() {
-                let _ = self.os().futex_wake(self.host(at) as usize, 1, u32::MAX);
+                let _ = self.process.os().futex_wake(self.host(at) as usize, 1, u32::MAX);
             }
         }
     }

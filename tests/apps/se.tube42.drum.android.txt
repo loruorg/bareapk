@@ -1,6 +1,7 @@
 # A drum machine.
 apk se.tube42.drum.android_34.apk
 sha256 ea0b2c38b6ee7429af920d1aed16e13b87cddc832f8ed67bb193bcc2c7004707
+restless
 
 > start
 > wait {"ms":2000}

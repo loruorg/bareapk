@@ -416,6 +416,9 @@ FN(jint, depth)(JNIEnv *env, jclass k, jint n) {
 
 FN(jint, nothing)(JNIEnv *env, jclass k, jint v) { (void)env; (void)k; return v + 1; }
 
+// `@CriticalNative`: nothing stands before the arguments.
+FN(jdouble, alone)(jint a, jlong b, jfloat c, jdouble d) { return a * 1000.0 + (jdouble)(b >> 30) + c + d; }
+
 FN(jlong, callBack)(JNIEnv *env, jclass k, jint rounds) {
     jlong sum = 0;
     for (int i = 0; i < rounds; i++) sum += (*env)->CallStaticIntMethod(env, k, same_i, i);

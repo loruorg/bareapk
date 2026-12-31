@@ -13,15 +13,18 @@ Parts: steps onResume 3
 Parts: services missing
 Parts: types audio/x-wav image/png mp3
 Parts: charsets true true
+Parts: waits true
 Parts: started .Counter
 Parts: bound true
 Parts: service onCreate
+Parts: service onBind
 Parts: service onStartCommand 1 one
 Parts: service onStartCommand 2 two
-Parts: service onBind
+Parts: idle connected .Counter
 Parts: connected .Counter 1 2
-Parts: service onUnbind
 Parts: stopped true
+Parts: service onUnbind
+Parts: idle disconnected
 Parts: service onDestroy
 Parts: battery 100 of 100
 Parts: memory true true true

@@ -4,7 +4,11 @@ sha256 e4878ac5a7308f886747214168abffa332f8ae5577bcd1ab9ea8d6a41e84df87
 serve /lamp text/plain
 | lamp is on
 
+# The app asks first if it may always run.
 > start
+> tap text=continue
+> tap text~=always run in the background
+> press_key back
 > wait_for {"selector":"text=No & class=Button","timeout_ms":8000}
 > tap text=No & class=Button
 # A location with the position of the computer.

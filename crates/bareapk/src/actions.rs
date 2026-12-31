@@ -182,6 +182,7 @@ struct Press {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TypeText {
+    /// A new line does what the Enter key of the field does, such as a search.
     text: String,
     /// A view to tap first.
     selector: Option<String>,
