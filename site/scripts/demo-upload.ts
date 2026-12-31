@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Parts } from "../src/demo/host/download.ts";
+import { faultsOf, visitOf } from "./wire.ts";
 
 const BUCKET = "bareapk-demo";
 /** Uploads at the same time. */
@@ -82,3 +83,13 @@ await Promise.all(
   }),
 );
 console.log(`${count} files sent, ${queue.length - count} were there`);
+
+// The first question of a region decides what the cache keeps, so this one comes before any visitor.
+const server = new URL("https://demo.bareapk.com/");
+const faults = [
+  ...(await faultsOf([parts.program, ...parts.files], server, "HEAD")),
+  ...(await faultsOf(visitOf(parts), server, "GET")),
+];
+for (const fault of faults) console.error(fault);
+if (faults.length > 0) throw new Error(`the server sends ${faults.length} files in another way than they were packed`);
+console.log(`all ${packed.length} packed files come as they were packed, twice`);
