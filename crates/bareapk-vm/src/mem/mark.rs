@@ -169,6 +169,20 @@ impl<'a> Marker<'a> {
         }
     }
 
+    /// True if `work` marks an object. The marks of a marker for a check are empty afterwards.
+    pub(super) fn leads_to(&mut self, o: u32, work: impl FnOnce(&mut Self)) -> bool {
+        work(self);
+        std::mem::take(&mut self.stack).into_iter().fold(false, |found, seen| {
+            self.marks.clear(seen);
+            found || seen == o
+        })
+    }
+
+    /// Marks what an object refers to, for a check.
+    pub(super) fn scan_one(&mut self, o: u32) {
+        self.scan(o);
+    }
+
     /// Marks what an object refers to.
     fn scan(&mut self, o: u32) {
         self.saw_new = false;

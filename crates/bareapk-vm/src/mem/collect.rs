@@ -268,14 +268,39 @@ impl Vm {
         m.scan_image();
         self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
         m.drain();
+        let mut lost = Vec::new();
         self.heap().each_object(|o| {
             let is_marked = self.heap().is_old(o) || self.heap().state(o) == BlockState::Immortal;
-            assert!(
-                is_marked || !marks.get(o),
-                "a collection has lost a {} at {o:#x}",
-                self.class_at(o).name()
-            );
+            if !is_marked && marks.get(o) {
+                lost.push(o);
+            }
         });
+        if !lost.is_empty() {
+            let all: Vec<String> =
+                lost.iter().take(5).map(|o| self.describe_lost(*o, &marks, env, others)).collect();
+            panic!("a collection has lost {}: {}", lost.len(), all.join("; "));
+        }
+    }
+
+    /// Who leads to an object that a collection has lost.
+    fn describe_lost(&self, o: u32, marks: &Bits, env: &Env, others: &[&Env]) -> String {
+        let mut table = vec![0u64; BITS_LEN as usize / 8];
+        let own = Bits::at(table.as_mut_ptr());
+        let mut m = Marker::for_check(self, &own);
+        let mut ways = Vec::new();
+        for (n, t) in std::iter::once(&env).chain(others).enumerate() {
+            if m.leads_to(o, |m| m.scan_thread(t)) {
+                let who = if n == 0 { "the collecting thread" } else { "thread" };
+                ways.push(format!("the stack of {who} {}", t.tid()));
+            }
+        }
+        self.heap().each_object(|p| {
+            if marks.get(p) && m.leads_to(o, |m| m.scan_one(p)) {
+                let age = if self.heap().is_old(p) { "a marked" } else { "a lost" };
+                ways.push(format!("{age} {} at {p:#x}", self.class_at(p).name()));
+            }
+        });
+        format!("a {} at {o:#x}, from {}", self.class_at(o).name(), ways.join(" and "))
     }
 
     pub(crate) fn gc_count(&self) -> u64 {
