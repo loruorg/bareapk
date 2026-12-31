@@ -64,6 +64,8 @@ pub(super) struct State {
     pub place: Option<Place>,
     pub settings: Settings,
     pub size: Size,
+    /// Pictures of another size that came since this one is wanted.
+    pub old_sizes: u32,
     pub is_visible: bool,
     pub is_focused: bool,
     pub objects: BTreeMap<String, (u64, Vec<String>)>,
@@ -358,8 +360,12 @@ impl Core {
         }
         match bitmap {
             Some(bitmap) if is_newest => {
+                let is_old_size = number.is_some() && self.has_old_size(&bitmap);
                 *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
                 self.client.redraw();
+                if is_old_size {
+                    self.want(Flow::want_again);
+                }
             }
             // Only another look says which of the two is the present one.
             Some(bitmap) if !self.shows(&bitmap) => return self.want(Flow::want_again),
@@ -367,6 +373,22 @@ impl Core {
         }
         let waiting = std::mem::take(&mut self.state.lock().drawn);
         waiting.into_iter().for_each(|reply| reply(()));
+    }
+
+    /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
+    fn has_old_size(&self, bitmap: &Bitmap) -> bool {
+        /// So often after one change, in case that a browser never sends the right size.
+        const TRIES: u32 = 5;
+        let mut state = self.state.lock();
+        let size = state.size;
+        // Parts of a pixel of the page count as one.
+        let more = size.density.ceil() as u32 + 1;
+        let fits = |own: u32, wanted: u32| own + 2 >= wanted && own <= wanted + more;
+        if state.old_sizes >= TRIES || fits(bitmap.width(), size.width) && fits(bitmap.height(), size.height) {
+            return false;
+        }
+        state.old_sizes += 1;
+        true
     }
 
     fn shows(&self, bitmap: &Bitmap) -> bool {

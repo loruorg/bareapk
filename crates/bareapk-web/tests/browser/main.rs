@@ -490,7 +490,12 @@ fn a_page_follows_the_density() {
                     break;
                 }
             }
-            assert!(Instant::now() < end, "the page has not the density {density}");
+            if Instant::now() > end {
+                let Picture::Pixels { bitmap, .. } = s.page.picture() else { panic!("there is no picture") };
+                let red = (0..bitmap.width()).take_while(|x| bitmap.pixel(*x, 9).unwrap().to_argb() == 0xffc8_0000);
+                let (red, size) = (red.count(), (bitmap.width(), bitmap.height()));
+                panic!("at density {density} the picture is {size:?} with {red} red pixels");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         s.until(&format!("Math.abs(devicePixelRatio - {density}) < 0.01"), "true");
