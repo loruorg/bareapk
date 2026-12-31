@@ -11,6 +11,7 @@ mod tests;
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU32, Ordering::*, fence};
+use std::time::Duration;
 
 use crate::map;
 use crate::pages::page_size;
@@ -26,6 +27,13 @@ const PIECE: usize = 64 << 10;
 /// Less than this is not worth the time: when all is open, and when most is packed already.
 const WORTH: usize = 256 << 10;
 const WORTH_MORE: usize = 64 << 10;
+/// While others go on, so many pieces are packed at once. Whoever touches one of them waits about a millisecond. The pages of
+/// the packer itself must be worth it.
+const SOME: usize = 16;
+const WORTH_SOME: usize = 16 << 10;
+/// The system can be in the middle of a call. Then another try comes a moment later.
+const TRIES: usize = 20;
+const PAUSE: Duration = Duration::from_micros(200);
 
 /// Nothing is packed.
 const OPEN: u32 = 0;
@@ -127,12 +135,7 @@ impl Place {
     #[cold]
     fn bring_back(&self, start: usize, len: usize) {
         self.change(|state, inner| {
-            let first = inner.pieces.partition_point(|piece| piece.start + piece.len <= start);
-            let mut i = first;
-            while inner.pieces.get(i).is_some_and(|piece| piece.start < start.saturating_add(len)) {
-                inner.open_piece(i);
-                i += 1;
-            }
+            inner.bring_back(start, start.saturating_add(len));
             (if state == CLOSED { CLOSED } else { inner.present_state() }, ())
         });
     }
@@ -167,37 +170,63 @@ impl Cold {
             if state == CLOSED {
                 return (CLOSED, None);
             }
+            inner.set_parts(&contents);
+            let worth = if inner.pieces.iter().any(|piece| piece.is_closed) { WORTH_MORE } else { WORTH };
             // SAFETY: passed on to the caller.
-            match unsafe { inner.pack(contents) } {
+            match unsafe { inner.pack(&contents, (0, usize::MAX), worth) } {
                 Some(sizes) => (CLOSED, Some(sizes)),
                 None => (inner.present_state(), None),
             }
         })
     }
 
-    /// Packs what is open and changed while others go on. Their next use of a piece brings it back. Nothing happens when
+    /// Packs what is open and changed while others go on. Their next use of a piece brings it back. Nothing is packed while
     /// `is_free` says no: then the system works with some of the memory. Whoever wants to give it to the system notes that
     /// where `is_free` sees it, then sets a [`fence`], and calls [`bring_back`].
     ///
     /// # Safety
     /// As for [`close`](Self::close), but others can use the memory.
     pub unsafe fn pack(&self, contents: Contents<'_>, is_free: impl Fn() -> bool) -> Option<(usize, usize)> {
-        self.0.change(|state, inner| {
-            fence(SeqCst);
-            if state == CLOSED || !is_free() {
-                return (state, None);
+        // The bases of the pieces with changed pages.
+        let mut places: Vec<usize> = Vec::new();
+        map::own_pages(&contents.parts, |_, at| {
+            let base = at / PIECE * PIECE;
+            if places.last() != Some(&base) {
+                places.push(base);
             }
-            // SAFETY: passed on to the caller. Whoever uses the memory meanwhile gets a fault and waits.
-            let sizes = unsafe { inner.pack(contents) };
-            (inner.present_state(), sizes)
-        })
+        })?;
+        places.sort_unstable();
+        self.0.change(|state, inner| (state, inner.set_parts(&contents)));
+        let mut sizes = (0, 0);
+        for some in places.chunks(SOME) {
+            let limits = (some[0], some[some.len() - 1] + PIECE);
+            for _ in 0..TRIES {
+                let result = self.0.change(|state, inner| {
+                    fence(SeqCst);
+                    if state == CLOSED || !is_free() {
+                        return (state, Err(()));
+                    }
+                    // SAFETY: passed on to the caller. Whoever uses the memory meanwhile gets a fault and waits.
+                    let sizes = unsafe { inner.pack(&contents, limits, WORTH_SOME) };
+                    (inner.present_state(), Ok(sizes.unwrap_or_default()))
+                });
+                if let Ok((before, after)) = result {
+                    sizes = (sizes.0 + before, sizes.1 + after);
+                    break;
+                }
+                std::thread::sleep(PAUSE);
+            }
+        }
+        (sizes.0 > 0).then_some(sizes)
     }
 
     /// Forgets a range before its owner changes how it can be used. Its contents are as before.
     pub fn let_go(&self, start: usize, len: usize) {
-        self.bring_back(start, len);
         self.0.change(|state, inner| {
             let end = start + len;
+            inner.bring_back(start, end);
+            // A piece that is back answers for each fault in it.
+            inner.pieces.retain(|piece| piece.start >= end || piece.start + piece.len <= start);
             if inner.parts.iter().any(|&(at, size)| at < end && start < at + size) {
                 let rest = |&(at, size): &(usize, usize)| {
                     let (low, high) = (start.clamp(at, at + size), end.clamp(at, at + size));
@@ -205,7 +234,7 @@ impl Cold {
                 };
                 inner.parts = inner.parts.iter().flat_map(rest).collect();
             }
-            (state, ())
+            (if state == CLOSED { CLOSED } else { inner.present_state() }, ())
         });
     }
 
@@ -358,17 +387,39 @@ impl Inner {
         if self.pieces.iter().any(|piece| piece.is_closed) { PARTLY } else { OPEN }
     }
 
-    /// Packs the changed pages of what is open. Returns the bytes before and after, or None when all of it is as before.
+    /// Opens the pieces that have some of the bytes between two addresses.
+    fn bring_back(&mut self, start: usize, end: usize) {
+        let mut i = self.pieces.partition_point(|piece| piece.start + piece.len <= start);
+        while self.pieces.get(i).is_some_and(|piece| piece.start < end) {
+            self.open_piece(i);
+            i += 1;
+        }
+    }
+
+    fn set_parts(&mut self, contents: &Contents<'_>) {
+        self.parts.clone_from(&contents.parts);
+        self.parts.sort_unstable();
+    }
+
+    /// Packs the changed pages of the open parts between two addresses. Returns the bytes before and after, or None when all of
+    /// it is as before, because it would not save as much as `worth`.
     ///
     /// # Safety
     /// As for [`Cold::close`].
-    unsafe fn pack(&mut self, contents: Contents<'_>) -> Option<(usize, usize)> {
+    unsafe fn pack(
+        &mut self,
+        contents: &Contents<'_>,
+        (low, high): (usize, usize),
+        worth: usize,
+    ) -> Option<(usize, usize)> {
         let page = page_size();
-        self.parts = contents.parts;
-        self.parts.sort_unstable();
         self.pieces.retain(|piece| piece.is_closed);
         let packed: Vec<_> = self.pieces.iter().map(|piece| (piece.start, piece.len)).collect();
-        let ranges: Vec<_> = self.parts.iter().flat_map(|part| gaps(*part, within(&packed, *part))).collect();
+        let some = self.parts.iter().filter_map(|&(start, len)| {
+            let (from, to) = (start.max(low), (start + len).min(high));
+            (from < to).then(|| (from, to - from))
+        });
+        let ranges: Vec<_> = some.flat_map(|part| gaps(part, within(&packed, part))).collect();
         let give_up = || ranges.iter().for_each(|&(start, len)| make_usable(start, len));
         // First the protection, so that no change comes after the list.
         let mut own: Vec<Own> = Vec::new();
@@ -385,7 +436,8 @@ impl Inner {
             give_up();
             return None;
         }
-        let mut rooms = Rooms { pages: vec![0; PIECE], words: Room::new(PIECE) };
+        let new_rooms = || Rooms { pages: vec![0; PIECE], words: words::Room::new(PIECE) };
+        let mut rooms = self.room.take().unwrap_or_else(new_rooms);
         let mut packer = Packer { mapped: contents.mapped, dead: Dead(contents.dead), before: vec![0; page] };
         let (mut before, mut after) = (0, 0);
         let mut new: Vec<Piece> = Vec::with_capacity(own.len());
@@ -420,7 +472,10 @@ impl Inner {
                 }
             }
         }
-        let worth = if self.pieces.is_empty() { WORTH } else { WORTH_MORE };
+        // The room for the faults is ready, but takes no memory while nobody wakes up.
+        crate::pages::empty(&mut rooms.pages);
+        rooms.words.empty();
+        self.room = Some(rooms);
         if before < after + worth {
             give_up();
             return None;
@@ -444,10 +499,6 @@ impl Inner {
         }
         self.pieces.append(&mut new);
         self.pieces.sort_unstable_by_key(|piece| piece.start);
-        // The room for the faults is ready, but takes no memory while nobody wakes up.
-        crate::pages::empty(&mut rooms.pages);
-        rooms.words.empty();
-        self.room = Some(rooms);
         Some((before, after))
     }
 

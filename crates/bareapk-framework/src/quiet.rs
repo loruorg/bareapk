@@ -30,6 +30,8 @@ const LONG_NAP: Duration = Duration::from_secs(5);
 /// What an app does not use for so long after the first sleep is packed more tightly, and the memory of its own code is packed,
 /// too. That takes too much time for each sleep.
 const LONG_REST: Duration = Duration::from_secs(30);
+/// An app that never stops has worked for long after so many checks.
+const LONG_WORK: u32 = 32;
 
 pub(crate) struct Quiet {
     frames: Frames,
@@ -156,6 +158,10 @@ fn check(vm: &Arc<Vm>) {
         // Windows can only take all pages of a process at once, and that is too slow for one that works.
         if !cfg!(windows) && (matches!(busy, 3 | 5 | 8 | 16 | 32) || busy.is_multiple_of(64)) {
             release_files(vm);
+        }
+        // Most memory of its own code is from its start. What it still uses comes back at once.
+        if busy >= LONG_WORK && busy.is_power_of_two() {
+            vm.os().memory().pack();
         }
         return;
     }

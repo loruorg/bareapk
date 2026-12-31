@@ -32,8 +32,8 @@ impl Drop for Use {
     }
 }
 
-/// The kernel may be in the middle of a call. Then another try comes a moment later.
-const TRIES: usize = 20;
+/// An area of this size is a reservation, and to look for its pages would take long.
+const HUGE: usize = 1 << 30;
 
 impl Memory {
     /// Packs the private memory of the guest, which takes some milliseconds for each MB. Returns the bytes before and after, or
@@ -43,7 +43,8 @@ impl Memory {
         let page = state.host.page_size();
         let is_meant = |a: &&Area| {
             let access = a.prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
-            !a.shared && !a.file && !a.foreign && access == PROT_READ | PROT_WRITE
+            let is_own = !a.shared && !a.file && !a.foreign;
+            is_own && access == PROT_READ | PROT_WRITE && a.end - a.start < HUGE
         };
         let mut parts: Vec<(usize, usize)> = vec![];
         for area in state.table.areas.values().filter(is_meant) {
@@ -69,18 +70,12 @@ impl Memory {
             Cold::new()
         });
         let cold = cold.as_ref()?;
-        for _ in 0..TRIES {
-            let contents = Contents { parts: parts.clone(), mapped: &[], dead: &[] };
-            // SAFETY: the parts are private and belong to the guest, and no mapping changes while this thread has the lock.
-            // Calls of the host with memory of the guest have a `Use`.
-            let sizes = unsafe { cold.pack(contents, || USES.load(SeqCst) == 0) };
-            if sizes.is_some() || USES.load(SeqCst) == 0 {
-                cold.squeeze();
-                return sizes;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(200));
-        }
-        None
+        let contents = Contents { parts, mapped: &[], dead: &[] };
+        // SAFETY: the parts are private and belong to the guest, and no mapping changes while this thread has the lock. Calls
+        // of the host with memory of the guest have a `Use`.
+        let sizes = unsafe { cold.pack(contents, || USES.load(SeqCst) == 0) };
+        cold.squeeze();
+        sizes
     }
 
     /// Frees the packed bytes of memory that is back. For a guest that works again.
