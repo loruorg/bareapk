@@ -17,6 +17,7 @@ const PR_GET_SECCOMP: i32 = 21;
 const PR_CAPBSET_READ: i32 = 23;
 const PR_SET_TIMERSLACK: i32 = 29;
 const PR_GET_TIMERSLACK: i32 = 30;
+const PR_SET_MM: i32 = 35;
 const PR_SET_NO_NEW_PRIVS: i32 = 38;
 const PR_GET_NO_NEW_PRIVS: i32 = 39;
 const PR_SET_THP_DISABLE: i32 = 41;
@@ -71,6 +72,8 @@ fn prctl(t: &mut Thread, a: Args) -> Result<Answer> {
         PR_SET_TAGGED_ADDR_CTRL | PR_PAC_RESET_KEYS => Err(Errno::EINVAL),
         // The processor of the guest has no vectors without a fixed size.
         PR_SVE_SET_VL | PR_SVE_GET_VL => Err(Errno::EINVAL),
+        // Only the administrator may move the parts of a process.
+        PR_SET_MM => Err(Errno::EPERM),
         // Only a kernel with the Yama module knows it, and phones have none.
         PR_SET_PTRACER => Err(Errno::EINVAL),
         _ => {
