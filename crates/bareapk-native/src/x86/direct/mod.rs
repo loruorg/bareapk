@@ -31,6 +31,38 @@ pub fn is_able() -> bool {
     })
 }
 
+/// Runs `f`, which runs guest code, with a stack for signals of its own.
+///
+/// Rust's library takes that stack from a thread that ends, before the data of the thread goes. A guest that runs even later has
+/// only its own stack, and when a page of that is packed, the system cannot tell the fault and ends the process.
+pub fn with_signal_stack<R>(f: impl FnOnce() -> R) -> R {
+    const SIZE: usize = 128 << 10;
+    // SAFETY: plain calls with structures on this stack. The system no longer uses the mapping when it is given back.
+    unsafe {
+        let access = libc::PROT_READ | libc::PROT_WRITE;
+        let place = libc::mmap(
+            std::ptr::null_mut(),
+            SIZE,
+            access,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if place == libc::MAP_FAILED {
+            return f();
+        }
+        let mut before: libc::stack_t = std::mem::zeroed();
+        let new = libc::stack_t { ss_sp: place, ss_flags: 0, ss_size: SIZE };
+        let is_set = libc::sigaltstack(&new, &mut before) == 0;
+        let out = f();
+        if is_set {
+            libc::sigaltstack(&before, std::ptr::null_mut());
+        }
+        libc::munmap(place, SIZE);
+        out
+    }
+}
+
 /// Where the stubs of functions of the host jump to.
 pub fn way_out() -> u64 {
     switch::addresses().leave
