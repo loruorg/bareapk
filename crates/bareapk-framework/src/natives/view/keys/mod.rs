@@ -22,12 +22,13 @@ struct Virtual(std::sync::OnceLock<Arc<KeyMap>>);
 /// The map of the virtual keyboard, which is the only one: keys of the host arrive as codes of Android.
 pub(crate) fn virtual_map(env: &Env) -> Arc<KeyMap> {
     let shared = env.vm().extension::<Virtual>();
-    let read = || {
-        let path = env.vm().image().join("input/keychars/Virtual.kcm");
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        Arc::new(KeyMap::parse(&text))
-    };
-    shared.0.get_or_init(read).clone()
+    if let Some(known) = shared.0.get() {
+        return known.clone();
+    }
+    // Read before the slot is taken: a thread that waits for a slot holds a collection up.
+    let path = env.vm().image().join("input/keychars/Virtual.kcm");
+    let text = env.blocking(|| std::fs::read_to_string(path).unwrap_or_default());
+    shared.0.get_or_init(|| Arc::new(KeyMap::parse(&text))).clone()
 }
 
 /// A `KeyCharacterMap` object.

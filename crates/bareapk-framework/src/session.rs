@@ -201,7 +201,10 @@ impl Session {
 
     /// Changes of the platform that are off for the app. The first call reads them from files.
     pub fn disabled_changes(&self) -> &[i64] {
-        self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        // Another thread can read them already, and a collection must not wait for that one.
+        bareapk_vm::outside(|| {
+            self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
+        })
     }
 
     /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
