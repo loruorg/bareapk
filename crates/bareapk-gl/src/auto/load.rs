@@ -15,7 +15,13 @@ const RUN: u32 = 12;
 /// The longest time between two pictures of a run.
 const PAUSE: Duration = Duration::from_millis(100);
 
+/// The driver of Apple keeps some hundred megabytes for each program that uses the card, also when it draws next to nothing. So
+/// there an app only gets the card when the processor has too much to do.
+pub const IS_DEAR: bool = cfg!(target_vendor = "apple");
+
 pub struct Load {
+    /// The card needs much memory while it only waits.
+    is_dear: bool,
     /// The last look, and the time that the processors had spent until then.
     at: Instant,
     spent: Duration,
@@ -32,9 +38,9 @@ pub struct Load {
 
 impl Load {
     /// `spent` and `busy` are the values from which the counting starts.
-    pub fn new(spent: Duration, busy: Duration) -> Self {
+    pub fn new(spent: Duration, busy: Duration, is_dear: bool) -> Self {
         let (at, zero) = (Instant::now(), Duration::ZERO);
-        Self { at, spent, beyond: zero, shown: at, busy, slow: zero, run: 0 }
+        Self { is_dear, at, spent, beyond: zero, shown: at, busy, slow: zero, run: 0 }
     }
 
     /// Looks at the work until `at`.
@@ -56,7 +62,8 @@ impl Load {
     /// `patience` is the work beyond the share that an app may have. Late pictures count half. A game that fills its window
     /// needs no patience, because it goes on for long.
     pub fn wants_card(&self, patience: Duration) -> bool {
-        self.beyond >= patience || self.slow >= patience * 2 || self.run >= RUN
+        let goes_on = self.run >= RUN && !self.is_dear;
+        goes_on || self.beyond >= patience || self.slow >= patience * 2
     }
 }
 
@@ -70,7 +77,7 @@ mod tests {
 
     /// Seconds until an app wants the card. None when a minute is not enough.
     fn wants_after(pace: Pace) -> Option<f32> {
-        let mut load = Load::new(Duration::ZERO, Duration::ZERO);
+        let mut load = Load::new(Duration::ZERO, Duration::ZERO, false);
         let (start, each) = (load.at, Duration::from_millis(1));
         let first = (1..=60_000 / pace.0).find(|n| {
             let at = start + each * pace.0 * *n;
@@ -99,22 +106,22 @@ mod tests {
         assert!(wants_after(Pace(1000, 60, 80)).is_none());
         assert!(wants_after(Pace(17, 6, 14)).is_none());
     }
+
     #[test]
     fn a_game_that_fills_its_window_wants_the_card_at_once() {
         // Pictures until the card is wanted, with this time between two of them.
-        let pictures = |gap: u32, large: bool| {
-            let mut load = Load::new(Duration::ZERO, Duration::ZERO);
+        let pictures = |gap: u32, large: bool, is_dear: bool| {
+            let mut load = Load::new(Duration::ZERO, Duration::ZERO, is_dear);
             let start = load.at;
             (1..=600).find(|n| {
                 load.show(start + Duration::from_millis(1) * gap * *n, Duration::ZERO, large);
                 load.wants_card(PATIENCE)
             })
         };
-        assert_eq!(
-            (pictures(8, true), pictures(16, true), pictures(33, true)),
-            (Some(12), Some(12), Some(12))
-        );
+        assert_eq!([8, 16, 33].map(|gap| pictures(gap, true, false)), [Some(12); 3]);
         // A small surface, and one that changes only now and then.
-        assert_eq!((pictures(16, false), pictures(500, true)), (None, None));
+        assert_eq!((pictures(16, false, false), pictures(500, true, false)), (None, None));
+        // The processor can do this, and the card costs much.
+        assert_eq!(pictures(16, true, true), None);
     }
 }
