@@ -13,6 +13,7 @@ use crate::cpu::{Cpu, Stop};
 use crate::elf::Symbol;
 use crate::engine::Engine;
 use crate::fork::Fork;
+use crate::functions::Shortcut;
 use crate::process::{NativeError, Process, gate, hwcap};
 use crate::signal::{self, AltStack, Info};
 use crate::{syscall, user};
@@ -321,10 +322,19 @@ impl Thread {
 
     /// Looks for the functions of the C library that the host runs itself. Those that this library lacks stay as they are.
     fn find_functions(&mut self) {
-        for (name, f) in crate::functions::NAMES {
+        // Other hosts have no short way from translated code to these, and run those of the guest well.
+        let names = if cfg!(target_arch = "x86_64") { &crate::functions::NAMES[..] } else { &[] };
+        for &(name, f) in names {
             if let Ok(at) = self.system_symbol("libc.so", name) {
                 let at = if self.abi().is_wide() { at } else { at as u32 as u64 };
-                self.process.engine.host(at, f);
+                self.process.engine.host(at, Shortcut::Function(f));
+            }
+        }
+        if self.abi() == Abi::Arm32 {
+            for (name, d) in crate::functions::DIVISIONS {
+                if let Ok(at) = self.system_symbol("libc.so", name) {
+                    self.process.engine.host(at as u32 as u64, Shortcut::Division(d));
+                }
             }
         }
     }

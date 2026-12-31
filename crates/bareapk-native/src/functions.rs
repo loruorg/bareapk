@@ -22,6 +22,25 @@ pub enum Function {
     CopyText,
 }
 
+/// A division, which compilers for 32-bit Arm leave to a function, because the first of these processors have no instruction
+/// for it. The names say what it leaves in the registers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Division {
+    pub signed: bool,
+    /// Numbers of 64 bits.
+    pub wide: bool,
+    /// The rest stands behind the quotient.
+    pub rest: bool,
+}
+
+/// What stands in the place of the code of a function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shortcut {
+    Function(Function),
+    /// Only for guests of 32-bit Arm.
+    Division(Division),
+}
+
 /// The names in the C library.
 pub const NAMES: [(&str, Function); 14] = [
     ("memcpy", Function::Move),
@@ -38,6 +57,23 @@ pub const NAMES: [(&str, Function); 14] = [
     ("strchr", Function::FindInText),
     ("index", Function::FindInText),
     ("strcpy", Function::CopyText),
+];
+
+const fn division(signed: bool, wide: bool, rest: bool) -> Division {
+    Division { signed, wide, rest }
+}
+
+pub const DIVISIONS: [(&str, Division); 10] = [
+    ("__aeabi_uidiv", division(false, false, false)),
+    ("__udivsi3", division(false, false, false)),
+    ("__aeabi_idiv", division(true, false, false)),
+    ("__divsi3", division(true, false, false)),
+    ("__aeabi_uidivmod", division(false, false, true)),
+    ("__aeabi_idivmod", division(true, false, true)),
+    ("__aeabi_uldivmod", division(false, true, true)),
+    ("__aeabi_ldivmod", division(true, true, true)),
+    ("__udivdi3", division(false, true, false)),
+    ("__divdi3", division(true, true, false)),
 ];
 
 /// Bytes of a text that are looked at together. No such part crosses a page, so nothing behind the text is touched that could
@@ -123,10 +159,22 @@ unsafe fn compare_texts(a: usize, b: usize, most: usize) -> i32 {
     0
 }
 
-/// A function with its arguments in registers, for guests whose addresses are those of this program.
+/// A function with its arguments in registers. Addresses are those of this program.
 pub type Entry = unsafe extern "C" fn(u64, u64, u64) -> u64;
 
 impl Function {
+    /// How many of its first arguments are addresses.
+    pub fn addresses(self) -> usize {
+        match self {
+            Function::Move
+            | Function::Compare
+            | Function::CompareTexts
+            | Function::CompareTextsUpTo
+            | Function::CopyText => 2,
+            _ => 1,
+        }
+    }
+
     /// The function alone. Whoever calls it guards against a fault, and what it writes must be memory of the guest.
     pub fn entry(self) -> Entry {
         macro_rules! entries {
@@ -241,18 +289,7 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
 pub fn run(cpu: &mut Cpu, abi: Abi, f: Function) {
     let mut a = [0, 1, 2].map(|i| cpu.x[abi.arguments()[i]]);
     if !abi.is_wide() {
-        a[0] = user::host(a[0]);
-        let second_is_address = matches!(
-            f,
-            Function::Move
-                | Function::Compare
-                | Function::CompareTexts
-                | Function::CompareTextsUpTo
-                | Function::CopyText
-        );
-        if second_is_address {
-            a[1] = user::host(a[1]);
-        }
+        a[..f.addresses()].iter_mut().for_each(|at| *at = user::host(*at));
     }
     // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
     let r = unsafe { call(f, a) };
