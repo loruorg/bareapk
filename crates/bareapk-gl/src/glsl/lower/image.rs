@@ -6,10 +6,11 @@ use naga::{
 };
 
 use super::function::{H, Writer};
-use super::memory::Spot;
+use super::memory::{Memory, Spot};
 use super::module::Access;
-use super::{COUNTERS, Lowered, STORAGE};
+use super::{COUNTERS, Lowered, STORAGE, driver};
 use crate::glsl::builtin::{AtomicOp, BarrierKind, CounterOp, Function};
+use crate::glsl::link::IMAGE_HEAD;
 use crate::glsl::tree::Expr;
 use crate::glsl::types::{Dim, Image, Scalar, Type};
 
@@ -75,24 +76,54 @@ impl Writer<'_, '_> {
                 Ok(None)
             }
             // The value at the middle of the pixel stands for those beside it.
-            Function::InterpolateAtCentroid | Function::InterpolateAtSample => self.value(&args[0]).map(Some),
+            Function::InterpolateAtCentroid => self.value(&args[0]).map(Some),
             Function::InterpolateAtOffset => {
-                let mut value = self.value(&args[0])?;
+                let value = self.value(&args[0])?;
                 let offset = self.value(&args[1])?;
-                let rows = args[0].shape().map_or(1, |s| s.rows);
-                let start = value;
-                for (i, axis) in [naga::DerivativeAxis::X, naga::DerivativeAxis::Y].into_iter().enumerate() {
-                    let ctrl = naga::DerivativeControl::None;
-                    let slope = self.push(Expression::Derivative { axis, ctrl, expr: start });
-                    let by = self.push(Expression::AccessIndex { base: offset, index: i as u32 });
-                    let by = self.splat(by, rows);
-                    let part = self.binary(Op::Multiply, slope, by);
-                    value = self.binary(Op::Add, value, part);
-                }
-                Ok(Some(value))
+                Ok(Some(self.beside(value, offset, args[0].shape().map_or(1, |s| s.rows))))
+            }
+            Function::InterpolateAtSample => {
+                let value = self.value(&args[0])?;
+                let sample = self.value(&args[1])?;
+                let place = self.place_of_sample(sample)?;
+                let middle = self.constant(&Type::vector(Scalar::Float, 2), &[0.5f32.to_bits(); 2]);
+                let offset = self.binary(Op::Subtract, place, middle);
+                Ok(Some(self.beside(value, offset, args[0].shape().map_or(1, |s| s.rows))))
             }
             _ => Err(format!("the function {f:?} is not written")),
         }
+    }
+
+    /// An input at another place of the pixel, from the way in which it changes there.
+    fn beside(&mut self, start: H, offset: H, rows: u8) -> H {
+        let mut value = start;
+        for (i, axis) in [naga::DerivativeAxis::X, naga::DerivativeAxis::Y].into_iter().enumerate() {
+            let ctrl = naga::DerivativeControl::None;
+            let slope = self.push(Expression::Derivative { axis, ctrl, expr: start });
+            let by = self.push(Expression::AccessIndex { base: offset, index: i as u32 });
+            let by = self.splat(by, rows);
+            let part = self.binary(Op::Multiply, slope, by);
+            value = self.binary(Op::Add, value, part);
+        }
+        value
+    }
+
+    /// Where a sample lies in its pixel, from 0 to 1. A pixel with one sample has it in the middle.
+    pub fn place_of_sample(&mut self, sample: H) -> Lowered<H> {
+        let pair = Type::vector(Scalar::Float, 2);
+        let count = Memory::driver(driver::DEPTH_RANGE + 12, Type::INT);
+        let count = self.load_spot(&Spot::Memory(count), &Type::INT)?;
+        let one = self.int(1);
+        let mut place = self.constant(&pair, &[0.5f32.to_bits(); 2]);
+        for (i, at) in crate::limits::SAMPLE_PLACES.iter().enumerate() {
+            let own = self.constant(&pair, &at.map(f32::to_bits));
+            let number = self.int(i as i32);
+            let is_own = self.binary(Op::Equal, sample, number);
+            let several = self.binary(Op::Greater, count, one);
+            let condition = self.binary(Op::LogicalAnd, is_own, several);
+            place = self.push(Expression::Select { condition, accept: own, reject: place });
+        }
+        Ok(place)
     }
 
     fn image(&mut self, f: Function, args: &[Expr], result: &Type) -> Lowered<Option<H>> {
@@ -101,6 +132,13 @@ impl Writer<'_, '_> {
         let values = args[1..].iter().map(|a| self.value(a)).collect::<Lowered<Vec<_>>>()?;
         let wanted = Some(result).filter(|r| **r != Type::Void);
         self.choose(first, chosen, wanted, &mut |w, slot| {
+            if f == Function::ImageSize && ty.dim == Dim::Buffer {
+                let count = Memory::driver(driver::IMAGES + 4 * slot, Type::INT);
+                return w.load_spot(&Spot::Memory(count), &Type::INT).map(Some);
+            }
+            if let Some(block) = w.m.linked.images[slot as usize].block {
+                return w.counted_image(f, block, ty, &values);
+            }
             let image = w.image_global(slot, ty)?;
             let image = w.push(Expression::GlobalVariable(image));
             if f == Function::ImageSize {
@@ -116,8 +154,92 @@ impl Writer<'_, '_> {
                     w.statement(Statement::ImageStore { image, coordinate, array_index, value: values[1] });
                     None
                 }
-                _ => return Err("this computer cannot count in images".into()),
+                _ => return Err("nobody has said that the shader counts in this image".into()),
             })
+        })
+    }
+
+    /// A function on an image whose texels lie in a buffer as words, behind its size.
+    fn counted_image(&mut self, f: Function, block: u32, ty: Image, values: &[H]) -> Lowered<Option<H>> {
+        let global = self.m.buffer(STORAGE, block, 0, Access::Atomic);
+        let base = self.push(Expression::GlobalVariable(global));
+        let mut size = [0; 3].map(|_| base);
+        for (i, size) in size.iter_mut().enumerate() {
+            let pointer = self.push(Expression::AccessIndex { base, index: i as u32 });
+            let value = self.load(pointer);
+            *size = self.convert(value, naga::Scalar::I32);
+        }
+        if f == Function::ImageSize {
+            if ty.array && ty.dim == Dim::Cube {
+                let six = self.int(6);
+                size[2] = self.binary(Op::Divide, size[2], six);
+            }
+            let count = if ty.array || ty.dim == Dim::D3 { 3 } else { 2 };
+            let ty = self.m.ty(&Type::vector(Scalar::Int, count));
+            let components = size[..usize::from(count)].to_vec();
+            return Ok(Some(self.push(Expression::Compose { ty, components })));
+        }
+        let (place, layer) = if ty.dim == Dim::D3 {
+            let z = self.push(Expression::AccessIndex { base: values[0], index: 2 });
+            (values[0], Some(z))
+        } else {
+            self.image_place(values[0], ty)
+        };
+        let x = self.push(Expression::AccessIndex { base: place, index: 0 });
+        let mut row = self.push(Expression::AccessIndex { base: place, index: 1 });
+        if let Some(layer) = layer {
+            let rows = self.binary(Op::Multiply, layer, size[1]);
+            row = self.binary(Op::Add, row, rows);
+        }
+        let start = self.binary(Op::Multiply, row, size[0]);
+        let texel = self.binary(Op::Add, start, x);
+        let head = self.int(IMAGE_HEAD as i32 / 4);
+        let index = self.binary(Op::Add, texel, head);
+        let index = self.convert(index, naga::Scalar::U32);
+        let pointer = self.push(Expression::Access { base, index });
+        let number = Type::vector(ty.scalar, 1);
+        let handle = self.m.ty(&number);
+        let from_word = |w: &mut Self, word: H| {
+            if ty.scalar == Scalar::Uint {
+                word
+            } else {
+                w.push(Expression::Bitcast { expr: word, ty: handle })
+            }
+        };
+        match f {
+            Function::ImageLoad => {
+                let word = self.load(pointer);
+                let red = from_word(self, word);
+                let zero = self.constant(&number, &[0]);
+                let one =
+                    self.constant(&number, &[if ty.scalar == Scalar::Float { 1.0f32.to_bits() } else { 1 }]);
+                let ty = self.m.ty(&Type::vector(ty.scalar, 4));
+                Ok(Some(self.push(Expression::Compose { ty, components: vec![red, zero, zero, one] })))
+            }
+            Function::ImageStore => {
+                let red = self.push(Expression::AccessIndex { base: values[1], index: 0 });
+                let word = self.as_word(red, ty.scalar);
+                self.store(pointer, word);
+                Ok(None)
+            }
+            Function::ImageAtomic(op) => {
+                let words: Vec<H> = values[1..].iter().map(|v| self.as_word(*v, ty.scalar)).collect();
+                let before = self.count_at(op, pointer, &words, ty.scalar == Scalar::Int)?;
+                Ok(Some(from_word(self, before)))
+            }
+            _ => Err("this function does not work on images".into()),
+        }
+    }
+
+    /// An atomic function on a word in memory. Gives the old one.
+    fn count_at(&mut self, op: AtomicOp, pointer: H, words: &[H], signed: bool) -> Lowered<H> {
+        let scalar = naga::Scalar::U32;
+        if signed && matches!(op, AtomicOp::Min | AtomicOp::Max) {
+            return self.signed_atomic(op, pointer, words[0]);
+        }
+        Ok(match (op, words) {
+            (AtomicOp::CompareSwap, [compare, value]) => self.exchange(pointer, *compare, *value, scalar).0,
+            _ => self.run_atomic(pointer, atomic(op, None), words[0], scalar),
         })
     }
 
@@ -133,7 +255,7 @@ impl Writer<'_, '_> {
         if own.readonly {
             access.remove(StorageAccess::STORE);
         }
-        if own.writeonly {
+        if own.writeonly && !own.readonly {
             access.remove(StorageAccess::LOAD);
         }
         let (dim, arrayed) = match ty.dim {

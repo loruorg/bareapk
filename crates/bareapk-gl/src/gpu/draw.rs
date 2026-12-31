@@ -11,9 +11,11 @@ use super::work::{Place, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology, Vertices,
+    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, Target, Topology,
+    Vertices,
 };
 use crate::glsl::Stage;
+use crate::glsl::link::{SamplerSlot, Stages};
 use crate::glsl::lower::{
     COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE,
     driver, has_middle, passed,
@@ -75,7 +77,12 @@ impl Gpu {
             });
             let black;
             let (t, first_level, levels, order) = match picture {
-                Some(t) => (t, given.first_level, given.levels, given.order),
+                Some(t) => {
+                    // An app can draw into a level that the shader could name, but that the sampler does not use.
+                    let drawn = is_target(target, t, given.first_level, given.named_levels);
+                    let levels = if drawn { given.levels } else { given.named_levels };
+                    (t, given.first_level, levels, given.order)
+                }
                 None => {
                     black = self.black(s);
                     let Some(t) = black.as_deref() else { continue };
@@ -144,7 +151,7 @@ impl Gpu {
             let mut state = given.state;
             if kind.sampler == wgpu::SamplerBindingType::NonFiltering {
                 (state.magnify, state.minify, state.anisotropy) = (Filter::Nearest, Filter::Nearest, 1);
-                state.levels = Some(Filter::Nearest);
+                state.levels = state.levels.map(|_| Filter::Nearest);
             }
             let key = SamplerKey { state, shadow: s.shadow };
             out.push(BoundSlot { kind, view: t.view(look), sampler: self.sampler(key) });
@@ -190,12 +197,14 @@ impl Gpu {
         work: &mut Work,
         program: &CardProgram,
         r: &Resources<'_>,
-        target: Option<(&Target, crate::device::Rect, (f32, f32))>,
+        draw: Option<&Draw<'_>>,
         instance: u32,
         tint: [f32; 4],
     ) -> Result<Bound, String> {
         let linked = r.program.linked();
-        let (slots, options) = self.slots(work, r, target.map(|t| t.0));
+        let (slots, mut options) = self.slots(work, r, draw.map(|d| d.target));
+        options.no_early_tests = !self.card.features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+        options.each_sample = draw.is_some_and(|d| d.raster.each_sample && d.target.samples > 1);
         let kinds: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
         let layouts = program.layouts(&kinds);
         let device = &self.card.device;
@@ -204,7 +213,7 @@ impl Gpu {
         let mut uniforms = r.uniforms.to_vec();
         uniforms.resize(uniforms.len().next_multiple_of(16).max(16), 0);
         let own = work.stream.put(self, &uniforms, 256);
-        let mut numbers = numbers(r, target);
+        let mut numbers = numbers(r, draw);
         numbers[driver::INSTANCE as usize..][..4].copy_from_slice(&instance.to_le_bytes());
         numbers[driver::TINT as usize..][..16].copy_from_slice(bytemuck::cast_slice(&tint));
         numbers.resize(numbers.len().next_multiple_of(16), 0);
@@ -301,7 +310,8 @@ impl Gpu {
             stores.push((COUNTERS + first.binding, self.store(work, range, true).ok_or_else(none)?));
         }
         let mut views = Vec::new();
-        for (i, (slot, image)) in linked.images.iter().zip(r.images).enumerate() {
+        let images = linked.images.iter().zip(r.images).enumerate();
+        for (i, (slot, image)) in images.filter(|(_, (slot, _))| slot.block.is_none()) {
             let t = image.texture.as_ref().and_then(own).ok_or("an image unit has no texture")?;
             if !t.texture.usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
                 return Err("a texture cannot be an image on this card".into());
@@ -362,6 +372,20 @@ impl Gpu {
         }
     }
 
+    /// Textures for the shaders that run on the processor, with the texels of the card. The other slots stay as they are.
+    fn fetch_textures(d: &Draw<'_>, seen: impl Fn(Stages) -> bool) -> Vec<Sampled> {
+        let slots = &d.resources.program.linked().samplers;
+        let bring = |(slot, given): (&SamplerSlot, &Sampled)| {
+            let mut out = given.clone();
+            if let Some(texture) = given.texture.as_ref().filter(|t| seen(slot.stages) && own(t).is_some()) {
+                // One without memory is black, as a texture that is not complete.
+                out.texture = crate::soft::copy_of(&**texture, given.first_level, given.named_levels).ok();
+            }
+            out
+        };
+        slots.iter().zip(d.resources.samplers).map(bring).collect()
+    }
+
     /// Draws triangles that the processor has made.
     fn draw_passed(
         self: &Arc<Self>,
@@ -401,7 +425,9 @@ impl Gpu {
         if d.capture.is_some() {
             // No card has a command to keep the outputs of vertices, so the processor makes them.
             self.fetch_sources(d);
-            program.captures()?.run(d)?;
+            let samplers = Self::fetch_textures(d, |s| s != Stages::of(Stage::Fragment));
+            let resources = Resources { samplers: &samplers, ..d.resources.clone() };
+            program.captures()?.run(&Draw { resources, ..d.clone() })?;
         }
         let scissor = d.scissor;
         if d.raster.discard || scissor.is_empty() || d.viewport.is_empty() || d.vertices.count() == 0 {
@@ -421,7 +447,9 @@ impl Gpu {
         let made = if staged || (d.topology.corners() == 2 && width > 1.0) {
             self.fetch_sources(d);
             // A run for the buffers of the app has counted the primitives already.
-            let counted = Draw { made: d.made.filter(|_| d.capture.is_none()), ..d.clone() };
+            let samplers = Self::fetch_textures(d, |s| s != Stages::of(Stage::Fragment));
+            let resources = Resources { samplers: &samplers, ..d.resources.clone() };
+            let counted = Draw { made: d.made.filter(|_| d.capture.is_none()), resources, ..d.clone() };
             let made = program.captures()?.pass(&counted, width, depth_range(d.depth_range).2)?;
             if made.are_shapes && d.raster.cull == Some(Culled::Both) {
                 return Ok(());
@@ -432,10 +460,9 @@ impl Gpu {
         };
         let mut work = self.work.lock();
         let work = &mut *work;
-        let target = Some((d.target, d.viewport, d.depth_range));
         let tint = d.raster.blend.iter().flatten().find_map(formats::one_constant);
         let tint = tint.map_or([1.0; 4], |(_, factor)| formats::tint(factor, d.blend_color));
-        let mut bound = self.bind(work, program, &d.resources, target, 0, tint)?;
+        let mut bound = self.bind(work, program, &d.resources, Some(d), 0, tint)?;
         // The state of the card that depends on the vertices.
         let strip = matches!(d.topology, Topology::LineStrip | Topology::TriangleStrip);
         let indexed = matches!(d.vertices, Vertices::Indexed { .. });
@@ -453,7 +480,7 @@ impl Gpu {
         for instance in 0..instances {
             if instance > 0 {
                 // The number of the instance is among the numbers of the driver.
-                bound = self.bind(work, program, &d.resources, target, instance, tint)?;
+                bound = self.bind(work, program, &d.resources, Some(d), instance, tint)?;
             }
             let span = self.span(d, points, instance);
             let Some(inputs) = self.inputs(work, &linked, d.attributes, &span) else {

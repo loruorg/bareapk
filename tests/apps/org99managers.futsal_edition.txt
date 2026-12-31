@@ -8,6 +8,6 @@ sha256 a1eb3e0a7d03999ea02196bf49aa9087c5776ffe13ceda67c008326c0fecbf4d
 > pixel {"at":"1100 404 #ca4b39","ms":10000}
 > picture menu
 > tap_at {"x":1181,"y":404}
-> pixel 1100 98 #000001
+> pixel {"at":"1100 404 #040404","ms":5000}
 > picture packs
 > rate {"ms":2000,"least":20}

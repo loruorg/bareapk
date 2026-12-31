@@ -1,6 +1,6 @@
 //! Services whose answers never change on this device, because it has nothing behind them.
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Service};
 
 use crate::java;
 
@@ -10,9 +10,6 @@ fn nothing(_: &(), _: &Env) -> Ref {
 }
 fn never(_: &(), _: &Env) -> bool {
     false
-}
-fn slice(_: &(), env: &Env) -> Result<Ref, Thrown> {
-    java::empty_slice(env)
 }
 
 /// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.

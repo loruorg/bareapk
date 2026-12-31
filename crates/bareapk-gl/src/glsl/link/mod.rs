@@ -7,13 +7,14 @@ mod varyings;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub use resources::{Attribute, Block, Counter, Output};
+pub use resources::{Attribute, Block, Counter, IMAGE_HEAD, Output};
 pub use uniforms::{Uniform, same_type};
 pub use varyings::{Captured, Slot, Source, for_one_corner, key, own};
 
 use super::Stage;
-use super::tree::{Shader, VariableId};
+use super::tree::{Shader, Storage, VariableId};
 use super::types::{Image, Sampler};
+use crate::limits;
 
 /// Where a variable of a shader gets its value from, or puts it.
 #[derive(Clone, PartialEq, Debug)]
@@ -43,6 +44,9 @@ pub struct ImageSlot {
     pub format: u32,
     pub readonly: bool,
     pub writeonly: bool,
+    /// The storage buffer that stands for an image in which a shader counts. No shader language of the cards gives the old
+    /// value of a texel back.
+    pub block: Option<u32>,
     pub stages: Stages,
 }
 
@@ -51,6 +55,10 @@ pub struct ImageSlot {
 pub struct Stages(pub u8);
 
 impl Stages {
+    pub fn of(stage: Stage) -> Self {
+        Self(1 << stage as u8)
+    }
+
     pub fn add(&mut self, stage: Stage) {
         self.0 |= 1 << stage as u8;
     }
@@ -71,6 +79,8 @@ pub struct Wishes {
     pub attributes: HashMap<String, u32>,
     /// Outputs that go to buffers.
     pub captured: Vec<String>,
+    /// Stages that come from another program than the stage before them. Their inputs must be its outputs exactly.
+    pub borders: Vec<Stage>,
 }
 
 /// A program that is ready to be made into code.
@@ -148,7 +158,13 @@ fn check_stages(shaders: &[Arc<Shader>]) -> Result<(), String> {
         return Err("the program has no shaders".into());
     }
     if has(Stage::Compute) {
-        return if shaders.len() == 1 { Ok(()) } else { Err("a compute shader must be alone".into()) };
+        let [alone] = shaders else { return Err("a compute shader must be alone".into()) };
+        let shared = alone.variables.iter().filter(|v| v.storage == Storage::Shared);
+        let bytes = shared.fold(0usize, |n, v| n.saturating_add(v.ty.components().saturating_mul(4)));
+        if bytes > limits::COMPUTE_SHARED_BYTES {
+            return Err("the compute shader shares too much memory".into());
+        }
+        return Ok(());
     }
     if !has(Stage::Vertex) || !has(Stage::Fragment) {
         return Err("the program needs a vertex shader and a fragment shader".into());

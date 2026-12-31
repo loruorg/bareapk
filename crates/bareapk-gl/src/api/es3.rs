@@ -57,21 +57,26 @@ pub const FUNCTIONS: &[Function] = &[
         done(c.draw(a, call))
     }),
     function("glTexImage3D", "iiiiiiiiip", 'v', |c, a| {
+        deep(a.u(0))?;
         let (size, o) = ([a.i(3), a.i(4), a.i(5)], Outside { format: a.u(7), ty: a.u(8) });
         done(c.texture_image(a, 9, a.u(0), a.i(1), a.u(2), size, a.i(6), o))
     }),
     function("glTexSubImage3D", "iiiiiiiiiip", 'v', |c, a| {
+        deep(a.u(0))?;
         let (place, size) = ([a.i(2), a.i(3), a.i(4)], [a.i(5), a.i(6), a.i(7)]);
         done(c.texture_sub_image(a, 10, a.u(0), a.i(1), place, size, Outside { format: a.u(8), ty: a.u(9) }))
     }),
     function("glCopyTexSubImage3D", "iiiiiiiii", 'v', |c, a| {
+        deep(a.u(0))?;
         done(c.copy_texture_part(a.u(0), a.i(1), [a.i(2), a.i(3), a.i(4)], four(a, 5)))
     }),
     function("glCompressedTexImage3D", "iiiiiiiip", 'v', |c, a| {
+        deep(a.u(0))?;
         let size = [a.i(3), a.i(4), a.i(5)];
         done(c.compressed_image(a, 8, a.u(0), a.i(1), a.u(2), size, a.i(6), a.i(7)))
     }),
     function("glCompressedTexSubImage3D", "iiiiiiiiiip", 'v', |c, a| {
+        deep(a.u(0))?;
         let (place, size) = ([a.i(2), a.i(3), a.i(4)], [a.i(5), a.i(6), a.i(7)]);
         done(c.compressed_sub_image(a, 10, a.u(0), a.i(1), place, size, a.u(8), a.i(9)))
     }),
@@ -149,6 +154,10 @@ pub const FUNCTIONS: &[Function] = &[
     }),
     function("glBindBufferBase", "iii", 'v', |c, a| done(c.bind_indexed(a.u(0), a.u(1), a.u(2), None))),
     function("glTransformFeedbackVaryings", "iipi", 'v', |c, a| {
+        // The list can be shorter than a number that is too large.
+        if a.u(3) == gl::SEPARATE_ATTRIBS && a.i(1) > crate::limits::FEEDBACK_BUFFERS as i32 {
+            return Err(gl::INVALID_VALUE.into());
+        }
         done(c.capture_outputs(a.u(0), texts(a, 2, a.i(1))?, a.u(3)))
     }),
     function("glGetTransformFeedbackVarying", "iiipppp", 'v', |c, a| {
@@ -322,10 +331,14 @@ pub const FUNCTIONS: &[Function] = &[
         done(c.invalidate(a.u(0), &a.list::<u32>(2, count)?, false))
     }),
     function("glTexStorage2D", "iiiii", 'v', |c, a| {
-        done(c.texture_storage(a.u(0), a.i(1), a.u(2), [a.i(3), a.i(4), 1], 1))
+        if !matches!(a.u(0), gl::TEXTURE_2D | gl::TEXTURE_CUBE_MAP) {
+            return Err(gl::INVALID_ENUM.into());
+        }
+        done(c.texture_storage(a.u(0), a.i(1), a.u(2), [a.i(3), a.i(4), 1], 1, true))
     }),
     function("glTexStorage3D", "iiiiii", 'v', |c, a| {
-        done(c.texture_storage(a.u(0), a.i(1), a.u(2), [a.i(3), a.i(4), a.i(5)], 1))
+        deep(a.u(0))?;
+        done(c.texture_storage(a.u(0), a.i(1), a.u(2), [a.i(3), a.i(4), a.i(5)], 1, true))
     }),
     function("glGetInternalformativ", "iiiip", 'v', |c, a| {
         let list = c.format_numbers(a.u(0), a.u(1), a.u(2))?;
@@ -334,3 +347,12 @@ pub const FUNCTIONS: &[Function] = &[
         Ok(0)
     }),
 ];
+
+/// The targets of functions for textures with a depth or layers.
+fn deep(target: u32) -> Gl<()> {
+    if matches!(target, gl::TEXTURE_3D | gl::TEXTURE_2D_ARRAY | gl::TEXTURE_CUBE_MAP_ARRAY) {
+        Ok(())
+    } else {
+        Err(gl::INVALID_ENUM.into())
+    }
+}

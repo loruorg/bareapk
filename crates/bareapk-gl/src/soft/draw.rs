@@ -108,7 +108,7 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> R
         }
         let mut all = shaders.vertices.all();
         all.extend(shaders.fragment);
-        let bound = Bound::new(&mut locks, &d.resources, &all, Some((d.target, d.viewport, d.depth_range)));
+        let bound = Bound::new(&mut locks, &d.resources, &all, Some(d));
         let fed = vertex::feed(&mut locks, d.attributes, shaders.vertices.first());
         let listed = vertex::list(d.topology, &d.vertices, d.restart);
         let flat: Vec<bool> = varyings.iter().map(|v| v.flat).collect();
@@ -201,8 +201,10 @@ impl Scene<'_> {
         let vertex = |i: u32| &shaded[i as usize * stride..][..stride];
         let place = |v: &[f32]| [v[0], v[1], v[2], v[3]];
         let view = self.d.viewport;
-        let guard = (16000.0 / view.width.max(view.height).max(1) as f32).max(1.0);
         let corners = self.corners;
+        // Triangles end at the edge of the viewport by themselves. Lines have to be cut there.
+        let guard =
+            if corners == 2 { 1.0 } else { (16000.0 / view.width.max(view.height).max(1) as f32).max(1.0) };
         for (number, one) in order.chunks_exact(corners).enumerate() {
             if self.shapes.len() >= BATCH {
                 self.paint();
@@ -432,7 +434,8 @@ impl<'a> Painter<'a> {
         let raster = scene.d.raster;
         let own_mask = scene.shader.is_some_and(|s| s.code.outputs.has(output::COVERAGE));
         let has_own = scene.shader.is_some_and(|s| s.code.inputs.has(input::SAMPLE));
-        let each = samples.len() > 1 && (has_own || read.iter().any(|(_, v)| v.each));
+        let wanted = has_own || raster.each_sample || read.iter().any(|(_, v)| v.each);
+        let each = samples.len() > 1 && wanted;
         let alike =
             raster.sample_mask & 15 == 15 && !(raster.alpha_to_coverage || own_mask || each || reads[2]);
         let mut marked: Vec<Surface> = Vec::new();
