@@ -46,7 +46,7 @@ await runtime.close();
 
 ## What works
 
-This is version 0.1.0. Its commands and interfaces can still change.
+This is version 0.1.1. Its commands and interfaces can still change.
 
 50 of 50 apps from F-Droid start and show their first screen. All of them pass a script that uses them from start to end.
 
