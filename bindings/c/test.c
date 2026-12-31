@@ -42,6 +42,11 @@ int main(int count, char **arguments) {
     CHECK(bareapk_screenshot(app, &png) && memcmp(png.data, "\x89PNG", 4) == 0);
     bareapk_bytes_free(png);
 
+    CHECK(bareapk_icon(app, 64, NULL, &png) && memcmp(png.data, "\x89PNG", 4) == 0 && png.data[19] == 64);
+    bareapk_bytes_free(png);
+    CHECK(bareapk_icon(app, 64, "new", &png) && png.data[19] == 32);
+    bareapk_bytes_free(png);
+
     CHECK(!bareapk_act(app, "no_such_action", NULL) && strstr(bareapk_error(), "not_found"));
     CHECK(!bareapk_start("{") && strstr(bareapk_error(), "invalid_request"));
     CHECK(!bareapk_act(NULL, "tap", NULL));

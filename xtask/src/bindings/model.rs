@@ -76,7 +76,7 @@ impl Api {
 fn action(value: &Value) -> Result<Action, String> {
     let name = text(&value["name"]);
     let output = match name.as_str() {
-        "screenshot" => Output::Png,
+        "screenshot" | "icon" => Output::Png,
         "info" => Output::Info,
         "stats" => Output::Stats,
         "wait_for" => Output::View,

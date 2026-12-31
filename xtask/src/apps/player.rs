@@ -338,7 +338,7 @@ impl<'a> Player<'a> {
         let from = self.driver.event_count();
         self.started = from;
         self.restless = 0;
-        let running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
+        let mut running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
         self.app = running["id"].as_str().map(str::to_owned);
         // An app without a window shows no picture, so only its end is a failure here.
         let first = self
@@ -346,7 +346,10 @@ impl<'a> Player<'a> {
             .event(from, Duration::from_secs(20), |e| e["event"] == "first_frame" || e["event"] == "ended");
         match first {
             Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
-            Some(_) => Ok(running),
+            Some((_, event)) => {
+                running["first_picture_ms"] = event["after_ms"].clone();
+                Ok(running)
+            }
             None => Err("no picture came after 20 s".into()),
         }
     }

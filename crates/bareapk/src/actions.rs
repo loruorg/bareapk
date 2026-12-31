@@ -101,6 +101,10 @@ fn data(json: Value) -> Result<Output> {
     Ok(Output { json, png: None })
 }
 
+fn picture(png: Vec<u8>) -> Result<Output> {
+    Ok(Output { json: json!({ "ok": true }), png: Some(png) })
+}
+
 fn done(result: Result<()>) -> Result<Output> {
     result?;
     data(json!({ "ok": true }))
@@ -118,6 +122,16 @@ fn to_json(value: impl serde::Serialize) -> Result<Output> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Icon {
+    /// Width and height in pixels, at most 1024.
+    #[serde(default = "icon_size")]
+    size: u32,
+    /// ID of a shortcut, for its icon. One without an icon has that of the app.
+    shortcut: Option<String>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -398,6 +412,9 @@ struct Shell {
     command: String,
 }
 
+fn icon_size() -> u32 {
+    192
+}
 fn five_seconds() -> u64 {
     5000
 }
@@ -484,7 +501,14 @@ const ACTIONS: &[Action] = &[
         true,
         "Takes a picture of the screen. Points for tap and swipe are pixels of this picture.",
         Nothing,
-        |app, Nothing {}| { Ok(Output { json: json!({ "ok": true }), png: Some(app.screenshot()?) }) }
+        |app, Nothing {}| picture(app.screenshot()?)
+    ),
+    action!(
+        "icon",
+        true,
+        "The icon of the app or of one of its shortcuts, as a picture.",
+        Icon,
+        |app, input| picture(app.icon(input.size, input.shortcut)?)
     ),
     action!(
         "view_tree",
@@ -683,7 +707,7 @@ mod tests {
     #[test]
     fn no_action_is_lost() {
         let names: Vec<_> = all().iter().map(|action| action.name).collect();
-        let expected = "info stats screenshot view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
+        let expected = "info stats screenshot icon view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
             press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
             set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
             shortcuts open_shortcut answer_install \

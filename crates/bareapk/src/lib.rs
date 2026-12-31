@@ -27,6 +27,7 @@ pub mod engine;
 mod host;
 mod key;
 mod package;
+mod picture;
 pub mod platform;
 pub mod prepare;
 mod runtime;

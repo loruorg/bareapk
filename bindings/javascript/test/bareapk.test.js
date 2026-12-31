@@ -33,6 +33,9 @@ test("input and views", async () => {
 test("the rest", async () => {
   await using app = await start();
   assert.deepEqual([...(await app.screenshot()).slice(1, 4)], [0x50, 0x4e, 0x47]);
+  // The last byte of the width in the header of the file.
+  assert.equal((await app.icon({ size: 64 }))[19], 64);
+  assert.equal((await app.icon({ size: 64, shortcut: "new" }))[19], 32);
   const info = await app.info();
   assert.deepEqual([info.package, info.versionCode, info.apiLevel], ["com.bareapk.test", 1, 34]);
   await app.setClipboard("copied");
