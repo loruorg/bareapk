@@ -76,7 +76,8 @@ impl<'a> Code<'a> {
             for _ in 0..r.uleb()? {
                 let size = r.sleb()?;
                 for _ in 0..size.unsigned_abs() {
-                    (r.uleb()?, r.uleb()?);
+                    r.uleb()?;
+                    r.uleb()?;
                 }
                 if size <= 0 {
                     r.uleb()?;

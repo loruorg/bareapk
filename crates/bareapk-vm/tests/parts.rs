@@ -24,6 +24,16 @@ fn cut(image: &Path, lib: &str) -> Folder {
     let list = list.replace(&format!("{place}/{lib}"), lib);
     std::fs::write(folder.0.join("framework/boot.json"), list).unwrap();
 
+    // The runtime reads the language data from the same folder.
+    std::fs::create_dir(folder.0.join("icu")).unwrap();
+    for file in std::fs::read_dir(image.join("icu")).unwrap() {
+        let file = file.unwrap();
+        let to = folder.0.join("icu").join(file.file_name());
+        std::fs::hard_link(file.path(), &to)
+            .or_else(|_| std::fs::copy(file.path(), &to).map(|_| ()))
+            .unwrap();
+    }
+
     let mut bytes = std::fs::read(image.join(lib)).unwrap();
     let found = parts::cut(&mut bytes, |_| false).unwrap();
     std::fs::write(folder.0.join(lib), bytes).unwrap();

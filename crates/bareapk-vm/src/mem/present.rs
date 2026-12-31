@@ -87,6 +87,9 @@ pub unsafe fn bring(p: *mut u8, len: usize) {
 /// `p..p + len` is mapped and can be read, and starts at a multiple of the size of a page.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub unsafe fn bring(p: *mut u8, len: usize) {
+    // The files are in memory already.
+    #[cfg(target_os = "wasi")]
+    let _ = (p, len);
     #[cfg(unix)]
     // SAFETY: this advice changes no memory. An error means that the pages come one by one.
     unsafe {
