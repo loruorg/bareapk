@@ -18,6 +18,7 @@
 
 pub mod abi;
 mod actor;
+mod behind;
 mod clock;
 mod config;
 mod errno;
@@ -76,6 +77,7 @@ pub struct Os {
     pub(crate) identity: Identity,
     pub(crate) fds: fd::FdTable,
     pub(crate) locks: fd::LockTable,
+    pub(crate) behind: behind::Behind,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
     pub(crate) clocks: clock::Clocks,
@@ -119,6 +121,7 @@ impl Os {
             me: me.clone(),
             fds: fd::FdTable::default(),
             locks: fd::LockTable::default(),
+            behind: behind::Behind::default(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
             clocks: clock::Clocks::new(),

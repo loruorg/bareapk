@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{IoSlice, IoSliceMut};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
 
@@ -11,6 +12,7 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, OpenFile, Stat};
+use crate::fs::host::HostFile;
 use crate::wait::{Attempt, WaitQueue, wait_for};
 
 pub type Fd = i32;
@@ -353,6 +355,17 @@ impl Os {
 
     pub fn fsync(&self, fd: Fd, data_only: bool) -> Result<()> {
         self.file(fd)?.object.sync(data_only)
+    }
+
+    /// Like [`fsync`](Self::fsync), but it returns after `limit` at the latest, and the write goes on. Files get to the disk in
+    /// the order of the calls. A file system can write all that other programs have changed first, and then one small file
+    /// takes many seconds.
+    pub fn fsync_within(&self, fd: Fd, limit: Duration) -> Result<()> {
+        let file = self.file(fd)?;
+        match file.object.as_any().downcast_ref::<HostFile>() {
+            Some(host) => self.behind.work(limit, Box::new(host.sync_apart()?)),
+            None => file.object.sync(false),
+        }
     }
 
     pub fn futimens(&self, fd: Fd, atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
