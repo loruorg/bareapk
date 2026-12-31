@@ -24,6 +24,10 @@ const ANSWERS: u64 = 1 << 60;
 const MOVEMENT: Duration = Duration::from_millis(120);
 /// The browser sends no picture of a page that does not change. After this time it is asked for one.
 const STILL: Duration = Duration::from_millis(80);
+/// Longest way of an answer to the browser.
+const WAY: Duration = Duration::from_millis(10);
+/// So often in a row the browser may fail to take a picture that was asked for.
+const MISSES: u32 = 5;
 
 /// Where a page lives in a browser.
 #[derive(Clone)]
@@ -144,10 +148,34 @@ pub(super) struct State {
 #[derive(Default)]
 struct Flow {
     is_fast: bool,
+    /// When the browser took the picture that shows.
     last: Option<Instant>,
     close_ones: u32,
     /// Since when a new picture is wanted.
     wanted: Option<Instant>,
+    /// When one was asked for. The browser draws the page again for that, and so another one comes by itself.
+    asked: Option<Instant>,
+    /// When the browser got the last answer to a picture.
+    answered: Option<Instant>,
+    misses: u32,
+}
+
+impl Flow {
+    /// Counts a picture that came by itself. True if the page has begun to move.
+    fn count(&mut self, taken: Instant) -> bool {
+        let was_asked_for = self.asked.take_if(|asked| *asked <= taken).is_some();
+        let is_close = self.last.is_some_and(|last| taken.saturating_duration_since(last) < MOVEMENT);
+        self.close_ones = if is_close && !was_asked_for { self.close_ones + 1 } else { 0 };
+        let turns = !self.is_fast && self.close_ones >= 3;
+        self.is_fast |= turns;
+        // The browser leaves out pictures while others are on their way, also the last one before the page is still.
+        let is_crowded = self.answered.is_some_and(|answered| taken < answered + WAY);
+        if is_crowded && !was_asked_for && !self.is_fast {
+            self.wanted = self.wanted.max(Some(taken));
+        }
+        self.answered = Some(Instant::now());
+        turns
+    }
 }
 
 pub(crate) struct Core {
@@ -321,43 +349,45 @@ impl Core {
         }
     }
 
-    /// Asks for one picture. One that came meanwhile by itself is newer.
+    /// Asks for one picture.
     fn capture(&self, place: &Place) {
         let (me, link, start) = (self.me.clone(), place.link.clone(), Instant::now());
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
-            let (is_old, at) = {
-                let state = page.state.lock();
-                (state.flow.last.is_some_and(|last| last > start), state.scroll)
+            let (at, misses) = {
+                let mut state = page.state.lock();
+                state.flow.misses += 1;
+                (state.scroll, state.flow.misses)
             };
             let file = outcome.ok().and_then(|mut o| match o["data"].take() {
                 Value::String(file) => Some(file),
                 _ => None,
             });
-            if let Some(file) = file.filter(|_| !is_old) {
-                link.decoder.add(super::frames::Packed { page: me, file, at, number: None });
+            if let Some(file) = file {
+                link.decoder.add(super::frames::Packed { page: me, file, at, taken: start, number: None });
+            } else if misses < MISSES {
+                page.want_picture();
             }
         });
     }
 
     /// Takes a picture from the thread that unpacks them.
-    pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), number: Option<i64>) {
-        let (place, turns, waiting) = {
+    pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), taken: Instant, number: Option<i64>) {
+        let (place, turns, is_late, waiting) = {
             let mut state = self.state.lock();
             let Some(place) = state.place.clone() else { return };
-            let flow = &mut state.flow;
-            let is_close = flow.last.is_some_and(|t| t.elapsed() < MOVEMENT);
-            flow.last = Some(Instant::now());
-            flow.close_ones = if is_close { flow.close_ones + 1 } else { 0 };
-            let turns = !flow.is_fast && flow.close_ones >= 3;
-            flow.is_fast |= turns;
-            (place, turns, std::mem::take(&mut state.drawn))
+            // One that came by itself shows all that was there when an older one was asked for.
+            let is_late = state.flow.last.is_some_and(|last| last > taken);
+            let turns = number.is_some() && state.flow.count(taken);
+            state.flow.last = state.flow.last.max(Some(taken));
+            state.flow.misses = 0;
+            (place, turns, is_late, if is_late { Vec::new() } else { std::mem::take(&mut state.drawn) })
         };
         if let Some(number) = number {
             place.send("Page.screencastFrameAck", json!({ "sessionId": number }));
         }
-        if let Some(bitmap) = bitmap {
+        if let Some(bitmap) = bitmap.filter(|_| !is_late) {
             *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
             self.client.redraw();
         }
@@ -382,7 +412,7 @@ impl Core {
                 if now < wanted + STILL {
                     return Some(wanted + STILL);
                 }
-                flow.wanted = None;
+                (flow.wanted, flow.asked) = (None, Some(now));
                 (state.place.clone()?, false)
             } else if flow.is_fast {
                 let still_at = flow.last? + MOVEMENT;
@@ -600,5 +630,41 @@ impl Drop for Core {
             place.link.connection.send(None, "Target.closeTarget", params, None::<fn(Outcome)>);
             self.host.count_page(false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_again_where_the_browser_may_have_left_one_out() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // Each picture was taken long after the answer to the one before.
+        let mut flow = Flow { last: Some(at(0)), answered: Some(at(20)), ..Flow::default() };
+        assert!(!flow.count(at(100)));
+        assert_eq!((flow.wanted, flow.close_ones), (None, 1));
+        // This one was on its way together with the one before.
+        let mut flow = Flow { last: Some(at(0)), answered: Some(at(120)), ..Flow::default() };
+        flow.count(at(100));
+        assert_eq!(flow.wanted, Some(at(100)));
+        // The browser made this one because of a question, and another question would never end.
+        let mut flow = Flow { asked: Some(at(90)), answered: Some(at(120)), ..Flow::default() };
+        flow.count(at(100));
+        assert_eq!((flow.wanted, flow.asked, flow.close_ones), (None, None, 0));
+    }
+
+    #[test]
+    fn a_page_that_moves_gets_fast_pictures() {
+        let start = Instant::now();
+        let mut flow = Flow::default();
+        let turns = (0..6).map(|i| {
+            let taken = start + Duration::from_millis(i * 16);
+            let turns = flow.count(taken);
+            flow.last = Some(taken);
+            turns
+        });
+        assert_eq!(turns.collect::<Vec<_>>(), [false, false, false, true, false, false]);
     }
 }

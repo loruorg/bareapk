@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -463,12 +463,38 @@ fn proxies_get_names_and_carry_tcp() {
         s.connect(c, &SockAddr::Inet(SocketAddr::new(ip, 443))).unwrap();
         let SockAddr::Inet(peer) = s.getpeername(c).unwrap() else { panic!() };
         assert_eq!((peer.ip().to_canonical(), peer.port()), (ip, 443));
+        // The app learns its own address in the session, never one of the computer.
+        let SockAddr::Inet(own) = s.getsockname(c).unwrap() else { panic!() };
+        assert_eq!(own.ip().to_canonical(), Ipv4Addr::new(192, 168, 232, 2));
+        assert_ne!(own.port(), 0);
         exchange(&s, c);
         s.close(c).unwrap();
         assert_eq!(thread.join().unwrap(), "hidden.example:443");
         let u = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
         assert_eq!(s.sendto(u, b"x", 0, Some(&inet("9.9.9.9:53"))), Err(Errno::ENETUNREACH));
     }
+}
+
+/// Apps find the address of the device so. No packet leaves for that.
+#[test]
+fn a_target_gives_a_packet_socket_its_own_address() {
+    let s = session();
+    let wifi = s.interfaces().into_iter().find(|i| i.name == "wlan0");
+    let Some(ip) = wifi.and_then(|i| i.addresses.into_iter().map(|a| a.0).find(IpAddr::is_ipv4)) else {
+        eprintln!("skipped: this computer has no network");
+        return;
+    };
+    let u = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    s.connect(u, &inet("192.0.2.1:9")).unwrap();
+    let SockAddr::Inet(own) = s.getsockname(u).unwrap() else { panic!() };
+    assert_eq!(own.ip(), ip);
+    assert_ne!(own.port(), 0);
+    s.connect(u, &SockAddr::Unspecified).unwrap();
+    let SockAddr::Inet(own) = s.getsockname(u).unwrap() else { panic!() };
+    assert!(own.ip().is_unspecified());
+    s.connect(u, &inet("127.0.0.1:9")).unwrap();
+    let SockAddr::Inet(own) = s.getsockname(u).unwrap() else { panic!() };
+    assert!(own.ip().is_loopback());
 }
 
 #[test]

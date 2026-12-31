@@ -19,6 +19,9 @@ pub struct Interface {
     pub addresses: Vec<(IpAddr, u8)>,
 }
 
+/// The address of a session behind a proxy. That of the computer is nobody's business there.
+pub(super) const BEHIND_PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 232, 2));
+
 const UP: u32 = 1;
 const BROADCAST: u32 = 2;
 const LOOPBACK: u32 = 8;
@@ -47,8 +50,7 @@ impl Os {
         }];
         let addresses: Vec<(IpAddr, u8)> = match self.network_policy() {
             NetworkPolicy::Off => return all,
-            // The address of the computer is nobody's business behind a proxy.
-            NetworkPolicy::Proxy(_) => vec![(Ipv4Addr::new(192, 168, 232, 2).into(), 24)],
+            NetworkPolicy::Proxy(_) => vec![(BEHIND_PROXY, 24)],
             NetworkPolicy::Host => {
                 let mut known = self.net.known.lock();
                 let fresh = known.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(5));
