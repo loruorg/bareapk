@@ -283,6 +283,7 @@ pub(crate) fn change(env: &Env, policy: NetworkPolicy) -> Result<(), Thrown> {
     let os = env.vm().os();
     let before = is_online(os);
     os.set_network_policy(policy);
+    super::discovery::network_changed(env);
     let now = is_online(os);
     if before == now {
         return Ok(());

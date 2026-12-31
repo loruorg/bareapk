@@ -75,6 +75,18 @@ struct State {
 #[derive(Default)]
 struct Hub(Mutex<State>);
 
+/// The network of the device has changed. Without that of the computer, nothing is searched or offered any more.
+pub(super) fn network_changed(env: &Env) {
+    if matches!(env.vm().os().network_policy(), NetworkPolicy::Host) {
+        return;
+    }
+    let old = std::mem::take(&mut *env.vm().extension::<Hub>().0.lock());
+    if let Some(daemon) = old.daemon {
+        // It ends its thread, and with it those that wait for news.
+        let _ = daemon.shutdown();
+    }
+}
+
 /// The type of a service without the dots and the domain that some callers put around it, and without its subtypes.
 fn plain(kind: &str) -> &str {
     let kind = kind.split(',').next().unwrap_or_default().trim_matches('.');
