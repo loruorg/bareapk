@@ -1,16 +1,12 @@
 ---
 title: Install
-description: Install BareAPK with npm, pip, cargo or a download, get the Android files from Google, and open an app.
+description: Install BareAPK with pip, cargo or a download, get the Android files from Google, and open an app.
 order: 1
 ---
 
 ## Get the program
 
 Take the one that you have already:
-
-```sh
-npm install -g bareapk
-```
 
 ```sh
 pip install bareapk
@@ -20,7 +16,7 @@ pip install bareapk
 cargo install --locked bareapk
 ```
 
-npm and pip bring a finished program. cargo builds it, which needs Rust 1.95 or newer and some minutes.
+pip brings a finished program. cargo builds it, which needs Rust 1.95 or newer and some minutes.
 
 You can also unpack a file from the [releases on GitHub](https://github.com/loruorg/bareapk/releases) and put `bareapk` into a folder
 of your `PATH`:

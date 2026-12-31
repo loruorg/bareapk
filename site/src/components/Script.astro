@@ -3,21 +3,19 @@ import { Code } from "astro:components";
 import { icon, steps } from "../data/shots";
 import AppWindow from "./AppWindow.astro";
 
-const code = `import { Runtime } from "bareapk";
+const code = `from bareapk import Runtime
 
-const runtime = new Runtime();
-const app = await runtime.start("pricegrab.apk");
-await app.typeText("2.50", { selector: "desc~=Price for Offer A" });
-await app.typeText("500", { selector: "desc~=Quantity for Offer A" });
-await app.typeText("4", { selector: "desc~=Price for Offer B" });
-await app.typeText("1000", { selector: "desc~=Quantity for Offer B" });
-await app.waitFor("text=Offer B is cheaper");
-await runtime.close();`;
+with Runtime() as runtime, runtime.start("pricegrab.apk") as app:
+    app.type_text("2.50", selector="desc~=Price for Offer A")
+    app.type_text("500", selector="desc~=Quantity for Offer A")
+    app.type_text("4", selector="desc~=Price for Offer B")
+    app.type_text("1000", selector="desc~=Quantity for Offer B")
+    app.wait_for("text=Offer B is cheaper")`;
 ---
 
 <div class="script" id="script" data-step="4">
   <div class="left">
-    <div class="code"><Code code={code} lang="js" theme="css-variables" /></div>
+    <div class="code"><Code code={code} lang="python" theme="css-variables" /></div>
     <button class="button" type="button" hidden>Run it again</button>
   </div>
   <div class="slot">
@@ -91,8 +89,8 @@ await runtime.close();`;
   const script = document.querySelector<HTMLElement>("#script");
   const again = script?.querySelector("button");
   if (script && again) {
-    // Line 4 starts the app, and each line after it does one thing to it.
-    const lines = [...script.querySelectorAll<HTMLElement>(".line")].slice(3, 9);
+    // Line 3 starts the app, and each line after it does one thing to it.
+    const lines = [...script.querySelectorAll<HTMLElement>(".line")].slice(2);
     const still = matchMedia("(prefers-reduced-motion: reduce)");
     let timer = 0;
     const show = (step: number) => {

@@ -190,13 +190,13 @@ pre {
       display: none;
     }
     td {
-      padding-right: 0;
+      padding: 0.15rem 0 0.5rem;
     }
     td + td {
       padding-top: 0.15rem;
     }
     td:first-child {
-      padding-bottom: 0;
+      padding: 0.5rem 0 0;
       font-weight: 700;
     }
   }

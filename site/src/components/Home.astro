@@ -1,5 +1,4 @@
 ---
-import { Code } from "astro:components";
 import mp4 from "../assets/shots/cube.mp4?url";
 import webm from "../assets/shots/cube.webm?url";
 import still from "../assets/shots/cube.webp";
@@ -12,6 +11,7 @@ import type { Mode } from "../demo/mode";
 import Base from "../layouts/Base.astro";
 import Demo from "./Demo.astro";
 import Desk from "./Desk.astro";
+import Install from "./Install.astro";
 import Script from "./Script.astro";
 import Stage from "./Stage.astro";
 import Wall from "./Wall.astro";
@@ -20,10 +20,6 @@ interface Props {
   mode: Mode;
 }
 const { mode } = Astro.props;
-
-const install = `npm install -g bareapk
-bareapk setup
-bareapk run app.apk`;
 
 const schema = [
   {
@@ -73,11 +69,7 @@ const schema = [
           <canvas data-demo="screen" tabindex="-1" aria-label={`${cube.name}, running in this browser`}></canvas>
         </div>
       )}
-      <Fragment slot="side">
-        <h2>Install it</h2>
-        <div class="code"><Code code={install} lang="sh" theme="css-variables" /></div>
-        <a class="button" href="/docs/install">All ways to install</a>
-      </Fragment>
+      <Install slot="side" />
     </Stage>
   </section>
 
@@ -195,7 +187,7 @@ const schema = [
     grid-template-rows: 40px 360px;
     width: 680px;
     height: 400px;
-    transform: translateY(calc((720px * var(--k) - 400px * min(var(--k), var(--turned))) / 2))
+    transform: translate(var(--turned-x), calc((720px * var(--k) - 400px * min(var(--k), var(--turned))) / 2))
       scale(min(var(--k), var(--turned)));
   }
   :global(.stage.wide .side) {
@@ -212,14 +204,6 @@ const schema = [
     outline: 4px dashed var(--ink);
     outline-offset: 1.5rem;
     border-radius: 1.5rem;
-  }
-  .hero h2 {
-    margin-bottom: 1rem;
-    font-size: 1.75rem;
-  }
-  .hero .code {
-    max-width: 21rem;
-    margin-bottom: 1.25rem;
   }
   section:not(.hero) {
     padding: clamp(5rem, 10vw, 8.5rem) var(--gutter);

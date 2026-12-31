@@ -141,7 +141,10 @@ export function mountDemo(
   const turn = ({ width, height }: { width: number; height: number }) => {
     const wide = width > height;
     element.classList.toggle("wide", wide);
-    if (wide) element.style.setProperty("--turned", String(Math.min(1, element.clientWidth / WIDE)));
+    if (!wide) return;
+    const slot = element.querySelector<HTMLElement>(".slot");
+    element.style.setProperty("--turned", String(Math.min(1, element.clientWidth / WIDE)));
+    element.style.setProperty("--turned-x", `${-(slot?.offsetLeft ?? 0)}px`);
   };
 
   const pause = () => session?.pause(document.hidden || element.dataset.away === "true");
