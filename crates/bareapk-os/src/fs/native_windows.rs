@@ -117,6 +117,11 @@ pub fn write_at(file: &File, buf: &[u8], at: u64) -> Result<usize> {
     Ok(file.seek_write(buf, at)?)
 }
 
+/// There is no call that waits only for the contents.
+pub fn write_contents(_: &File) -> bool {
+    false
+}
+
 pub fn sync(file: &File, _data_only: bool) -> Result<()> {
     match file.sync_all() {
         // A handle that may only read cannot flush, and has nothing to flush.

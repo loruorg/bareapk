@@ -32,12 +32,14 @@ mod jump;
 )))]
 #[path = "none.rs"]
 mod jump;
+mod packed;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub mod redirect;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "unix.rs")]
 mod system;
 
+pub use packed::{uses_of_closed_memory, watch_packed_memory};
 pub use system::Context;
 
 /// What went wrong.
@@ -110,7 +112,7 @@ pub fn add_handler(handler: Handler) {
 
 /// Adds the handler that sees each fault before all others. It is for memory that comes back when somebody touches it: such a
 /// fault is no mistake of the code, also not of guest code that called a function of the host. There is one in a process.
-pub fn set_first_handler(handler: Handler) {
+fn set_first_handler(handler: Handler) {
     install();
     let new = handler as *const () as usize;
     let old = FIRST.swap(new, Ordering::AcqRel);

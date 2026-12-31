@@ -10,6 +10,7 @@ use std::path::Path;
 use super::{Errno, Result, StatFs};
 use crate::abi::*;
 use crate::clock::Time;
+use crate::mem::Use;
 
 /// `stat` as the host gives it, with Linux file types.
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +76,7 @@ pub fn make_dir(path: &Path) -> Result<()> {
 }
 
 pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> Result<usize> {
+    let _use = Use::of(buf);
     loop {
         match file.read_at(buf, at) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -84,6 +86,7 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> Result<usize> {
 }
 
 pub fn write_at(file: &File, buf: &[u8], at: u64) -> Result<usize> {
+    let _use = Use::of(buf);
     loop {
         match file.write_at(buf, at) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -99,6 +102,22 @@ pub fn sync(file: &File, _data_only: bool) -> Result<()> {
         0 => Ok(()),
         _ => Err(Errno::last()),
     }
+}
+
+/// Writes the contents of the file to the disk and waits for them, but not for the journal of the file system. False when the
+/// system cannot do that.
+#[cfg(target_os = "linux")]
+pub fn write_contents(file: &File) -> bool {
+    let flags =
+        libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+    // SAFETY: the descriptor belongs to `file`, which lives through the call. A length of zero means the whole file.
+    unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, flags) == 0 }
+}
+
+/// Elsewhere `sync` does not wait for the changes of other programs.
+#[cfg(not(target_os = "linux"))]
+pub fn write_contents(_: &File) -> bool {
+    false
 }
 
 pub fn statfs(path: &Path) -> Result<StatFs> {

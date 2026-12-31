@@ -1,4 +1,6 @@
 Turns: plain 0 411x842 portrait day en-US Turns 0
+> {"request":"resize","width":1000,"height":2300,"density":420}
+> {"request":"resize","width":1080,"height":2400,"density":420}
 > {"request":"rotate","orientation":"landscape"}
 Turns: plain onDestroy true
 Turns: plain detached

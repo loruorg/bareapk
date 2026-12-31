@@ -125,12 +125,15 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
     let lullaby = mode.is_drowsy.then(|| Lullaby::start(env.vm()));
     let result = loader(&env).and_then(|l| call_main(&env, l, name));
-    if let Err(t) = result {
-        let e = env.catch(t);
-        return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
+    let uncaught = result.err().map(|t| env.describe(env.catch(t)));
+    if uncaught.is_none() {
+        env.vm().wait_for_threads(&env);
     }
-    env.vm().wait_for_threads(&env);
+    // Their threads stop this one for a collection, so it must not wait for them while it runs.
     env.blocking(|| drop((harrier, lullaby)));
+    if let Some(text) = uncaught {
+        return Err(format!("{}\nuncaught {text}", out.text()));
+    }
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
     }
@@ -210,6 +213,8 @@ struct Lullaby {
 
 /// How often a runtime has slept.
 static SLEEPS: AtomicUsize = AtomicUsize::new(0);
+/// Bytes that were packed without a sleep.
+static PACKED: AtomicUsize = AtomicUsize::new(0);
 
 impl Lullaby {
     fn start(vm: &Arc<Vm>) -> Lullaby {
@@ -217,7 +222,7 @@ impl Lullaby {
         let (vm, done) = (vm.clone(), is_done.clone());
         let work = move || {
             // The program gets three quarters of the time.
-            let mut pause = Duration::from_millis(5);
+            let (mut pause, mut rounds) = (Duration::from_millis(5), 0);
             while !done.load(Relaxed) {
                 std::thread::sleep(pause);
                 let start = Instant::now();
@@ -225,6 +230,13 @@ impl Lullaby {
                 if let Some((before, after)) = vm.sleep(woken) {
                     assert!(after < before);
                 }
+                // An app that never stops is packed while it works. The steps take much longer than a sleep.
+                if rounds % 8 == 7 {
+                    let (before, after) = vm.pack_in_steps();
+                    assert!(after <= before);
+                    PACKED.fetch_add(before - after, Relaxed);
+                }
+                rounds += 1;
                 pause = (start.elapsed() * 3).max(Duration::from_millis(5));
             }
         };
@@ -475,8 +487,16 @@ fn noted() {
             all.lock().unwrap().push(r.text);
         }
     };
-    // Better code comes as soon as the first one has counted enough.
-    let jit = Jit { explain: true, report: Some(Arc::new(report)), bytes: u32::MAX, ..Jit::default() };
+    // The better code comes as soon as the first one has counted enough, and the program waits for it.
+    let jit = Jit {
+        explain: true,
+        report: Some(Arc::new(report)),
+        wait: true,
+        young: 0,
+        rounds: 1000,
+        bytes: u32::MAX,
+        ..Jit::default()
+    };
     let only = &["Notes", "ShortLived"];
     if check("noted", &Mode { jit: Some(jit), is_harried: true, only, ..Mode::default() }).is_none() {
         return;
@@ -497,14 +517,14 @@ fn noted() {
 fn drowsy() {
     check("drowsy", &Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
     let (sleeps, faults) = (SLEEPS.load(Relaxed), Vm::sleep_faults());
-    eprintln!("{sleeps} times asleep");
+    eprintln!("{sleeps} times asleep, {} MB packed while the programs ran", PACKED.load(Relaxed) >> 20);
     // `addr2line` finds the code: the number is a distance in this program.
     let place = Vm::last_sleep_fault();
     assert_eq!(
         faults, 0,
         "code outside of managed state has used memory, {place:#x} behind `last_sleep_fault`"
     );
-    assert!(sleeps > 100 || places().is_none());
+    assert!(sleeps > 100 && PACKED.load(Relaxed) > 0 || places().is_none());
 }
 
 /// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.
