@@ -1,6 +1,7 @@
 //! Pages in the browser of this computer. Without one, each test says so and ends.
 
 mod book;
+mod ending;
 mod servers;
 
 use std::sync::Arc;
@@ -457,6 +458,22 @@ fn a_new_page_can_be_zoomed() {
     }
 }
 
+/// The browser sets back the size of a page after each picture that is asked for. A size that comes meanwhile must stay.
+#[test]
+fn a_new_size_stays() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<!doctype html><meta name=viewport content='width=device-width'><p>words</p>");
+    for n in 0..60 {
+        let width = if n % 2 == 0 { 600 } else { 800 };
+        // Each of these lets a question for a picture go out at another moment before the next size.
+        s.page.set_size(Size { width: 700, height: 1200, density: 2.0 });
+        std::thread::sleep(Duration::from_millis(70 + n));
+        s.page.set_size(Size { width, height: 1200, density: 2.0 });
+        std::thread::sleep(Duration::from_millis(250));
+        s.until("innerWidth", &(width / 2).to_string());
+    }
+}
+
 /// Every phone has WebGL, so pages rely on it.
 #[test]
 fn pages_have_webgl() {
@@ -490,7 +507,13 @@ fn a_page_follows_the_density() {
                     break;
                 }
             }
-            assert!(Instant::now() < end, "the page has not the density {density}");
+            if Instant::now() > end {
+                let Picture::Pixels { bitmap, .. } = s.page.picture() else { panic!("there is no picture") };
+                let red =
+                    (0..bitmap.width()).take_while(|x| bitmap.pixel(*x, 9).unwrap().to_argb() == 0xffc8_0000);
+                let (red, size) = (red.count(), (bitmap.width(), bitmap.height()));
+                panic!("at density {density} the picture is {size:?} with {red} red pixels");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         s.until(&format!("Math.abs(devicePixelRatio - {density}) < 0.01"), "true");

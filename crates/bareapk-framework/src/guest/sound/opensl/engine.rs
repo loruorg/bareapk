@@ -152,7 +152,7 @@ fn realize(c: &mut Call) -> u32 {
 
 fn interface(c: &mut Call) -> u32 {
     let Ok(wanted) = user::read::<super::Id>(c.argument(0)) else { return result::PARAMETER_INVALID };
-    let found = c.object.interfaces.iter().find(|i| super::id(i.id) == wanted);
+    let found = c.object.interfaces.iter().find(|i| i.is(&wanted));
     // The configuration is for the time before.
     let ready = c.object.life.lock().realized || found.is_some_and(|i| i.id == "ANDROIDCONFIGURATION");
     let name = found.filter(|_| ready).and_then(|i| c.object.name(i.id));
