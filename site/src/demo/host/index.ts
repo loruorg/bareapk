@@ -6,6 +6,7 @@ import { crashOf, errorOf, type Failure } from "./ends.ts";
 import type { Area, Field } from "./field.ts";
 import { type GlPage, openGl } from "./gl/page.ts";
 import type { Failed } from "./gl/shared.ts";
+import { broken, Hired } from "./hired.ts";
 import { listen } from "./input.ts";
 import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine.ts";
 import type { Size } from "./place.ts";
@@ -33,8 +34,9 @@ type FromSession =
 /** Shows the pictures of one canvas element. A canvas gives itself to a worker only once, so this stays with it. */
 class Screen {
   static readonly #all = new WeakMap<HTMLCanvasElement, Screen>();
-  readonly #worker: Worker;
-  #hear: ((message: FromScreen) => void) | undefined;
+  readonly #worker = new Hired<ToScreen, FromScreen>(
+    () => new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" }),
+  );
 
   static of(canvas: HTMLCanvasElement): Screen {
     let screen = Screen.#all.get(canvas);
@@ -46,31 +48,22 @@ class Screen {
   }
 
   private constructor(canvas: HTMLCanvasElement) {
-    this.#worker = new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" });
-    this.#worker.onmessage = ({ data }: MessageEvent<FromScreen>) => this.#hear?.(data);
-    this.#worker.onerror = (event) => {
-      this.#hear?.({ type: "failed", text: event.message || "the script of the screen did not load" });
-    };
     const own = canvas.transferControlToOffscreen();
-    this.#send({ type: "canvas", canvas: own }, [own]);
-  }
-
-  #send(message: ToScreen, transfer: Transferable[] = []): void {
-    this.#worker.postMessage(message, transfer);
+    this.#worker.send({ type: "canvas", canvas: own }, [own]);
   }
 
   watch(kit: Kit, hear: (message: FromScreen) => void): void {
-    this.#hear = hear;
-    this.#send({ type: "watch", kit });
+    this.#worker.listen({ hear, fail: (text) => hear({ type: "failed", text }) });
+    this.#worker.send({ type: "watch", kit });
   }
 
   look(looks: boolean): void {
-    this.#send({ type: "looks", looks });
+    this.#worker.send({ type: "looks", looks });
   }
 
   leave(): void {
-    this.#hear = undefined;
-    this.#send({ type: "leave" });
+    this.#worker.listen({ hear() {}, fail() {} });
+    this.#worker.send({ type: "leave" });
   }
 }
 
@@ -114,32 +107,27 @@ function displayOf(canvas: HTMLCanvasElement) {
 
 /** Workers that begin with the click, so that they wait for the program and not the program for them. */
 class Crew {
-  readonly #idle: { worker: Worker; problem: string }[] = [];
+  readonly #idle: Hired<Kit, FromThread>[] = [];
 
   constructor(count: number) {
     for (let i = 0; i < count; i++) this.#idle.push(Crew.#hire());
   }
 
-  static #hire(): { worker: Worker; problem: string } {
-    const worker = new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" });
-    const one = { worker, problem: "" };
-    worker.onerror = (event) => {
-      one.problem = event.message || "the script of the worker did not load";
-    };
-    return one;
+  static #hire(): Hired<Kit, FromThread> {
+    return new Hired(
+      () => new Worker(new URL("./page-worker.ts", import.meta.url), { type: "module", name: "thread" }),
+    );
   }
 
-  hand(hear: (message: FromThread) => void, fail: (reason: string) => void): Hand {
-    const { worker, problem } = this.#idle.shift() ?? Crew.#hire();
-    worker.onmessage = ({ data }: MessageEvent<FromThread>) => hear(data);
-    worker.onerror = (event) => fail(event.message || "the script of the worker did not load");
-    if (problem) queueMicrotask(() => fail(problem));
-    return { start: (kit) => worker.postMessage(kit), end: () => worker.terminate() };
+  hand(hear: (message: FromThread) => void, fail: (text: string) => void): Hand {
+    const worker = this.#idle.shift() ?? Crew.#hire();
+    worker.listen({ hear, fail });
+    return { start: (kit) => worker.send(kit), end: () => worker.end() };
   }
 
   /** Ends those that have no program. */
   end(): void {
-    for (const { worker } of this.#idle.splice(0)) worker.terminate();
+    for (const worker of this.#idle.splice(0)) worker.end();
   }
 }
 
@@ -163,6 +151,8 @@ class Running implements Session {
   #isShown = false;
   #hasName = false;
   #tellFirst: () => void = () => {};
+  /** Something of OpenGL that the app wanted and did not get. */
+  #lack: string | undefined;
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
   /** What the app said last about an exception that nobody caught. */
@@ -197,13 +187,14 @@ class Running implements Session {
         hasGl: true,
       },
       {
-        hand: (hear, fail) => crew.hand(hear, fail),
+        hand: (hear) => crew.hand(hear, (text) => this.fail(broken(text))),
         tell: (text, payload) => {
           hear?.(text, payload);
           this.#hear(JSON.parse(text) as FromSession, step);
         },
         gl: (message) => {
           if (message.type === "missing") this.#failGl(message);
+          else if (message.type === "lacks") this.#lack ??= message.what;
           else this.#gl.hear(message);
         },
         sound: (at) => this.#sound.play(this.#machine.kit.memory, at),
@@ -220,7 +211,7 @@ class Running implements Session {
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
       if (message.type === "failed") {
-        this.#finish(new EngineError("crash", message.text));
+        this.#finish(broken(message.text));
         return;
       }
       this.#picture = message;
@@ -252,7 +243,7 @@ class Running implements Session {
   }
 
   #failGl(why: Failed): void {
-    this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : new EngineError("crash", why.text));
+    this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : broken(why.text));
   }
 
   /** Loads files that the app will need, while the visitor looks at its first picture. */
@@ -313,7 +304,10 @@ class Running implements Session {
     this.#gl.stop();
     this.#sound.stop();
     this.#answers.clear();
-    this.#end(why instanceof EngineError ? { by: "error", error: why } : { by: why });
+    if (!(why instanceof EngineError)) this.#end({ by: why });
+    else if (why.kind === "crash" && this.#lack)
+      this.#end({ by: "error", error: new EngineError("needs", this.#lack) });
+    else this.#end({ by: "error", error: why });
   }
 
   #checkFirst(): void {
