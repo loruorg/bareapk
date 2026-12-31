@@ -82,6 +82,8 @@ pub struct Thread {
     pub(crate) adopt: Option<Adoption>,
     /// Set while the thread is its own child, see [`fork`](crate::fork).
     pub(crate) fork: Option<Box<Fork>>,
+    /// Guest code runs, or a function of the host that it has called.
+    is_running: bool,
     pub(crate) jni: crate::jni::ThreadState,
 }
 
@@ -111,7 +113,7 @@ impl Thread {
         process.threads.lock().insert(link.task.tid(), link.clone());
         Thread {
             cpu,
-            engine: Engine::new(&process.engine),
+            engine: Engine::new(&process.code.engine),
             process,
             link,
             sigmask: 0,
@@ -121,6 +123,7 @@ impl Thread {
             robust_list: 0,
             adopt: None,
             fork: None,
+            is_running: false,
             jni: Default::default(),
         }
     }
@@ -180,18 +183,39 @@ impl Thread {
 
     /// Runs guest code until it reaches a gate or ends.
     pub fn run(&mut self) -> Exit {
-        loop {
+        let is_first = !std::mem::replace(&mut self.is_running, true);
+        if is_first {
+            self.link.task.begin_turn();
+        }
+        let exit = loop {
             let exit = self.run_code();
             if let Some(exit) = self.end_fork(exit) {
-                return exit;
+                break exit;
+            }
+        };
+        if is_first {
+            self.is_running = false;
+            if self.process.is_program.load(Ordering::Relaxed) {
+                self.end_turn();
             }
         }
+        exit
+    }
+
+    /// Gives the memory to a copy of the process that waits for it.
+    fn end_turn(&self) {
+        if self.process.exit_code().is_some() && self.process.threads.lock().len() == 1 {
+            // So nobody has to keep it.
+            self.process.os().give_up_memory();
+        }
+        self.link.task.end_turn();
     }
 
     /// The same, and the end of a child that the thread is for now counts too.
     fn run_code(&mut self) -> Exit {
         loop {
             self.process.wait_for_thaw();
+            self.task().give_way();
             if self.process.exit_code().is_some() {
                 return Exit::Process(self.process.exit_code().unwrap_or(0));
             }
@@ -201,24 +225,29 @@ impl Thread {
             if let Err(e) = signal::deliver(self) {
                 return e;
             }
-            if self.process.engine.takes_search() {
+            if self.process.code.engine.takes_search() {
                 self.find_functions();
             }
             let process = &*self.process;
             let runnable = |pc: u64| process.os().memory().any(pc as usize, 1, PROT_EXEC);
-            let stop =
-                match self.engine.run(&mut self.cpu, &process.engine, &self.link.runner, BUDGET, &runnable) {
-                    Ok(s) => s,
-                    Err(f) => {
-                        if let Err(e) = signal::fault(self, &f) {
-                            return e;
-                        }
-                        continue;
+            let stop = match self.engine.run(
+                &mut self.cpu,
+                &process.code.engine,
+                &self.link.runner,
+                BUDGET,
+                &runnable,
+            ) {
+                Ok(s) => s,
+                Err(f) => {
+                    if let Err(e) = signal::fault(self, &f) {
+                        return e;
                     }
-                };
+                    continue;
+                }
+            };
             match stop {
                 Stop::Budget | Stop::Attention => {}
-                Stop::Changed(at) => self.process.engine.invalidate(at..at + 64),
+                Stop::Changed(at) => self.process.code.engine.invalidate(at..at + 64),
                 Stop::Service => {
                     if let Some(e) = syscall::enter(self) {
                         return e;
@@ -324,7 +353,7 @@ impl Thread {
         for (name, f) in crate::functions::NAMES {
             if let Ok(at) = self.system_symbol("libc.so", name) {
                 let at = if self.abi().is_wide() { at } else { at as u32 as u64 };
-                self.process.engine.host(at, f);
+                self.process.code.engine.host(at, f);
             }
         }
     }

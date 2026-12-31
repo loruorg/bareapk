@@ -53,7 +53,7 @@ mod waits;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
@@ -67,7 +67,7 @@ pub use fd::Fd;
 pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
 pub use fs::synthetic::{Content, Sink};
-pub use mem::{Area, Memory, window};
+pub use mem::{Area, Memory, Neighbor, window};
 pub use net::{
     Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
 };
@@ -111,6 +111,8 @@ pub struct Os {
     pub(crate) umask: AtomicU32,
     pub(crate) memory: Memory,
     pub(crate) futexes: futex::Futexes,
+    /// For words in memory that the process has in common with its copies.
+    pub(crate) common_futexes: OnceLock<Arc<futex::Futexes>>,
     pub(crate) fifos: Arc<pipe::Fifos>,
     pub(crate) watchers: Arc<inotify::Watchers>,
     pub(crate) storage_changes: Arc<AtomicU64>,
@@ -174,6 +176,7 @@ impl Os {
             umask: AtomicU32::new(0o077),
             memory: Memory::new(&config.uname.machine),
             futexes: futex::Futexes::new(),
+            common_futexes: OnceLock::new(),
             fifos: Arc::default(),
             watchers: Arc::default(),
             storage_changes: Arc::default(),

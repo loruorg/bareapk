@@ -352,7 +352,7 @@ fn own(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
         // Private calls of the processor type: new code, and the thread register.
         0xf0002 => {
             let (from, to) = (t.host(a[0]), t.host(a[1]));
-            t.process().engine.invalidate(from..to);
+            t.process().code.engine.invalidate(from..to);
             Ok(0u64.into())
         }
         0xf0005 => {

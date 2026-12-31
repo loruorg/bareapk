@@ -229,7 +229,7 @@ impl Process {
 
     /// Where a library is in the image, or where it was before one of the host took its place.
     fn original(&self, name: &str) -> Original {
-        let mut known = self.hosted.originals.lock();
+        let mut known = self.code.hosted.originals.lock();
         let find = |folder: &str| self.os().host_path(format!("{folder}/{name}")).filter(|p| p.is_file());
         let original = known.entry(name.to_owned()).or_insert_with(|| {
             let folder = self.abi().library_folder();
@@ -317,7 +317,7 @@ impl Process {
         }
         for (f, code) in functions {
             let address = self.add_function(code)?;
-            self.hosted.functions.write().insert((name.clone(), f.clone()), address);
+            self.code.hosted.functions.write().insert((name.clone(), f.clone()), address);
             add(f, 0, address);
         }
         let others = original.variables.into_iter().filter(|v| !pointers.contains_key(&v.name));
@@ -345,7 +345,7 @@ impl Process {
 
     /// The address of a function of the host in one of its libraries, for `eglGetProcAddress` and the like.
     pub fn host_function(&self, library: &str, name: &str) -> Option<u64> {
-        let find = || self.hosted.functions.read().get(&(library.to_owned(), name.to_owned())).copied();
+        let find = || self.code.hosted.functions.read().get(&(library.to_owned(), name.to_owned())).copied();
         find().or_else(|| {
             // Nobody has opened the library yet. The question for its size makes it.
             self.os().stat(format!("{}/{library}", self.abi().library_folder())).ok()?;

@@ -10,7 +10,7 @@ use crate::errno::{Errno, Result};
 use crate::fd::{Fd, Slots};
 use crate::fs::MountPoint;
 use crate::wait::{Attempt, Task, Tasks, WaitQueue, wait_for};
-use crate::{Actor, Identity, Memory, Os, clock, fd, fs, futex, proc};
+use crate::{Actor, Identity, Memory, Neighbor, Os, clock, fd, fs, futex, proc};
 
 /// `wait4` comes back at once when no child has ended.
 pub const WNOHANG: i32 = 1;
@@ -112,7 +112,7 @@ impl Drop for ChildEnd {
 }
 
 /// What two related kernels do not share.
-struct Own {
+struct Own<'a> {
     identity: Identity,
     tasks: Tasks,
     children: Arc<Children>,
@@ -121,6 +121,8 @@ struct Own {
     folder: String,
     files: Slots,
     is_copy: bool,
+    /// The process that this one is a copy of, and the memory.
+    copy_of: Option<(&'a Os, Memory)>,
 }
 
 impl Os {
@@ -142,14 +144,53 @@ impl Os {
             folder: child.folder.trim_end_matches('/').to_owned(),
             files: Slots::of(files),
             is_copy: false,
+            copy_of: None,
         });
         Ok((os, self.add_child(pid)))
     }
 
-    /// The process that `fork` makes: a copy of this one with the same open files. Memory is not a part of it.
+    /// The process that `vfork` makes: a copy of this one with the same open files. It has no memory of its own, because the
+    /// calling thread runs it with that of the parent.
     pub fn fork(&self) -> (Arc<Os>, ChildEnd) {
         let (tasks, pid) = self.tasks.beside();
-        let os = self.relative(Own {
+        if let Some(turn) = self.tasks.turn.get() {
+            // The thread has the turn of its process, and gives it to others for the child too.
+            let _ = tasks.turn.set(turn.clone());
+        }
+        let has_turn = self.task().has_turn();
+        let os = self.relative(self.copied(tasks, pid, None));
+        os.main_task().set_turn(has_turn);
+        (os, self.add_child(pid))
+    }
+
+    /// The process that `fork` makes: a copy of this one with the same open files, and with the same memory at the same
+    /// addresses. The calling thread needs its turn, see [`Os::take_turns`], and after the call the main thread of the copy has
+    /// it. `ENOMEM` when there is too much memory for a copy.
+    pub fn copy(&self) -> Result<(Arc<Os>, ChildEnd)> {
+        let turn = self.tasks.turn.get().ok_or(Errno::ENOSYS)?;
+        let (memory, turn) = self.memory.copy(turn)?;
+        let (tasks, pid) = self.tasks.beside();
+        let _ = tasks.turn.set(turn);
+        let os = self.relative(self.copied(tasks, pid, Some((self, memory))));
+        os.main_task().set_turn(true);
+        self.task().set_turn(false);
+        Ok((os, self.add_child(pid)))
+    }
+
+    /// Lets the process share its addresses with the copies that [`Os::copy`] makes: from now on its threads call
+    /// [`Task::begin_turn`] before they run code of the guest. `neighbor` hears from the copies, and each copy sets its own.
+    pub fn take_turns(&self, neighbor: Arc<dyn Neighbor>) {
+        let _ = self.tasks.turn.set(self.memory.take_turns(neighbor));
+        self.common_futexes.get_or_init(|| Arc::new(futex::Futexes::new()));
+    }
+
+    /// The process has ended and has no other threads, so nobody needs what is in its memory. The caller still has the turn.
+    pub fn give_up_memory(&self) {
+        self.memory.give_up();
+    }
+
+    fn copied<'a>(&self, tasks: Tasks, pid: i32, copy_of: Option<(&'a Os, Memory)>) -> Own<'a> {
+        Own {
             identity: Identity { pid, ppid: self.identity.pid, ..self.identity.clone() },
             tasks,
             children: Arc::default(),
@@ -157,9 +198,9 @@ impl Os {
             environment: self.environment.clone(),
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(true),
-            is_copy: true,
-        });
-        (os, self.add_child(pid))
+            is_copy: copy_of.is_none(),
+            copy_of,
+        }
     }
 
     /// The kernel for the next program of this process, as `execve` leaves it.
@@ -173,11 +214,14 @@ impl Os {
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(false),
             is_copy: false,
+            copy_of: None,
         })
     }
 
-    fn relative(&self, own: Own) -> Arc<Os> {
+    fn relative(&self, own: Own<'_>) -> Arc<Os> {
         let pid = own.identity.pid;
+        let (original, memory) = own.copy_of.unzip();
+        let common_futexes = original.map(|os| os.common_futexes.clone()).unwrap_or_default();
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
             is_child: true,
@@ -192,14 +236,16 @@ impl Os {
             clocks: clock::Clocks::new(),
             mounts: fs::Mounts::default(),
             root_fs: self.root_fs.clone(),
-            own_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
+            // The program and its files stay the same in a copy.
+            own_fs: original.map_or_else(|| fs::memory::MemoryFs::new(0o755, 0, 0), |os| os.own_fs.clone()),
             proc_fs: proc::proc_fs(pid),
             sys_fs: self.sys_fs.clone(),
             dev_fs: self.dev_fs.clone(),
             cwd: Mutex::new(own.folder),
             umask: AtomicU32::new(self.umask.load(Ordering::Relaxed)),
-            memory: Memory::new(&self.uname.machine),
+            memory: memory.unwrap_or_else(|| Memory::new(&self.uname.machine)),
             futexes: futex::Futexes::new(),
+            common_futexes,
             fifos: self.fifos.clone(),
             watchers: self.watchers.clone(),
             storage_changes: self.storage_changes.clone(),
@@ -208,8 +254,8 @@ impl Os {
             boot_id: self.boot_id,
             uname: self.uname.clone(),
             command_line: Mutex::new(own.command_line),
-            auxv: Mutex::default(),
-            start_stack: AtomicU64::new(0),
+            auxv: original.map(|os| os.auxv.lock().clone()).unwrap_or_default().into(),
+            start_stack: AtomicU64::new(original.map_or(0, |os| os.start_stack.load(Ordering::Relaxed))),
             is_heard: AtomicBool::new(self.is_heard.load(Ordering::Relaxed)),
             crash_log: Mutex::new(None),
             environment: own.environment,
@@ -219,10 +265,13 @@ impl Os {
         });
         let is_own =
             |fs: &Arc<dyn fs::FileSystem>| std::ptr::addr_eq(Arc::as_ptr(fs), Arc::as_ptr(&self.own_fs));
-        for point in self.mounts.list().iter().filter(|point| !is_own(&point.fs)) {
+        for point in self.mounts.list().iter().filter(|point| original.is_some() || !is_own(&point.fs)) {
             let fs: Arc<dyn fs::FileSystem> =
                 if point.at == "/proc" { os.proc_fs.clone() } else { point.fs.clone() };
             os.mounts.add(MountPoint { fs, ..point.clone() });
+        }
+        if let Some(Ok(program)) = original.map(|os| os.readlink("/proc/self/exe")) {
+            os.set_program(&String::from_utf8_lossy(&program));
         }
         self.family.add(&os);
         os
@@ -326,18 +375,16 @@ impl Os {
         for area in self.memory.areas() {
             self.memory.forget(area.start, area.end - area.start);
         }
+        self.memory.quit();
     }
 
-    /// Closes all files and gives all memory back.
+    /// Closes all files and gives all memory back that no copy of the process has.
     ///
     /// # Safety
     /// All threads of the process have ended, and nobody else uses its memory.
     pub unsafe fn release(&self) {
         self.fds.clear();
-        for area in self.memory.areas() {
-            // SAFETY: nobody uses the memory any more. Of an area that somebody else owns, only the note goes.
-            let _ = unsafe { self.munmap(area.start, area.end - area.start) };
-        }
+        self.memory.clear();
     }
 }
 

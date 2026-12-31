@@ -259,8 +259,8 @@ impl Host {
         None
     }
 
-    /// Gives back the host pages in which no guest page is left. `table` no longer has the range.
-    pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
+    /// Gives back the host pages in which no guest page is left. `left` tells the rights of what is still mapped in a range.
+    pub fn unmap(&mut self, left: &dyn Fn(usize, usize) -> Option<i32>, at: usize, len: usize) -> Result<()> {
         let free = |from: usize, to: usize| {
             if super::window::contains(from) {
                 // The window stays reserved.
@@ -277,7 +277,7 @@ impl Host {
         };
         self.pieces(at, len, free, |from, _| {
             let page = self.down(from);
-            match table.union(page, page + self.page) {
+            match left(page, page + self.page) {
                 None => free(page, page + self.page),
                 Some(prot) => self.change(page, self.page, prot),
             }

@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -104,6 +106,156 @@ static int own_memory(void) {
     return munmap(page, size);
 }
 
+// Copies of a process run beside it. Each has its own contents at the same addresses.
+enum { HEAP = 300000 };
+static int mine, sum;
+static char *heap;
+static volatile int spun, is_over;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int keeps(int number, int times) {
+    mine = number;
+    memset(heap, number, HEAP);
+    for (int i = number; i < number + times; i++) {
+        usleep(1000);
+        for (int k = 0; k < HEAP; k += 100)
+            if (heap[k] != (char)i) return 0;
+        memset(heap, i + 1, HEAP);
+        if (mine != number) return 0;
+    }
+    return 1;
+}
+
+// The same without a moment of rest, so that others have to take the memory away.
+static int works(int number) {
+    struct timespec now, end;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    end.tv_nsec += 150000000;
+    long rounds = 0;
+    memset(heap, number, HEAP);
+    do {
+        for (int k = 0; k < HEAP; k += 100)
+            if (heap[k] != (char)(number + rounds)) return 0;
+        memset(heap, number + ++rounds, HEAP);
+        // Somebody can want the memory in the middle of a call.
+        for (int k = 0; k < 100; k++)
+            if (getpid() == getppid()) return 0;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    } while ((now.tv_sec - end.tv_sec) * 1000000000l + now.tv_nsec - end.tv_nsec < 0);
+    return 1;
+}
+
+static void *spin(void *unused) {
+    while (!is_over) spun++;
+    return unused;
+}
+
+static void *add(void *unused) {
+    for (int i = 0; i < 1000; i++) {
+        pthread_mutex_lock(&lock);
+        sum++;
+        pthread_mutex_unlock(&lock);
+    }
+    return unused;
+}
+
+static int turns(void) {
+    int down[2], up[2], n;
+    alarm(100);
+    heap = malloc(HEAP);
+    pid_t busy = fork();
+    if (!busy)
+        for (;;) spun++;
+    if (pipe(down) || pipe(up)) return 1;
+    pid_t pid = fork();
+    if (!pid) {
+        close(down[1]);
+        while (read(down[0], &n, sizeof n) == sizeof n) {
+            mine += n;
+            if (write(up[1], &mine, sizeof mine) != sizeof mine) _exit(1);
+        }
+        _exit(mine == 5050 ? 5 : 6);
+    }
+    mine = 7;
+    int good = 0;
+    for (int i = 1; i <= 100; i++) good += write(down[1], &i, sizeof i) == sizeof i && read(up[0], &n, sizeof n) == sizeof n && n == i * (i + 1) / 2;
+    close(down[1]);
+    close(up[1]);
+    say("  answers: %d, %s, here is %d\n", good, wait_for(pid), mine);
+    say("  still busy: %d", waitpid(busy, &n, WNOHANG));
+    kill(busy, SIGKILL);
+    say(", then %s\n", wait_for(busy));
+
+    pid_t two[2];
+    for (int i = 0; i < 2; i++)
+        if (!(two[i] = fork())) _exit(keeps(10 + 40 * i, 20) ? 3 : 4);
+    say("  three at once: %d", keeps(90, 20));
+    say(", %s", wait_for(two[0]));
+    say(", %s\n", wait_for(two[1]));
+
+    pid_t four[4];
+    for (int i = 0; i < 4; i++)
+        if (!(four[i] = fork())) _exit(works(20 * i) ? 13 : 14);
+    say("  no rest: %d", works(90));
+    for (int i = 0; i < 4; i++) say(", %s", wait_for(four[i]));
+    say("\n");
+
+    if (pipe(up)) return 1;
+    pid = fork();
+    if (!pid) {
+        if (!fork()) {
+            usleep(20000);
+            n = keeps(40, 5) ? 8 : 9;
+            _exit(write(up[1], &n, sizeof n) != sizeof n);
+        }
+        _exit(2);
+    }
+    close(up[1]);
+    say("  the child ends first: %s", wait_for(pid));
+    good = read(up[0], &n, sizeof n) == sizeof n;
+    say(", then %d %d came\n", good, n);
+
+    struct { sem_t go, done; int value; } *both = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    sem_init(&both->go, 1, 0);
+    sem_init(&both->done, 1, 0);
+    pid = fork();
+    if (!pid) {
+        for (int i = 0; i < 50; i++) {
+            sem_wait(&both->go);
+            both->value += 2;
+            sem_post(&both->done);
+        }
+        _exit(0);
+    }
+    for (int i = 0; i < 50; i++) {
+        both->value++;
+        sem_post(&both->go);
+        sem_wait(&both->done);
+    }
+    say("  common memory: %d, %s\n", both->value, wait_for(pid));
+
+    // Only the thread that forks is in the copy.
+    pthread_t spinner, adders[3];
+    pthread_create(&spinner, NULL, spin, NULL);
+    while (!spun) usleep(100);
+    pid = fork();
+    if (!pid) {
+        int before = spun;
+        for (int i = 0; i < 3; i++) pthread_create(&adders[i], NULL, add, NULL);
+        for (int i = 0; i < 3; i++) pthread_join(adders[i], NULL);
+        usleep(2000);
+        _exit(spun == before && sum == 3000 ? 11 : 12);
+    }
+    say("  threads: %s", wait_for(pid));
+    int before = spun;
+    for (int i = 0; i < 5000 && spun == before; i++) usleep(1000);
+    say(", here is %d %d\n", sum, spun != before);
+    is_over = 1;
+    pthread_join(spinner, NULL);
+    free(heap);
+    return 0;
+}
+
 // The program as a child.
 static int child(int argc, char **argv) {
     const char *mode = argv[1];
@@ -151,6 +303,7 @@ static int child(int argc, char **argv) {
     }
     if (!strcmp(mode, "crash")) abort();
     if (!strcmp(mode, "copies")) return own_memory();
+    if (!strcmp(mode, "turns")) return turns();
     if (!strcmp(mode, "write")) {
         // To nobody.
         int out[2];
@@ -191,6 +344,7 @@ static void programs(void) {
     say("threads: %s\n", wait_for(START("p", "threads")));
     say("crash: %s\n", wait_for(START("p", "crash")));
     say("copies: %s\n", wait_for(START("p", "copies")));
+    say("turns: %s\n", wait_for(START("p", "turns")));
     say("nobody reads: %s\n", wait_for(START("p", "write")));
     say("it is ignored: %s\n", wait_for(START("p", "write", "on")));
 }
