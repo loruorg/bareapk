@@ -15,8 +15,8 @@ Gallery: cleared 1 1 true
 Gallery: batch true true
 Gallery: small 1 1 50 1
 Gallery: manages false
-> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; uiautomator dump /tmp/w.xml >/dev/null; grep -o 'Allow Gallery[^\"]*' /tmp/w.xml; tap 'DENY'"}
-< "output":"Allow Gallery to add this photo to favorites?\n"
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; uiautomator dump /tmp/w.xml >/dev/null; grep -o 'package=.android' /tmp/w.xml | head -1; grep -o 'Allow Gallery[^\"]*' /tmp/w.xml; tap 'DENY'"}
+< "output":"package=\"android\nAllow Gallery to add this photo to favorites?\n"
 Gallery: answer 1 false, favorite 0
 > {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'ALLOW'"}
 < "code":0
