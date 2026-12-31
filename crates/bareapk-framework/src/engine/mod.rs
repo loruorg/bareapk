@@ -201,6 +201,11 @@ impl Runtime {
         self.vm.has_start_image()
     }
 
+    /// The types of the native objects that belong to Java objects now, and how many each one has, the largest number first.
+    pub fn native_kinds(&self) -> Vec<(&'static str, usize)> {
+        self.vm.native_kinds()
+    }
+
     /// What the images for this session are made for.
     pub fn addresses(&self) -> Addresses {
         if self.vm.os().is_small() { Addresses::Bits32 } else { Addresses::Bits64 }
