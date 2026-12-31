@@ -401,7 +401,7 @@ impl Engine for Runtime {
             }
             Request::Icon { size, shortcut } => return self.icon(size, shortcut),
             Request::Screenshot { raw } => return self.screenshot(raw),
-            Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
+            Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
                 self.session.app.set_permission(permission, granted);
                 Reply::Done

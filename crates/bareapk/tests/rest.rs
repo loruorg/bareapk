@@ -2,53 +2,18 @@
 //! `cargo xtask app-fixtures`.
 #![cfg(target_os = "linux")]
 
-use std::path::{Path, PathBuf};
+mod common;
+
 use std::time::{Duration, Instant};
 
-use bareapk::{App, LogLevel, MemoryPart, MemoryReport, Network, Runtime};
-
-const PATIENCE: Duration = Duration::from_secs(30);
+use bareapk::{App, LogLevel, MemoryPart, MemoryReport};
+use common::{PATIENCE, start, until};
 
 /// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
 /// without a start image. With one, an app has about half of the first.
 type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
 const LIMITS: [Limit; 2] = [("changed", 9.0, |p| p.dirty), ("resident", 17.0, |p| p.resident)];
-
-struct Session {
-    app: App,
-    _folder: tempfile::TempDir,
-}
-
-/// Starts one of the small apps and waits for this view. None without a platform.
-fn start(name: &str, view: &str) -> Option<Session> {
-    let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
-        eprintln!("skipped: BAREAPK_IMAGE is not set");
-        return None;
-    };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    let apk = target.join(format!("fixtures/apps/{name}.apk"));
-    assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
-    let folder = tempfile::tempdir().unwrap();
-    let runtime = Runtime::in_folder(folder.path())
-        .unwrap()
-        .with_image(image)
-        .with_program(env!("CARGO_BIN_EXE_bareapk"));
-    let app = runtime.app(apk).screen(720, 1280, 320).network(Network::Off).start().unwrap();
-    // An app that has just started answers with an error.
-    until("the app shows its views", || app.find(view).is_ok_and(|found| found.is_some()));
-    app.wait_for_idle(Duration::from_millis(300), PATIENCE).unwrap();
-    Some(Session { app, _folder: folder })
-}
-
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < PATIENCE, "{what}: not after {} seconds", PATIENCE.as_secs());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 fn wait_for_rest(app: &App) {
     let before = app.memory().unwrap().rests;

@@ -1,9 +1,13 @@
 //! The views on the screen, as assistive technology sees them.
 
-use bareapk_control::{Bounds, ViewNode};
+use std::time::{Duration, Instant};
+
+use bareapk_control::{Bounds, Failure, ViewNode};
 use bareapk_vm::{Env, Ref, Thrown};
 
+use super::Runtime;
 use crate::java;
+use crate::services::accessibility::accessibility;
 use crate::services::window;
 
 /// `AccessibilityNodeProvider.HOST_VIEW_ID`.
@@ -12,6 +16,9 @@ const HOST: i32 = -1;
 const NO_ID: i32 = -1;
 /// Deeper trees come only from views that contain themselves.
 const MOST_DEPTH: usize = 400;
+/// An app that paints its widgets by itself describes them some frames after it has heard that somebody reads them.
+const PATIENCE: Duration = Duration::from_millis(500);
+const PAUSE: Duration = Duration::from_millis(20);
 
 /// Runs `each` for the root view of every window, the lowest first.
 pub(super) fn each_root(env: &Env, each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
@@ -34,9 +41,24 @@ pub(super) fn each_root(env: &Env, each: impl FnMut(Ref) -> Result<(), Thrown>) 
     order.into_iter().filter_map(|i| roots.get(i)).try_for_each(each)
 }
 
-pub(super) fn tree(env: &Env) -> Result<Vec<ViewNode>, Thrown> {
+/// The views of all windows, the lowest window first.
+pub(super) fn read(runtime: &Runtime) -> Result<Vec<ViewNode>, Failure> {
+    let (first, is_told) = runtime.on_main(|env| {
+        let (windows, paints) = tree(env)?;
+        Ok((windows, paints && accessibility(env).read(env)?))
+    })?;
+    let (mut windows, end) = (first.clone(), Instant::now() + PATIENCE);
+    while is_told && windows == first && Instant::now() < end {
+        std::thread::sleep(PAUSE);
+        windows = runtime.on_main(|env| Ok(tree(env)?.0))?;
+    }
+    Ok(windows)
+}
+
+/// The views, and if there is a surface among them whose content no view describes.
+fn tree(env: &Env) -> Result<(Vec<ViewNode>, bool), Thrown> {
     let windows = crate::services::window::windows(env);
-    let mut out = Vec::new();
+    let (mut out, mut paints) = (Vec::new(), false);
     each_root(env, |root| {
         if !env.call::<bool>(root, "isShown", "()Z", ())? {
             return Ok(());
@@ -44,18 +66,21 @@ pub(super) fn tree(env: &Env) -> Result<Vec<ViewNode>, Thrown> {
         let owner: Ref = env.call(root, "getViewRootImpl", "()Landroid/view/ViewRootImpl;", ())?;
         // Between its removal and its end, a view has no window.
         if !owner.is_null() && windows.is_seen(env, env.field(owner, "mWindow")?)? {
-            out.push(view(env, root, 0)?);
+            out.push(view(env, root, 0, &mut paints)?);
         }
         Ok(())
     })?;
-    Ok(out)
+    Ok((out, paints))
 }
 
-fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {
+fn view(env: &Env, object: Ref, depth: usize, paints: &mut bool) -> Result<ViewNode, Thrown> {
     const INFO: &str = "Landroid/view/accessibility/AccessibilityNodeInfo;";
     let text = "()Landroid/view/accessibility/AccessibilityNodeProvider;";
     let provider: Ref = env.call(object, "getAccessibilityNodeProvider", text, ())?;
     let mut node = if provider.is_null() {
+        for surface in ["android/view/SurfaceView", "android/view/TextureView"] {
+            *paints |= env.class_of(object).is_subclass_of(env.find_class(surface)?);
+        }
         let info: Ref = env.call(object, "createAccessibilityNodeInfo", &format!("(){INFO}"), ())?;
         node(env, info)?
     } else {
@@ -70,7 +95,7 @@ fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {
             let child: Ref = env.call(object, "getChildAt", "(I)Landroid/view/View;", (n,))?;
             // `View.VISIBLE`.
             if !child.is_null() && env.call::<i32>(child, "getVisibility", "()I", ())? == 0 {
-                let mut child = view(env, child, depth + 1)?;
+                let mut child = view(env, child, depth + 1, paints)?;
                 child.clickable |= has_items && child.enabled;
                 node.children.push(child);
             }
