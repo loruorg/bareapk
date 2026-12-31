@@ -73,7 +73,7 @@ impl Vm {
         let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
         let done = self.pause(env, seen, |others| self.collect_stopped(env, others, extent));
         let Some((rubbish, pause, between)) = done else { return };
-        self.sweep(env, rubbish);
+        self.sweep(rubbish);
         self.heap().adapt(pause, between);
         if extent == Extent::Young && self.heap().wants_full() {
             self.heap().activity.ask_for_full();
@@ -98,7 +98,7 @@ impl Vm {
             (m, rubbish)
         };
         let Some(((mut m, rubbish), pause, between)) = self.pause(env, seen, begin) else { return };
-        self.sweep(env, rubbish);
+        self.sweep(rubbish);
         heap.adapt(pause, between);
         env.blocking(|| {
             /// Notes that take little of the time that the second stop has.
@@ -125,7 +125,7 @@ impl Vm {
             self.finish(m, env, others, true)
         });
         if let Some((rubbish, ..)) = done {
-            self.sweep(env, rubbish);
+            self.sweep(rubbish);
         }
         self.tell_queues(env);
     }
@@ -175,10 +175,11 @@ impl Vm {
         self.os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or_default()
     }
 
-    /// Frees the memory of what a collection has left. The caller has the turn, so the next one waits.
-    fn sweep(&self, env: &Env, rubbish: Rubbish) {
+    /// Frees the memory of what a collection has left. The caller has the turn, so the next one waits. It counts as a thread
+    /// that runs, so whoever stops the world to look at all objects sees none that is half gone.
+    fn sweep(&self, rubbish: Rubbish) {
         let is_full = rubbish.full;
-        let live = env.blocking(|| self.heap().sweep(rubbish));
+        let live = self.heap().sweep(rubbish);
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.count += 1;
         stats.full += u64::from(is_full);
