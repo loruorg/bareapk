@@ -105,14 +105,7 @@ fn obey(engine: &Arc<dyn Engine>) {
                 continue;
             }
         };
-        let is_input = matches!(
-            body,
-            Request::Pointer { .. }
-                | Request::Key { .. }
-                | Request::Text { .. }
-                | Request::Scroll { .. }
-                | Request::CapturedMouse { .. }
-        );
+        let is_input = body.is_input();
         let engine = engine.clone();
         let work = move || answer(id, engine.handle(body));
         if is_input {
