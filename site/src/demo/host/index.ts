@@ -258,6 +258,11 @@ class Running implements Session {
     this.#finish(why.type === "missing" ? new EngineError("needs", "WebGL 2") : new EngineError("crash", why.text));
   }
 
+  /** Loads files that the app will need, while the visitor looks at its first picture. */
+  prepare(names: readonly string[]): void {
+    void this.#machine.prepare(names);
+  }
+
   /** Gives the program a message as it is. Nobody here waits for its answer. */
   send(message: unknown): void {
     this.#machine.send(message);
@@ -478,6 +483,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
         throw end.by === "error" ? end.error : new EngineError("crash", "the app ended before its first picture");
       steps = STEPS;
       tellSteps();
+      running.prepare(parts.files.filter((part) => part.soon).map((part) => part.name));
       return running;
     },
   };

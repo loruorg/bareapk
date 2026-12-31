@@ -25,6 +25,10 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
   room.append(screen);
   under.append(room);
 
+  const hire = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "opengl" });
+  // Its script comes while the app starts, so the first context does not wait for it.
+  let spare: Worker | undefined = hire();
+
   const close = (context: number): void => {
     const surface = surfaces.get(context);
     surfaces.delete(context);
@@ -41,7 +45,8 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
     // It is there when the app says where.
     canvas.style.cssText = "position: absolute; display: none";
     screen.append(canvas);
-    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "opengl" });
+    const worker = spare ?? hire();
+    spare = undefined;
     worker.onmessage = ({ data }: MessageEvent<FromPainter>) => {
       close(context);
       if (data.type !== "ended") fail(data);
@@ -84,6 +89,8 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, fail: (wh
     },
     stop() {
       for (const context of [...surfaces.keys()]) close(context);
+      spare?.terminate();
+      spare = undefined;
       room.remove();
     },
   };

@@ -3,7 +3,7 @@
 import type { GlMessage } from "./gl/shared.ts";
 import { memoryLimits } from "./memory.ts";
 import { RingWriter } from "./ring.ts";
-import { asked, type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
+import { absent, asked, type FromThread, type HostFile, here, type Kit, lost, word, wordsFor } from "./shared.ts";
 
 /** Messages wait here until the program takes them. It must be a power of two. */
 const RING = 1 << 20;
@@ -121,6 +121,16 @@ export class Machine {
     if (this.#end) this.#ring.send(JSON.stringify(message));
   }
 
+  /** Loads files before the program asks for them, one after the other, so that the ones it asks for go first. */
+  async prepare(names: readonly string[]): Promise<void> {
+    for (const name of names) {
+      const index = this.#files.findIndex((file) => file.name === name);
+      if (!this.#end) return;
+      if (index < 0 || Atomics.compareExchange(this.#words, word.files + index, absent, asked) !== absent) continue;
+      await this.#load(index, absent);
+    }
+  }
+
   stop(): void {
     this.#finish({ type: "stopped" });
   }
@@ -199,7 +209,8 @@ export class Machine {
     return Atomics.load(this.#words, word.free) + begins;
   }
 
-  async #load(index: number): Promise<void> {
+  /** `failed` is the state of a file that did not come. */
+  async #load(index: number, failed = lost): Promise<void> {
     const [file, place] = [this.#files[index], this.kit.files[index]];
     if (!file || !place) return;
     let state: number = here;
@@ -207,7 +218,7 @@ export class Machine {
       if (!file.load) throw new Error("nobody can load it");
       await file.load(new Uint8Array(place.data));
     } catch (error) {
-      state = lost;
+      state = failed;
       const text = `${file.name} could not be loaded: ${error instanceof Error ? error.message : error}\n`;
       this.#surroundings.output(2, new TextEncoder().encode(text));
     }

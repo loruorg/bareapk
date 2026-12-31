@@ -3,7 +3,7 @@
  *
  *   node scripts/check-demo.ts FOLDER [chromium|firefox|webkit] [PROGRAM OF THE BROWSER]
  *
- * FOLDER is what `demo-files.ts` has made of that program. One line for each point, and the exit code 1 when one is wrong.
+ * FOLDER is what `demo-files.ts` has made of that program, with one file for later and one for `--soon`. One line for each point, and the exit code 1 when one is wrong.
  */
 
 import type { ServerResponse } from "node:http";
@@ -208,7 +208,13 @@ try {
   await shows("the first picture", 50, 50, amber);
   await shows("and what is beside it", 200, 400, ground);
 
-  const later = parts.files.find((part) => part.later);
+  const soon = parts.files.find((part) => part.soon);
+  const isHere = () => requests.filter((path) => path.endsWith(`/${soon?.url}`)).length === 1;
+  for (let i = 0; i < 20 && !isHere(); i++) await tab.waitForTimeout(50);
+  check("a file for soon has come by itself", isHere(), requests);
+  const early = await tab.evaluate((name) => window.session.ask({ request: "read", name }), soon?.name);
+  check("the program reads it", same((early as { Ok?: { size: number } }).Ok?.size, soon?.size) && isHere(), early);
+  const later = parts.files.find((part) => part.later && !part.soon);
   const wasAsked = () => requests.some((path) => path.endsWith(`/${later?.url}`));
   check("a file for later was not loaded", later !== undefined && !wasAsked(), requests);
   const read = await tab.evaluate((name) => window.session.ask({ request: "read", name }), later?.name);
