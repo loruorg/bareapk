@@ -102,6 +102,10 @@ struct Record {
     saved: Option<Global>,
     /// Changes of the device that the activity has not heard of, as `ActivityInfo.CONFIG_*`.
     changes: i32,
+    /// Those of `changes` that give the app other resources. A new size often does not.
+    large_changes: i32,
+    /// `SizeConfigurationBuckets`: the sizes from which on the app has other resources.
+    sizes: Option<Arc<Global>>,
 }
 
 #[derive(Default)]
@@ -405,6 +409,8 @@ impl Stack {
             new_intents: Vec::new(),
             saved: None,
             changes: 0,
+            large_changes: 0,
+            sizes: None,
         };
         let mut records = self.records.lock();
         records.next += 1;

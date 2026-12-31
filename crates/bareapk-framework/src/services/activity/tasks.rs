@@ -305,6 +305,9 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
                 c.stack.set_orientation(env, token, orientation)
             })
+            .method("reportSizeConfigurations", |c: &C, env: &Env, token: Ref, sizes: Ref| {
+                c.stack.set_sizes(env, token, sizes)
+            })
             .method("getRequestedOrientation", |c: &C, env: &Env, token: Ref| c.stack.orientation(env, token))
             .method("convertToTranslucent", |c: &C, env: &Env, token: Ref| {
                 c.stack.set_translucent(env, token, true) == Some(false)
@@ -336,7 +339,6 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("setTaskDescription", |_: &C, env: &Env, _token: Ref, look: Ref| {
                 super::stack::describe_task(env, look);
             })
-            .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
             .method("reportActivityFullyDrawn", |_: &C, _: &Env, _: Ref| {})
             .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
             .method("setRecentsScreenshotEnabled", |_: &C, _: &Env, _: Ref| {})
