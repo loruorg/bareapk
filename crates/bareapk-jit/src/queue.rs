@@ -303,11 +303,8 @@ impl Keeper {
         /// Methods that run only once or twice, such as class initializers, are many and large.
         const RUNS: u32 = 3;
         let mut methods = lock(&self.work.made).clone();
-        // Each of the two looks through all methods, and a collection can come between.
-        let noted = env.vm().noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
-        methods.extend(noted.map(|(m, _)| (m.number(), m)));
-        env.safepoint();
-        methods.extend(env.vm().ran_methods(RUNS).into_iter().map(|m| (m.number(), m)));
+        let counted = env.vm().counted_methods(|c| c.noted >= TIMES || c.runs >= RUNS);
+        methods.extend(counted.into_iter().map(|(m, _)| (m.number(), m)));
         env.safepoint();
         methods
     }
