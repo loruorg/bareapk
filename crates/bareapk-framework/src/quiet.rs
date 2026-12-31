@@ -276,8 +276,8 @@ fn sleep(vm: &Arc<Vm>) {
 /// For what the app does not use in a long rest.
 fn pack_tightly(vm: &Arc<Vm>) {
     let has_window = session::of(vm).is_some_and(|session| session.options.window);
-    if let Some(gl) = vm.known_extension::<Gl>().filter(|_| !has_window) {
-        gl.egl.leave_card();
+    if !has_window {
+        screen::cards::leave(vm);
     }
     vm.squeeze();
     vm.os().memory().pack();
