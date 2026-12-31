@@ -130,6 +130,8 @@ allow Error in cache cleaning
 # The first server is on the Internet, which this script has not.
 allow Failed to refresh
 allow Failed to refill
+# The playlist has no picture.
+allow Failed to download album art
 
 > start
 > wait_for text=Welcome!
