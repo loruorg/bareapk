@@ -19,13 +19,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtua
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetForegroundWindow, GetSystemMetrics,
     GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, PostMessageW, SC_MINIMIZE, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CLOSE,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SYSCOMMAND, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 
 use crate::{Away, Desk, Picture, Window};
 
+/// A window keeps or lacks the focus as before, and nobody waits for a program that does not answer.
+const CALM: u32 = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
 /// In `wparam` of a mouse message: the left button is down.
 const LEFT_IS_DOWN: usize = 1;
 /// How long a key is down. Windows makes the letter only when the program has seen the key, and it has to come before the key
@@ -140,7 +142,7 @@ impl Desk for Desktop {
             return None;
         }
         // SAFETY: it takes only values. Nothing covers the window from now on.
-        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | CALM) };
         Some(Box::new(Shown(window)))
     }
 
@@ -216,7 +218,7 @@ impl Window for Shown {
         let size = (width as i32 + frame.0, height as i32 + frame.1);
         // The corner of the screen has room for all of it.
         // SAFETY: it takes only values.
-        unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, SWP_NOACTIVATE) };
+        unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, CALM) };
     }
 
     fn put_away(&self) -> Away {
