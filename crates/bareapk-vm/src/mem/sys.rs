@@ -97,6 +97,19 @@ pub unsafe fn commit_code(p: *mut u8, len: usize) -> io::Result<()> {
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// Opens a file with machine code that is going to be mapped.
+pub fn open_code(path: &std::path::Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Foundation::{GENERIC_EXECUTE, GENERIC_READ};
+        options.access_mode(GENERIC_READ | GENERIC_EXECUTE);
+    }
+    options.open(path)
+}
+
 /// Puts the first `len` bytes of a file with code in the place of a part of a reservation. `signature` bytes behind them tell
 /// macOS that the code may run. With `copies`, other systems read the file into memory of the process. True if the pages are
 /// those of the file, false if they are a copy.

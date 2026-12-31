@@ -68,6 +68,19 @@ pub(crate) fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usi
     Some(())
 }
 
+/// Parts, as start and length, in order. Those that touch or cover each other become one, so no byte is in two of them.
+pub fn joined(mut parts: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    parts.sort_unstable();
+    parts.dedup_by(|next, last| {
+        let is_next = next.0 <= last.0 + last.1;
+        if is_next {
+            last.1 = last.1.max(next.0 + next.1 - last.0);
+        }
+        is_next
+    });
+    parts
+}
+
 struct Named {
     start: usize,
     end: usize,
@@ -159,6 +172,13 @@ mod tests {
         forget_range(p, LEN);
         assert!(super::parts().iter().all(|p| p.name != "a test"));
         assert!(parts.iter().any(|p| p.name == "program, code"), "{parts:#?}");
+    }
+
+    #[test]
+    fn no_byte_is_in_two_parts() {
+        let parts = vec![(50, 10), (10, 20), (15, 5), (30, 5), (55, 20), (50, 10), (90, 1)];
+        assert_eq!(joined(parts), [(10, 25), (50, 25), (90, 1)]);
+        assert_eq!(joined(Vec::new()), []);
     }
 
     #[test]

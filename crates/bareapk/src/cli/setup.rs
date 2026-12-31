@@ -46,6 +46,9 @@ fn with_text(runtime: &Runtime, what: &Setup, accept_license: bool) -> Result<Ex
         let line = match event {
             SetupEvent::Waiting => "Another setup runs. This one waits for it".to_owned(),
             SetupEvent::Download { done, total } => format!("Download {} of {} MB", done >> 20, total >> 20),
+            SetupEvent::Interrupted { seconds } => {
+                format!("The network does not work. Next try in {seconds} s")
+            }
             SetupEvent::Verify { done, total } => format!("Check {} of {} MB", done >> 20, total >> 20),
             SetupEvent::Unpack { name, .. } => format!("Unpack {name}"),
             SetupEvent::Prepare => "Prepare the first start".to_owned(),

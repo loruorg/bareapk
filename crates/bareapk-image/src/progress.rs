@@ -4,6 +4,8 @@
 pub enum Event<'a> {
     /// Bytes of the package that are on the disk, of all its bytes.
     Download { done: u64, total: u64 },
+    /// The network does not work now. The download goes on where it was after this time.
+    Interrupted { seconds: u64 },
     /// Bytes whose checksum was compared, of all bytes.
     Verify { done: u64, total: u64 },
     /// The build reads this partition or module, the `done`th of `total`.

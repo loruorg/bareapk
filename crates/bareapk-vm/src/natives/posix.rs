@@ -130,6 +130,11 @@ impl Env {
         let time = "Landroid/system/StructTimespec;";
         let init = self.method(class, "<init>", &format!("(JJIJIIJJ{time}{time}{time}JJ)V"))?;
         let object = self.alloc_object(class)?;
+        // Each new object can lead to a collection, which does not look into `words`.
+        let times = self.ref_vec();
+        for t in [s.atime, s.mtime, s.ctime] {
+            times.push(self.time_object(t)?);
+        }
         let mut words = vec![object.offset()];
         let long = |words: &mut Vec<u32>, v: i64| words.extend([v as u32, (v >> 32) as u32]);
         long(&mut words, s.dev as i64);
@@ -139,9 +144,7 @@ impl Env {
         words.extend([s.uid, s.gid]);
         long(&mut words, s.rdev as i64);
         long(&mut words, s.size);
-        for t in [s.atime, s.mtime, s.ctime] {
-            words.push(self.time_object(t)?.offset());
-        }
+        words.extend(times.iter().map(Ref::offset));
         long(&mut words, s.blksize);
         long(&mut words, s.blocks);
         self.invoke_raw(init, &words)?;

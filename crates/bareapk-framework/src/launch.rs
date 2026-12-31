@@ -409,12 +409,7 @@ fn main_thread(start: Start) {
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
-    crate::engine::samples::note_main_thread(env)?;
-    env.run_steps(crate::start::STEPS)?;
-    let runtime =
-        env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
-    env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
-    processor::name_own_first(env, session)?;
+    env.round(|| prepare(env, session))?;
     if let Some(window) = session.host.window() {
         session.device.change(|state| {
             (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));
@@ -424,4 +419,14 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     session.timeline.end(Part::Zygote);
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
+}
+
+/// The first part, in a scope of its own: the main method never returns, and would keep all objects of this.
+fn prepare(env: &Env, session: &Session) -> Result<(), Thrown> {
+    crate::engine::samples::note_main_thread(env)?;
+    env.run_steps(crate::start::STEPS)?;
+    let runtime =
+        env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
+    env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
+    processor::name_own_first(env, session)
 }

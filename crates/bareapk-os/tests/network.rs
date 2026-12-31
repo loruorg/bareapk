@@ -39,6 +39,8 @@ fn a_change_ends_what_is_open() {
         (c, server.accept().unwrap().0)
     };
     let (read, mut read_there) = connect();
+    // Some systems refuse every setting of a connection that was cut.
+    read_there.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let (write, _write_there) = connect();
     let (polled, _polled_there) = connect();
     read_there.write_all(b"hello").unwrap();
@@ -78,7 +80,6 @@ fn a_change_ends_what_is_open() {
     }
     assert_eq!(s.write(udp, b"late"), Err(Errno::ECONNABORTED));
     assert_eq!(s.write(udp, b"late"), Err(Errno::ENETUNREACH));
-    read_there.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     // It was cut, so the server can hear of an error in place of the end.
     assert!(!matches!(read_there.read(&mut block), Ok(1..)));
 

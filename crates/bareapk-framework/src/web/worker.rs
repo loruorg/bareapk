@@ -61,7 +61,7 @@ fn serve(vm: &Arc<Vm>, name: &str, (queue, more): &(Mutex<Queue>, Condvar)) {
             }
         });
         match next {
-            Some(work) => work(&env),
+            Some(work) => env.round(|| work(&env)),
             None => return,
         }
     }

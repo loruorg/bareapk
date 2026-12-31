@@ -173,6 +173,7 @@ export interface License {
 export type SetupEvent =
   | { event: "waiting" }
   | { event: "download"; done: number; total: number }
+  | { event: "interrupted"; seconds: number }
   | { event: "verify"; done: number; total: number }
   | { event: "unpack"; name: string; done: number; total: number }
   | { event: "prepare" }

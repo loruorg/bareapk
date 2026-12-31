@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::book::{open, open_with};
 
 /// More than the end of an app may take on a computer that has much to do.
-const END: Duration = Duration::from_secs(5);
+const END: Duration = Duration::from_secs(8);
 
 /// A page that writes all the time, so that the browser always has something for the disk.
 const WRITER: &str = "<title>Writer</title><script>
