@@ -357,7 +357,12 @@ impl Windows {
         let state = self.session.device.state();
         fill_insets(env, &state, types, insets)?;
         if !config.is_null() {
-            let current = self.report_config(env, window)?;
+            // A window that goes keeps what it was told last. Its activity hears of changes when it comes back.
+            let known = if visible { None } else { self.with(env, window, |w| w.config.clone()) };
+            let current = match known {
+                Some(known) => known.get(env),
+                None => self.report_config(env, window)?,
+            };
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
             env.call::<()>(config, "setConfiguration", text, (current, current))?;
         }
