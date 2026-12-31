@@ -481,6 +481,7 @@ fn noted() {
         report: Some(Arc::new(report)),
         wait: true,
         young: 0,
+        rounds: 1000,
         bytes: u32::MAX,
         ..Jit::default()
     };
