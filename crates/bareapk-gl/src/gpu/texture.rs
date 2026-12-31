@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
@@ -48,65 +48,147 @@ pub struct View {
     pub view: wgpu::TextureView,
 }
 
+/// What a picture without memory has to get when it is made.
+enum Later {
+    /// The depth and the stencil of the last clear.
+    Waits(f32, u32),
+    Made,
+}
+
 pub struct CardTexture {
     me: Weak<CardTexture>,
     pub gpu: Arc<Gpu>,
     pub description: Description,
-    pub texture: Held<wgpu::Texture>,
+    /// A depth or a stencil has no memory until somebody uses it, because most apps with an interface only clear it.
+    texture: Held<OnceLock<wgpu::Texture>>,
+    later: Mutex<Later>,
     views: Held<Mutex<HashMap<Look, View>>>,
     /// The batch of commands that has used it last.
     pub used: AtomicU64,
 }
 
+/// Memory of the card for a picture.
+fn make(gpu: &Gpu, d: &Description) -> wgpu::Texture {
+    let format = formats::texture(d.format, gpu.card.features);
+    let mut usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
+    usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+    let blocks = matches!(d.format, Format::Compressed(_));
+    let can = |u| gpu.allows(format, u);
+    if (d.target || d.format.has_depth() || !blocks) && can(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+        // Levels are made and pictures are copied by drawing.
+        usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+    }
+    if d.storage && can(wgpu::TextureUsages::STORAGE_BINDING) {
+        usage |= wgpu::TextureUsages::STORAGE_BINDING;
+    }
+    let other = [match d.format {
+        Format::Rgba8 => wgpu::TextureFormat::Rgba8UnormSrgb,
+        _ => wgpu::TextureFormat::Rgba8Unorm,
+    }];
+    let views = matches!(d.format, Format::Rgba8 | Format::Srgba8) && !d.storage;
+    let is_3d = d.kind == Kind::D3;
+    gpu.card.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: d.width, height: d.height, depth_or_array_layers: d.depth },
+        mip_level_count: d.levels,
+        sample_count: d.samples,
+        dimension: if is_3d { wgpu::TextureDimension::D3 } else { wgpu::TextureDimension::D2 },
+        format,
+        usage,
+        view_formats: if views { &other } else { &[] },
+        texture_binding_view_dimension: None,
+    })
+}
+
 /// A size of the card's memory layout: rows start at multiples of this.
 pub const ROW: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
+/// The largest depth or stencil that gets its memory late. An app has to know at once when there is not enough for a larger one.
+const LATE: u64 = 64 << 20;
+
 impl CardTexture {
     pub fn new(gpu: &Arc<Gpu>, d: Description) -> Result<Arc<Self>, OutOfMemory> {
-        let features = gpu.card.features;
-        let format = formats::texture(d.format, features);
-        let mut usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
-        usage |= wgpu::TextureUsages::TEXTURE_BINDING;
-        let blocks = matches!(d.format, Format::Compressed(_));
-        let can = |u| gpu.allows(format, u);
-        if (d.target || d.format.has_depth() || !blocks) && can(wgpu::TextureUsages::RENDER_ATTACHMENT) {
-            // Levels are made and pictures are copied by drawing.
-            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let texels = u64::from(d.width) * u64::from(d.height) * u64::from(d.samples);
+        let is_deep = d.format.has_depth() || d.format.has_stencil();
+        let is_flat = (d.kind, d.depth, d.levels) == (Kind::D2, 1, 1);
+        let waits = is_deep && is_flat && d.target && !d.storage && texels * 5 <= LATE;
+        let texture = OnceLock::new();
+        if !waits {
+            let scope = gpu.card.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let _ = texture.set(make(gpu, &d));
+            if super::start::wait_for(scope.pop()).is_some() {
+                return Err(OutOfMemory);
+            }
         }
-        if d.storage && can(wgpu::TextureUsages::STORAGE_BINDING) {
-            usage |= wgpu::TextureUsages::STORAGE_BINDING;
-        }
-        let other = [match d.format {
-            Format::Rgba8 => wgpu::TextureFormat::Rgba8UnormSrgb,
-            _ => wgpu::TextureFormat::Rgba8Unorm,
-        }];
-        let views = matches!(d.format, Format::Rgba8 | Format::Srgba8) && !d.storage;
-        let is_3d = d.kind == Kind::D3;
-        let descriptor = wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d { width: d.width, height: d.height, depth_or_array_layers: d.depth },
-            mip_level_count: d.levels,
-            sample_count: d.samples,
-            dimension: if is_3d { wgpu::TextureDimension::D3 } else { wgpu::TextureDimension::D2 },
-            format,
-            usage,
-            view_formats: if views { &other } else { &[] },
-            texture_binding_view_dimension: None,
-        };
-        let scope = gpu.card.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let texture = gpu.card.device.create_texture(&descriptor);
-        if super::start::wait_for(scope.pop()).is_some() {
-            return Err(OutOfMemory);
-        }
-        let (views, used) = (Held::default(), AtomicU64::new(0));
-        Ok(Arc::new_cyclic(|me| Self {
+        let later = if waits { Later::Waits(0.0, 0) } else { Later::Made };
+        Ok(Self::with(gpu, d, texture, later))
+    }
+
+    fn with(gpu: &Arc<Gpu>, d: Description, texture: OnceLock<wgpu::Texture>, later: Later) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
             me: me.clone(),
             gpu: gpu.clone(),
             description: d,
             texture: Held::new(texture),
-            views,
-            used,
-        }))
+            later: Mutex::new(later),
+            views: Held::default(),
+            used: AtomicU64::new(0),
+        })
+    }
+
+    /// The picture of the card, which gets its memory now if it has none.
+    pub fn texture(&self) -> &wgpu::Texture {
+        self.texture.get_or_init(|| {
+            let mut later = self.later.lock();
+            let made = make(&self.gpu, &self.description);
+            if let Later::Waits(depth, stencil) = std::mem::replace(&mut *later, Later::Made)
+                && (depth, stencil) != (0.0, 0)
+            {
+                self.start_with(&made, depth, stencil);
+            }
+            made
+        })
+    }
+
+    /// Whether the picture has memory. It never gives it up again.
+    pub fn is_made(&self) -> bool {
+        matches!(*self.later.lock(), Later::Made)
+    }
+
+    /// Notes a clear of a picture without memory. False when it has some, and the card has to clear it.
+    pub fn clear_later(&self, depth: Option<f32>, stencil: Option<u32>) -> bool {
+        let mut later = self.later.lock();
+        let Later::Waits(old_depth, old_stencil) = &mut *later else { return false };
+        *old_depth = depth.unwrap_or(*old_depth);
+        *old_stencil = stencil.unwrap_or(*old_stencil);
+        true
+    }
+
+    /// Clears a new picture. No batch knows it yet, so this comes before the one that is collected now.
+    fn start_with(&self, made: &wgpu::Texture, depth: f32, stencil: u32) {
+        let format = self.description.format;
+        let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+        let descriptor = wgpu::CommandEncoderDescriptor { label: None };
+        let mut encoder = self.gpu.card.device.create_command_encoder(&descriptor);
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: format.has_depth().then_some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(depth),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: format.has_stencil().then_some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(stencil),
+                    store: wgpu::StoreOp::Store,
+                }),
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        self.gpu.card.queue.submit([encoder.finish()]);
     }
 
     /// The next picture of a window, which the system owns.
@@ -123,15 +205,7 @@ impl CardTexture {
             target: true,
             storage: false,
         };
-        let (views, used) = (Held::default(), AtomicU64::new(0));
-        Arc::new_cyclic(|me| Self {
-            me: me.clone(),
-            gpu: gpu.clone(),
-            description,
-            texture: Held::new(texture),
-            views,
-            used,
-        })
+        Self::with(gpu, description, OnceLock::from(texture), Later::Made)
     }
 
     /// The picture as the interface has it.
@@ -178,7 +252,7 @@ impl CardTexture {
                 array_layer_count: look.layers,
                 swizzle,
             };
-            View { number: next_number(), view: self.texture.create_view(&descriptor) }
+            View { number: next_number(), view: self.texture().create_view(&descriptor) }
         };
         views.entry(look).or_insert_with(make).clone()
     }
@@ -213,7 +287,7 @@ impl CardTexture {
     /// The place of a region for a copy.
     pub fn place(&self, r: Region, aspect: wgpu::TextureAspect) -> wgpu::TexelCopyTextureInfo<'_> {
         wgpu::TexelCopyTextureInfo {
-            texture: &self.texture,
+            texture: self.texture(),
             mip_level: r.level,
             origin: wgpu::Origin3d { x: r.at[0], y: r.at[1], z: r.at[2] },
             aspect,

@@ -138,6 +138,11 @@ impl Target {
         all.map(|a| a.layers).max().unwrap_or(1)
     }
 
+    /// The picture with the depth, or with the stencil when there is no depth.
+    pub fn deep(&self) -> Option<&Attachment> {
+        self.depth.as_ref().or(self.stencil.as_ref())
+    }
+
     /// The pictures that are not needed any more when an app gives up these colors, the depth or the stencil. One with
     /// several layers or levels stays, because this is only a part of it.
     pub fn without(&self, colors: u8, depth: bool, stencil: bool) -> impl Iterator<Item = &Attachment> {
