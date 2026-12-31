@@ -27,6 +27,7 @@ mod drawable;
 pub mod engine;
 mod host;
 mod key;
+mod lock;
 pub mod methods;
 mod package;
 mod picture;

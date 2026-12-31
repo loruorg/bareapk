@@ -30,6 +30,10 @@ name = "control"
 required-features = ["test-engine"]
 
 [[test]]
+name = "profile"
+required-features = ["test-engine"]
+
+[[test]]
 name = "window"
 required-features = ["test-engine"]
 
