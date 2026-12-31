@@ -23,6 +23,7 @@ mod pointer;
 mod room;
 mod saved;
 mod show;
+mod title;
 mod view;
 
 use std::any::Any;

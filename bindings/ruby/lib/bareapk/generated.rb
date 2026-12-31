@@ -302,7 +302,7 @@ module BareAPK
 
   # One method for each thing that needs no app.
   module Methods
-    # What an APK file is, without starting it: package, name, version, permissions and icon.
+    # What an APK file is, without starting it: package, name, version, permissions, signers and icon.
     # @param apk [String] Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
     # @param icon_size [Integer] Width and height of the icon in pixels, at most 1024. Without it the answer has no icon.
     # @param splits [Array<String>] Split APKs of the same app.

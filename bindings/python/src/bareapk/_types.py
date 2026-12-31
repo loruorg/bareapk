@@ -170,6 +170,12 @@ class AppPackage(_Record):
     main_activity: Optional[str] = None
     icon: Optional[bytes] = None
     """A PNG file. It is None without ``icon_size``, and when the resources are not enough to draw it."""
+    signers: Sequence[str] = ()
+    """The SHA-256 of each signing certificate. It is empty without a valid signature."""
+    lineage: Sequence[str] = ()
+    """The certificates that the maker used before, oldest first."""
+    signature_error: Optional[str] = None
+    """Why the signature is not valid."""
 
     @classmethod
     def _read(cls, data: Mapping[str, Any]) -> AppPackage:

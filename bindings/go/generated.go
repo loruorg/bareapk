@@ -50,6 +50,8 @@ type StartOptions struct {
 	SystemBars *bool `json:"system_bars,omitempty"`
 	// Time zone such as `Europe/Berlin`.
 	TimeZone string `json:"time_zone,omitempty"`
+	// Title of the window in place of the name of the app. This needs a window.
+	Title string `json:"title,omitempty"`
 	// Width of the screen in pixels.
 	Width *int `json:"width,omitempty"`
 	// Show a window. Without it the app is headless.
@@ -465,7 +467,7 @@ func (app *App) ShowWindow(ctx context.Context, options *ShowWindowOptions) erro
 	return app.act(ctx, "show_window", arguments, options, nil)
 }
 
-// Inspect: What an APK file is, without starting it: package, name, version, permissions and icon.
+// Inspect: What an APK file is, without starting it: package, name, version, permissions, signers and icon.
 func (r *Runtime) Inspect(ctx context.Context, apk string, options *InspectOptions) (AppPackage, error) {
 	arguments := map[string]any{"apk": apk}
 	var result AppPackage

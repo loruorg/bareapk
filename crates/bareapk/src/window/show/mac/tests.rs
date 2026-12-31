@@ -35,7 +35,7 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
 }
 
 impl Wall {
-    /// None on a computer without a graphics device.
+    /// None on a computer without a graphics device that draws layers into memory. Those of virtual computers do not.
     fn new() -> Option<Self> {
         let device = MTLCreateSystemDefaultDevice()?;
         // SAFETY: the format and the sizes are allowed for textures.
@@ -55,11 +55,20 @@ impl Wall {
         let sign = CALayer::new();
         sign.setFrame(rect(0.0, 0.0, 4.0, 4.0));
         root.addSublayer(&sign);
-        Some(Self { root, sign, looks: Cell::new(0), texture, device })
+        let own = Self { root, sign, looks: Cell::new(0), texture, device };
+        match own.try_to_look(&[]) {
+            Ok(_) => Some(own),
+            Err([[0, 0, 0], [0, 0, 0]]) => None,
+            Err(corners) => panic!("the sign is in no corner: {corners:?}"),
+        }
     }
 
-    /// The colour of points, counted from the corner with the sign.
     fn look(&self, points: &[(usize, usize)]) -> Vec<[u8; 3]> {
+        self.try_to_look(points).expect("the sign is in a corner")
+    }
+
+    /// The colour of points, counted from the corner with the sign. The error has the colours of the corners without it.
+    fn try_to_look(&self, points: &[(usize, usize)]) -> Result<Vec<[u8; 3]>, [[u8; 3]; 2]> {
         // Red and blue in turn, so the sign of the last look is no sign for this one.
         let is_red = self.looks.replace(self.looks.get() + 1) % 2 == 1;
         CATransaction::setDisableActions(true);
@@ -93,14 +102,16 @@ impl Wall {
             if let Some(corner) = corners.iter().position(|color| is_sign(*color)) {
                 break corner == 1;
             }
-            assert!(Instant::now() < end, "the sign is in no corner: {corners:?}");
+            if Instant::now() > end {
+                return Err(corners);
+            }
             std::thread::sleep(Duration::from_millis(10));
         };
         // Everything else can come after the sign.
         std::thread::sleep(Duration::from_millis(50));
         renderer.setLayer(None);
         let color = self.colors();
-        points.iter().map(|&(x, y)| color(x, if upside_down { SIDE - 1 - y } else { y })).collect()
+        Ok(points.iter().map(|&(x, y)| color(x, if upside_down { SIDE - 1 - y } else { y })).collect())
     }
 
     /// The colours of the texture as they are now.
@@ -122,6 +133,24 @@ impl Wall {
     }
 }
 
+/// The colours of points in the memory that the window server gets.
+fn stored(layer: &Layer, points: &[(usize, usize)]) -> Vec<[u8; 3]> {
+    let surface = &layer.buffers[layer.turn].as_ref().unwrap().surface;
+    // SAFETY: no pointer for a counter is allowed.
+    assert_eq!(unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) }, 0);
+    let (start, stride) = (surface.base_address().cast::<u8>(), surface.bytes_per_row());
+    let color = |(x, y): &(usize, usize)| {
+        let at = (y - PLACE.top as usize) * stride + (x - PLACE.left as usize) * PIXEL;
+        // SAFETY: the point lies in the picture, and the surface is locked.
+        let [r, g, b, _] = unsafe { start.as_ptr().add(at).cast::<[u8; PIXEL]>().read() };
+        [r, g, b]
+    };
+    let colors = points.iter().map(color).collect();
+    // SAFETY: as for `lock`.
+    unsafe { surface.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    colors
+}
+
 /// A picture with another colour in each quarter.
 fn quarters(colors: [[u8; 3]; 4]) -> Vec<u8> {
     let quarter = |x: u32, y: u32| usize::from(x >= PLACE.width / 2) + 2 * usize::from(y >= PLACE.height / 2);
@@ -136,21 +165,30 @@ fn quarters(colors: [[u8; 3]; 4]) -> Vec<u8> {
 
 #[test]
 fn a_picture_is_upright_and_has_its_colours() {
-    let Some(wall) = Wall::new() else {
-        eprintln!("skipped: this Mac has no graphics device");
-        return;
-    };
-    let mut layer = Layer::inside(&wall.root, 1.0);
+    let wall = Wall::new();
+    if wall.is_none() {
+        eprintln!(
+            "skipped: the graphics device of this Mac draws no layers, so only their memory is checked"
+        );
+    }
+    let root = wall.as_ref().map_or_else(CALayer::new, |wall| wall.root.clone());
+    let mut layer = Layer::inside(&root, 1.0);
     let mut colors = [[200, 100, 50], [10, 220, 30], [240, 240, 20], [90, 90, 90]];
     let points = [(18, 10), (45, 10), (18, 45), (45, 45)];
     let near = |a: &[[u8; 3]], b: &[[u8; 3]]| {
         a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| a.abs_diff(*b) < 6)
     };
+    let check = |layer: &Layer, colors: &[[u8; 3]]| {
+        assert_eq!(stored(layer, &points), colors);
+        if let Some(wall) = &wall {
+            let got = wall.look(&points);
+            assert!(near(&got, colors), "{got:?}");
+        }
+    };
     let stride = PLACE.width as usize * PIXEL;
     let pixels = quarters(colors);
     layer.show(&FrameView::new(PLACE.width, PLACE.height, stride, &pixels), PLACE, (64, 64)).unwrap();
-    let got = wall.look(&points);
-    assert!(near(&got, &colors), "{got:?}");
+    check(&layer, &colors);
 
     // Only the part that is named changes, in both pieces of memory.
     for (quarter, color) in [(3, [250, 0, 0]), (0, [0, 0, 0]), (3, [1, 250, 250])] {
@@ -160,8 +198,7 @@ fn a_picture_is_upright_and_has_its_colours() {
         let pixels = quarters(colors);
         let frame = FrameView { damage, ..FrameView::new(PLACE.width, PLACE.height, stride, &pixels) };
         layer.show(&frame, PLACE, (64, 64)).unwrap();
-        let got = wall.look(&points);
-        assert!(near(&got, &colors), "{got:?}");
+        check(&layer, &colors);
         layer.rest();
     }
 }
