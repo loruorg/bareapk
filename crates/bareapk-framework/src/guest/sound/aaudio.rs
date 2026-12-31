@@ -367,7 +367,7 @@ fn build(g: &Guest, Builder { mut values, callback }: Builder) -> Result<Stream,
         if values.get(Performance) == 12 {
             track.set_limit((2 * burst).max(turn));
         }
-        track.set_threshold(1);
+        track.begin_soon();
         End::Out(track)
     };
     Ok(Stream {
