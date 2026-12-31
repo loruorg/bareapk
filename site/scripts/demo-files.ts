@@ -7,6 +7,7 @@
  * `--later '/image/*.parts/*'` marks files that a browser loads only when the program asks for them.
  * `--app some.apk,LICENSE` puts the license of an app beside it.
  * `--quick` is for tests: it packs in seconds, and the files are larger.
+ * The folder `licenses` beside the platform goes into the list as `papers`, for links on the page.
  * A pack may be published only when its platform folder comes from `cargo xtask web-platform` and each app has its license. Others
  * are for tests, and `demo-upload.ts` refuses them.
  * The files go to `--out`, and the list to `src/demo/parts.json`. The names never repeat with other bytes, so a server may tell
@@ -106,13 +107,25 @@ function startImage(platform: string, folder: string): [string, string][] {
 /** What stands beside the platform folder that is made from sources. */
 const MADE = new Set(["platform", "rest", "licenses"]);
 
+/** The platform folder among the files of the pack. */
+function platformFolder(): string | undefined {
+  const folders = values.file.map((pair) => resolve(pair.slice(pair.indexOf("=") + 1)));
+  return folders.find((path) => existsSync(join(path, "image.json")));
+}
+
+function papers(): [string, string][] {
+  const platform = platformFolder();
+  const folder = platform ? join(dirname(realpathSync(platform)), "licenses") : "";
+  return folder && existsSync(folder) ? filesOf(`licenses=${folder}`) : [];
+}
+
 /**
  * Why this pack must stay on this computer, or nothing. Platform files of others may not be published, so a folder counts as open
  * only when the tool that makes it from sources has said so in it.
  */
 function secret(): string | undefined {
   const folders = values.file.map((pair) => resolve(pair.slice(pair.indexOf("=") + 1)));
-  const platform = folders.find((path) => existsSync(join(path, "image.json")));
+  const platform = platformFolder();
   if (!platform) return "it has no platform folder";
   const { sources, packages } = JSON.parse(readFileSync(join(platform, "image.json"), "utf8")) as Record<
     string,
@@ -125,6 +138,7 @@ function secret(): string | undefined {
   if (other) return `${root} has files of another origin, such as ${other}`;
   const stranger = folders.find((path) => !realpathSync(path).startsWith(root + sep));
   if (stranger) return `${stranger} is not from the folder of the platform`;
+  if (!existsSync(join(root, "licenses/platform.md"))) return `${root} has no page about its licenses`;
   const bare = values.app.find((pair) => !pair.includes(","));
   return bare ? `${bare} has no license beside it` : undefined;
 }
@@ -152,6 +166,7 @@ const list: Parts = {
     const text = license ? { license: put(`${basename(path)}.txt`, readFileSync(license), false).url } : {};
     return { name: basename(path), ...put(path, readFileSync(path), false), ...text };
   }),
+  papers: papers().map(([name, path]) => ({ name, ...put(path, readFileSync(path), false) })),
 };
 rmSync(made, { recursive: true });
 writeFileSync(values.list, `${JSON.stringify(list, null, 2)}\n`);
