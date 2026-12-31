@@ -42,7 +42,7 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
       if (detail === "a newer Android") return `${app} needs a newer Android than the one here.`;
       return `${app} needs ${detail}. BareAPK has that on a computer, but not in a browser.`;
     case "picture":
-      return `This browser shows no picture of the 3D graphics in ${app}, so the window plays a recording.`;
+      return `${app} runs, but this browser shows nothing of its 3D graphics.`;
     case "crash":
       return `${app} stopped with an error (${detail}).`;
   }

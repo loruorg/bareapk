@@ -49,6 +49,8 @@ export function mountDemo(
   stage: Stage,
   engine: Engine,
   own: { url: URL; name: string; size: number },
+  /** Plays the recording of the page's own app, for a browser that cannot show it. */
+  film: () => void,
 ) {
   const { element, peel, still } = stage;
   const parts = find(root, element);
@@ -175,7 +177,9 @@ export function mountDemo(
       if (!(reason instanceof EngineError)) console.error(reason);
       // After a break in the network it goes on where it was. In all other cases the phone stays on the app.
       if (error.kind !== "network") stage.bare(false);
-      return show({ kind: "error", error, app });
+      show({ kind: "error", error, app });
+      if (error.kind === "picture" && !(apk instanceof File)) film();
+      return;
     }
     running = undefined;
     ran = true;
