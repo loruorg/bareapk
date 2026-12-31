@@ -148,7 +148,7 @@ fn dispatch(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
 pub fn name(number: u32) -> &'static str {
     match number {
         2000.. => "one that only x86 has",
-        x86_64::FORK => "fork",
+        x86_64::FORK | x86_64::VFORK => "fork",
         0..=4 => "io_setup and others",
         5..=16 => "xattr",
         51 => "chroot",

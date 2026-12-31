@@ -1,0 +1,134 @@
+# A client for Mastodon servers.
+apk com.keylesspalace.tusky_145.apk
+sha256 8154cabe67374f2e1f477fc4de8a44bbefe3cafdfa1b05495a6a9f762c6efd7d
+
+serve POST https://social.example.org/api/v1/apps application/json
+| {"id":"1","name":"Tusky","website":"","redirect_uri":"oauth2redirect://com.keylesspalace.tusky/","client_id":"client-1","client_secret":"secret-1","vapid_key":""}
+serve https://social.example.org/oauth/authorize text/html
+| <html><head><title>Sign in</title></head><body><h1>Allow Tusky?</h1><p><a href="oauth2redirect://com.keylesspalace.tusky/?code=code-1">Allow</a></p></body></html>
+serve POST https://social.example.org/oauth/token application/json
+| {"access_token":"token-1","token_type":"Bearer","scope":"read write follow push","created_at":1700000000}
+serve https://social.example.org/api/v1/accounts/verify_credentials application/json
+| {"id":"1","username":"rose","acct":"rose","display_name":"Rose Gardener","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Beds and bulbs</p>","url":"https://social.example.org/@rose","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[],"source":{"privacy":"public","sensitive":false,"language":"en","note":"Beds and bulbs","fields":[],"follow_requests_count":0}}
+serve https://social.example.org/api/v2/instance application/json
+| {"uri":"social.example.org","domain":"social.example.org","title":"Garden server","version":"4.2.0","description":"","email":"","urls":{},"stats":{"user_count":2,"status_count":5,"domain_count":1},"languages":["en"],"contact_account":null,"rules":[],"configuration":{"statuses":{"max_characters":500,"max_media_attachments":4,"characters_reserved_per_url":23},"media_attachments":{"supported_mime_types":["image/png"],"image_size_limit":10485760,"video_size_limit":41943040},"polls":{"max_options":4,"max_characters_per_option":50,"min_expiration":300,"max_expiration":2629746},"translation":{"enabled":false},"urls":{},"accounts":{"max_featured_tags":10}},"thumbnail":{"url":""},"registrations":{"enabled":false,"approval_required":false,"message":null},"contact":{"email":"","account":null}}
+serve https://social.example.org/api/v1/instance application/json
+| {"uri":"social.example.org","domain":"social.example.org","title":"Garden server","version":"4.2.0","description":"","email":"","urls":{},"stats":{"user_count":2,"status_count":5,"domain_count":1},"languages":["en"],"contact_account":null,"rules":[],"configuration":{"statuses":{"max_characters":500,"max_media_attachments":4,"characters_reserved_per_url":23},"media_attachments":{"supported_mime_types":["image/png"],"image_size_limit":10485760,"video_size_limit":41943040},"polls":{"max_options":4,"max_characters_per_option":50,"min_expiration":300,"max_expiration":2629746},"translation":{"enabled":false},"urls":{},"accounts":{"max_featured_tags":10}},"thumbnail":null,"registrations":false,"contact":{"email":"","account":null}}
+serve https://social.example.org/api/v1/timelines/home application/json
+| [{"id":"101","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/101","url":"https://social.example.org/@x/101","replies_count":0,"reblogs_count":0,"favourites_count":0,"edited_at":null,"content":"<p>Two hundred bulbs are in the ground</p>","reblog":null,"account":{"id":"2","username":"tulip","acct":"tulip","display_name":"Tulip Grower","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Bulbs</p>","url":"https://social.example.org/@tulip","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}]
+serve https://social.example.org/api/v1/timelines/public application/json
+| [{"id":"101","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/101","url":"https://social.example.org/@x/101","replies_count":0,"reblogs_count":0,"favourites_count":0,"edited_at":null,"content":"<p>Two hundred bulbs are in the ground</p>","reblog":null,"account":{"id":"2","username":"tulip","acct":"tulip","display_name":"Tulip Grower","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Bulbs</p>","url":"https://social.example.org/@tulip","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}]
+serve https://social.example.org/api/v1/notifications application/json
+| [{"id":"9","type":"favourite","created_at":"2026-12-28T09:00:00.000Z","account":{"id":"2","username":"tulip","acct":"tulip","display_name":"Tulip Grower","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Bulbs</p>","url":"https://social.example.org/@tulip","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"status":{"id":"100","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/100","url":"https://social.example.org/@x/100","replies_count":0,"reblogs_count":0,"favourites_count":1,"edited_at":null,"content":"<p>The first frost is over</p>","reblog":null,"account":{"id":"1","username":"rose","acct":"rose","display_name":"Rose Gardener","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Beds and bulbs</p>","url":"https://social.example.org/@rose","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}}]
+serve https://social.example.org/api/v1/custom_emojis application/json
+| []
+serve https://social.example.org/api/v1/lists application/json
+| []
+serve https://social.example.org/api/v1/announcements application/json
+| []
+serve https://social.example.org/api/v1/filters application/json
+| []
+serve https://social.example.org/api/v1/follow_requests application/json
+| []
+serve https://social.example.org/api/v1/conversations application/json
+| []
+serve https://social.example.org/api/v1/trends/tags application/json
+| []
+serve https://social.example.org/api/v1/trends/statuses application/json
+| []
+serve https://social.example.org/api/v1/bookmarks application/json
+| []
+serve https://social.example.org/api/v1/favourites application/json
+| []
+serve https://social.example.org/api/v1/scheduled_statuses application/json
+| []
+serve https://social.example.org/api/v2/filters application/json
+| []
+serve https://social.example.org/api/v1/markers application/json
+| {}
+serve POST https://social.example.org/api/v1/markers application/json
+| {}
+serve POST https://social.example.org/api/v1/statuses/101/favourite application/json
+| {"id":"101","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/101","url":"https://social.example.org/@x/101","replies_count":0,"reblogs_count":0,"favourites_count":1,"edited_at":null,"content":"<p>Two hundred bulbs are in the ground</p>","reblog":null,"account":{"id":"2","username":"tulip","acct":"tulip","display_name":"Tulip Grower","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Bulbs</p>","url":"https://social.example.org/@tulip","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":true,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}
+serve https://social.example.org/api/v1/statuses/101 application/json
+| {"id":"101","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/101","url":"https://social.example.org/@x/101","replies_count":0,"reblogs_count":0,"favourites_count":0,"edited_at":null,"content":"<p>Two hundred bulbs are in the ground</p>","reblog":null,"account":{"id":"2","username":"tulip","acct":"tulip","display_name":"Tulip Grower","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Bulbs</p>","url":"https://social.example.org/@tulip","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}
+serve https://social.example.org/api/v1/statuses/101/context application/json
+| {"ancestors":[],"descendants":[{"id":"103","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":"101","in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/103","url":"https://social.example.org/@x/103","replies_count":0,"reblogs_count":0,"favourites_count":0,"edited_at":null,"content":"<p>How deep</p>","reblog":null,"account":{"id":"1","username":"rose","acct":"rose","display_name":"Rose Gardener","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Beds and bulbs</p>","url":"https://social.example.org/@rose","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}]}
+serve POST https://social.example.org/api/v1/statuses application/json
+| {"id":"102","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/102","url":"https://social.example.org/@x/102","replies_count":0,"reblogs_count":0,"favourites_count":0,"edited_at":null,"content":"<p>Roses need water</p>","reblog":null,"account":{"id":"1","username":"rose","acct":"rose","display_name":"Rose Gardener","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Beds and bulbs</p>","url":"https://social.example.org/@rose","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}
+serve https://social.example.org/api/v1/accounts/1 application/json
+| {"id":"1","username":"rose","acct":"rose","display_name":"Rose Gardener","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Beds and bulbs</p>","url":"https://social.example.org/@rose","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]}
+serve https://social.example.org/api/v1/accounts/1/statuses application/json
+| [{"id":"100","created_at":"2026-12-28T08:00:00.000Z","in_reply_to_id":null,"in_reply_to_account_id":null,"sensitive":false,"spoiler_text":"","visibility":"public","language":"en","uri":"https://social.example.org/s/100","url":"https://social.example.org/@x/100","replies_count":0,"reblogs_count":0,"favourites_count":0,"edited_at":null,"content":"<p>The first frost is over</p>","reblog":null,"account":{"id":"1","username":"rose","acct":"rose","display_name":"Rose Gardener","locked":false,"bot":false,"discoverable":true,"group":false,"created_at":"2022-04-01T00:00:00.000Z","note":"<p>Beds and bulbs</p>","url":"https://social.example.org/@rose","avatar":"https://social.example.org/a.png","avatar_static":"https://social.example.org/a.png","header":"https://social.example.org/h.png","header_static":"https://social.example.org/h.png","followers_count":3,"following_count":2,"statuses_count":5,"last_status_at":"2026-12-28","emojis":[],"fields":[]},"media_attachments":[],"mentions":[],"tags":[],"emojis":[],"card":null,"poll":null,"favourited":false,"reblogged":false,"muted":false,"bookmarked":false,"pinned":false,"filtered":[]}]
+serve https://social.example.org/api/v1/accounts/relationships application/json
+| []
+serve https://social.example.org/api/v1/accounts/1/featured_tags application/json
+| []
+
+# The support library logs that it has not saved shortcuts yet.
+allow java.io.FileNotFoundException
+
+> start
+> type_text {"selector":"class=EditText","text":"social.example.org"}
+> tap text=Login with Tusky
+> wait_for {"selector":"text=Allow","timeout_ms":15000}
+> picture login
+> tap text=Allow
+> wait_for {"selector":"text~=Two hundred bulbs","timeout_ms":15000}
+> picture home
+> tap text~=Two hundred bulbs
+> wait_for text~=How deep
+# The buttons below a post have no text: this is the star.
+> tap_at {"x":540,"y":636}
+> wait_for text=1 Favorite
+> picture thread
+> press_key back
+> tap desc=Notifications
+> wait_for text~=The first frost is over
+> picture notifications
+> tap desc=Home
+
+# A new post.
+> tap desc=Compose
+> type_text {"selector":"id=composeEditField","text":"Roses need water"}
+> tap desc=Post visibility
+> tap text~=Unlisted
+> picture compose
+> tap id=composeTootButton
+> wait_for text=Home
+> wait {"ms":1500}
+> requests
+< Roses need water
+< unlisted
+
+# The profile, and the settings.
+> tap desc=Open drawer
+> wait_for text~=Rose Gardener
+> picture drawer
+> tap text=Preferences
+> wait {"ms":1000}
+> picture preferences
+> tap text=Post text size
+> tap text=Large
+> wait_for text=Large
+> press_key back
+
+# The account stays.
+> stop
+> start
+> wait_for {"selector":"text~=Two hundred bulbs","timeout_ms":15000}
+
+> rotate landscape
+> wait_for text~=Two hundred bulbs
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=Two hundred bulbs
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=Two hundred bulbs
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=Two hundred bulbs
+> picture large

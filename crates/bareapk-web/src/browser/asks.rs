@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::cdp::read;
 use super::certificate;
+use super::events::Held;
 use super::page::{Core, Place};
 use crate::page::*;
 
@@ -157,7 +158,9 @@ impl Core {
                     is_main_frame: message[6].as_bool().unwrap_or_default(),
                     answer,
                 };
-                self.client.message(to, received);
+                if let Some(message) = self.held_back(Held::Message(to, received)) {
+                    self.tell(message);
+                }
             }
             "ask" => self.asked(told.execution_context_id, &message),
             _ => {}

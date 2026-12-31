@@ -4,7 +4,7 @@
 use bareapk_os::abi::*;
 use bareapk_os::{Errno, Result, Stat, StatFs};
 
-use super::x86_64::{DUP2, FORK, PAUSE, POLL, SELECT};
+use super::x86_64::{DUP2, FORK, PAUSE, POLL, SELECT, VFORK};
 use super::{Answer, Args, ok};
 use crate::signal::Handler;
 use crate::thread::Thread;
@@ -25,7 +25,8 @@ fn generic(t: &Thread, number: u32, a: Args) -> Option<(u32, Args)> {
     match number {
         0 => same(128),
         1 => same(93),
-        2 | 190 => same(FORK),
+        2 => same(FORK),
+        190 => same(VFORK),
         3 => same(63),
         4 => same(64),
         5 => at(56, [a[1], a[2], 0]),

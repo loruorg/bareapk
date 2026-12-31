@@ -22,10 +22,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_os::{Actor, Fd, Os, act_as};
+use parking_lot::Mutex;
 
-pub use device::{ActivityState, App, Content, Device, Report, Row, Tests};
+pub use device::{ActivityState, App, Content, Device, Executable, Report, Row, Tests};
 use io::{Input, Io, Output, Stop};
 use run::Env;
+pub use run::is_command;
 
 /// Who runs a command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +78,7 @@ pub struct Streams {
     output: Output,
     error: Output,
     terminal: Option<Size>,
-    stop: Arc<AtomicBool>,
+    stop: Stopper,
 }
 
 impl Streams {
@@ -91,7 +93,7 @@ impl Streams {
             output: Output::new(Box::new(output)),
             error: Output::new(Box::new(error)),
             terminal: None,
-            stop: Arc::default(),
+            stop: Stopper::default(),
         }
     }
 
@@ -102,7 +104,7 @@ impl Streams {
             output: Output::descriptor(os, output),
             error: Output::descriptor(os, error),
             terminal: None,
-            stop: Arc::default(),
+            stop: Stopper::default(),
         }
     }
 
@@ -115,18 +117,61 @@ impl Streams {
 
     /// A handle that ends the command from another thread.
     pub fn stopper(&self) -> Stopper {
-        Stopper(self.stop.clone())
+        self.stop.clone()
     }
 }
 
 /// Ends a running command.
-#[derive(Clone, Debug)]
-pub struct Stopper(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+pub struct Stopper(Arc<Stopping>);
+
+#[derive(Default)]
+struct Stopping {
+    is_stopped: AtomicBool,
+    /// Work for the end, with its numbers.
+    then: Mutex<(u64, Vec<(u64, Hook)>)>,
+}
+
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// Forgets the work of [`Stopper::then`] when it goes away.
+pub struct Hooked {
+    stopper: Stopper,
+    number: u64,
+}
+
+impl Drop for Hooked {
+    fn drop(&mut self) {
+        self.stopper.0.then.lock().1.retain(|(number, _)| *number != self.number);
+    }
+}
 
 impl Stopper {
     /// The command ends before its next step.
     pub fn stop(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.is_stopped.store(true, Ordering::SeqCst);
+        let hooks = std::mem::take(&mut self.0.then.lock().1);
+        hooks.into_iter().for_each(|(_, hook)| hook());
+    }
+
+    /// If somebody has stopped the command.
+    pub fn is_stopped(&self) -> bool {
+        self.0.is_stopped.load(Ordering::SeqCst)
+    }
+
+    /// Does this too when somebody stops the command, at once if that has happened already.
+    #[must_use]
+    pub fn then(&self, hook: impl FnOnce() + Send + 'static) -> Hooked {
+        let mut then = self.0.then.lock();
+        then.0 += 1;
+        let number = then.0;
+        if self.is_stopped() {
+            drop(then);
+            hook();
+        } else {
+            then.1.push((number, Box::new(hook)));
+        }
+        Hooked { stopper: self.clone(), number }
     }
 }
 
@@ -166,9 +211,9 @@ impl Shell {
         act_as(self.user.actor(), || code(env.run_words(arguments)))
     }
 
-    /// If there is a program with a name or path, for callers that must know before they start it.
-    pub fn has(&self, program: &str) -> bool {
-        run::has_program(&self.device.os(), program)
+    /// The path of a program with this name, or this path when there is one.
+    pub fn find(&self, program: &str) -> Option<String> {
+        run::find_program(&self.device.os(), program)
     }
 
     /// Reads commands from the input until it ends or `exit` comes.

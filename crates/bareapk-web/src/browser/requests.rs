@@ -269,7 +269,7 @@ impl Core {
                 return self.load(place, paused.request_id, request, Headers::new(), Source::Page);
             }
             fail(&place, &paused.request_id, LoadError::Aborted);
-            return self.wants_to_leave(url, false, false, true);
+            return self.wants_to_leave(url, false, paused.frame_id == place.target, true);
         }
         let is_document = paused.resource_type == "Document";
         let is_main_frame = is_document && paused.frame_id == place.target;

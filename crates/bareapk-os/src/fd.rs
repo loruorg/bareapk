@@ -26,6 +26,16 @@ struct Slot {
     cloexec: bool,
 }
 
+/// The files that a process begins with.
+pub(crate) struct Slots(Vec<Option<Slot>>);
+
+impl Slots {
+    /// These files, the first with the number 0.
+    pub fn of(files: Vec<Arc<OpenFile>>) -> Slots {
+        Slots(files.into_iter().map(|file| Some(Slot { file, cloexec: false })).collect())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FdTable {
     slots: RwLock<Vec<Option<Slot>>>,
@@ -60,6 +70,23 @@ impl FdTable {
         self.slots.write().get_mut(index)?.take()
     }
 
+    pub fn new(files: Slots) -> FdTable {
+        FdTable { slots: RwLock::new(files.0) }
+    }
+
+    /// The same open files for another process. `all` tells if those with `FD_CLOEXEC` are there too.
+    pub fn copy(&self, all: bool) -> Slots {
+        let slots = self.slots.read();
+        Slots(slots.iter().map(|s| s.clone().filter(|s| all || !s.cloexec)).collect())
+    }
+
+    /// Closes everything.
+    pub fn clear(&self) {
+        // The files close after the lock is gone, because their end can need the table.
+        let old = std::mem::take(&mut *self.slots.write());
+        drop(old);
+    }
+
     pub fn list(&self) -> Vec<(Fd, Arc<OpenFile>)> {
         let slots = self.slots.read();
         slots.iter().enumerate().filter_map(|(i, s)| Some((i as Fd, s.as_ref()?.file.clone()))).collect()
@@ -75,8 +102,8 @@ struct Lock {
     end: i64,
 }
 
-/// Locks between open files of the session, by device and inode. Locks of `F_SETLK` belong to a process. There is one, so
-/// they never collide.
+/// Locks between open files of the session, by device and inode. Locks of `F_SETLK` belong to a process. They always
+/// succeed, because the programs that an app starts almost never share a file with it in this way.
 #[derive(Default)]
 pub(crate) struct LockTable {
     whole: Mutex<HashMap<(u64, u64), Vec<Lock>>>,
