@@ -17,7 +17,7 @@ fn default_in(meta: &[MetaData]) -> Option<&str> {
 }
 
 fn describe(env: &Env, session: &Session, activity: &Component) -> Result<Ref, Thrown> {
-    let info = info::component(env, session, activity, info::get::META_DATA)?;
+    let info = info::component(env, &session.app, activity, info::get::META_DATA)?;
     let types = "(Landroid/content/Context;Landroid/content/pm/ActivityInfo;I)Landroid/app/SearchableInfo;";
     let args = (bound::application(env)?, info, 0);
     env.call_static("android/app/SearchableInfo", "getActivityMetaData", types, args)

@@ -1,6 +1,6 @@
 //! Tracing and other tools for developers, which are off.
 
-use bareapk_vm::{Env, Ref, Registry};
+use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 fn no_tags(_: &Env) -> i64 {
     0
@@ -38,6 +38,28 @@ fn pss_of(env: &Env, _pid: i32, _uss_swap: Ref, _memtrack: Ref) -> i64 {
     pss(env)
 }
 
+/// Fills a `Debug.MemoryInfo` in KB: the objects of Java, and everything else as machine code has it. What the program shares
+/// with others is not known on every system, so all of it counts as the app's own.
+fn memory_info(env: &Env, out: Ref) -> Result<(), Thrown> {
+    let all = env.vm().os().memory_use().resident;
+    let java = (env.vm().java_heap_bytes() as u64).min(all);
+    for (part, bytes) in [("dalvik", java), ("native", all - java)] {
+        for kind in ["Pss", "PrivateDirty", "Rss"] {
+            env.set_field(out, &format!("{part}{kind}"), (bytes >> 10) as i32)?;
+        }
+    }
+    Ok(())
+}
+
+/// False for the process of somebody else, about which an app learns nothing.
+pub(crate) fn memory_info_of(env: &Env, pid: i32, out: Ref) -> Result<bool, Thrown> {
+    let is_own = pid == env.vm().os().getpid();
+    if is_own {
+        memory_info(env, out)?;
+    }
+    Ok(is_own)
+}
+
 fn count(_: &Env) -> i32 {
     0
 }
@@ -60,6 +82,8 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getNativeHeapSize", "()J", native_heap)
         .method("getNativeHeapAllocatedSize", "()J", native_heap)
         .method("getNativeHeapFreeSize", "()J", free_native_heap)
+        .method("getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V", memory_info)
+        .method("getMemoryInfo", "(ILandroid/os/Debug$MemoryInfo;)Z", memory_info_of)
         .method("getPss", "()J", pss)
         .method("getPss", "(I[J[J)J", pss_of)
         .method("getBinderLocalObjectCount", "()I", count)

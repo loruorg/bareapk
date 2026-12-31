@@ -1,6 +1,7 @@
 //! Fonts, `Paint`, measured text and line breaks, over the text part of `bareapk-gfx`.
 
 mod breaks;
+mod characters;
 mod fonts;
 mod measure;
 mod metrics;
@@ -20,7 +21,7 @@ use parking_lot::{Mutex, RwLock};
 pub(crate) use breaks::MeasuredPeer;
 pub(crate) use fonts::FontPeer;
 pub(crate) use paint::PaintPeer;
-pub(crate) use typeface::TypefacePeer;
+pub(crate) use typeface::{TypefacePeer, system_map};
 
 /// Where the platform keeps its fonts, as an app names it.
 const FONTS: &str = "/system/fonts/";
@@ -31,7 +32,8 @@ pub(crate) struct Shared {
     image: PathBuf,
     /// `Typeface.DEFAULT`, once the platform has set it.
     default: RwLock<Option<Arc<Typeface>>>,
-    system: OnceLock<Option<Arc<Typeface>>>,
+    /// The typefaces that the platform lists.
+    fonts: OnceLock<Option<Arc<SystemFonts>>>,
     rules: OnceLock<Arc<BreakRules>>,
     host: OnceLock<Arc<HostFonts>>,
     /// Lists that paints got, by their numbers.
@@ -39,10 +41,19 @@ pub(crate) struct Shared {
 }
 
 pub(crate) fn shared(env: &Env) -> Arc<Shared> {
-    env.vm().extension_or(|| Shared {
-        image: env.vm().image().to_owned(),
+    of(env.vm())
+}
+
+/// Reads the list of fonts before the platform asks for it. Any thread can do that.
+pub(crate) fn prepare(vm: &Vm) {
+    of(vm).all_fonts();
+}
+
+fn of(vm: &Vm) -> Arc<Shared> {
+    vm.extension_or(|| Shared {
+        image: vm.image().to_owned(),
         default: RwLock::default(),
-        system: OnceLock::new(),
+        fonts: OnceLock::new(),
         rules: OnceLock::new(),
         host: OnceLock::new(),
         locales: Mutex::default(),
@@ -62,12 +73,13 @@ impl Shared {
         if let Some(set) = self.default.read().clone() {
             return Some(set);
         }
-        self.system.get_or_init(|| Some(Arc::new(self.all_fonts()?.default_typeface().clone()))).clone()
+        Some(Arc::new(self.all_fonts()?.default_typeface().clone()))
     }
 
-    /// The fonts that the platform lists. Reads the list again each time.
-    fn all_fonts(&self) -> Option<SystemFonts> {
-        SystemFonts::open(&self.image, Some(self.host_fonts())).ok()
+    /// The fonts that the platform lists. The first call reads the list, and opens none of the fonts.
+    fn all_fonts(&self) -> Option<Arc<SystemFonts>> {
+        let read = || SystemFonts::open(&self.image, Some(self.host_fonts())).ok().map(Arc::new);
+        self.fonts.get_or_init(read).clone()
     }
 
     fn rules(&self) -> &BreakRules {
@@ -80,7 +92,7 @@ impl Shared {
 
     /// Fonts and rules for line ends, for pages that are drawn here. None when the platform has no fonts.
     pub fn for_pages(&self) -> Option<bareapk_web::small::Platform> {
-        let fonts = Arc::new(self.all_fonts()?);
+        let fonts = self.all_fonts()?;
         Some(bareapk_web::small::Platform { fonts, rules: self.shared_rules().clone() })
     }
 
@@ -132,6 +144,7 @@ fn out_of_bounds(env: &Env) -> Thrown {
 
 pub(super) fn register(reg: &mut Registry) {
     breaks::register(reg);
+    characters::register(reg);
     fonts::register(reg);
     measure::register(reg);
     metrics::register(reg);

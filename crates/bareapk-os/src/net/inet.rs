@@ -22,6 +22,10 @@ use crate::errno::{Errno, Result};
 use crate::file::{FileObject, Io, Stat, anon_stat};
 use crate::wait::{Attempt, WaitQueue};
 
+/// The ports for those who take any: the first one, and how many there are.
+const FIRST_FREE: u16 = 32_768;
+const FREE: u16 = 28_232;
+
 struct Bound {
     at: SocketAddr,
     /// Bound to `::` without IPv4.
@@ -75,8 +79,8 @@ impl Ports {
             })
         };
         if new.at.port() == 0 {
-            let found = (0..28_232).any(|_| {
-                let port = 32_768 + self.next.fetch_add(1, Ordering::Relaxed) % 28_232;
+            let found = (0..FREE).any(|_| {
+                let port = FIRST_FREE + self.next.fetch_add(1, Ordering::Relaxed) % FREE;
                 new.at.set_port(port);
                 free(&new)
             });

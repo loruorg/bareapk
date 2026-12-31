@@ -1,12 +1,14 @@
 //! Descriptions of the app as Java objects: `PackageInfo`, `ApplicationInfo`, `ActivityInfo` and the others.
 
-use bareapk_apk::manifest::{Attributes, Component, ComponentKind, Match, MetaData, Pattern, attr};
+use bareapk_apk::manifest::{
+    Attributes, Component, ComponentKind, Instrumentation, Manifest, Match, MetaData, Pattern, attr,
+};
 use bareapk_apk::res::kind;
 use bareapk_vm::{Env, Ref, Thrown};
 
+use crate::app::InstalledApp;
 use crate::image::Library;
 use crate::java;
-use crate::session::Session;
 
 /// Flags of `PackageManager.get*Info`.
 pub(crate) mod get {
@@ -14,6 +16,7 @@ pub(crate) mod get {
     pub const RECEIVERS: i64 = 0x2;
     pub const SERVICES: i64 = 0x4;
     pub const PROVIDERS: i64 = 0x8;
+    pub const INSTRUMENTATION: i64 = 0x10;
     pub const RESOLVED_FILTER: i64 = 0x40;
     pub const META_DATA: i64 = 0x80;
     pub const GIDS: i64 = 0x100;
@@ -125,8 +128,7 @@ pub(crate) fn bundle(env: &Env, meta: &[MetaData]) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
-pub(crate) fn application(env: &Env, session: &Session, flags: i64) -> Result<Ref, Thrown> {
-    let app = &session.app;
+pub(crate) fn application(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, Thrown> {
     let (m, a) = (&app.manifest, &app.manifest.application.attributes);
     let out = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
     let class = m.application.name.as_deref();
@@ -151,8 +153,8 @@ pub(crate) fn application(env: &Env, session: &Session, flags: i64) -> Result<Re
     int("dataExtractionRulesRes", a.resource(attr::DATA_EXTRACTION_RULES) as i32)?;
     int("uiOptions", a.int(attr::UI_OPTIONS).unwrap_or(0))?;
     int("category", a.int(attr::APP_CATEGORY).unwrap_or(-1))?;
-    int("flags", application_flags(session))?;
-    int("privateFlags", application_private_flags(session))?;
+    int("flags", application_flags(m))?;
+    int("privateFlags", application_private_flags(m))?;
     int("uid", env.vm().os().getuid() as i32)?;
     int("targetSdkVersion", m.target_sdk)?;
     int("minSdkVersion", m.min_sdk)?;
@@ -224,9 +226,8 @@ fn library_infos(env: &Env, wanted: &[&Library], all: &[Library], depth: usize) 
     })
 }
 
-fn application_flags(session: &Session) -> i32 {
+fn application_flags(m: &Manifest) -> i32 {
     use app_flag as f;
-    let m = &session.app.manifest;
     let (a, screens) = (&m.application.attributes, &m.screens);
     let newer = |sdk| m.target_sdk >= sdk;
     let game = a.bool(attr::IS_GAME).unwrap_or(false) || a.int(attr::APP_CATEGORY) == Some(GAME_CATEGORY);
@@ -266,9 +267,8 @@ fn application_flags(session: &Session) -> i32 {
         )
 }
 
-fn application_private_flags(session: &Session) -> i32 {
+fn application_private_flags(m: &Manifest) -> i32 {
     use private_flag as f;
-    let m = &session.app.manifest;
     let a = &m.application.attributes;
     let resizeable = match a.bool(attr::RESIZEABLE_ACTIVITY) {
         Some(true) => f::RESIZEABLE,
@@ -312,8 +312,8 @@ pub(crate) fn name_of(env: &Env, info: Ref) -> Result<Ref, Thrown> {
 }
 
 /// `ActivityInfo` for activities and receivers, `ServiceInfo` or `ProviderInfo`.
-pub(crate) fn component(env: &Env, session: &Session, c: &Component, flags: i64) -> Result<Ref, Thrown> {
-    let m = &session.app.manifest;
+pub(crate) fn component(env: &Env, app: &InstalledApp, c: &Component, flags: i64) -> Result<Ref, Thrown> {
+    let m = &app.manifest;
     let class = match c.kind {
         ComponentKind::Activity | ComponentKind::Receiver => "android/content/pm/ActivityInfo",
         ComponentKind::Service => "android/content/pm/ServiceInfo",
@@ -322,23 +322,22 @@ pub(crate) fn component(env: &Env, session: &Session, c: &Component, flags: i64)
     let out = env.new_object(class, "()V", ())?;
     let a = &c.attributes;
     item(env, out, &c.name, &m.package, a, &c.meta_data, flags)?;
-    env.set_field(out, "applicationInfo", application(env, session, flags)?)?;
+    env.set_field(out, "applicationInfo", application(env, app, flags)?)?;
     java::set_text(env, out, "processName", Some(&c.process))?;
     java::set_text(env, out, "splitName", c.split.as_deref())?;
-    env.set_field(out, "enabled", session.app.is_enabled(c))?;
+    env.set_field(out, "enabled", app.is_enabled(c))?;
     env.set_field(out, "exported", c.exported)?;
     env.set_field(out, "descriptionRes", a.resource(attr::DESCRIPTION) as i32)?;
     env.set_field(out, "directBootAware", a.bool(attr::DIRECT_BOOT_AWARE).unwrap_or(false))?;
     match c.kind {
-        ComponentKind::Activity | ComponentKind::Receiver => activity(env, session, c, out)?,
+        ComponentKind::Activity | ComponentKind::Receiver => activity(env, m, c, out)?,
         ComponentKind::Service => service(env, c, out)?,
         ComponentKind::Provider => provider(env, c, out, flags)?,
     }
     Ok(out)
 }
 
-fn activity(env: &Env, session: &Session, c: &Component, out: Ref) -> Result<(), Thrown> {
-    let m = &session.app.manifest;
+fn activity(env: &Env, m: &Manifest, c: &Component, out: Ref) -> Result<(), Thrown> {
     let (a, app) = (&c.attributes, &m.application.attributes);
     let int = |field: &str, value: i32| env.set_field(out, field, value);
     java::set_text(env, out, "permission", c.permission.as_deref())?;
@@ -480,15 +479,14 @@ fn provider(env: &Env, c: &Component, out: Ref, flags: i64) -> Result<(), Thrown
     Ok(())
 }
 
-pub(crate) fn package(env: &Env, session: &Session, flags: i64) -> Result<Ref, Thrown> {
-    let app = &session.app;
+pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, Thrown> {
     let m = &app.manifest;
     let out = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
     java::set_text(env, out, "packageName", Some(&m.package))?;
     java::set_text(env, out, "versionName", m.version_name.as_deref())?;
     env.set_field(out, "versionCode", m.version_code as i32)?;
     env.set_field(out, "versionCodeMajor", (m.version_code >> 32) as i32)?;
-    env.set_field(out, "applicationInfo", application(env, session, flags)?)?;
+    env.set_field(out, "applicationInfo", application(env, app, flags)?)?;
     env.set_field(out, "firstInstallTime", app.installed_at)?;
     env.set_field(out, "lastUpdateTime", app.installed_at)?;
     env.set_field(out, "installLocation", m.attributes.int(attr::INSTALL_LOCATION).unwrap_or(-1))?;
@@ -505,15 +503,15 @@ pub(crate) fn package(env: &Env, session: &Session, flags: i64) -> Result<Ref, T
         (get::SERVICES, "services", "android/content/pm/ServiceInfo", &m.services),
         (get::PROVIDERS, "providers", "android/content/pm/ProviderInfo", &m.providers),
     ] {
-        let shown: Vec<_> =
-            list.iter().filter(|c| session.app.is_enabled(c) || flags & get::DISABLED != 0).collect();
+        let shown: Vec<_> = list.iter().filter(|c| app.is_enabled(c) || flags & get::DISABLED != 0).collect();
         if flags & flag != 0 && !shown.is_empty() {
-            env.set_field(
-                out,
-                field,
-                java::array(env, class, shown, |c| component(env, session, c, flags))?,
-            )?;
+            env.set_field(out, field, java::array(env, class, shown, |c| component(env, app, c, flags))?)?;
         }
+    }
+    if flags & get::INSTRUMENTATION != 0 && !m.instrumentation.is_empty() {
+        let class = "android/content/pm/InstrumentationInfo";
+        let list = java::array(env, class, &m.instrumentation, |i| tests(env, app, i, flags))?;
+        env.set_field(out, "instrumentation", list)?;
     }
     if flags & get::PERMISSIONS != 0 {
         let names: Vec<&str> = m.permissions.iter().map(|p| p.name.as_str()).collect();
@@ -542,13 +540,41 @@ pub(crate) fn package(env: &Env, session: &Session, flags: i64) -> Result<Ref, T
         env.set_field(out, "reqFeatures", list)?;
     }
     if flags & (get::SIGNATURES | get::SIGNING_CERTIFICATES) != 0 {
-        signing(env, session, out, flags)?;
+        signing(env, app, out, flags)?;
     }
     Ok(out)
 }
 
-fn signing(env: &Env, session: &Session, out: Ref, flags: i64) -> Result<(), Thrown> {
-    let Some(signature) = &session.app.signature else { return Ok(()) };
+/// `InstrumentationInfo`.
+pub(crate) fn tests(env: &Env, app: &InstalledApp, own: &Instrumentation, flags: i64) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/pm/InstrumentationInfo", "()V", ())?;
+    let a = &own.attributes;
+    item(env, out, &own.name, app.package(), a, &own.meta_data, flags)?;
+    java::set_text(env, out, "targetPackage", Some(&own.target_package))?;
+    java::set_text(env, out, "targetProcesses", a.name(attr::TARGET_PROCESSES))?;
+    env.set_field(out, "handleProfiling", a.bool(attr::HANDLE_PROFILING).unwrap_or(false))?;
+    env.set_field(out, "functionalTest", a.bool(attr::FUNCTIONAL_TEST).unwrap_or(false))?;
+    // The platform starts tests with these places, which it copies from the package.
+    let package = application(env, app, 0)?;
+    for field in [
+        "sourceDir",
+        "publicSourceDir",
+        "dataDir",
+        "deviceProtectedDataDir",
+        "credentialProtectedDataDir",
+        "primaryCpuAbi",
+        "nativeLibraryDir",
+        "splitNames",
+        "splitSourceDirs",
+        "splitPublicSourceDirs",
+    ] {
+        java::set_known(env, out, field, env.field::<Ref>(package, field)?)?;
+    }
+    Ok(out)
+}
+
+fn signing(env: &Env, app: &InstalledApp, out: Ref, flags: i64) -> Result<(), Thrown> {
+    let Some(signature) = &app.signature else { return Ok(()) };
     let make = |der: &bareapk_apk::Bytes| {
         let bytes: Vec<i8> = der.iter().map(|b| *b as i8).collect();
         env.new_object("android/content/pm/Signature", "([B)V", (env.new_array_from(&bytes)?,))

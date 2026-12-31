@@ -32,6 +32,8 @@ type StartOptions struct {
 	Proxy string `json:"proxy,omitempty"`
 	// Folder of this computer that the app sees as `/sdcard/Computer`.
 	SharedFolder string `json:"shared_folder,omitempty"`
+	// ID of a shortcut to open instead of the main activity.
+	Shortcut string `json:"shortcut,omitempty"`
 	// Draw OpenGL on the processor, also when the computer has a graphics card.
 	SoftwareGraphics *bool `json:"software_graphics,omitempty"`
 	// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
@@ -144,6 +146,12 @@ type TapNotificationOptions struct {
 type DismissNotificationOptions struct {
 	// Its tag, when it has one.
 	Tag string `json:"tag,omitempty"`
+}
+
+// AnswerInstallOptions are the optional arguments of [App.AnswerInstall].
+type AnswerInstallOptions struct {
+	// Why the other app is not installed. Without it, it is.
+	Error string `json:"error,omitempty"`
 }
 
 // LogsOptions are the optional arguments of [App.Logs].
@@ -353,6 +361,26 @@ func (app *App) TapNotification(ctx context.Context, id int, options *TapNotific
 func (app *App) DismissNotification(ctx context.Context, id int, options *DismissNotificationOptions) error {
 	arguments := map[string]any{"id": id}
 	return app.act(ctx, "dismiss_notification", arguments, options, nil)
+}
+
+// Shortcuts: What the app offers to open from outside, as a phone shows it when a person presses the icon of the app.
+func (app *App) Shortcuts(ctx context.Context) ([]Shortcut, error) {
+	arguments := map[string]any{}
+	var result []Shortcut
+	err := app.act(ctx, "shortcuts", arguments, nil, &result)
+	return result, err
+}
+
+// OpenShortcut: Opens a shortcut of the app. `shortcuts` lists them.
+func (app *App) OpenShortcut(ctx context.Context, id string) error {
+	arguments := map[string]any{"id": id}
+	return app.act(ctx, "open_shortcut", arguments, nil, nil)
+}
+
+// AnswerInstall: Tells the app how the installation of another app has ended, after the event `install_app`.
+func (app *App) AnswerInstall(ctx context.Context, number int, options *AnswerInstallOptions) error {
+	arguments := map[string]any{"number": number}
+	return app.act(ctx, "answer_install", arguments, options, nil)
 }
 
 // Logs: Last lines of the app's log, oldest first.

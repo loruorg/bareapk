@@ -1,6 +1,7 @@
 package com.bareapk.parts;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -23,11 +24,13 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.Process;
 import android.os.SystemClock;
 import android.webkit.MimeTypeMap;
 import java.nio.charset.Charset;
@@ -143,6 +146,10 @@ public final class Steps extends Activity {
         Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         Say.it("battery " + battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) + " of "
                 + battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1));
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        Debug.MemoryInfo memory = manager.getProcessMemoryInfo(new int[] {Process.myPid()})[0];
+        Say.it("memory " + (memory.dalvikPss > 0) + " " + (memory.getTotalPss() > memory.dalvikPss) + " "
+                + (memory.getTotalPss() < 1 << 20));
         IntentFilter filter = new IntentFilter(PING);
         filter.setPriority(9);
         registerReceiver(pings, filter, RECEIVER_NOT_EXPORTED);

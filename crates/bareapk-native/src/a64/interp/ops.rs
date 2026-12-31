@@ -4,7 +4,7 @@
 //!
 //! Instructions without a function of their own go through [`execute`]. The last operation of a row returns.
 
-use super::super::cpu::{C, Cpu, FPSR_IXC, Stop, condition};
+use super::super::cpu::{C, Cpu, Stop, condition};
 use super::super::inst::*;
 use super::integer::add_with_carry;
 use super::memory::{read_at, write_at};
@@ -148,6 +148,89 @@ fn multiply_long<const SIGNED: bool>(c: &mut Cpu, o: &Op) -> End {
     next(c, o)
 }
 
+const ADD: u8 = 0;
+const SUB: u8 = 1;
+const AND: u8 = 2;
+const OR: u8 = 3;
+const XOR: u8 = 4;
+
+/// The second operand is shifted by `d` bits in the way that `n` says, and `v` turns its bits or nothing.
+fn with_shifted<const W: bool, const OP: u8>(c: &mut Cpu, o: &Op) -> End {
+    let (x, y, by) = (get(c, o.b), get(c, o.c), o.d as u32);
+    let y = match (o.n, W) {
+        (0, _) => y << by,
+        (1, true) => y >> by,
+        (1, false) => (y as u32 >> by) as u64,
+        (2, true) => (y as i64 >> by) as u64,
+        (2, false) => (y as i32 >> by) as u64,
+        (_, true) => y.rotate_right(by),
+        (_, false) => (y as u32).rotate_right(by) as u64,
+    } ^ o.v;
+    let r = match OP {
+        ADD => x.wrapping_add(y),
+        SUB => x.wrapping_sub(y),
+        AND => x & y,
+        OR => x | y,
+        _ => x ^ y,
+    };
+    put::<W>(c, o.a, r);
+    next(c, o)
+}
+
+/// Bits in reverse order, bytes in reverse order, and zeros at the upper end.
+const BITS: u8 = 0;
+const BYTES: u8 = 1;
+const ZEROS_ABOVE: u8 = 2;
+
+fn turn<const W: bool, const HOW: u8>(c: &mut Cpu, o: &Op) -> End {
+    let v = get(c, o.b);
+    let r = match (HOW, W) {
+        (BITS, true) => v.reverse_bits(),
+        (BITS, false) => (v as u32).reverse_bits() as u64,
+        (BYTES, true) => v.swap_bytes(),
+        (BYTES, false) => (v as u32).swap_bytes() as u64,
+        (_, true) => v.leading_zeros() as u64,
+        (_, false) => (v as u32).leading_zeros() as u64,
+    };
+    set(c, o.a, r);
+    next(c, o)
+}
+
+/// Bits from the middle of two registers.
+fn extract<const W: bool>(c: &mut Cpu, o: &Op) -> End {
+    let (high, low) = (get(c, o.b), get(c, o.c));
+    let r = if W {
+        ((high as u128) << 64 | low as u128) >> o.d
+    } else {
+        (((high as u32 as u64) << 32 | low as u32 as u64) >> o.d) as u32 as u128
+    };
+    set(c, o.a, r as u64);
+    next(c, o)
+}
+
+fn divide<const W: bool, const SIGNED: bool>(c: &mut Cpu, o: &Op) -> End {
+    let (x, y) = (get(c, o.b), get(c, o.c));
+    let r = match (W, SIGNED) {
+        (true, false) => x.checked_div(y).unwrap_or(0),
+        (false, false) => (x as u32).checked_div(y as u32).unwrap_or(0) as u64,
+        (true, true) if y != 0 => (x as i64).wrapping_div(y as i64) as u64,
+        (false, true) if y as u32 != 0 => (x as i32).wrapping_div(y as i32) as u32 as u64,
+        _ => 0,
+    };
+    set(c, o.a, r);
+    next(c, o)
+}
+
+fn multiply_high<const SIGNED: bool>(c: &mut Cpu, o: &Op) -> End {
+    let (x, y) = (get(c, o.b), get(c, o.c));
+    let r = match SIGNED {
+        true => (x as i64 as i128 * y as i64 as i128) as u128,
+        false => x as u128 * y as u128,
+    };
+    set(c, o.a, (r >> 64) as u64);
+    next(c, o)
+}
+
 /// A condition as one bit for each value of the flags.
 fn table_of(cond: u8) -> u32 {
     (0..16).filter(|f| condition(f << 28, cond)).fold(0, |t, f| t | 1 << f)
@@ -165,6 +248,17 @@ fn sum_flags<const W: bool, const SUB: bool, const IMM: bool>(c: &mut Cpu, o: &O
     let (r, f) = add_with_carry(W, get(c, o.b), if SUB { !b } else { b }, SUB);
     c.nzcv = f;
     set(c, o.a, r);
+    next(c, o)
+}
+
+/// Compares when a condition is true, and takes the flags from `v` otherwise. `c` is a register or a small constant.
+fn compare_if<const W: bool, const SUB: bool, const IMM: bool>(c: &mut Cpu, o: &Op) -> End {
+    c.nzcv = if holds(c, o) {
+        let b = if IMM { o.c as u64 } else { get(c, o.c) };
+        add_with_carry(W, get(c, o.b), if SUB { !b } else { b }, SUB).1
+    } else {
+        o.v as u32
+    };
     next(c, o)
 }
 
@@ -329,66 +423,12 @@ const STAYS: u32 = 0;
 const BEFORE: u32 = 1;
 const AFTER: u32 = 2;
 
-fn load_vector<const SIZE: u8>(c: &mut Cpu, o: &Op) -> End {
-    c.pc = o.pc;
-    let at = get(c, o.b).wrapping_add(o.v);
-    c.v[(o.a & 31) as usize] = match SIZE {
-        // SAFETY: a fault goes to the guest.
-        4 => unsafe { read_at::<u128>(at) },
-        _ => load_value::<SIZE, ZEROS>(at) as u128,
-    };
-    next(c, o)
-}
-
-fn store_vector<const SIZE: u8>(c: &mut Cpu, o: &Op) -> End {
-    c.pc = o.pc;
-    let (at, v) = (get(c, o.b).wrapping_add(o.v), c.v[(o.a & 31) as usize]);
-    match SIZE {
-        // SAFETY: as above.
-        4 => unsafe { write_at(at, v) },
-        _ => store_value::<SIZE>(at, v as u64),
+fn change(index: Index) -> u32 {
+    match index {
+        Index::Offset => STAYS,
+        Index::Pre => BEFORE,
+        Index::Post => AFTER,
     }
-    next(c, o)
-}
-
-// Numbers with a point, when no rule but the usual ones applies. Everything else, and every result that is no number, goes the
-// long way.
-
-/// Bits of the control register that change how these compute.
-const SPECIAL: u32 = super::super::cpu::FPCR_MASK;
-
-macro_rules! floats {
-    ($($name:ident, $float:ty, $int:ty, |$x:ident, $y:ident| $value:expr, |$r:ident| $rest:expr;)*) => {$(
-        fn $name(c: &mut Cpu, o: &Op) -> End {
-            let of = |r: u8| <$float>::from_bits(c.v[(r & 31) as usize] as $int);
-            let ($x, $y) = (of(o.b), of(o.c));
-            let $r: $float = $value;
-            if c.fpcr & SPECIAL != 0 || !$r.is_normal() {
-                return other(c, o);
-            }
-            // The note that a result is not exact stays until the program clears it.
-            if c.fpsr & FPSR_IXC == 0 && $rest != 0.0 {
-                c.fpsr |= FPSR_IXC;
-            }
-            c.v[(o.a & 31) as usize] = $r.to_bits() as u128;
-            next(c, o)
-        }
-    )*};
-}
-
-floats! {
-    add_double, f64, u64, |x, y| x + y, |r| lost(x, y, r);
-    sub_double, f64, u64, |x, y| x - y, |r| lost(x, -y, r);
-    mul_double, f64, u64, |x, y| x * y, |r| x.mul_add(y, -r);
-    add_float, f32, u32, |x, y| x + y, |r| lost(x as f64, y as f64, r as f64);
-    sub_float, f32, u32, |x, y| x - y, |r| lost(x as f64, -y as f64, r as f64);
-    mul_float, f32, u32, |x, y| x * y, |r| x as f64 * y as f64 - r as f64;
-}
-
-/// What the rounded sum `r` of two numbers lacks.
-fn lost(x: f64, y: f64, r: f64) -> f64 {
-    let part = r - x;
-    (x - (r - part)) + (y - part)
 }
 
 // Jumps, which end a row or go on in it.
@@ -540,6 +580,9 @@ macro_rules! by_size {
     };
 }
 
+// Behind the macros, which it uses.
+mod floats;
+
 impl Builder {
     pub fn len(&self) -> usize {
         self.ops.len()
@@ -620,9 +663,22 @@ impl Builder {
     pub fn inst(&mut self, pc: u64, i: &Inst) {
         let op = match self.quick(pc, i) {
             Some(op) => op,
-            None => self.other(i),
+            None => floats::quick(self, i).unwrap_or_else(|| self.other(i)),
         };
         self.put(pc, op);
+    }
+
+    /// An operation on bits whose second operand is shifted, or turned around.
+    fn logic_shifted(&self, i: &Inst) -> Option<Op> {
+        let Inst::LogicReg { sf, op, invert, rd, rn, rm, shift, amount } = *i else { return None };
+        let run = match op {
+            Logic::And => wide!(sf, with_shifted, AND),
+            Logic::Orr => wide!(sf, with_shifted, OR),
+            Logic::Eor => wide!(sf, with_shifted, XOR),
+            Logic::Ands => return None,
+        };
+        let v = if invert { u64::MAX } else { 0 };
+        Some(Op { run, a: to(rd), b: from(rn), c: from(rm), d: amount, n: shift as u32, v, ..NOTHING })
     }
 
     /// The operation for an instruction with a function of its own.
@@ -654,6 +710,10 @@ impl Builder {
                     (_, false, _) => wide!(sf, add_shifted),
                 };
                 Op { run, a: to(rd), b: from(rn), c: from(rm), d: amount, ..NOTHING }
+            }
+            Inst::AddReg { sf, sub, flags: false, rd, rn, rm, shift, amount } => {
+                let run = if sub { wide!(sf, with_shifted, SUB) } else { wide!(sf, with_shifted, ADD) };
+                Op { run, a: to(rd), b: from(rn), c: from(rm), d: amount, n: shift as u32, ..NOTHING }
             }
             Inst::AddExt { sf, sub: false, flags: false, rd, rn, rm, ext, amount } => {
                 let run = match ext {
@@ -689,9 +749,35 @@ impl Builder {
                     (Logic::And, true, 0) => wide!(sf, and_not),
                     (Logic::Eor, false, 0) => wide!(sf, xor),
                     (Logic::Ands, false, 0) => wide!(sf, and_flags, false),
-                    _ => return None,
+                    _ => return self.logic_shifted(i),
                 };
                 Op { run, a: to(rd), b: from(rn), c: from(rm), d: amount, ..NOTHING }
+            }
+            Inst::LogicReg { .. } => return self.logic_shifted(i),
+            Inst::Extract { sf, rd, rn, rm, lsb } => {
+                Op { run: wide!(sf, extract), a: to(rd), b: from(rn), c: from(rm), d: lsb, ..NOTHING }
+            }
+            Inst::CondCompare { sf, sub, imm, rn, rm, nzcv, cond } => {
+                let run = match (sub, imm) {
+                    (true, true) => wide!(sf, compare_if, true, true),
+                    (true, false) => wide!(sf, compare_if, true, false),
+                    (false, true) => wide!(sf, compare_if, false, true),
+                    (false, false) => wide!(sf, compare_if, false, false),
+                };
+                Op { run, b: from(rn), c: rm, n: table_of(cond), v: (nzcv as u64) << 28, ..NOTHING }
+            }
+            Inst::Data1 { sf, op, rd, rn } => {
+                let run = match (op, sf) {
+                    (Data1::Rbit, _) => wide!(sf, turn, BITS),
+                    (Data1::Clz, _) => wide!(sf, turn, ZEROS_ABOVE),
+                    (Data1::Rev64, _) | (Data1::Rev32, false) => wide!(sf, turn, BYTES),
+                    _ => return None,
+                };
+                Op { run, a: to(rd), b: from(rn), ..NOTHING }
+            }
+            Inst::Data2 { sf, op: op @ (Data2::Udiv | Data2::Sdiv), rd, rn, rm } => {
+                let run = if op == Data2::Sdiv { wide!(sf, divide, true) } else { wide!(sf, divide, false) };
+                Op { run, a: to(rd), b: from(rn), c: from(rm), ..NOTHING }
             }
             Inst::MoveWide { sf, op, rd, imm, shift } => {
                 let v = (imm as u64) << shift;
@@ -745,6 +831,8 @@ impl Builder {
                     Data3::Msub => wide!(sf, multiply_sub),
                     Data3::Smaddl => multiply_long::<true>,
                     Data3::Umaddl => multiply_long::<false>,
+                    Data3::Smulh => multiply_high::<true>,
+                    Data3::Umulh => multiply_high::<false>,
                     _ => return None,
                 };
                 Op { run, a: to(rd), b: from(rn), c: from(rm), d: from(ra), ..NOTHING }
@@ -795,37 +883,9 @@ impl Builder {
                     (false, 3) => store_pair::<3>,
                     (false, _) => store_pair::<2>,
                 };
-                let n = match index {
-                    Index::Offset => STAYS,
-                    Index::Pre => BEFORE,
-                    Index::Post => AFTER,
-                };
+                let n = change(index);
                 let of = if load { to } else { from };
                 Op { run, a: of(rt), b: from_sp(rn), c: of(rt2), n, v: imm as i64 as u64, ..NOTHING }
-            }
-            Inst::FLoadImm { size, load, rt, rn, imm, index: Index::Offset } => {
-                let run: Run = match (load, size) {
-                    (true, 4) => load_vector::<4>,
-                    (true, 3) => load_vector::<3>,
-                    (true, 2) => load_vector::<2>,
-                    (false, 4) => store_vector::<4>,
-                    (false, 3) => store_vector::<3>,
-                    (false, 2) => store_vector::<2>,
-                    _ => return None,
-                };
-                Op { run, a: rt, b: from_sp(rn), v: imm as i64 as u64, ..NOTHING }
-            }
-            Inst::Fp2 { op: op @ (Fp2::Add | Fp2::Sub | Fp2::Mul), ty: ty @ (0 | 1), rd, rn, rm } => {
-                let run: Run = match (op, ty) {
-                    (Fp2::Add, 1) => add_double,
-                    (Fp2::Sub, 1) => sub_double,
-                    (Fp2::Mul, 1) => mul_double,
-                    (Fp2::Add, _) => add_float,
-                    (Fp2::Sub, _) => sub_float,
-                    _ => mul_float,
-                };
-                // The long way needs the instruction.
-                Op { run, a: rd, b: rn, c: rm, ..self.other(i) }
             }
             Inst::B { offset } => Op { run: go, v: there(offset), ..NOTHING },
             Inst::Bl { offset } => Op { run: go_and_link, v: there(offset), ..NOTHING },

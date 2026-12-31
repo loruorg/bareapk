@@ -37,9 +37,9 @@ fn parse(text: &str) -> Vec<Change> {
     out
 }
 
-/// Numbers of the changes that are off for the app. Sorted, as the runtime of a device wants them.
-pub(crate) fn disabled(session: &Session) -> Vec<i64> {
-    let target = session.app.manifest.target_sdk;
+/// Numbers of the changes that are off for an app with this target. Sorted, as the runtime of a device wants them.
+pub(crate) fn read_disabled(session: &Session) -> Vec<i64> {
+    let target = session.first_package().manifest.target_sdk;
     let folder = session.options.image.join("etc/compatconfig");
     let mut out: Vec<i64> = Vec::new();
     for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {

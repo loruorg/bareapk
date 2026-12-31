@@ -190,6 +190,12 @@ mod host {
     }
 }
 
+/// Processor time of all threads of this process, in nanoseconds.
+#[cfg(windows)]
+pub(crate) fn process_time() -> i64 {
+    host::cpu_time(false)
+}
+
 #[cfg(windows)]
 mod host {
     use windows_sys::Win32::Foundation::FILETIME;

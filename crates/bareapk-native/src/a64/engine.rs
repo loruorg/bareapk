@@ -140,7 +140,7 @@ impl Shared {
     /// The host does something else at an address from now on.
     pub fn replace(&self, pc: u64) {
         #[cfg(target_arch = "x86_64")]
-        if self.guest == Abi::Arm64 {
+        if super::code::is_kept(self.guest) {
             self.changes.fetch_add(1, Ordering::AcqRel);
             return self.code.iter().for_each(|code| code.replace(pc));
         }
@@ -157,7 +157,10 @@ impl Shared {
 
     /// True when translations of libraries can be kept in files.
     pub fn keeps(&self) -> bool {
-        cfg!(target_arch = "x86_64") && self.guest == Abi::Arm64 && self.translates()
+        #[cfg(target_arch = "x86_64")]
+        return super::code::is_kept(self.guest) && self.translates();
+        #[cfg(not(target_arch = "x86_64"))]
+        false
     }
 
     /// The part that keeps translations of libraries in files.
