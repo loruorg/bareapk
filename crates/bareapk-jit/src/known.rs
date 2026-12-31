@@ -129,6 +129,6 @@ impl Op {
 
     /// True if the operation never calls anything on its normal way.
     pub fn is_quiet(self) -> bool {
-        !matches!(self, Op::CharAt | Op::AppendChar | Op::SameText)
+        !matches!(self, Op::CharAt | Op::AppendChar | Op::SameText | Op::Read(b'J'))
     }
 }
