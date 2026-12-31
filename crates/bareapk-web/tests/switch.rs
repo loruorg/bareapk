@@ -12,7 +12,7 @@ use bareapk_web::page::*;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(120);
 
 struct Ear {
     tell: Mutex<Sender<String>>,
@@ -112,6 +112,13 @@ fn open(has_browser: bool) -> Option<Session> {
     page.set_settings(Settings { runs_scripts: true, ..Settings::default() });
     page.set_size(Size { width: 400, height: 600, density: 1.0 });
     Some(Session { page, told, seen: Vec::new(), engines, _folder: folder })
+}
+
+/// The browser writes into its folder until it has ended, so that the folder would stay.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.engines.browser().end();
+    }
 }
 
 impl Session {

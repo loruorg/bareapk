@@ -14,6 +14,10 @@ use super::cache::{HEAD, Head, Piece, Reader, Tables, Unit, write};
 /// A file that nobody has used for this long goes away.
 const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
+/// Held while a thread of this process writes a file. Two of them can have regions for the same one, and the second must see what
+/// the first has added.
+static WRITES: Mutex<()> = Mutex::new(());
+
 /// A file is made new when it gets more than one region for this many that it has.
 const LEAST: usize = 16;
 
@@ -203,6 +207,7 @@ pub struct Plan {
 impl Plan {
     /// Writes a file with the regions of the old one and new ones, which win.
     pub fn write(&self, new: Vec<Piece>) -> io::Result<()> {
+        let _turn = WRITES.lock();
         let mut all = BTreeMap::new();
         // What other sessions have written meanwhile stays too.
         if let Some(bytes) = fs::read(&self.path).ok()
@@ -241,5 +246,36 @@ fn tidy(folder: &Path) {
             // Another session may have done it already.
             let _ = fs::remove_file(file.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_threads_write_one_file() {
+        const THREADS: u32 = 4;
+        const TIMES: u32 = 10;
+        let folder = std::env::temp_dir().join(format!("bareapk-files-{}", std::process::id()));
+        let path = folder.join("a.code");
+        let write = &|thread: u32| {
+            for n in 0..TIMES {
+                let entry = (thread * TIMES + n) * 0x100;
+                let piece = Piece { entry, code: vec![1; 4000], near: vec![], links: vec![], state: vec![2] };
+                let plan = Plan { path: path.clone(), key: [7; 32], hidden: HashSet::new() };
+                plan.write(vec![piece]).unwrap();
+            }
+        };
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                scope.spawn(move || write(thread));
+            }
+        });
+        let bytes = fs::read(&path).unwrap();
+        let pieces = Reader::new(&bytes, &[7; 32]).unwrap().pieces();
+        assert!(pieces.into_keys().eq((0..THREADS * TIMES).map(|n| n * 0x100)));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

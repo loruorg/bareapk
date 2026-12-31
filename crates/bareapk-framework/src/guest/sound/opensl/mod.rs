@@ -84,6 +84,17 @@ struct Interface {
     methods: &'static [(&'static str, Option<Method>)],
 }
 
+/// Two names for one interface.
+const QUEUES: [&str; 2] = ["BUFFERQUEUE", "ANDROIDSIMPLEBUFFERQUEUE"];
+
+impl Interface {
+    /// Whether an app means this interface.
+    fn is(&self, wanted: &Id) -> bool {
+        let is_queue = QUEUES.contains(&self.id) && QUEUES.iter().any(|name| id(name) == *wanted);
+        is_queue || id(self.id) == *wanted
+    }
+}
+
 /// A kind of object, with the interfaces that it always has and those that it has when the app asks for them.
 struct Class {
     always: &'static [&'static Interface],
@@ -211,9 +222,11 @@ fn create(g: &Guest, t: &Thread, out: u64, class: &Class, what: What, asked: (u3
     let (count, ids, required) = asked;
     for i in 0..u64::from(count) {
         let Some(wanted) = read_id(t, ids + t.abi().word() * i) else { return result::PARAMETER_INVALID };
-        match class.asked.iter().find(|a| id(a.id) == wanted) {
+        if own.iter().any(|i| i.is(&wanted)) {
+            continue;
+        }
+        match class.asked.iter().find(|a| a.is(&wanted)) {
             Some(found) => own.push(found),
-            None if class.always.iter().any(|a| id(a.id) == wanted) => (),
             // An app can live without what it does not require.
             None if user::read::<u32>(required + 4 * i).unwrap_or(0) == 0 => (),
             None => {

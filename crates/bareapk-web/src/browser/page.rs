@@ -64,6 +64,10 @@ pub(super) struct State {
     pub place: Option<Place>,
     pub settings: Settings,
     pub size: Size,
+    /// How often the browser has heard of a size.
+    pub sizes: u32,
+    /// Pictures of another size that came since this one is wanted.
+    pub old_sizes: u32,
     pub is_visible: bool,
     pub is_focused: bool,
     pub objects: BTreeMap<String, (u64, Vec<String>)>,
@@ -174,7 +178,7 @@ impl Core {
             let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };
             let place = me.enter(host).or_else(|text| {
                 // Without memory a browser can end before it has begun.
-                if host.link().is_some() {
+                if host.link().is_some() || host.is_over() {
                     return Err(text);
                 }
                 me.client.event(Event::Note(format!("{text}, so it starts again")));
@@ -182,6 +186,7 @@ impl Core {
             });
             match place {
                 Ok(place) => work(&me, &place),
+                Err(_) if host.is_over() => {}
                 Err(text) => {
                     me.client.event(Event::Note(text));
                     me.client.event(Event::Gone { crashed: false });
@@ -319,10 +324,21 @@ impl Core {
     /// Asks for one picture.
     fn capture(&self, place: &Place) {
         let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
+        let sizes = self.state.lock().sizes;
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
-            let at = page.state.lock().scroll;
+            let (at, is_set_back) = {
+                let state = page.state.lock();
+                (state.scroll, state.sizes != sizes)
+            };
+            // The browser changes the size for the picture, and then it sets back the one from before the question.
+            if is_set_back {
+                page.when_there(|me, place| {
+                    me.apply_size(place);
+                    me.cast(place);
+                });
+            }
             let file = outcome.ok().and_then(|mut o| match o["data"].take() {
                 Value::String(file) => Some(file),
                 _ => None,
@@ -358,8 +374,12 @@ impl Core {
         }
         match bitmap {
             Some(bitmap) if is_newest => {
+                let is_old_size = number.is_some() && self.has_old_size(&bitmap);
                 *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
                 self.client.redraw();
+                if is_old_size {
+                    self.want(Flow::want_again);
+                }
             }
             // Only another look says which of the two is the present one.
             Some(bitmap) if !self.shows(&bitmap) => return self.want(Flow::want_again),
@@ -367,6 +387,23 @@ impl Core {
         }
         let waiting = std::mem::take(&mut self.state.lock().drawn);
         waiting.into_iter().for_each(|reply| reply(()));
+    }
+
+    /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
+    fn has_old_size(&self, bitmap: &Bitmap) -> bool {
+        /// So often after one change, in case that a browser never sends the right size.
+        const TRIES: u32 = 5;
+        let mut state = self.state.lock();
+        let size = state.size;
+        // Parts of a pixel of the page count as one.
+        let more = size.density.ceil() as u32 + 1;
+        let fits = |own: u32, wanted: u32| own + 2 >= wanted && own <= wanted + more;
+        if state.old_sizes >= TRIES || fits(bitmap.width(), size.width) && fits(bitmap.height(), size.height)
+        {
+            return false;
+        }
+        state.old_sizes += 1;
+        true
     }
 
     fn shows(&self, bitmap: &Bitmap) -> bool {

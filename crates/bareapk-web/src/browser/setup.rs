@@ -25,7 +25,8 @@ impl Core {
 
     pub(super) fn apply_size(&self, place: &Place) {
         let (size, is_phone) = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            state.sizes += 1;
             // Only pages for phones have larger text. The agent keeps the width of those that should not name one.
             (state.size, state.settings.wide_viewport || state.settings.text_zoom != 100)
         };
