@@ -228,7 +228,10 @@ impl Sessions {
     /// Ends an app.
     pub fn stop(&self, id: &str) -> Result<()> {
         self.get(id)?.stop()?;
-        drop(self.state());
+        // The process is gone, but its last words can still be on the way. Nobody finds the app from now on.
+        if let Ok(id) = id.parse() {
+            self.state().apps.remove(&id);
+        }
         Ok(())
     }
 }

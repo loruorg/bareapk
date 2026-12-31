@@ -8,13 +8,13 @@ use std::{
 };
 
 use bareapk_control::{
-    Channel, Event, ExitReason, FromController, FromSession, Receiver, Reply, Request, Sender, SessionInfo,
-    SessionOptions, ViewNode,
+    Channel, Event, ExitReason, Failure, FailureKind, FromController, FromSession, Receiver, Reply, Request,
+    Sender, SessionInfo, SessionOptions, ViewNode, WindowState,
 };
-use bareapk_desk::{Desk, Window};
+use bareapk_desk::{Away, Desk, Window};
 
 /// Where this test is known to pass. On the other systems it says that it did not run.
-const KNOWN: [&str; 1] = ["linux"];
+const KNOWN: [&str; 2] = ["linux", "windows"];
 /// Where a click hits the button of the test app, a point of the button that the pointer does not hide then, and one of the
 /// background.
 const CLICK: (i32, i32) = (100, 400);
@@ -65,6 +65,8 @@ struct Session {
     process: Running,
     sender: Sender<ChildStdin>,
     receiver: Receiver<ChildStdout>,
+    /// All that the session has told about its window.
+    states: Vec<WindowState>,
 }
 
 impl Session {
@@ -77,17 +79,19 @@ impl Session {
         let Channel { receiver, mut sender } = Channel::new(streams.0, streams.1);
         let options = SessionOptions { window: true, ..SessionOptions::new(profile, "test.apk", profile) };
         sender.send(&FromController::Start { options: Box::new(options), frames: None }, &[]).unwrap();
-        let mut out = Self { process: Running(child), sender, receiver };
-        loop {
-            match out.receiver.receive::<FromSession>().unwrap().expect("the session starts").0 {
-                FromSession::Ready => return Some(out),
-                FromSession::Refused { failure } if failure.message.contains("libraries are missing") => {
-                    skipped(desk.name(), &failure);
-                    return None;
-                }
-                FromSession::Refused { failure } => panic!("{failure}"),
-                _ => {}
+        let mut out = Self { process: Running(child), sender, receiver, states: Vec::new() };
+        let started = out.until(|message| match message {
+            FromSession::Ready => Some(Ok(())),
+            FromSession::Refused { failure } => Some(Err(failure)),
+            _ => None,
+        });
+        match started {
+            Ok(()) => Some(out),
+            Err(failure) if failure.message.contains("libraries are missing") => {
+                skipped(desk.name(), &failure);
+                None
             }
+            Err(failure) => panic!("{failure}"),
         }
     }
 
@@ -95,8 +99,8 @@ impl Session {
     fn until<T>(&mut self, wanted: impl Fn(FromSession) -> Option<T>) -> T {
         loop {
             let (message, _) = self.receiver.receive::<FromSession>().unwrap().expect("the session runs");
-            if let FromSession::Refused { failure } = &message {
-                panic!("{failure}");
+            if let FromSession::Happened { event: Event::Window { state } } = &message {
+                self.states.push(*state);
             }
             if let Some(found) = wanted(message) {
                 return found;
@@ -104,12 +108,24 @@ impl Session {
         }
     }
 
-    fn ask(&mut self, body: Request) -> Reply {
+    fn try_to(&mut self, body: Request) -> Result<Reply, Failure> {
         self.sender.send(&FromController::Ask { id: 1, body }, &[]).unwrap();
         self.until(|message| match message {
-            FromSession::Answer { body, .. } => Some(body.unwrap()),
+            FromSession::Answer { body, .. } => Some(body),
             _ => None,
         })
+    }
+
+    fn ask(&mut self, body: Request) -> Reply {
+        self.try_to(body).unwrap()
+    }
+
+    /// Waits until the session has told these states of its window, and no others.
+    fn wait_for_states(&mut self, states: &[WindowState]) {
+        wait_for(&format!("the states {states:?}"), || {
+            self.info();
+            (self.states == states).then_some(())
+        });
     }
 
     fn info(&mut self) -> SessionInfo {
@@ -153,7 +169,7 @@ fn use_app(desk: &dyn Desk) {
     let info = wait_for_size(&mut session, window);
     wait_for_color(desk, window, BUTTON, BUTTON_COLOR);
     wait_for_color(desk, window, GROUND, GROUND_COLOR);
-    let is_exact = desk.name() == "X11";
+    let is_exact = matches!(desk.name(), "X11" | "openbox");
     if is_exact {
         assert_eq!((info.width, info.density), (411, 160));
     }
@@ -175,18 +191,44 @@ fn use_app(desk: &dyn Desk) {
     assert_eq!(resized.density, info.density);
     wait_for_color(desk, window, (550, 400), [red, green, blue + 1]);
 
+    come_to_the_front(desk, &mut session, window);
+
     window.close();
     let reason = session.until(|message| match message {
         FromSession::Happened { event: Event::Ended(reason) } => Some(reason),
         _ => None,
     });
     assert_eq!(reason, ExitReason::Stopped);
+    assert_eq!(session.states.last(), Some(&WindowState::Closed));
     assert!(session.process.0.wait().unwrap().success());
     if is_exact {
         // The next window has the same size.
         let saved = std::fs::read_to_string(profile.path().join("window.json")).unwrap();
         assert!(saved.contains("\"size\":[600.0,500.0]"), "{saved}");
     }
+}
+
+fn come_to_the_front(desk: &dyn Desk, session: &mut Session, window: &dyn Window) {
+    use WindowState::{Minimized, Shown};
+
+    session.wait_for_states(&[Shown]);
+    let away = window.put_away();
+    wait_for("the window out of sight", || (!window.is_in_front()).then_some(()));
+    if away == Away::Minimized {
+        session.wait_for_states(&[Shown, Minimized]);
+    }
+    let mut answer = session.try_to(Request::ShowWindow { activation_token: None });
+    if away == Away::OtherWorkspace {
+        let failure = answer.unwrap_err();
+        assert!(failure.kind == FailureKind::Unsupported && failure.message.contains("token"), "{failure}");
+        assert!(!window.is_in_front());
+        let activation_token = desk.activation_token();
+        assert!(activation_token.is_some(), "the compositor gives no token");
+        answer = session.try_to(Request::ShowWindow { activation_token });
+    }
+    assert_eq!(answer, Ok(Reply::Done));
+    wait_for("the window in front", || window.is_in_front().then_some(()));
+    session.wait_for_states(if away == Away::Minimized { &[Shown, Minimized, Shown] } else { &[Shown] });
 }
 
 #[test]
