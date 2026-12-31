@@ -13,6 +13,7 @@ use bareapk_os::{Actor, Child, ChildEnd, Errno, Fd, Os};
 use parking_lot::Mutex;
 
 use crate::abi::Abi;
+use crate::hostlib::HostLibrary;
 use crate::process::{Process, Start};
 use crate::signal::{self, Info};
 use crate::syscall::threads::HOST_STACK;
@@ -35,6 +36,11 @@ pub trait Commands: Send + Sync + fmt::Debug {
     /// Runs one to its end and gives its exit code. It has the descriptors 0, 1 and 2 of the process. `stop_with` hears
     /// first how to stop it.
     fn run(&self, os: &Arc<Os>, call: &Call, stop_with: &dyn Fn(Stopper)) -> i32;
+
+    /// Libraries of the host for one program with machine code. It has no Java. What they lack is reported when it is called.
+    fn libraries(&self) -> Vec<HostLibrary> {
+        Vec::new()
+    }
 }
 
 /// Stops a command of the host.
@@ -284,8 +290,7 @@ fn machine(next: &Next, start: &Start, now: &Mutex<Now>) -> (i32, Option<Next>) 
         ..start.clone()
     };
     let begun = Process::new(os.clone(), &start).and_then(|process| {
-        // The app has functions of the host behind some libraries. A program gets those that only report a call.
-        process.add_libraries(Vec::new())?;
+        process.add_libraries(start.commands.as_ref().map(|c| c.libraries()).unwrap_or_default())?;
         let main = process.main_thread(&call.path, &start)?;
         Ok((process, main))
     });

@@ -153,6 +153,11 @@ impl Looper {
 
     /// The looper of the calling thread. Makes one if there is none.
     pub fn of_thread(vm: &Vm) -> Result<Arc<Self>, Errno> {
+        Self::of_thread_in(vm, vm.os())
+    }
+
+    /// The same for a thread of a program, whose descriptors are those of its own process.
+    pub fn of_thread_in(vm: &Vm, os: &Arc<Os>) -> Result<Arc<Self>, Errno> {
         let loopers = vm.extension::<Loopers>();
         let is_main = loopers.main.get().is_none();
         let mut threads = loopers.threads.lock();
@@ -160,7 +165,7 @@ impl Looper {
         if let Some(looper) = threads.get(&id).and_then(Weak::upgrade) {
             return Ok(looper);
         }
-        let looper = Arc::new(Self::new(vm.os())?);
+        let looper = Arc::new(Self::new(os)?);
         threads.retain(|_, l| l.strong_count() > 0);
         threads.insert(id, Arc::downgrade(&looper));
         if is_main {
