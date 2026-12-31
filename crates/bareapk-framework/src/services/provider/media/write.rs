@@ -189,8 +189,7 @@ impl Media {
             }
         };
         if !rules.kind.is_empty() && mime != named {
-            let values =
-                [Value::from(mime.as_str()), Value::Int(schema::media_type(&mime)), Value::Int(id)];
+            let values = [Value::from(mime.as_str()), Value::Int(schema::media_type(&mime)), Value::Int(id)];
             self.sql(env, "UPDATE files SET mime_type = ?, media_type = ? WHERE _id = ?", &values)?;
         }
         Ok(id)

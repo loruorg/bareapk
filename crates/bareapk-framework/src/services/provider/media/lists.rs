@@ -91,7 +91,8 @@ impl Media {
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         let mut songs = Vec::new();
         for song in songs_in(&String::from_utf8_lossy(&text), folder) {
-            let rows = self.sql(env, "SELECT _id FROM audio WHERE _data = ?", &[Value::from(song.as_str())])?;
+            let rows =
+                self.sql(env, "SELECT _id FROM audio WHERE _data = ?", &[Value::from(song.as_str())])?;
             songs.extend(rows.first().map(|row| row[0].to_int()));
         }
         self.put_songs(env, list, &songs)
