@@ -636,7 +636,15 @@ impl Os {
         let place = self.walk_at(dir, &names::from_bytes(path.as_ref()), false)?;
         match place.fs.find(self, &place.rel)? {
             Found::Link(target) => Ok(names::to_bytes(&target).into_owned()),
-            Found::Magic(file) => Ok(names::to_bytes(&file.path()).into_owned()),
+            Found::Magic(file) => {
+                const GONE: &str = " (deleted)";
+                let mut path = file.path();
+                let is_gone = || file.object.stat().is_ok_and(|stat| stat.nlink == 0);
+                if path.starts_with('/') && !path.ends_with(GONE) && is_gone() {
+                    path += GONE;
+                }
+                Ok(names::to_bytes(&path).into_owned())
+            }
             _ => Err(Errno::EINVAL),
         }
     }

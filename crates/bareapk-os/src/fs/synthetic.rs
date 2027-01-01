@@ -151,7 +151,8 @@ impl SyntheticFs {
             path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         Stat {
             dev: 0x10,
-            ino: ino >> 16,
+            // A kernel has 32 bits for these.
+            ino: ino >> 32,
             mode: item.kind() | perm,
             uid,
             gid,

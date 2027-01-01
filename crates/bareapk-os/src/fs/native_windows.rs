@@ -45,6 +45,9 @@ pub struct Access {
     pub follow: bool,
 }
 
+/// The part of a file's number that says which one it is. Above it, NTFS counts how often the number was used before, and programs for
+/// 32 bits have no place for that.
+const NUMBER: u64 = (1 << 48) - 1;
 /// Seconds between 1601 and 1970.
 const EPOCH: i64 = 11_644_473_600;
 
@@ -84,7 +87,7 @@ pub fn stat_file(file: &File) -> Result<HostStat> {
     };
     let mtime = from_filetime(i.ftLastWriteTime);
     Ok(HostStat {
-        ino: ((i.nFileIndexHigh as u64) << 32) | i.nFileIndexLow as u64,
+        ino: (((i.nFileIndexHigh as u64) << 32) | i.nFileIndexLow as u64) & NUMBER,
         kind,
         nlink: i.nNumberOfLinks,
         size: if kind == S_IFDIR { 4096 } else { size },
@@ -141,8 +144,18 @@ pub fn sync(file: &File, _data_only: bool) -> Result<()> {
     }
 }
 
+/// A path for the functions of the system. They take a long one only in its exact form.
 fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain([0]).collect()
+    /// The longest path without that form, with room for the name of a file.
+    const SHORT: usize = 247;
+    let mut all: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let has_drive = all.get(1) == Some(&u16::from(b':'));
+    if all.len() > SHORT && has_drive {
+        all.iter_mut().filter(|c| **c == u16::from(b'/')).for_each(|c| *c = u16::from(b'\\'));
+        all.splice(0..0, r"\\?\".encode_utf16());
+    }
+    all.push(0);
+    all
 }
 
 pub fn statfs(path: &Path) -> Result<StatFs> {
