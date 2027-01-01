@@ -228,12 +228,13 @@ impl Level {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Keys>>);
 
+/// The keys are there once for all processes, because each change writes the whole file.
 fn keys_of(env: &Env) -> Result<Arc<Keys>, Thrown> {
-    let slot = env.vm().extension::<Slot>();
+    let session = crate::session::session(env);
+    let slot = session.state::<Slot>();
     if let Some(known) = slot.0.get() {
         return Ok(known.clone());
     }
-    let session = crate::session::session(env);
     let opened = env.blocking(|| Keys::open(&session.options.profile)).map_err(|e| env.throw_state(&e))?;
     Ok(slot.0.get_or_init(|| Arc::new(opened)).clone())
 }

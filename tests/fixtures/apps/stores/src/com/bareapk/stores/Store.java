@@ -10,8 +10,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.provider.MediaStore;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -36,11 +39,26 @@ public class Store extends Base {
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
     }
 
+    /** Puts a file into the folder for downloads, which belongs to the device and not to the app. */
+    private static String share(ContentResolver others) {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "shared.txt");
+        Uri made = others.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        try (OutputStream out = others.openOutputStream(made)) {
+            out.write("for all".getBytes());
+        } catch (IOException e) {
+            return "failed " + e;
+        }
+        return made.toString();
+    }
+
     @Override public Bundle call(String method, String argument, Bundle extras) {
         ContentResolver others = getContext().getContentResolver();
         switch (method) {
             case "ask": return others.call(uri("home"), "say", "yes", null);
             case "every": return others.call(uri("every"), "say", null, null);
+            case "key": return text(keys(argument));
+            case "share": return text(share(others));
             default:
                 new Handler(Looper.getMainLooper()).post(() -> Process.killProcess(Process.myPid()));
                 return null;
