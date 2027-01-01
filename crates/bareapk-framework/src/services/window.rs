@@ -401,6 +401,7 @@ impl Windows {
         if visible {
             if first {
                 result |= FIRST_TIME | SURFACE_CHANGED;
+                env.blocking(|| env.vm().let_new_threads_run());
             }
             surface::assign(env, control, &layer, "WindowManager.relayout")?;
         } else {

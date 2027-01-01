@@ -341,6 +341,9 @@ impl Looper {
     /// Waits once, then runs what is due. `queue` gets the events of descriptors.
     fn poll_once(&self, env: &Env, queue: Ref, timeout_ms: i32) -> Result<(), Thrown> {
         let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
+        if timeout_ms != 0 {
+            env.now_idle();
+        }
         let found = self.wait(timeout, |wait| env.blocking(wait));
         let (java, _) = self.dispatch(found, |call| call.run(env))?;
         // Only polls of guest code want them.

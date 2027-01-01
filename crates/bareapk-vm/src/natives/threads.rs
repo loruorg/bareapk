@@ -126,17 +126,20 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
     let handle = env.global(thread);
     env.store_at(thread, known.thread_peer, i64::from(shared.id), SeqCst);
     let (child, id) = (vm.clone(), shared.id);
+    vm.threads.beginners.add(&shared);
     let size = (stack.max(0) as usize).clamp(HOST_STACK, 64 << 20);
     // Hosts limit names. The last characters tell threads of a pool apart.
     let host_name: String = name.chars().filter(|c| *c != '\0').collect();
     let start = move || {
-        let Ok(env) = child.attach_as(shared) else { return };
+        let Ok(env) = child.attach_as(shared) else { return child.threads.beginners.rest(id) };
+        child.threads.beginners.begin(id);
         env.peer.set(handle.get(&env));
         drop(handle);
         env.note_thread(true);
         env.run_thread();
     };
     if let Err(e) = bareapk_mem::spawn(&host_name, size, start) {
+        vm.threads.beginners.rest(id);
         vm.threads.remove(id);
         env.store_at(thread, known.thread_peer, 0i64, SeqCst);
         return Err(no_memory(&e.to_string()));
