@@ -59,6 +59,15 @@ app.set_device({"files": [
 The app needs the permission for photos, as on a phone. It can delete such a file, and the file comes back with the next start. Your own
 file on the computer never changes.
 
+## Web pages
+
+A page in an app gets its answers from the same fields: user agent, processors, memory, screen, languages, time zone, battery, network
+and place, and in WebGL the names and limits of `graphics`. Its workers and the headers of its requests say the same. So you can leave
+`web` out. `web.browser_version` changes the number that a page sees. What the page can do still depends on the browser of your
+computer, so a number that is far away from it does not fit.
+
+Your computer draws the page. On macOS and Windows a page also finds the fonts of your computer.
+
 ## What has to fit
 
 BareAPK checks the object before the app starts, and the message names the field: `device.battery.percent is 140. It must be 0 to 100.`

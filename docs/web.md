@@ -47,7 +47,7 @@ reach it.
 
 A page sees the device of the app: its screen and how it is turned, language, time zone, battery, kind of network and movement
 (`tilt`). Workers of the page say the same, and so do the headers of its requests. The number of processors and the graphics card
-of WebGL are those of your computer.
+of WebGL are those of your computer, if [`device`](device.md) does not say something else.
 
 ## Without a browser
 
