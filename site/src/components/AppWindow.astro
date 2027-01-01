@@ -177,4 +177,8 @@ const Close = closable ? "button" : "i";
     object-position: top;
     pointer-events: none;
   }
+  /* The still picture is also behind a recording. Safari takes the poster away at `play()`, with or without a picture to show. */
+  .window > .screen > video {
+    background: top / cover no-repeat;
+  }
 </style>
