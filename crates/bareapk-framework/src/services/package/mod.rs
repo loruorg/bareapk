@@ -596,6 +596,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstallSourceInfo", Packages::install_source)
         .method("hasSigningCertificate", Packages::has_certificate)
         // It has no modules that are updated on their own.
+        .method("getModuleInfo", |_: &Packages, _: &Env| Ref::NULL)
         .method("getInstalledModules", |_: &Packages, env: &Env| {
             env.new_object("java/util/ArrayList", "()V", ())
         })
