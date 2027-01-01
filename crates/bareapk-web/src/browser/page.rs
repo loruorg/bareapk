@@ -117,6 +117,8 @@ pub(super) struct State {
     pub current: usize,
     /// Address of the document as the embedder sees it.
     pub url: String,
+    /// What the document calls itself, until its entry in the history has come.
+    pub title: Option<String>,
     pub is_error: bool,
     /// Why, in the words of the browser, until the page that says so is there.
     pub error: String,
