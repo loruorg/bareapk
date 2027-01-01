@@ -31,7 +31,10 @@ pub(crate) fn features(all: &[Lens]) -> Vec<&'static str> {
         ("android.hardware.camera.external", any(|l| l.facing == Facing::External)),
         ("android.hardware.camera.flash", any(|l| l.has_flash)),
         ("android.hardware.camera.autofocus", any(|l| l.facing == Facing::Back)),
-        ("android.hardware.camera.level.full", any(|l| matches!(l.level, CameraLevel::Full | CameraLevel::Level3))),
+        (
+            "android.hardware.camera.level.full",
+            any(|l| matches!(l.level, CameraLevel::Full | CameraLevel::Level3)),
+        ),
     ];
     own.into_iter().filter(|(_, has)| *has).map(|(name, _)| name).collect()
 }

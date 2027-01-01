@@ -99,7 +99,8 @@ impl Sensor {
         let mode = kind.map_or(Mode::OnChange, |k| k.mode);
         // One that speaks only when something changes has no speed of its own.
         let usual = if mode == Mode::Continuous { (LEAST_DELAY, MOST_DELAY) } else { (0, 0) };
-        let delay = |own: Option<u64>, usual: i32| own.map_or(usual, |v| i32::try_from(v).unwrap_or(i32::MAX));
+        let delay =
+            |own: Option<u64>, usual: i32| own.map_or(usual, |v| i32::try_from(v).unwrap_or(i32::MAX));
         let number = |own: Option<f64>, usual: f32| own.map_or(usual, |v| v as f32);
         let given = own.values.as_ref().map(|all| all.iter().map(|v| *v as f32).collect::<Vec<_>>());
         let usual_rest = || kind.filter(|k| !k.rest.is_empty()).map(|k| k.rest.to_vec());
@@ -278,7 +279,13 @@ fn hub(vm: &Vm) -> Option<Arc<Hub>> {
     let make = || {
         Slot(crate::session::of(vm).map(|session| {
             let os = vm.os().clone();
-            Arc::new(Hub { os, session, wishes: Mutex::default(), changed: Condvar::new(), known: Mutex::default() })
+            Arc::new(Hub {
+                os,
+                session,
+                wishes: Mutex::default(),
+                changed: Condvar::new(),
+                known: Mutex::default(),
+            })
         }))
     };
     vm.extension_or(make).0.clone()
@@ -496,7 +503,10 @@ mod tests {
         let motion = Motion::default();
         let value = |at: usize, sample: &Sample, moved| all[at].values(sample, moved, || 0.0)[..3].to_vec();
         let still = motion.sample(5, 0);
-        assert_eq!((value(0, &still, false), value(1, &still, false)), (vec![0.1, 0.2, 9.7], vec![200.0, 0.0, 0.0]));
+        assert_eq!(
+            (value(0, &still, false), value(1, &still, false)),
+            (vec![0.1, 0.2, 9.7], vec![200.0, 0.0, 0.0])
+        );
         motion.tilt(Tilt { right: 90.0, forward: 0.0 }, 1);
         let moved = motion.sample(10_000_000_000, 0);
         assert!((value(0, &moved, true)[0] + GRAVITY).abs() < 1e-3);

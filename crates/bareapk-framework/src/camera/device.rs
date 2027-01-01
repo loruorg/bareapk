@@ -131,7 +131,8 @@ fn result(request: &Data, auto: &mut Automatic, time: i64) -> Data {
         Some(_) => 0,
     };
     // `PRECAPTURE` for the picture that asks for it, then `CONVERGED`, or `LOCKED`.
-    let light = match (request.get::<u8>("control.aePrecaptureTrigger"), request.get::<u8>("control.aeLock")) {
+    let light = match (request.get::<u8>("control.aePrecaptureTrigger"), request.get::<u8>("control.aeLock"))
+    {
         _ if request.get::<u8>("control.aeMode") == Some(0) => 0u8,
         (Some(START), _) => 5,
         (_, Some(1)) => 3,
@@ -139,7 +140,8 @@ fn result(request: &Data, auto: &mut Automatic, time: i64) -> Data {
     };
     let white = if request.get::<u8>("control.awbLock") == Some(1) { 3u8 } else { 2 };
     // `READY`, or `FIRED` when the app wants it for this picture, or the lamp is on.
-    let has_fired = matches!(request.get::<u8>("flash.mode"), Some(1 | 2)) || request.get::<u8>("control.aeMode") == Some(3);
+    let has_fired = matches!(request.get::<u8>("flash.mode"), Some(1 | 2))
+        || request.get::<u8>("control.aeMode") == Some(3);
     d.set("control.afState", &[focus])
         .set("control.aeState", &[light])
         .set("control.awbState", &[white])
@@ -259,7 +261,10 @@ impl Camera {
     fn surfaces(env: &Env, config: Ref) -> Result<Vec<Target>, Thrown> {
         let list: Ref = env.call(config, "getSurfaces", "()Ljava/util/List;", ())?;
         let all: Ref = env.call(list, "toArray", "()[Ljava/lang/Object;", ())?;
-        env.elements::<Ref>(all)?.iter().map(|surface| Ok((*surface::target_of(env, surface)?).clone())).collect()
+        env.elements::<Ref>(all)?
+            .iter()
+            .map(|surface| Ok((*surface::target_of(env, surface)?).clone()))
+            .collect()
     }
 
     fn create_stream(&self, env: &Env, config: Ref) -> Result<i32, Thrown> {
@@ -317,7 +322,11 @@ impl Camera {
 
     fn cancel(&self, id: i32) -> i64 {
         let mut work = self.work.lock();
-        if work.repeating.first().is_some_and(|shot| shot.request == id) { work.stop_repeating() } else { NO_FRAME }
+        if work.repeating.first().is_some_and(|shot| shot.request == id) {
+            work.stop_repeating()
+        } else {
+            NO_FRAME
+        }
     }
 
     /// Drops what waits. Gives the number of the last picture that still came.
@@ -396,7 +405,9 @@ impl Camera {
         let turned = shot.data.get::<i32>("jpeg.orientation").unwrap_or_default();
         let targets: Vec<Target> = {
             let streams = self.streams.lock();
-            let of = |(stream, surface): &(i32, i32)| streams.get(stream)?.surfaces.get(*surface as usize).cloned();
+            let of = |(stream, surface): &(i32, i32)| {
+                streams.get(stream)?.surfaces.get(*surface as usize).cloned()
+            };
             shot.targets.iter().filter_map(of).collect()
         };
         for target in targets {
@@ -492,7 +503,9 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<(C, Ref), Th
 fn user(env: &Env, camera: &C) -> Result<Ref, Thrown> {
     Service::new("com/android/internal/service/camera_device", "android/os/Binder", &[USER], camera.clone())
         .method("disconnect", |c: &C, _: &Env| c.close())
-        .method("submitRequest", |c: &C, env: &Env, request: Ref, again: bool| c.submit(env, &[request], again))
+        .method("submitRequest", |c: &C, env: &Env, request: Ref, again: bool| {
+            c.submit(env, &[request], again)
+        })
         .method("submitRequestList", |c: &C, env: &Env, requests: Ref, again: bool| {
             let all: Vec<Ref> = env.elements::<Ref>(requests)?.iter().collect();
             c.submit(env, &all, again)
@@ -548,9 +561,15 @@ mod tests {
         let mut work = Work { last_repeated: NO_FRAME, ..Work::default() };
         work.repeating = vec![shot(0, 0), shot(0, 1)];
         let next = |work: &mut Work| work.take().map(|(shot, number)| (shot.request, shot.place, number));
-        assert_eq!([next(&mut work), next(&mut work), next(&mut work)], [Some((0, 0, 0)), Some((0, 1, 1)), Some((0, 0, 2))]);
+        assert_eq!(
+            [next(&mut work), next(&mut work), next(&mut work)],
+            [Some((0, 0, 0)), Some((0, 1, 1)), Some((0, 0, 2))]
+        );
         work.queue.extend([shot(1, 0), shot(1, 1)]);
-        assert_eq!([next(&mut work), next(&mut work), next(&mut work)], [Some((1, 0, 3)), Some((1, 1, 4)), Some((0, 1, 5))]);
+        assert_eq!(
+            [next(&mut work), next(&mut work), next(&mut work)],
+            [Some((1, 0, 3)), Some((1, 1, 4)), Some((0, 1, 5))]
+        );
         // The app hears the number of the last repeated picture once.
         assert_eq!((work.stop_repeating(), work.stop_repeating()), (5, NO_FRAME));
         assert!(next(&mut work).is_none());

@@ -5,9 +5,9 @@ mod old;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
+use crate::camera;
 use crate::camera::data::{Data, kind_of, tag};
 use crate::camera::device::{METADATA, Metadata};
-use crate::camera;
 use crate::natives::os::parcel;
 use crate::raw::nothing;
 use crate::session::session;
@@ -93,7 +93,11 @@ pub(super) fn register(reg: &mut Registry) {
     nothing(
         reg,
         METADATA,
-        &[("nativeSetupGlobalVendorTagDescriptor", "()I"), ("nativeSetVendorId", "(JJ)V"), ("nativeDump", "(J)V")],
+        &[
+            ("nativeSetupGlobalVendorTagDescriptor", "()I"),
+            ("nativeSetVendorId", "(JJ)V"),
+            ("nativeDump", "(J)V"),
+        ],
     );
     reg.class(METADATA)
         .method("nativeAllocate", "()J", |env: &Env| Peer::new(env, Metadata::default()))
@@ -111,8 +115,14 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeGetBufferSize", "(J)J", |_: &Env, data: M| data.lock().size() as i64)
         .method("nativeReadValues", "(IJ)[B", read)
         .method("nativeWriteValues", "(I[BJ)V", write)
-        .method("nativeGetAllVendorKeys", "(JLjava/lang/Class;)Ljava/util/ArrayList;", |_: &Env, _: i64, _: Ref| Ref::NULL)
-        .method("nativeGetTagFromKeyLocal", "(JLjava/lang/String;)I", |env: &Env, _: i64, name: String| tag_of(env, name, 0))
+        .method(
+            "nativeGetAllVendorKeys",
+            "(JLjava/lang/Class;)Ljava/util/ArrayList;",
+            |_: &Env, _: i64, _: Ref| Ref::NULL,
+        )
+        .method("nativeGetTagFromKeyLocal", "(JLjava/lang/String;)I", |env: &Env, _: i64, name: String| {
+            tag_of(env, name, 0)
+        })
         .method("nativeGetTypeFromTagLocal", "(JI)I", |env: &Env, _: i64, tag: i32| type_of(env, tag, 0))
         .method("nativeGetTagFromKey", "(Ljava/lang/String;J)I", tag_of)
         .method("nativeGetTypeFromTag", "(IJ)I", type_of);

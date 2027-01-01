@@ -82,7 +82,8 @@ impl View {
             return own().map(Self).ok_or_else(|| "there is no memory for the picture of the camera".into());
         };
         let bytes = std::fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
-        let picture = picture::decode(&bytes).ok_or_else(|| format!("{path} is no picture that BareAPK can read"))?;
+        let picture =
+            picture::decode(&bytes).ok_or_else(|| format!("{path} is no picture that BareAPK can read"))?;
         Ok(Self(picture))
     }
 

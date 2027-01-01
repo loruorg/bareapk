@@ -161,7 +161,9 @@ mod tests {
     #[test]
     fn a_camera_fits_a_phone() {
         let read = |camera: Value| Phone::read(&json!({ "cameras": [{ "facing": "back" }, camera] }));
-        assert!(read(json!({ "facing": "front", "orientation": 270, "width": 4080, "height": 3072 })).is_ok());
+        assert!(
+            read(json!({ "facing": "front", "orientation": 270, "width": 4080, "height": 3072 })).is_ok()
+        );
         for (wrong, field) in [
             (json!({ "facing": "front", "orientation": 45 }), "orientation is 45"),
             (json!({ "facing": "front", "width": 1_000_000 }), "width is 1000000"),

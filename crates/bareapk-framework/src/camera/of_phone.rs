@@ -72,7 +72,8 @@ impl Lens {
             Some(all) if !all.is_empty() => small(all),
             _ => vec![usual],
         };
-        let usual_level = if camera.facing == Facing::External { CameraLevel::External } else { CameraLevel::Limited };
+        let usual_level =
+            if camera.facing == Facing::External { CameraLevel::External } else { CameraLevel::Limited };
         Self {
             facing: camera.facing,
             orientation: camera.orientation.map_or(if is_front { 270 } else { 90 }, |v| v as i32),
@@ -189,7 +190,8 @@ impl Lens {
             .set("request.partialResultCount", &[1])
             .set("request.pipelineMaxDepth", &[4u8]);
         let numbers = |tags: &[u32]| tags.iter().map(|tag| *tag as i32).collect::<Vec<_>>();
-        d.set("request.availableRequestKeys", &numbers(requests)).set("request.availableResultKeys", &numbers(results));
+        d.set("request.availableRequestKeys", &numbers(requests))
+            .set("request.availableResultKeys", &numbers(results));
         // The list has itself in it.
         d.set::<i32>("request.availableCharacteristicsKeys", &[]);
         let own = numbers(&d.tags());
@@ -240,12 +242,21 @@ mod tests {
         let d = back.characteristics(&[1], &[2]);
         assert_eq!((d.get::<u8>("lens.facing"), d.get::<i32>("sensor.orientation")), (Some(1), Some(90)));
         assert_eq!(d.all::<i32>("sensor.info.activeArraySize"), [0, 0, 4080, 3072]);
-        assert_eq!((d.all::<f32>("sensor.info.physicalSize"), d.get::<f32>("lens.info.availableFocalLengths")), (vec![9.8, 7.4], Some(6.9)));
-        assert_eq!((d.get::<u8>("info.supportedHardwareLevel"), d.get::<u8>("flash.info.available")), (Some(3), Some(1)));
+        assert_eq!(
+            (d.all::<f32>("sensor.info.physicalSize"), d.get::<f32>("lens.info.availableFocalLengths")),
+            (vec![9.8, 7.4], Some(6.9))
+        );
+        assert_eq!(
+            (d.get::<u8>("info.supportedHardwareLevel"), d.get::<u8>("flash.info.available")),
+            (Some(3), Some(1))
+        );
         assert_eq!(d.all::<i32>("request.availableCharacteristicsKeys").len(), d.len());
         // Each size has both times.
         let count = |name: &str| d.all::<i64>(name).len();
-        assert_eq!(count("scaler.availableMinFrameDurations"), d.all::<i32>("scaler.availableStreamConfigurations").len());
+        assert_eq!(
+            count("scaler.availableMinFrameDurations"),
+            d.all::<i32>("scaler.availableStreamConfigurations").len()
+        );
         assert_eq!(count("scaler.availableStallDurations"), count("scaler.availableMinFrameDurations"));
     }
 

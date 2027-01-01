@@ -129,7 +129,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     };
     context
         .service(value)
-        .method("getNumberOfCameras", |c: &Cameras, _: &Env, _kind: i32| camera::lenses(&c.session).len() as i32)
+        .method("getNumberOfCameras", |c: &Cameras, _: &Env, _kind: i32| {
+            camera::lenses(&c.session).len() as i32
+        })
         .method("getCameraInfo", Cameras::info)
         .method("getCameraCharacteristics", Cameras::characteristics)
         .method("connectDevice", Cameras::open)
@@ -146,7 +148,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let class = "android/hardware/camera2/utils/ConcurrentCameraIdCombination";
             env.new_object_array(env.find_class(class)?, 0)
         })
-        .method("isConcurrentSessionConfigurationSupported", |_: &Cameras, _: &Env, _all: Ref, _target: i32| false)
+        .method(
+            "isConcurrentSessionConfigurationSupported",
+            |_: &Cameras, _: &Env, _all: Ref, _target: i32| false,
+        )
         // No driver has values of its own.
         .method("getCameraVendorTagDescriptor", |_: &Cameras, _: &Env| Ref::NULL)
         .method("getCameraVendorTagCache", |_: &Cameras, _: &Env| Ref::NULL)

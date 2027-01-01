@@ -81,14 +81,16 @@ fn array(t: &Thread, values: &Values, tag: u32, bytes: &[u8]) -> Option<u64> {
 
 /// Fills in an `ACameraMetadata_const_entry`: the number, the type, how many there are, and where they are.
 fn entry(g: &Guest, t: &mut Thread) -> Answer {
-    let (Some(values), tag, out) = (g.cameras.values.get(t.argument(0)), t.argument(1) as u32, t.argument(2)) else {
+    let (Some(values), tag, out) = (g.cameras.values.get(t.argument(0)), t.argument(1) as u32, t.argument(2))
+    else {
         return Ok(WRONG);
     };
     let Some((bytes, kind)) = values.data.bytes(tag).zip(kind_of(tag)) else { return Ok(NOT_FOUND) };
     let Some(place) = array(t, &values, tag, bytes) else { return Ok(NO_MEMORY) };
     let count = (bytes.len() / kind.size()) as u32;
     let data = if t.abi().is_wide() { 16 } else { 12 };
-    let written = user::write(out, [tag, kind as u32, count]).and_then(|()| t.write_address(out + data, place));
+    let written =
+        user::write(out, [tag, kind as u32, count]).and_then(|()| t.write_address(out + data, place));
     Ok(if written.is_ok() { 0 } else { WRONG })
 }
 
@@ -98,7 +100,8 @@ fn tags(g: &Guest, t: &mut Thread) -> Answer {
     let Some(values) = g.cameras.values.get(t.argument(0)) else { return Ok(WRONG) };
     let all = values.data.tags();
     let Some(place) = array(t, &values, LIST, bytemuck::cast_slice(&all)) else { return Ok(NO_MEMORY) };
-    let written = user::write(t.argument(1), all.len() as i32).and_then(|()| t.write_address(t.argument(2), place));
+    let written =
+        user::write(t.argument(1), all.len() as i32).and_then(|()| t.write_address(t.argument(2), place));
     Ok(if written.is_ok() { 0 } else { WRONG })
 }
 

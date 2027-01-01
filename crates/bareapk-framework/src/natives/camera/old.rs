@@ -10,9 +10,9 @@ use bareapk_gfx::picture::{EncodeFormat, encode};
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
+use crate::camera;
 use crate::camera::of_phone::{FRAME, JPEG, Lens, PRIVATE};
 use crate::camera::view::{View, Way};
-use crate::camera;
 use crate::natives::graphics::texture;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
@@ -178,7 +178,12 @@ impl Old {
         env.call_static(CLASS, "postEventFromNative", types, (camera, what, first, 0, object))
     }
 
-    fn picture(&self, size: (u32, u32), way: Way, known: &mut Vec<((u32, u32), Way, Arc<Picture>)>) -> Option<Arc<Picture>> {
+    fn picture(
+        &self,
+        size: (u32, u32),
+        way: Way,
+        known: &mut Vec<((u32, u32), Way, Arc<Picture>)>,
+    ) -> Option<Arc<Picture>> {
         if let Some((.., picture)) = known.iter().find(|(of, how, _)| (*of, *how) == (size, way)) {
             return Some(picture.clone());
         }
@@ -292,7 +297,9 @@ impl Old {
             encode(&bitmap, EncodeFormat::Jpeg(quality), &mut out).then_some(out)
         });
         let Some(file) = file else {
-            return Err(env.throw("java/lang/OutOfMemoryError", "there is no memory for a picture of the camera"));
+            return Err(
+                env.throw("java/lang/OutOfMemoryError", "there is no memory for a picture of the camera")
+            );
         };
         let array = env.new_array::<i8>(file.len())?;
         env.elements::<i8>(array)?.write(0, bytemuck::cast_slice(&file));
@@ -308,7 +315,8 @@ impl Old {
 /// The camera behind an object. An app that uses it after `release` hears of that.
 fn of(env: &Env, this: Ref) -> Result<Arc<Old>, Thrown> {
     let raw = env.field::<i64>(this, CONTEXT)?;
-    let gone = || env.throw("java/lang/RuntimeException", "Camera is being used after Camera.release() was called");
+    let gone =
+        || env.throw("java/lang/RuntimeException", "Camera is being used after Camera.release() was called");
     Peer::<Arc<Old>>::from_raw(env, raw).map(|own| (*own).clone()).ok_or_else(gone)
 }
 
@@ -438,7 +446,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("_stopPreview", "()V", |env: &Env, this: Ref| {
             of(env, this).map(|own| own.change(|state| state.is_on = false))
         })
-        .method("previewEnabled", "()Z", |env: &Env, this: Ref| of(env, this).map(|own| own.state.lock().is_on))
+        .method("previewEnabled", "()Z", |env: &Env, this: Ref| {
+            of(env, this).map(|own| own.state.lock().is_on)
+        })
         .method("setHasPreviewCallback", "(ZZ)V", |env: &Env, this: Ref, on: bool, with_buffers: bool| {
             let wish = match (on, with_buffers) {
                 (false, _) => Wish::Nobody,
@@ -485,10 +495,13 @@ mod tests {
 
     #[test]
     fn settings_have_each_value_in_their_lists() {
-        let phone = Phone::read(&json!({ "cameras": [{ "facing": "back" }, { "facing": "front" }] })).unwrap();
+        let phone =
+            Phone::read(&json!({ "cameras": [{ "facing": "back" }, { "facing": "front" }] })).unwrap();
         for camera in phone.cameras.unwrap() {
             let all = usual(&Lens::new(&camera));
-            for (name, values) in all.iter().filter_map(|(name, values)| Some((name.strip_suffix("-values")?, values))) {
+            for (name, values) in
+                all.iter().filter_map(|(name, values)| Some((name.strip_suffix("-values")?, values)))
+            {
                 if let Some(value) = all.get(name) {
                     assert!(values.contains(value.as_str()), "{name}: {value} is not in {values}");
                 }

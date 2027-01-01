@@ -86,7 +86,11 @@ impl Data {
     /// All numbers of a value. Empty when it is not there.
     pub fn all<T: Number>(&self, name: &str) -> Vec<T> {
         let Ok(at) = TAGS.binary_search_by_key(&name, |(own, ..)| own) else { return Vec::new() };
-        self.bytes(TAGS[at].1).unwrap_or_default().chunks_exact(size_of::<T>()).map(bytemuck::pod_read_unaligned).collect()
+        self.bytes(TAGS[at].1)
+            .unwrap_or_default()
+            .chunks_exact(size_of::<T>())
+            .map(bytemuck::pod_read_unaligned)
+            .collect()
     }
 
     pub fn bytes(&self, tag: u32) -> Option<&[u8]> {
@@ -157,7 +161,10 @@ mod tests {
         numbers.dedup();
         assert_eq!(numbers.len(), TAGS.len());
         // Numbers of the NDK.
-        assert_eq!((tag("android.lens.facing"), tag("android.sensor.orientation")), (Some(0x8_0005), Some(0xe_000e)));
+        assert_eq!(
+            (tag("android.lens.facing"), tag("android.sensor.orientation")),
+            (Some(0x8_0005), Some(0xe_000e))
+        );
         assert_eq!((tag("lens.facing"), tag("android.nothing")), (None, None));
         assert_eq!(tag("android.lens.facing").and_then(kind_of), Some(Kind::Byte));
     }
@@ -165,8 +172,13 @@ mod tests {
     #[test]
     fn values_survive_a_parcel() {
         let mut data = Data::default();
-        data.set("lens.facing", &[1u8]).set("sensor.orientation", &[90]).set("lens.info.availableApertures", &[1.7f32, 2.2]);
-        assert_eq!((data.get::<i32>("sensor.orientation"), data.all::<f32>("lens.info.availableApertures")), (Some(90), vec![1.7, 2.2]));
+        data.set("lens.facing", &[1u8])
+            .set("sensor.orientation", &[90])
+            .set("lens.info.availableApertures", &[1.7f32, 2.2]);
+        assert_eq!(
+            (data.get::<i32>("sensor.orientation"), data.all::<f32>("lens.info.availableApertures")),
+            (Some(90), vec![1.7, 2.2])
+        );
         assert_eq!(Data::unpack(&data.pack()), Some(data.clone()));
         assert_eq!(Data::unpack(&data.pack()[1..]), None);
         let mut other = Data::default();

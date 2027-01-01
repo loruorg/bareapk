@@ -36,7 +36,14 @@ pub(crate) const OF_MAKERS: i32 = 0x1_0000;
 
 const PREFIX: &str = "android.sensor.";
 
-const fn kind(name: &'static str, number: i32, mode: Mode, count: usize, range: f32, resolution: f32) -> Kind {
+const fn kind(
+    name: &'static str,
+    number: i32,
+    mode: Mode,
+    count: usize,
+    range: f32,
+    resolution: f32,
+) -> Kind {
     Kind { name, number, mode, count, wakes: false, range, resolution, rest: &[] }
 }
 
