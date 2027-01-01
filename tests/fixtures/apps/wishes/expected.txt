@@ -1,0 +1,25 @@
+Wishes: other false
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'This app'"}
+< "output":"0\n"
+> {"request": "shell", "command": "am start -n com.bareapk.wishes/.Wishes -a store >/dev/null"}
+< "code":0
+Wishes: store false
+Wishes: check false
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'certified phone'"}
+< "output":"1\n"
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'This app'"}
+< "output":"1\n"
+> {"request": "shell", "command": "am start -n com.bareapk.wishes/.Wishes -a services >/dev/null"}
+< "code":0
+Wishes: services false false
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'services of Google'"}
+< "output":"1\n"
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'This app'"}
+< "output":"2\n"
+> {"request": "shell", "command": "am start -n com.bareapk.wishes/.Wishes -a proof >/dev/null"}
+< "code":0
+Wishes: proof ProviderException
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'hardware of a phone'"}
+< "output":"1\n"
+> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -c 'This app'"}
+< "output":"3\n"
