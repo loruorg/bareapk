@@ -21,11 +21,13 @@ pub(crate) fn front_of(env: &Env, binder: Ref) -> Result<Ref, Thrown> {
         return Ok(binder);
     }
     let fronts = env.vm().extension::<Fronts>();
-    let known = fronts.0.lock().iter().find(|(of, _)| of.get(env) == Some(binder)).map(|(_, front)| front.clone());
+    let known =
+        fronts.0.lock().iter().find(|(of, _)| of.get(env) == Some(binder)).map(|(_, front)| front.clone());
     if let Some(known) = known {
         return Ok(known.get(env));
     }
-    let Some(interface) = class.interfaces().next().map(|interface| interface.name().replace('.', "/")) else {
+    let Some(interface) = class.interfaces().next().map(|interface| interface.name().replace('.', "/"))
+    else {
         return Ok(binder);
     };
     // The caller holds the service during a call, and nobody else needs the front.
