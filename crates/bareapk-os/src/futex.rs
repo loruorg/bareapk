@@ -53,7 +53,7 @@ impl Futexes {
 
 impl Os {
     /// Where threads wait for a word, and its name there. Words that related processes have in common are in a place of their own.
-    fn place(&self, addr: usize) -> (&Futexes, usize) {
+    fn futex_place(&self, addr: usize) -> (&Futexes, usize) {
         if self.file_futexes.is_used.load(Ordering::Acquire)
             && let Some((file, at)) = self.memory.place_in_file(addr)
         {
@@ -107,7 +107,7 @@ impl Os {
             return Err(Errno::EINVAL);
         }
         let task = self.task();
-        let (futexes, name) = self.place(addr);
+        let (futexes, name) = self.futex_place(addr);
         let waiter = Arc::new(Waiter { task: task.clone(), word: AtomicUsize::new(name), bits });
         {
             let mut list = futexes.bucket(name).lock();
@@ -151,7 +151,7 @@ impl Os {
         }
         let mut woken: Vec<Arc<Waiter>> = vec![];
         {
-            let (futexes, name) = self.place(addr);
+            let (futexes, name) = self.futex_place(addr);
             let mut list = futexes.bucket(name).lock();
             if list.is_empty() {
                 return Ok(0);
@@ -188,7 +188,7 @@ impl Os {
         if !addr.is_multiple_of(4) || !target.is_multiple_of(4) {
             return Err(Errno::EINVAL);
         }
-        let ((futexes, from), (others, to)) = (self.place(addr), self.place(target));
+        let ((futexes, from), (others, to)) = (self.futex_place(addr), self.futex_place(target));
         // Nobody can move to the waiters of another kind of memory. A thread that wakes too early looks at its word again.
         let (wake, move_count) = if std::ptr::eq(futexes, others) {
             (wake, move_count)

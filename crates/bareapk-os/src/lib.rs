@@ -27,6 +27,7 @@ mod errno;
 mod event;
 pub mod fault;
 mod fd;
+mod fence;
 mod file;
 pub mod fs;
 mod futex;

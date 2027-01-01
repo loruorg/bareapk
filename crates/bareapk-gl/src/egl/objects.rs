@@ -201,6 +201,12 @@ impl Egl {
         self.syncs.lock().remove(&sync).map(drop).ok_or(egl::BAD_PARAMETER)
     }
 
+    /// Whether there is such a sync object.
+    pub fn check_sync(&self, display: u64, sync: u64) -> Done<()> {
+        self.check(display)?;
+        self.fence(sync).map(drop)
+    }
+
     fn fence(&self, sync: u64) -> Done<Arc<dyn Fence>> {
         let syncs = self.syncs.lock();
         let Sync::Fence(fence) = syncs.get(&sync).ok_or(egl::BAD_PARAMETER)?;
