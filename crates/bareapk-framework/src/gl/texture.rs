@@ -16,54 +16,66 @@ pub(crate) struct Attached {
     name: Option<u32>,
     /// The number of the picture that the texture has.
     seen: u64,
+    /// The time of that picture in nanoseconds.
+    time: i64,
     /// Memory of the last picture that came from outside of OpenGL.
     memory: Option<Arc<dyn Texture>>,
 }
 
 impl Attached {
-    pub fn new(name: Option<u32>) -> Self {
+    /// Without a name, the texture belongs to no context yet. Whoever has one takes the pictures of the layer one by one.
+    pub fn new(name: Option<u32>, layer: &Layer) -> Self {
+        layer.set_line(name.is_some());
         Self { name, ..Self::default() }
     }
 
     /// Gives the texture to the context of this thread. False without a context, or when there is a texture already.
-    pub fn attach(&mut self, vm: &Arc<Vm>, name: u32) -> bool {
+    pub fn attach(&mut self, vm: &Arc<Vm>, layer: &Layer, name: u32) -> bool {
         if self.name.is_some() || of(vm).egl.current_context() == 0 {
             return false;
         }
+        layer.set_line(true);
         self.name = Some(name);
         self.seen = 0;
         true
     }
 
     /// Deletes the texture. False without a context.
-    pub fn detach(&mut self, vm: &Arc<Vm>) -> bool {
+    pub fn detach(&mut self, vm: &Arc<Vm>, layer: &Layer) -> bool {
         let gl = of(vm);
         let Some(name) = self.name else { return false };
         if gl.egl.with_context(|c| c.delete_textures(&[name])).is_none() {
             return false;
         }
+        layer.set_line(false);
         *self = Self::default();
         true
     }
 
-    /// Binds the texture and shows the newest picture in it. False without a context.
+    pub fn time(&self) -> i64 {
+        self.time
+    }
+
+    /// Binds the texture and shows the next picture in it. False without a context.
     pub fn update(&mut self, vm: &Arc<Vm>, layer: &Layer) -> bool {
         let gl = of(vm);
         let Some(name) = self.name.filter(|_| gl.egl.current_context() != 0) else { return false };
         let number = layer.state.lock().frames;
-        let content = layer.content().filter(|_| number != self.seen);
+        // One from before the line began, the same as before, or none yet.
+        let newest = || layer.dated().filter(|_| number != self.seen);
+        let Some((content, time)) = layer.next_in_line().or_else(newest) else {
+            return gl.egl.with_context(|c| c.bind_external(name)).is_some();
+        };
         let picture = match content {
-            // The same picture as before, or none yet.
-            None => return gl.egl.with_context(|c| c.bind_external(name)).is_some(),
-            Some(Content::Card(card)) => gl.egl.upright(&card.frame),
-            Some(Content::Memory(p)) => {
+            Content::Card(card) => gl.egl.upright(&card.frame),
+            Content::Memory(p) => {
                 let made = gl.egl.renewed_picture(self.memory.take(), p.width, p.height, &p.look());
                 self.memory = made.clone().ok();
                 made
             }
         };
         let Ok(picture) = picture else { return false };
-        self.seen = number;
+        (self.seen, self.time) = (number, time);
         gl.egl.with_context(|c| c.show_external(name, Some(picture))).is_some_and(|r| r.is_ok())
     }
 

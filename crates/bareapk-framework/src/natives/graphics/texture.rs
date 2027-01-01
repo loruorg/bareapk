@@ -1,7 +1,7 @@
 //! Surfaces that are part of a picture: `SurfaceTexture`, `TextureView`, and drawing by hand with `Surface.lockCanvas`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Live, Paint, Painter, Surface as Drawing};
@@ -23,8 +23,6 @@ use crate::natives::view::surface::{Layer, Target, new_target};
 pub(crate) struct TexturePeer {
     pub layer: Arc<Layer>,
     released: AtomicBool,
-    /// When the picture came that `updateTexImage` has taken last.
-    time: AtomicU64,
     /// The texture of OpenGL that shows the pictures.
     attached: Mutex<Attached>,
 }
@@ -44,8 +42,8 @@ fn init(env: &Env, this: Ref, detached: bool, name: i32, _single: bool, weak: Re
         env.call_static(TEXTURE, "postEventFromNative", "(Ljava/lang/ref/WeakReference;)V", (weak,))
     });
     *layer.listener.lock() = Some(tell);
-    let attached = Mutex::new(Attached::new((!detached).then_some(name as u32)));
-    let peer = TexturePeer { layer, released: AtomicBool::new(false), time: AtomicU64::new(0), attached };
+    let attached = Mutex::new(Attached::new((!detached).then_some(name as u32), &layer));
+    let peer = TexturePeer { layer, released: AtomicBool::new(false), attached };
     env.set_field(this, FIELD, Peer::new(env, peer).raw())
 }
 
@@ -59,7 +57,6 @@ fn update(env: &Env, this: Ref) -> Result<(), Thrown> {
     if !env.blocking(|| texture.attached.lock().update(env.vm(), &texture.layer)) {
         return Err(env.throw_state("Unable to update texture contents (see logcat for details)"));
     }
-    texture.time.store(env.vm().os().monotonic_nanos() as u64, Ordering::Relaxed);
     Ok(())
 }
 
@@ -76,13 +73,13 @@ const NO_CONTEXT: i32 = -1;
 
 fn attach(env: &Env, this: Ref, name: i32) -> Result<i32, Thrown> {
     let texture = texture_of(env, this)?;
-    let done = texture.attached.lock().attach(env.vm(), name as u32);
+    let done = texture.attached.lock().attach(env.vm(), &texture.layer, name as u32);
     Ok(if done { 0 } else { NO_CONTEXT })
 }
 
 fn detach(env: &Env, this: Ref) -> Result<i32, Thrown> {
     let texture = texture_of(env, this)?;
-    let done = env.blocking(|| texture.attached.lock().detach(env.vm()));
+    let done = env.blocking(|| texture.attached.lock().detach(env.vm(), &texture.layer));
     Ok(if done { 0 } else { NO_CONTEXT })
 }
 
@@ -106,7 +103,8 @@ fn register_texture(reg: &mut Registry) {
         .method("nativeDetachFromGLContext", "()I", detach)
         .method("nativeGetTransformMatrix", "([F)V", transform)
         .method("nativeGetTimestamp", "()J", |env: &Env, this: Ref| {
-            Ok::<i64, Thrown>(texture_of(env, this)?.time.load(Ordering::Relaxed) as i64)
+            let texture = texture_of(env, this)?;
+            Ok::<i64, Thrown>(env.blocking(|| texture.attached.lock().time()))
         })
         .method("nativeGetDataSpace", "()I", |_: &Env, _: Ref| 0)
         .method("nativeRelease", "()V", |env: &Env, this: Ref| {

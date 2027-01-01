@@ -3,6 +3,7 @@
 //! A [`Layer`] is a rectangle on the screen with its last picture. A `SurfaceControl` names one, a `Surface` draws into
 //! one, and a [transaction](super::transaction) changes several at a time.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -61,6 +62,10 @@ pub(crate) struct Layer {
     /// The layer that `z` counts from, when that is not the parent.
     beside: Mutex<Option<Weak<Layer>>>,
     content: Mutex<Option<Content>>,
+    /// The time of the picture in nanoseconds: what its producer says, or when it came.
+    time: Mutex<i64>,
+    /// The pictures with their times that somebody takes one after the other. None when the newest one is enough.
+    line: Mutex<Option<VecDeque<(Content, i64)>>>,
     /// Counts the pictures that the layer had.
     changes: AtomicU64,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
@@ -84,11 +89,10 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
-    /// In nanoseconds. A picture that somebody has drawn has no time of its own.
+    /// In nanoseconds, if it was given one.
     pub fn time(&self) -> Option<i64> {
         match self {
-            Frame::Pixels(_, time) => *time,
-            Frame::Decoded(p, time) => time.or(Some(p.time * 1000)),
+            Frame::Pixels(_, time) | Frame::Decoded(_, time) => *time,
         }
     }
 }
@@ -114,7 +118,14 @@ pub(crate) struct Target {
     pub(crate) screen: Arc<Screen>,
     /// How many `nativeRelease` calls are still to come. A locked canvas counts too.
     holders: Arc<AtomicUsize>,
+    /// What its producer says about the time of the next pictures, in nanoseconds.
+    time: Option<i64>,
+    /// How many of its pictures can wait for somebody who takes them one after the other.
+    waiting: usize,
 }
+
+/// The pictures of somebody who draws that can wait. More would only be late.
+const DRAWN: usize = 2;
 
 /// The Rust side of a `BLASTBufferQueue`.
 #[derive(Default)]
@@ -145,6 +156,8 @@ impl Layer {
             parent: Mutex::default(),
             beside: Mutex::default(),
             content: Mutex::default(),
+            time: Mutex::default(),
+            line: Mutex::default(),
             changes: AtomicU64::new(0),
             by_hand: Mutex::default(),
             on_screen: Mutex::default(),
@@ -218,6 +231,35 @@ impl Layer {
         self.changes.fetch_add(1, Ordering::Release);
     }
 
+    /// The same for a picture with a time in nanoseconds. At most `waiting` pictures wait in the line.
+    fn keep_from(&self, content: Content, time: i64, waiting: usize) {
+        if let Some(line) = self.line.lock().as_mut() {
+            while line.len() >= waiting {
+                line.pop_front();
+            }
+            line.push_back((content.clone(), time));
+        }
+        let mut own = self.content.lock();
+        (*own, *self.time.lock()) = (Some(content), time);
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// Whether somebody takes each picture from now on, and not only the newest one.
+    pub fn set_line(&self, on: bool) {
+        *self.line.lock() = on.then(VecDeque::new);
+    }
+
+    /// The oldest picture that waits in the line, with its time.
+    pub fn next_in_line(&self) -> Option<(Content, i64)> {
+        self.line.lock().as_mut()?.pop_front()
+    }
+
+    /// The last picture with its time.
+    pub fn dated(&self) -> Option<(Content, i64)> {
+        let own = self.content.lock();
+        own.clone().map(|content| (content, *self.time.lock()))
+    }
+
     /// Tells this picture of this layer from all others.
     pub fn mark(&self) -> (i32, u64) {
         (self.id, self.changes.load(Ordering::Acquire))
@@ -246,6 +288,9 @@ impl Layer {
     /// Forgets the picture, as a window does when it is hidden.
     pub fn clear(&self) {
         *self.content.lock() = None;
+        if let Some(line) = self.line.lock().as_mut() {
+            line.clear();
+        }
     }
 }
 
@@ -274,7 +319,20 @@ impl Target {
     /// A way to draw into a layer. `None` when the session has ended.
     pub fn new(vm: &Vm, layer: &Arc<Layer>) -> Option<Target> {
         let holders = Arc::new(AtomicUsize::new(1));
-        Some(Target { layer: layer.clone(), session: session::of(vm)?, screen: screen::of(vm), holders })
+        let (layer, session, screen) = (layer.clone(), session::of(vm)?, screen::of(vm));
+        Some(Target { layer, session, screen, holders, time: None, waiting: DRAWN })
+    }
+
+    /// The same surface for a picture with a time in nanoseconds.
+    pub fn at(&self, time: Option<i64>) -> Target {
+        Target { time, ..self.clone() }
+    }
+
+    /// The same surface for a decoder. It can be some pictures ahead of whoever takes them.
+    pub fn for_film(self) -> Target {
+        /// More than the outputs of a codec.
+        const DECODED: usize = 16;
+        Target { waiting: DECODED, ..self }
     }
 
     /// Whoever takes the pictures of this surface in the place of the screen.
@@ -301,7 +359,7 @@ impl Target {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
         if let Some(taker) = self.taker() {
             self.count();
-            return taker(Frame::Pixels(Arc::new(picture), None));
+            return taker(Frame::Pixels(Arc::new(picture), self.time));
         }
         self.present_part(sheet::finished(picture), all);
     }
@@ -333,7 +391,7 @@ impl Target {
         self.count();
         if let Some(taker) = self.taker() {
             // It can keep several pictures, and the next frame is drawn into the same sheet.
-            return taker(Frame::Pixels(Arc::new(picture.copy()), None));
+            return taker(Frame::Pixels(Arc::new(picture.copy()), self.time));
         }
         self.show(Content::Memory(picture.clone()), Some((&picture, part)));
     }
@@ -358,7 +416,8 @@ impl Target {
 
     /// Gives the layer its picture and does what waits for it.
     fn place(&self, content: Content) -> Option<(bool, Done)> {
-        self.layer.keep(content);
+        let time = self.time.unwrap_or_else(|| self.session.os.monotonic_nanos());
+        self.layer.keep_from(content, time, self.waiting);
         let number = self.layer.state.lock().frames;
         self.layer.waiting.lock().take(number).map(Changes::place)
     }
@@ -368,7 +427,7 @@ impl Target {
         self.count();
         let content = Content::of_frame(frame);
         if let Some(taker) = self.taker() {
-            return taker(Frame::Pixels(Arc::new(content.picture().copy()), None));
+            return taker(Frame::Pixels(Arc::new(content.picture().copy()), self.time));
         }
         self.show(content, None);
     }
@@ -446,8 +505,14 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
     let holders = Arc::new(AtomicUsize::new(1));
-    let target =
-        Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()), holders };
+    let target = Target {
+        layer: layer.clone(),
+        session: session(env),
+        screen: screen::of(env.vm()),
+        holders,
+        time: None,
+        waiting: DRAWN,
+    };
     Peer::new(env, target)
 }
 
