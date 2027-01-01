@@ -24,4 +24,5 @@ Lenses: watches
 Lenses: film
 > {"request": "set_device", "device": {"cameras": [{"facing": "back"}]}}
 Lenses: left [0] 1
+Lenses: machine code: 1 camera, facing 1, free 1, status -10001 0 0 -10001 0, photo 640x480 1 number 0, heard active began done end 0 ready active end 1 ready closed, in time 1
 Lenses: end

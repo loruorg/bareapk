@@ -1,17 +1,18 @@
 //! An open camera: `ICameraDeviceUser`. A thread of its own takes the pictures that the app has asked for, one after the other, and
 //! tells the app of each one through `ICameraDeviceCallbacks`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use bareapk_control::phone::Facing;
 use bareapk_vm::{Env, Global, Peer, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use super::data::Data;
-use super::of_phone::{FRAME, JPEG, Lens, YUV};
-use super::view::{View, Way};
+use super::of_phone::{FRAME, Lens};
+use super::request::{Automatic, default_request, keys, result};
+use super::view::View;
+use super::work::{NO_FRAME, Work};
 use crate::natives::view::surface::{self, Target};
 use crate::services::{self, camera::Owner};
 use crate::session::session;
@@ -21,8 +22,6 @@ pub(crate) const METADATA: &str = "android/hardware/camera2/impl/CameraMetadataN
 /// `ICameraDeviceCallbacks.ERROR_CAMERA_DISCONNECTED` and `ERROR_CAMERA_DEVICE`.
 const DISCONNECTED: i32 = 0;
 const BROKEN: i32 = 1;
-/// `ICameraDeviceUser.NO_IN_FLIGHT_REPEATING_FRAMES`.
-const NO_FRAME: i64 = -1;
 
 /// A camera value behind an object of Java.
 pub(crate) type Metadata = Mutex<Data>;
@@ -46,123 +45,6 @@ pub(crate) fn object_of(env: &Env, data: Data) -> Result<Ref, Thrown> {
     Ok(object)
 }
 
-/// What an app gets from `createDefaultRequest` for a template, which is one of `CameraDevice.TEMPLATE_*`.
-pub(crate) fn default_request(lens: &Lens, template: i32) -> Data {
-    /// `TEMPLATE_RECORD` and `TEMPLATE_VIDEO_SNAPSHOT`.
-    const FILMS: [i32; 2] = [3, 4];
-    let (focal, aperture) = lens.usual_lens();
-    let (w, h) = lens.size;
-    // A lens that can move follows what is in front of it, for films more slowly.
-    let focus = match lens.facing {
-        Facing::Back if FILMS.contains(&template) => 3u8,
-        Facing::Back => 4,
-        _ => 0,
-    };
-    let mut d = Data::default();
-    d.set("blackLevel.lock", &[0u8])
-        .set("colorCorrection.aberrationMode", &[1u8])
-        .set("colorCorrection.mode", &[1u8])
-        .set("control.aeAntibandingMode", &[3u8])
-        .set("control.aeExposureCompensation", &[0])
-        .set("control.aeLock", &[0u8])
-        .set("control.aeMode", &[1u8])
-        .set("control.aePrecaptureTrigger", &[0u8])
-        .set("control.aeTargetFpsRange", &[if FILMS.contains(&template) { 30 } else { 15 }, 30])
-        .set("control.afMode", &[focus])
-        .set("control.afTrigger", &[0u8])
-        .set("control.awbLock", &[0u8])
-        .set("control.awbMode", &[1u8])
-        .set("control.captureIntent", &[template.clamp(1, 6) as u8])
-        .set("control.effectMode", &[0u8])
-        .set("control.mode", &[1u8])
-        .set("control.sceneMode", &[0u8])
-        .set("control.videoStabilizationMode", &[0u8])
-        .set("control.zoomRatio", &[1.0f32])
-        .set("distortionCorrection.mode", &[0u8])
-        .set("edge.mode", &[1u8])
-        .set("flash.mode", &[0u8])
-        .set("hotPixel.mode", &[1u8])
-        .set("jpeg.orientation", &[0])
-        .set("jpeg.quality", &[95u8])
-        .set("jpeg.thumbnailQuality", &[85u8])
-        .set("jpeg.thumbnailSize", &[320, 240])
-        .set("lens.aperture", &[aperture])
-        .set("lens.filterDensity", &[0.0f32])
-        .set("lens.focalLength", &[focal])
-        .set("lens.focusDistance", &[0.0f32])
-        .set("lens.opticalStabilizationMode", &[0u8])
-        .set("noiseReduction.mode", &[1u8])
-        .set("scaler.cropRegion", &[0, 0, w, h])
-        .set("scaler.rotateAndCrop", &[0u8])
-        .set("sensor.exposureTime", &[10_000_000i64])
-        .set("sensor.frameDuration", &[FRAME])
-        .set("sensor.sensitivity", &[100])
-        .set("sensor.testPatternMode", &[0])
-        .set("shading.mode", &[1u8])
-        .set("statistics.faceDetectMode", &[0u8])
-        .set("statistics.hotPixelMapMode", &[0u8])
-        .set("statistics.lensShadingMapMode", &[0u8])
-        .set("tonemap.mode", &[1u8]);
-    d
-}
-
-/// What the automatic parts of a camera do, from picture to picture.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Automatic {
-    /// The app has started the focus and has not taken that back.
-    is_focused: bool,
-}
-
-/// How a picture was made, for a request and the time at which it began.
-fn result(request: &Data, auto: &mut Automatic, time: i64) -> Data {
-    /// Values of `afTrigger` and `aePrecaptureTrigger`.
-    const START: u8 = 1;
-    const CANCEL: u8 = 2;
-    let mut d = request.clone();
-    match request.get::<u8>("control.afTrigger") {
-        Some(START) => auto.is_focused = true,
-        Some(CANCEL) => auto.is_focused = false,
-        _ => {}
-    }
-    // `INACTIVE`, `PASSIVE_FOCUSED` and `FOCUSED_LOCKED`. What the camera sees is always sharp.
-    let focus = match request.get::<u8>("control.afMode") {
-        None | Some(0 | 5) => 0u8,
-        Some(_) if auto.is_focused => 4,
-        Some(3 | 4) => 2,
-        Some(_) => 0,
-    };
-    // `PRECAPTURE` for the picture that asks for it, then `CONVERGED`, or `LOCKED`.
-    let light = match (request.get::<u8>("control.aePrecaptureTrigger"), request.get::<u8>("control.aeLock"))
-    {
-        _ if request.get::<u8>("control.aeMode") == Some(0) => 0u8,
-        (Some(START), _) => 5,
-        (_, Some(1)) => 3,
-        _ => 2,
-    };
-    let white = if request.get::<u8>("control.awbLock") == Some(1) { 3u8 } else { 2 };
-    // `READY`, or `FIRED` when the app wants it for this picture, or the lamp is on.
-    let has_fired = matches!(request.get::<u8>("flash.mode"), Some(1 | 2))
-        || request.get::<u8>("control.aeMode") == Some(3);
-    d.set("control.afState", &[focus])
-        .set("control.aeState", &[light])
-        .set("control.awbState", &[white])
-        .set("flash.state", &[if has_fired { 3u8 } else { 2 }])
-        .set("lens.state", &[0u8])
-        .set("lens.focusRange", &[10.0f32, 0.0])
-        .set("request.pipelineDepth", &[2u8])
-        .set("sensor.timestamp", &[time])
-        .set("sensor.rollingShutterSkew", &[20_000_000i64])
-        .set("statistics.sceneFlicker", &[0u8]);
-    d
-}
-
-/// The numbers of what an app can want, and of what it hears.
-pub(crate) fn keys(lens: &Lens) -> (Vec<u32>, Vec<u32>) {
-    let request = default_request(lens, 1);
-    let result = result(&request, &mut Automatic::default(), 0);
-    (request.tags(), result.tags())
-}
-
 /// One picture of a request.
 #[derive(Clone)]
 struct Shot {
@@ -178,48 +60,15 @@ struct Stream {
     surfaces: Vec<Target>,
 }
 
+/// What the thread of a camera does next.
 #[derive(Default)]
-struct Work {
-    queue: VecDeque<Shot>,
-    /// Pictures that come again and again, and the next one of them.
-    repeating: Vec<Shot>,
-    turn: usize,
-    /// The number of the last picture of the repeated request.
-    last_repeated: i64,
-    /// The number of the next picture.
-    next: i64,
+struct Tasks {
+    work: Work<Shot>,
     requests: i32,
     streams: i32,
     /// A picture is being made.
     is_busy: bool,
     is_closed: bool,
-}
-
-impl Work {
-    /// The next picture with its number.
-    fn take(&mut self) -> Option<(Shot, i64)> {
-        let (shot, is_repeated) = match self.queue.pop_front() {
-            Some(shot) => (shot, false),
-            None => {
-                let shot = self.repeating.get(self.turn)?.clone();
-                self.turn = (self.turn + 1) % self.repeating.len();
-                (shot, true)
-            }
-        };
-        let number = self.next;
-        self.next += 1;
-        if is_repeated {
-            self.last_repeated = number;
-        }
-        Some((shot, number))
-    }
-
-    /// Ends the repeated request, and gives the number of its last picture.
-    fn stop_repeating(&mut self) -> i64 {
-        self.repeating.clear();
-        self.turn = 0;
-        std::mem::replace(&mut self.last_repeated, NO_FRAME)
-    }
 }
 
 /// An open camera.
@@ -229,7 +78,7 @@ pub(crate) struct Camera {
     /// Itself, for the service.
     own: Weak<Camera>,
     callbacks: Global,
-    work: Mutex<Work>,
+    tasks: Mutex<Tasks>,
     changed: Condvar,
     streams: Mutex<BTreeMap<i32, Stream>>,
 }
@@ -263,9 +112,9 @@ impl Camera {
     fn create_stream(&self, env: &Env, config: Ref) -> Result<i32, Thrown> {
         let surfaces = Self::surfaces(env, config)?;
         let id = {
-            let mut work = self.work.lock();
-            work.streams += 1;
-            work.streams - 1
+            let mut tasks = self.tasks.lock();
+            tasks.streams += 1;
+            tasks.streams - 1
         };
         self.streams.lock().insert(id, Stream { surfaces });
         Ok(id)
@@ -292,21 +141,14 @@ impl Camera {
             });
         }
         let (id, last) = {
-            let mut work = self.work.lock();
-            if work.is_closed {
+            let mut tasks = self.tasks.lock();
+            if tasks.is_closed {
                 return Err(Self::closed(env));
             }
-            let id = work.requests;
-            work.requests += 1;
+            let id = tasks.requests;
+            tasks.requests += 1;
             all.iter_mut().for_each(|shot| shot.request = id);
-            let last = if is_repeated {
-                let last = work.stop_repeating();
-                work.repeating = all;
-                last
-            } else {
-                work.queue.extend(all);
-                work.next + work.queue.len() as i64 - 1
-            };
+            let last = if is_repeated { tasks.work.repeat(all) } else { tasks.work.add(all) };
             (id, last)
         };
         self.changed.notify_all();
@@ -314,8 +156,8 @@ impl Camera {
     }
 
     fn cancel(&self, id: i32) -> i64 {
-        let mut work = self.work.lock();
-        if work.repeating.first().is_some_and(|shot| shot.request == id) {
+        let work = &mut self.tasks.lock().work;
+        if work.repeating().first().is_some_and(|shot| shot.request == id) {
             work.stop_repeating()
         } else {
             NO_FRAME
@@ -324,33 +166,33 @@ impl Camera {
 
     /// Drops what waits. Gives the number of the last picture that still came.
     fn flush(&self) -> i64 {
-        let mut work = self.work.lock();
+        let work = &mut self.tasks.lock().work;
         work.queue.clear();
         work.stop_repeating()
     }
 
     fn wait_until_idle(&self) {
-        let mut work = self.work.lock();
-        while !work.is_closed && (work.is_busy || !work.queue.is_empty()) {
-            self.changed.wait(&mut work);
+        let mut tasks = self.tasks.lock();
+        while !tasks.is_closed && (tasks.is_busy || !tasks.work.queue.is_empty()) {
+            self.changed.wait(&mut tasks);
         }
     }
 
     /// Waits for the next picture and gives it with its number. Inside is None when there is none after a busy time, and outside
     /// when the camera is closed.
     fn next(&self, was_busy: bool) -> Option<Option<(Shot, i64)>> {
-        let mut work = self.work.lock();
+        let mut tasks = self.tasks.lock();
         loop {
-            if work.is_closed {
+            if tasks.is_closed {
                 return None;
             }
-            let next = work.take();
-            work.is_busy = next.is_some();
+            let next = tasks.work.take();
+            tasks.is_busy = next.is_some();
             self.changed.notify_all();
             if next.is_some() || was_busy {
                 return Some(next);
             }
-            self.changed.wait(&mut work);
+            self.changed.wait(&mut tasks);
         }
     }
 
@@ -409,7 +251,7 @@ impl Camera {
             shot.targets.iter().filter_map(of).collect()
         };
         for target in targets {
-            env.blocking(|| self.show(&target, turned, time, view));
+            env.blocking(|| view.show(&self.lens, &target, turned, time));
         }
         let result = object_of(env, result(&shot.data, auto, time))?;
         let class = env.find_class("android/hardware/camera2/impl/PhysicalCaptureResultInfo")?;
@@ -418,28 +260,6 @@ impl Camera {
                      Landroid/hardware/camera2/impl/CaptureResultExtras;\
                      [Landroid/hardware/camera2/impl/PhysicalCaptureResultInfo;)V";
         env.call(callbacks, "onResultReceived", types, (result, about, nobody))
-    }
-
-    /// Gives a surface the picture in its size and position.
-    fn show(&self, target: &Target, turned: i32, time: i64, view: &mut View) {
-        let (w, h) = target.size();
-        let size = (w.max(1) as u32, h.max(1) as u32);
-        let (size, way) = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
-            // The size is that of the sensor, and a turned file has its sides the other way round.
-            JPEG if turned % 180 != 0 => ((size.1, size.0), Way::turned(turned)),
-            JPEG => (size, Way::turned(turned)),
-            YUV => (size, Way::SENSOR),
-            // The system turns it, so that it is upright on a phone that is held upright.
-            _ => {
-                let mirrored = self.lens.facing == Facing::Front;
-                let right = self.lens.orientation;
-                let right = if mirrored { 360 - right } else { right };
-                (size, Way { right, mirrored, stretched: true })
-            }
-        };
-        if let Some(picture) = view.for_surface(size, self.lens.orientation, way) {
-            target.at(Some(time)).present_shared(picture);
-        }
     }
 }
 
@@ -450,7 +270,7 @@ impl Owner for Camera {
     }
 
     fn close(&self) {
-        self.work.lock().is_closed = true;
+        self.tasks.lock().is_closed = true;
         self.changed.notify_all();
         self.streams.lock().clear();
     }
@@ -476,7 +296,7 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<Ref, Thrown>
         vm: Arc::downgrade(env.vm()),
         lens,
         callbacks: env.global(callbacks),
-        work: Mutex::new(Work { last_repeated: NO_FRAME, ..Work::default() }),
+        tasks: Mutex::default(),
         changed: Condvar::new(),
         streams: Mutex::default(),
     });
@@ -544,50 +364,4 @@ fn user(env: &Env, camera: &C) -> Result<Ref, Thrown> {
         .method("getGlobalAudioRestriction", |_: &C, _: &Env| 0)
         .build(env)
         .and_then(|service| services::publish(env, service, USER))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shot(request: i32, place: i32) -> Shot {
-        Shot { request, place, data: Arc::default(), targets: Arc::new([]) }
-    }
-
-    #[test]
-    fn single_pictures_come_before_repeated_ones() {
-        let mut work = Work { last_repeated: NO_FRAME, ..Work::default() };
-        work.repeating = vec![shot(0, 0), shot(0, 1)];
-        let next = |work: &mut Work| work.take().map(|(shot, number)| (shot.request, shot.place, number));
-        assert_eq!(
-            [next(&mut work), next(&mut work), next(&mut work)],
-            [Some((0, 0, 0)), Some((0, 1, 1)), Some((0, 0, 2))]
-        );
-        work.queue.extend([shot(1, 0), shot(1, 1)]);
-        assert_eq!(
-            [next(&mut work), next(&mut work), next(&mut work)],
-            [Some((1, 0, 3)), Some((1, 1, 4)), Some((0, 1, 5))]
-        );
-        // The app hears the number of the last repeated picture once.
-        assert_eq!((work.stop_repeating(), work.stop_repeating()), (5, NO_FRAME));
-        assert!(next(&mut work).is_none());
-    }
-
-    #[test]
-    fn a_camera_finds_its_focus() {
-        let (mut auto, mut request) = (Automatic::default(), Data::default());
-        request.set("control.afMode", &[4u8]).set("control.aeMode", &[1u8]);
-        let mut states = |request: &Data| {
-            let d = result(request, &mut auto, 7);
-            (d.get::<u8>("control.afState").unwrap(), d.get::<u8>("control.aeState").unwrap())
-        };
-        assert_eq!(states(&request), (2, 2));
-        request.set("control.afTrigger", &[1u8]).set("control.aePrecaptureTrigger", &[1u8]);
-        assert_eq!(states(&request), (4, 5));
-        // It stays so without a new wish.
-        request.set("control.afTrigger", &[0u8]).set("control.aePrecaptureTrigger", &[0u8]);
-        assert_eq!(states(&request), (4, 2));
-        request.set("control.afTrigger", &[2u8]);
-        assert_eq!(states(&request), (2, 2));
-    }
 }

@@ -39,6 +39,12 @@ public class Lenses extends Activity {
     /** What the system has said about the cameras and their lamps. */
     private final List<String> heard = new ArrayList<>();
 
+    static {
+        System.loadLibrary("lenses");
+    }
+
+    private static native String shoot();
+
     private static void log(String text) {
         Log.i("Lenses", text);
     }
@@ -121,6 +127,7 @@ public class Lenses extends Activity {
     private void gone() {
         try {
             log("left " + Arrays.toString(manager.getCameraIdList()) + ' ' + Camera.getNumberOfCameras());
+            log("machine code: " + shoot());
         } catch (Exception e) {
             log("failed " + e);
         }

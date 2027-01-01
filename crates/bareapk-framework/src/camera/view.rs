@@ -9,6 +9,8 @@ use bareapk_gfx::geom::{Matrix, Rect, pt};
 use bareapk_gfx::picture;
 
 use super::film::Film;
+use super::of_phone::{JPEG, Lens, YUV};
+use crate::natives::view::surface::Target;
 use crate::screen::Picture;
 use crate::session::Session;
 
@@ -149,6 +151,28 @@ impl View {
             self.known.clear();
         }
         Ok(())
+    }
+
+    /// Gives a surface of the app the picture in its size and position. A file is `turned` by that many degrees.
+    pub fn show(&mut self, lens: &Lens, target: &Target, turned: i32, time: i64) {
+        let (w, h) = target.size();
+        let size = (w.max(1) as u32, h.max(1) as u32);
+        let (size, way) = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
+            // The size is that of the sensor, and a turned file has its sides the other way round.
+            JPEG if turned % 180 != 0 => ((size.1, size.0), Way::turned(turned)),
+            JPEG => (size, Way::turned(turned)),
+            YUV => (size, Way::SENSOR),
+            // The system turns it, so that it is upright on a phone that is held upright.
+            _ => {
+                let mirrored = lens.facing == Facing::Front;
+                let right = lens.orientation;
+                let right = if mirrored { 360 - right } else { right };
+                (size, Way { right, mirrored, stretched: true })
+            }
+        };
+        if let Some(picture) = self.for_surface(size, lens.orientation, way) {
+            target.at(Some(time)).present_shared(picture);
+        }
     }
 
     /// The picture for a surface. None when there is no memory for it.

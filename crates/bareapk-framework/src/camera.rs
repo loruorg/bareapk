@@ -5,8 +5,10 @@ pub(crate) mod data;
 pub(crate) mod device;
 mod film;
 pub(crate) mod of_phone;
+pub(crate) mod request;
 mod tags;
 pub(crate) mod view;
+pub(crate) mod work;
 
 use crate::session::Session;
 use of_phone::Lens;

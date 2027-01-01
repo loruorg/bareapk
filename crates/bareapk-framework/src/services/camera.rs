@@ -50,7 +50,12 @@ struct Hub {
     listeners: Mutex<Vec<Arc<Global>>>,
     /// Lamps that are on without a camera.
     lit: Mutex<Vec<usize>>,
+    /// Those in machine code, each with a number of its own.
+    watchers: Mutex<Vec<(usize, Arc<Watcher>)>>,
 }
+
+/// Hears the number of a camera, and if it is free now.
+type Watcher = dyn Fn(usize, bool) + Send + Sync;
 
 impl Hub {
     fn of(env: &Env) -> Arc<Self> {
@@ -79,6 +84,8 @@ impl Hub {
     }
 
     fn tell_status(&self, env: &Env, status: Status, number: usize) -> Result<(), Thrown> {
+        let all = self.watchers.lock().clone();
+        all.iter().for_each(|(_, watcher)| watcher(number, status == Status::Free));
         self.tell(env, "onStatusChanged", status as i32, number)
     }
 
@@ -114,6 +121,20 @@ pub(crate) fn freed(env: &Env, lens: &Lens, owner: &Weak<dyn Owner>) -> Result<(
     }
     hub.tell_status(env, Status::Free, lens.number)?;
     hub.tell_lamp(env, lens)
+}
+
+/// Tells somebody in machine code which cameras are free, now and at each change. `key` is for [`unwatch`].
+pub(crate) fn watch(vm: &Vm, key: usize, watcher: impl Fn(usize, bool) + Send + Sync + 'static) {
+    let hub = vm.extension::<Hub>();
+    let cameras = crate::session::of(vm).map(|session| camera::lenses(&session)).unwrap_or_default();
+    for lens in cameras {
+        watcher(lens.number, hub.status(lens.number) == Status::Free);
+    }
+    hub.watchers.lock().push((key, Arc::new(watcher)));
+}
+
+pub(crate) fn unwatch(vm: &Vm, key: usize) {
+    vm.extension::<Hub>().watchers.lock().retain(|(own, _)| *own != key);
 }
 
 /// Closes all cameras at the end of the app.
@@ -187,7 +208,7 @@ impl Cameras {
 
     fn characteristics(&self, env: &Env, id: String, _target: i32, _portrait: bool) -> Result<Ref, Thrown> {
         let lens = self.lens(env, &id)?;
-        let (requests, results) = device::keys(&lens);
+        let (requests, results) = request::keys(&lens);
         device::object_of(env, lens.characteristics(&requests, &results))
     }
 

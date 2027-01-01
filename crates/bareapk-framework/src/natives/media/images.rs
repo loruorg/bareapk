@@ -86,7 +86,13 @@ impl Images {
             if s.ready.len() >= self.most {
                 s.ready.pop_front();
             }
-            s.ready.push_back(Arc::new(Image::new(frame, time, self.format)));
+            let mut image = Image::new(frame, time, self.format);
+            if self.format == JPEG {
+                // A file can have its sides turned. An app hears the size that it has asked for.
+                let (width, height) = self.target.size();
+                image.size = (width as usize, height as usize);
+            }
+            s.ready.push_back(Arc::new(image));
             s.tell.clone()
         };
         if let Some(tell) = tell {
