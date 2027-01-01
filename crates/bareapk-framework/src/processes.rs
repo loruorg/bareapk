@@ -282,8 +282,15 @@ impl Processes {
         const GONE: &str = "the device has ended";
         let first = self.first.get().filter(|_| !self.is_over.load(Ordering::Relaxed)).ok_or(GONE)?;
         let session = first.session.upgrade().ok_or(GONE)?;
+        if let Some(abi) = session.app.abi.as_deref().filter(|abi| !abi.contains("64")) {
+            let package = session.app.package();
+            return Err(format!(
+                "a program of Java cannot run beside {package}, because that app has 32-bit machine code ({abi}). \
+                 Start the program beside an app with 64-bit machine code or with none"
+            ));
+        }
         if !can_split(&session) {
-            return Err("there is one runtime for all here, and the app has it".to_owned());
+            return Err("a program of Java cannot run beside an app on a web page".to_owned());
         }
         let new = Arc::new(self.new_process(program.process.clone(), None, Some(program)));
         self.others.lock().push(new.clone());
