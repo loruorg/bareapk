@@ -86,8 +86,13 @@ pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
 /// `adb` can have started.
 #[cfg(feature = "code")]
 pub(crate) fn of_program(vm: &Arc<Vm>, uid: u32) -> Option<Shell> {
-    let user = [User::ROOT, User::SHELL].into_iter().find(|user| user.uid == uid);
-    Some(Shell::new(Arc::new(engine(vm)?), user.unwrap_or_else(|| User::app(uid))))
+    let own = Arc::new(engine(vm)?);
+    let Some(user) = [User::ROOT, User::SHELL].into_iter().find(|user| user.uid == uid) else {
+        return Some(Shell::new(own, User::app(uid)));
+    };
+    // Such a program can replace the app and goes on. The commands of tests belong to their process, and would end with it.
+    let of_person = if own.session.tests().is_some() { None } else { own.session.device_of_person() };
+    Some(Shell::new(of_person.unwrap_or(own), user))
 }
 
 /// The shell for the commands of tests, which have the rights of a person at a computer.

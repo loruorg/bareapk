@@ -63,6 +63,10 @@ pub(crate) trait Updater: Send + Sync {
 
     /// If a client of `adb` is connected to the device.
     fn has_clients(&self) -> bool;
+
+    /// The device as a person with a shell has it. It goes on when the first process is replaced. None after the end of the session.
+    #[cfg(feature = "code")]
+    fn device(&self) -> Option<Arc<dyn bareapk_shell::Device>>;
 }
 
 /// One process of the app. What it has together with others is in [`Shared`].
@@ -515,6 +519,15 @@ impl Session {
     fn updater(&self) -> Result<&dyn Updater, String> {
         let updater = self.updater.get().map(|u| &**u);
         updater.ok_or_else(|| "INSTALL_FAILED_INTERNAL_ERROR: this session cannot replace its app".into())
+    }
+
+    /// The device for the shell of a person, see [`Updater::device`].
+    #[cfg(feature = "code")]
+    pub fn device_of_person(&self) -> Option<Arc<dyn bareapk_shell::Device>> {
+        if self.other.is_some() {
+            return self.processes.first_session()?.device_of_person();
+        }
+        self.updater.get()?.device()
     }
 
     pub fn prepare_install(&self, files: &[String]) -> Result<Prepared, String> {

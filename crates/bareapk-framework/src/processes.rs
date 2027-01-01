@@ -374,8 +374,7 @@ impl Processes {
     }
 
     fn first_package(&self) -> Option<String> {
-        let first = self.first.get()?.session.upgrade()?;
-        Some(first.first_package().package().to_owned())
+        Some(self.first_session()?.first_package().package().to_owned())
     }
 
     /// From now on the system gives away only what another process can use.
@@ -467,7 +466,7 @@ impl Processes {
 
     /// If the first process has this name.
     pub fn is_first(&self, name: &str) -> bool {
-        self.first.get().and_then(|first| first.session.upgrade()).is_some_and(|first| first.process == name)
+        self.first_session().is_some_and(|first| first.process == name)
     }
 
     /// The number of a process beside the first one that has begun with a package.
@@ -480,6 +479,10 @@ impl Processes {
     /// If the first process has ended for the app.
     pub fn only_serves(&self) -> bool {
         self.only_serves.load(Ordering::SeqCst)
+    }
+
+    pub fn first_session(&self) -> Option<Arc<Session>> {
+        self.first.get()?.session.upgrade()
     }
 
     /// The runtime with the services.

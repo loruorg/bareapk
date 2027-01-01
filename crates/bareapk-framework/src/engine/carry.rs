@@ -5,12 +5,13 @@
 use super::Runtime;
 use crate::instrument::{self, Tests};
 use crate::launch::{Cause, Open};
-use crate::services::activity;
+use crate::services::activity::{self, loading};
 
 impl Runtime {
     /// Starts a tool beside the app. As on a phone, its package ends first.
     pub(super) fn start_tool(&self, tests: Tests) -> Result<(), String> {
         self.session.processes.end_package(&tests.target);
+        loading::allow(&self.session, &tests.target);
         // Not the main thread, which can be busy with the app.
         let env = self.vm.attach("tool", true).map_err(|e| e.to_string())?;
         instrument::start(&env, &self.session, tests).map_err(|thrown| env.describe(env.catch(thrown)))
