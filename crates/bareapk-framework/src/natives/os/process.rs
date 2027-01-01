@@ -71,6 +71,7 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
     if signal != SIGKILL {
         return;
     }
+    env.ignore(crate::services::activity::boot::process_ends(env));
     session.end(ExitReason::Finished { code: 128 + signal });
     stay(env);
 }

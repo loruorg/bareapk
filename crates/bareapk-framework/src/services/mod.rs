@@ -58,6 +58,7 @@ mod storage_stats;
 mod switched;
 mod sync;
 mod tag;
+mod telecom;
 pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;
@@ -217,7 +218,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 
 /// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
 /// stack of activities, the accounts, and what the app has planned or shown.
-const OF_THE_FIRST: [&str; 25] = [
+const OF_THE_FIRST: [&str; 26] = [
     "accessibility",
     "account",
     "activity_task",
@@ -241,6 +242,7 @@ const OF_THE_FIRST: [&str; 25] = [
     "print",
     "role",
     "shortcut",
+    "telecom",
     "uimode",
     "window",
 ];

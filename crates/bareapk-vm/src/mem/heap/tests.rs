@@ -219,6 +219,135 @@ fn objects_of_an_app_are_found_from_their_end() {
     }
 }
 
+/// Without this a busy app would take new memory at each collection, until the heap is full.
+#[test]
+fn empty_blocks_are_there_before_the_sweep() {
+    let heap = heap();
+    let bump = Bump::default();
+    let fill = |bytes: u32| (0..bytes / 1024).for_each(|_| _ = heap.alloc(&bump, 1024, Until::Full).unwrap());
+    fill(CHUNK * 8);
+    bump.reset();
+    heap.sweep(heap.close(true));
+    let end = heap.lock().low;
+    for full in [false, true, false, true] {
+        fill(CHUNK * 2);
+        bump.reset();
+        let rubbish = heap.close(full);
+        fill(CHUNK * 2);
+        bump.reset();
+        heap.sweep(rubbish);
+        assert_eq!(heap.lock().low, end, "full {full}");
+    }
+}
+
+/// An object can pass many blocks whose holes are too small for it. Then a thread with sound must not look like one that makes
+/// much garbage.
+#[test]
+fn holes_that_do_not_fit_are_no_garbage() {
+    let heap = heap();
+    let bump = Bump::default();
+    let all: Vec<u32> =
+        (0..CHUNK * 4 / 1024).map(|_| heap.alloc(&bump, 1024, Until::Full).unwrap()).collect();
+    bump.reset();
+    for at in all.iter().step_by(2) {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    heap.sweep(heap.close(true));
+    assert!(heap.lock().holes.len() > 100);
+    let sound = Bump::default();
+    heap.alloc(&sound, 1936, Until::Full).unwrap();
+    assert!(sound.taken.get() <= BLOCK, "{}", sound.taken.get());
+    // The next ones fill the same block.
+    (0..15).for_each(|_| _ = heap.alloc(&sound, 1936, Until::Full).unwrap());
+    assert!(sound.taken.get() <= BLOCK, "{}", sound.taken.get());
+}
+
+/// Whoever has the lock can stand still for long on a busy computer.
+#[test]
+fn a_thread_gets_a_block_while_another_one_has_the_lock() {
+    let heap = heap();
+    let make = |bump: &Bump| heap.alloc(bump, 1024, Until::Full).unwrap();
+    let bump = Bump::default();
+    (0..CHUNK / 1024).for_each(|_| _ = make(&bump));
+    bump.reset();
+    heap.sweep(heap.close(true));
+    let lock = heap.lock();
+    std::thread::scope(|s| {
+        let thread = s.spawn(|| {
+            let bump = Bump::default();
+            for _ in 0..40 {
+                let at = make(&bump);
+                // SAFETY: the object is new and has 1024 bytes.
+                assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+            }
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !thread.is_finished() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let waits = !thread.is_finished();
+        drop(lock);
+        assert!(!waits);
+    });
+    // At rest the reserve goes back with all other empty blocks.
+    heap.trim(|_, _| ());
+    assert_eq!(heap.reserve.empty().count(), 0);
+}
+
+/// The others are a thread with sound, and one that holds large things outside of the heap.
+#[test]
+fn who_makes_the_garbage_collects_it() {
+    let heap = heap();
+    let (garbage, sound) = (Bump::default(), Bump::default());
+    while heap.alloc(&garbage, 1024, Until::Due).is_some() {}
+    heap.alloc(&sound, 1024, Until::Full).unwrap();
+    assert!(!heap.may_go_on(&garbage) && heap.may_go_on(&sound));
+    while heap.may_go_on(&sound) {
+        heap.alloc(&sound, 1024, Until::Full).unwrap();
+    }
+    let taken = sound.taken.get() as usize;
+    assert!((START_STEP / 8..START_STEP / 4).contains(&taken), "{taken}");
+    sound.reset();
+    assert!(heap.may_go_on(&sound));
+    // A long pause makes the next collection due earlier.
+    heap.adapt(Duration::from_millis(40), Duration::from_millis(100));
+    assert!(heap.may_go_on(&sound));
+    heap.note_native(START_STEP);
+    assert!(!heap.may_go_on(&sound), "nobody else may come to collect");
+}
+
+/// An app that works all the time never rests, and it keeps only what it needs.
+#[test]
+fn a_busy_app_gives_back_what_it_has_not_needed() {
+    let heap = heap();
+    let bump = Bump::default();
+    let fill = |bytes: u32| {
+        for _ in 0..bytes / 1024 {
+            let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+            // SAFETY: the object is new and has 1024 bytes.
+            let object = unsafe { &mut *heap.space.at(at).cast::<[u32; 256]>() };
+            assert_eq!(*object, [0; 256]);
+            object.fill(1);
+        }
+        bump.reset();
+        heap.sweep(heap.close(false));
+    };
+    let waiting = || {
+        let b = heap.lock();
+        b.free.iter().filter(|block| heap.state(**block) == BlockState::Free).count() as u32 * BLOCK
+    };
+    fill(CHUNK * 8);
+    while heap.trim_unused(|_, _| ()) {}
+    assert!(waiting() >= CHUNK * 7, "nobody knows yet what the app needs");
+    fill(CHUNK * 3);
+    while heap.trim_unused(|_, _| ()) {}
+    assert!((CHUNK * 2..CHUNK * 4).contains(&waiting()), "{}", waiting());
+    let end = heap.lock().low;
+    fill(CHUNK * 7);
+    assert_eq!(heap.lock().low, end, "what went back is used again");
+}
+
 /// Threads go on while the sweep looks at what is alive.
 #[test]
 fn the_limit_counts_what_no_sweep_has_seen() {

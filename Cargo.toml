@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tests/desk", "xtask"]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -33,6 +33,25 @@ bareapk-web = { path = "crates/bareapk-web", version = "=0.1.7", default-feature
 bareapk-framework = { path = "crates/bareapk-framework", version = "=0.1.7" }
 bareapk = { path = "crates/bareapk", version = "=0.1.7" }
 bareapk-vulkan = { path = "crates/bareapk-vulkan", version = "=0.1.7" }
+bareapk-control = { path = "crates/bareapk-control", version = "=0.1.8" }
+bareapk-dex = { path = "crates/bareapk-dex", version = "=0.1.8" }
+bareapk-apk = { path = "crates/bareapk-apk", version = "=0.1.8" }
+bareapk-mem = { path = "crates/bareapk-mem", version = "=0.1.8" }
+bareapk-image = { path = "crates/bareapk-image", version = "=0.1.8" }
+bareapk-gfx = { path = "crates/bareapk-gfx", version = "=0.1.8", default-features = false }
+bareapk-pdf = { path = "crates/bareapk-pdf", version = "=0.1.8" }
+bareapk-media = { path = "crates/bareapk-media", version = "=0.1.8", default-features = false }
+bareapk-sql = { path = "crates/bareapk-sql", version = "=0.1.8" }
+bareapk-shell = { path = "crates/bareapk-shell", version = "=0.1.8", default-features = false }
+bareapk-adb = { path = "crates/bareapk-adb", version = "=0.1.8" }
+bareapk-os = { path = "crates/bareapk-os", version = "=0.1.8" }
+bareapk-vm = { path = "crates/bareapk-vm", version = "=0.1.8", default-features = false }
+bareapk-jit = { path = "crates/bareapk-jit", version = "=0.1.8" }
+bareapk-native = { path = "crates/bareapk-native", version = "=0.1.8" }
+bareapk-gl = { path = "crates/bareapk-gl", version = "=0.1.8", default-features = false }
+bareapk-web = { path = "crates/bareapk-web", version = "=0.1.8", default-features = false }
+bareapk-framework = { path = "crates/bareapk-framework", version = "=0.1.8" }
+bareapk = { path = "crates/bareapk", version = "=0.1.8" }
 bareapk-desk = { path = "tests/desk" }
 
 aead = "0.6"
@@ -45,6 +64,7 @@ av1oxide = { version = "0.6.2", default-features = false, features = ["std"] }
 arboard = { version = "3.7", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
+block2 = "0.6.2"
 bytemuck = { version = "1.24", features = ["extern_crate_alloc"] }
 bytes = "1.10"
 chacha20 = { version = "0.10", features = ["cipher"] }
@@ -59,6 +79,7 @@ crc32fast = "1.5"
 des = "0.9"
 digest = "0.11"
 directories = "6"
+dispatch2 = "0.3.1"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
 ecdsa = { version = "0.17", features = ["algorithm", "der"] }
 elliptic-curve = "0.14"
@@ -149,6 +170,7 @@ wayland-protocols-misc = "0.3.12"
 wayland-protocols-wlr = "0.3.12"
 ash = "0.38"
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "dx12", "vulkan", "naga-ir"] }
+windows = "0.62.2"
 windows-sys = "0.61.2"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 x11rb = "0.13.2"

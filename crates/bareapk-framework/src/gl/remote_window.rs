@@ -33,9 +33,9 @@ impl Window for SurfaceWindow {
         if !self.target.count_same(&frame) {
             self.target.present_drawn(frame);
         }
-        self.target.queue_buffer(self.os.monotonic_nanos());
+        self.target.queue_buffer(&self.os);
         if paced {
-            self.target.wait_for_buffer(self.os.monotonic_nanos());
+            self.target.wait_for_buffer(&self.os);
         }
     }
 

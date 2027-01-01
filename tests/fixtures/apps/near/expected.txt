@@ -5,3 +5,12 @@ Near: resolved true ._bareapktest._tcp port 4711 true blue
 Near: taken back
 Near: lost
 Near: stopped _bareapktest._tcp
+Near: network
+> {"request": "set_network", "network": {"mode": "off"}}
+Near: no network
+Near: search without a network
+> {"request": "set_network", "network": {"mode": "host"}}
+Near: network
+Near: registered again
+Near: found again
+Near: stopped again

@@ -3,13 +3,16 @@
 
 use std::path::Path;
 
-use bareapk_vm::Env;
+use bareapk_vm::{Env, Thrown};
 
 use super::broadcasts::broadcasts;
 use crate::kept;
 use crate::services::{alarm, clock};
 use crate::session::Session;
 
+const LOCKED_BOOT: &str = "android.intent.action.LOCKED_BOOT_COMPLETED";
+const BOOT: &str = "android.intent.action.BOOT_COMPLETED";
+const REPLACED: &str = "android.intent.action.MY_PACKAGE_REPLACED";
 const PERMISSION: &str = "android.permission.RECEIVE_BOOT_COMPLETED";
 /// File in the profile with the version of the app that ran last.
 const FILE: &str = "started.json";
@@ -32,12 +35,11 @@ pub(super) fn start(env: &Env, session: &Session) {
     // An app that was only just installed hears nothing.
     let Some(last) = last_version(&session.options.profile, now) else { return };
     let mut actions = Vec::new();
-    if session.app.has_permission(PERMISSION) {
-        actions
-            .extend(["android.intent.action.LOCKED_BOOT_COMPLETED", "android.intent.action.BOOT_COMPLETED"]);
+    if session.is_at_boot && session.app.has_permission(PERMISSION) {
+        actions.extend([LOCKED_BOOT, BOOT]);
     }
     if last != now {
-        actions.push("android.intent.action.MY_PACKAGE_REPLACED");
+        actions.push(REPLACED);
     }
     if actions.is_empty() {
         return;
@@ -45,6 +47,16 @@ pub(super) fn start(env: &Env, session: &Session) {
     alarm::after(env, LATER, move |env| {
         actions.iter().try_for_each(|action| broadcasts(env).send_system(env, action, |_| Ok(())))
     });
+}
+
+/// The app ends its own process. If it does that because the device has started, as a keyboard that nobody has chosen, it has
+/// done so on a phone before a person opened it. Then it opens again in the next process.
+pub(crate) fn process_ends(env: &Env) -> Result<(), Thrown> {
+    let heard = broadcasts(env).system_action(env)?;
+    if heard.is_some_and(|action| [LOCKED_BOOT, BOOT, REPLACED].contains(&&*action)) {
+        super::stack(env).open_in_next_process(env)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

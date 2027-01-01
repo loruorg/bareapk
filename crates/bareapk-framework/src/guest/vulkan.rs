@@ -92,8 +92,8 @@ impl bareapk_vulkan::Window for Shown {
 
     fn pace(&self) {
         let target = &self.window.target;
-        target.queue_buffer(self.os.monotonic_nanos());
-        target.wait_for_buffer(self.os.monotonic_nanos());
+        target.queue_buffer(&self.os);
+        target.wait_for_buffer(&self.os);
     }
 }
 

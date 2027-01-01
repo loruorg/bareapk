@@ -81,6 +81,8 @@ pub(crate) struct Session {
     pub is_update: bool,
     /// This process has nothing of the app, and starts it in one beside.
     pub opens_beside: bool,
+    /// The device has only just started. No process after this one hears of that.
+    pub is_at_boot: bool,
     /// The package that this process started with: that of the app, or the one that the tests are for.
     first: Arc<InstalledApp>,
     /// What this process runs in place of the app's first activity, or a tool that came into it later.
@@ -139,6 +141,7 @@ impl Session {
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
+        let is_at_boot = begin.as_ref().is_none_or(|begin| matches!(begin.cause, Cause::Beside));
         let (log, cause, open) = match begin {
             Some(begin) => (begin.log.of(os.getpid()), begin.cause, begin.open),
             None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
@@ -178,6 +181,7 @@ impl Session {
             open: Mutex::new(open),
             is_update,
             opens_beside,
+            is_at_boot,
             tests: RwLock::new(tests.map(Arc::new)),
             log,
             user: os.getuid(),
@@ -233,6 +237,7 @@ impl Session {
             returns: AtomicBool::new(false),
             is_update: false,
             opens_beside: false,
+            is_at_boot: false,
             log: self.log.of(os.getpid()),
             user: self.user,
             is_isolated: os.getuid() != self.user,

@@ -344,3 +344,29 @@ x
 5
 0
 ERROR table sqlite_master may not be modified
+====
+pragma settings as tables
+CREATE TABLE t(a PRIMARY KEY,b); PRAGMA user_version=7; SELECT user_version FROM pragma_user_version; SELECT p.page_size,u.user_version+1 FROM pragma_page_size p, pragma_user_version u; SELECT count(*) FROM pragma_foreign_keys WHERE foreign_keys=0; SELECT count(*) FROM pragma_cache_size('main'); SELECT integrity_check FROM pragma_integrity_check; SELECT * FROM pragma_quick_check('t'); SELECT name,pk FROM pragma_table_info('t','main'); SELECT (SELECT user_version FROM pragma_user_version)||'x';
+----
+7
+4096|8
+1
+1
+ok
+ok
+a|1
+b|0
+7x
+====
+pragma tables that see changes
+PRAGMA user_version=1; CREATE TABLE log(v); INSERT INTO log SELECT user_version FROM pragma_user_version; BEGIN; PRAGMA user_version=2; INSERT INTO log SELECT user_version FROM pragma_user_version; ROLLBACK; INSERT INTO log SELECT user_version FROM pragma_user_version; SELECT v FROM log; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(p REFERENCES p); INSERT INTO c VALUES(5); SELECT "table",parent FROM pragma_foreign_key_check; SELECT "from","table" FROM pragma_foreign_key_list('c');
+----
+1
+1
+c|p
+p|p
+====
+a pragma that is no table
+SELECT * FROM pragma_wal_checkpoint;
+----
+ERROR no such table: pragma_wal_checkpoint

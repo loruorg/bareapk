@@ -20,7 +20,7 @@ use super::{Context, network};
 use crate::callback::far_callback;
 use crate::java;
 use crate::natives::os::looper;
-use crate::session::session;
+use crate::session::{self, session};
 
 const CONNECTOR: &str = "android/net/connectivity/android/net/nsd/INsdServiceConnector";
 const INFO: &str = "android/net/nsd/NsdServiceInfo";
@@ -64,6 +64,8 @@ struct Search {
     /// Services by name, with what is known about each.
     known: BTreeMap<String, Option<Arc<Service>>>,
     asks: Vec<Ask>,
+    /// Whether the computer searches. Without a network, a search waits for one and finds nothing until then.
+    runs: bool,
 }
 
 /// What the network has told about a service.
@@ -87,15 +89,31 @@ struct State {
 #[derive(Default)]
 struct Hub(Mutex<State>);
 
-/// The network of the device has changed. Without that of the computer, nothing is searched or offered any more.
-pub(super) fn network_changed(vm: &Vm) {
+/// The network of the device has changed. Without that of the computer nothing is found or offered any more. Searches go on
+/// when it comes back.
+pub(super) fn network_changed(vm: &Arc<Vm>) {
+    let hub = vm.extension::<Hub>();
     if matches!(vm.os().network_policy(), NetworkPolicy::Host) {
+        let all: Vec<String> = hub.0.lock().searches.keys().cloned().collect();
+        all.iter().for_each(|kind| hub.begin(vm, kind));
         return;
     }
-    let old = std::mem::take(&mut *vm.extension::<Hub>().0.lock());
-    if let Some(daemon) = old.daemon {
+    let mut lost = Vec::new();
+    let daemon = {
+        let mut state = hub.0.lock();
+        state.own.clear();
+        for (kind, search) in &mut state.searches {
+            search.runs = false;
+            lost.extend(search.known.keys().map(|name| (kind.clone(), name.clone())));
+        }
+        state.daemon.take()
+    };
+    if let Some(daemon) = daemon {
         // With it the threads end that wait for news.
         daemon.end();
+    }
+    for (kind, name) in lost {
+        hub.heard(vm, &kind, News::Lost(name));
     }
 }
 
@@ -177,6 +195,8 @@ impl Hub {
             let mut state = self.0.lock();
             let Some(search) = state.searches.get_mut(kind) else { return };
             let is_new = match &news {
+                // The last words of a network that is gone.
+                News::Found(_) | News::Resolved(_) if !search.runs => false,
                 News::Found(name) if search.known.contains_key(name) => false,
                 News::Found(name) => search.known.insert(name.clone(), None).is_none(),
                 News::Resolved(service) => {
@@ -200,54 +220,56 @@ impl Hub {
     /// Ends a search that nobody needs any more.
     fn rest(&self, state: &mut State, kind: &str) {
         if state.searches.get(kind).is_some_and(|s| s.asks.is_empty()) {
-            state.searches.remove(kind);
-            if let Some(daemon) = &state.daemon {
+            let runs = state.searches.remove(kind).is_some_and(|s| s.runs);
+            if let Some(daemon) = state.daemon.as_ref().filter(|_| runs) {
                 daemon.stop_search(kind);
             }
         }
     }
 
     /// The part of the computer that talks to the network. The first request starts it.
-    fn daemon(&self, env: &Env) -> Option<Daemon> {
-        if !matches!(env.vm().os().network_policy(), NetworkPolicy::Host) {
+    fn daemon(&self, vm: &Vm) -> Option<Daemon> {
+        if !matches!(vm.os().network_policy(), NetworkPolicy::Host) {
             // Multicast does not go through a proxy, and nothing leaves a session that is offline.
             return None;
         }
+        let session = session::of(vm)?;
         let mut state = self.0.lock();
         if state.daemon.is_none() {
             let new = match Daemon::start() {
                 Ok(new) => new,
                 Err(e) => {
-                    session(env).log_error("NsdService", &format!("no search on the network: {e}"));
+                    session.log_error("NsdService", &format!("no search on the network: {e}"));
                     return None;
                 }
             };
             let kept = new.clone();
-            session(env).at_end(move || kept.end());
+            session.at_end(move || kept.end());
             state.daemon = Some(new);
         }
         state.daemon.clone()
     }
 
-    /// Adds a request to the search for its type. Gives false if there is no network to search.
-    fn ask(&self, env: &Env, kind: &str, ask: Ask) -> Result<bool, Thrown> {
-        let Some(daemon) = self.daemon(env) else { return Ok(false) };
+    /// Lets the computer search for a type, if there is a network and if it does not search for it yet.
+    fn begin(&self, vm: &Arc<Vm>, kind: &str) {
+        let Some(daemon) = self.daemon(vm) else { return };
+        let mut state = self.0.lock();
+        let Some(search) = state.searches.get_mut(kind).filter(|s| !s.runs) else { return };
+        let Some(events) = daemon.search(kind) else { return };
+        let (vm, own): (Weak<Vm>, String) = (Arc::downgrade(vm), kind.to_owned());
+        let listen = move || {
+            for news in events {
+                let Some(vm) = vm.upgrade() else { return };
+                vm.extension::<Hub>().heard(&vm, &own, news);
+            }
+        };
+        search.runs = std::thread::Builder::new().name("discovery".into()).spawn(listen).is_ok();
+    }
+
+    /// Adds a request to the search for its type.
+    fn ask(&self, env: &Env, kind: &str, ask: Ask) -> Result<(), Thrown> {
         let known: Vec<News> = {
             let mut state = self.0.lock();
-            let is_first = !state.searches.contains_key(kind);
-            if is_first {
-                let Some(events) = daemon.search(kind) else { return Ok(false) };
-                let (vm, own): (Weak<Vm>, String) = (Arc::downgrade(env.vm()), kind.to_owned());
-                let listen = move || {
-                    for news in events {
-                        let Some(vm) = vm.upgrade() else { return };
-                        vm.extension::<Hub>().heard(&vm, &own, news);
-                    }
-                };
-                if std::thread::Builder::new().name("discovery".into()).spawn(listen).is_err() {
-                    return Ok(false);
-                }
-            }
             let search = state.searches.entry(kind.to_owned()).or_default();
             let known = search.known.iter().map(|(name, service)| match service {
                 Some(service) if ask.wish != Wish::All => News::Resolved(service.clone()),
@@ -261,8 +283,8 @@ impl Hub {
             self.rest(&mut state, kind);
             known
         };
-        known.iter().try_for_each(|news| tell(env, &ask, kind, news))?;
-        Ok(true)
+        self.begin(env.vm(), kind);
+        known.iter().try_for_each(|news| tell(env, &ask, kind, news))
     }
 
     /// Ends a request by its number. Gives false if there is none.
@@ -280,7 +302,7 @@ impl Hub {
 
     /// Offers a service of the app to other devices.
     fn offer(&self, env: &Env, key: i32, service: Ref) -> Result<bool, Thrown> {
-        let Some(daemon) = self.daemon(env) else { return Ok(false) };
+        let Some(daemon) = self.daemon(env.vm()) else { return Ok(false) };
         let text = |name: &str| {
             java::string(env, env.call(service, name, "()Ljava/lang/String;", ())?)
                 .map(Option::unwrap_or_default)
@@ -344,25 +366,21 @@ fn connect(env: &Env, listener: Ref) -> Result<Ref, Thrown> {
         match &*name {
             "discoverServices" => {
                 let (service, _, kind) = service(env)?;
-                // The app hears of the start before it hears of the first service.
-                if hub.daemon(env).is_none() {
-                    failed("onDiscoverServicesFailed")?;
-                } else {
-                    env.call::<()>(to, "onDiscoverServicesStarted", WITH_INFO, (key, service))?;
-                    hub.ask(env, &kind, ask(Wish::All))?;
-                }
+                // The app hears of the start before it hears of the first service. A search starts without a network too.
+                env.call::<()>(to, "onDiscoverServicesStarted", WITH_INFO, (key, service))?;
+                hub.ask(env, &kind, ask(Wish::All))?;
             }
             "resolveService" => {
                 let (_, name, kind) = service(env)?;
-                if !hub.ask(env, &kind, ask(Wish::Address(name)))? {
+                if hub.daemon(env.vm()).is_none() {
                     failed("onResolveServiceFailed")?;
+                } else {
+                    hub.ask(env, &kind, ask(Wish::Address(name)))?;
                 }
             }
             "registerServiceInfoCallback" => {
                 let (_, name, kind) = service(env)?;
-                if !hub.ask(env, &kind, ask(Wish::Changes(name)))? {
-                    failed("onServiceInfoCallbackRegistrationFailed")?;
-                }
+                hub.ask(env, &kind, ask(Wish::Changes(name)))?;
             }
             "registerService" => {
                 let (service, ..) = service(env)?;

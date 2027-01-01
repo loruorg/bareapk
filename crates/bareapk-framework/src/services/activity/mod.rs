@@ -1,7 +1,7 @@
 //! `IActivityManager`: the process of the app, its providers, and what crosses between its parts.
 
 pub(crate) mod apart;
-mod boot;
+pub(crate) mod boot;
 pub(crate) mod broadcasts;
 mod compat;
 mod far;

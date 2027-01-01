@@ -12,7 +12,7 @@ const count = desk.length;
         <div class="spot" style={`--i: ${index}; --row: ${Math.floor(index / 5)}; --place: ${index % 5}; --drop: ${[0, 3, 1, 4, 0.5][index % 5]}`}>
           <AppWindow name={name} icon={icon.src} closable>
             {film ? (
-              <video poster={picture.src} width={picture.width} height={picture.height} muted loop playsinline preload="none" aria-label={`Recording of ${name} in BareAPK`}>
+              <video poster={picture.src} style={`background-image: url("${picture.src}")`} width={picture.width} height={picture.height} muted loop playsinline preload="none" aria-label={`Recording of ${name} in BareAPK`}>
                 <source src={film.webm} type="video/webm; codecs=av01.0.04M.08" />
                 <source src={film.mp4} type="video/mp4" />
               </video>

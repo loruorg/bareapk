@@ -60,6 +60,8 @@ export interface MachineOptions {
   readonly takesFiles?: boolean;
   /** The surroundings have a `gl`. */
   readonly hasGl?: boolean;
+  /** How many threads may share one piece of work. All of the computer when this is not there. */
+  readonly processors?: number;
 }
 
 export type MachineEnd = { type: "exit"; code: number } | { type: "crash"; text: string } | { type: "stopped" };
@@ -99,6 +101,7 @@ export class Machine {
       start: performance.timeOrigin + performance.now(),
       takesFiles: options.takesFiles ?? false,
       hasGl: options.hasGl ?? false,
+      processors: options.processors ?? navigator.hardwareConcurrency,
     };
     options.files.forEach((file, i) => {
       if (!file.data) return;

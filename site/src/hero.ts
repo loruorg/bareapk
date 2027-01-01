@@ -1,6 +1,7 @@
 import { cube } from "./data/cube";
 import { mountDemo } from "./demo/demo";
 import type { Engine } from "./demo/engine";
+import { FILMS } from "./films";
 import { mount, peek, type Stage } from "./peel/stage";
 
 /** The first view: the peel, and what is in the window under it. */
@@ -96,6 +97,7 @@ function film(stage: Stage, video: HTMLVideoElement): ((plays: boolean) => void)
     play();
   }).observe(video);
   document.addEventListener("visibilitychange", play);
+  document.addEventListener(FILMS, play);
 
   let off = peel.done;
   const name = () => {
