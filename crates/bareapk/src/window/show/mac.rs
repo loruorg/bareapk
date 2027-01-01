@@ -244,6 +244,9 @@ impl Surface for Layer {
 
     fn rest(&mut self) {
         self.buffers[1 - self.turn] = None;
+        if let Some(last) = &mut self.buffers[self.turn] {
+            last.strips.rest();
+        }
     }
 
     fn moved(&mut self, place: Place, _: (u32, u32), scale: f64) -> bool {
