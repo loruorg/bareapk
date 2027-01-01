@@ -55,10 +55,14 @@ jobs:
             target/fixtures/native
 
   system:
-    name: tests
+    name: tests ${{ matrix.os }}
     needs: fixtures
-    runs-on: ${{ startsWith(github.ref_name, 'try/020-mac-') && 'macos-latest' || 'windows-latest' }}
-    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(startsWith(github.ref_name, 'try/020-mac-') && '["macos-latest"]' || '["windows-latest", "windows-11-arm"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
     env:
       DATA: ${{ github.workspace }}/try/data
       BAREAPK_IMAGE: ${{ github.workspace }}/try/data/platforms/android-34
@@ -78,7 +82,7 @@ jobs:
         id: platform
         timeout-minutes: 25
         run: |
-          program=$(ls target/quick/bareapk target/quick/bareapk.exe 2> /dev/null | head -1 || true)
+          program=$(ls target/quick/bareapk.exe target/quick/bareapk 2> /dev/null | head -1 || true)
           "$program" --data "$DATA" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 2
           for abi in armeabi-v7a x86_64; do
             "$program" --data "$DATA" setup --accept-license --abi $abi 2>&1 | tr '\r' '\n' | tail -n 2
@@ -86,7 +90,7 @@ jobs:
           ls "$BAREAPK_IMAGE"
       - name: Kernel, machine code and units
         if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           names=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' | tr -d '\r' \
             | sort -u | grep -vxE 'apps|java|turns|window|links' | sed 's/^/--test /')
@@ -97,12 +101,12 @@ jobs:
       # One program for each app, so that a crash does not hide the others.
       - name: Each test app
         if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
-        timeout-minutes: 70
+        timeout-minutes: 90
         run: |
           limit() { if command -v timeout > /dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
           program=$PWD/$(grep -aE 'Executable tests.apps\.rs' try/out/build.txt | grep bareapk-framework | sed 's/.*(\(.*\)).*/\1/' | tr '\\' /)
           [ -x "$program" ]
-          one() { (cd crates/bareapk-framework && APP=$1 limit 400 "$program" > "../../try/out/app-$1.txt" 2>&1); }
+          one() { (cd crates/bareapk-framework && APP=$1 limit 240 "$program" > "../../try/out/app-$1.txt" 2>&1); }
           # The first run makes the start image for all others.
           one hello || one hello || true
           red=
@@ -117,17 +121,17 @@ jobs:
           [ -z "$red" ]
       - name: Programs in Java
         if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: cargo test $OPTIONS --no-fail-fast --test java --test turns 2>&1 | tee try/out/java.txt | grep -av 'No Compatibility callbacks' | tail -80
       - name: All test apps in one program
         if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: cargo test $OPTIONS --no-fail-fast --test apps 2>&1 | tee try/out/apps.txt | grep -aE '^test |differs|^  expected|^  logged|stays in memory|failed:|skipped|^error'
       - name: Two browsers
         if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
         timeout-minutes: 30
         run: |
-          mkdir -p try/apks; program=$(ls target/quick/bareapk target/quick/bareapk.exe 2> /dev/null | head -1 || true)
+          mkdir -p try/apks; program=$(ls target/quick/bareapk.exe target/quick/bareapk 2> /dev/null | head -1 || true)
           for script in org.chromium.chrome.fdroid org.mozilla.fennec_fdroid; do
             apk=$(sed -n 's/^apk //p' tests/apps/$script.txt)
             curl -fsS --retry 2 --retry-delay 20 -o "try/apks/$apk" "https://f-droid.org/repo/$apk"
@@ -141,4 +145,4 @@ jobs:
         run: cp ~/Library/Logs/DiagnosticReports/*.ips try/out/ 2> /dev/null || true
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
-        with: { name: results, path: try/out, retention-days: 7 }
+        with: { name: "results-${{ matrix.os }}", path: try/out, retention-days: 7 }
