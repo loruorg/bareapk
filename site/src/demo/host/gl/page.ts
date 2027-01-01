@@ -33,9 +33,17 @@ const PATIENCE = 3000;
 /** Milliseconds until a picture counts as seen when the browser gives the page no frame, because it was hidden meanwhile. */
 const HIDDEN = 100;
 
+/** So many contexts in a minute may get lost. With more, the browser takes each new one away too. */
+const LOSSES = 6;
+const MINUTE = 60_000;
+
 /** Shows what apps draw with OpenGL inside of `under`, an element with the size of the screen that lies below it. */
 export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlHost): GlPage {
   const surfaces = new Map<number, Surface>();
+  /** Surfaces without a context. Their last picture stays until another one has its first. */
+  const left = new Set<number>();
+  let losses: number[] = [];
+  let hasSeen = false;
   const room = document.createElement("div");
   room.style.cssText = "position: absolute; inset: 0; container-type: size; display: grid; place-items: center";
   const screen = document.createElement("div");
@@ -53,6 +61,7 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
   const close = (context: number): void => {
     const surface = surfaces.get(context);
     surfaces.delete(context);
+    left.delete(context);
     clearTimeout(surface?.patience);
     surface?.worker.end();
     surface?.canvas.remove();
@@ -78,8 +87,15 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
           answer(worker);
           clearTimeout(surface.patience);
           if (surface.isSeen) return;
-          surface.isSeen = true;
+          surface.isSeen = hasSeen = true;
+          for (const old of left) close(old);
           host.seen();
+          return;
+        }
+        if (message.type === "lost") {
+          const now = performance.now();
+          losses = [...losses.filter((at) => now - at < MINUTE), now];
+          if (losses.length >= LOSSES) host.fail({ type: "failed", text: "the browser takes the graphics card away" });
           return;
         }
         close(context);
@@ -129,11 +145,16 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
         if (!surface) return;
         put(surface.canvas, message.place);
         // A place comes only after the app has shown its first frame.
-        if (message.place && !surface.isSeen)
+        if (message.place && !hasSeen)
           surface.patience ??= setTimeout(() => {
             close(message.context);
             host.fail({ type: "unseen" });
           }, PATIENCE);
+        return;
+      }
+      if (message.type === "left") {
+        surface?.worker.end();
+        if (surface) left.add(message.context);
         return;
       }
       const { worker } = surface ?? make(message.context) ?? {};

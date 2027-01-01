@@ -2,7 +2,7 @@
 
 import { Call } from "./call.ts";
 import { type Handler, handlers } from "./functions.ts";
-import { head } from "./shared.ts";
+import { CLOSED, done, head } from "./shared.ts";
 import { State } from "./state.ts";
 
 /** The browser has no WebGL 2 for this worker. */
@@ -10,6 +10,8 @@ export class NoWebGl extends Error {}
 
 /** What a block has left behind. */
 type After = "open" | "shown" | "ended";
+/** How a frame has ended. */
+export type Drawn = Exclude<After, "open"> | "lost";
 
 export class Painter {
   /** Nobody sees it. Its pictures go to the page one by one. */
@@ -28,16 +30,46 @@ export class Painter {
     this.#canvas.addEventListener("webglcontextlost", lost);
   }
 
+  /** Whether the browser has taken the context away. The event for that comes only when the worker has nothing to do. */
+  get isLost(): boolean {
+    return this.#state?.gl.isContextLost() ?? false;
+  }
+
+  /**
+   * Answers a block of a context that is gone, and those behind it in the same frame. After its answer a block belongs to the
+   * program again, so the way to the next one is closed before that.
+   */
+  lose(first: number): void {
+    for (let block = first; block !== 0; ) {
+      const start = block >>> 2;
+      const words = this.#call.words(block + 4 * head.calls);
+      const next = Atomics.compareExchange(words, start + head.next, 0, CLOSED) >>> 0;
+      Atomics.store(words, start + head.done, done.lost);
+      Atomics.notify(words, start + head.done);
+      block = next;
+    }
+  }
+
   /** Takes the picture of the last frame out of the canvas. */
   take(): ImageBitmap {
     return this.#canvas.transferToImageBitmap();
   }
 
   /** Runs a block and those behind it, up to the end of the frame. */
-  draw(first: number): Exclude<After, "open"> {
+  draw(first: number): Drawn {
     let block = first;
     for (;;) {
-      this.#runBlock(block);
+      try {
+        this.#runBlock(block);
+      } catch (error) {
+        // Without a context, the browser answers with nothing where the calls need an object.
+        if (!this.isLost) throw error;
+      }
+      if (this.isLost && this.#after !== "ended") {
+        this.lose(block);
+        return "lost";
+      }
+      this.#finish(block);
       if (this.#after !== "open") return this.#after;
       const next = (block >>> 2) + head.next;
       const words = this.#call.words(block + 4 * head.calls);
@@ -62,8 +94,12 @@ export class Painter {
     }
     words[start + head.result] = result;
     words[start + head.result + 1] = result < 0 ? -1 : 0;
-    Atomics.store(words, start + head.done, 1);
-    Atomics.notify(words, start + head.done);
+  }
+
+  #finish(block: number): void {
+    const words = this.#call.words(block + 4 * head.calls);
+    Atomics.store(words, (block >>> 2) + head.done, done.drawn);
+    Atomics.notify(words, (block >>> 2) + head.done);
   }
 
   /** The first function has the number 0 for ever, and tells the names of all. */
