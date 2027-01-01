@@ -322,7 +322,9 @@ const RESERVE: usize = 1 << 20;
 
 /// A size that the range has room for, and that the runtime can start with.
 fn within(max: usize) -> usize {
-    max.clamp(16 << 20, (HEAP_LIMIT - HEAP_START) as usize - RESERVE)
+    /// Small objects cannot use the free places between large ones. So the heap is full before its addresses are.
+    const PLAY: usize = 48 << 20;
+    max.clamp(16 << 20, (APP_OBJECTS - HEAP_START) as usize - PLAY)
 }
 
 impl Heap {
