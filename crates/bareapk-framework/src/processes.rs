@@ -383,7 +383,7 @@ impl Process {
         first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
         let session = first.beside(self.clone(), os);
         let start = first.processes.first.get().ok_or("the first one is gone")?;
-        open_services(&*start.vm.upgrade().ok_or("the first one is gone")?)?;
+        open_services(&start.vm.upgrade().ok_or("the first one is gone")?)?;
         let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
             .map_err(|e| e.message)?;
         if let Some(end) = &*self.end.lock() {

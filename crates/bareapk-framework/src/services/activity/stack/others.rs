@@ -12,6 +12,7 @@ use super::{Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions
 use crate::java;
 use crate::natives::os::{binder, remote};
 use crate::processes::{self, Errand};
+use crate::services::activity::tasks;
 use crate::services::window;
 use crate::session::session;
 
@@ -67,7 +68,7 @@ pub(crate) fn asked_to_open(env: &Env, parcel: Ref) -> Result<(), Thrown> {
     let result_to = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
     let result_who = text()?;
     let request_code = env.call(parcel, "readInt", "()I", ())?;
-    super::super::open(env, intent, mime, StartOptions { result_to, result_who, request_code }).map(drop)
+    tasks::open(env, intent, mime, StartOptions { result_to, result_who, request_code }).map(drop)
 }
 
 /// The name of an activity for the system and for its process.

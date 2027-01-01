@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 
 use super::activity::sleep;
 use super::display::DEFAULT_DISPLAY;
-use super::{Context, accessibility, alarm, effects};
+use super::{Context, accessibility, effects};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -265,7 +265,7 @@ impl Windows {
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
-        &self,
+        self: &Arc<Self>,
         env: &Env,
         window: Ref,
         params: Ref,
