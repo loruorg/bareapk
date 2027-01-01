@@ -227,6 +227,7 @@ impl Values {
         Settings {
             runs_scripts: self.scripts,
             user_agent: Some(self.agent()),
+            usual_agent: Some(self.default_agent.clone()),
             text_zoom: self.text_zoom.max(1) as u32,
             wide_viewport: self.wide,
             overview: self.overview,

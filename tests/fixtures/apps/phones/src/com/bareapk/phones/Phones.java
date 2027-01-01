@@ -1,0 +1,119 @@
+package com.bareapk.phones;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.res.Configuration;
+import android.database.ContentObserver;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.StatFs;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.text.format.DateFormat;
+import android.util.Log;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.TimeZone;
+
+/** What an app sees of its phone, and what it hears when that changes. */
+public class Phones extends Activity {
+    private static void say(String text) {
+        Log.i("Phones", text);
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        say(Build.BRAND + ", " + Build.MANUFACTURER + ", " + Build.MODEL + ", " + Build.DEVICE + ", " + Build.PRODUCT + ", " + Build.HARDWARE + ", " + Build.SOC_MODEL);
+        say(Build.FINGERPRINT);
+        say(Build.ID + ", " + Build.DISPLAY + ", " + Build.VERSION.INCREMENTAL + ", " + Build.VERSION.SECURITY_PATCH + ", " + Build.TIME + ", " + Build.TYPE);
+        say(String.join(" ", Build.SUPPORTED_ABIS) + ", " + Build.getFingerprintedPartitions().stream().filter(part -> part.getFingerprint().equals(Build.FINGERPRINT)).count() + " partitions agree");
+        say(System.getProperty("http.agent"));
+        say("kernel " + System.getProperty("os.version") + ", cores " + Runtime.getRuntime().availableProcessors() + ", fastest " + text("/sys/devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq"));
+        ActivityManager activities = getSystemService(ActivityManager.class);
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        activities.getMemoryInfo(memory);
+        say("memory " + memory.totalMem + ", heap " + activities.getMemoryClass() + " " + activities.getLargeMemoryClass() + ", limit " + (Runtime.getRuntime().maxMemory() >> 20) + ", small " + activities.isLowRamDevice());
+        StatFs disk = new StatFs(getDataDir().getPath());
+        say("disk " + disk.getTotalBytes() + ", free " + disk.getAvailableBytes());
+        String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        say("name " + Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME) + ", own number " + (id.length() == 16 && !id.equals("0123456789abcdef")) + ", example " + example());
+        say(language(getResources().getConfiguration()) + ", " + TimeZone.getDefault().getID() + ", 24 hours " + DateFormat.is24HourFormat(this));
+        say("battery " + capacity());
+        say("sensor " + text("/sys/class/thermal/thermal_zone0/temp") + ", load " + new File("/proc/loadavg").exists());
+        say("photos " + photos());
+        listen();
+    }
+
+    /** Apps about hardware read it like this, because no public class has it. */
+    private String capacity() {
+        try {
+            Class<?> type = Class.forName("com.android.internal.os.PowerProfile");
+            Object profile = type.getConstructor(Context.class).newInstance(this);
+            return type.getMethod("getBatteryCapacity").invoke(profile) + " " + type.getMethod("getAveragePower", String.class).invoke(profile, "battery.capacity");
+        } catch (ReflectiveOperationException e) {
+            return e.toString();
+        }
+    }
+
+    private String example() {
+        return Settings.Global.getString(getContentResolver(), "example");
+    }
+
+    private static String language(Configuration configuration) {
+        return configuration.getLocales().get(0).toLanguageTag() + " " + configuration.fontScale;
+    }
+
+    private static String text(String path) {
+        try {
+            return new String(Files.readAllBytes(new File(path).toPath()), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    private String photos() {
+        String[] columns = {MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.SIZE, MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.OWNER_PACKAGE_NAME};
+        StringBuilder out = new StringBuilder();
+        try (Cursor rows = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, columns, null, null, MediaStore.Images.Media.DISPLAY_NAME)) {
+            while (rows.moveToNext()) {
+                for (int n = 0; n < columns.length; n++) out.append(n == 0 ? "[" : " ").append(rows.getString(n));
+                out.append(']');
+            }
+        }
+        return out.toString();
+    }
+
+    private void listen() {
+        ContentObserver settings = new ContentObserver(new Handler()) {
+            @Override public void onChange(boolean own) {
+                say("example is " + example());
+            }
+        };
+        getContentResolver().registerContentObserver(Settings.Global.getUriFor("example"), false, settings);
+        ContentObserver gallery = new ContentObserver(new Handler()) {
+            @Override public void onChange(boolean own, Uri uri) {
+                say("photos are " + photos());
+            }
+        };
+        getContentResolver().registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, gallery);
+        registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                say("zone is " + TimeZone.getDefault().getID() + ", told " + intent.getStringExtra("time-zone"));
+            }
+        }, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
+    }
+
+    @Override public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        say("language is " + language(now));
+    }
+}

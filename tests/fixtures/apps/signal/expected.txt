@@ -1,6 +1,6 @@
 Signal: heard [battery_changed, capabilities, connectivity_change, job 1 starts, job 2 starts, link, network]
 Signal: battery 100% status 5 plugged 1 health 2, 250 4200 Li-ion cycles -1, manager 100 5 true current -2147483648 charge -2147483648, saver false, files false
-Signal: place nowhere, on true true of [passive, network, gps]
+Signal: place nowhere, on true true of [passive, network, fused, gps]
 Signal: network WIFI  true false, metered false, transports 1 roams false vpn false signal -50
 Signal: wifi state 3 <unknown ssid> 02:00:00:00:00:00 02:00:00:00:00:00 5180 -50 100 standard 0 security -1, without the place <unknown ssid>, around
 Signal: phone sim 1   , network    false type 0 data 0 kind 0, service none, signal none, cells

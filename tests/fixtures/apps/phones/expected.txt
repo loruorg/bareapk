@@ -1,0 +1,32 @@
+Phones: example, Example, Example 1, one, one, one, Chip 1
+Phones: example/one/one:14/AB1C.240101.001/7:user/release-keys
+Phones: AB1C.240101.001, AB1C.240101.001, 7, 2024-01-05, 1704412800000, user
+Phones: arm64-v8a armeabi-v7a armeabi, 6 partitions agree
+Phones: Dalvik/2.1.0 (Linux; U; Android 14; Example 1 Build/AB1C.240101.001)
+Phones: kernel 5.15.1-example, cores 3, fastest 2914000
+Phones: memory 4294967296, heap 192 384, limit 192, small true
+Phones: disk 64000000000, free 32000000000
+Phones: name Kitchen, own number true, example first
+Phones: de-DE 1.15, Europe/Berlin, 24 hours true
+Phones: battery 4485.0 4485.0
+Phones: sensor 27500, load false
+Phones: photos [beach.png DCIM/Trip/ 10 1704412800 null]
+> {"request": "shell", "command": "getprop ro.product.model; getprop ro.product.vendor.model; getprop | grep -ci bareapk; getprop ro.serialno; cat /vendor/build.prop"}
+< "output":"Example 1\nExample 1 inside\n0\nunknown\ncat: /vendor/build.prop: Permission denied\n"
+> {"request": "set_device", "device": {"region": {"time_zone": "Asia/Tokyo"}}}
+< "reply":"done"
+Phones: zone is Asia/Tokyo, told Asia/Tokyo
+> {"request": "set_locale", "locale": "ja-JP"}
+< "reply":"done"
+Phones: language is ja-JP 1.15
+> {"request": "set_device", "device": {"settings": {"global": {"example": "second"}}}}
+< "reply":"done"
+Phones: example is second
+> {"request": "set_device", "device": {"settings": {"global": {"example": null}}}}
+< "reply":"done"
+Phones: example is null
+> {"request": "set_device", "device": {"files": [{"path": "/sdcard/DCIM/Trip/sea.png", "text": "waves", "modified_at": 1704412801000}]}}
+< "reply":"done"
+Phones: photos are [sea.png DCIM/Trip/ 5 1704412801 null]
+> {"request": "get_device"}
+< "locale":"ja-JP","time_zone":"Asia/Tokyo"
