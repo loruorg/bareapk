@@ -39,10 +39,9 @@ impl Window for SurfaceWindow {
     fn set_format(&self, _visual: i32) {}
 
     fn show(&self, frame: Frame, time: Option<i64>, paced: bool) {
-        self.target.at(time).present_drawn(frame);
-        self.target.queue_buffer(self.os.monotonic_nanos());
+        self.target.in_line(&self.os, paced, || self.target.at(time).present_drawn(frame));
         if paced {
-            self.target.wait_for_buffer(self.os.monotonic_nanos());
+            self.target.wait_for_buffer(&self.os);
         }
     }
 

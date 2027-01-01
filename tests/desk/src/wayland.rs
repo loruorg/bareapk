@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -25,16 +25,12 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+use crate::film::Film;
 use crate::server::{Running, start};
-use crate::{Away, Desk, Picture, Window, wait_for};
+use crate::{Away, Desk, Picture, Screen, Shot, Window, now, wait_for};
 
-const SETTINGS: &str = "\
-default_border none
-default_floating_border none
-xwayland disable
-focus_on_window_activation focus
-output * mode --custom 800x900
-";
+/// The screen for tests that only look at a window.
+const USUAL: Screen = Screen { width: 800, height: 900, rate: 60, x11: false, card: false, monitor: false };
 const SOCKET: &str = "wayland-1";
 const ORDERS: &str = "orders.sock";
 
@@ -56,8 +52,14 @@ pub struct Compositor {
     pointer: ZwlrVirtualPointerV1,
     keyboard: ZwpVirtualKeyboardV1,
     begin: Instant,
+    clicked: Cell<Option<Duration>>,
     /// The compositor counts in logical pixels, and this module in those of the screen.
     scale: Cell<u32>,
+    /// Refreshes in a second of the screen with the window, and how many screens are before it.
+    rate: Cell<u32>,
+    screen: Cell<usize>,
+    /// The name of the X server for programs, if they get one.
+    display: Option<String>,
     _process: Running,
     folder: TempDir,
 }
@@ -89,16 +91,26 @@ delegate_noop!(Deaf: ignore ZwpVirtualKeyboardV1);
 
 impl Compositor {
     pub fn start() -> Result<Box<dyn Desk>, String> {
+        Self::open(USUAL)
+    }
+
+    pub fn open(screen: Screen) -> Result<Box<dyn Desk>, String> {
         let failed = |error: &dyn std::fmt::Display| format!("sway: {error}");
         let folder = tempfile::tempdir().map_err(|e| failed(&e))?;
         let settings = folder.path().join("settings");
-        fs::write(&settings, SETTINGS).map_err(|e| failed(&e))?;
+        let Screen { width, height, rate, x11, card, monitor } = screen;
+        let text = format!(
+            "default_border none\ndefault_floating_border none\nfocus_on_window_activation focus\n\
+             xwayland {}\noutput * mode --custom {width}x{height}@{rate}Hz\n",
+            if x11 { "force" } else { "disable" }
+        );
+        fs::write(&settings, text).map_err(|e| failed(&e))?;
 
         let mut command = tool("sway", &folder);
         command.env_remove("WAYLAND_DISPLAY").arg("--unsupported-gpu").arg("--config").arg(settings);
         command.envs([
-            ("WLR_BACKENDS", "headless"),
-            ("WLR_RENDERER", "pixman"),
+            ("WLR_BACKENDS", if monitor { "drm" } else { "headless" }),
+            ("WLR_RENDERER", if card { "gles2" } else { "pixman" }),
             ("WLR_LIBINPUT_NO_DEVICES", "1"),
         ]);
         let mut process = start(&mut command)?;
@@ -123,8 +135,33 @@ impl Compositor {
         keys.write_all(KEYBOARD.as_bytes()).and_then(|()| keys.write_all(&[0])).map_err(|e| failed(&e))?;
         keyboard.keymap(KeymapFormat::XkbV1.into(), keys.as_fd(), KEYBOARD.len() as u32 + 1);
         connection.roundtrip().map_err(|e| failed(&e))?;
-        let (begin, scale) = (Instant::now(), Cell::new(1));
-        Ok(Box::new(Self { connection, pointer, keyboard, begin, scale, _process: process, folder }))
+        let (begin, scale, display) = (Instant::now(), Cell::new(1), None);
+        let (clicked, rate, screen) = (Cell::new(None), Cell::new(rate), Cell::new(0));
+        let mut own = Self {
+            connection,
+            pointer,
+            keyboard,
+            begin,
+            clicked,
+            scale,
+            rate,
+            screen,
+            display,
+            _process: process,
+            folder,
+        };
+        if x11 {
+            own.display = Some(own.told("DISPLAY")?);
+        }
+        Ok(Box::new(own))
+    }
+
+    /// A variable that the compositor gives to the programs that it starts.
+    fn told(&self, name: &str) -> Result<String, String> {
+        let file = self.folder.path().join(name);
+        self.order(&format!("exec printenv {name} > {}", file.display()));
+        let read = || fs::read_to_string(&file).ok().filter(|text| text.ends_with('\n'));
+        wait_for(name, read).map(|text| text.trim().to_owned())
     }
 
     /// Milliseconds of a clock that only moves on.
@@ -188,11 +225,14 @@ fn sides(rectangle: &Value) -> Option<[u32; 4]> {
 
 impl Desk for Compositor {
     fn name(&self) -> &'static str {
-        "Wayland"
+        if self.display.is_some() { "Xwayland" } else { "Wayland" }
     }
 
     fn aim(&self, command: &mut Command) {
         aim(command, &self.folder);
+        if let Some(display) = &self.display {
+            command.env_remove("WAYLAND_DISPLAY").env("DISPLAY", display);
+        }
     }
 
     fn window(&self, title: &str) -> Option<Box<dyn Window + '_>> {
@@ -216,10 +256,13 @@ impl Desk for Compositor {
         if (version["major"].as_u64()?, version["minor"].as_u64()?) < (1, 10) {
             return None;
         }
-        let file = self.folder.path().join("token");
-        self.order(&format!("exec printenv XDG_ACTIVATION_TOKEN > {}", file.display()));
-        let read = || fs::read_to_string(&file).ok().filter(|token| token.ends_with('\n'));
-        wait_for("an activation token", read).ok().map(|token| token.trim().to_owned())
+        // Each start has one of its own.
+        let _ = fs::remove_file(self.folder.path().join("XDG_ACTIVATION_TOKEN"));
+        self.told("XDG_ACTIVATION_TOKEN").ok()
+    }
+
+    fn rate(&self) -> Option<u32> {
+        Some(self.rate.get())
     }
 
     fn screen(&self) -> Option<Picture> {
@@ -261,11 +304,24 @@ impl Window for Shown<'_> {
         let at = (left.saturating_add_signed(x), top.saturating_add_signed(y));
         pointer.motion_absolute(self.compositor.time(), at.0, at.1, width, height);
         pointer.frame();
+        self.compositor.settle();
+        self.compositor.clicked.set(Some(now()));
         for state in [ButtonState::Pressed, ButtonState::Released] {
             pointer.button(self.compositor.time(), LEFT, state);
             pointer.frame();
         }
         self.compositor.settle();
+    }
+
+    fn clicked(&self) -> Option<Duration> {
+        self.compositor.clicked.get()
+    }
+
+    /// The window is alone on the screen.
+    fn film(&self) -> Option<Box<dyn FnMut() -> Vec<Shot>>> {
+        let film =
+            Film::start(&self.compositor.folder.path().join(SOCKET), self.compositor.screen.get()).ok()?;
+        Some(Box::new(move || film.take()))
     }
 
     fn type_letters(&self, letters: &str) {
@@ -286,6 +342,24 @@ impl Window for Shown<'_> {
     fn put_away(&self) -> Away {
         self.compositor.order("workspace other");
         Away::OtherWorkspace
+    }
+
+    fn bring_back(&self) -> bool {
+        self.compositor.order(&format!("[con_id={}] focus", self.id));
+        true
+    }
+
+    fn to_second_screen(&self, rate: u32) -> bool {
+        let Some((_, [_, _, width, height])) = self.place() else { return false };
+        // Sway names its outputs without a monitor in this way.
+        let name = "HEADLESS-2";
+        self.compositor.order("create_output");
+        self.compositor.order(&format!("output {name} mode --custom {width}x{height}@{rate}Hz"));
+        self.compositor.order(&format!("[con_id={}] move container to output {name}", self.id));
+        self.compositor.order(&format!("focus output {name}"));
+        self.compositor.rate.set(rate);
+        self.compositor.screen.set(1);
+        true
     }
 
     fn is_in_front(&self) -> bool {

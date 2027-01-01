@@ -50,6 +50,9 @@ Each app has its own port, so several sessions can run at the same time. Give ea
 - Back on the first screen of the app leads to the home screen. The app waits behind it, and `mobile: activateApp` brings it back
   as it was.
 - `mobile: terminateApp` ends the app and shows the home screen. `mobile: activateApp` opens it again with nothing left in its memory.
+- Some apps end the session when a test stops them, because the server of Appium shares their process: games made with Unity, some
+  games that use SDL, browsers, and a few others, such as Organic Maps. With these, start a new session in place of
+  `mobile: terminateApp`. Maestro stops the app in each `launchApp`, so give it `stopApp: false` there.
 - When a session ends, the app starts again and shows the same pages with their saved state.
 - The window of the app can be behind another one or minimized during a session.
 - The parts of a page in a `WebView` are in the view tree, so you can find and tap them without a change of the context.

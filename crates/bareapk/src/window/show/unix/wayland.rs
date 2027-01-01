@@ -15,8 +15,7 @@ use bareapk_control::{Bounds, FrameView};
 use memmap2::MmapMut;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
-    backend::{Backend, ObjectId},
-    globals::{GlobalListContents, registry_queue_init},
+    globals::GlobalListContents,
     protocol::{
         wl_buffer::{self, WlBuffer},
         wl_registry::{self, WlRegistry},
@@ -25,13 +24,13 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
-use winit::{
-    raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle},
-    window::Window,
-};
+use winit::window::Window;
 
 use super::super::{
-    super::view::Place,
+    super::{
+        view::Place,
+        wayland::{Link, link, text},
+    },
     Surface,
     pixels::touched,
     strips::{Paint, Strips},
@@ -65,10 +64,6 @@ pub(super) struct Shared {
     buffers: Vec<Buffer>,
     /// The surface belongs to it, so it has to live longer.
     _window: Arc<Window>,
-}
-
-fn text(error: impl std::fmt::Display) -> String {
-    format!("the Wayland compositor does not answer as expected: {error}")
 }
 
 /// Memory that has no name in the file system.
@@ -143,21 +138,8 @@ impl Paint for Wall<'_> {
 
 impl Shared {
     pub fn new(window: &Arc<Window>) -> Result<Self, String> {
-        let display = window.display_handle().map_err(|error| error.to_string())?;
-        let handle = window.window_handle().map_err(|error| error.to_string())?;
-        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) =
-            (display.as_raw(), handle.as_raw())
-        else {
-            return Err("the window belongs to no known display server".into());
-        };
-        // SAFETY: the display lives as long as the window, which this value keeps.
-        let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
-        let connection = Connection::from_backend(backend);
-        let (globals, queue) = registry_queue_init::<Listener>(&connection).map_err(text)?;
+        let Link { connection, globals, queue, surface } = link(window)?;
         let memory = globals.bind(&queue.handle(), 1..=1, ()).map_err(text)?;
-        // SAFETY: the pointer is a surface of this display and lives as long as the window.
-        let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), handle.surface.as_ptr().cast()) };
-        let surface = WlSurface::from_id(&connection, id.map_err(text)?).map_err(text)?;
         let _window = Arc::clone(window);
         Ok(Self { connection, queue, memory, surface, buffers: Vec::new(), _window })
     }

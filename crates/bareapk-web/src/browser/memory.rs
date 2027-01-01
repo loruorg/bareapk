@@ -20,11 +20,45 @@ const START: &str = "http://page-";
 const HOST: &str = ".memory.invalid";
 /// The browser makes the title of a picture from this.
 const NAME: &str = "data";
+/// The usual address of a document that nobody knows any more.
+pub(super) const BLANK: &str = "about:blank";
 
 /// Whether an address is one of these, or inside of one. Nothing else has such a name.
 pub(super) fn is_nameless(url: &str) -> bool {
     let host = url.strip_prefix(START).and_then(|rest| rest.split('/').next());
     host.is_some_and(|host| host.ends_with(HOST))
+}
+
+/// A message for a tool, which is JSON, with the usual addresses in the place of these. `known` gives the one of a document.
+pub(super) fn with_usual<'a>(text: &'a str, known: impl Fn(&str) -> String) -> Cow<'a, str> {
+    /// What a browser calls the origin of a page that has none.
+    const NO_ORIGIN: &str = "://";
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(start) = rest.find(START) {
+        let digits = start + START.len();
+        let host = digits + rest[digits..].bytes().take_while(u8::is_ascii_digit).count();
+        let end = host + HOST.len();
+        if !rest[host..].starts_with(HOST) {
+            out += &rest[..host];
+            rest = &rest[host..];
+            continue;
+        }
+        out += &rest[..start];
+        let document = rest[end..].strip_prefix('/').and_then(|path| path.strip_prefix(NAME));
+        if let Some(after) = document {
+            let url = serde_json::Value::from(known(&rest[start..end + 1 + NAME.len()])).to_string();
+            out += &url[1..url.len() - 1];
+            rest = after;
+        } else {
+            out += NO_ORIGIN;
+            rest = &rest[end..];
+        }
+    }
+    if out.is_empty() {
+        return rest.into();
+    }
+    out += rest;
+    out.into()
 }
 
 /// The documents of one page, the oldest first.
@@ -56,7 +90,7 @@ impl Memory {
         if !is_nameless(url) {
             return url.into();
         }
-        let known = self.get(url).map_or("about:blank", |document| &document.known);
+        let known = self.get(url).map_or(BLANK, |document| &document.known);
         match split_fragment(url) {
             (_, Some(fragment)) => format!("{known}#{fragment}").into(),
             _ => known.to_owned().into(),
@@ -153,6 +187,21 @@ mod tests {
 
     fn document(known: &str) -> Document {
         Document { known: known.into(), ..Document::default() }
+    }
+
+    #[test]
+    fn a_tool_hears_the_usual_address() {
+        let known = |url: &str| {
+            if url == "http://page-7.memory.invalid/data" { "data:,\"a\"" } else { "?" }.to_owned()
+        };
+        let usual = |text| with_usual(text, known).into_owned();
+        assert_eq!(
+            usual(r#"{"url":"http://page-7.memory.invalid/data#b","origin":"http://page-7.memory.invalid"}"#),
+            r##"{"url":"data:,\"a\"#b","origin":"://"}"##
+        );
+        for other in ["", "{}", "http://page-7.test/ http://page-", "http://page-7.memory.inval"] {
+            assert_eq!(usual(other), other);
+        }
     }
 
     #[test]

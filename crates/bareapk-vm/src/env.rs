@@ -298,6 +298,15 @@ impl Env {
     fn alloc_after_collection(&self, size: u32) -> Option<u32> {
         let until = if self.is_full.get() { Until::Reserve } else { Until::Full };
         let alloc = || self.vm.heap().alloc(&self.bump, size, until);
+        // A thread with sound is late when it waits for a collection: on a busy computer the sweep can take long, and other
+        // threads can have the next turns before it. Whoever makes much garbage has to wait. More new objects make the next stop
+        // longer, and what a complete collection frees near the limit is for the thread that asked for it.
+        if until == Until::Full && self.vm.heap().may_go_on(&self.bump) {
+            let found = alloc();
+            if found.is_some() {
+                return found;
+            }
+        }
         if until == Until::Full {
             self.vm.collect(self, Extent::Young, Some(self.vm.gc_count()));
             self.vm.catch_up(self);

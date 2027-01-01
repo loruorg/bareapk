@@ -37,6 +37,9 @@ const FLOAT: u32 = 3;
 
 /// Sound of a player that is on its way to the loudspeaker, in milliseconds.
 const AHEAD: u32 = 40;
+/// A buffer is done after this time at the earliest, or after half of its own sound. A phone plays a part of it first, so some
+/// apps count a buffer only behind the call that gives it, and never give another one when they hear of its end before.
+const SOONEST: Duration = Duration::from_millis(30);
 /// Most bytes that go to the mixer or come from the microphone at once.
 const PART: usize = 16 << 10;
 
@@ -460,8 +463,8 @@ impl Sound {
                 s.look(self.passed());
             }
             s = self.transport.tell_all(s, t).filter(|s| !s.ended)?;
-            let first = s.buffers.front().map(|b| (b.at, b.size));
-            let Some((at, size)) = first.filter(|_| s.mode == RUNNING) else {
+            let first = s.buffers.front().map(|b| (b.at, b.size, b.since));
+            let Some((at, size, since)) = first.filter(|_| s.mode == RUNNING) else {
                 if s.mode == RUNNING && s.buffers.is_empty() && s.run_dry() {
                     continue;
                 }
@@ -469,6 +472,18 @@ impl Sound {
                 self.transport.changed.wait_for(&mut s, patience);
                 continue;
             };
+            if s.done + frame > size {
+                // The part that is left is longer than this, so the next buffer still comes in time.
+                let half = (size / frame) as u64 * 500_000 / u64::from(track.rate());
+                let rest = Duration::from_micros(half).min(SOONEST).saturating_sub(since.elapsed());
+                if rest.is_zero() {
+                    s = self.transport.finish(s, t)?;
+                } else {
+                    let patience = s.patience();
+                    self.transport.changed.wait_for(&mut s, rest.min(patience));
+                }
+                continue;
+            }
             let part = (size - s.done).min(PART);
             // A buffer that is not there any more plays as nothing. The lock stays, so that no old sound comes after `Clear`. The
             // bytes come from the app before the track is locked, because its memory may be packed, and the loudspeaker does not wait.
@@ -477,9 +492,7 @@ impl Sound {
                 Err(_) => part,
             };
             s.done += written;
-            if s.done + frame > size {
-                s = self.transport.finish(s, t)?;
-            } else if written == 0 {
+            if written == 0 {
                 drop(s);
                 track.wait_until_left(track.reach().saturating_sub(1), Duration::from_millis(10));
                 s = self.transport.state();

@@ -80,6 +80,8 @@ impl Server {
 }
 
 impl Paint for Server {
+    const AT_ONCE: bool = true;
+
     fn copy(&mut self, at: (u32, u32), (width, rows): (u32, u32), pixels: &[u32]) -> Result<(), String> {
         let swapped: Vec<u32>;
         let pixels = if self.swap {
@@ -110,5 +112,9 @@ impl Surface for Connected {
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String> {
         self.strips.show(frame, place, window, &mut self.server)?;
         self.server.connection.flush().map_err(text)
+    }
+
+    fn rest(&mut self) {
+        self.strips.rest();
     }
 }

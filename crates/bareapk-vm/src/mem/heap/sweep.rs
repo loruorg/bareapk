@@ -18,20 +18,25 @@ pub(crate) struct Rubbish {
 }
 
 impl Heap {
-    /// Takes all blocks and large objects without a mark away from the threads, which have given up their [`Bump`]s before. The
-    /// world stands still. `full` tells that old objects can be among the dead ones.
+    /// Takes the blocks that can have dead objects and the large objects without a mark away from the threads, which have given
+    /// up their [`Bump`]s before. The world stands still. `full` tells that old objects can be among the dead ones.
+    ///
+    /// Empty blocks stay where threads find them. Without them, an app that goes on during the sweep would take new memory each
+    /// time, and more blocks would make the sweep longer, until the heap is full.
     pub fn close(&self, full: bool) -> Rubbish {
         let marks = &self.found().marks;
         let mut b = self.lock();
         let b = &mut *b;
-        b.holes.clear();
-        b.free.clear();
+        // The list is never shorter than now.
+        b.unused = b.unused.min(b.free.len());
+        if full {
+            b.holes.clear();
+        }
         for block in (self.ahead_end..b.low).step_by(BLOCK as usize) {
             match self.state(block) {
-                BlockState::Clean | BlockState::None | BlockState::Immortal => {}
-                BlockState::Used => self.set_state(block, BlockState::New),
-                _ if full => self.set_state(block, BlockState::New),
-                _ => self.set_state(block, BlockState::Old),
+                BlockState::Used => self.set_state(block, BlockState::Closed),
+                BlockState::Holes | BlockState::Full if full => self.set_state(block, BlockState::Closed),
+                _ => {}
             }
         }
         let is_dead = |(at, _): &(&u32, &u32)| !marks.get(**at);
@@ -65,30 +70,32 @@ impl Heap {
         let marks = &self.found().marks;
         let mut live = rubbish.live;
         let mut done = Vec::with_capacity(BATCH);
-        // Most new objects are dead, so their blocks come first.
-        for wanted in [BlockState::New, BlockState::Old] {
-            let blocks = (self.ahead_end..rubbish.end).step_by(BLOCK as usize);
-            for block in blocks.filter(|block| self.state(*block) == wanted) {
-                let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
-                if wanted == BlockState::New {
-                    for start in (block..block + BLOCK).step_by(512) {
-                        self.starts.word(start).store(marks.word(start).load(Relaxed), Relaxed);
-                    }
-                }
-                live += (used * LINE) as usize;
-                let state = match used as usize {
-                    0 => BlockState::Free,
-                    // Blocks with few free lines cost more to look through than they give.
-                    n if n <= LINES - LINES / 8 => BlockState::Holes,
-                    _ => BlockState::Full,
-                };
-                done.push((block, state));
-                if done.len() == BATCH {
-                    self.hand_out(&mut done);
-                }
+        for block in (self.ahead_end..rubbish.end).step_by(BLOCK as usize) {
+            let state = self.state(block);
+            if state == BlockState::Immortal {
+                continue;
             }
-            self.hand_out(&mut done);
+            // Only a collection changes the lines. So this is right for a block that a thread has taken meanwhile too.
+            let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
+            live += (used * LINE) as usize;
+            if state != BlockState::Closed {
+                continue;
+            }
+            for start in (block..block + BLOCK).step_by(512) {
+                self.starts.word(start).store(marks.word(start).load(Relaxed), Relaxed);
+            }
+            let state = match used as usize {
+                0 => BlockState::Free,
+                // Blocks with few free lines cost more to look through than they give.
+                n if n <= LINES - LINES / 8 => BlockState::Holes,
+                _ => BlockState::Full,
+            };
+            done.push((block, state));
+            if done.len() == BATCH {
+                self.hand_out(&mut done);
+            }
         }
+        self.hand_out(&mut done);
         for (at, len) in rubbish.large {
             // Whole pages of the host go back to it.
             let page = sys::PAGE as u32;
@@ -103,6 +110,7 @@ impl Heap {
         // Low addresses are used first, so the end of the heap becomes empty.
         b.free.sort_by(|a, b| b.cmp(a));
         b.holes.sort_by(|a, b| b.cmp(a));
+        self.reserve.fill(&mut b.free);
         drop(b);
         self.live.store(live, Relaxed);
         if rubbish.full {
@@ -156,6 +164,49 @@ impl Heap {
         out
     }
 
+    /// Gives some of the empty blocks back to the system that no thread has needed since the last look, while the app goes on.
+    /// False if there are no more, and then the next look begins. No collection runs meanwhile. `bring_back` is the same as for
+    /// [`trim`](Self::trim).
+    pub fn trim_unused(&self, bring_back: impl Fn(*const u8, usize)) -> bool {
+        const BATCH: usize = 64;
+        let mut b = self.lock();
+        let (unused, mut i) = (b.unused, 0);
+        let mut blocks = Vec::new();
+        b.free.retain(|block| {
+            // Threads take blocks from the end of the list.
+            let takes = i < unused && blocks.len() < BATCH && self.state(*block) == BlockState::Free;
+            i += 1;
+            if takes {
+                blocks.push(*block);
+            }
+            !takes
+        });
+        if blocks.is_empty() {
+            b.unused = b.free.len();
+            return false;
+        }
+        drop(b);
+        let (clean, dirty) = self.forget_blocks(&blocks, bring_back);
+        let mut b = self.lock();
+        b.unused = b.unused.saturating_sub(clean.len());
+        b.clean.splice(0..0, clean);
+        b.free.splice(0..0, dirty);
+        true
+    }
+
+    /// Gives the pages of empty blocks back that are in no list. The first ones of the result are full of zeros.
+    fn forget_blocks(&self, blocks: &[u32], bring_back: impl Fn(*const u8, usize)) -> (Vec<u32>, Vec<u32>) {
+        for row in blocks.chunk_by(|a, b| *a == *b + BLOCK) {
+            let (at, len) = (self.space.at(row[row.len() - 1]), row.len() * BLOCK as usize);
+            bring_back(at, len);
+            // SAFETY: the blocks are empty, and no thread can take them.
+            let zeroed = unsafe { sys::forget(at, len) };
+            let state = if zeroed { BlockState::Clean } else { BlockState::Away };
+            row.iter().for_each(|block| self.set_state(*block, state));
+        }
+        blocks.iter().partition(|block| self.state(**block) == BlockState::Clean)
+    }
+
     /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects. No
     /// collection runs meanwhile. `bring_back` gets the address of each block that has to be full of zeros afterwards, because
     /// packed pages would come back as they were.
@@ -166,17 +217,15 @@ impl Heap {
             // SAFETY: the block is empty.
             unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
         }
+        b.unused = 0;
         // Threads take blocks out of these lists under the lock, so nobody uses the ones that are in them.
-        b.free.retain(|block| {
-            bring_back(self.space.at(*block), BLOCK as usize);
-            // SAFETY: the block is empty.
-            let zeroed = unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
-            if zeroed {
-                self.set_state(*block, BlockState::Clean);
-                b.clean.push(*block);
-            }
-            !zeroed
-        });
+        let mut free = std::mem::take(&mut b.free);
+        free.extend(self.reserve.empty());
+        let (full, away): (Vec<u32>, Vec<u32>) =
+            free.into_iter().partition(|block| self.state(*block) == BlockState::Free);
+        let (clean, dirty) = self.forget_blocks(&full, bring_back);
+        b.clean.extend(clean);
+        b.free = [away, dirty].concat();
         let page = sys::page_size() as u32;
         for block in &b.holes {
             for (from, to) in free_pages(self.lines_of(*block), page) {

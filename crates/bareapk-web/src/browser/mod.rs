@@ -5,6 +5,7 @@
 //! never waits. A third one unpacks pictures.
 
 mod asks;
+mod blink;
 mod calls;
 mod cdp;
 mod certificate;
@@ -28,6 +29,8 @@ mod process;
 mod proxy;
 mod relay;
 mod requests;
+mod rest;
+mod second;
 mod service;
 mod setup;
 mod snap;
@@ -55,6 +58,7 @@ pub use crate::common::{Loopback, Options, Program, ServiceLoad, Stream};
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
+pub use blink::StillCursors;
 use cdp::{Connection, Listener};
 pub use find::{USED, find, hold, version_of_spare};
 use page::Core;
@@ -99,6 +103,9 @@ pub struct Host {
     /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
     plays_alone: AtomicBool,
     is_open_to_tools: AtomicBool,
+    /// A browser has ended by itself. Most often its graphics are the reason, so the next ones draw on the processor.
+    is_without_card: AtomicBool,
+    waiters: blink::Waiters,
     me: Weak<Host>,
 }
 
@@ -155,6 +162,8 @@ impl Host {
             forgets: AtomicBool::new(false),
             plays_alone: AtomicBool::new(false),
             is_open_to_tools: AtomicBool::new(false),
+            is_without_card: AtomicBool::new(false),
+            waiters: blink::Waiters::default(),
             me: me.clone(),
         })
     }
@@ -489,6 +498,7 @@ impl Host {
         self.stop(QUIET_END);
         let program = self.program().ok_or("this computer has no browser")?.clone();
         let mut options = self.options.lock().clone();
+        options.is_without_card |= self.is_without_card.load(Ordering::Relaxed);
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)
             .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
@@ -587,6 +597,9 @@ impl Host {
                 Ok(())
             });
         if let Err(text) = ready {
+            if link.has_ended.load(Ordering::Acquire) {
+                self.is_without_card.store(true, Ordering::Relaxed);
+            }
             link.connection.close();
             process.end(Instant::now());
             return Err(text);
@@ -811,8 +824,18 @@ impl Link {
     }
 
     fn page_of_frame(&self, frame: &str) -> Option<Arc<Core>> {
-        let pages: Vec<_> = self.pages.lock().values().filter_map(Weak::upgrade).collect();
-        pages.into_iter().find(|p| p.has_target(frame))
+        self.living().into_iter().find(|page| page.has_target(frame))
+    }
+
+    fn living(&self) -> Vec<Arc<Core>> {
+        self.pages.lock().values().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The address of a document as its embedder knows it.
+    fn known(&self, url: &str) -> String {
+        let known =
+            self.living().into_iter().map(|page| page.known(url)).find(|known| known != memory::BLANK);
+        known.unwrap_or_else(|| memory::BLANK.into())
     }
 }
 
@@ -890,11 +913,18 @@ impl Listener for Link {
     fn closed(&self) {
         self.has_ended.store(true, Ordering::Release);
         self.announced.notify_all();
+        let host = self.host.upgrade();
+        // One that was asked to end is not in its place any more.
+        if let Some(host) = &host
+            && host.link.lock().as_ref().is_some_and(|link| std::ptr::eq(&**link, self))
+        {
+            host.is_without_card.store(true, Ordering::Relaxed);
+        }
         let pages: Vec<_> = self.pages.lock().drain().filter_map(|(_, p)| p.upgrade()).collect();
         for page in pages {
             page.browser_ended();
         }
-        if let Some(host) = self.host.upgrade() {
+        if let Some(host) = host {
             host.more.notify_all();
         }
     }

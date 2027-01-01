@@ -11,6 +11,7 @@ use bareapk_os::Os;
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
+use super::beat::Grid;
 use crate::code::GuestCall;
 use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
@@ -87,15 +88,12 @@ impl Clock {
     fn next(&self, before: i64) -> i64 {
         let now = self.os.monotonic_nanos();
         let last = self.last.load(Ordering::Relaxed).max(before.min(now));
-        let Some(beat) = self.session.as_ref().and_then(|s| s.host.beat()) else {
+        let Some(grid) = self.session.as_ref().and_then(|s| grid(s, now)) else {
             // Nobody waits for a beat while the screen stands still. The first frame after that starts a new beat at once.
             return (last + self.interval.load(Ordering::Relaxed)).max(now);
         };
-        let interval = beat.interval.as_nanos() as i64;
-        self.interval.store(interval, Ordering::Relaxed);
-        let tick = now + beat.until.as_nanos() as i64;
-        // Small errors of both clocks must not make two ticks from one refresh.
-        if tick - last < interval / 2 { tick + interval } else { tick }
+        self.interval.store(grid.interval, Ordering::Relaxed);
+        grid.tick(last)
     }
 
     /// Sleeps until the next tick that somebody waits for, and gives its time. None at the end of the session.
@@ -183,6 +181,11 @@ fn fill(env: &Env, data: Ref, time: i64, interval: i64, frame: i32) -> Result<()
 fn clock(vm: &Vm) -> Arc<Clock> {
     let os = vm.os().clone();
     vm.extension_or(|| Shared(Clock::start(os, crate::session::of(vm)))).0.clone()
+}
+
+/// The refreshes of the host's screen. None when the host does not say them.
+pub(super) fn grid(session: &Session, now: i64) -> Option<Grid> {
+    session.host.beat().map(|beat| Grid::new(beat, now))
 }
 
 /// The time of the next tick, for code that draws without the app. Nobody else keeps the time of its frame `before`, and without

@@ -248,7 +248,7 @@ fn register_layer(reg: &mut Registry) {
 
 /// Gives a canvas the bitmap of a surface, which still has what was drawn before.
 fn lock_canvas(env: &Env, target: &Peer<Target>, canvas: Ref, dirty: Ref) -> Result<i64, Thrown> {
-    env.blocking(|| target.wait_for_buffer(env.vm().os().monotonic_nanos()));
+    env.blocking(|| target.wait_for_buffer(env.vm().os()));
     let (width, height) = target.size();
     let (width, height) = (width.max(0) as u32, height.max(0) as u32);
     let (bitmap, is_new) = {
@@ -286,12 +286,13 @@ fn unlock_canvas(env: &Env, target: Peer<Target>, canvas: Ref) -> Result<(), Thr
     }
     let bitmap = target.layer.by_hand.lock().clone();
     let bitmap = bitmap.ok_or_else(|| env.throw_state("the surface was not locked"))?;
-    target.queue_buffer(env.vm().os().monotonic_nanos());
     // The object can be released while the thread waits.
     let target = (*target).clone();
     env.blocking(|| {
-        target.present_filled(bitmap.width(), bitmap.height(), |to| {
-            to.copy_from_slice(&bitmap.read().bytes()[..bitmap.byte_count()]);
+        target.in_line(env.vm().os(), true, || {
+            target.present_filled(bitmap.width(), bitmap.height(), |to| {
+                to.copy_from_slice(&bitmap.read().bytes()[..bitmap.byte_count()]);
+            });
         });
     });
     Ok(())
