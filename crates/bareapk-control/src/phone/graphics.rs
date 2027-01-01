@@ -61,7 +61,8 @@ pub struct Graphics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub egl_extensions: Option<Vec<String>>,
 
-    /// Limits by their name, such as `GL_MAX_TEXTURE_SIZE`. A limit over the real one is an error that names it.
+    /// Limits by their name, such as `GL_MAX_TEXTURE_SIZE`. The app sees the best that BareAPK can do when a limit is
+    /// better than that, and `not_supported` names it.
     #[serde(skip_serializing_if = "is_absent")]
     pub limits: BTreeMap<String, i64>,
 

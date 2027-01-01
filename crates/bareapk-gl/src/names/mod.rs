@@ -44,7 +44,7 @@ impl fmt::Display for Wrong {
 
 impl std::error::Error for Wrong {}
 
-/// An extension that does nothing here, with the name of its list in [`Card`].
+/// An extension that does nothing here, or a limit that is better than ours, with the name of its list in [`Card`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     pub list: &'static str,
@@ -65,6 +65,9 @@ pub struct Names {
     egl_extensions: Option<String>,
     /// By their words, where they are not the usual ones.
     limits: HashMap<u32, i64>,
+    /// Limits of the phone that are better than what we can do. An app sees our best number, because it makes textures and shaders
+    /// by it.
+    beyond: Vec<&'static str>,
 }
 
 impl Default for Names {
@@ -79,6 +82,7 @@ impl Default for Names {
             extensions: None,
             egl_extensions: None,
             limits: HashMap::new(),
+            beyond: Vec::new(),
         }
     }
 }
@@ -91,8 +95,8 @@ fn split_version(text: &str) -> Option<(u32, &str)> {
     (release.is_empty() || release.starts_with(' ')).then_some((version, release))
 }
 
-/// The word and the number of a limit that somebody wants.
-fn checked_limit(name: &str, value: i64) -> Result<(u32, i64), Wrong> {
+/// The limit that somebody wants, and the number that an app sees: the wanted one, or our best.
+fn checked_limit(name: &str, value: i64) -> Result<(&'static Limit, i64), Wrong> {
     let wrong = |is: String, must: String| Wrong { place: format!("limits[{name:?}]"), is, must };
     let Some(limit) = table::ALL.iter().find(|l| l.name == name) else {
         return Err(wrong(
@@ -101,13 +105,22 @@ fn checked_limit(name: &str, value: i64) -> Result<(u32, i64), Wrong> {
         ));
     };
     let (least, most) = match limit.sense {
-        Sense::Most => (0, limit.best),
-        Sense::Least => (limit.best, i64::from(i32::MAX)),
+        Sense::Most => (0, i64::MAX),
+        // An offset can be below zero, and a distance cannot.
+        Sense::Least if limit.best < 0 => (i64::from(i32::MIN), 0),
+        Sense::Least => (1, i64::from(i32::MAX)),
     };
-    if !(least..=most).contains(&value) {
-        return Err(wrong(value.to_string(), format!("be {least} to {most}")));
+    if value < least {
+        return Err(wrong(value.to_string(), format!("be {least} or more")));
     }
-    Ok((limit.word, value))
+    if value > most {
+        return Err(wrong(value.to_string(), format!("be {most} or less")));
+    }
+    let seen = match limit.sense {
+        Sense::Most => value.min(limit.best),
+        Sense::Least => value.max(limit.best),
+    };
+    Ok((limit, seen))
 }
 
 #[cfg(feature = "draw")]
@@ -137,7 +150,14 @@ impl Names {
         })?;
         check_extensions("extensions", card.extensions.as_deref())?;
         check_extensions("egl_extensions", card.egl_extensions.as_deref())?;
-        let limits = card.limits.iter().map(|(name, value)| checked_limit(name, *value));
+        let (mut limits, mut beyond) = (HashMap::new(), Vec::new());
+        for (name, value) in &card.limits {
+            let (limit, seen) = checked_limit(name, *value)?;
+            limits.insert(limit.word, seen);
+            if seen != *value {
+                beyond.push(limit.name);
+            }
+        }
         Ok(Self {
             vendor: card.vendor.unwrap_or_else(|| "Android".into()),
             renderer: Some(card.renderer.unwrap_or_else(|| "Android".into())),
@@ -145,7 +165,8 @@ impl Names {
             release: release.to_owned(),
             egl_vendor: card.egl_vendor.unwrap_or_else(|| "Android".into()),
             egl_version: card.egl_version.unwrap_or_else(|| "1.5 Android META-EGL".into()),
-            limits: limits.collect::<Result<_, _>>()?,
+            limits,
+            beyond,
             extensions: card.extensions,
             egl_extensions: card.egl_extensions.map(|list| list.join(" ")),
         })
@@ -214,7 +235,7 @@ impl Names {
         self.egl_extensions.as_deref().unwrap_or(known::EGL)
     }
 
-    /// Extensions that an app sees and that do nothing here.
+    /// Extensions that an app sees and that do nothing here, and limits of the phone that it does not see.
     pub fn not_supported(&self) -> Vec<Missing> {
         let usual = || known::gl(NEWEST).chain(known::EXTENSIONS_ES1).chain(known::MORE);
         let can = |name: &str| usual().any(|k| *k == name);
@@ -223,7 +244,8 @@ impl Names {
         let gl = self.extensions.iter().flatten().map(String::as_str);
         let egl = self.egl_extensions.iter().flat_map(|list| list.split(' '));
         let gl = gl.filter(|name| !can(name)).map(missing("extensions"));
-        gl.chain(egl.filter(|name| !can_egl(name)).map(missing("egl_extensions"))).collect()
+        let egl = egl.filter(|name| !can_egl(name)).map(missing("egl_extensions"));
+        gl.chain(egl).chain(self.beyond.iter().copied().map(missing("limits"))).collect()
     }
 
     /// The text of a shader with the limits of a phone in the place of names such as `gl_MaxVertexAttribs`.
@@ -362,12 +384,12 @@ mod tests {
             Names::of(card).unwrap_err().to_string()
         };
         assert_eq!(
-            wrong(|c| c.limits = vec![("GL_MAX_TEXTURE_SIZE".into(), 32768)]),
-            "limits[\"GL_MAX_TEXTURE_SIZE\"] is 32768. It must be 0 to 16384."
+            wrong(|c| c.limits = vec![("GL_MAX_TEXTURE_SIZE".into(), -1)]),
+            "limits[\"GL_MAX_TEXTURE_SIZE\"] is -1. It must be 0 or more."
         );
         assert_eq!(
-            wrong(|c| c.limits = vec![("GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT".into(), 1)]),
-            "limits[\"GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT\"] is 1. It must be 4 to 2147483647."
+            wrong(|c| c.limits = vec![("GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT".into(), 0)]),
+            "limits[\"GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT\"] is 0. It must be 1 or more."
         );
         assert!(
             wrong(|c| c.limits = vec![("GL_MAX_WISHES".into(), 3)])
@@ -378,6 +400,30 @@ mod tests {
                 .starts_with("version is \"OpenGL ES 3.20\".")
         );
         assert!(wrong(|c| c.extensions = Some(vec!["GL_A GL_B".into()])).starts_with("extensions[0] is"));
+    }
+
+    #[test]
+    fn a_limit_beyond_ours_is_our_best() {
+        let limits = [
+            ("GL_MAX_TEXTURE_SIZE", 65536),
+            ("GL_MAX_UNIFORM_BLOCK_SIZE", 1 << 40),
+            ("GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT", 1),
+            ("GL_MAX_SAMPLES", 1),
+            ("GL_MIN_PROGRAM_TEXEL_OFFSET", -8),
+        ];
+        let limits = limits.map(|(name, value)| (name.to_owned(), value)).to_vec();
+        let names = Names::of(Card { limits, ..Card::default() }).unwrap();
+        let seen = names.limits().collect::<HashMap<_, _>>();
+        for limit in table::ALL.iter().filter(|limit| names.beyond.contains(&limit.name)) {
+            assert_eq!(seen[limit.name], limit.best, "{}", limit.name);
+        }
+        assert_eq!(seen["GL_MAX_SAMPLES"], 1);
+        let missing = names.not_supported();
+        assert!(missing.iter().all(|m| m.list == "limits"));
+        assert_eq!(
+            missing.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["GL_MAX_TEXTURE_SIZE", "GL_MAX_UNIFORM_BLOCK_SIZE", "GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT"]
+        );
     }
 
     #[cfg(feature = "draw")]
