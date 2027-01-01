@@ -9,6 +9,7 @@ Machine: many fonts 1, all there 1
 Machine: buffer sent 0, received 0, 8x4 format 1, then !
 Machine: pixel ff336699, same number 1
 Machine: written there ff010203
+Machine: memory of 4096, rights 7 then 1, 0, reads 42, write refused 1
 Machine: nobody sends 1
 Machine: name ready 1, code 0, 43 bytes, 1 answers, 127.0.0.1
 Machine: small room -90, bad name 1

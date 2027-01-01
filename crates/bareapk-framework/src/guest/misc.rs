@@ -1,9 +1,10 @@
 //! Small parts of `libandroid`: traces, shared memory, sensors, heat.
 
 use bareapk_native::Thread;
-use bareapk_os::abi::MFD_CLOEXEC;
+use bareapk_os::Errno;
 
 use super::{Answer, FAILED, Guest, Library, text};
+use crate::natives::os::memory;
 
 const INVALID: u64 = -22i64 as u64;
 
@@ -17,18 +18,17 @@ pub(super) fn manager(g: &Guest, t: &mut Thread) -> Answer {
 
 fn create_memory(_: &Guest, t: &mut Thread) -> Answer {
     let name = text(t.argument(0)).unwrap_or_else(|| "none".to_owned());
-    let os = t.os();
-    let made = os.memfd_create(&name, MFD_CLOEXEC).and_then(|fd| {
-        os.ftruncate(fd, t.argument(1) as i64).map(|()| fd).inspect_err(|_| {
-            // Nobody knows the descriptor yet.
-            let _ = os.close(fd);
-        })
-    });
+    let size = t.argument(1) as usize;
+    let made = if size == 0 { Err(Errno::EINVAL) } else { memory::make(t.os(), &name, size) };
     Ok(made.map_or(FAILED, |fd| fd as u64))
 }
 
 fn memory_size(_: &Guest, t: &mut Thread) -> Answer {
-    Ok(t.os().fstat(t.argument(0) as i32).map_or(0, |s| s.size as u64))
+    Ok(memory::len(t.os(), t.argument(0) as i32).map_or(0, |len| len as u64))
+}
+
+fn protect_memory(_: &Guest, t: &mut Thread) -> Answer {
+    Ok(memory::protect(t.os(), t.argument(0) as i32, t.argument(1) as i32).map_or(FAILED, |()| 0))
 }
 
 fn duplicate_memory(g: &Guest, t: &mut Thread) -> Answer {
@@ -60,8 +60,7 @@ pub(super) fn register(library: Library) -> Library {
         ("ATrace_setCounter", |_, _| Ok(0)),
         ("ASharedMemory_create", create_memory),
         ("ASharedMemory_getSize", memory_size),
-        // The mappings decide what is allowed. Nobody else gets the descriptor.
-        ("ASharedMemory_setProt", |_, _| Ok(0)),
+        ("ASharedMemory_setProt", protect_memory),
         ("ASharedMemory_dupFromJava", duplicate_memory),
         ("ASensorManager_getInstance", manager),
         ("ASensorManager_getInstanceForPackage", manager),
