@@ -27,9 +27,6 @@ use crate::trial::{Trial, Uses};
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
-/// The Java heap of an app that asks for a large one, and that of all others, as on a phone with 8 GB.
-const LARGE_HEAP: usize = 512 << 20;
-const HEAP: usize = 256 << 20;
 
 fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, error.to_string())
@@ -197,9 +194,10 @@ pub(crate) fn start(
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
-    let image = Image::open(&options.image)?;
+    let mut image = Image::open(&options.image)?;
     if let Some(phone) = &options.device {
         phone::check_start(phone)?;
+        image = image.for_phone(phone);
     }
     let device = Device::new(&options, image.api);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
@@ -222,6 +220,7 @@ pub(crate) fn start(
         image: options.image.clone(),
         app_folder: made.path.clone(),
         app_images: (uses == Uses::All).then_some(images),
+        heap: phone::heap(&device.phone()),
         os: os.clone(),
         ready,
         natives,
@@ -285,6 +284,8 @@ struct Start {
     app_folder: PathBuf,
     /// None for a session that makes no image of the app and uses none.
     app_images: Option<PathBuf>,
+    /// Bytes of the Java heap of an app that asks for a large one, and of all others.
+    heap: (usize, usize),
     settings: Settings,
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
@@ -293,12 +294,11 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, app_images, os, ready, natives, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, app_images, heap, os, ready, natives, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
-    options.heap_max = LARGE_HEAP;
-    options.heap_growth = HEAP;
+    (options.heap_max, options.heap_growth) = heap;
     options.unpacked_dex = Some(app_folder.join("dex"));
     options.app_images = app_images;
     options.lists_code = settings.lists_code;

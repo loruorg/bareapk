@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bareapk_control::phone::Abi;
 use bareapk_control::{Failure, FailureKind, Phone};
 use bareapk_os::{Core, Hardware};
 use bareapk_vm::Vm;
@@ -10,17 +11,29 @@ use super::{Part, Store};
 use crate::session::Session;
 
 pub(super) const PROCESSOR: Part =
-    Part { works: &["processor.hardware", "processor.cores", "processor.features"], ..Part::new("processor") };
+    Part { works: &["processor"], fill: fill_processor, ..Part::new("processor") };
 pub(super) const MEMORY: Part = Part {
-    works: &[
-        "memory.total_bytes",
-        "memory.available_bytes",
-        "memory.storage_total_bytes",
-        "memory.storage_free_bytes",
-    ],
+    works: &["memory"],
     fill: fill_memory,
     ..Part::new("memory")
 };
+
+/// The Java heap of an app that asks for a large one, and that of all others, in MB. A phone with 8 GB has these.
+const LARGE_HEAP: u64 = 512;
+const HEAP: u64 = 256;
+
+/// The sizes of the Java heap in MB, the large one first.
+pub(super) fn heap_mb(phone: &Phone) -> (u64, u64) {
+    let memory = &phone.memory;
+    let large = memory.heap_size_mb.unwrap_or_else(|| memory.heap_growth_limit_mb.unwrap_or(0).max(LARGE_HEAP));
+    (large, memory.heap_growth_limit_mb.unwrap_or(HEAP).min(large))
+}
+
+/// The same in bytes, for the runtime.
+pub(crate) fn heap(phone: &Phone) -> (usize, usize) {
+    let (large, usual) = heap_mb(phone);
+    ((large << 20) as usize, (usual << 20) as usize)
+}
 
 /// The kernel asks the phone itself, so it has no copy of a value.
 impl Hardware for Store {
@@ -87,10 +100,26 @@ pub(super) fn check_features(phone: &Phone) -> Result<(), Failure> {
     Ok(())
 }
 
+fn fill_processor(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
+    let processor = &mut phone.processor;
+    if processor.abis.is_none() {
+        let list = session.os.property("ro.product.cpu.abilist").unwrap_or_default();
+        let all = [Abi::Arm64, Abi::Arm, Abi::X64, Abi::X86];
+        let known = |name: &str| all.into_iter().find(|abi| abi.name() == name);
+        processor.abis = Some(list.split(',').filter_map(known).collect());
+    }
+    let count = session.os.cpu_count();
+    processor.cores.get_or_insert_with(|| vec![bareapk_control::phone::Core::default(); count]);
+}
+
 fn fill_memory(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
-    let (now, memory) = (session.os.sysinfo(), &mut phone.memory);
+    let (now, heap) = (session.os.sysinfo(), heap_mb(phone));
+    let memory = &mut phone.memory;
     memory.total_bytes.get_or_insert(now.total_ram);
     memory.available_bytes.get_or_insert(now.available_ram);
+    memory.is_low_ram.get_or_insert(false);
+    memory.heap_size_mb.get_or_insert(heap.0);
+    memory.heap_growth_limit_mb.get_or_insert(heap.1);
     if let Ok(disk) = session.os.statfs("/data") {
         memory.storage_total_bytes.get_or_insert(disk.blocks * disk.bsize);
         memory.storage_free_bytes.get_or_insert(disk.bavail * disk.bsize);

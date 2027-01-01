@@ -34,7 +34,7 @@ use serde_json::Value;
 
 pub(crate) use build::{name_kernel, properties};
 pub(crate) use files::give_files;
-pub(crate) use hardware::of_kernel;
+pub(crate) use hardware::{heap, of_kernel};
 pub(crate) use settings::{Row, rows};
 pub(crate) use settle::settle;
 

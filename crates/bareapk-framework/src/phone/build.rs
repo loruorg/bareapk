@@ -10,6 +10,7 @@ use bareapk_os::{Given, GivenFile, Os, Uname};
 use bareapk_vm::Vm;
 
 use super::Part;
+use super::hardware::heap_mb;
 use crate::dates::date_of;
 use crate::device::Device;
 use crate::image::Image;
@@ -79,9 +80,11 @@ pub(crate) fn properties(
     let state = device.state();
     let zone = phone.region.time_zone.clone().or_else(|| options.time_zone.clone());
     let zone = zone.unwrap_or_else(usual_time_zone);
-    for (name, value) in processor::properties(&image.abis, own) {
+    for (name, value) in processor::properties(image.of_phone.as_ref().unwrap_or(&image.abis), own) {
         all.set(name, value);
     }
+    all.set_given("ro.config.low_ram", phone.memory.is_low_ram.map(|is_low| is_low.to_string()));
+    let (large, usual) = heap_mb(&phone);
     for (name, value) in [
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
         ("fw.revocable_fd", "true"),
@@ -98,8 +101,8 @@ pub(crate) fn properties(
         ("persist.sys.locale", &state.locale),
         ("persist.sys.timezone", &zone),
         ("persist.sys.dalvik.vm.lib.2", "libart.so"),
-        ("dalvik.vm.heapsize", "512m"),
-        ("dalvik.vm.heapgrowthlimit", "256m"),
+        ("dalvik.vm.heapsize", &format!("{large}m")),
+        ("dalvik.vm.heapgrowthlimit", &format!("{usual}m")),
     ] {
         all.set(name, value);
     }
