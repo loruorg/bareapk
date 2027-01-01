@@ -2,3 +2,8 @@ allowBuilds:
   esbuild: true
   sharp: true
   workerd: true
+# The newest svgo and miniflare ask for older versions of these, which have known faults.
+overrides:
+  svgo>css-select: ^7.0.0
+  svgo>css-what: ^8.1.0
+  miniflare>ws: ^8.23.4
