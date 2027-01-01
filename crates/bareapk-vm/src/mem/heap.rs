@@ -141,6 +141,8 @@ pub struct Bump {
     big_end: Cell<u32>,
     /// The thread has a block from the reserve, and had no turn of the lock since.
     is_ahead: Cell<bool>,
+    /// Bytes that the thread took since the last collection, counted in blocks and large objects.
+    taken: Cell<u32>,
 }
 
 #[derive(Default)]
@@ -473,9 +475,11 @@ impl Heap {
         self.since() + self.native.load(Relaxed) >= self.trigger.load(Relaxed)
     }
 
-    /// True while a quarter of the heap is free.
-    pub fn has_room(&self) -> bool {
-        self.used() < self.max() / 4 * 3
+    /// True for a thread that need not wait for the collection of another one. It has made little of the garbage, and a quarter
+    /// of the heap is free.
+    pub fn may_go_on(&self, bump: &Bump) -> bool {
+        const LITTLE: u32 = 8 * BLOCK;
+        bump.taken.get() < LITTLE && self.used() < self.max() / 4 * 3
     }
 
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
@@ -510,12 +514,14 @@ impl Heap {
     #[cold]
     fn alloc_slow(&self, bump: &Bump, size: u32, until: Until) -> Option<u32> {
         if size >= LARGE {
+            bump.note(size);
             return self.alloc_large(size, until);
         }
         if size > LINE && bump.end.get() != bump.cur.get() {
             // Do not give up a hole for one object that is too long for it.
             if size > bump.big_end.get() - bump.big_cur.get() {
                 let block = self.empty_block(bump, until)?;
+                bump.note(BLOCK);
                 bump.big_cur.set(block);
                 bump.big_end.set(block + BLOCK);
             }
@@ -534,6 +540,7 @@ impl Heap {
         let mut from = bump.end.get();
         if from == bump.block_end.get() {
             from = self.next_block(bump, until)?;
+            bump.note(BLOCK);
             bump.block_end.set(from + BLOCK);
         }
         let end = bump.block_end.get();
@@ -944,11 +951,16 @@ impl Heap {
 }
 
 impl Bump {
+    fn note(&self, bytes: u32) {
+        self.taken.set(self.taken.get().saturating_add(bytes));
+    }
+
     /// Forgets the current block, because a collection decides anew what is free.
     pub fn reset(&self) {
         for c in [&self.cur, &self.end, &self.block_end, &self.big_cur, &self.big_end] {
             c.set(0);
         }
+        self.taken.set(0);
     }
 }
 

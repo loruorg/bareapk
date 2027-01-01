@@ -299,9 +299,9 @@ impl Env {
         let until = if self.is_full.get() { Until::Reserve } else { Until::Full };
         let alloc = || self.vm.heap().alloc(&self.bump, size, until);
         // Another thread collects already. It stops this one only for a moment, but with its turn it also sweeps, and on a busy
-        // computer a thread with sound is late when it waits for that. Near the limit it has to wait: what a complete collection
-        // frees is for the thread that asked for it.
-        if until == Until::Full && self.vm.is_collecting() && self.vm.heap().has_room() {
+        // computer a thread with sound is late when it waits for that. Whoever makes much garbage has to wait: more new objects
+        // make the next stop longer, and what a complete collection frees near the limit is for the thread that asked for it.
+        if until == Until::Full && self.vm.is_collecting() && self.vm.heap().may_go_on(&self.bump) {
             let found = alloc();
             if found.is_some() {
                 return found;

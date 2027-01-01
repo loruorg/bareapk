@@ -113,8 +113,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   is new and alive, not on the size of the heap. The app goes on before the free memory between the objects is known: no thread
   gets a part of a used block until the collector has looked at it (`mem/heap/sweep.rs`), and takes empty blocks meanwhile. A
   collection must not touch the list of those, or an app that is always busy takes new memory until the heap is full.
-  No thread waits for a collection or a lock of another one while a quarter of the heap is free (`mem/heap/reserve.rs`): on a busy
-  computer that thread can stand still for 100 ms, and `AudioTrack` has sound for 40 ms.
+  A thread that makes little garbage waits for no collection and no lock of another one (`Heap::may_go_on`,
+  `mem/heap/reserve.rs`): on a busy computer that thread can stand still for 100 ms, and `AudioTrack` has sound for 40 ms.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,

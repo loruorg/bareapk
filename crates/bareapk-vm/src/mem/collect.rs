@@ -397,11 +397,18 @@ mod tests {
         let os = plain_os(&image, vec![]).unwrap();
         let env = Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}"));
         let vm = env.vm().clone();
+        // The heap wants a collection.
+        let mut all = 0;
+        while !vm.heap().wants_collection() {
+            env.round(|| assert!(env.new_array::<i8>(100).is_ok()));
+            all += 1;
+            assert!(all < 1 << 20);
+        }
         let turn = vm.gc_turn.lock().unwrap();
         let other = vm.clone();
         let thread = std::thread::spawn(move || {
             let env = other.attach("sound", true).unwrap();
-            for _ in 0..40 << 10 {
+            for _ in 0..200 {
                 env.round(|| assert!(env.new_array::<i8>(1000).is_ok()));
             }
         });
@@ -412,6 +419,5 @@ mod tests {
         }
         drop(turn);
         thread.join().unwrap();
-        assert!(vm.heap().used() > 40 << 20);
     }
 }
