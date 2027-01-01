@@ -1,7 +1,6 @@
 name: mem-try
 
-# How long a collection stops a busy app that nobody hears, before and after a change, and how late another program is beside it.
-# Only for branches of these names.
+# Which part of a collection takes long on a busy computer. Only for branches of these names.
 on:
   push:
     branches: ["try/mem-win-*", "try/mem-mac-*"]
@@ -15,8 +14,7 @@ env:
   # One build folder for three sources: without debug data it stays small.
   CARGO_PROFILE_QUICK_DEBUG: 0
   PYTHONUTF8: 1
-  BEFORE: 7e6db29f
-  AFTER: b9f82227
+  COMMIT: 7e6db29f
 
 jobs:
   fixtures:
@@ -55,27 +53,22 @@ jobs:
         with: { python-version: "3.13" }
       - uses: actions/download-artifact@v8
         with: { name: fixtures, path: target/fixtures }
-      - name: Both programs with the trace
+      - name: The program with the trace
         run: |
           mkdir -p "$TRY/programs"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           export CARGO_TARGET_DIR="$PWD/target"
-          # The second source must be newer than the first build, or cargo takes that one for both.
-          for name in before after; do
-            commit=$BEFORE; [ $name = after ] && commit=$AFTER
-            git worktree add --detach "$TRY/$name" "$commit"
-            python .github/mem-try/trace.py "$TRY/$name"
-            (cd "$TRY/$name" && cargo build --profile quick -p bareapk)
-            cp "target/quick/bareapk$exe" "$TRY/programs/heap-$name$exe"
-          done
-          ls -la "$TRY/programs"; cmp "$TRY/programs/heap-before$exe" "$TRY/programs/heap-after$exe" && exit 1 || true
+          git worktree add --detach "$TRY/source" "$COMMIT"
+          python .github/mem-try/trace.py "$TRY/source"
+          (cd "$TRY/source" && cargo build --profile quick -p bareapk)
+          cp "target/quick/bareapk$exe" "$TRY/programs/heap$exe"
       - uses: actions/upload-artifact@v7
         with: { name: "programs-${{ matrix.name }}", path: try/programs, if-no-files-found: error }
       - name: Platform files
         timeout-minutes: 25
         run: |
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
-          "$TRY/programs/heap-after$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
-          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/heap-after$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
+          "$TRY/programs/heap$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
+          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/heap$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
       - name: The busy app, calm and under load
         if: always()
         timeout-minutes: 15
@@ -83,7 +76,7 @@ jobs:
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           python -m pip install --quiet psutil
           python .github/mem-try/steady.py "target/fixtures/apps/${{ matrix.apk }}" "$BAREAPK_IMAGE" 45 "$TRY/steady" \
-            "before=$TRY/programs/heap-before$exe" "after=$TRY/programs/heap-after$exe" 2>&1 | tee "$TRY/steady.txt"
+            "one=$TRY/programs/heap$exe" "two=$TRY/programs/heap$exe" 2>&1 | tee "$TRY/steady.txt"
           { echo '```'; cat "$TRY/steady.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()

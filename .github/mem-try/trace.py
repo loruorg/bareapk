@@ -126,3 +126,62 @@ if goes_on:
 
 '''+a)
 open(r,'w').write(s)
+
+# Where the time of a stop goes. Nothing is written to a file before the app goes on: the parts are kept in memory until then.
+PARTS = ["stands", "roots", "code", "marked", "cleared", "all marked", "weak", "interned", "monitors", "heap lock", "blocks", "large"]
+r=sys.argv[1]+'/crates/bareapk-vm/src/mem/mod.rs'
+s=open(r).read()
+s+="""
+static PARTS: [std::sync::atomic::AtomicU64; %d] = [const { std::sync::atomic::AtomicU64::new(0) }; %d];
+/// For a measurement: a part of a stop has ended.
+pub(crate) fn part(i: usize) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1;
+    PARTS[i].store(now, std::sync::atomic::Ordering::Relaxed);
+}
+/// The parts of the last stop that took over 5 ms.
+pub(crate) fn parts() -> String {
+    const NAMES: [&str; %d] = %s;
+    let mut before = 0;
+    let mut out = String::new();
+    for (place, name) in PARTS.iter().zip(NAMES) {
+        let at = place.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if before != 0 && at > before + 5000 {
+            out += &format!(" {name} {} ms,", (at - before) / 1000);
+        }
+        before = before.max(at);
+    }
+    out
+}
+""" % (len(PARTS), len(PARTS), len(PARTS), str(PARTS).replace("'", '"'))
+open(r,'w').write(s)
+def patch(name, pairs):
+    f=sys.argv[1]+'/crates/bareapk-vm/src/mem/'+name
+    s=open(f).read()
+    for a, b in pairs:
+        assert s.count(a)==1,(name, s.count(a), a)
+        s=s.replace(a,b)
+    open(f,'w').write(s)
+def after(text, i): return (text, text + "        crate::mem::part(%d);\n" % i)
+patch('collect.rs', [
+    after("        env.set_saved_sp(sp);\n", 0),
+    after("        self.mark_roots(&mut m, first_class, env, others);\n", 1),
+    after("            self.free_code(&seen);\n        }\n", 2),
+    ("        m.drain_parallel(workers);\n        m.clear_dead(&[flag::SOFT, flag::WEAK]);\n", "        m.drain_parallel(workers);\n        crate::mem::part(3);\n        m.clear_dead(&[flag::SOFT, flag::WEAK]);\n        crate::mem::part(4);\n"),
+    after("        m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);\n        m.drain();\n", 5),
+    after("        self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });\n", 6),
+    after("        self.interned.sweep(alive);\n", 7),
+    after("        self.monitors.sweep(alive, |r| env.lock_word(r));\n", 8),
+    ("went on after {} us\", start.elapsed().as_micros() - stood));\n", "went on after {} us, parts:{}\", start.elapsed().as_micros() - stood, crate::mem::parts()));\n"),
+])
+f=sys.argv[1]+'/crates/bareapk-vm/src/mem/heap/sweep.rs'
+s=open(f).read()
+line=next(l for l in s.splitlines(True) if 'trace(&format!("close full' in l)
+s=s.replace(line, "        crate::mem::part(9);\n")
+a="        let is_dead = |(at, _): &(&u32, &u32)| !marks.get(**at);\n"
+assert s.count(a)==1
+s=s.replace(a, "        crate::mem::part(10);\n"+a)
+a="        let since = self.since.swap(0, Relaxed);\n"
+assert s.count(a)==1
+s=s.replace(a, "        crate::mem::part(11);\n"+a)
+open(f,'w').write(s)

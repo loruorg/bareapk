@@ -63,6 +63,11 @@ def report(name, folder, seen):
         f"longest {part(stops, 1):.1f}; the collector itself went on after p99 {part(after, 0.99):.1f}, longest {part(after, 1):.1f}; thread with sound: {len(waits)} waits over 5 ms for a collection, longest {part(waits, 1):.1f} ms",
         flush=True,
     )
+    parts = {}
+    for part_name, ms in re.findall(r" ([a-z ]+) (\d+) ms,", " ".join(re.findall(r"parts:(.*)", text))):
+        parts.setdefault(part_name.strip(), []).append(int(ms))
+    for part_name, all_ms in sorted(parts.items(), key=lambda x: -sum(x[1])):
+        print(f"       in stops, over 5 ms until `{part_name}`: {len(all_ms)} times, {sum(all_ms)} ms together, longest {max(all_ms)} ms")
     for line in re.findall(r"WAIT .*thread track.*", text)[-4:]:
         print("      ", line)
 
