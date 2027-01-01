@@ -29,6 +29,8 @@ mod links;
 pub use kept::is_kept;
 #[cfg(target_arch = "x86_64")]
 mod range;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub mod rest;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.
 const ARENA: usize = 64 << 20;
@@ -213,6 +215,9 @@ pub struct Code {
     /// The addresses for its code, when the system has given them.
     #[cfg(target_arch = "x86_64")]
     range: std::sync::OnceLock<Option<range::CodeRange>>,
+    /// Who runs it, so that it can move.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    pub users: rest::Users,
 }
 
 // SAFETY: the pointers lead to code memory that lives as long as this value. Writes happen under the lock.
@@ -312,6 +317,8 @@ impl Code {
             writer: Default::default(),
             #[cfg(target_arch = "x86_64")]
             range: Default::default(),
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            users: Default::default(),
         }
     }
 
