@@ -148,7 +148,13 @@ static TABLE: [Needs; 13] = [
     Needs {
         interface: "android/view/IWindowManager",
         who: "",
-        methods: &[(&["DISABLE_KEYGUARD"], &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"])],
+        methods: &[
+            (&["DISABLE_KEYGUARD"], &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"]),
+            (
+                &["SET_ORIENTATION"],
+                &["freezeDisplayRotation", "freezeRotation", "thawDisplayRotation", "thawRotation"],
+            ),
+        ],
     },
 ];
 

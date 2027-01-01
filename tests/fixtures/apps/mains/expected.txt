@@ -15,5 +15,7 @@ Mains: key KEYCODE_STAR, no picture
 < "code":0,"output":"40 20 ff
 > {"request": "shell", "command": "CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2) app_process / com.bareapk.mains.Tool sound"}
 < "code":0,"output":"key true\nkey true\nhears the tone of the app\n"
+> {"request": "shell", "command": "CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2) app_process / com.bareapk.mains.Tool turn"}
+< "code":0,"output":"0, turned 1, frozen true false, turned 0\n"
 > {"request": "shell", "command": "export CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2); timeout 2 app_process / com.bareapk.mains.Tool sleep; echo $?; pidof app_process"}
 < sleeps\n

@@ -56,6 +56,33 @@ fn turned(env: &Env) -> Option<Orientation> {
     }
 }
 
+fn set_turn(env: &Env, name: &str, value: i32) -> Result<(), Thrown> {
+    if let Some(settings) = settings::of(env.vm()) {
+        settings.set("system", name, Some(&value.to_string()));
+    }
+    settings::changed(env, "system", name)
+}
+
+/// The screen does not follow the person who holds the device.
+pub(super) fn is_turn_fixed(env: &Env) -> bool {
+    number(env, "system", FOLLOWS_HOLDER) == Some(0.0)
+}
+
+/// Turns the screen for good. -1 means that it stays as it is, which is `now`.
+pub(super) fn fix_turn(env: &Env, rotation: i32, now: i32) -> Result<(), Thrown> {
+    if !(-1..=3).contains(&rotation) {
+        let text = "Rotation argument must be -1 or a valid rotation constant.";
+        return Err(env.throw_argument(text));
+    }
+    set_turn(env, TURNED, if rotation == -1 { now } else { rotation })?;
+    set_turn(env, FOLLOWS_HOLDER, 0)
+}
+
+/// The screen follows the person again. It stays as it is until they turn the device.
+pub(super) fn free_turn(env: &Env) -> Result<(), Thrown> {
+    set_turn(env, FOLLOWS_HOLDER, 1)
+}
+
 /// Gives a new process the device as the settings of earlier ones left it.
 pub(super) fn start(env: &Env, session: &Session) {
     let (size, orientation) = (text_size(env), turned(env));

@@ -5,8 +5,11 @@ import android.graphics.Rect;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.os.Binder;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.os.Process;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -19,6 +22,8 @@ import java.io.InputStreamReader;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /** What a shell starts with `app_process`. It has no application, and its own static fields. */
 public class Tool {
@@ -45,6 +50,7 @@ public class Tool {
             case "key" -> press(KeyEvent.KEYCODE_STAR);
             case "picture" -> System.out.println(picture());
             case "sound" -> System.out.println(sound());
+            case "turn" -> System.out.println(turn());
             case "sleep" -> {
                 System.out.println("sleeps");
                 SystemClock.sleep(60_000);
@@ -100,6 +106,30 @@ public class Tool {
             if (loudest > 300 && Math.abs(turns - 100) <= 2) return "hears the tone of the app";
         }
         return "hears something else, " + turns;
+    }
+
+    /** Turns the device, lets it go and turns it back, as tools do that show the screen on a computer. */
+    private static String turn() throws Exception {
+        LinkedBlockingQueue<Integer> heard = new LinkedBlockingQueue<>();
+        IBinder ear = new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+                if (code != FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags);
+                data.enforceInterface("android.view.IRotationWatcher");
+                heard.add(data.readInt());
+                return true;
+            }
+        };
+        Object watcher = Class.forName("android.view.IRotationWatcher$Stub").getMethod("asInterface", IBinder.class).invoke(null, ear);
+        Object windows = service("window", "android.view.IWindowManager");
+        Class<?> type = Class.forName("android.view.IWindowManager");
+        Method freeze = type.getMethod("freezeRotation", int.class), isFrozen = type.getMethod("isRotationFrozen");
+        Object before = type.getMethod("watchRotation", Class.forName("android.view.IRotationWatcher"), int.class).invoke(windows, watcher, 0);
+        freeze.invoke(windows, 1);
+        String result = before + ", turned " + heard.poll(10, TimeUnit.SECONDS) + ", frozen " + isFrozen.invoke(windows);
+        type.getMethod("thawRotation").invoke(windows);
+        result += " " + isFrozen.invoke(windows);
+        freeze.invoke(windows, 0);
+        return result + ", turned " + heard.poll(10, TimeUnit.SECONDS);
     }
 
     private static Object service(String name, String type) throws ReflectiveOperationException {

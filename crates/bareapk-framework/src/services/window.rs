@@ -5,6 +5,7 @@ mod drag;
 mod ends;
 mod focus;
 mod sight;
+mod turn;
 mod watchers;
 
 use std::sync::Arc;
@@ -895,8 +896,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
     let value = M { windows: windows(env), session: Mutex::default(), unlocked: AtomicBool::new(false) };
     let density = |m: &M, env: &Env, display: i32| m.windows.state_on(env, display).display.density as i32;
-    context
-        .service(value)
+    turn::methods(context.service(value))
         .method("openSession", M::open)
         .method("getInitialDisplaySize", M::size)
         .method("getBaseDisplaySize", M::size)
@@ -913,15 +913,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let factors = env.read_array::<f32>(factors)?;
             (0..).zip(factors).try_for_each(|(kind, factor)| effects::set_speed(env, kind, factor))
         })
-        .method("getDefaultDisplayRotation", |m: &M, _: &Env| m.state().rotation())
-        .method("watchRotation", |m: &M, _: &Env| m.state().rotation())
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         // A window stays on its display, so its context has the configuration that it had.
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("detachWindowContextFromWindowContainer", |_: &M, _: &Env| {})
         .method("closeSystemDialogs", |_: &M, _: &Env| {})
-        .method("removeRotationWatcher", |_: &M, _: &Env| {})
-        .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method(
             "attachWindowContextToDisplayArea",
             |m: &M, env: &Env, _token: Ref, _kind: i32, display: i32| m.configuration(env, display),
@@ -948,14 +944,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // Windows do not move in, and input knows each change of their list at once.
         .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
-        .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("captureDisplay", M::capture)
-        .method("registerDisplayWindowListener", |_: &M, env: &Env, listener: Ref| {
-            watchers::add(env, listener)
-        })
-        .method("unregisterDisplayWindowListener", |_: &M, env: &Env, listener: Ref| {
-            watchers::remove(env, listener)
-        })
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)
