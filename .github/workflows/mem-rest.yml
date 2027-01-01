@@ -1,0 +1,89 @@
+name: mem-rest
+
+# What 50 apps at rest take on macOS, with the program as it is and with a change. Only for branches of these names.
+on:
+  push:
+    branches: ["try/mem-rest-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_QUICK_DEBUG: 0
+  PYTHONUTF8: 1
+
+jobs:
+  # The servers of others are asked once. After that the cache has the apps.
+  apps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - id: cache
+        uses: actions/cache@v5
+        with: { path: apks, key: "apps-at-rest-${{ hashFiles('.github/mem-try/apps.sha256') }}", enableCrossOsArchive: true }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p apks; cd apks
+          while read -r _ name; do
+            curl --fail --silent --location --retry 2 -o "$name" "https://f-droid.org/repo/$name" \
+              || curl --fail --silent --location --retry 2 -o "$name" "https://f-droid.org/archive/$name" || echo "not there: $name"
+            sleep 1
+          done < ../.github/mem-try/apps.sha256
+          sha256sum --check --quiet ../.github/mem-try/apps.sha256
+
+  rest:
+    needs: apps
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [as-it-is, changed]
+        part: [1, 2]
+        include:
+          - { way: as-it-is, commit: 3e9f4d87 }
+          - { way: changed, commit: efca6330 }
+    name: ${{ matrix.way }} ${{ matrix.part }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      TRY: ${{ github.workspace }}/try
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - uses: actions/cache/restore@v5
+        with: { path: apks, key: "apps-at-rest-${{ hashFiles('.github/mem-try/apps.sha256') }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - name: The program
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target"
+          git worktree add --detach "$TRY/source" ${{ matrix.commit }}
+          cd "$TRY/source"
+          cargo build --profile quick -p bareapk
+      - name: The tests of the memory
+        if: matrix.part == 1
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target"; cd "$TRY/source"
+          cargo test --profile quick -p bareapk-mem --no-fail-fast 2>&1 | tee "$TRY/tests.txt" || true
+      - name: Platform files
+        timeout-minutes: 25
+        run: |
+          target/quick/bareapk --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 2
+          target/quick/bareapk prepare "$TRY/data/platforms/android-34"
+      - name: The apps
+        run: |
+          python -m pip install --quiet psutil
+          python .github/mem-try/rest.py target/quick/bareapk "$TRY/data/platforms/android-34" apks "$TRY/out" ${{ matrix.part }}/2 2>&1 | tee "$TRY/rest.txt"
+          { echo '```'; cat "$TRY/rest.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rest-${{ matrix.way }}-${{ matrix.part }}
+          path: |
+            try/rest.txt
+            try/tests.txt
+            try/out/*.txt
+            try/out/rows.json
