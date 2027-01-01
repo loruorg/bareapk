@@ -281,7 +281,7 @@ impl Auto {
         news.extend(errors);
         news.push(format!("{} draws now, and the app has to make its pictures again", next.name()));
         if card.is_none() {
-            let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy()), self.patience);
+            let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy(), IS_DEAR), self.patience);
             // Somebody has asked already, when there will be no other card.
             let asked = losses >= LOSSES;
             *self.wish.lock() = Wish { load, patience, asked, opened: Arc::default(), waits: None, looks: 0 };
