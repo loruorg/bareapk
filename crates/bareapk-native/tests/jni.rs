@@ -197,6 +197,25 @@ fn a_thread_ends_after_a_long_rest() {
     }
 }
 
+/// The first thing that some threads do is a call into the app. When they end, its destructors for data of a thread need the kernel.
+#[test]
+fn a_thread_ends_whose_first_step_was_a_call() {
+    for abi in [Abi::X86_64, Abi::Arm64] {
+        let Some(Started { env, jni, .. }) = start(abi, false) else { return };
+        let library = format!("{APP}/libjnifixture.so");
+        let loader = new_loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        let find = |name: &str| jni.symbol(&env, &library, loader, name).expect("the fixture has it");
+        let (keep, ends) = (find("keep_until_the_end"), find("count_ends"));
+        let (vm, own) = (env.vm().clone(), jni.clone());
+        let thread = std::thread::spawn(move || {
+            let env = vm.attach("bridge", true).unwrap();
+            own.call(&env, keep, |_| Vec::<u64>::new()).is_ok()
+        });
+        assert!(env.blocking(|| thread.join()).unwrap());
+        assert!(jni.call(&env, ends, |_| Vec::<u64>::new()).is_ok_and(|n| n as u32 == 1));
+    }
+}
+
 /// The cost of calls: `cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]

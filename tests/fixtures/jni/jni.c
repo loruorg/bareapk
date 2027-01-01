@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static JavaVM *vm;
 static jclass jni_class;
@@ -424,3 +425,16 @@ FN(jlong, callBack)(JNIEnv *env, jclass k, jint rounds) {
     for (int i = 0; i < rounds; i++) sum += (*env)->CallStaticIntMethod(env, k, same_i, i);
     return sum;
 }
+
+// Data of a thread. Its destructor sleeps, so it needs the kernel at the end of the thread.
+static pthread_key_t late;
+static int ends;
+static void at_end(void *p) {
+    usleep(1000);
+    __atomic_add_fetch((int *)p, 1, __ATOMIC_SEQ_CST);
+}
+JNIEXPORT void keep_until_the_end(void) {
+    pthread_key_create(&late, at_end);
+    pthread_setspecific(late, &ends);
+}
+JNIEXPORT int count_ends(void) { return __atomic_load_n(&ends, __ATOMIC_SEQ_CST); }
