@@ -1,0 +1,8 @@
+Shares: clip one, in shares:far
+Shares: clip two, in shares
+Shares: shown 7 of a service and 8, in shares
+Shares: the same intent true, in shares:far
+Shares: alarm, in shares:far
+Shares: sent, and jobs that wait: 1, in shares
+Shares: job 5, in shares:far
+Shares: left 8, in shares

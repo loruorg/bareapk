@@ -10,6 +10,7 @@ use parking_lot::{Mutex, ReentrantMutexGuard};
 
 use super::{Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State};
 use crate::java;
+use crate::launch::Open;
 use crate::natives::os::{binder, remote};
 use crate::processes::{self, Errand};
 use crate::services::activity::tasks;
@@ -18,9 +19,9 @@ use crate::session::session;
 
 const THREAD: &str = "Landroid/app/IApplicationThread;";
 
-/// `IApplicationThread` of each other process, by its name.
+/// `IApplicationThread` of each other process, by its number.
 #[derive(Default)]
-pub(super) struct Threads(Mutex<HashMap<String, Arc<Global>>>);
+pub(super) struct Threads(Mutex<HashMap<u64, Arc<Global>>>);
 
 /// Who gets the steps of an activity.
 pub(super) enum Receiver {
@@ -29,14 +30,14 @@ pub(super) enum Receiver {
     Later,
 }
 
-/// What a second process says of itself when it can have activities: its name, and its main thread.
+/// What a second process says of itself when it can have activities: its number, and its main thread.
 pub(crate) fn arrival(env: &Env) -> Result<Errand, Thrown> {
     let thread = super::super::stack(env).thread(env);
     let packed = remote::pack(env, |parcel| {
         let binder: Ref = env.call(thread, "asBinder", "()Landroid/os/IBinder;", ())?;
         env.call(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,))
     })?;
-    Ok(Errand::Arrive { process: session(env).process.clone(), thread: packed })
+    Ok(Errand::Arrive { number: session(env).number(), thread: packed })
 }
 
 /// Lets the first process open an activity, for one that has no stack. What comes of it is not known here.
@@ -99,20 +100,6 @@ impl Stack {
         self.records.lock().list.iter().any(|r| r.is_elsewhere && !r.finishing)
     }
 
-    /// This process has ended for the app, so its own activities are gone. Those of the others go on.
-    pub fn leave_to_others(&self, env: &Env) -> Result<(), Thrown> {
-        let vm = Arc::downgrade(env.vm());
-        // Without a thread for this, those of the app go on until they end by themselves.
-        let work = move || drop(vm.upgrade().map(|vm| vm.end_app_threads()));
-        let _ = std::thread::Builder::new().name("end".into()).spawn(work);
-        let _turn = self.turn(env);
-        // One with a parcel has come after the end, and waits for the next process.
-        let has_run = |r: &mut Record| !r.is_elsewhere && r.parcel.is_none();
-        let gone = self.records.lock().list.extract_if(.., has_run).collect();
-        self.forget(env, gone);
-        self.settle(env)
-    }
-
     /// Activities without a process are gone. Whoever waits for a result hears that there is none.
     fn forget(&self, env: &Env, gone: Vec<Record>) {
         for record in gone {
@@ -126,14 +113,31 @@ impl Stack {
         }
     }
 
-    /// Ends the runtime that only serves others when an activity needs the process that it had. The next one begins with that activity.
-    pub(super) fn makes_way(&self, id: u64) -> bool {
-        let is_own = self.with(id, |r| !r.is_elsewhere) == Some(true);
-        let makes_way = is_own && self.session.processes.only_serves();
-        if makes_way {
-            self.session.end_for_good(ExitReason::Finished { code: 0 });
+    /// An activity needs the first process, which has ended. When nothing else of the app runs, a new runtime takes the place of this
+    /// one, with all activities that wait. True if it does.
+    pub(super) fn makes_way(&self, env: &Env, id: u64) -> Result<bool, Thrown> {
+        let processes = &self.session.processes;
+        let needs_it = |r: &mut Record| {
+            r.is_elsewhere && r.process == self.session.process && r.package != crate::system::PACKAGE
+        };
+        if !processes.only_serves() || self.with(id, needs_it) != Some(true) {
+            return Ok(false);
         }
-        makes_way
+        let runs = |r: &Record| !r.finishing && r.number.is_some();
+        if self.records.lock().list.iter().any(runs) || processes.have_work() {
+            return Ok(false);
+        }
+        *self.kept.lock() = self.carry_over(env, "")?;
+        self.session.end_for_good(ExitReason::Finished { code: 0 });
+        Ok(true)
+    }
+
+    pub fn has_kept(&self) -> bool {
+        !self.kept.lock().is_empty()
+    }
+
+    pub fn take_kept(&self) -> Vec<Open> {
+        std::mem::take(&mut *self.kept.lock())
     }
 
     /// Waits until no other thread changes the order of the activities.
@@ -142,72 +146,86 @@ impl Stack {
     }
 
     /// A process for activities has come, and gets what has waited for it.
-    pub fn arrived(&self, env: &Env, process: &str, parcel: Ref) -> Result<(), Thrown> {
+    pub fn arrived(&self, env: &Env, number: u64, parcel: Ref) -> Result<(), Thrown> {
         let binder: Ref = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
         if binder.is_null() {
             // It has ended already.
             return Ok(());
         }
-        let _turn = self.turn(env);
-        if self.threads.0.lock().contains_key(process) {
-            // The news of the end of the one before is still on its way.
-            self.lost(env, process)?;
-        }
         let text = format!("(Landroid/os/IBinder;){THREAD}");
         let thread: Ref =
             env.call_static("android/app/IApplicationThread$Stub", "asInterface", &text, (binder,))?;
-        self.threads.0.lock().insert(process.to_owned(), Arc::new(env.global(thread)));
+        let _turn = self.turn(env);
+        self.threads.0.lock().insert(number, Arc::new(env.global(thread)));
         self.settle(env)
     }
 
     /// Who gets the steps of the activity with a token, or without one those of this process.
     pub(super) fn receiver(&self, env: &Env, token: Ref) -> Receiver {
-        let process = {
+        let number = {
             let records = self.records.lock();
             let record = records.list.iter().find(|r| !token.is_null() && r.token.get(env) == token);
-            record.and_then(Record::other_process).map(str::to_owned)
+            record.filter(|r| r.is_elsewhere).map(|r| r.number)
         };
-        let Some(process) = process else { return Receiver::Thread(self.thread(env)) };
-        let thread = self.threads.0.lock().get(&process).cloned();
+        let Some(number) = number else { return Receiver::Thread(self.thread(env)) };
+        let thread = number.and_then(|number| self.threads.0.lock().get(&number).cloned());
         thread.map_or(Receiver::Later, |thread| Receiver::Thread(thread.get(env)))
     }
 
-    /// Starts the process of an activity when that does not run yet. True if the activity has to wait for it.
+    /// Gives an activity to its process, and starts that one when it does not run yet. True if the activity has to wait for it.
     pub(super) fn waits_for_process(&self, id: u64) -> bool {
-        let Some(process) = self.with(id, |r| r.other_process().map(str::to_owned)).flatten() else {
+        let place = self.with(id, |r| (r.other_process().map(str::to_owned), r.package.clone()));
+        let Some((Some(process), package)) = place else {
+            self.with(id, |r| r.number = Some(processes::FIRST));
             return false;
         };
-        if self.threads.0.lock().contains_key(&process) {
-            return false;
-        }
-        if let Err(why) = self.session.processes.ask(&process, Errand::Open) {
+        let asked = self.session.processes.ask(&process, Errand::Open { package });
+        let asked = asked.inspect_err(|why| {
             self.session
                 .log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
-        }
-        true
+        });
+        let Ok(Some(number)) = asked else { return true };
+        self.with(id, |r| r.number = Some(number));
+        !self.threads.0.lock().contains_key(&number)
     }
 
     /// A process has ended, or could not begin. An activity that has saved its state is made again when a person comes back to
-    /// it, and the others are gone.
-    pub fn lost(&self, env: &Env, process: &str) -> Result<(), Thrown> {
+    /// it, one that has not been there yet goes to the next process, and the others are gone.
+    pub fn lost(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+        if self.session.other().is_some() {
+            // The list is in the first process.
+            return Ok(());
+        }
         let _turn = self.turn(env);
-        self.threads.0.lock().remove(process);
-        let (gone, left) = {
+        self.threads.0.lock().remove(&number);
+        let is_first = number == processes::FIRST;
+        let (gone, kept, left) = {
             let mut records = self.records.lock();
-            let is_resting = |r: &Record| matches!(r.state, State::Stopped | State::Waiting);
-            let keeps = |r: &Record| r.saved.is_some() && !r.finishing && is_resting(r);
-            let ends = |r: &mut Record| r.other_process() == Some(process) && !keeps(r);
-            let gone: Vec<Record> = records.list.extract_if(.., ends).collect();
-            let kept = records.list.iter_mut().filter(|r| r.other_process() == Some(process));
-            kept.for_each(|r| r.state = State::Waiting);
-            (gone, records.list.len())
+            if is_first {
+                // The next process with its name is one like the others.
+                for r in records.list.iter_mut().filter(|r| !r.is_elsewhere) {
+                    r.is_elsewhere = true;
+                    r.process.clone_from(&self.session.process);
+                }
+            }
+            let was_there = |r: &Record| r.number == Some(number);
+            let keeps = |r: &Record| !r.finishing && r.state == State::Stopped && r.saved.is_some();
+            let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
+            let mut kept = 0;
+            for r in records.list.iter_mut().filter(|r| was_there(r)) {
+                (r.state, r.number) = (State::Waiting, None);
+                // The next process begins with the device as it is then.
+                (r.changes, r.large_changes) = (0, 0);
+                kept += 1;
+            }
+            (gone, kept, records.list.len())
         };
-        if gone.is_empty() {
+        if !is_first && gone.is_empty() && kept == 0 {
             return Ok(());
         }
         self.forget(env, gone);
         if left == 0 {
-            self.session.end(ExitReason::Finished { code: 0 });
+            self.session.end_for_good(ExitReason::Finished { code: 0 });
             return Ok(());
         }
         self.settle(env)

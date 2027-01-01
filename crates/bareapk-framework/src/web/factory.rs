@@ -1,11 +1,10 @@
 //! `WebViewFactory`: how the platform gets its web views, and what belongs to all of them.
 
-use std::sync::Arc;
-
 use bareapk_vm::{Env, Kind, Ref, Registry, Thrown};
 
-use super::{Web, boolean, give, uri, view, web};
+use super::{boolean, give, set_debugging, uri, version, view, web};
 use crate::java;
+use crate::session::session;
 
 const FACTORY: &str = "com/bareapk/web/Factory";
 /// The package that has the web view of a plain Android.
@@ -13,7 +12,7 @@ const PACKAGE: &str = "com.android.webview";
 /// `Activity.RESULT_OK`.
 const OK: i32 = -1;
 
-type W = bareapk_vm::This<Arc<Web>>;
+type W = bareapk_vm::This<()>;
 
 pub(super) fn register(reg: &mut Registry) {
     reg.class("android/webkit/WebViewFactory").replace(
@@ -34,18 +33,19 @@ fn provider(env: &Env) -> Result<Ref, Thrown> {
         return Ok(known);
     }
     Kind::ensure(env, FACTORY, kind)?;
-    let made = env.new_of_kind(FACTORY, "()V", (), web(env))?;
+    let made = env.new_of_kind(FACTORY, "()V", (), ())?;
     env.set_static_field(OWNER, "sProviderInstance", made)?;
     Ok(made)
 }
 
-fn kind() -> Kind<Arc<Web>> {
+/// The methods for all web views need no page, so they work in each process. The others begin the pages of this one.
+fn kind() -> Kind<()> {
     let interfaces =
         ["android/webkit/WebViewFactoryProvider", "android/webkit/WebViewFactoryProvider$Statics"];
     Kind::new(FACTORY, "java/lang/Object", &interfaces)
         .method("getStatics", |w: &W, _: &Env| w.object())
-        .method("createWebView", |w: &W, env: &Env, view: Ref, access: Ref| {
-            view::create(env, w, view, access)
+        .method("createWebView", |_: &W, env: &Env, view: Ref, access: Ref| {
+            view::create(env, &web(env)?, view, access)
         })
         .method("getCookieManager", |_: &W, env: &Env| super::stores::cookie_manager(env))
         .method("getWebStorage", |_: &W, env: &Env| super::stores::storage(env))
@@ -57,9 +57,9 @@ fn kind() -> Kind<Arc<Web>> {
         .method("getTokenBindingService", |_: &W, _: &Env| Ref::NULL)
         .method("getWebViewClassLoader", |_: &W, env: &Env| class_loader(env))
         // The methods for all web views.
-        .method("getDefaultUserAgent", |w: &W, env: &Env, _: Ref| user_agent(env, w))
+        .method("getDefaultUserAgent", |_: &W, env: &Env, _: Ref| user_agent(env))
         .method("findAddress", |_: &W, env: &Env, text: Option<String>| find_address(env, text))
-        .method("setWebContentsDebuggingEnabled", |w: &W, _: &Env, on: bool| w.host.set_debugging(on))
+        .method("setWebContentsDebuggingEnabled", |_: &W, env: &Env, on: bool| set_debugging(env.vm(), on))
         .method("freeMemoryForTests", |_: &W, _: &Env| {})
         .method("enableSlowWholeDocumentDraw", |_: &W, _: &Env| {})
         .method("clearClientCertPreferences", |_: &W, env: &Env, done: Ref| {
@@ -83,7 +83,7 @@ fn class_loader(env: &Env) -> Result<Ref, Thrown> {
 }
 
 fn package(env: &Env) -> Result<Ref, Thrown> {
-    let version = web(env).version();
+    let version = version(env)?;
     let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
     java::set_text(env, info, "packageName", Some(PACKAGE))?;
     java::set_text(env, info, "versionName", Some(&version))?;
@@ -98,14 +98,14 @@ fn package(env: &Env) -> Result<Ref, Thrown> {
 }
 
 /// The name of the program that servers get.
-pub(super) fn user_agent(env: &Env, web: &Web) -> Result<String, Thrown> {
+pub(super) fn user_agent(env: &Env) -> Result<String, Thrown> {
     let text = |class: &str, name: &str| -> Result<String, Thrown> {
         Ok(java::string(env, env.static_field(class, name)?)?.unwrap_or_default())
     };
     let release = text("android/os/Build$VERSION", "RELEASE")?;
     let (model, id) = (text("android/os/Build", "MODEL")?, text("android/os/Build", "ID")?);
-    let version = web.version();
-    let state = web.session.device.state();
+    let version = version(env)?;
+    let state = session(env).device.state();
     // Pages take a device for a phone when its short side is below 600 dp.
     let short = state.display.width.min(state.display.height) * 160 / state.display.density.max(1);
     let mobile = if short < 600 { "Mobile " } else { "" };

@@ -132,8 +132,8 @@ fn with_caller(env: &Env, options: Ref) -> Result<Ref, Thrown> {
     if !options.is_null() {
         env.call::<()>(out, "putAll", "(Landroid/os/Bundle;)V", (options,))?;
     }
-    let os = env.vm().os();
-    for (key, value) in [("callerUid", os.getuid() as i32), ("callerPid", os.getpid())] {
+    let pid = binder::calling_pid(env);
+    for (key, value) in [("callerUid", env.vm().os().getuid() as i32), ("callerPid", pid)] {
         env.call::<()>(out, "putInt", "(Ljava/lang/String;I)V", (env.new_string(key)?, value))?;
     }
     Ok(out)

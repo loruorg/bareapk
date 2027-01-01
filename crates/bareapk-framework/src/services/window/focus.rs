@@ -5,13 +5,16 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Event, LogLevel};
-use bareapk_vm::{Env, Global, Ref};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::{
     FIRST_SYSTEM, FLAG_NOT_FOCUSABLE, FLAG_NOT_TOUCH_MODAL, FLAG_NOT_TOUCHABLE, FLAG_WATCH_OUTSIDE_TOUCH,
     Window, Windows,
 };
+use crate::natives::os::remote;
 use crate::natives::view::input::{Channel, InputEvent, Key};
+use crate::processes::Errand;
+use crate::session::session;
 
 /// How long a key waits for a window. After this time a phone says that the app does not answer.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -37,6 +40,28 @@ impl Front {
     pub fn is_owner(&self, env: &Env, owner: Ref) -> bool {
         self.token.as_ref().is_none_or(|t| t.get(env) == owner)
     }
+}
+
+/// A window of this process wants the mouse alone, or no longer. The list of windows is in the first process.
+pub(crate) fn capture(env: &Env, token: Ref, on: bool) -> Result<(), Thrown> {
+    let session = session(env);
+    if session.other().is_none() {
+        super::windows(env).capture(env, token, on);
+        return Ok(());
+    }
+    let packed = remote::pack(env, |parcel| {
+        env.call::<()>(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (token,))?;
+        env.call(parcel, "writeInt", "(I)V", (i32::from(on),))
+    })?;
+    session.processes.ask_first(Errand::Capture(packed)).map_err(|why| env.throw_state(&why))
+}
+
+/// Does what [`capture`] of another process has packed.
+pub(crate) fn asked_to_capture(env: &Env, parcel: Ref) -> Result<(), Thrown> {
+    let token = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
+    let on = env.call::<i32>(parcel, "readInt", "()I", ())? != 0;
+    super::windows(env).capture(env, token, on);
+    Ok(())
 }
 
 impl Windows {

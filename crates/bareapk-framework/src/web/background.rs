@@ -47,7 +47,7 @@ pub(super) fn service_workers(env: &Env) -> Result<Ref, Thrown> {
         })?;
         env.new_of_kind(SETTINGS, "()V", (), own)
     }
-    let web = super::web(env);
+    let web = super::web(env)?;
     web.host.set_service_load(Some(load_with(&web, own_settings(env))));
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/ServiceWorkerController", &[])

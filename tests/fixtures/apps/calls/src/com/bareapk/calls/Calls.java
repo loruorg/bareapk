@@ -3,6 +3,7 @@ package com.bareapk.calls;
 import static com.bareapk.calls.Far.say;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
@@ -166,6 +167,14 @@ public class Calls extends Activity {
     }
 
     /** A service whose process dies comes back when it is still wanted. */
+    /** How much another process matters. One whose service this one holds matters as much as this one. */
+    private int importance(String process) {
+        for (ActivityManager.RunningAppProcessInfo info : getSystemService(ActivityManager.class).getRunningAppProcesses()) {
+            if (info.processName.endsWith(":" + process)) return info.importance;
+        }
+        return 0;
+    }
+
     private void again() {
         bindService(new Intent(this, Again.class), new ServiceConnection() {
             private int count;
@@ -178,7 +187,7 @@ public class Calls extends Activity {
                 }
                 ServiceConnection connection = this;
                 main.postDelayed(() -> {
-                    say("again connected, alive " + binder.isBinderAlive());
+                    say("again connected, alive " + binder.isBinderAlive() + ", importance " + importance("again"));
                     unbindService(connection);
                     say("again stopped " + stopService(new Intent(Calls.this, Again.class)));
                 }, 500);

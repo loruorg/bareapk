@@ -74,11 +74,15 @@ pub(super) fn bind(
     if binder.is_null() {
         return Ok(None);
     }
+    let own = session(env).process.clone();
     let packed = remote::pack(env, |parcel| {
         java::write_to(env, parcel, intent)?;
         env.call::<()>(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,))?;
         env.call::<()>(parcel, "writeLong", "(J)V", (flags,))?;
-        env.call(parcel, "writeString", "(Ljava/lang/String;)V", (java::text(env, to.instance)?,))
+        for text in [to.instance, Some(&*own)] {
+            env.call::<()>(parcel, "writeString", "(Ljava/lang/String;)V", (java::text(env, text)?,))?;
+        }
+        Ok(())
     })?;
     let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
     let new = Sent {
@@ -154,6 +158,13 @@ fn bind_again(env: &Env, one: &Sent) -> Result<(), Thrown> {
     Ok(())
 }
 
+/// The process has ended. The others hear it from the binders of its connections, and nothing of theirs is bound again for it.
+pub(super) fn forget_all(env: &Env) {
+    let far = env.vm().extension::<Far>();
+    let gone = (std::mem::take(&mut *far.sent.lock()), std::mem::take(&mut *far.taken.lock()));
+    drop(gone);
+}
+
 /// A process could not start, so nobody answers the connections to it.
 pub(crate) fn lost(env: &Env, process: &str) -> Result<(), Thrown> {
     ended(env, process, |_| None)
@@ -170,13 +181,14 @@ fn give_up(env: &Env, one: &Sent) -> Result<(), Thrown> {
 pub(crate) fn take_bind(env: &Env, intent: Ref, parcel: Ref) -> Result<(), Thrown> {
     let binder: Ref = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
     let flags: i64 = env.call(parcel, "readLong", "()J", ())?;
-    let instance = java::string(env, env.call(parcel, "readString", "()Ljava/lang/String;", ())?)?;
+    let text = || java::string(env, env.call(parcel, "readString", "()Ljava/lang/String;", ())?);
+    let (instance, from) = (text()?, text()?);
     if binder.is_null() {
         // The process that has asked is gone.
         return Ok(());
     }
     let connection = connection_of(env, binder)?;
-    let asked = Ask { mime: None, flags, instance: instance.as_deref() };
+    let asked = Ask { mime: None, flags, from: from.as_deref(), instance: instance.as_deref() };
     if services(env).bind(env, intent, connection, &asked)? == 0 {
         session(env).log_error("ActivityManager", "another process binds a service that is not there");
     }

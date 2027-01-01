@@ -487,6 +487,38 @@ fn others_hear_of_an_end() {
 }
 
 #[test]
+fn single_objects_end_before_their_process() {
+    let (begun, begins) = mpsc::channel();
+    let (begun, end) = (Mutex::new(begun), mpsc::channel());
+    let waits = Mutex::new(end.1);
+    let slow = function(move |_, _| {
+        begun.lock().send(()).unwrap();
+        waits.lock().recv().unwrap();
+        Ok(bytes(b"too late"))
+    });
+    let good = function(|_, _| Ok(bytes(b"good")));
+    let (_app, first, second) = pair(vec![(1, function(|_, _| Ok(bytes(b""))))], vec![(4, slow), (5, good)]);
+    second.binder.call(MANAGER, 0, 0, &with(&[Object::Own(4), Object::Own(5)])).unwrap();
+    let (slow, good) = (Handle(1), Handle(2));
+    first.binder.link_to_death(slow, 77).unwrap();
+    first.binder.link_to_death(good, 78).unwrap();
+    let caller = std::thread::spawn({
+        let binder = first.binder.clone();
+        move || binder.call(slow, 0, 0, &Message::default())
+    });
+    begins.recv().unwrap();
+    second.binder.end_objects(&[4, 6]);
+    // The one that waits hears it, although the object still works.
+    assert_eq!(caller.join().unwrap(), Err(Failure::Dead));
+    end.0.send(()).unwrap();
+    first.hears(("died", 77));
+    assert!(!first.binder.is_alive(slow) && first.binder.is_alive(good));
+    assert_eq!(first.binder.call(slow, 0, 0, &Message::default()), Err(Failure::Dead));
+    assert_eq!(first.binder.call(good, 0, 0, &Message::default()), Ok(bytes(b"good")));
+    assert!(!first.objects.kept.lock().contains(&("died", 78)));
+}
+
+#[test]
 fn a_process_has_room_and_threads_for_some_calls() {
     let all = Arc::new(Barrier::new(16));
     let meet = all.clone();

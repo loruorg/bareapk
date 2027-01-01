@@ -1,0 +1,11 @@
+Duets: title Song, state 2, of com.bareapk.duets, in duets
+Duets: told to play, in duets:player
+Duets: now state 3, in duets
+Duets: told to look, in duets:player
+Duets: shortcut one of 1, in duets:player
+Duets: awake true, kind 1, in duets:player
+Duets: waits for a place, in duets:player
+> {"request":"set_location","latitude":52.5,"longitude":13.25,"altitude":35.0,"accuracy":5.0}
+Duets: place 52.5 13.25, in duets:player
+Duets: told to end, in duets:player
+Duets: the player is gone, in duets

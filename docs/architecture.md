@@ -756,7 +756,7 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
 
-A service or an activity with its own `android:process` gets a second runtime in the same process of the host (`processes.rs`), with
+A service, an activity or a receiver with its own `android:process` gets a second runtime in the same process of the host (`processes.rs`), with
 static fields, threads, a number and a heap of its own:
 
 - Its kernel comes from that of the first process, so both have the same files, pipes and network. For both, the parent is the same
@@ -778,15 +778,27 @@ static fields, threads, a number and a heap of its own:
   (`Os::open_thing`). Both sides then have the same memory and the same picture.
 - Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
   in the file (`bareapk-os/src/futex.rs`).
-- An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`.
-- A crash, `killProcess` or a signal ends only the process that it hits. Its activities go, and the one below hears that its result was
-  canceled.
-- The first process has the services for all. When it ends while an activity of another process is open, its runtime stays for them
-  (`Processes::outlives`): its activities and the threads of the app end, and its main thread does only work of the system
-  (`Looper::serve`). An activity that needs this process again ends the runtime, and the session starts anew with that activity.
-  A crash of the first process ends the session.
+- What an app has only once is in `OF_THE_FIRST` too, such as accounts, alarms, jobs, notifications and media sessions. Each process
+  has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
+  all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names
+  (`activity/broadcasts/others.rs`).
+- An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. Such a process ends with its
+  service.
+- A call that a service makes for the system has a bit in its flags, so the app in the other process sees the system as its caller.
+- An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`
+  (`services/given.rs`). A listener leaves its list when its process ends.
+- A crash, `killProcess` or a signal ends only the process that it hits. An activity that has stopped and saved its state stays in the
+  list, and is made again in the next process when a person comes back to it. The others go, and the one below hears that its result was
+  canceled. Each process has a number of its own (`Processes::ask` gives it), because the next one has the same name.
+- The first process has the services for all. When it ends or crashes while an activity of another process is open, its runtime stays
+  for them (`Processes::outlives`): the threads, windows, services and binders of the app end, and its main thread does only work of the
+  system (`Looper::serve`). A part that needs this process again gets a new one beside the others, with the same name. When nothing
+  else of the app runs, the whole runtime is replaced, and the session goes on with the activities that were left
+  (`Stack::makes_way`). Without an activity of another process, the end of the first one is the end of the session.
+- The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
+  process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
-- Receivers and providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
+- Providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.

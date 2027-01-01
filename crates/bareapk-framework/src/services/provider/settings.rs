@@ -348,15 +348,15 @@ pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> 
     if table == "secure" {
         switched::follow(env, name);
     }
-    changed_elsewhere(env, table, name)
-}
-
-/// The same after a change in another process. That one has switched the services of the app on or off already.
-pub(crate) fn changed_elsewhere(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
-    effects::follow(env, table, name);
+    changed_elsewhere(env, table, name);
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
+}
+
+/// What each process does after a change. The one that has made it does the rest for all.
+pub(crate) fn changed_elsewhere(env: &Env, table: &str, name: &str) {
+    effects::follow(env, table, name);
 }
 
 fn put_int(env: &Env, bundle: Ref, key: &str, value: i32) -> Result<(), Thrown> {

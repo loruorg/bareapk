@@ -133,6 +133,18 @@ impl<'a> Invocation<'a> {
         Ok(Value::from_raw(self.method.letters()[0], raw))
     }
 
+    /// Calls the same method of another object with the same arguments.
+    pub fn on(&self, env: &Env, object: Ref) -> Result<Value, Thrown> {
+        let (name, descriptor) = (self.method.name(), self.method.descriptor());
+        let found = object.non_null().and_then(|o| env.class_of_static(o).find_method(&name, &descriptor));
+        let Some(method) = found else {
+            return Err(env.throw("java/lang/AbstractMethodError", &self.method.full_name()));
+        };
+        let words = [&[object.offset()], self.args].concat();
+        let raw = env.invoke_raw(env.keep_method(method), &words)?;
+        Ok(Value::from_raw(self.method.letters()[0], raw))
+    }
+
     /// Number of arguments without `this`.
     pub fn len(&self) -> usize {
         self.method.letters().len() - 1

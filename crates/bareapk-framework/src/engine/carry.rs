@@ -18,6 +18,10 @@ impl Runtime {
     /// screen follows.
     pub(super) fn carry_over(&self, cause: Cause) -> (Cause, Vec<Open>) {
         let session = &self.session;
+        let kept = activity::take_kept(&self.vm);
+        if !kept.is_empty() {
+            return (cause, kept);
+        }
         let ends = match &cause {
             Cause::Tests(tests) => Some(tests.target.clone()),
             Cause::Restart => session.tests().map(|tests| tests.target.clone()),

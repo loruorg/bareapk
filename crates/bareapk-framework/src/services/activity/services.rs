@@ -33,13 +33,15 @@ pub(crate) struct Ask<'a> {
     pub mime: Option<&'a str>,
     /// `Context.BIND_*`.
     pub flags: i64,
+    /// The process that asks, when it is another one.
+    pub from: Option<&'a str>,
     /// The name of the instance, for an isolated service.
     pub instance: Option<&'a str>,
 }
 
 impl Ask<'_> {
     pub const fn plain(flags: i64) -> Self {
-        Self { mime: None, flags, instance: None }
+        Self { mime: None, flags, from: None, instance: None }
     }
 }
 
@@ -47,6 +49,8 @@ struct Connection {
     /// `IServiceConnection`.
     object: Arc<Global>,
     flags: i64,
+    /// The process that it comes from, when that is another one.
+    from: Option<String>,
 }
 
 /// All connections with equal intents. They share what `onBind` gave.
@@ -121,17 +125,54 @@ pub(crate) fn running(vm: &Vm) -> Vec<ServiceState> {
     services.map(|s| s.list.lock().iter().map(state).collect()).unwrap_or_default()
 }
 
-/// Package and class of each service that runs, with what `look` finds in its wish. One that nobody has started has none.
-pub(super) fn wishes<R: Default>(vm: &Vm, look: impl Fn(&Wish) -> R) -> Vec<(String, String, R)> {
-    let wish = |r: &Running| {
-        let found = if r.started { look(&r.wish) } else { R::default() };
-        (r.package.clone(), r.class.clone(), found)
+/// How much the services of a process count for others.
+pub(super) struct Use {
+    /// The processes that hold one of them.
+    pub holders: Vec<String>,
+    /// One of them shows a notification.
+    pub is_in_foreground: bool,
+}
+
+/// None for a process without services.
+pub(super) fn in_use(vm: &Vm) -> Option<Use> {
+    let services = vm.extension::<Slot>().0.get().cloned()?;
+    let list = services.list.lock();
+    let holds = |c: &Connection| c.from.clone().filter(|_| c.flags & BIND_AUTO_CREATE != 0);
+    let holders = list.iter().flat_map(|s| &s.bindings).flat_map(|b| &b.connections).filter_map(holds);
+    let found =
+        Use { holders: holders.collect(), is_in_foreground: list.iter().any(|s| s.foreground.is_some()) };
+    (!list.is_empty()).then_some(found)
+}
+
+/// What a service leaves when its process dies.
+pub(super) struct Remains {
+    pub package: String,
+    pub class: String,
+    /// The starts that it gets again. None for one that nobody has started.
+    pub starts: Vec<Option<Start>>,
+    /// ID of its notification.
+    pub notification: Option<i32>,
+}
+
+pub(super) fn remains(vm: &Vm) -> Vec<Remains> {
+    let of = |r: &Running| Remains {
+        package: r.package.clone(),
+        class: r.class.clone(),
+        starts: if r.started { r.wish.after_death() } else { Vec::new() },
+        notification: r.foreground.or(r.left),
     };
     let services = vm.extension::<Slot>().0.get().cloned();
-    services.map(|s| s.list.lock().iter().map(wish).collect()).unwrap_or_default()
+    services.map(|s| s.list.lock().iter().map(of).collect()).unwrap_or_default()
 }
 
 impl Services {
+    /// The process has ended for the app, and the runtime goes on without these services and their connections.
+    pub fn forget_all(&self, env: &Env) {
+        let gone = (std::mem::take(&mut *self.list.lock()), std::mem::take(&mut *self.waiting.lock()));
+        drop(gone);
+        far::forget_all(env);
+    }
+
     /// `ServiceInfo` for an intent, or null.
     fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
         let packages = crate::services::find(env, "package")?;
@@ -194,13 +235,14 @@ impl Services {
         Ok((class, name))
     }
 
-    /// Gives an errand to another process of the app. False when that one does not get it.
+    /// Gives an errand to another process of the app. False when that one does not get it, or does not run and has nothing to do.
     pub fn send(&self, env: &Env, process: &str, errand: Errand) -> bool {
         let session = session(env);
-        session.processes.ask(process, errand).unwrap_or_else(|why| {
+        let asked = session.processes.ask(process, errand);
+        let asked = asked.inspect_err(|why| {
             session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
-            false
-        })
+        });
+        matches!(asked, Ok(Some(_)))
     }
 
     /// `startService`: gives the name of the service, or null if the app has none for the intent.
@@ -405,7 +447,8 @@ impl Services {
             session(env).log_error("ActivityManager", &text);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
-        let connection = Connection { object: Arc::new(env.global(connection)), flags };
+        let from = ask.from.map(str::to_owned);
+        let connection = Connection { object: Arc::new(env.global(connection)), flags, from };
         if flags & BIND_AUTO_CREATE != 0 {
             self.create(env, info)?;
         } else if self.with(&class, |_| ()).is_none() {

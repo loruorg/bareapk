@@ -6,7 +6,7 @@ use bareapk_vm::{Env, Global, Invocation, JavaType, Ref, Service, Thrown, Value}
 use parking_lot::Mutex;
 
 use super::Context;
-use super::given::Audience;
+use super::given::{Audience, Given};
 use crate::callback::{callback, far_callback};
 use crate::java;
 
@@ -126,8 +126,7 @@ fn session_method(
         "setRatingType" => own.state.lock().rating = call.get(env, 0)?,
         "setActive" => own.state.lock().active = call.get(env, 0)?,
         "destroySession" => {
-            env.vm().extension::<Sessions>().0.lock().retain(|(p, _)| !Arc::ptr_eq(p, own));
-            own.listeners.tell(env, |listener| env.call(listener, "onSessionDestroyed", "()V", ()))?;
+            end(env, own)?;
         }
         // Keys of the host go to the app itself, and the volume is that of the device.
         "setMediaButtonReceiver"
@@ -137,6 +136,12 @@ fn session_method(
         _ => env.vm().note_missing(&call.method().full_name()),
     }
     Ok(Value::Void)
+}
+
+/// The session is over, also when its process dies.
+fn end(env: &Env, own: &Session) -> Result<(), Thrown> {
+    env.vm().extension::<Sessions>().0.lock().retain(|(p, _)| !Arc::ptr_eq(p, own));
+    own.listeners.tell(env, |listener| env.call(listener, "onSessionDestroyed", "()V", ()))
 }
 
 /// The callback objects have no binder of their own, so one that names the interface stands for them.
@@ -310,6 +315,10 @@ fn create(
         state: Mutex::default(),
         listeners: Audience::default(),
     });
+    let own = Arc::downgrade(&playing);
+    Given::new(env, callback).when_gone(env, move |env| {
+        env.ignore(own.upgrade().map_or(Ok(()), |own| end(env, &own)));
+    })?;
     let controller = make_controller(env, &playing)?;
     let session = make_session(env, &playing, controller)?;
     env.vm().extension::<Sessions>().0.lock().push((playing, Arc::new(env.global(controller))));

@@ -137,7 +137,7 @@ impl Values {
 }
 
 pub(super) fn first(env: &Env, web: &Web) -> Result<Values, Thrown> {
-    Ok(Values::first(web.session.app.manifest.target_sdk, factory::user_agent(env, web)?))
+    Ok(Values::first(web.session.app.manifest.target_sdk, factory::user_agent(env)?))
 }
 
 /// The `WebSettings` of a view.
