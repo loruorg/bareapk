@@ -100,7 +100,10 @@ mod tests {
             read("-Xmx64m -Djava.class.path=/data/local/tmp/a.jar /system/bin --nice-name=tool:x a.B"),
             call(Some("/data/local/tmp/a.jar"), Some("tool:x"), "a.B", &[])
         );
-        assert_eq!(read("-cp a.apk:b.apk / --application a.B -c"), call(Some("a.apk:b.apk"), None, "a.B", &["-c"]));
+        assert_eq!(
+            read("-cp a.apk:b.apk / --application a.B -c"),
+            call(Some("a.apk:b.apk"), None, "a.B", &["-c"])
+        );
         assert_eq!(read("-- / a.B"), call(None, None, "a.B", &[]));
         for wrong in ["/", "-cp", "/ --zygote", "-Xmx64m"] {
             assert_eq!(read(wrong), None, "{wrong}");

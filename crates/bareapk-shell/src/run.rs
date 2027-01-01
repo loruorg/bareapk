@@ -757,7 +757,8 @@ impl Env {
 
     /// Runs a program with machine code, which gets the streams of the command as files.
     fn machine(&mut self, path: String, name: &str, arguments: &[String]) -> Done {
-        let done = self.with_files(path, name, arguments, |env, program| env.device.execute(program, &env.stopped));
+        let done =
+            self.with_files(path, name, arguments, |env, program| env.device.execute(program, &env.stopped));
         self.check()?;
         done.flatten().or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
     }

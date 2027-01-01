@@ -237,7 +237,8 @@ impl Session {
     /// The same as [`Shared::may`] for this process. An isolated one has no permission at all, and a program of the shell has those that
     /// tools need.
     pub fn may(&self, permission: &str) -> bool {
-        let is_of_shell = self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
+        let is_of_shell =
+            self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
         is_of_shell || !self.is_isolated && self.shared.may(permission)
     }
 

@@ -557,8 +557,8 @@ impl Process {
         open_services(&start.vm.upgrade().ok_or("the first one is gone")?)?;
         // The image of the app is for its own classes.
         let app_images = start.app_images.clone().filter(|_| self.program.is_none());
-        let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), app_images)
-            .map_err(|e| e.message)?;
+        let (vm, keeper) =
+            launch::start_beside(&session, start.settings.clone(), app_images).map_err(|e| e.message)?;
         if let Some(end) = &*self.end.lock() {
             end.on_signal(hear(&session, &vm));
         }
