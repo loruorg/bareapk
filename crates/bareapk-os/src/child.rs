@@ -35,6 +35,8 @@ pub struct Child {
     pub files: Vec<Fd>,
     /// The user of the process, when it is not that of the parent.
     pub user: Option<Actor>,
+    /// A process of the app itself, like its first one. Both have the same parent, so the app does not wait for it.
+    pub is_beside: bool,
 }
 
 /// Who hears the signals of a process.
@@ -142,6 +144,7 @@ struct Own<'a> {
     environment: Vec<(String, String)>,
     folder: String,
     files: Slots,
+    is_child: bool,
     is_copy: bool,
     /// The process that this one is a copy of, and the memory.
     copy_of: Option<(&'a Os, Memory)>,
@@ -153,7 +156,8 @@ impl Os {
     pub fn child(&self, child: Child) -> Result<(Arc<Os>, ChildEnd)> {
         let files = child.files.iter().map(|fd| self.file(*fd)).collect::<Result<Vec<_>>>()?;
         let (tasks, pid) = self.tasks.beside();
-        let mut identity = Identity { pid, ppid: self.identity.pid, ..self.identity.clone() };
+        let ppid = if child.is_beside { self.identity.ppid } else { self.identity.pid };
+        let mut identity = Identity { pid, ppid, ..self.identity.clone() };
         if let Some(user) = child.user {
             (identity.uid, identity.gid, identity.groups) = (user.uid, user.gid, user.groups.to_vec());
         }
@@ -165,10 +169,13 @@ impl Os {
             environment: child.environment,
             folder: child.folder.trim_end_matches('/').to_owned(),
             files: Slots::of(files),
+            is_child: !child.is_beside,
             is_copy: false,
             copy_of: None,
         });
-        Ok((os, self.add_child(pid)))
+        let end = self.add_child(pid);
+        end.kid.is_orphan.store(child.is_beside, Ordering::SeqCst);
+        Ok((os, end))
     }
 
     /// The process that `vfork` makes: a copy of this one with the same open files. It has no memory of its own, because the
@@ -220,6 +227,7 @@ impl Os {
             environment: self.environment.clone(),
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(true),
+            is_child: true,
             is_copy: copy_of.is_none(),
             copy_of,
         }
@@ -241,6 +249,7 @@ impl Os {
             environment,
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(false),
+            is_child: true,
             is_copy: false,
             copy_of: None,
         })
@@ -252,7 +261,7 @@ impl Os {
         let common_futexes = original.map(|os| os.common_futexes.clone()).unwrap_or_default();
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
-            is_child: true,
+            is_child: own.is_child,
             is_copy: own.is_copy,
             family: self.family.clone(),
             children: own.children,
@@ -326,7 +335,10 @@ impl Os {
     fn add_child(&self, pid: i32) -> ChildEnd {
         let ear = Mutex::new(Ear::Early(Vec::new()));
         let kid = Arc::new(Kid { pid, status: Mutex::new(None), ear, is_orphan: AtomicBool::new(false) });
-        self.children.all.lock().push(kid.clone());
+        let mut all = self.children.all.lock();
+        all.retain(|k| !k.is_gone());
+        all.push(kid.clone());
+        drop(all);
         ChildEnd { kid, parent: self.children.clone() }
     }
 
@@ -340,7 +352,7 @@ impl Os {
         self.install(from.file(fd)?, true)
     }
 
-    /// True for a process that the app has started.
+    /// True for a program that the app has started, and false for a process of the app itself.
     pub fn is_child(&self) -> bool {
         self.is_child
     }
@@ -350,7 +362,7 @@ impl Os {
     pub fn wait_child(&self, which: i32, options: i32) -> Result<Option<(i32, i32)>> {
         wait_for(&self.task(), &[&self.children.changed], None, || {
             let mut all = self.children.all.lock();
-            all.retain(|k| !k.is_orphan.load(Ordering::SeqCst) || k.status.lock().is_none());
+            all.retain(|k| !k.is_gone());
             let mut is_there = false;
             let mut ended = None;
             for (i, kid) in all.iter().enumerate() {
@@ -380,7 +392,7 @@ impl Os {
     /// Sends a signal to a child, also to one that has ended and that nobody has waited for, or to another process that came from
     /// the same app.
     pub fn signal_child(&self, pid: i32, signal: i32) -> Result<()> {
-        let kid_of = |os: &Os| os.children.all.lock().iter().find(|k| k.pid == pid).cloned();
+        let kid_of = |os: &Os| os.children.all.lock().iter().find(|k| k.pid == pid && !k.is_gone()).cloned();
         let of_others = || self.family.all().iter().find_map(|os| kid_of(os));
         kid_of(self).or_else(of_others).ok_or(Errno::ESRCH)?.signal(signal);
         Ok(())
@@ -392,7 +404,7 @@ impl Os {
         theirs.iter().for_each(|k| k.is_orphan.store(true, Ordering::SeqCst));
         let mut all = self.children.all.lock();
         all.extend(theirs);
-        all.retain(|k| !k.is_orphan.load(Ordering::SeqCst) || k.status.lock().is_none());
+        all.retain(|k| !k.is_gone());
     }
 
     pub(crate) fn kill_children(&self) {
@@ -422,6 +434,11 @@ impl Os {
 }
 
 impl Kid {
+    /// It has ended, and nobody waits to hear that.
+    fn is_gone(&self) -> bool {
+        self.is_orphan.load(Ordering::SeqCst) && self.status.lock().is_some()
+    }
+
     fn signal(&self, signal: i32) {
         if signal == 0 {
             return;
@@ -567,6 +584,19 @@ mod tests {
         end.on_signal(Box::new(move |signal| to.lock().push(signal)));
         os.signal_child(child.getpid(), 2).unwrap();
         assert_eq!(*heard.lock(), [15, 9, 2]);
+    }
+
+    #[test]
+    fn the_app_does_not_wait_for_its_own_processes() {
+        let os = app();
+        let beside = Child { folder: "/".into(), is_beside: true, ..Child::default() };
+        let (beside, end) = os.child(beside).unwrap();
+        assert_eq!((beside.getppid(), beside.is_child()), (os.getppid(), false));
+        assert_eq!(os.wait_child(-1, WNOHANG), Err(Errno::ECHILD));
+        // Each can stop the other parts of the app, and sees when they are gone.
+        assert_eq!(os.signal_child(beside.getpid(), 0), Ok(()));
+        end.tell(SIGKILL);
+        assert_eq!(os.signal_child(beside.getpid(), 0), Err(Errno::ESRCH));
     }
 
     #[test]

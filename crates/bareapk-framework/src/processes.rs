@@ -159,6 +159,7 @@ impl Process {
             environment: first.os.environment().to_vec(),
             folder: "/".into(),
             files: vec![0, 1, 2],
+            is_beside: true,
             ..Child::default()
         };
         let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
@@ -238,7 +239,10 @@ impl Running {
         self.frozen = None;
         let Self { session, vm, .. } = &self;
         session.retire();
-        session.processes.others.lock().retain(|p| p.name != session.process);
+        // Another one with the same name can have begun already.
+        if let Some(own) = session.other() {
+            session.processes.forget(own);
+        }
         crate::natives::media::silence(vm);
         if let Err(e) = vm.end_threads() {
             session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
