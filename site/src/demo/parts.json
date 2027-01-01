@@ -2,14 +2,14 @@
   "isOpen": true,
   "program": {
     "name": "program",
-    "url": "bareapk.35b328eaae75.wasm",
-    "size": 24897235,
-    "wire": 5238236,
+    "url": "bareapk.1defef0d7d24.wasm",
+    "size": 24897331,
+    "wire": 5237974,
     "memory": {
       "initial": 256,
       "maximum": 16384
     },
-    "digest": "35b328eaae751b30"
+    "digest": "1defef0d7d24e623"
   },
   "files": [
     {
