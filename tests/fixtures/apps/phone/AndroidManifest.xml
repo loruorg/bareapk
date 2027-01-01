@@ -8,6 +8,7 @@
 
     <application android:label="@string/name">
         <activity android:name=".Phone" android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
