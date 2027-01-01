@@ -386,7 +386,7 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
     };
     let columns: Vec<Option<i32>> =
         (0..w as i32).map(|x| index(around.left + x, from.left, from.width())).collect();
-    let plain = blur::plain_blocks(&columns, fx);
+    let blocks = blur::Blocks::new(&columns, fx);
     let pixels = p.bitmap.read();
     let (stride, size) = (p.bitmap.stride(), info.format.bytes());
     let k = 1.0 / (fx * fy) as f32;
@@ -394,12 +394,13 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
     blur::each_part_of(cx.pool, &mut small.data, width, w * h, |i, row| {
         let across = from.width() as usize;
         let mut line = Vec::new();
-        for y in i * fy..((i + 1) * fy).min(h) {
-            let Some(sy) = index(around.top + y as i32, from.top, from.height()) else { continue };
-            let bytes = &pixels.bytes()[sy as usize * stride..][..across * size];
+        let rows = i * fy..((i + 1) * fy).min(h);
+        // Around the picture a row can come again and again.
+        for (y, count) in blur::runs(rows.map(|y| index(around.top + y as i32, from.top, from.height()))) {
+            let k = k * count;
+            let bytes = &pixels.bytes()[y * stride..][..across * size];
             if info.format == PixelFormat::Rgba8888 {
-                let from = bytes.as_chunks::<4>().0;
-                blur::add_blocks(row, from, (&columns, plain.clone()), fx, k * (1.0 / 255.0));
+                blocks.add(row, bytes.as_chunks::<4>().0, k * (1.0 / 255.0));
                 continue;
             }
             line.resize(across, [0.0f32; 4]);
@@ -408,12 +409,7 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
                 format::load(info.format, part, to.len(), &mut q);
                 to.iter_mut().enumerate().for_each(|(i, t)| *t = q.get(i));
             }
-            for (o, block) in row.iter_mut().zip(columns.chunks(fx)) {
-                for x in block.iter().flatten() {
-                    let v = line[*x as usize];
-                    (0..4).for_each(|c| o[c] += v[c] * k);
-                }
-            }
+            blocks.add_colors(row, &line, k);
         }
     });
     drop(pixels);
