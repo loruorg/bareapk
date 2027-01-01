@@ -77,6 +77,18 @@ bareapk run APK [SPLITS]...
 | `--timing` | Print how long each part of the start took, and stop the app after its first picture |
 | `--log LEVEL` | Print the log of the app from this level: verbose, debug, info, warn, error |
 
+## open
+
+Give a link to the app that waits for it, such as the last address of a page for signing in. The browser of this computer does this by itself for the schemes of an app with a window.
+
+```sh
+bareapk open LINK
+```
+
+| Option | Meaning |
+|---|---|
+| `LINK` | The link, for example org.example.mail:/signed-in?code=5 |
+
 ## memory
 
 Open an app without a window and show what its memory is used for.

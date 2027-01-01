@@ -717,6 +717,14 @@ The screen of the app has the size of the window in pixels of the host, and the 
 host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
 Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
 (`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+
+A page that the app opens in the browser of the host ends with a link to the app, as in all ways to sign in. `bareapk/src/links`
+brings it back. The session puts the schemes of the app into the list of the system, which then starts `bareapk open LINK`. That
+program finds the session by its ticket in the data folder: a port on 127.0.0.1 and a secret, with a lock of the system that
+says that the session still runs. Linux has a `.desktop` file for this and Windows a key in the registry. macOS wants a
+bundle, so the session makes one with a copy of the program. Until the link comes or a person uses the app, its activity rests
+(`services/activity/stack/away.rs`).
+
 `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).

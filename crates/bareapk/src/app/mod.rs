@@ -220,12 +220,7 @@ impl App {
 
     /// Opens an address in the app, as a tapped link would.
     pub fn open_url(&self, url: impl Into<String>) -> Result<()> {
-        self.send(Intent {
-            action: Some("android.intent.action.VIEW".into()),
-            data: Some(url.into()),
-            categories: vec!["android.intent.category.BROWSABLE".into()],
-            ..Intent::default()
-        })
+        self.send(crate::links::intent(url.into()))
     }
 
     /// Holds the device in another way.

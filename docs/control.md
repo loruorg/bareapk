@@ -193,6 +193,10 @@ An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`,
 `open_ports`, `install_app`, `resized`, `window`, `not_responding`, `needs` and `ended`. The last one says why: `stopped`, `finished` with an
 exit code, or `crashed` with a stack trace.
 
+`open_url` has an address for another program, such as a page for signing in. An app with a window opens it in the browser of this
+computer, without one your program does. The activity pauses until the next input, or until a link comes back: give the last address of
+the page to the app with `open_url`.
+
 `needs` comes once for each thing that an app needs and that is not here, so a part of the app does not work. `what` names it, and
 `message` tells people what they can do:
 

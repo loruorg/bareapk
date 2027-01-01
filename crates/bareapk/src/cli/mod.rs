@@ -12,7 +12,7 @@ use std::{
 
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
-    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine,
+    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
     prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
@@ -82,6 +82,12 @@ enum Command {
     },
     /// Open an app in a window.
     Run(Box<Run>),
+    /// Give a link to the app that waits for it, such as the last address of a page for signing in. The browser of this computer does
+    /// this by itself for the schemes of an app with a window.
+    Open {
+        /// The link, for example org.example.mail:/signed-in?code=5.
+        link: String,
+    },
     /// Open an app without a window and show what its memory is used for.
     Memory(memory::Arguments),
     /// Start the HTTP API and the MCP server on this computer.
@@ -262,6 +268,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Info { apk, json, icon } => info(&apk, json, icon),
         Command::Run(run) => open(&runtime, *run),
+        Command::Open { link } => links::deliver(&runtime, &link).map(|()| ExitCode::SUCCESS),
         Command::Memory(arguments) => memory::run(&runtime, arguments),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
