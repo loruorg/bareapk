@@ -402,6 +402,11 @@ pub trait Device: Send + Sync {
     /// Makes the screen listen to activities, or not.
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure>;
 
+    /// The lines of `dumpsys SurfaceFlinger` about the graphics card.
+    fn card(&self) -> String {
+        String::new()
+    }
+
     /// The battery. A value that the phone does not know is absent.
     fn battery(&self) -> Battery;
 

@@ -7,6 +7,7 @@ use super::resources::Counter;
 use super::{ImageSlot, Linked, Place, SamplerSlot, Stages};
 use crate::glsl::Stage;
 use crate::glsl::layout::Rules;
+use crate::glsl::rewrite::color_of;
 use crate::glsl::tree::{Shader, Storage, Variable};
 use crate::glsl::types::Type;
 use crate::limits;
@@ -155,7 +156,7 @@ pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
     }
     let mut taken = vec![];
     // Locations that the text gives come first.
-    wholes.sort_by_key(|w| w.variable.layout.location.is_none());
+    wholes.sort_by_key(|w| (color_of(&w.variable.name).is_some(), w.variable.layout.location.is_none()));
     let mut late = Vec::new();
     for whole in wholes {
         let v = &whole.variable;
@@ -171,6 +172,7 @@ pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
             slot: first,
         };
         walk.add(v.name.to_string(), &v.ty, offset, false);
+        linked.hidden += usize::from(color_of(&v.name).is_some());
         for (stage, id) in whole.users {
             linked.places.insert((stage, id), Place::Uniform { offset, first });
         }
@@ -200,7 +202,7 @@ pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
         let _ = place(&mut taken, i as u32, at, u.count);
     }
     linked.locations = taken;
-    if linked.uniform_size as usize > 2 * 16 * limits::VERTEX_UNIFORM_VECTORS {
+    if linked.uniform_size as usize > 2 * 16 * limits::MOST_UNIFORM_VECTORS {
         return Err("the program has too many uniforms".into());
     }
     let used = |stage| linked.samplers.iter().filter(|s| s.stages.has(stage)).count();
@@ -329,17 +331,17 @@ fn add_slots(linked: &mut Linked, v: &Variable, stages: Stages) -> Result<u32, S
         }
         _ => {
             let first = linked.samplers.len() as u32;
-            add_samplers(&v.ty, stages, &mut linked.samplers);
+            add_samplers(&v.ty, stages, color_of(&v.name), &mut linked.samplers);
             Ok(first)
         }
     }
 }
 
-fn add_samplers(ty: &Type, stages: Stages, out: &mut Vec<SamplerSlot>) {
+fn add_samplers(ty: &Type, stages: Stages, last: Option<u8>, out: &mut Vec<SamplerSlot>) {
     match ty {
-        Type::Sampler(ty) => out.push(SamplerSlot { ty: *ty, stages }),
-        Type::Array(of, len) => (0..len.unwrap_or(0)).for_each(|_| add_samplers(of, stages, out)),
-        Type::Struct(s) => s.members.iter().for_each(|m| add_samplers(&m.ty, stages, out)),
+        Type::Sampler(ty) => out.push(SamplerSlot { ty: *ty, stages, last }),
+        Type::Array(of, len) => (0..len.unwrap_or(0)).for_each(|_| add_samplers(of, stages, last, out)),
+        Type::Struct(s) => s.members.iter().for_each(|m| add_samplers(&m.ty, stages, last, out)),
         _ => {}
     }
 }

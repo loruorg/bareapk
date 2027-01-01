@@ -23,6 +23,8 @@ pub(crate) fn can_be_added(_: &[String]) -> Option<&'static str> {
 
 pub(crate) fn register(_: &mut Registry) {}
 
+pub(crate) fn rate_changed(_: &Vm) {}
+
 #[derive(Default)]
 pub(crate) struct Code;
 

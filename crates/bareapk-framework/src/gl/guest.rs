@@ -24,7 +24,7 @@ struct Tables {
     /// Functions that `eglGetProcAddress` has given, by their names.
     functions: Mutex<HashMap<String, u64>>,
     /// Texts with the zero that C wants.
-    texts: Mutex<HashMap<&'static str, Loan>>,
+    texts: Mutex<HashMap<String, Loan>>,
 }
 
 /// Memory of the app for calls from machine code.
@@ -280,7 +280,7 @@ fn query_string(gl: &Gl, t: &mut Thread) -> Answer {
     let text = match texts.entry(text) {
         Entry::Occupied(known) => known.into_mut(),
         Entry::Vacant(place) => {
-            let Ok(lent) = t.process().lend_text(text) else {
+            let Ok(lent) = t.process().lend_text(place.key()) else {
                 return Ok(gl.egl.answer(Err(egl::BAD_ALLOC)));
             };
             place.insert(lent)

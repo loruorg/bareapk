@@ -477,6 +477,10 @@ impl Device for Runtime {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
     }
 
+    fn card(&self) -> String {
+        crate::phone::graphics::dump(&self.session.device)
+    }
+
     fn screen(&self) -> ScreenState {
         display::screen_state(&self.vm, &self.session)
     }

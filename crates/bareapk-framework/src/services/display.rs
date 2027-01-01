@@ -155,7 +155,7 @@ fn listen(env: &Env, callback: Ref) -> Result<(), Thrown> {
 
 /// Tells the app that the screen has another size, rotation or rate.
 pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
-    crate::guest::rate_changed(env.vm());
+    crate::code::rate_changed(env.vm());
     tell(env, DEFAULT_DISPLAY, EVENT_CHANGED)
 }
 

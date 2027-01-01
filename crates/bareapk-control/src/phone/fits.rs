@@ -44,6 +44,7 @@ pub const PROPERTIES: &[(&str, &str)] = &[
     ("ro.config.low_ram", "memory.is_low_ram"),
     ("dalvik.vm.heapgrowthlimit", "memory.heap_growth_limit_mb"),
     ("dalvik.vm.heapsize", "memory.heap_size_mb"),
+    ("ro.opengles.version", "graphics.version"),
     ("ro.sf.lcd_density", "screen.density"),
     ("persist.sys.locale", "region.locale"),
     ("persist.sys.timezone", "region.time_zone"),

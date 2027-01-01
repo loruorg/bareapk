@@ -125,8 +125,6 @@ fn has_feature(session: &Arc<Session>, name: &str, version: i32) -> bool {
 const VULKAN_VERSION: &str = "android.hardware.vulkan.version";
 /// 1 is a card with all that Android names for large engines, such as pictures of blocks and eight targets.
 const VULKAN_LEVEL: &str = "android.hardware.vulkan.level";
-/// OpenGL ES 3.2.
-const GL_ES: i32 = 0x3_0002;
 
 const DOCUMENTS_PROVIDER: &str = "android.content.action.DOCUMENTS_PROVIDER";
 const MAIN: &str = "android.intent.action.MAIN";
@@ -475,9 +473,10 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
+        let version_of_gl = crate::phone::graphics::version(&self.session.device) as i32;
         let all = features(&self.session).map(|(name, version)| (Some(name), version));
         let list = java::list(env, all.chain(gl.map(|name| (name, 0))), |(name, version)| {
-            info::feature(env, name, version, if name.is_none() { GL_ES } else { 0 }, 0)
+            info::feature(env, name, version, if name.is_none() { version_of_gl } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }

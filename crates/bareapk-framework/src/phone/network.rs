@@ -11,7 +11,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::Part;
 use crate::device::Device;
 use crate::services::activity::broadcasts::{self, broadcasts, put_int};
-use crate::services::{network, telephony, wifi};
+use crate::services::{network, telephony, traffic, wifi};
 use crate::session::Session;
 
 pub(super) const NETWORK: Part = Part {
@@ -21,7 +21,10 @@ pub(super) const NETWORK: Part = Part {
         network::tell_change(env)?;
         telephony::tell_change(env, change)
     },
-    announce: |env, change| announce(env, change),
+    announce: |env, change| {
+        traffic::network_changed(env, change);
+        announce(env, change)
+    },
     ..Part::new("network")
 };
 
@@ -30,7 +33,7 @@ const WIFI_SIGNAL: i32 = -50;
 const MOBILE_SIGNAL: i32 = -95;
 
 /// The connection of the phone, before the options of the session have their say.
-fn kind(phone: &Phone) -> NetworkKind {
+pub(crate) fn kind(phone: &Phone) -> NetworkKind {
     let is_airplane = phone.network.is_airplane.unwrap_or_default();
     match phone.network.kind {
         // Somebody can switch on the Wi-Fi in an airplane.

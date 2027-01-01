@@ -47,8 +47,8 @@ fn seen(device: &Device) -> Place {
     if let Some(at) = position_of(&out) {
         out.altitude = Some(at.altitude);
         out.accuracy = out.accuracy.or(Some(ACCURACY));
-        out.vertical_accuracy = Some(at.vertical_accuracy.into());
-        out.speed = Some(at.speed.into());
+        out.vertical_accuracy = out.vertical_accuracy.or(Some(at.vertical_accuracy.into()));
+        out.speed = out.speed.or(Some(at.speed.into()));
     }
     out
 }

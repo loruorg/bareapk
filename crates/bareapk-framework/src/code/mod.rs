@@ -13,7 +13,7 @@ use crate::session::Session;
 
 pub(crate) use calls::{GuestCall, GuestWatch};
 
-pub(crate) use crate::guest::register;
+pub(crate) use crate::guest::{rate_changed, register};
 
 /// Memory of the host that machine code can use.
 pub(crate) type Lent = bareapk_native::Loan;

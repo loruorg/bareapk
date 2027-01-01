@@ -200,7 +200,7 @@ pub(super) fn find(name: &str) -> Option<Native> {
             let r = gl.egl.query_string(c.display()?, c.words.int());
             let known = r.is_ok();
             let text = gl.egl.answer(r);
-            if known { env.new_string(text).map(|t| t.offset().into()) } else { Ok(0) }
+            if known { env.new_string(&text).map(|t| t.offset().into()) } else { Ok(0) }
         },
         "eglReleaseThread" => |env, gl, _| {
             env.blocking(|| gl.egl.release_thread());

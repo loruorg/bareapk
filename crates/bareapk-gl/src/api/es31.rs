@@ -161,8 +161,8 @@ pub const FUNCTIONS: &[Function] = &[
     function("glGetDebugMessageLog", "iipppppp", 'i', |c, a| c.read_messages(a)),
     function("glPushDebugGroup", "iiip", 'v', |c, a| done(c.push_group(a))),
     function("glPopDebugGroup", "", 'v', |c, _| done(c.pop_group())),
-    function("glObjectLabel", "iiip", 'v', |c, a| done(c.label_object(a))),
-    function("glGetObjectLabel", "iiipp", 'v', |c, a| done(c.object_label(a))),
+    function("glObjectLabel", "iiip", 'v', |c, a| done(c.label_object(a.u(0), a, a.i(2)))),
+    function("glGetObjectLabel", "iiipp", 'v', |c, a| done(c.object_label(a.u(0), a))),
     function("glObjectPtrLabel", "pip", 'v', |c, a| done(c.label_sync(a))),
     function("glGetObjectPtrLabel", "pipp", 'v', |c, a| done(c.sync_label(a))),
     // Notes for tools that nobody uses here, and nothing depends on them.

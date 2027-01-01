@@ -1,6 +1,6 @@
 Stopped: application 1
 Stopped: page 1 start 1 state false
-> {"request": "shell", "command": "dumpsys activity services com.bareapk.stopped | grep -o 'ServiceRecord.*'; am force-stop com.bareapk.stopped; pidof com.bareapk.stopped; until dumpsys activity activities | grep -q 'topResumedActivity=.*bareapk.system.Home'; do sleep 0.1; done; dumpsys activity services com.bareapk.stopped | tail -n 1"}
+> {"request": "shell", "command": "dumpsys activity services com.bareapk.stopped | grep -o 'ServiceRecord.*'; am force-stop com.bareapk.stopped; pidof com.bareapk.stopped; until dumpsys activity activities | grep -q 'topResumedActivity=.*internal.app.Home'; do sleep 0.1; done; dumpsys activity services com.bareapk.stopped | tail -n 1"}
 < "code":0,"output":"ServiceRecord{1 u0 com.bareapk.stopped/.Works}\n  (nothing)\n"
 > {"request": "shell", "command": "am broadcast -a now -n com.bareapk.stopped/.Hears | tail -n 1; am start -W -n com.bareapk.stopped/.Page | grep State"}
 < "code":0,"output":"Broadcast completed: result=0\nLaunchState: COLD\n"
@@ -46,7 +46,7 @@ Stopped: the tool sees com.bareapk.stopped
 > {"request": "shell", "command": "am force-stop com.bareapk.stopped"}
 < "code":0,"output":""
 Stopped: the tool sees android
-> {"request": "shell", "command": "am force-stop com.bareapk.tests; until dumpsys activity activities | grep -q 'topResumedActivity=.*bareapk.system.Home'; do sleep 0.1; done; pidof com.bareapk.stopped; am start -W -n com.bareapk.stopped/.Page | grep State"}
+> {"request": "shell", "command": "am force-stop com.bareapk.tests; until dumpsys activity activities | grep -q 'topResumedActivity=.*internal.app.Home'; do sleep 0.1; done; pidof com.bareapk.stopped; am start -W -n com.bareapk.stopped/.Page | grep State"}
 < "code":0,"output":"LaunchState: COLD\n"
 Stopped: application 1
 Stopped: page 1 start 2 state false
