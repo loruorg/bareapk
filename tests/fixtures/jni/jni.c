@@ -519,3 +519,8 @@ JNIEXPORT void keep_until_the_end(void) {
     pthread_setspecific(late, &ends);
 }
 JNIEXPORT int count_ends(void) { return __atomic_load_n(&ends, __ATOMIC_SEQ_CST); }
+
+// A function that frees objects, as libraries give one to `NativeAllocationRegistry`. Its objects are numbers.
+static int freed;
+JNIEXPORT void free_number(void *object) { __atomic_add_fetch(&freed, (int)(intptr_t)object, __ATOMIC_SEQ_CST); }
+JNIEXPORT int count_freed(void) { return __atomic_load_n(&freed, __ATOMIC_SEQ_CST); }
