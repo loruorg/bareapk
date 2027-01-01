@@ -33,7 +33,8 @@ impl Values {
     pub fn put(&self, tag: u32, bytes: Option<Vec<u8>>) {
         self.data.lock().put(tag, bytes);
         let mut arrays = self.arrays.lock();
-        (arrays.remove(&tag), arrays.remove(&LIST));
+        arrays.remove(&tag);
+        arrays.remove(&LIST);
     }
 
     /// The address of an array, which stays as long as the value.
@@ -71,9 +72,9 @@ impl Values {
 fn from_java(g: &Guest, t: &mut Thread) -> Answer {
     let handle = t.argument(1);
     let data = g.java(t, |java| {
-        let object = java.object(handle).unwrap_or_default();
+        let Some(object) = java.object(handle).filter(|object| !object.is_null()) else { return Ok(None) };
         let field = ["mProperties", "mResults"].into_iter().find(|name| java.env.has_field(object, name));
-        match field.filter(|_| !object.is_null()) {
+        match field {
             Some(field) => device::data_of(java.env, java.env.field::<Ref>(object, field)?),
             None => Ok(None),
         }

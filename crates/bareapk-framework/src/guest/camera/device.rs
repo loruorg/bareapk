@@ -232,8 +232,10 @@ impl Device {
                 let (calls, session) = (&shot.sequence.calls, &shot.sequence.session);
                 // `ACameraCaptureFailure`: the number, `CAPTURE_FAILURE_REASON_FLUSHED`, the sequence, and no image. Behind it no
                 // camera that this one is made of.
-                let failure = [&number.to_le_bytes()[..], &[0; 4], &shot.sequence.id.to_le_bytes(), &[0; 16]];
-                let failure = t.lend(failure.concat()).ok()?;
+                let mut failure = vec![0; 32];
+                failure[..8].copy_from_slice(&number.to_le_bytes());
+                failure[12..16].copy_from_slice(&shot.sequence.id.to_le_bytes());
+                let failure = t.lend(failure).ok()?;
                 let request = g.cameras.requests.lend(shot.request.clone());
                 let about = [calls.at[0], session.name(), request, failure.address()].map(Argument::Word);
                 let heard = self.call(t, calls.at[FAILED], &about);
@@ -326,7 +328,7 @@ impl Device {
                     }
                     begin = os.monotonic_nanos();
                     view.look(&phone, self.lens.number, begin);
-                    self.take(&g, t, (&shot, number, begin), &mut auto, &mut view)?;
+                    self.take(&g, t, (&*shot, number, begin), &mut auto, &mut view)?;
                 }
             }
         }
