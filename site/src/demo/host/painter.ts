@@ -2,16 +2,24 @@
 
 import type { Buffer } from "./screen.ts";
 
+/** What a canvas of a page and one of a worker have in common. */
+export interface Canvas extends EventTarget {
+  width: number;
+  height: number;
+  getContext(kind: "webgl2", options?: WebGLContextAttributes): WebGL2RenderingContext | null;
+  getContext(kind: "2d"): Pick<CanvasImageData, "putImageData"> | null;
+}
+
 export interface Painter {
   /** `memory` is the whole linear memory. A picture of a new size is new everywhere. */
   paint(memory: Uint8Array, picture: Buffer): void;
 }
 
-const VERTEX = `#version 300 es
+const vertex = (isUpward: boolean) => `#version 300 es
 out vec2 at;
 void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0;
-  at = vec2(corner.x, 1.0 - corner.y);
+  at = vec2(corner.x, ${isUpward ? "corner.y" : "1.0 - corner.y"});
   gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }`;
 const FRAGMENT = `#version 300 es
@@ -30,20 +38,20 @@ function shader(gl: WebGL2RenderingContext, kind: number, text: string): WebGLSh
 }
 
 class CardPainter implements Painter {
-  readonly #canvas: OffscreenCanvas;
+  readonly #canvas: Canvas;
   readonly #gl: WebGL2RenderingContext;
+  readonly #isUpward: boolean;
   /** Not every browser reads shared memory here. Then the changed part goes through a copy. */
   #copies = false;
   #isNew = true;
   #texture: WebGLTexture | undefined;
   /** Belongs to this side until the next one comes. */
   #last: { memory: Uint8Array; picture: Buffer } | undefined;
-  readonly #painted: (() => void) | undefined;
 
-  constructor(canvas: OffscreenCanvas, gl: WebGL2RenderingContext, painted?: () => void) {
+  constructor(canvas: Canvas, gl: WebGL2RenderingContext, isUpward: boolean) {
     this.#canvas = canvas;
     this.#gl = gl;
-    this.#painted = painted;
+    this.#isUpward = isUpward;
     this.#prepare();
     canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
     canvas.addEventListener("webglcontextrestored", () => {
@@ -57,7 +65,7 @@ class CardPainter implements Painter {
   #prepare(): void {
     const gl = this.#gl;
     const program = gl.createProgram();
-    gl.attachShader(program, shader(gl, gl.VERTEX_SHADER, VERTEX));
+    gl.attachShader(program, shader(gl, gl.VERTEX_SHADER, vertex(this.#isUpward)));
     gl.attachShader(program, shader(gl, gl.FRAGMENT_SHADER, FRAGMENT));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
@@ -91,7 +99,6 @@ class CardPainter implements Painter {
       this.#upload(memory, picture);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    this.#painted?.();
   }
 
   #upload(memory: Uint8Array, { address, stride, left, top, right, bottom }: Buffer): void {
@@ -117,30 +124,25 @@ class CardPainter implements Painter {
 
 /** For browsers without WebGL 2. */
 class PlainPainter implements Painter {
-  readonly #canvas: OffscreenCanvas;
-  readonly #context: OffscreenCanvasRenderingContext2D;
-  readonly #painted: (() => void) | undefined;
+  readonly #canvas: Canvas;
+  readonly #context: Pick<CanvasImageData, "putImageData">;
 
-  constructor(canvas: OffscreenCanvas, context: OffscreenCanvasRenderingContext2D, painted?: () => void) {
+  constructor(canvas: Canvas, context: Pick<CanvasImageData, "putImageData">) {
     this.#canvas = canvas;
     this.#context = context;
-    this.#painted = painted;
   }
 
   paint(memory: Uint8Array, picture: Buffer): void {
     const { address, width, height, stride } = picture;
     let { left, top, right, bottom } = picture;
-    const isNew = width !== this.#canvas.width || height !== this.#canvas.height;
-    if (isNew) {
+    if (width !== this.#canvas.width || height !== this.#canvas.height) {
       this.#canvas.width = width;
       this.#canvas.height = height;
+      [left, top, right, bottom] = [0, 0, width, height];
     }
-    // A canvas that has given its picture away is empty.
-    if (isNew || this.#painted) [left, top, right, bottom] = [0, 0, width, height];
     if (right <= left || bottom <= top) return;
     const pixels = rows(memory, address + top * stride + left * 4, stride, right - left, bottom - top);
     this.#context.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), right - left), left, top);
-    this.#painted?.();
   }
 }
 
@@ -160,11 +162,16 @@ function rows(
   return out;
 }
 
-/** `painted` hears of each finished picture. It can take it out of the canvas. */
-export function painterFor(canvas: OffscreenCanvas, painted?: () => void): Painter {
+/** `isUpward` for pictures that have their lowest row first. Nothing without WebGL 2. */
+export function cardPainterFor(canvas: Canvas, isUpward: boolean): Painter | undefined {
   const card = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
-  if (card) return new CardPainter(canvas, card, painted);
+  return card ? new CardPainter(canvas, card, isUpward) : undefined;
+}
+
+export function painterFor(canvas: Canvas): Painter {
+  const painter = cardPainterFor(canvas, false);
+  if (painter) return painter;
   const plain = canvas.getContext("2d");
   if (!plain) throw new Error("the browser gives no way to draw on a canvas");
-  return new PlainPainter(canvas, plain, painted);
+  return new PlainPainter(canvas, plain);
 }

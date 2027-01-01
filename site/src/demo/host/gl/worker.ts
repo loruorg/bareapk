@@ -15,6 +15,9 @@ let painter: Painter | undefined;
 /** The same one after the browser has taken its context away. It answers until the program knows it. */
 let gone: Painter | undefined;
 let away = 0;
+let asBytes = false;
+/** Memory of pictures that the page has shown. */
+const spares: ArrayBuffer[] = [];
 /** The first blocks of frames that wait until the page has seen a picture. */
 const waiting: number[] = [];
 
@@ -39,6 +42,18 @@ function work(): void {
   }
 }
 
+/** Gives the last frame to the page. */
+function show(own: Painter): void {
+  const bytes = asBytes ? own.read(spares.pop()) : undefined;
+  away++;
+  if (bytes) {
+    tell({ type: "bytes", ...bytes }, [bytes.pixels]);
+    return;
+  }
+  const picture = own.take();
+  tell({ type: "picture", picture }, [picture]);
+}
+
 function draw(own: Painter, block: number): void {
   try {
     const end = own.draw(block);
@@ -51,9 +66,7 @@ function draw(own: Painter, block: number): void {
       tell({ type: "ended" });
       return;
     }
-    const picture = own.take();
-    away++;
-    tell({ type: "picture", picture }, [picture]);
+    show(own);
   } catch (error) {
     if (own.isLost) {
       lose(own);
@@ -72,6 +85,7 @@ self.onmessage = ({ data }: MessageEvent<ToPainter>) => {
         tell({ type: "missing" });
         return;
       }
+      asBytes = data.asBytes;
       painter = new Painter(data.memory, () => {
         if (painter) lose(painter);
       });
@@ -86,8 +100,12 @@ self.onmessage = ({ data }: MessageEvent<ToPainter>) => {
         work();
       };
       return;
+    case "bytes":
+      asBytes = true;
+      return;
     case "seen":
       away--;
+      if (data.spare) spares.push(data.spare);
       work();
   }
 };

@@ -91,6 +91,7 @@ try {
           machine.stop();
         },
         seen() {},
+        redraw() {},
       });
       const end = await machine.ended;
       surfaces.stop();

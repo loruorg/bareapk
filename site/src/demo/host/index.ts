@@ -12,8 +12,7 @@ import { broken, Hired } from "./hired.ts";
 import { listen } from "./input.ts";
 import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine.ts";
 import type { Size } from "./place.ts";
-import type { FromScreen, ToScreen } from "./screen-worker.ts";
-import { whenSeen } from "./seen.ts";
+import { type Screen, screenOf } from "./screens.ts";
 import type { FromThread, Kit } from "./shared.ts";
 import { Sound } from "./sound.ts";
 
@@ -35,81 +34,6 @@ type FromSession =
   | { type: "refused"; failure: Failure }
   | { type: "answer"; id: number; body: { Ok: Record<string, unknown> } | { Err: Failure } }
   | { type: "happened"; event: { event: string } & Record<string, unknown> };
-
-/** What a screen tells of itself. Its pictures go to the canvas. */
-type Told = Exclude<FromScreen, { type: "picture" }>;
-
-/** Shows the pictures of one canvas element. A canvas keeps its first way to draw for ever, so this stays with it. */
-class Screen {
-  static readonly #all = new WeakMap<HTMLCanvasElement, Screen>();
-  readonly #worker = new Hired<ToScreen, FromScreen>(
-    () => new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" }),
-  );
-
-  static of(canvas: HTMLCanvasElement): Screen {
-    let screen = Screen.#all.get(canvas);
-    if (!screen) {
-      screen = new Screen(canvas);
-      Screen.#all.set(canvas, screen);
-    }
-    return screen;
-  }
-
-  /**
-   * For Safari 27, which can wait 15 seconds for an answer about a canvas that a worker draws on. After that it takes the
-   * graphics card from the whole page.
-   */
-  readonly #show: ImageBitmapRenderingContext | undefined;
-
-  private constructor(canvas: HTMLCanvasElement) {
-    this.#show = (isWebKit() && canvas.getContext("bitmaprenderer")) || undefined;
-    if (this.#show) {
-      this.#worker.send({ type: "canvas" });
-    } else {
-      const own = canvas.transferControlToOffscreen();
-      this.#worker.send({ type: "canvas", canvas: own }, [own]);
-    }
-  }
-
-  watch(kit: Kit, hear: (message: Told) => void): void {
-    this.#listen(hear);
-    this.#worker.send({ type: "watch", kit });
-  }
-
-  #listen(hear: (message: Told) => void): void {
-    this.#worker.listen({
-      hear: (message) => {
-        if (message.type !== "picture") {
-          hear(message);
-          return;
-        }
-        this.#put(message.picture);
-        whenSeen(() => this.#worker.send({ type: "seen" }));
-      },
-      fail: (text) => hear({ type: "failed", text }),
-    });
-  }
-
-  /** The canvas has the shape of its picture, and its style says where that is. */
-  #put(picture: ImageBitmap): void {
-    const canvas = this.#show?.canvas;
-    if (!(canvas instanceof HTMLCanvasElement)) return;
-    if (canvas.width !== picture.width || canvas.height !== picture.height) {
-      canvas.width = picture.width;
-      canvas.height = picture.height;
-    }
-    this.#show?.transferFromImageBitmap(picture);
-  }
-
-  look(looks: boolean): void {
-    this.#worker.send({ type: "looks", looks });
-  }
-
-  leave(): void {
-    this.#listen(() => {});
-    this.#worker.send({ type: "leave" });
-  }
-}
 
 /** Shapes of the pointer that have another name in the browser. */
 const cursors: Readonly<Record<string, string>> = {
@@ -254,10 +178,14 @@ class Running implements Session {
       },
     );
     const memory = this.#machine.kit.memory;
-    this.#gl = openGl(under, memory, { fail: (why) => this.#failGl(why), seen: () => this.#checkFirst() });
+    this.#gl = openGl(under, memory, {
+      fail: (why) => this.#failGl(why),
+      seen: () => this.#checkFirst(),
+      redraw: () => void this.ask({ request: "redraw" }),
+    });
     // An app can turn the device, and then its picture has another shape than the canvas.
     canvas.style.objectFit = "contain";
-    this.#screen = Screen.of(canvas);
+    this.#screen = screenOf(canvas);
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
       if (message.type === "failed") {

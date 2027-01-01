@@ -31,10 +31,12 @@ export type GlMessage =
 
 /** From the page to the worker of a context. */
 export type ToPainter =
-  | { type: "start"; memory: WebAssembly.Memory }
+  | { type: "start"; memory: WebAssembly.Memory; asBytes: boolean }
   | { type: "port"; port: MessagePort }
-  /** One picture is in the page now. */
-  | { type: "seen" };
+  /** One picture is in the page now. The memory of an older one comes back. */
+  | { type: "seen"; spare?: ArrayBuffer }
+  /** The pictures arrive empty, so they have to come as bytes. */
+  | { type: "bytes" };
 
 /** Why nothing more comes from a context. */
 export type Failed =
@@ -44,9 +46,18 @@ export type Failed =
   | { type: "unseen" }
   | { type: "failed"; text: string };
 
+/** A picture with four bytes for each pixel and its lowest row first. */
+export interface Bytes {
+  readonly pixels: ArrayBuffer;
+  readonly width: number;
+  readonly height: number;
+}
+
 /** From the worker of a context to the page. */
 export type FromPainter =
-  | { type: "picture"; picture: ImageBitmap }
+  /** Safari can lose it on the way. */
+  | { type: "picture"; picture: ImageBitmap | null }
+  | ({ type: "bytes" } & Bytes)
   | { type: "ended" }
   /** The browser has taken the context away. */
   | { type: "lost" }

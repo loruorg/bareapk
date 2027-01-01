@@ -2,7 +2,7 @@
 
 import { Call } from "./call.ts";
 import { type Handler, handlers } from "./functions.ts";
-import { CLOSED, done, head } from "./shared.ts";
+import { type Bytes, CLOSED, done, head } from "./shared.ts";
 import { State } from "./state.ts";
 
 /** The browser has no WebGL 2 for this worker. */
@@ -53,6 +53,25 @@ export class Painter {
   /** Takes the picture of the last frame out of the canvas. */
   take(): ImageBitmap {
     return this.#canvas.transferToImageBitmap();
+  }
+
+  /** Reads the last frame, into the memory of an older one if that fits. The app finds its settings as they were. */
+  read(spare: ArrayBuffer | undefined): Bytes | undefined {
+    const gl = this.#state?.gl;
+    if (!gl) return undefined;
+    const { width, height } = this.#canvas;
+    const size = 4 * width * height;
+    const pixels = spare?.byteLength === size ? spare : new ArrayBuffer(size);
+    const [frame, buffer] = [gl.READ_FRAMEBUFFER_BINDING, gl.PIXEL_PACK_BUFFER_BINDING].map((n) => gl.getParameter(n));
+    const rules = [gl.PACK_ROW_LENGTH, gl.PACK_SKIP_PIXELS, gl.PACK_SKIP_ROWS].map((n) => [n, gl.getParameter(n)]);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    for (const [name] of rules) gl.pixelStorei(name, 0);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(pixels));
+    for (const [name, value] of rules) gl.pixelStorei(name, value);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame);
+    return { pixels, width, height };
   }
 
   /** Runs a block and those behind it, up to the end of the frame. */

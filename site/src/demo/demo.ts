@@ -248,7 +248,8 @@ export function mountDemo(
   const bringIntoView = () => {
     const box = element.querySelector(".slot")?.getBoundingClientRect();
     if (!box || (box.top >= 0 && box.bottom <= innerHeight + box.height * 0.05)) return;
-    const above = root.getBoundingClientRect().top;
+    // The words are above the phone or beside it.
+    const above = Math.min(root.getBoundingClientRect().top, box.top);
     const both = box.bottom - above + 24 <= innerHeight;
     const top = both ? above - 12 : box.top - Math.max(12, (innerHeight - box.height) / 2);
     scrollTo({ top: scrollY + top, behavior: still.matches ? "auto" : "smooth" });
