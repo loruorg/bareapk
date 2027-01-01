@@ -14,7 +14,8 @@ env:
   # One build folder for three sources: without debug data it stays small.
   CARGO_PROFILE_QUICK_DEBUG: 0
   PYTHONUTF8: 1
-  COMMIT: 7e6db29f
+  OLD: 7e6db29f
+  NEW: 77fa0e49
 
 jobs:
   fixtures:
@@ -57,18 +58,24 @@ jobs:
         run: |
           mkdir -p "$TRY/programs"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           export CARGO_TARGET_DIR="$PWD/target"
-          git worktree add --detach "$TRY/source" "$COMMIT"
-          python .github/mem-try/trace.py "$TRY/source"
-          (cd "$TRY/source" && cargo build --profile quick -p bareapk)
-          cp "target/quick/bareapk$exe" "$TRY/programs/heap$exe"
+          for name in old new; do
+            commit=$OLD; [ $name = new ] && commit=$NEW
+            git worktree add --detach "$TRY/$name" "$commit"
+            python .github/mem-try/trace.py "$TRY/$name"
+            # Both use one build folder, and it must not take the program of the other for its own.
+            find "$TRY/$name" -name '*.rs' -exec touch {} +
+            (cd "$TRY/$name" && cargo build --profile quick -p bareapk)
+            cp "target/quick/bareapk$exe" "$TRY/programs/$name$exe"
+          done
+          ! cmp -s "$TRY/programs/old$exe" "$TRY/programs/new$exe"
       - uses: actions/upload-artifact@v7
         with: { name: "programs-${{ matrix.name }}", path: try/programs, if-no-files-found: error }
       - name: Platform files
         timeout-minutes: 25
         run: |
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
-          "$TRY/programs/heap$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
-          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/heap$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
+          "$TRY/programs/new$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
+          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/new$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
       - name: The busy app, calm and under load
         if: always()
         timeout-minutes: 15
@@ -76,7 +83,7 @@ jobs:
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           python -m pip install --quiet psutil
           python .github/mem-try/steady.py "target/fixtures/apps/${{ matrix.apk }}" "$BAREAPK_IMAGE" 45 "$TRY/steady" \
-            "one=$TRY/programs/heap$exe" "two=$TRY/programs/heap$exe" 2>&1 | tee "$TRY/steady.txt"
+            "old=$TRY/programs/old$exe" "new=$TRY/programs/new$exe" 2>&1 | tee "$TRY/steady.txt"
           { echo '```'; cat "$TRY/steady.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()

@@ -128,7 +128,7 @@ if goes_on:
 open(r,'w').write(s)
 
 # Where the time of a stop goes. Nothing is written to a file before the app goes on: the parts are kept in memory until then.
-PARTS = ["stands", "roots", "code", "marked", "cleared", "all marked", "weak", "interned", "monitors", "heap lock", "blocks", "large"]
+PARTS = ["stands", "roots", "code", "first objects", "own share", "helpers out", "cleared", "all marked", "weak", "interned", "monitors", "heap lock", "blocks", "large"]
 r=sys.argv[1]+'/crates/bareapk-vm/src/mem/mod.rs'
 s=open(r).read()
 s+="""
@@ -151,7 +151,15 @@ pub(crate) fn parts() -> String {
         }
         before = before.max(at);
     }
+    if HELPED.swap(false, std::sync::atomic::Ordering::Relaxed) { out += " [with helpers]"; }
     out
+}
+static HELPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local!(static COLLECTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// For a measurement: the thread of the collector, and no helper, has come so far in the first marking of this stop.
+pub(crate) fn part_of_marking(i: usize) {
+    if i == 3 { COLLECTS.with(|c| c.set(PARTS[5].load(std::sync::atomic::Ordering::Relaxed) == 0)); }
+    if COLLECTS.with(|c| c.get()) { part(i); HELPED.fetch_or(i == 4, std::sync::atomic::Ordering::Relaxed); }
 }
 """ % (len(PARTS), len(PARTS), len(PARTS), str(PARTS).replace("'", '"'))
 open(r,'w').write(s)
@@ -167,21 +175,31 @@ patch('collect.rs', [
     after("        env.set_saved_sp(sp);\n", 0),
     after("        self.mark_roots(&mut m, first_class, env, others);\n", 1),
     after("            self.free_code(&seen);\n        }\n", 2),
-    ("        m.drain_parallel(workers);\n        m.clear_dead(&[flag::SOFT, flag::WEAK]);\n", "        m.drain_parallel(workers);\n        crate::mem::part(3);\n        m.clear_dead(&[flag::SOFT, flag::WEAK]);\n        crate::mem::part(4);\n"),
-    after("        m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);\n        m.drain();\n", 5),
-    after("        self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });\n", 6),
-    after("        self.interned.sweep(alive);\n", 7),
-    after("        self.monitors.sweep(alive, |r| env.lock_word(r));\n", 8),
+    ("        m.drain_parallel(workers);\n        m.clear_dead(&[flag::SOFT, flag::WEAK]);\n", "        m.drain_parallel(workers);\n        crate::mem::part(5);\n        m.clear_dead(&[flag::SOFT, flag::WEAK]);\n        crate::mem::part(6);\n"),
+    after("        m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);\n        m.drain();\n", 7),
+    after("        self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });\n", 8),
+    after("        self.interned.sweep(alive);\n", 9),
+    after("        self.monitors.sweep(alive, |r| env.lock_word(r));\n", 10),
     ("went on after {} us\", start.elapsed().as_micros() - stood));\n", "went on after {} us, parts:{}\", start.elapsed().as_micros() - stood, crate::mem::parts()));\n"),
 ])
 f=sys.argv[1]+'/crates/bareapk-vm/src/mem/heap/sweep.rs'
 s=open(f).read()
 line=next(l for l in s.splitlines(True) if 'trace(&format!("close full' in l)
-s=s.replace(line, "        crate::mem::part(9);\n")
+s=s.replace(line, "        crate::mem::part(11);\n")
 a="        let is_dead = |(at, _): &(&u32, &u32)| !marks.get(**at);\n"
 assert s.count(a)==1
-s=s.replace(a, "        crate::mem::part(10);\n"+a)
+s=s.replace(a, "        crate::mem::part(12);\n"+a)
 a="        let since = self.since.swap(0, Relaxed);\n"
 assert s.count(a)==1
-s=s.replace(a, "        crate::mem::part(11);\n"+a)
+s=s.replace(a, "        crate::mem::part(13);\n"+a)
 open(f,'w').write(s)
+
+# The marking itself: until the first objects are done alone, until the collector had no work left the last time, and until all helpers are out.
+import os
+folder=sys.argv[1]+'/crates/bareapk-vm/src/mem/'
+name='mark/helpers.rs' if os.path.exists(folder+'mark/helpers.rs') else 'mark.rs'
+patch(name, [
+    ("        if workers < 2 {\n            return self.drain();\n", "        crate::mem::part_of_marking(3);\n        if workers < 2 {\n            return self.drain();\n"),
+    ("            work.door.0.fetch_add(IDLE, SeqCst);\n", "            crate::mem::part_of_marking(4);\n            work.door.0.fetch_add(IDLE, SeqCst);\n") if 'helpers' in name else
+    ("            pool.idle.fetch_add(1, SeqCst);\n", "            crate::mem::part_of_marking(4);\n            pool.idle.fetch_add(1, SeqCst);\n"),
+])
