@@ -502,6 +502,8 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   the app sends the commands that copy them.
 - A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for
   tests. Without a card, and for 32-bit apps, engines read that there is none and go on with OpenGL ES.
+- A process that ends gives back what it had of the card, after its last thread and before its memory goes (`Vulkan::end`). The app
+  cannot do it any more, and the host and the other processes go on. A call that comes later ends at `gate`.
 - macOS has no Vulkan of its own. `bareapk setup` gets the official MoltenVK of Khronos, with a fixed version and checksum
   (`crates/bareapk/src/vulkan.rs`), and only an app that opens Vulkan loads it.
 

@@ -34,6 +34,19 @@ pub unsafe fn read<'a, T>(at: *const T, count: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(at, count as usize) }
 }
 
+/// Room for elements at an address. A list without elements can have any address.
+///
+/// # Safety
+///
+/// `at` has room for `count` elements that nobody else uses for `'a`, and each content of it is one of `T`.
+pub unsafe fn room<'a, T>(at: *mut T, count: u32) -> &'a mut [T] {
+    if count == 0 || at.is_null() {
+        return &mut [];
+    }
+    // SAFETY: by the promise of the caller.
+    unsafe { std::slice::from_raw_parts_mut(at, count as usize) }
+}
+
 /// The structure of a kind in a chain, or null.
 ///
 /// # Safety

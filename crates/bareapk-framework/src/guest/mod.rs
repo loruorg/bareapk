@@ -59,6 +59,7 @@ pub(crate) fn end(vm: &Vm) {
     guest.layers.close();
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
+    vulkan::end(&guest.vulkan);
 }
 
 /// Natives of platform classes that only exist for guest code.
@@ -101,6 +102,7 @@ pub(crate) struct Guest {
     muxers: Objects<media::Writing>,
     sources: Objects<media::Custom>,
     sensors: sensors::Tables,
+    vulkan: vulkan::Known,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -192,6 +194,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         muxers: Objects::default(),
         sources: Objects::default(),
         sensors: sensors::Tables::default(),
+        vulkan: vulkan::Known::default(),
     })
 }
 

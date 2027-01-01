@@ -5,6 +5,8 @@ use std::ffi::CString;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use bareapk_mem::exit;
@@ -12,11 +14,13 @@ use parking_lot::Mutex;
 
 use crate::call::{Arguments, call, floats_of};
 use crate::device::{self, Device, Queue};
+use crate::gate::Gate;
 use crate::host::Host;
+use crate::objects::{self, Ending, Objects};
 use crate::packed::{self, Around, Packed};
 use crate::surface::{self, Surface};
 use crate::swapchain::{self, Swapchain};
-use crate::{Connections, instance, named};
+use crate::{Connections, instance, lists, named};
 
 /// A function of this crate. The result is a number or a `VkResult`.
 type Own = unsafe fn(&Vulkan, &Arguments) -> u64;
@@ -39,7 +43,21 @@ enum Kind {
         version: Option<(usize, usize)>,
         /// Runs in its place.
         around: Option<Around>,
+        life: Life,
     },
+}
+
+/// What a function does with the objects of a device.
+#[derive(Clone, Copy)]
+enum Life {
+    None,
+    /// It makes objects that `ending` ends. Their number is in the argument `count`, and without that it makes one.
+    Makes {
+        ending: Ending,
+        to: usize,
+        count: Option<usize>,
+    },
+    Ends(Ending),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +74,12 @@ impl Function {
             Kind::Own(_) => 0,
             Kind::Host { floats, .. } => floats,
         }
+    }
+
+    /// A function that does nothing.
+    #[cfg(test)]
+    pub(crate) fn none() -> Self {
+        Self(Kind::Own(|_, _| 0))
     }
 }
 
@@ -93,6 +117,7 @@ pub struct Vulkan {
     pub(crate) takes_software: bool,
     pub(crate) app: Connections,
     pub(crate) packed: Packed,
+    pub(crate) objects: Objects,
     /// Numbers that the app has put on surfaces and swapchains, by the slot and the object.
     pub(crate) data: Mutex<HashMap<(vk::PrivateDataSlot, u64), u64>>,
     /// What apps have missed, each once.
@@ -104,6 +129,8 @@ pub struct Vulkan {
     pub(crate) surfaces: Mutex<HashMap<u64, Arc<Surface>>>,
     pub(crate) swapchains: Mutex<HashMap<u64, Arc<Swapchain>>>,
     next: AtomicU64,
+    /// Every call of the app goes through it, until the app ends.
+    gate: Gate,
 }
 
 impl Vulkan {
@@ -115,6 +142,7 @@ impl Vulkan {
             takes_software,
             app,
             packed: Packed::default(),
+            objects: Objects::default(),
             data: Mutex::default(),
             said: Mutex::default(),
             instances: Mutex::default(),
@@ -123,7 +151,46 @@ impl Vulkan {
             surfaces: Mutex::default(),
             swapchains: Mutex::default(),
             next: AtomicU64::new(1),
+            gate: Gate::default(),
         })
+    }
+
+    /// Gives back all that the app has left open, when its process ends. After this, no call of the app gets to the computer. False
+    /// when a thread of the app or the card does not come to an end within `limit`. What that one uses stays open.
+    pub fn end(self: &Arc<Self>, limit: Duration) -> bool {
+        let start = Instant::now();
+        self.gate.close();
+        // A thread can wait here for its next picture.
+        self.swapchains.lock().values().for_each(|s| s.lose());
+        if !self.gate.wait(limit) {
+            return false;
+        }
+        if self.instances.lock().is_empty() {
+            return true;
+        }
+        // A card that hangs keeps this thread, and not the one that ends the process.
+        let (own, (tell, told)) = (self.clone(), channel());
+        let work = move || {
+            own.give_back();
+            let _ = tell.send(());
+        };
+        let thread = std::thread::Builder::new().name("vulkan end".into()).spawn(work);
+        thread.is_ok() && told.recv_timeout(limit.saturating_sub(start.elapsed())).is_ok()
+    }
+
+    fn give_back(&self) {
+        let _open = exit::enter();
+        let devices: Vec<_> = self.devices.lock().keys().copied().collect();
+        for device in devices {
+            // SAFETY: no call of the app is under way, and none comes after this.
+            unsafe { device::end(self, device) };
+        }
+        self.surfaces.lock().clear();
+        let instances = std::mem::take(&mut *self.instances.lock());
+        for instance in instances {
+            // SAFETY: as above, and its devices are gone.
+            unsafe { instance::of(self, instance).destroy_instance(None) };
+        }
     }
 
     /// A number for a surface or a swapchain.
@@ -139,6 +206,7 @@ impl Vulkan {
         if instance::is_hidden(name) {
             return None;
         }
+        let _inside = self.gate.enter()?;
         let _open = exit::enter();
         let instance = self.instances.lock().last().copied();
         let address = match instance {
@@ -152,7 +220,22 @@ impl Vulkan {
         };
         let (floats, allocator, version) = (floats_of(name), allocator_of(name), instance::version_in(name));
         let around = packed::around(name).or_else(|| named::around(name));
-        Some(Function(Kind::Host { address, floats, allocator, queues, version, around }))
+        let host = |life| Function(Kind::Host { address, floats, allocator, queues, version, around, life });
+        if objects::is_ending(name) {
+            self.objects.add_ending(name, host(Life::None));
+            return Some(host(self.objects.ending(name).map_or(Life::None, Life::Ends)));
+        }
+        let made = allocator.zip(objects::ending_of(name));
+        Some(host(
+            made.and_then(|(allocator, ending)| self.life(name, allocator, &ending)).unwrap_or(Life::None),
+        ))
+    }
+
+    /// What a function that makes objects needs, so that they can end without the app.
+    fn life(&self, name: &str, allocator: usize, ending: &str) -> Option<Life> {
+        self.find(ending)?;
+        let count = objects::makes_list(name).then(|| allocator - 2);
+        Some(Life::Makes { ending: self.objects.ending(ending)?, to: allocator + 1, count })
     }
 
     /// Calls a function with the arguments of the app.
@@ -162,25 +245,69 @@ impl Vulkan {
     /// The arguments are those of an app that follows the rules of Vulkan. A wrong address or handle has the same effect as in a
     /// driver.
     pub unsafe fn call(&self, function: &Function, a: &Arguments) -> u64 {
+        // The threads of an app that ends can come here until their last moment.
+        let Some(_inside) = self.gate.enter() else { return instance::result(vk::Result::ERROR_DEVICE_LOST) };
+        // SAFETY: by the promise of the caller.
+        unsafe { self.pass(function, a) }
+    }
+
+    /// The same for this crate itself, also after the end of the app.
+    ///
+    /// # Safety
+    ///
+    /// As for [`call`](Self::call).
+    pub(crate) unsafe fn pass(&self, function: &Function, a: &Arguments) -> u64 {
         let _open = exit::enter();
         match function.0 {
             // SAFETY: by the promise of the caller.
             Kind::Own(f) => unsafe { f(self, a) },
-            Kind::Host { address, floats, allocator, queues, version, around } => {
+            Kind::Host { address, floats, allocator, queues, version, around, life } => {
                 let mut a = *a;
                 if let Some(place) = allocator {
                     a.numbers[place] = 0;
                 }
+                // SAFETY: by the promise of the caller.
+                unsafe { self.before(life, &a) };
                 let next = Next { vulkan: self, address, floats, queues, version };
                 // SAFETY: as above.
                 unsafe {
-                    match around {
+                    let result = match around {
                         Some(around) => around(self, &a, &next),
                         None => next.call(&a),
-                    }
+                    };
+                    self.after(life, &a, result);
+                    result
                 }
             }
         }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`call`](Self::call).
+    unsafe fn before(&self, life: Life, a: &Arguments) {
+        match life {
+            // Not after the call, because then another thread can have the same number for a new object.
+            Life::Ends(ending) => self.objects.ended(a.wide(0), ending, a.wide(1)),
+            // Those that the driver cannot make stay empty.
+            // SAFETY: the app gives room for so many handles.
+            Life::Makes { to, count: Some(count), .. } => unsafe {
+                lists::room(a.address::<u64>(to), a.number(count)).fill(0);
+            },
+            _ => {}
+        }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`call`](Self::call), which has given `result`.
+    unsafe fn after(&self, life: Life, a: &Arguments, result: u64) {
+        let Life::Makes { ending, to, count } = life else { return };
+        // One object is there only without an error. A list can have some of its objects.
+        let count = count.map_or(u32::from(result as i32 == 0), |count| a.number(count));
+        // SAFETY: the driver has written these handles, or they are empty.
+        let all = unsafe { lists::read(a.address::<u64>(to).cast_const(), count) };
+        all.iter().for_each(|object| self.objects.made(a.wide(0), ending, *object));
     }
 
     /// Tells by its name what an app needs and this crate does not have.
@@ -248,11 +375,11 @@ fn own(name: &str) -> Option<Own> {
 /// The place of `pAllocator` in the arguments of a function.
 fn allocator_of(name: &str) -> Option<usize> {
     match name {
-        "vkCreateGraphicsPipelines" | "vkCreateComputePipelines" => Some(4),
-        "vkCreateRayTracingPipelinesKHR" | "vkCreateRayTracingPipelinesNV" => {
-            Some(if name.ends_with("KHR") { 5 } else { 4 })
-        }
+        // These have one more argument before the number of their pipelines.
+        "vkCreateRayTracingPipelinesKHR" | "vkCreateDataGraphPipelinesARM" => Some(5),
+        "vkCreateShadersEXT" => Some(3),
         "vkCreateDeferredOperationKHR" => Some(1),
+        _ if objects::makes_list(name) => Some(4),
         "vkAllocateMemory" | "vkFreeMemory" => Some(2),
         _ if name.starts_with("vkCreate") || name.starts_with("vkDestroy") => Some(2),
         _ => None,
@@ -268,6 +395,10 @@ mod tests {
         let places = [
             ("vkCreateBuffer", Some(2)),
             ("vkCreateGraphicsPipelines", Some(4)),
+            ("vkCreateComputePipelines", Some(4)),
+            ("vkCreateRayTracingPipelinesNV", Some(4)),
+            ("vkCreateRayTracingPipelinesKHR", Some(5)),
+            ("vkCreateShadersEXT", Some(3)),
             ("vkDestroyPipeline", Some(2)),
             ("vkFreeMemory", Some(2)),
             ("vkAllocateCommandBuffers", None),

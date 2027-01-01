@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use bareapk_apk::manifest::Manifest;
 use bareapk_apk::native;
@@ -41,13 +42,18 @@ const GLOBAL: [&str; 7] = [
 /// No library of the platform has more functions of Vulkan.
 const MOST_NAMES: usize = 1 << 10;
 
-/// What the app has of Vulkan.
-struct State {
+/// How long the end of a process waits for the last work of the card.
+const FAREWELL: Duration = Duration::from_secs(2);
+
+/// What the app has of Vulkan. Its first call makes it.
+pub(super) type Known = OnceLock<Arc<State>>;
+
+pub(super) struct State {
     session: Weak<Session>,
     /// Why there is no Vulkan, or no card.
     reason: NoVulkan,
     /// None without a Vulkan on the computer.
-    vulkan: Option<Vulkan>,
+    vulkan: Option<Arc<Vulkan>>,
     /// Functions that the library exports, by their place in it, as far as somebody has called them.
     exported: Box<[OnceLock<Function>]>,
     /// Addresses for guest code, by the names that it has asked for.
@@ -186,7 +192,7 @@ impl State {
                 missing: Box::new(missing),
                 no_card: Box::new(move || note(&asker, NoVulkan::NoDriver)),
             };
-            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app)
+            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app).map(Arc::new)
         });
         let exported = (0..MOST_NAMES).map(|_| OnceLock::new()).collect();
         Self { session: own, reason, vulkan, exported, addresses: Mutex::default() }
@@ -205,6 +211,17 @@ impl State {
 fn note(session: &Weak<Session>, reason: NoVulkan) {
     if let Some(session) = session.upgrade() {
         drawing::note_vulkan(&session, reason);
+    }
+}
+
+/// The process has ended, and the app cannot give back what it has of the card. Its driver must not go on for it, because the
+/// memory of the process goes next.
+pub(super) fn end(known: &Known) {
+    let Some(state) = known.get() else { return };
+    if state.vulkan.as_ref().is_some_and(|v| !v.end(FAREWELL))
+        && let Some(session) = state.session.upgrade()
+    {
+        session.log_error("BareAPK", "the graphics card still works for a process of the app that has ended");
     }
 }
 
@@ -239,7 +256,7 @@ fn address(state: &Arc<State>, t: &Thread) -> u64 {
     let made = match found {
         Some(function) if !is_address => t.process().add_function(Box::new(move |t| {
             let state = own.upgrade();
-            match state.as_ref().and_then(|s| s.vulkan.as_ref()) {
+            match state.as_ref().and_then(|s| s.vulkan.as_deref()) {
                 Some(vulkan) => call(vulkan, &function, t),
                 None => t.give(0),
             }
@@ -291,11 +308,10 @@ fn run(state: &Arc<State>, place: usize, name: &str, t: &mut Thread) -> bool {
 /// The library, whose code is made at the first call.
 pub(super) fn library(vm: &Arc<Vm>, guest: &Arc<Guest>) -> HostLibrary {
     let (runtime, guest) = (Arc::downgrade(vm), Arc::downgrade(guest));
-    let state: OnceLock<Arc<State>> = OnceLock::new();
     let library = HostLibrary::new(LIBRARY).names(GLOBAL.map(str::to_owned));
     library.rest(move |t, place, name| -> Result<bool, Exit> {
-        let Some(vm) = runtime.upgrade() else { return Ok(false) };
-        let state = state.get_or_init(|| Arc::new(State::new(&vm, &guest, t.abi().is_wide())));
+        let (Some(vm), Some(tables)) = (runtime.upgrade(), guest.upgrade()) else { return Ok(false) };
+        let state = tables.vulkan.get_or_init(|| Arc::new(State::new(&vm, &guest, t.abi().is_wide())));
         Ok(run(state, place, name, t))
     })
 }
