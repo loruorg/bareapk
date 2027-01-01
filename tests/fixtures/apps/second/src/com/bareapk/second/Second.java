@@ -25,6 +25,8 @@ public final class Second extends Activity {
     private static final int RED = 0xffcc3300;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private static String added;
+    private static boolean isLit;
     private DisplayManager displays;
     private VirtualDisplay display;
     private View view;
@@ -89,10 +91,19 @@ public final class Second extends Activity {
         Log.i("Second", text);
     }
 
+    /** Both pieces of news come from the system by a way of their own, so no one is always the first. */
+    private static void sayBegun() {
+        if (added != null && isLit) {
+            say(added);
+            say("lit");
+        }
+    }
+
     private final class Changes implements DisplayManager.DisplayListener {
         @Override
         public void onDisplayAdded(int id) {
-            say("added " + (id == display.getDisplay().getDisplayId()));
+            added = "added " + (id == display.getDisplay().getDisplayId());
+            sayBegun();
         }
 
         @Override
@@ -112,7 +123,8 @@ public final class Second extends Activity {
 
         @Override
         public void onResumed() {
-            say("lit");
+            isLit = true;
+            sayBegun();
         }
     }
 }

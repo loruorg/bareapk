@@ -848,7 +848,9 @@ impl Stack {
         let hidden = !self.records.lock().list.iter().any(shows);
         if hidden && self.unseen.load(Ordering::Relaxed) {
             // Nobody sees the app now, so it gives up what it only needs for drawing.
-            env.call::<()>(self.thread(env), "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,))?;
+            let trim = |thread| env.call::<()>(thread, "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,));
+            trim(self.thread(env))?;
+            self.tell_other_threads(env, trim)?;
         }
         Ok(())
     }

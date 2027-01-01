@@ -125,6 +125,11 @@ impl Code {
         is_gone
     }
 
+    /// The names of the threads that run it, or can.
+    pub fn threads(&self) -> Vec<String> {
+        self.0.get().map(|jni| jni.threads()).unwrap_or_default()
+    }
+
     /// The calling thread runs none of it any more.
     pub fn leave_thread(&self) {
         if let Some(jni) = self.0.get() {

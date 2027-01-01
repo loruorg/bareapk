@@ -221,6 +221,8 @@ pub(crate) struct Process {
     has_crashed: OnceLock<bool>,
     /// A thread takes it away.
     ends: AtomicBool,
+    /// It can have files and ports open, which the next process with its name needs.
+    has_files: AtomicBool,
     way: Mutex<Way>,
 }
 
@@ -309,6 +311,7 @@ impl Processes {
             end: Mutex::default(),
             has_crashed: OnceLock::new(),
             ends: AtomicBool::new(false),
+            has_files: AtomicBool::new(true),
             way: Mutex::default(),
         });
         others.push(new.clone());
@@ -506,14 +509,16 @@ impl Processes {
         !self.others.lock().is_empty()
     }
 
-    /// Those that run, the first one before the others. It can wait for one that is being paused.
-    pub fn known(&self) -> Vec<Known> {
+    /// Those of a package that run, the first one before the others. An app sees no others. It can wait for one that is being paused.
+    pub fn known(&self, package: &str) -> Vec<Known> {
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
-        let first = first.filter(|_| !self.only_serves()).map(|(session, vm)| Known {
-            name: session.process.clone(),
-            pid: session.os.getpid(),
-            importance: activity::importance(&session, &vm),
-        });
+        let is_its = |first: &Session| !first.is_stopped && first.first_package().package() == package;
+        let first =
+            first.filter(|(first, _)| !self.only_serves() && is_its(first)).map(|(session, vm)| Known {
+                name: session.process.clone(),
+                pid: session.os.getpid(),
+                importance: activity::importance(&session, &vm),
+            });
         let others = self.others.lock().clone();
         let know = |process: &Arc<Process>| {
             let running = process.running.lock();
@@ -524,7 +529,8 @@ impl Processes {
                 importance: importance.unwrap_or(activity::IMPORTANCE_SERVICE),
             })
         };
-        first.into_iter().chain(others.iter().filter_map(know)).collect()
+        let is_its = |process: &&Arc<Process>| !process.is_of_home() && process.owner.package() == package;
+        first.into_iter().chain(others.iter().filter(is_its).filter_map(know)).collect()
     }
 
     fn tell_all(&self, news: &News) {
@@ -676,7 +682,7 @@ impl Process {
 
     /// If it can have files open.
     fn is_open(&self) -> bool {
-        self.end.lock().is_some()
+        self.has_files.load(Ordering::SeqCst) && self.end.lock().is_some()
     }
 
     fn is_known(self: &Arc<Self>, all: &Processes) -> bool {

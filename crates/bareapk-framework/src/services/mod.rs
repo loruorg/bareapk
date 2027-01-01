@@ -328,6 +328,16 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     Ok(object)
 }
 
+/// The same as an object that has the interface of the service. [`find`] gives a binder, and that of the first process has no such
+/// methods in another one.
+pub(crate) fn interface(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    let binder = find(env, name)?;
+    let is_far = OF_THE_FIRST.contains(&name) && session(env).other().is_some();
+    let Some(entry) = TABLE.iter().find(|e| is_far && e.name == name) else { return Ok(binder) };
+    let types = format!("(Landroid/os/IBinder;)L{};", entry.interface);
+    env.call_static(&unpacker(entry.interface), "asInterface", &types, (binder,))
+}
+
 /// Marks a service as being made. Others that need it wait until this is dropped.
 struct Turn(Arc<Running>, String);
 

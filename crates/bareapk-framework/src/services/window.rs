@@ -423,7 +423,9 @@ impl Windows {
         if visible {
             if first {
                 result |= FIRST_TIME | SURFACE_CHANGED;
-                env.blocking(|| env.vm().let_new_threads_run());
+                // Those of the process that asks.
+                let other = self.session.processes.runtime(binder::calling_pid(env));
+                env.blocking(|| other.as_ref().unwrap_or(env.vm()).let_new_threads_run());
             }
             surface::assign(env, control, &layer, "WindowManager.relayout")?;
         } else {

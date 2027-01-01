@@ -328,7 +328,7 @@ pub(crate) fn describe(env: &Env) -> Result<String, Thrown> {
     const LOSSES: [&str; 4] = ["none", "LOSS", "LOSS_TRANSIENT", "LOSS_TRANSIENT_CAN_DUCK"];
     let name =
         |names: &[&'static str], at: i32| names.get(at.unsigned_abs() as usize).copied().unwrap_or("unknown");
-    let service = super::find(env, "audio")?;
+    let service = super::interface(env, "audio")?;
     let (package, uid) = (crate::session::session(env).app.package().to_owned(), app_user(env));
     let mut out = String::from("Audio Focus stack entries (last is top of stack):\n");
     for f in &*env.vm().extension::<Holders>().0.lock() {

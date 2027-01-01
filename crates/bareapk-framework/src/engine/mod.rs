@@ -618,6 +618,11 @@ impl Engine for Runtime {
                     let text = format!("web pages have no network, because the change failed: {e}");
                     Failure::new(FailureKind::Internal, text)
                 })?;
+                for vm in self.session.processes.runtimes().iter().filter(|vm| !Arc::ptr_eq(vm, &self.vm)) {
+                    if let Some(main) = looper::main(vm) {
+                        main.post(move |env| network::tell_change(env, was_online));
+                    }
+                }
                 if let Err(e) = self.on_main(move |env| network::tell_change(env, was_online)) {
                     // The change stands all the same.
                     self.session

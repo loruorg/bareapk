@@ -81,10 +81,15 @@ pub(super) fn end(mut gone: Running) -> Option<i32> {
     looper::end(vm);
     // The threads for calls of other processes wait in the kernel, and can have run machine code.
     vm.os().stop_threads();
+    // The next process of the app can begin now. Only memory is left here.
+    vm.os().close_files();
+    if let Some(own) = session.other() {
+        own.has_files.store(false, Ordering::SeqCst);
+    }
     let is_gone = session.code.leave(vm, PATIENCE);
     if !is_gone {
-        let text = format!("a thread of {} does not leave its machine code", session.process);
-        session.log_error("ActivityManager", &text);
+        let (name, threads) = (&session.process, session.code.threads());
+        session.log_error("ActivityManager", &format!("threads of {name} do not leave: {threads:?}"));
     }
     crate::gl::end(vm, FAREWELL);
     let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));

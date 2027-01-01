@@ -91,6 +91,11 @@ fn run(image: &Path, apk: &Path, expected: &[&str], way: Way) -> Run {
     loop {
         while let Some(next) = expected.get(out.lines.len()) {
             if let Some(request) = next.strip_prefix("> ") {
+                let follows_a_line = out.lines.last().is_some_and(|last| !last.starts_with(['>', '<']));
+                if way == Way::Beside && follows_a_line {
+                    // A person is slower than the calls between the processes. With one process the main thread has done all.
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 let (line, json) =
                     match engine.handle(serde_json::from_str(&request.replace("{apps}", SHARED)).unwrap()) {
                         Ok((reply, payload)) => {
@@ -219,7 +224,10 @@ fn run_all(test: &str, way: Way) {
     let (mut failed, mut lives) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
-        let Ok(expected) = std::fs::read_to_string(folder.join("expected.txt")) else { continue };
+        // A few apps are about the first process itself, and say what is another way beside it.
+        let beside = folder.join("expected-beside.txt");
+        let file = if way == Way::Beside && beside.exists() { beside } else { folder.join("expected.txt") };
+        let Ok(expected) = std::fs::read_to_string(file) else { continue };
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
         if only.as_ref().is_some_and(|only| *only != name) {
             continue;

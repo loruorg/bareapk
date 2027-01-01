@@ -699,7 +699,7 @@ impl Broadcasts {
             put_int(env, intent, "wifi_state", 3)?;
             put_int(env, intent, "previous_wifi_state", 2)?;
         } else if is_ringer {
-            let audio = crate::services::find(env, "audio")?;
+            let audio = crate::services::interface(env, "audio")?;
             let mode = env.call(audio, "getRingerModeExternal", "()I", ())?;
             put_int(env, intent, "android.media.EXTRA_RINGER_MODE", mode)?;
         } else {

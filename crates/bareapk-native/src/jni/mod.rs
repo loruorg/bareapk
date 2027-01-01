@@ -372,6 +372,11 @@ impl Jni {
         self.died_of.get().or_else(|| self.process()?.died_of.get()).copied()
     }
 
+    /// The names of the threads that run machine code, or can.
+    pub fn threads(&self) -> Vec<String> {
+        self.process().map(|process| process.context_names()).unwrap_or_default()
+    }
+
     /// The calling thread goes on without machine code. Until it says so, [`end`](Self::end) waits for it.
     pub fn leave_thread(&self) {
         if let Some(process) = self.process() {

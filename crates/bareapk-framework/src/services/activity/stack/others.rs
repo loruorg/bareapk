@@ -182,14 +182,22 @@ impl Stack {
         self.settle(env)
     }
 
+    /// Calls `tell` with the `IApplicationThread` of each other process.
+    pub(super) fn tell_other_threads(
+        &self,
+        env: &Env,
+        tell: impl Fn(Ref) -> Result<(), Thrown>,
+    ) -> Result<(), Thrown> {
+        let all: Vec<Arc<Global>> = self.threads.0.lock().values().cloned().collect();
+        all.iter().try_for_each(|thread| Given::new(env, thread.get(env)).tell(env, &tell))
+    }
+
     /// Tells the other processes that the device has changed, before their activities hear it.
     pub(super) fn tell_others(&self, env: &Env, configuration: Ref) -> Result<(), Thrown> {
-        let all: Vec<Arc<Global>> = self.threads.0.lock().values().cloned().collect();
-        all.iter().try_for_each(|thread| {
+        self.tell_other_threads(env, |thread| {
             // The platform uses an item again after its transaction, so each process gets its own.
             let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", configuration);
-            Given::new(env, thread.get(env))
-                .tell(env, |thread| schedule(env, thread, Ref::NULL, &[item.object], None))
+            schedule(env, thread, Ref::NULL, &[item.object], None)
         })
     }
 

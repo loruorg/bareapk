@@ -437,8 +437,8 @@ impl Os {
         all.iter().for_each(|k| k.signal(SIGKILL));
     }
 
-    /// Closes all files and gives back the locks, as the end of each process does.
-    fn close_files(&self) {
+    /// Closes all files and gives back the locks, as the end of each process does. Threads that still end find no file any more.
+    pub fn close_files(&self) {
         self.fds.clear();
         if !self.has_next.load(Ordering::SeqCst) {
             self.unlock_process();

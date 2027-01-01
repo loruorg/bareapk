@@ -484,15 +484,14 @@ impl ActivityManager {
     }
 
     fn processes(&self, env: &Env) -> Result<Ref, Thrown> {
-        let packages = self.session.packages();
-        let names: Vec<&str> = packages.iter().map(|app| app.package()).collect();
-        java::list(env, env.blocking(|| self.session.processes.known()), |process| {
+        let package = self.session.first_package().package();
+        java::list(env, env.blocking(|| self.session.processes.known(package)), |process| {
             let out = env.new_object("android/app/ActivityManager$RunningAppProcessInfo", "()V", ())?;
             env.set_field(out, "pid", process.pid)?;
             env.set_field(out, "uid", app_user(env) as i32)?;
             env.set_field(out, "importance", process.importance)?;
             java::set_text(env, out, "processName", Some(&process.name))?;
-            env.set_field(out, "pkgList", env.new_string_array(&names)?)?;
+            env.set_field(out, "pkgList", env.new_string_array(&[package])?)?;
             Ok(out)
         })
     }
