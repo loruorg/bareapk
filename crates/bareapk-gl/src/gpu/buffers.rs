@@ -171,7 +171,7 @@ impl Gpu {
         });
         let mut contents = buffer.write();
         contents.take_dirty();
-        fill(&made, contents.bytes());
+        fill(self, &made, contents.bytes());
         let own = Own { buffer: made, number: next_number(), size, version: contents.version, used: batch };
         let place = Place { buffer: own.buffer.clone(), number: own.number, offset: 0 };
         (copies.own, copies.stream) = (Some(own), None);

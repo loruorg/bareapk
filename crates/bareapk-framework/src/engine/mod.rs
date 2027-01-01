@@ -37,13 +37,14 @@ use parking_lot::Mutex;
 use crate::compiler::Keeper;
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::motion::Tilt;
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
 use crate::session::Session;
-use crate::{Addresses, compiler, screen};
+use crate::{Addresses, compiler, screen, sensors};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -209,6 +210,11 @@ impl Runtime {
         let (tell, told) = sync_channel(1);
         main.post(move |env| activity::stack(env).close(env, tell));
         told.recv_timeout(FAREWELL).is_ok()
+    }
+
+    pub(super) fn tilt(&self, to: Tilt) {
+        self.session.device.motion.tilt(to, self.vm.os().monotonic_nanos());
+        sensors::moved(&self.vm);
     }
 
     pub(super) fn change_device(
@@ -537,6 +543,25 @@ impl Engine for Runtime {
             }
             Request::Rotate { orientation } => {
                 self.change_device(move |state| state.orientation = orientation)?
+            }
+            Request::Tilt { right, forward } => {
+                let is_angle = |v: f32| (-90.0..=90.0).contains(&v);
+                if !is_angle(right) || !is_angle(forward) {
+                    let text = "a tilt is between -90 and 90 degrees";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.tilt(Tilt { right, forward });
+                Reply::Done
+            }
+            Request::SetAcceleration { x, y, z } => {
+                let value = [x, y, z];
+                if !value.iter().all(|v| v.is_finite()) {
+                    let text = "an acceleration needs three numbers";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.session.device.motion.accelerate(value, self.vm.os().monotonic_nanos());
+                sensors::moved(&self.vm);
+                Reply::Done
             }
             Request::Resize { width, height, density } => {
                 if width == 0 || height == 0 || density == 0 {

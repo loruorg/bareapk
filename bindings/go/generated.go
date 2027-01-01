@@ -131,6 +131,14 @@ type SendIntentOptions struct {
 	MimeType string `json:"mime_type,omitempty"`
 }
 
+// TiltOptions are the optional arguments of [App.Tilt].
+type TiltOptions struct {
+	// Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side.
+	Forward *float64 `json:"forward,omitempty"`
+	// Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side.
+	Right *float64 `json:"right,omitempty"`
+}
+
 // SetNetworkOptions are the optional arguments of [App.SetNetwork].
 type SetNetworkOptions struct {
 	// False takes the device offline.
@@ -337,6 +345,18 @@ func (app *App) SendIntent(ctx context.Context, options *SendIntentOptions) erro
 func (app *App) Rotate(ctx context.Context, orientation string) error {
 	arguments := map[string]any{"orientation": orientation}
 	return app.act(ctx, "rotate", arguments, nil, nil)
+}
+
+// Tilt: Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat.
+func (app *App) Tilt(ctx context.Context, options *TiltOptions) error {
+	arguments := map[string]any{}
+	return app.act(ctx, "tilt", arguments, options, nil)
+}
+
+// SetAcceleration: Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81.
+func (app *App) SetAcceleration(ctx context.Context, x float64, y float64, z float64) error {
+	arguments := map[string]any{"x": x, "y": y, "z": z}
+	return app.act(ctx, "set_acceleration", arguments, nil, nil)
 }
 
 // Resize: Changes size and density of the screen.

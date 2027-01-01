@@ -220,6 +220,23 @@ pub enum Request {
         /// The new way.
         orientation: Orientation,
     },
+    /// Tilts the device away from its position on a table, for games that are steered this way. It stays like this until the next
+    /// order.
+    Tilt {
+        /// How far the right side of the screen goes down, in degrees. Negative for the left side.
+        right: f32,
+        /// How far the upper side of the screen goes down, in degrees. Negative for the lower side.
+        forward: f32,
+    },
+    /// Sets what the accelerometer says, in meters per second squared and in the directions of the device.
+    SetAcceleration {
+        /// To the right side.
+        x: f32,
+        /// To the upper side.
+        y: f32,
+        /// Out of the screen.
+        z: f32,
+    },
     /// Changes the screen.
     Resize {
         /// Width in pixels.

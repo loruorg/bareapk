@@ -292,7 +292,14 @@ fn read_class_word(env: &Env) -> Result<(), Thrown> {
     let found: Ref = env.call(field, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", (object,))?;
     assert_eq!(found, class);
     let word = env.find_field(above, "shadow$_klass_", "Ljava/lang/Class;", false).unwrap();
-    assert_eq!(env.read_field(object, word), u64::from(class.offset()));
+    let array = env.new_array_from(&[1, 2, 3])?;
+    for one in [object, array, class] {
+        assert_eq!(env.read_field(one, word), u64::from(env.class_of(one).object().offset()));
+    }
+    let lengths = env.find_field(env.class_of(object), "count", "I", false).unwrap();
+    assert_eq!(env.read_field(object, lengths) >> 1, 4);
+    let access = env.find_field(env.class_of(class), "accessFlags", "I", false).unwrap();
+    assert_eq!(env.read_field(class, access) & 0x11, 0x11, "public and final");
     Ok(())
 }
 

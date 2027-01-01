@@ -63,6 +63,8 @@ the app then get black as on a phone, while the window and `screenshot` show it 
 | `open_url` | `url` |
 | `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
 | `rotate`, `resize`, `set_theme`, `set_locale` | `orientation`, or `width`, `height`, `density`, or `dark`, or `locale` |
+| `tilt` | `right`, `forward`: how many degrees the right side and the upper side of the screen go down. Without numbers the device lies flat |
+| `set_acceleration` | `x`, `y`, `z` in meters per second squared, in the directions of the device |
 | `set_network` | `online`, `proxy` |
 | `set_location`, `set_battery` | `latitude`, `longitude`, `altitude`, or `percent`, `charging` |
 | `set_permission` | `permission`, `granted` |

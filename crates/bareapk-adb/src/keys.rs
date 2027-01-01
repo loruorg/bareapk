@@ -7,6 +7,8 @@ use base64::prelude::BASE64_STANDARD;
 use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 use sha1::Sha1;
 
+use crate::console::Secret;
+
 /// Bytes of the number that every key of `adb` has: 2048 bits.
 const SIZE: usize = 256;
 
@@ -15,27 +17,37 @@ const SIZE: usize = 256;
 pub struct Keys {
     files: Vec<PathBuf>,
     is_open: bool,
+    /// For the console of an emulator, which has no keys.
+    pub(crate) console: Secret,
 }
 
 impl Keys {
-    /// The keys of the current user, which `adb` keeps in `~/.android`.
+    /// The keys of the current user, which `adb` keeps in `~/.android`, and the user's secret for consoles of emulators.
     pub fn of_user() -> Keys {
         let home = directories::BaseDirs::new().map(|folders| folders.home_dir().join(".android"));
         Keys {
             files: home.into_iter().flat_map(|h| [h.join("adbkey.pub"), h.join("adb_keys")]).collect(),
             is_open: false,
+            console: Secret::of_user(),
         }
     }
 
     /// Everybody who reaches the port. Only for tests and closed networks.
     pub fn everybody() -> Keys {
-        Keys { files: Vec::new(), is_open: true }
+        Keys { files: Vec::new(), is_open: true, console: Secret::Open }
     }
 
     /// Trusts the keys in one more file. Each line is a key as in `adbkey.pub`.
     #[must_use]
     pub fn with_file(mut self, file: impl Into<PathBuf>) -> Keys {
         self.files.push(file.into());
+        self
+    }
+
+    /// Takes the secret for the console of an emulator from this file, which is made when it does not exist.
+    #[must_use]
+    pub fn with_console_file(mut self, file: impl Into<PathBuf>) -> Keys {
+        self.console = Secret::File(file.into());
         self
     }
 
