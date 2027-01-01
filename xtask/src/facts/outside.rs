@@ -64,7 +64,7 @@ pub fn battery_status(number: &str) -> Option<&'static str> {
 
 /// The properties that `getprop` prints, by their names.
 fn properties(text: &str) -> BTreeMap<&str, &str> {
-    let pair = |line| Some(str::strip_prefix(line, "[")?.strip_suffix(']')?.split_once("]: [")?);
+    let pair = |line| str::strip_prefix(line, "[")?.strip_suffix(']')?.split_once("]: [");
     text.lines().filter_map(pair).collect()
 }
 
