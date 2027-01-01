@@ -87,6 +87,9 @@ pub(crate) struct Session {
     /// The user of the app. An isolated process has another one.
     user: u32,
     is_isolated: bool,
+    /// The kernel through which databases are opened. All processes have that of the first one: so they share locks, and a file stays
+    /// open for the others when the process that has opened it ends.
+    pub databases: Arc<Os>,
     /// The log of the app, in which the lines of this process have its number.
     pub log: Log,
     pub timeline: Arc<Timeline>,
@@ -173,6 +176,7 @@ impl Session {
             log,
             user: os.getuid(),
             is_isolated: false,
+            databases: os.clone(),
             os,
             timeline,
             code: Arc::default(),
@@ -200,6 +204,8 @@ impl Session {
             log: self.log.of(os.getpid()),
             user: self.user,
             is_isolated: os.getuid() != self.user,
+            // An isolated one has no right to the files of the app.
+            databases: if os.getuid() == self.user { self.databases.clone() } else { os.clone() },
             os,
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),

@@ -97,6 +97,8 @@ pub(crate) struct Note {
 }
 
 pub(crate) struct Pager {
+    /// The owner is gone, see [`Pager::abandon`].
+    is_abandoned: bool,
     vfs: Arc<dyn Vfs>,
     /// Empty for a database in memory.
     path: String,
@@ -185,6 +187,7 @@ impl Pager {
         };
         shared.lock().connections += 1;
         Ok(Pager {
+            is_abandoned: false,
             mode: if file.is_some() { JournalMode::Delete } else { JournalMode::Memory },
             vfs,
             path: full,
@@ -280,6 +283,7 @@ impl Pager {
 
     /// Starts to read. What this connection sees does not change until [`Pager::end`].
     pub fn begin_read(&mut self) -> Result<()> {
+        self.check_owner()?;
         if self.access != Access::None {
             return Ok(());
         }
@@ -432,6 +436,7 @@ impl Pager {
 
     /// Starts to change. Others can read, and only this connection writes.
     pub fn begin_write(&mut self) -> Result<()> {
+        self.check_owner()?;
         if self.access == Access::Write {
             // A file that was empty is empty again after its first change was undone.
             return if self.count == 0 { self.write_first_page() } else { Ok(()) };
@@ -633,6 +638,17 @@ impl Pager {
     /// The page that must stay unused because of its place in the file.
     pub fn lock_page(&self) -> u32 {
         (LOCK_BYTE / self.page_size as u64) as u32 + 1
+    }
+
+    /// Undoes what is not committed, and begins nothing any more.
+    pub fn abandon(&mut self) {
+        self.rollback();
+        self.is_abandoned = true;
+    }
+
+    /// A statement after the end of its owner would be a part of a change that was undone.
+    fn check_owner(&self) -> Result<()> {
+        if self.is_abandoned { Err(Error::new(code::INTERRUPT, "interrupted")) } else { Ok(()) }
     }
 
     /// Stops to read or write. Changes must be committed or undone before.

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bareapk_sql::Connection;
 use bareapk_vm::{Env, Ref, Registry, Vm};
-pub(crate) use connection::{locale, release_memory};
+pub(crate) use connection::{abandon, locale, release_memory};
 
 /// Gives a database of the system the functions and orders that apps use in questions to it.
 pub(crate) fn add_functions(

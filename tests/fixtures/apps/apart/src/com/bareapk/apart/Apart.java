@@ -13,13 +13,15 @@ import java.io.File;
 
 /**
  * Starts a service with machine code in another process. The second time it crashes there, and later the process ends by
- * itself.
+ * itself. With `beside` it takes the other service.
  */
 public class Apart extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private Class<?> service;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        service = getIntent().getBooleanExtra("beside", false) ? Beside.class : Far.class;
         for (String name : new String[] {"1", "2", "Again"}) note(name).delete();
         send(1);
     }
@@ -30,7 +32,7 @@ public class Apart extends Activity {
 
     private void send(int round) {
         Code.say("app");
-        startService(new Intent(this, Far.class).putExtra("round", round));
+        startService(new Intent(this, service).putExtra("round", round));
         look(round == 1 ? "1" : "Again");
     }
 
@@ -47,14 +49,14 @@ public class Apart extends Activity {
 
     /** Lets the other process end by itself, and waits for that. */
     private void leave(int round) {
-        bindService(new Intent(this, Far.class), new ServiceConnection() {
+        bindService(new Intent(this, service), new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName component, IBinder service) {
                 try {
                     service.linkToDeath(() -> handler.post(() -> gone(this, round)), 0);
                 } catch (RemoteException e) {
                     throw new IllegalStateException(e);
                 }
-                startService(new Intent(Apart.this, Far.class).putExtra("round", round));
+                startService(new Intent(Apart.this, Apart.this.service).putExtra("round", round));
             }
 
             @Override public void onServiceDisconnected(ComponentName component) {}

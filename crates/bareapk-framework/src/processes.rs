@@ -506,6 +506,7 @@ fn end_app(session: &Session, vm: &Arc<Vm>) {
     session.code.end(vm);
     crate::gl::end(vm, FAREWELL);
     crate::web::end(vm);
+    crate::natives::database::abandon(vm);
     if let Ok(env) = vm.attach("end", true) {
         let result = remote::end_objects(&env, services::is_of_system);
         env.ignore(result);
@@ -684,6 +685,7 @@ impl Running {
                 std::mem::forget(frozen);
             }
         }
+        crate::natives::database::abandon(vm);
         looper::end(vm);
         let is_gone = session.code.leave(vm, PATIENCE);
         crate::gl::end(vm, FAREWELL);
@@ -710,7 +712,7 @@ impl Running {
 fn can_split(session: &Session) -> bool {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
-    cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
+    cfg!(not(target_os = "wasi")) && !is_small
 }
 
 /// `ServiceInfo.FLAG_ISOLATED_PROCESS`.
