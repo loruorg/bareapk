@@ -12,6 +12,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use super::accessibility::accessibility;
 use super::inject::{WAIT_FOR_FINISH, inject};
 use crate::java;
+use crate::natives::os::binder;
 use crate::natives::os::looper::{self, Looper};
 use crate::screen;
 use crate::session::{Session, ShellRights};
@@ -122,6 +123,8 @@ impl Automation {
         let number = |file: Ref| -> Result<Fd, Thrown> {
             if file.is_null() { Ok(-1) } else { env.call(file, "getFd", "()I", ()) }
         };
+        // A tool with a process of its own has sent copies, and waits for the end of its stream until they are closed.
+        let are_copies = binder::calling_pid(env) != os.getpid();
         let mut own = Vec::new();
         for file in [input, output, errors] {
             // The test closes its own files when this call is over.
@@ -130,6 +133,9 @@ impl Automation {
                 file => os.dup(file),
             };
             own.push(copy.map_err(|e| env.throw_io(e.message()))?);
+            if are_copies && !file.is_null() {
+                env.call::<()>(file, "close", "()V", ())?;
+            }
         }
         let shell = crate::engine::shell::of_tests(env.vm());
         let shell = shell.ok_or_else(|| env.throw_state("the session is not ready"))?;

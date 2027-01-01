@@ -285,11 +285,11 @@ impl Stack {
         self.go_on(env, is_empty)
     }
 
-    /// Activities went away. Without any other the app ends, and a tool sees the home screen.
+    /// Activities went away. Without any other the app ends, and whoever controls the device sees the home screen.
     fn go_on(&self, env: &Env, is_empty: bool) -> Result<(), Thrown> {
         if !is_empty {
             self.settle(env)
-        } else if self.session.has_tool() {
+        } else if self.session.is_controlled() {
             self.open_home(env)
         } else {
             self.session.end_for_good(ExitReason::Finished { code: 0 });

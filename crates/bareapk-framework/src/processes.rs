@@ -9,13 +9,14 @@
 //! Each package beside the app has processes of its own, as on a phone. So has a tool that controls the device: a stop or a crash of
 //! the app leaves it alone.
 
+mod ends;
 mod kind;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
@@ -33,7 +34,7 @@ use crate::services::activity::{broadcasts, providers};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
 use crate::services::{self, activity, policy, window};
-use crate::session::{self, Session, ShellRights};
+use crate::session::{self, Session};
 use crate::{java, launch, system};
 use kind::{Kind, owner_of};
 
@@ -189,7 +190,11 @@ pub(crate) struct Processes {
     only_serves: AtomicBool,
     /// Whether a fault has ended the first process, once it has ended for the app.
     first_end: OnceLock<bool>,
+    /// Nothing of the app is open in the first process any more, after its end.
+    is_clear: AtomicBool,
     others: Mutex<Vec<Arc<Process>>>,
+    /// Those that end now. Their files and ports can still be open.
+    leaving: Mutex<Vec<Arc<Process>>>,
     /// The number of the last process.
     last: AtomicU64,
     /// The app ends, so nothing starts again.
@@ -303,6 +308,7 @@ impl Processes {
         others.push(new.clone());
         let work = move || {
             if let Err(why) = new.start(&session) {
+                new.end.lock().take();
                 session.processes.forget(&new);
                 session
                     .log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
@@ -338,6 +344,12 @@ impl Processes {
         self.others.lock().iter().any(|process| process.tool().is_some())
     }
 
+    /// If something runs that a phone keeps when this package ends: a tool, or another package while somebody controls the device.
+    pub fn outlast(&self, session: &Session, package: &str) -> bool {
+        let is_other = |process: &Arc<Process>| !process.is_of_home() && process.owner.package() != package;
+        self.have_tool() || session.is_controlled() && self.others.lock().iter().any(is_other)
+    }
+
     /// Ends all processes of a package at once, without a word to its code, and waits until they are gone.
     pub fn end_package(&self, package: &str) {
         let is_its = |process: &&Arc<Process>| !process.is_of_home() && process.owner.package() == package;
@@ -346,11 +358,25 @@ impl Processes {
             process.close();
             process.end(&ExitReason::Stopped);
         }
-        let end = Instant::now() + PATIENCE;
-        let is_there = |process: &Arc<Process>| process.end.lock().is_some() || process.is_known(self);
-        while all.iter().any(is_there) && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        ends::wait_while(|| all.iter().any(|process| process.is_open() || process.is_known(self)));
+    }
+
+    /// Waits until the processes of a package that end have closed their files. A phone tells nobody of the end before that.
+    pub fn wait_for_files(&self, package: &str) {
+        let is_first = self.only_serves() && self.first_package().is_some_and(|first| first == package);
+        let all: Vec<_> = {
+            let mut leaving = self.leaving.lock();
+            leaving.retain(|process| process.is_open());
+            leaving.iter().filter(|process| process.owner.package() == package).cloned().collect()
+        };
+        ends::wait_while(|| {
+            is_first && !self.is_clear.load(Ordering::SeqCst) || all.iter().any(|process| process.is_open())
+        });
+    }
+
+    fn first_package(&self) -> Option<String> {
+        let first = self.first.get()?.session.upgrade()?;
+        Some(first.first_package().package().to_owned())
     }
 
     /// From now on the system gives away only what another process can use.
@@ -385,7 +411,8 @@ impl Processes {
         }
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
         let Some((session, vm)) = first else { return false };
-        if looper::main(&vm).is_none() || !activity::has_others(&vm) && !self.have_tool() {
+        let goes_on = || activity::has_others(&vm) || self.outlast(&session, session.app.package());
+        if looper::main(&vm).is_none() || !goes_on() {
             return false;
         }
         // The first end counts.
@@ -399,7 +426,8 @@ impl Processes {
         let left = Arc::new(activity::left(&session, &vm, Vec::new()));
         let process = session.process.clone();
         self.tell_all(&News::Ended { process, number: FIRST, has_crashed, left });
-        let thread = std::thread::Builder::new().name("end".into()).spawn(move || end_app(&session, &vm));
+        let thread =
+            std::thread::Builder::new().name("end".into()).spawn(move || ends::end_app(&session, &vm));
         // Without a thread for this, nothing can go on.
         self.only_serves.store(thread.is_ok(), Ordering::SeqCst);
         thread.is_ok()
@@ -533,6 +561,13 @@ impl Processes {
     }
 
     fn forget(&self, gone: &Arc<Process>) {
+        {
+            let mut leaving = self.leaving.lock();
+            leaving.retain(|process| process.is_open());
+            if gone.is_open() {
+                leaving.push(gone.clone());
+            }
+        }
         self.others.lock().retain(|p| !Arc::ptr_eq(p, gone));
     }
 }
@@ -567,32 +602,6 @@ fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
     Ok(())
 }
 
-/// Ends what the app has in the first process, whose runtime goes on for the others.
-fn end_app(session: &Session, vm: &Arc<Vm>) {
-    crate::natives::media::silence(vm);
-    if let Err(e) = vm.end_app() {
-        session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
-        return session.end_for_good(ExitReason::Finished { code: 0 });
-    }
-    // The main thread leaves the app, and then does the work of the system, see `launch.rs`.
-    if let Some(main) = looper::main(vm) {
-        main.wake();
-    }
-    session.code.end(vm);
-    crate::gl::end(vm, FAREWELL);
-    crate::web::end(vm);
-    crate::natives::database::abandon(vm);
-    vm.os().close_files_of_app();
-    if let Ok(env) = vm.attach("end", true) {
-        let result = remote::end_objects(&env, services::is_of_system);
-        env.ignore(result);
-    }
-    if session.code.leave(vm, PATIENCE) {
-        // SAFETY: no thread runs machine code of the app any more, and the services do not read what it has left.
-        unsafe { vm.os().empty_memory_of_app() };
-    }
-}
-
 /// Lets other processes ask for the services of the first one.
 fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
     let env = vm.attach("process", true).map_err(|e| e.to_string())?;
@@ -601,6 +610,7 @@ fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
 
 impl Process {
     fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
+        first.processes.wait_for_files(self.owner.package());
         let child = Child {
             command_line: vec![self.name.clone()],
             environment: first.os.environment().to_vec(),
@@ -656,6 +666,11 @@ impl Process {
 
     pub fn is_of_home(&self) -> bool {
         matches!(self.kind, Kind::Home)
+    }
+
+    /// If it can have files open.
+    fn is_open(&self) -> bool {
+        self.end.lock().is_some()
     }
 
     fn is_known(self: &Arc<Self>, all: &Processes) -> bool {
@@ -753,7 +768,7 @@ impl Process {
             }
             let Some(gone) = running.take() else { return };
             drop(running);
-            let died_of = gone.end();
+            let died_of = ends::end(gone);
             if let Some(end) = own.end.lock().take() {
                 end.tell(died_of.unwrap_or(status));
             }
@@ -763,60 +778,6 @@ impl Process {
         };
         // Without a thread the process stays where it is, and the host ends it with all others.
         let _ = std::thread::Builder::new().name("end".into()).spawn(work);
-    }
-}
-
-impl Running {
-    /// Takes the process away, and gives the signal that has ended it, if one did.
-    fn end(mut self) -> Option<i32> {
-        // Threads that stand still cannot end.
-        self.session.code.thaw();
-        self.frozen = None;
-        let Self { session, vm, .. } = &self;
-        session.retire();
-        if session.tests().is_some() {
-            session.set_shell_rights(ShellRights::None);
-        }
-        session.screen.set_walls(session.os.getpid(), Vec::new());
-        // Another one with the same name can have begun already.
-        if let Some(own) = session.other() {
-            session.processes.forget(own);
-        }
-        crate::natives::media::silence(vm);
-        let missed = session.other().map(|own| own.close()).unwrap_or_default();
-        let left = Arc::new(activity::left(session, vm, missed));
-        if let Some(own) = session.other().filter(|own| !own.has_left()) {
-            session.log_death();
-            let (process, number) = (session.process.clone(), own.number);
-            let has_crashed = own.has_crashed.get().copied().unwrap_or_default();
-            session.processes.tell_all(&News::Ended { process, number, has_crashed, left });
-        }
-        if let Err(e) = vm.end_threads() {
-            session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
-            if let Ok(frozen) = vm.freeze() {
-                std::mem::forget(frozen);
-            }
-        }
-        crate::natives::database::abandon(vm);
-        looper::end(vm);
-        let is_gone = session.code.leave(vm, PATIENCE);
-        crate::gl::end(vm, FAREWELL);
-        let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
-        os.end();
-        remote::end(vm);
-        // The runtime goes with the last of its threads.
-        drop(self);
-        let start = Instant::now();
-        while left.strong_count() > 0 && start.elapsed() < PATIENCE {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if is_gone && left.strong_count() == 0 {
-            // SAFETY: no thread of the process is there any more, neither of Java code nor of machine code.
-            unsafe { os.release() };
-        } else {
-            os.keep_memory();
-        }
-        died_of
     }
 }
 

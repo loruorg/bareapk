@@ -12,9 +12,11 @@ use crate::services::activity::{self, loading, stop};
 pub(super) const PATIENCE: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(5);
 
-/// If another first process follows the end of a package. That would take tests and tools with it, so then the first one stays.
+/// If another first process follows the end of a package. That would take tests, tools and other packages with it, so then the first
+/// one stays.
 pub(super) fn ends_process(own: &Runtime, package: &str) -> bool {
-    package == own.session.app.package() && !own.session.has_tests()
+    let session = &own.session;
+    package == session.app.package() && !session.has_tests() && !session.processes.outlast(session, package)
 }
 
 /// Ends a package, and the rest of the session goes on. Nothing happens to one that does not run.
@@ -39,6 +41,7 @@ fn at_once(own: &Runtime, package: &str) -> Result<(), String> {
     if is_here && !all.outlives(false) {
         return Err(format!("the process of {package} does not end"));
     }
+    all.wait_for_files(package);
     // The main thread of the first process comes to this when it has left the app.
     on_main(own, package, stop::remove)
 }
