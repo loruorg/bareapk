@@ -108,6 +108,10 @@ impl Flow {
         self.moved = self.last;
         let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
         let is_alone = !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause));
+        // An animation that nobody sees is no movement.
+        if !is_new && !self.is_fast {
+            return false;
+        }
         // Without this, each question about a still page would lead to the next one.
         if self.has_looked || is_alone {
             self.close_ones = 0;

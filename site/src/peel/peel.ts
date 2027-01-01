@@ -1,3 +1,4 @@
+import { contextOf } from "../webkit";
 import { type Place, paint, RADIUS, wind } from "./coil";
 import { type Pin, type Point, type Room, Rope } from "./rope";
 import { BANDS, type Colors, cut, knife, type Strip, TURNS } from "./strip";
@@ -42,10 +43,8 @@ export class Peel {
   #late = 0;
 
   constructor(canvas: HTMLCanvasElement, place: Place) {
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("this browser gives no 2D canvas");
     this.#canvas = canvas;
-    this.#context = context;
+    this.#context = contextOf(canvas);
     this.#place = place;
   }
 

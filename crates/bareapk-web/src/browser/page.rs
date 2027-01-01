@@ -20,6 +20,7 @@ use super::flow::{self, Flow, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::memory::Memory;
+use super::rest::{Release, Rest};
 use super::second::Order;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
@@ -144,6 +145,7 @@ pub(super) struct State {
     /// The app has not drawn the last picture of a cursor.
     pub is_held_back: bool,
     late: Late,
+    rest: Rest,
     streams: Streams,
     /// Questions for a picture that have no answer yet, and when the last one was asked.
     captures: u32,
@@ -442,16 +444,22 @@ impl Core {
                 let is_newest = is_newest && !is_late && state.answered.is_none_or(|at| taken > at);
                 let is_new = !is_same && !flow::is_echo(taken, state.captured, state.answered);
                 let counts = number.is_some() && !is_late;
-                if counts && is_blink {
+                let release = number.map(|stream| match is_late {
+                    true => Release { stream, answers: 1, looks: false },
+                    false => state.rest.came(stream, is_same, now),
+                });
+                let is_rest = is_blink || state.rest.is_on();
+                if counts && is_rest {
                     state.flow.blinked(taken, now);
                 }
-                let turns = counts && !is_blink && state.flow.came(taken, now, is_new);
+                let turns = counts && !is_rest && state.flow.came(taken, now, is_new);
+                drop(state);
+                if let Some(release) = release {
+                    self.release(&place, &release);
+                }
                 (place, turns, is_newest, false)
             }
         };
-        if let Some(number) = number {
-            place.send("Page.screencastFrameAck", json!({ "sessionId": number }));
-        }
         if turns {
             self.cast(&place);
         }
@@ -509,6 +517,22 @@ impl Core {
             // Whoever waited may have given up.
             let _ = tell.send(());
         }
+    }
+
+    /// Lets the browser send more pictures.
+    fn release(&self, place: &Place, release: &Release) {
+        for _ in 0..release.answers {
+            place.send("Page.screencastFrameAck", json!({ "sessionId": release.stream }));
+        }
+        if release.looks {
+            self.want_picture();
+        }
+    }
+
+    /// The page can look different from now on.
+    pub(super) fn wake(&self, place: &Place) {
+        let release = self.state.lock().rest.end();
+        self.release(place, &release);
     }
 
     /// Tells when the picture is as new as what the page has told about its parts. False if it is already.
@@ -573,18 +597,26 @@ impl Core {
     /// Looks after the pictures of the page: one that is wanted and did not come is asked for, and a page that is still after
     /// a movement gets a sharp one again. Gives the time for the next look, or None if everything is as it should be.
     pub(super) fn settle_picture(&self) -> Option<Instant> {
-        let (place, step) = {
+        let (place, rest, release) = {
             let mut state = self.state.lock();
-            (state.place.clone()?, state.flow.next(Instant::now()))
+            let (rest, release) = state.rest.next(Instant::now());
+            (state.place.clone()?, rest, release)
         };
+        self.release(&place, &release);
+        let flow = self.settle_flow(&place);
+        rest.into_iter().chain(flow).min()
+    }
+
+    fn settle_flow(&self, place: &Place) -> Option<Instant> {
+        let step = self.state.lock().flow.next(Instant::now());
         match step {
             Step::Wait(until) => return Some(until),
             Step::Ask => {
-                self.capture(&place);
-                return self.settle_picture();
+                self.capture(place);
+                return self.settle_flow(place);
             }
-            Step::Start => self.cast(&place),
-            Step::Nothing => return self.look_late(&place),
+            Step::Start => self.cast(place),
+            Step::Nothing => return self.look_late(place),
         }
         None
     }
