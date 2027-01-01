@@ -449,6 +449,8 @@ pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
     fs.put("devices/system/cpu/kernel_max", Item::fixed(&format!("{}\n", MOST_CORES - 1)));
     fs.put("kernel/mm/transparent_hugepage/enabled", Item::fixed("always [madvise] never\n"));
     fs.put("fs/selinux/enforce", Item::Denied);
-    fs.put("class/xt_idletimer", Item::Dir(vec![]));
+    for folder in ["net", "power_supply", "thermal", "xt_idletimer"] {
+        fs.put(&format!("class/{folder}"), Item::Dir(vec![]));
+    }
     fs
 }

@@ -61,10 +61,6 @@ impl FileSystem for Gone {
     fn statfs(&self) -> Result<StatFs> {
         Err(Errno::ENOENT)
     }
-
-    fn type_name(&self) -> &'static str {
-        "tmpfs"
-    }
 }
 
 /// Parts of the tree where apps write.

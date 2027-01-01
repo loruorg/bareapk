@@ -53,6 +53,7 @@ fn with(name: &str, phone: Given, test: impl FnOnce(&Arc<Os>)) {
     let mut config = config(&dir);
     config.hardware = Some(Arc::new(phone));
     config.process_name = "org.example.clock.long".to_owned();
+    config.folders.push(("/apex/com.android.art".to_owned(), 0o755, 0, 0));
     test(&Os::new(config).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -112,6 +113,7 @@ fn the_disks_are_those_of_a_phone() {
         let info = read(os, "/proc/self/mountinfo");
         assert!(info.contains(" 254:48 / /data rw,nosuid,nodev,noatime master:"), "{info}");
         assert_eq!(info.lines().count(), mounts.lines().count());
+        assert!(mounts.contains("/dev/block/loop5 /apex/com.android.art ext4 ro,"), "{mounts}");
         let data = os.statfs(APP).unwrap();
         assert_eq!((data.files, data.ffree), (data.blocks, data.bavail));
         // The makers give all files of the system one date.

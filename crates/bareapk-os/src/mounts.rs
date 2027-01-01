@@ -3,13 +3,15 @@
 
 use std::fmt::Write as _;
 
-use crate::Os;
+use crate::{Actor, Os, act_as};
 
 /// The major number of the disks behind the partitions, and that of file systems without a disk.
 const MAPPED: u64 = 254;
 const NONE: u64 = 0;
 /// The folder with the modules of the system.
 const MODULES: &str = "/apex";
+/// The system itself, which may look into that folder.
+const ROOT: Actor = Actor { uid: 0, gid: 0, groups: &[] };
 
 struct Disk {
     at: &'static str,
@@ -58,10 +60,22 @@ const DISKS: [Disk; 20] = [
         "rw,nosuid,nodev,noexec,relatime,cpuset,noprefix,release_agent=/sbin/cpuset_release_agent",
     ),
     disk("/dev/memcg", (NONE, 27), "none", "cgroup", "rw,nosuid,nodev,noexec,relatime,memory"),
-    disk("/sys/fs/cgroup", (NONE, 28), "none", "cgroup2", "rw,nosuid,nodev,noexec,relatime,memory_recursiveprot"),
+    disk(
+        "/sys/fs/cgroup",
+        (NONE, 28),
+        "none",
+        "cgroup2",
+        "rw,nosuid,nodev,noexec,relatime,memory_recursiveprot",
+    ),
     disk("/linkerconfig", (NONE, 29), "tmpfs", "tmpfs", IN_MEMORY),
     disk("/data", (MAPPED, 48), "/dev/block/dm-48", "f2fs", DATA),
-    disk("/storage", (NONE, 30), "tmpfs", "tmpfs", "rw,seclabel,nosuid,nodev,noexec,relatime,mode=755,gid=1000"),
+    disk(
+        "/storage",
+        (NONE, 30),
+        "tmpfs",
+        "tmpfs",
+        "rw,seclabel,nosuid,nodev,noexec,relatime,mode=755,gid=1000",
+    ),
     disk(
         "/storage/emulated",
         (NONE, 90),
@@ -112,7 +126,7 @@ fn lines(os: &Os) -> Vec<Line> {
         let Disk { at, device, source, kind, options } = *disk;
         all.push(Line { device, at: at.to_owned(), source: source.to_owned(), kind, options });
         if at == MODULES {
-            let mut names: Vec<String> = os.read_dir(MODULES).into_iter().flatten().map(|e| e.name).collect();
+            let mut names: Vec<String> = act_as(Some(ROOT), || os.read_dir(MODULES)).into_iter().flatten().map(|e| e.name).collect();
             names.sort();
             all.extend(names.iter().zip(5..).map(|(name, number)| Line {
                 device: (7, number * 8),

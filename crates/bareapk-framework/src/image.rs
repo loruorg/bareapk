@@ -66,14 +66,20 @@ impl Image {
         const OF_SERVER: &str =
             "/system/framework/com.android.location.provider.jar:/system/framework/services.jar";
         let list = std::fs::read(self.path("framework/boot.json")).unwrap_or_default();
-        let mut jars: Vec<String> =
-            serde_json::from_slice::<Vec<Boot>>(&list).unwrap_or_default().into_iter().map(|b| b.jar).collect();
+        let mut jars: Vec<String> = serde_json::from_slice::<Vec<Boot>>(&list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| b.jar)
+            .collect();
         jars.dedup();
         if jars.is_empty() {
             return Vec::new();
         }
-        let fixed: Vec<&str> =
-            jars.iter().map(String::as_str).filter(|jar| FIXED.iter().any(|part| jar.starts_with(part))).collect();
+        let fixed: Vec<&str> = jars
+            .iter()
+            .map(String::as_str)
+            .filter(|jar| FIXED.iter().any(|part| jar.starts_with(part)))
+            .collect();
         let variable = |name: &str, value: String| (name.to_owned(), value);
         vec![
             variable("DEX2OATBOOTCLASSPATH", fixed.join(":")),
