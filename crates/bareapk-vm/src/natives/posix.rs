@@ -676,8 +676,11 @@ fn process(reg: &mut Registry) {
             }
         })
         .method("kill", "(II)V", |env: &Env, _: Ref, pid: i32, signal: i32| {
-            if pid != env.vm().os().getpid() {
-                return Err(env.throw_errno("kill", Errno::EPERM));
+            let os = env.vm().os();
+            if pid != os.getpid() {
+                // Groups of processes do not exist here.
+                let sent = if pid > 0 { os.signal_child(pid, signal) } else { Err(Errno::EPERM) };
+                return sent.map_err(|e| env.throw_errno("kill", e));
             }
             if signal != 0 {
                 env.vm().exit(128 + signal);

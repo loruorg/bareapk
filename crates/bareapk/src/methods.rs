@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use bareapk_control::{Failure, FailureKind};
-use bareapk_image::Abi;
+use bareapk_image::{Abi, License};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::{
     AppPackage, Result, Runtime,
     actions::{arguments, schema},
+    browser,
     setup::{OnSetup, Setup, SetupEvent},
 };
 
@@ -123,6 +124,8 @@ struct GetPlatform {
     accept_license: bool,
     /// Get also the libraries for this processor type.
     abi: Option<Type>,
+    /// Get a browser for the web pages of apps when this computer has none. It does so when this is absent.
+    browser: Option<bool>,
 }
 
 fn to_json(value: impl serde::Serialize) -> Result<Value> {
@@ -142,19 +145,24 @@ fn platform(runtime: &Runtime, value: Value, _: OnSetup) -> Result<Value> {
 
 fn license(runtime: &Runtime, value: Value, _: OnSetup) -> Result<Value> {
     let Nothing {} = arguments(value)?;
-    let license = runtime.platform_license()?;
-    Ok(json!({ "id": license.id, "text": license.text }))
+    let License { id, mut text } = runtime.platform_license()?;
+    // Whoever shows the text shows all that a setup would download.
+    if runtime.browser_status().download_size > 0 {
+        text = format!("{text}\n\n{}", browser::terms().text);
+    }
+    Ok(json!({ "id": id, "text": text }))
 }
 
 fn setup(runtime: &Runtime, value: Value, on_event: OnSetup) -> Result<Value> {
-    let GetPlatform { accept_license, abi } = arguments(value)?;
+    let GetPlatform { accept_license, abi, browser } = arguments(value)?;
     if !accept_license {
         let text = "Google's license is not accepted. Show the text of `license` to the user, and send `accept_license` as \
             true when they agree";
         return Err(Failure::new(FailureKind::InvalidRequest, text));
     }
     let abi = abi.map(Abi::from);
-    runtime.set_up(&Setup { abi, vulkan: true, ..Setup::default() }, &mut |_| true, on_event)?;
+    let what = Setup { abi, without_browser: browser == Some(false), vulkan: true, ..Setup::default() };
+    runtime.set_up(&what, &mut |_| true, on_event)?;
     to_json(runtime.platform_status(abi))
 }
 
@@ -186,7 +194,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         name: "platform",
-        description: "Whether the Android platform files are installed. Apps need them, and `setup` gets them.",
+        description: "Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both.",
         read_only: true,
         has_events: false,
         schema: schema::<Platform>,
@@ -202,7 +210,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         name: "setup",
-        description: "Gets the platform files from Google, or what is missing of them. The download has about 700 MB.",
+        description: "Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.",
         read_only: false,
         has_events: true,
         schema: schema::<GetPlatform>,

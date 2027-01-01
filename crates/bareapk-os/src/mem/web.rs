@@ -162,8 +162,13 @@ impl Host {
         (at + len <= start + part.0).then_some((*start, part))
     }
 
-    /// `table` no longer has the range. The allocator gets a part back when all of it is unmapped.
-    pub fn unmap(&mut self, _table: &Table, at: usize, len: usize) -> Result<()> {
+    /// The allocator gets a part back when all of it is unmapped.
+    pub fn unmap(
+        &mut self,
+        _left: &dyn Fn(usize, usize) -> Option<i32>,
+        at: usize,
+        len: usize,
+    ) -> Result<()> {
         if self.shared.release(at, len) {
             return Ok(());
         }

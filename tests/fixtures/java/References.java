@@ -7,7 +7,9 @@ public class References {
     static class Closes { static int finalized; @SuppressWarnings("deprecation") @Override protected void finalize() { synchronized (Closes.class) { finalized++; } } }
 
     static void collect(java.util.function.BooleanSupplier done) throws InterruptedException {
-        for (int i = 0; i < 200 && !done.getAsBoolean(); i++) { Runtime.getRuntime().gc(); System.runFinalization(); Thread.sleep(2); }
+        // Other threads clean up, and on a busy computer they wait for a processor.
+        long end = System.nanoTime() + 20_000_000_000L;
+        while (!done.getAsBoolean() && System.nanoTime() < end) { Runtime.getRuntime().gc(); System.runFinalization(); Thread.sleep(2); }
     }
     static List<WeakReference<Big>> weak(ReferenceQueue<Big> q, int n) { List<WeakReference<Big>> l = new ArrayList<>(); for (int i = 0; i < n; i++) l.add(new WeakReference<>(new Big(i), q)); return l; }
     static void finalizers(int n) { for (int i = 0; i < n; i++) new Closes(); }

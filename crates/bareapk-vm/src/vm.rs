@@ -756,6 +756,14 @@ impl Vm {
         self.space.tables().file(u32::try_from(number).ok()?)
     }
 
+    /// Whether the code that the app has loaded has a text in it.
+    pub fn app_has_text(&self, text: &str) -> bool {
+        let count = *self.dex_files.lock().unwrap_or_else(|e| e.into_inner()) as i64;
+        let files = (1..=count).filter_map(|number| self.dex_file(number));
+        // Those of the platform have a name.
+        files.filter(|file| file.name.is_empty()).any(|file| file.dex.find_string(text.as_bytes()).is_some())
+    }
+
     /// The variables of the process, with the changes of the app.
     pub fn variables(&self) -> Vec<(String, String)> {
         self.environment.lock().unwrap_or_else(|e| e.into_inner()).clone()

@@ -1,7 +1,7 @@
 # bareapk-shell
 
 The shell of a device that [BareAPK](https://bareapk.com) runs: `sh` with pipes, redirection, loops and functions, the
-file and text commands of Android, and `am`, `pm`, `input`, `settings`, `dumpsys`, `logcat`, `screencap`, `uiautomator`,
+file and text commands of Android, and `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `logcat`, `screencap`, `uiautomator`,
 `wm`, `monkey` and `content`. It is a library in Rust without unsafe code. A command reads and writes streams that the
 caller gives, so it works behind a request, a network connection or a terminal.
 

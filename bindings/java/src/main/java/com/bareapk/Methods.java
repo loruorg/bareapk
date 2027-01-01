@@ -55,12 +55,12 @@ public abstract class Methods {
         }
     }
 
-    /** Whether the Android platform files are installed. Apps need them, and `setup` gets them. */
+    /** Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both. */
     public PlatformStatus platform() {
         return platform(new PlatformOptions());
     }
 
-    /** Whether the Android platform files are installed. Apps need them, and `setup` gets them. */
+    /** Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both. */
     public PlatformStatus platform(PlatformOptions options) {
         Map<String, Object> arguments = new LinkedHashMap<>();
         arguments.putAll(options.values);
@@ -82,14 +82,20 @@ public abstract class Methods {
             values.put("abi", abi);
             return this;
         }
+
+        /** Get a browser for the web pages of apps when this computer has none. It does so when this is absent. */
+        public SetupOptions browser(boolean browser) {
+            values.put("browser", browser);
+            return this;
+        }
     }
 
-    /** Gets the platform files from Google, or what is missing of them. The download has about 700 MB. */
+    /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
     public PlatformStatus setup(boolean acceptLicense) {
         return setup(acceptLicense, new SetupOptions(), null);
     }
 
-    /** Gets the platform files from Google, or what is missing of them. The download has about 700 MB. */
+    /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
     public PlatformStatus setup(boolean acceptLicense, SetupOptions options, Consumer<SetupEvent> onEvent) {
         Map<String, Object> arguments = new LinkedHashMap<>();
         arguments.put("accept_license", acceptLicense);

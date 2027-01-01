@@ -2,7 +2,7 @@
 
 Gem::Specification.new do |spec|
   spec.name = "bareapk"
-  spec.version = "0.1.3"
+  spec.version = "0.1.4"
   spec.authors = ["The BareAPK authors"]
   spec.summary = "Run and automate Android apps on macOS, Windows and Linux without an emulator."
   spec.homepage = "https://bareapk.com"

@@ -36,6 +36,10 @@ public class Jni extends JniBase implements Runnable {
     static native int depth(int n);
     static native int nothing(int v);
     static native long callBack(int rounds);
+    static native int known(int n, Runnable r);
+    static native int stop(int n);
+    static native int go(int n);
+    static native int arrive(int count);
     @dalvik.annotation.optimization.CriticalNative
     static native double alone(int a, long b, float c, double d);
 
@@ -136,8 +140,61 @@ public class Jni extends JniBase implements Runnable {
         System.out.println(callBack(1000));
         // Only Android calls it without the environment and the class.
         System.out.println(alone(3, 1L << 33, 0.5f, -2.25));
+        signals();
         if (args.length > 0) {
             speed(Integer.parseInt(args[0]));
+        }
+    }
+
+    /** The handler of a signal runs on a thread that waits in Java, below native code and without any. */
+    static void signals() throws InterruptedException {
+        for (int turn = 0; turn < 20; turn++) {
+            int n = turn % 2;
+            Object lock = new Object();
+            boolean[] waits = {false, true};
+            int[] result = {0};
+            Runnable rest = () -> {
+                synchronized (lock) {
+                    waits[0] = true;
+                    lock.notifyAll();
+                    while (waits[1]) {
+                        try {
+                            lock.wait();
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                }
+            };
+            Thread thread = new Thread(() -> {
+                result[0] = known(n, n == 0 ? null : rest);
+                if (n == 0) {
+                    rest.run();
+                }
+                arrive(1);
+            });
+            thread.start();
+            synchronized (lock) {
+                while (!waits[0]) {
+                    lock.wait();
+                }
+            }
+            int stopped = stop(n);
+            synchronized (lock) {
+                waits[1] = false;
+                lock.notifyAll();
+            }
+            // Its Java code goes on or not, but no native code runs before it may.
+            Thread.sleep(5);
+            int during = arrive(0) - turn;
+            int goes = go(n);
+            thread.join();
+            if (turn >= 18) {
+                System.out.println("stopped " + stopped + " " + during + " " + goes + " " + (arrive(0) - turn) + " "
+                        + result[0]);
+            } else if (stopped != 2 || during != 0 || goes != 1) {
+                System.out.println("turn " + turn + ": " + stopped + " " + during + " " + goes);
+            }
         }
     }
 

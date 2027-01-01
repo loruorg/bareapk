@@ -310,6 +310,7 @@ impl AppBuilder {
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());
         options.vulkan = self.runtime.vulkan();
+        options.browser = options.browser.or_else(|| self.runtime.spare_browser());
         options.locale = options.locale.or_else(host::locale);
         options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {

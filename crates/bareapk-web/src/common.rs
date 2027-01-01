@@ -28,6 +28,10 @@ pub struct Options {
     pub app: Option<String>,
     /// A browser in place of the one that is found.
     pub program: Option<PathBuf>,
+    /// A browser for a computer that has none.
+    pub spare: Option<PathBuf>,
+    /// Draw without the graphics card.
+    pub is_without_card: bool,
 }
 
 /// A program that can show pages.

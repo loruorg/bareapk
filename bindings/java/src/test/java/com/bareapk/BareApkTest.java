@@ -93,7 +93,7 @@ class BareApkTest {
         Files.writeString(place.resolve("image.json"), "{\"version\":1,\"rules\":1000,\"api\":34,\"release\":\"14\",\"abis\":[\"arm64-v8a\"]}");
         List<String> kinds = new java.util.ArrayList<>();
         try (Runtime own = new Runtime(options().data(folder.resolve("data")))) {
-            PlatformStatus status = own.setup(true, new Methods.SetupOptions(), event -> {
+            PlatformStatus status = own.setup(true, new Methods.SetupOptions().browser(false), event -> {
                 kinds.add(event.kind());
                 // The consumer can use the runtime.
                 assertEquals(true, own.platform().installed());

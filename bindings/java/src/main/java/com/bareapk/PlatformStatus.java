@@ -10,9 +10,11 @@ import java.util.List;
  * @param message the same for people, or null
  * @param downloadSize bytes that a setup downloads, or -1 when Google's list could not be read
  * @param setup what a setup does now, or how the last one failed, or null
+ * @param browser the browser that shows the web pages of apps
  */
 public record PlatformStatus(
-        boolean installed, int api, List<String> abis, String reason, String message, long downloadSize, SetupEvent setup) {
+        boolean installed, int api, List<String> abis, String reason, String message, long downloadSize, SetupEvent setup,
+        BrowserStatus browser) {
     static PlatformStatus read(Object value) {
         Object setup = Json.field(value, "setup");
         return new PlatformStatus(
@@ -22,6 +24,7 @@ public record PlatformStatus(
                 Json.text(value, "reason"),
                 Json.text(value, "message"),
                 Json.field(value, "download_size") == null ? -1 : Json.number(value, "download_size"),
-                setup == null ? null : SetupEvent.read(setup));
+                setup == null ? null : SetupEvent.read(setup),
+                BrowserStatus.read(Json.field(value, "browser")));
     }
 }

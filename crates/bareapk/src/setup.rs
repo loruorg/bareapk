@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use crate::{
     Result, Runtime,
+    browser::{BrowserReason, BrowserStatus},
     platform::{DEFAULT_API, Platform, failure},
     prepare, vulkan,
 };
@@ -69,7 +70,7 @@ pub enum SetupEvent {
     Prepare,
     /// Apps can start.
     Finished {
-        /// Why apps start slower than they could, or why some do not run.
+        /// Why apps start slower than they could, show no web pages, or do not run.
         #[serde(skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
@@ -107,6 +108,8 @@ pub struct Setup {
     pub packages: Vec<PathBuf>,
     /// Makes the files also when they are there.
     pub again: bool,
+    /// Gets no browser for web pages. Without this, a computer that has none gets one.
+    pub without_browser: bool,
     /// Also gets the Vulkan of Khronos for games, 5 MB from GitHub. Only a Mac needs it, and other systems get nothing.
     pub vulkan: bool,
 }
@@ -144,6 +147,8 @@ pub struct PlatformStatus {
     pub download_size: Option<u64>,
     /// What a setup in this program does now, or how the last one failed.
     pub setup: Option<SetupEvent>,
+    /// The browser that shows the web pages of apps. Other apps need none.
+    pub browser: BrowserStatus,
 }
 
 /// A setup that runs in this program.
@@ -310,6 +315,7 @@ impl Runtime {
             message,
             download_size: if reason.is_none() { Some(0) } else { download_size },
             setup: self.last_setup_event(),
+            browser: self.browser_status(),
         }
     }
 
@@ -345,6 +351,8 @@ impl Runtime {
 
     /// Gets what is missing of the platform, and returns when apps can start. The whole platform is a download of about 700 MB,
     /// and takes about 230 MB. The libraries for one more processor type are a download of 300 to 700 MB and take up to 16 MB.
+    /// A browser for web pages is a download of about 200 MB and takes about 400 MB. When only the browser fails, the last event
+    /// has a warning.
     ///
     /// `accept` gets the license of each package. It returns true when the user has read the text and agrees. When another setup
     /// runs on this computer, this one waits for it.
@@ -385,37 +393,51 @@ impl Runtime {
     ) -> Result<Platform> {
         let (_lock, has_waited) = self.lock_setup(report)?;
         self.remove_leftovers();
+        let browser = self.browser_status();
+        let is_wanted = !what.without_browser
+            && matches!(browser.reason, Some(BrowserReason::Missing | BrowserReason::Outdated));
+        let browser = is_wanted.then_some(browser.download_size);
+        let mut before = 0;
         let installed = self.installed(what.api);
         // The other setup has made the files, so they are new.
         let what = Setup { again: what.again && !has_waited, ..what.clone() };
         let platform = if what.packages.is_empty() {
             let plan = Plan::new(&what, installed.as_ref());
-            self.follow(&plan, installed, accept, report)?
+            self.follow(&plan, installed, (&mut before, browser.unwrap_or_default()), accept, report)?
         } else {
             self.install_platform_from(&what.packages, &mut |event| forward(event, 0, 0, report))?
         };
+        let mut warnings = Vec::new();
+        if let Some(size) = browser
+            && let Err(failure) = self.get_browser(before, before + size, accept, report)
+        {
+            if failure.kind == FailureKind::Ended {
+                return Err(failure);
+            }
+            warnings.push(format!("Apps show no web pages: {failure}"));
+        }
         if !report(SetupEvent::Prepare) {
             return Err(cancelled());
         }
         let made = prepare::after_setup(self.program(), &platform.folder);
+        warnings.extend(made.err().map(|failure| failure.message));
         // Only some games need it, so all other apps start without it.
-        let vulkan = match what.vulkan.then(|| self.install_vulkan(&mut |event| forward(event, 0, 0, report)))
-        {
+        match what.vulkan.then(|| self.install_vulkan(&mut |event| forward(event, 0, 0, report))) {
             Some(Err(bareapk_image::Error::Cancelled)) => return Err(cancelled()),
-            Some(Err(error)) => Some(vulkan::warning(&error)),
-            _ => None,
-        };
-        let warnings = [made.err().map(|failure| failure.message), vulkan];
-        let warnings: Vec<String> = warnings.into_iter().flatten().collect();
+            Some(Err(error)) => warnings.push(vulkan::warning(&error)),
+            _ => {}
+        }
         report(SetupEvent::Finished { warning: (!warnings.is_empty()).then(|| warnings.join("\n")) });
         Ok(platform)
     }
 
-    /// Downloads the packages of a plan one after the other, so that only one needs space on the disk.
+    /// Downloads the packages of a plan one after the other, so that only one needs space on the disk. `before` counts their
+    /// bytes, and `later` are those that the setup downloads after them.
     fn follow(
         &self,
         plan: &Plan,
         mut installed: Option<Platform>,
+        (before, later): (&mut u64, u64),
         accept: &mut dyn FnMut(&License) -> bool,
         report: OnSetup,
     ) -> Result<Platform> {
@@ -430,11 +452,10 @@ impl Runtime {
             let text = "Google's license for the platform files is not accepted";
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         }
-        let total: u64 = packages.iter().map(|package| package.size).sum();
-        let mut before = 0;
+        let total = later + packages.iter().map(|package| package.size).sum::<u64>();
         for package in packages {
             let folder = self.data_folder().join("downloads");
-            let mut progress = |event: Event| forward(event, before, total, report);
+            let mut progress = |event: Event| forward(event, *before, total, report);
             let http = Http::new().map_err(failure)?;
             let accepted = package.license().accept();
             let file = bareapk_image::download(&http, package, &accepted, &folder, &mut progress)
@@ -451,7 +472,7 @@ impl Runtime {
             // The package has done its work. A file that stays costs only disk space.
             let _ = fs::remove_file(&file.path);
             let _ = fs::remove_dir(&folder);
-            before += package.size;
+            *before += package.size;
         }
         installed.ok_or_else(missing)
     }
@@ -481,6 +502,7 @@ impl Runtime {
 
     /// Removes what a setup left that had no time to end. The caller has the lock.
     fn remove_leftovers(&self) {
+        self.remove_old_browsers("");
         for entry in fs::read_dir(self.platforms_folder()).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let is_ours = name.to_str().is_some_and(|name| {
@@ -494,7 +516,7 @@ impl Runtime {
 }
 
 /// Events of the package that is worked on, as those of the whole setup.
-fn forward(event: Event, before: u64, all: u64, report: OnSetup) -> bool {
+pub(crate) fn forward(event: Event, before: u64, all: u64, report: OnSetup) -> bool {
     report(match event {
         Event::Download { done, total } => {
             SetupEvent::Download { done: before + done, total: all.max(before + total) }
@@ -513,6 +535,11 @@ mod tests {
 
     fn runtime(folder: &Path) -> Runtime {
         Runtime::in_folder(folder).unwrap().with_program("no-such-program")
+    }
+
+    /// A test downloads nothing.
+    fn usual() -> Setup {
+        Setup { without_browser: true, ..Setup::default() }
     }
 
     fn install(runtime: &Runtime, api: u32, rules: u32, abis: &str) -> PathBuf {
@@ -534,14 +561,14 @@ mod tests {
     fn a_setup_gets_what_is_missing() {
         let folder = tempfile::tempdir().unwrap();
         let runtime = runtime(folder.path());
-        let usual = Setup::default();
-        let wide = Setup { abi: Some(Abi::X86_64), ..Setup::default() };
-        assert_eq!(plan(&usual, &runtime), (true, vec![]));
+        let plain = usual();
+        let wide = Setup { abi: Some(Abi::X86_64), ..usual() };
+        assert_eq!(plan(&plain, &runtime), (true, vec![]));
         assert_eq!(plan(&wide, &runtime), (true, vec![Abi::X86_64]));
         let place = install(&runtime, 34, bareapk_image::RULES, r#"["arm64-v8a","armeabi-v7a"]"#);
-        assert_eq!(plan(&usual, &runtime), (false, vec![]));
+        assert_eq!(plan(&plain, &runtime), (false, vec![]));
         assert_eq!(plan(&wide, &runtime), (false, vec![Abi::X86_64]));
-        assert_eq!(plan(&Setup { again: true, ..usual.clone() }, &runtime), (true, vec![Abi::ArmeabiV7a]));
+        assert_eq!(plan(&Setup { again: true, ..usual() }, &runtime), (true, vec![Abi::ArmeabiV7a]));
         // Nobody loses libraries when the files are made again.
         fs::remove_dir(place.join("etc")).unwrap();
         assert_eq!(plan(&wide, &runtime), (true, vec![Abi::ArmeabiV7a, Abi::X86_64]));
@@ -557,7 +584,9 @@ mod tests {
             (status.installed, status.api, status.reason, status.download_size),
             (true, 34, None, Some(0))
         );
-        let json = serde_json::to_value(&status).unwrap();
+        let mut json = serde_json::to_value(&status).unwrap();
+        // It depends on the computer.
+        assert!(json.as_object_mut().unwrap().remove("browser").unwrap()["installed"].is_boolean());
         assert_eq!(
             json,
             serde_json::json!({
@@ -583,7 +612,7 @@ mod tests {
         let mut lock = Some(lock);
         let mut events = Vec::new();
         // It would download the files again, but another setup has just made them.
-        let what = Setup { again: true, ..Setup::default() };
+        let what = Setup { again: true, ..usual() };
         let platform = runtime.set_up(&what, &mut |_| false, &mut |event| {
             assert_eq!(runtime.platform_status(None).setup, Some(event.clone()));
             events.push(event);
@@ -602,7 +631,7 @@ mod tests {
         let runtime = runtime(folder.path());
         assert!(!runtime.cancel_setup());
         let _lock = runtime.lock_setup(&mut |_| true).unwrap();
-        let result = runtime.set_up(&Setup::default(), &mut |_| false, &mut |event| {
+        let result = runtime.set_up(&usual(), &mut |_| false, &mut |event| {
             assert_eq!(event, SetupEvent::Waiting);
             assert!(runtime.clone().cancel_setup());
             true
@@ -617,11 +646,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let runtime = runtime(folder.path());
         install(&runtime, 34, bareapk_image::RULES, r#"["arm64-v8a"]"#);
-        let what = Setup { packages: vec![folder.path().join("none.zip")], ..Setup::default() };
+        let what = Setup { packages: vec![folder.path().join("none.zip")], ..usual() };
         let error = runtime.set_up(&what, &mut |_| true, &mut |_| true).unwrap_err();
         assert!(error.message.contains("none.zip"), "{error}");
         assert_eq!(runtime.platform_status(None).setup, Some(SetupEvent::Failed { error }));
-        runtime.set_up(&Setup::default(), &mut |_| true, &mut |_| true).unwrap();
+        runtime.set_up(&usual(), &mut |_| true, &mut |_| true).unwrap();
         assert_eq!(runtime.platform_status(None).setup, None);
     }
 
@@ -646,7 +675,7 @@ mod tests {
         assert!(runtime.platform_status(None).installed);
         let status = runtime.platform_status(Some(Abi::X86_64));
         assert_eq!((status.reason, status.download_size), (Some(SetupReason::MissingAbi), None));
-        let refused = runtime.set_up(&Setup::default(), &mut |_| true, &mut |_| true).unwrap_err();
+        let refused = runtime.set_up(&usual(), &mut |_| true, &mut |_| true).unwrap_err();
         assert_eq!(refused.kind, FailureKind::InvalidRequest);
     }
 

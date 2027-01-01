@@ -169,14 +169,14 @@ fn millis(v: i32) -> Option<Duration> {
 
 /// `struct flock`: type, whence, start, length.
 fn record_lock(os: &Os, fd: i32, command: i32, at: u64) -> Result<Answer> {
-    if let Some(kind) = lock(os, fd, command, &user::read(at)?)? {
-        user::write(at, kind)?;
+    if let Some(found) = lock(os, fd, command, &user::read(at)?)? {
+        user::write(at, found)?;
     }
     Ok(0u64.into())
 }
 
-/// Returns the type to write back when the call asks for a lock that stands in the way.
-pub(super) fn lock(os: &Os, fd: i32, command: i32, b: &[u8; 32]) -> Result<Option<[u8; 2]>> {
+/// Returns the structure to write back when the call asks for a lock that stands in the way.
+pub(super) fn lock(os: &Os, fd: i32, command: i32, b: &[u8; 32]) -> Result<Option<[u8; 32]>> {
     let kind = i16::from_le_bytes([b[0], b[1]]) as i32;
     let whence = i16::from_le_bytes([b[2], b[3]]) as i32;
     let word = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
@@ -195,9 +195,24 @@ pub(super) fn lock(os: &Os, fd: i32, command: i32, b: &[u8; 32]) -> Result<Optio
             os.ofd_lock(fd, kind, start, len, command == F_OFD_SETLKW)?;
             Ok(None)
         }
-        // Locks of a process never stand in its own way, and there is no other process.
-        F_GETLK | F_OFD_GETLK => Ok(Some((F_UNLCK as i16).to_le_bytes())),
-        _ => os.file(fd).map(|_| None),
+        F_SETLK | F_SETLKW => {
+            os.record_lock(fd, kind, start, len, command == F_SETLKW)?;
+            Ok(None)
+        }
+        _ => {
+            let mut b = *b;
+            // Without a lock in the way, only the type changes.
+            let mut there = F_UNLCK;
+            if let Some(found) = os.find_lock(fd, kind, start, len, command == F_OFD_GETLK)? {
+                there = if found.exclusive { F_WRLCK } else { F_RDLCK };
+                b[2..4].copy_from_slice(&(SEEK_SET as i16).to_le_bytes());
+                b[8..16].copy_from_slice(&found.start.to_le_bytes());
+                b[16..24].copy_from_slice(&found.len.to_le_bytes());
+                b[24..28].copy_from_slice(&found.pid.to_le_bytes());
+            }
+            b[..2].copy_from_slice(&(there as i16).to_le_bytes());
+            Ok(Some(b))
+        }
     }
 }
 

@@ -101,6 +101,8 @@ class Driver:
             messages.put({"error": {"kind": "ended", "message": "the bareapk program has ended"}})
         for events in queues:
             events.put(None)
+        # Without this, a driver that ends by itself stays in the list of processes until somebody closes the runtime.
+        self._process.wait()
 
     def close(self) -> None:
         with self._lock:

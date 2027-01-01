@@ -44,7 +44,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 
 ## What works
 
-This is version 0.1.3. Its commands and interfaces can still change.
+This is version 0.1.4. Its commands and interfaces can still change.
 
 50 of 50 apps from F-Droid start and show their first screen. All of them pass a script that uses them from start to end.
 
@@ -61,7 +61,7 @@ These things do not work:
 - cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
 - Vulkan in apps with 32-bit code
 - apps that need several processes, such as Firefox
-- web pages in apps on a computer without Chrome, Chromium, Edge or Brave
+- web pages in apps on Ubuntu without an installed Chrome, Chromium, Edge or Brave
 
 [Compatibility](https://bareapk.com/compatibility) lists the tested apps by name and the state of each system.
 
