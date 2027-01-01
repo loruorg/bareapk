@@ -81,6 +81,7 @@ impl Client for Book {
                 format!("history {current} {}", urls.join(" "))
             }
             Event::Note(text) => format!("note {text}"),
+            Event::NeedsBrowser { why } => format!("needs a browser: {why}"),
             Event::Gone { crashed } => format!("gone {crashed}"),
             Event::KeyDone { id, is_used } => format!("key {id} {is_used}"),
             Event::LoginOffer { realm, account, arguments } => {

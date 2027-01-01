@@ -1,5 +1,7 @@
 Hello: Notes.onCreate
 Hello: App.onCreate com.bareapk.hello
+System.out: printed
+System.err: printed as an error
 Hello: MainActivity.onCreate
 Hello: MainActivity.onStart
 Hello: MainActivity.onResume

@@ -68,7 +68,7 @@ class TestBareAPK < Minitest::Test
       File.write(File.join(place, "image.json"), JSON.generate(info))
       BareAPK.open(**options(folder)) do |runtime|
         kinds = []
-        status = runtime.setup(true) { |event| kinds << event[:event] }
+        status = runtime.setup(true, browser: false) { |event| kinds << event[:event] }
         assert_equal %w[prepare finished], kinds
         assert_equal [true, 34, 0], status.values_at(:installed, :api, :download_size)
       end

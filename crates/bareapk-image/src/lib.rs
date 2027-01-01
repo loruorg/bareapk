@@ -40,7 +40,7 @@ mod write;
 pub use build::{Options, add_abi, build};
 pub use catalog::{Accepted, Catalog, License, Package};
 #[cfg(not(target_arch = "wasm32"))]
-pub use download::{Http, download};
+pub use download::{Http, Remote, Sum, download, download_file};
 pub use error::{Error, Result};
 pub use package::{Abi, PackageFile};
 pub use progress::{Event, Progress};

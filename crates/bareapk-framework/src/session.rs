@@ -1,12 +1,12 @@
 //! What a session knows about itself: its options, its app, its device and its log.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Network, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Need, Network, SessionOptions};
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -85,6 +85,8 @@ pub(crate) struct Session {
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     updater: OnceLock<Box<dyn Updater>>,
+    /// What the host has heard of already.
+    needs: Mutex<HashSet<Need>>,
     trial: OnceLock<Trial>,
 }
 
@@ -173,6 +175,7 @@ impl Session {
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             updater: OnceLock::new(),
+            needs: Mutex::default(),
             trial: OnceLock::new(),
         })
     }
@@ -332,6 +335,15 @@ impl Session {
         if self.has_ended() {
             // It ended a moment ago and does not look again.
             self.stop_helpers();
+        }
+    }
+
+    /// Tells the host and the log of the app, once for each thing, that the app needs something that is not here. `message` is for
+    /// people and says what they can do.
+    pub fn needs(&self, what: Need, message: &str) {
+        if self.needs.lock().insert(what) {
+            self.log.write(0, LogLevel::Warn, "BareAPK".into(), message.to_owned());
+            self.host.event(Event::Needs { what, message: message.to_owned() });
         }
     }
 

@@ -59,6 +59,20 @@ impl Host {
 
     pub fn set_loopback(&self, _: Arc<dyn Loopback>) {}
 
+    pub fn set_debugging(&self, _: bool) {}
+
+    pub fn is_open_to_tools(&self) -> bool {
+        false
+    }
+
+    pub fn serve_devtools(
+        &self,
+        _: impl std::io::Read,
+        _: impl std::io::Write + Send,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     pub fn set_network(&self, _: Option<String>, _: bool) -> Result<(), String> {
         Ok(())
     }

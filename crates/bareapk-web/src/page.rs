@@ -191,6 +191,11 @@ pub enum Event {
     Gone {
         crashed: bool,
     },
+    /// The page needs a browser, and this computer has none.
+    NeedsBrowser {
+        /// What the page has that needs one.
+        why: String,
+    },
     /// Something about the engine that a developer should know.
     Note(String),
 }

@@ -66,7 +66,7 @@ def test_events_of_a_setup(runtime_with_platform: Runtime) -> None:
         # The callback can use the runtime.
         assert runtime.platform().installed
 
-    status = runtime.setup(True, on_event=note)
+    status = runtime.setup(True, browser=False, on_event=note)
     assert kinds == ["prepare", "finished"]
     assert (status.installed, status.api, status.download_size, status.setup) == (True, 34, 0, None)
 

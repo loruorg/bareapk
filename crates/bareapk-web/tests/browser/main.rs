@@ -5,6 +5,7 @@ mod ending;
 mod network;
 mod servers;
 mod swipe;
+mod tools;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -19,6 +20,20 @@ fn pages_have_the_time_of_the_device() {
     let Some(mut s) = book::open_with(zone, |_| {}) else { return };
     s.show("<p>");
     assert_eq!(s.evaluate("new Date(Date.UTC(2026, 0, 1)).getHours()"), "14");
+}
+
+#[test]
+fn sound_waits_for_a_touch_where_the_app_wants_it() {
+    for needs_gesture in [true, false] {
+        let Some(mut s) = open(|s| s.needs_gesture_for_media = needs_gesture) else { return };
+        s.show("<script>sound = new AudioContext()</script>");
+        if needs_gesture {
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(s.evaluate("sound.state"), "\"suspended\"");
+        } else {
+            s.until("sound.state", "\"running\"");
+        }
+    }
 }
 
 #[test]

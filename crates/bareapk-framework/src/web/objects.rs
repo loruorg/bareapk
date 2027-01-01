@@ -96,6 +96,7 @@ pub(super) fn init(view: &V, env: &Env, objects: Ref) -> Result<(), Thrown> {
 
 pub(super) fn add(view: &V, env: &Env, object: Ref, name: Option<String>) -> Result<(), Thrown> {
     let Some(name) = name.filter(|_| !object.is_null()) else { return Ok(()) };
+    view.web.open_bridge(env)?;
     let id = number(env, view, object)?;
     let methods = names(env, view, object)?;
     view.page().add_object(name, id, methods);

@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.View;
@@ -48,6 +49,15 @@ public final class Web extends Activity {
         public String types(boolean b, int i, long l, double d, String s, int[] list) {
             return b + " " + i + " " + l + " " + d + " " + s + " " + Arrays.toString(list)
                     + " " + Thread.currentThread().getName() + " " + (Looper.myLooper() == Looper.getMainLooper());
+        }
+
+        /** A library can keep a handler of the thread that runs its methods. */
+        @JavascriptInterface
+        public void later() {
+            new Handler().post(() -> {
+                say("later on " + Thread.currentThread().getName());
+                runOnUiThread(Web.this::children);
+            });
         }
 
         @JavascriptInterface
@@ -260,10 +270,14 @@ public final class Web extends Activity {
     private void objects() {
         evaluate("App.types(true, 3.9, 5, 0.5, 'text', [1, 2])", () ->
                 evaluate("App.types('no', null, 'x', undefined, 7, null)", () ->
-                evaluate("App.child('nine').name() + typeof App.nothing() + typeof App.hidden", () ->
+                web.evaluateJavascript("App.later()", null)));
+    }
+
+    private void children() {
+        evaluate("App.child('nine').name() + typeof App.nothing() + typeof App.hidden", () ->
                 evaluate("(() => { try { App.fail() } catch (e) { return String(e) } })()", () ->
                 evaluate("confirm('Sure?') + prompt('Name?', 'Zoe') + localStorage.getItem('kept')", () ->
-                web.loadUrl("file:///android_asset/first.html"))))));
+                web.loadUrl("file:///android_asset/first.html"))));
     }
 
     private void cookies() {

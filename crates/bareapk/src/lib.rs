@@ -23,6 +23,7 @@
 
 pub mod actions;
 mod app;
+mod browser;
 mod drawable;
 pub mod engine;
 mod host;

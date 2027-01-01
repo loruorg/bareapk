@@ -93,7 +93,7 @@ func TestEventsOfASetup(t *testing.T) {
 	must(t, err)
 	defer runtime.Close()
 	var kinds []string
-	status, err := runtime.Setup(context.Background(), true, nil, func(event SetupEvent) {
+	status, err := runtime.Setup(context.Background(), true, &SetupOptions{Browser: Ptr(false)}, func(event SetupEvent) {
 		kinds = append(kinds, event.Kind)
 		// The callback can use the runtime.
 		now, err := runtime.Platform(context.Background(), nil)

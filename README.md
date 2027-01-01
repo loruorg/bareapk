@@ -61,7 +61,7 @@ These things do not work:
 - cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
 - Vulkan: apps get OpenGL ES
 - apps that need several processes, such as Firefox
-- web pages in apps on a computer without Chrome, Chromium, Edge or Brave
+- web pages in apps on Ubuntu without an installed Chrome, Chromium, Edge or Brave
 
 [Compatibility](https://bareapk.com/compatibility) lists the tested apps by name and the state of each system.
 

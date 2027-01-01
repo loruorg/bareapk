@@ -9,6 +9,7 @@ mod calls;
 mod cdp;
 mod certificate;
 mod content;
+mod devtools;
 mod events;
 mod find;
 mod flow;
@@ -54,7 +55,7 @@ use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
 use cdp::{Connection, Listener};
-pub use find::find;
+pub use find::{USED, find, version_of_spare};
 use page::Core;
 pub(crate) use page::Opened;
 use process::Process;
@@ -77,6 +78,8 @@ type Work = Box<dyn FnOnce(&Host) + Send>;
 pub struct Host {
     options: Mutex<Options>,
     program: OnceLock<Option<Program>>,
+    /// Keeps the browser of a setup.
+    held: OnceLock<Option<std::fs::File>>,
     work: Mutex<Queue>,
     more: Condvar,
     link: Mutex<Option<Arc<Link>>>,
@@ -94,6 +97,9 @@ pub struct Host {
     relay: Relay,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
+    /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
+    plays_alone: AtomicBool,
+    is_open_to_tools: AtomicBool,
     me: Weak<Host>,
 }
 
@@ -115,6 +121,10 @@ pub(crate) struct Link {
     announced: Condvar,
     /// Sessions of service workers.
     services: Mutex<HashSet<String>>,
+    /// Sessions of tools.
+    guests: Mutex<HashMap<String, devtools::Guest>>,
+    /// Pages for which a tool gets a session now.
+    expected: Mutex<Vec<String>>,
     has_ended: AtomicBool,
     /// It knows the password of the relay.
     has_knocked: AtomicBool,
@@ -122,6 +132,7 @@ pub(crate) struct Link {
     pub version: OnceLock<String>,
     /// The folder of a browser in a snap.
     snap: Option<PathBuf>,
+    plays_alone: bool,
     host: Weak<Host>,
 }
 
@@ -132,6 +143,7 @@ impl Host {
             origins,
             options: Mutex::new(options),
             program: OnceLock::new(),
+            held: OnceLock::new(),
             work: Mutex::default(),
             more: Condvar::new(),
             link: Mutex::default(),
@@ -143,15 +155,18 @@ impl Host {
             // Each start sets the right one.
             relay: Relay::new(Way::Off),
             forgets: AtomicBool::new(false),
+            plays_alone: AtomicBool::new(false),
+            is_open_to_tools: AtomicBool::new(false),
             me: me.clone(),
         })
     }
 
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
-        let find = || match self.options.lock().program.clone() {
+        let Options { program, spare, .. } = self.options.lock().clone();
+        let find = || match program {
             Some(path) => path.is_file().then(|| Program::at(path)),
-            None => find(),
+            None => find().or_else(|| spare.filter(|path| path.is_file()).map(Program::at)),
         };
         let find = || {
             let mut program = find()?;
@@ -220,6 +235,12 @@ impl Host {
         }
         self.open_pages().iter().for_each(|page| page.network_changed());
         problem.map_or(Ok(()), Err)
+    }
+
+    /// A page may play sound without a touch. False when the browser runs already and has the other rule.
+    fn allow_sound(&self) -> bool {
+        self.plays_alone.store(true, Ordering::Relaxed);
+        self.link().is_none_or(|link| link.plays_alone)
     }
 
     fn app(&self) -> Option<String> {
@@ -465,6 +486,7 @@ impl Host {
         // Two of them cannot share the folder.
         self.stop(QUIET_END);
         let program = self.program().ok_or("this computer has no browser")?.clone();
+        self.held.get_or_init(|| find::hold(&program.path));
         let mut options = self.options.lock().clone();
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)
@@ -493,6 +515,10 @@ impl Host {
             .and_then(|()| self.relay.port().map_err(|e| e.to_string()))
             .map_err(|e| format!("there is no way to servers for pages: {e}"))?;
         command.args(arguments(&options, port)).arg(format!("--user-data-dir={}", options.folder.display()));
+        let plays_alone = self.plays_alone.load(Ordering::Relaxed);
+        if plays_alone {
+            command.arg("--autoplay-policy=no-user-gesture-required");
+        }
         if program.snap.is_none() {
             home::prepare(&mut command, &options.folder)
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
@@ -537,11 +563,14 @@ impl Host {
                 sessions: Mutex::default(),
                 announced: Condvar::new(),
                 services: Mutex::default(),
+                guests: Mutex::default(),
+                expected: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 has_knocked: AtomicBool::new(false),
                 decoder: frames::Decoder::default(),
                 version: OnceLock::new(),
                 snap: program.snap.is_some().then(|| options.folder.clone()),
+                plays_alone,
                 host: self.me.clone(),
             }
         });
@@ -787,6 +816,9 @@ pub(crate) struct Target {
 
 impl Listener for Link {
     fn event(&self, session: Option<&str>, method: &str, params: &RawValue) {
+        if self.guest_event(session, method, params) {
+            return;
+        }
         if let Some(session) = session
             && let Some(page) = self.page(session)
         {
