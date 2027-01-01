@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use super::activity::sleep;
 use super::given::Given;
 use super::{Context, needs};
+use crate::session::app_user;
 
 /// A lock that an app holds, and who hears that the system has taken it.
 struct Lock {
@@ -71,7 +72,7 @@ impl Locks {
 /// an app asks first which ones there are.
 fn health(env: &Env, uid: i32) -> Result<Ref, Thrown> {
     const KEYS: &str = "android/os/health/UidHealthStats";
-    if uid != env.vm().os().getuid() as i32 {
+    if uid != app_user(env) as i32 {
         needs::check(env, &crate::session::session(env), &["BATTERY_STATS"])?;
     }
     let constants: Ref = env.static_field(KEYS, "CONSTANTS")?;

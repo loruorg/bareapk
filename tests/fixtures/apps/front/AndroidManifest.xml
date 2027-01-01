@@ -17,6 +17,5 @@
         <activity android:name=".Score" android:exported="true" android:finishOnTaskLaunch="true" />
         <service android:name=".Keeper" android:exported="true" android:process=":keeper" />
         <service android:name=".Alone" android:exported="true" android:isolatedProcess="true" />
-        <receiver android:name=".Letter" android:exported="true" android:process=":letters" />
     </application>
 </manifest>

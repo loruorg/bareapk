@@ -25,7 +25,7 @@ use super::Context;
 use super::activity::pending;
 use crate::app::InstalledApp;
 use crate::java;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 use info::get;
 pub(crate) use intents::{Filters, matches};
 
@@ -155,7 +155,7 @@ impl Packages {
 
     fn uid(&self, env: &Env, name: String, _flags: i64) -> i32 {
         if self.is_installed(&name) {
-            return env.vm().os().getuid() as i32;
+            return app_user(env) as i32;
         }
         google::looked_for(env, &name);
         platform::uid(&name).unwrap_or(-1)
@@ -165,7 +165,7 @@ impl Packages {
         if let Some((package, _)) = platform::user(uid) {
             return env.new_string_array(&[package]);
         }
-        if uid != env.vm().os().getuid() as i32 {
+        if uid != app_user(env) as i32 {
             return Ok(Ref::NULL);
         }
         let all = self.session.packages();
@@ -173,7 +173,7 @@ impl Packages {
     }
 
     fn name_for_uid(&self, env: &Env, uid: i32) -> Option<String> {
-        if uid == env.vm().os().getuid() as i32 {
+        if uid == app_user(env) as i32 {
             return Some(self.session.app.package().to_owned());
         }
         platform::user(uid).map(|(_, name)| name.to_owned())

@@ -7,17 +7,18 @@
 //! new one, which is then a process beside like the others.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Child, ChildEnd, SignalSink};
+use bareapk_os::{Actor, Child, ChildEnd, SignalSink};
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
+use crate::app::InstalledApp;
 use crate::compiler::Keeper;
 use crate::engine::Settings;
 use crate::natives::os::{looper, remote};
@@ -347,10 +348,12 @@ impl Processes {
         process.running.lock().as_ref().map(|running| running.vm.clone())
     }
 
-    /// The runtimes of all processes beside the first one.
+    /// The runtimes of all processes that run, the first one before the others.
     pub fn runtimes(&self) -> Vec<Arc<Vm>> {
+        let first = self.first.get().and_then(|first| first.vm.upgrade());
         let others = self.others.lock().clone();
-        others.iter().filter_map(|process| Some(process.running.lock().as_ref()?.vm.clone())).collect()
+        let of = |process: &Arc<Process>| process.running.lock().as_ref().map(|running| running.vm.clone());
+        first.into_iter().chain(others.iter().filter_map(of)).collect()
     }
 
     /// If something of the app runs in a process beside the first one, or will soon. One that only waits for its next activity does
@@ -500,7 +503,7 @@ impl Process {
             folder: "/".into(),
             files: vec![0, 1, 2],
             is_beside: true,
-            ..Child::default()
+            user: user_for(&first.app, &self.name),
         };
         let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
         // A process starts once.
@@ -667,6 +670,9 @@ fn can_split(session: &Session) -> bool {
 
 /// `ServiceInfo.FLAG_ISOLATED_PROCESS`.
 const ISOLATED: i32 = 0x2;
+/// `Process.FIRST_ISOLATED_UID`, and how many there are.
+const FIRST_ISOLATED: u32 = 99_000;
+const ISOLATED_USERS: u32 = 1000;
 
 fn wants_isolation(service: &Component) -> bool {
     service.attributes.bool(attr::ISOLATED_PROCESS).unwrap_or(false)
@@ -678,14 +684,18 @@ fn isolated_name(process: &str, class: &str, instance: Option<&str>) -> String {
     format!("{process}:{class}{instance}")
 }
 
-/// If this process is there for an isolated service and nothing else.
-pub(crate) fn is_isolated(session: &Session) -> bool {
+/// The user of a new process, when that is not the user of the app: one that has no rights and no files.
+fn user_for(app: &InstalledApp, process: &str) -> Option<Actor> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let is_its = |service: &Component| {
-        let rest = session.process.strip_prefix(&isolated_name(&service.process, &service.name, None));
+        let rest = process.strip_prefix(&isolated_name(&service.process, &service.name, None));
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
     };
-    let mut isolated = session.app.manifest.services.iter().filter(|service| wants_isolation(service));
-    session.other().is_some() && isolated.any(is_its)
+    let mut isolated = app.manifest.services.iter().filter(|service| wants_isolation(service));
+    isolated.any(is_its).then(|| {
+        let uid = FIRST_ISOLATED + NEXT.fetch_add(1, Ordering::Relaxed) % ISOLATED_USERS;
+        Actor { uid, gid: uid, groups: &[] }
+    })
 }
 
 /// If the app names a second process for a service, an activity or a receiver, and can have it.

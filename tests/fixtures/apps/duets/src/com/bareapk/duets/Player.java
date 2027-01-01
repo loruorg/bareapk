@@ -8,6 +8,8 @@ import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.location.Location;
 import android.location.LocationManager;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -39,6 +41,10 @@ public class Player extends Service {
         session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Song").build());
         state(PlaybackState.STATE_PAUSED);
         session.setActive(true);
+        AudioManager sound = getSystemService(AudioManager.class);
+        sound.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0);
+        sound.requestAudioFocus(new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setOnAudioFocusChangeListener(change -> Duets.say("focus " + change), handler).build());
         tell("plays");
         return START_NOT_STICKY;
     }

@@ -20,6 +20,8 @@ serve / text/html
 | </script>
 serve /data?name=tulip text/plain
 | two hundred
+# It asks the downloads to remove none, and says that they refuse.
+allow cr_OPArchivePublisher
 restless
 
 > start

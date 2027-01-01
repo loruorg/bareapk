@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bareapk_vm::{Env, Service, Thrown};
 
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 /// An interface, with the permissions for some of its methods.
 struct Needs {
@@ -171,7 +171,7 @@ pub(super) fn guard<T: Send + Sync + 'static>(
                 return Ok(());
             }
         }
-        let (who, user) = (needs.who, env.vm().os().getuid());
+        let (who, user) = (needs.who, app_user(env));
         let text = format!("{who}Neither user {user} nor current process has {permission}.");
         Err(env.throw("java/lang/SecurityException", &text))
     })

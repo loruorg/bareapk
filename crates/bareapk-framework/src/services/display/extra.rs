@@ -13,7 +13,7 @@ use crate::device::State;
 use crate::natives::view::surface;
 use crate::screen::{self, Shown, Wall};
 use crate::services::window;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 /// `DisplayManager.VIRTUAL_DISPLAY_FLAG_*`.
 const PUBLIC: i32 = 1;
@@ -136,7 +136,7 @@ impl Extras {
             unique: &extra.unique,
         };
         let info = describe(env, &state, &kind)?;
-        env.set_field(info, "ownerUid", env.vm().os().getuid() as i32)?;
+        env.set_field(info, "ownerUid", app_user(env) as i32)?;
         crate::java::set_text(env, info, "ownerPackageName", Some(session.app.package()))?;
         Ok(info)
     }
@@ -167,7 +167,7 @@ impl Extras {
         let extra = Arc::new(Extra {
             id,
             callback: env.global(callback),
-            unique: format!("virtual:{},{},{name},{}", session.app.package(), env.vm().os().getuid(), id - 1),
+            unique: format!("virtual:{},{},{name},{}", session.app.package(), app_user(env), id - 1),
             name,
             flags: shown,
             display: Mutex::new(new_display(int("getWidth")?, int("getHeight")?, int("getDensityDpi")?)),

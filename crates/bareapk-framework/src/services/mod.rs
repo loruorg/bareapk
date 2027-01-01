@@ -195,6 +195,7 @@ const OF_THE_FIRST: [&str; 20] = [
     "activity_task",
     "alarm",
     "appwidget",
+    "audio",
     "clipboard",
     "content",
     "device_policy",

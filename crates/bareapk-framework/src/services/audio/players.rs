@@ -1,9 +1,13 @@
 //! The players of the app, which say what they do. Tools look here if something plays.
 
+use std::sync::Arc;
+
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
+use crate::natives::os::binder;
+use crate::services::given::Given;
 
 /// `AudioPlaybackConfiguration.PLAYER_STATE_*`. Higher numbers of an event say something else, such as another loudspeaker.
 const STATES: [&str; 5] = ["released", "idle", "started", "paused", "stopped"];
@@ -24,6 +28,7 @@ fn name_of(kind: i32) -> &'static str {
 
 struct Player {
     number: i32,
+    pid: i32,
     kind: i32,
     session: i32,
     state: i32,
@@ -50,14 +55,22 @@ impl Players {
     }
 
     /// Takes the `PlayerBase.PlayerIdCard` of a new player and gives its number.
-    pub fn add(&self, env: &Env, card: Ref) -> Result<i32, Thrown> {
+    pub fn add(self: &Arc<Self>, env: &Env, card: Ref) -> Result<i32, Thrown> {
         let number = self.number();
         if card.is_null() {
             return Ok(number);
         }
         let attributes = text_of(env, env.field(card, "mAttributes")?)?;
         let (kind, session) = (env.field(card, "mPlayerType")?, env.field(card, "mSessionId")?);
-        self.list.lock().1.push(Player { number, kind, session, state: IDLE, attributes });
+        let pid = binder::calling_pid(env);
+        self.list.lock().1.push(Player { number, pid, kind, session, state: IDLE, attributes });
+        // `IPlayer`. A process that is gone plays nothing.
+        let own = Arc::downgrade(self);
+        Given::new(env, env.field(card, "mIPlayer")?).when_gone(env, move |_| {
+            if let Some(own) = own.upgrade() {
+                own.remove(number);
+            }
+        })?;
         Ok(number)
     }
 
@@ -90,13 +103,14 @@ impl Players {
     }
 
     /// A line for each player, as `dumpsys audio` has it.
-    pub fn describe(&self, (uid, pid): (u32, i32)) -> String {
+    pub fn describe(&self, uid: u32) -> String {
         let line = |p: &Player| {
             let state = usize::try_from(p.state).ok().and_then(|at| STATES.get(at)).unwrap_or(&"unknown");
             format!(
-                "  AudioPlaybackConfiguration piid:{} type:{} u/pid:{uid}/{pid} state:{state} attr:{} sessionId:{}\n",
+                "  AudioPlaybackConfiguration piid:{} type:{} u/pid:{uid}/{} state:{state} attr:{} sessionId:{}\n",
                 p.number,
                 name_of(p.kind),
+                p.pid,
                 p.attributes,
                 p.session
             )
@@ -115,7 +129,7 @@ mod tests {
         let add = |kind: i32| {
             let number = players.number();
             let attributes = "AudioAttributes: usage=USAGE_MEDIA".into();
-            players.list.lock().1.push(Player { number, kind, session: 9, state: IDLE, attributes });
+            players.list.lock().1.push(Player { number, pid: 7, kind, session: 9, state: IDLE, attributes });
             number
         };
         let (first, second) = (add(1), add(2));
@@ -125,6 +139,6 @@ mod tests {
         players.event(second, 0);
         let line = "  AudioPlaybackConfiguration piid:1 type:android.media.AudioTrack u/pid:10100/7 state:started \
                     attr:AudioAttributes: usage=USAGE_MEDIA sessionId:9\n";
-        assert_eq!(players.describe((10100, 7)), line);
+        assert_eq!(players.describe(10100), line);
     }
 }
