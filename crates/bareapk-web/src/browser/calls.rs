@@ -50,6 +50,11 @@ impl Calls {
         !self.is_paused && self.open.values().all(|w| matches!(w.way, Way::Request(_)))
     }
 
+    /// Whether a script waits for the embedder itself, and not only for the browser to bring it the answer.
+    pub fn has_question(&self) -> bool {
+        self.open.values().any(|waiting| waiting.answer.is_none())
+    }
+
     /// The scripts of a context are gone.
     pub fn forget(&mut self, context: i64) {
         self.open.retain(|_, waiting| waiting.context != context);
@@ -234,5 +239,23 @@ impl Core {
         if !is_again {
             place.send("Debugger.resume", json!({}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_on_its_way_is_no_question() {
+        let mut calls = Calls::default();
+        assert!(calls.is_free() && !calls.has_question());
+        calls.open.insert("one".into(), Waiting { context: 1, way: Way::Statement(None), answer: None });
+        assert!(!calls.is_free() && calls.has_question());
+        // The embedder has answered, and the script does not have it yet.
+        calls.open.get_mut("one").unwrap().answer = Some("1".into());
+        assert!(!calls.is_free() && !calls.has_question());
+        calls.forget(1);
+        assert!(calls.is_free());
     }
 }

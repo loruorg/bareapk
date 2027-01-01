@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,6 +18,10 @@ use crate::page::{Event, Finger, Input, Key, Reply, TouchAction};
 
 /// How long a page may take over one thing before the next one goes to it all the same.
 const LIMIT: Duration = Duration::from_secs(1);
+
+/// How long a script of the embedder may work before another document comes. On a phone it always ends first. Here one that hangs
+/// would hold up all pages of the app.
+const SLOWEST: Duration = Duration::from_secs(5);
 
 /// How long the scripts of a page wait for objects in the way that keeps the input, after something that a person did. A tap
 /// can become a click some time after the finger has left the page.
@@ -314,9 +318,22 @@ impl Core {
             state.when_finished = Some(tell);
             finished
         };
-        // A question to the page would not do: it answers in the middle of a script that waits for the embedder. And a page
-        // that hangs does not hold up the next one for longer.
-        let _ = finished.recv_timeout(LIMIT);
+        // A question to the page would not do: it answers in the middle of a script that waits for the embedder.
+        let start = Instant::now();
+        // When the script has worked last. The embedder may never answer one that waits for it, for example in a dialog.
+        let mut worked = start;
+        while finished.recv_timeout(LIMIT / 10) == Err(RecvTimeoutError::Timeout) {
+            let is_waiting = {
+                let state = self.state.lock();
+                state.has_dialog || state.calls.has_question()
+            };
+            if !is_waiting {
+                worked = Instant::now();
+            }
+            if start.elapsed() >= SLOWEST || worked.elapsed() >= LIMIT {
+                return;
+            }
+        }
     }
 
     pub(super) fn send_input(&self, place: &Place, input: Input) {
