@@ -92,6 +92,7 @@ pub(crate) enum News {
     Ended {
         process: String,
         number: u64,
+        has_crashed: bool,
         left: Arc<activity::Left>,
     },
     /// A process could not start.
@@ -110,14 +111,14 @@ impl News {
                 settings::changed_elsewhere(env, table, name);
                 Ok(())
             }
-            Self::Ended { process, number, left } => {
-                activity::stack(env).lost(env, *number)?;
+            Self::Ended { process, number, has_crashed, left } => {
+                activity::stack(env).lost(env, *number, *has_crashed)?;
                 broadcasts::ended(env, process, *number)?;
                 providers::ended(env, process)?;
                 activity::ended(env, process, *number, left)
             }
             Self::Lost { process, number } => {
-                activity::stack(env).lost(env, *number)?;
+                activity::stack(env).lost(env, *number, false)?;
                 broadcasts::ended(env, process, *number)?;
                 providers::ended(env, process)?;
                 activity::lost(env, process)
@@ -299,7 +300,7 @@ impl Processes {
 
     /// The first process ends: the app wants it, or has crashed. If a person works with an activity of another process, that one still
     /// needs the services here, so the runtime goes on without the app. False if it can end.
-    pub fn outlives(&self) -> bool {
+    pub fn outlives(&self, has_crashed: bool) -> bool {
         if self.only_serves() {
             return true;
         }
@@ -315,7 +316,8 @@ impl Processes {
         vm.os().end_signals();
         session.log_death();
         let left = Arc::new(activity::left(&session, &vm, Vec::new()));
-        self.tell_all(&News::Ended { process: session.process.clone(), number: FIRST, left });
+        let process = session.process.clone();
+        self.tell_all(&News::Ended { process, number: FIRST, has_crashed, left });
         let thread = std::thread::Builder::new().name("end".into()).spawn(move || end_app(&session, &vm));
         // Without a thread for this, nothing can go on.
         self.only_serves.store(thread.is_ok(), Ordering::SeqCst);
@@ -652,7 +654,8 @@ impl Running {
         if let Some(own) = session.other().filter(|own| !own.has_left()) {
             session.log_death();
             let (process, number) = (session.process.clone(), own.number);
-            session.processes.tell_all(&News::Ended { process, number, left });
+            let has_crashed = session.has_crashed();
+            session.processes.tell_all(&News::Ended { process, number, has_crashed, left });
         }
         if let Err(e) = vm.end_threads() {
             session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));

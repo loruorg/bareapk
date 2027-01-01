@@ -320,7 +320,7 @@ impl Session {
     /// The process is over, and with the first one the session, which the host hears. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         let is_end_of_app = matches!(reason, ExitReason::Finished { .. } | ExitReason::Crashed { .. });
-        if self.other.is_none() && is_end_of_app && self.processes.outlives() {
+        if self.other.is_none() && is_end_of_app && self.processes.outlives(is_crash(&reason)) {
             if is_crash(&reason) {
                 self.end_trial(true);
             }
@@ -444,6 +444,11 @@ impl Session {
 
     pub fn run_update(&self, update: Update) -> Result<(), String> {
         self.updater()?.run(update)
+    }
+
+    /// If a fault has ended this process.
+    pub fn has_crashed(&self) -> bool {
+        self.ended.get().is_some_and(is_crash)
     }
 
     pub fn has_ended(&self) -> bool {

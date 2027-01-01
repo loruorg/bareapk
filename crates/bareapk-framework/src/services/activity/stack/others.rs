@@ -202,8 +202,9 @@ impl Stack {
     }
 
     /// A process has ended, or could not begin. An activity that has saved its state is made again when a person comes back to
-    /// it, one that has not been there yet goes to the next process, and the others are gone.
-    pub fn lost(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+    /// it, one that has not been there yet goes to the next process, and the others are gone. So is the one in front after a crash,
+    /// also when it was about to resume.
+    pub fn lost(&self, env: &Env, number: u64, has_crashed: bool) -> Result<(), Thrown> {
         if self.session.other().is_some() {
             // The list is in the first process.
             return Ok(());
@@ -221,7 +222,10 @@ impl Stack {
                 }
             }
             let was_there = |r: &Record| r.number == Some(number);
-            let keeps = |r: &Record| !r.finishing && r.state == State::Stopped && r.saved.is_some();
+            // One that should resume while its process died has its state still.
+            let keeps = |r: &Record| {
+                !r.finishing && r.saved.is_some() && !(has_crashed && r.state == State::Resumed)
+            };
             let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
             let mut kept = 0;
             for r in records.list.iter_mut().filter(|r| was_there(r)) {

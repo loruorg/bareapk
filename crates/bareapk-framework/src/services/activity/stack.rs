@@ -28,6 +28,7 @@ use crate::java;
 use crate::launch::{Open, Waiting};
 use crate::processes;
 use crate::services::alarm;
+use crate::services::given::unless_gone;
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
@@ -114,7 +115,7 @@ struct Record {
     results: Vec<Outcome>,
     /// `ReferrerIntent`s that came before the activity was made.
     new_intents: Vec<Global>,
-    /// `Bundle` of a stopped activity.
+    /// `Bundle` of an activity from when it has stopped until it says that it has resumed.
     saved: Option<Global>,
     /// Changes of the device that the activity has not heard of, as `ActivityInfo.CONFIG_*`.
     changes: i32,
@@ -573,14 +574,15 @@ impl Stack {
     /// Sends items to the activity with a token, or without one to the process.
     fn send_to(&self, env: &Env, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
         let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
-        schedule(env, thread, token, callbacks, state)
+        unless_gone(env, schedule(env, thread, token, callbacks, state))
     }
 
     /// The window of an activity is on the screen with its first picture. No window moves in, so it is at its place then. Apps
     /// begin work that a movement would disturb, and tests go on.
     pub fn entered(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
         let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
-        env.call(thread, "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,))
+        let done = env.call(thread, "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,));
+        unless_gone(env, done)
     }
 
     fn resume_item(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -814,6 +816,12 @@ impl Stack {
             self.send(env, id, &[], Some(item.object))?;
         }
         Ok(())
+    }
+
+    /// An activity has resumed, so its state from before counts no more.
+    pub fn resumed(&self, env: &Env, token: Ref) {
+        let saved = self.find(env, token).and_then(|id| self.with(id, |r| r.saved.take()));
+        drop(saved);
     }
 
     /// The app has stopped an activity and gives its state.
