@@ -297,8 +297,10 @@ export function mountDemo(
 
   root.hidden = false;
   stage.open = stage.alone = false;
-  const cut = takeCut();
-  show(cut ? { kind: "cut", cut } : { kind: "ready", again: false });
+  show({ kind: "ready", again: false });
+  void takeCut().then((cut) => {
+    if (cut && root.dataset.state === "ready") show({ kind: "cut", cut });
+  });
   if (root.classList.contains("pressed")) press();
   if (still.matches) peel.restore();
   else peek(stage);
