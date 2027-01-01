@@ -666,6 +666,11 @@ impl NativeLinker for Jni {
             self.os.log_line(5, "linker", &format!("setenv {name}: {e}"));
         }
     }
+
+    fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>> {
+        self.process()?;
+        Some(self.call(env, function, |_| vec![object]).map(|_| ()))
+    }
 }
 
 /// `GetEnv`, `AttachCurrentThread` and the other functions of `JavaVM`.

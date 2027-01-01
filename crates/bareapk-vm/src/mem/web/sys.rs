@@ -121,11 +121,12 @@ pub fn with_registers(f: &mut dyn FnMut(usize)) {
 #[inline(always)]
 pub fn clear_dead_stack() {}
 
-/// The stack pointer of the function that this is inlined into, or a little above it.
-#[inline(always)]
+/// The end of the frame of the function that calls this, with the places that the step after the build has added to it. A local
+/// variable of that function lies above those. So this has a frame of its own, which begins there and has 16 bytes.
+#[inline(never)]
 pub fn stack_pointer() -> usize {
     let mut here = 0usize;
-    black_box(&raw mut here) as usize
+    (black_box(&raw mut here) as usize + 1).next_multiple_of(16)
 }
 
 /// The stack of WebAssembly itself is not in the memory of the program, and has a fixed size in a worker. So this counts how

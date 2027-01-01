@@ -199,13 +199,16 @@ fn wanted(link: &Link, rules: &Value) -> Vec<Value> {
 fn list(link: &Link, place: &str) -> Value {
     let each = |info: Value| {
         let id = info["targetId"].as_str().unwrap_or_default().to_owned();
-        let (size, is_visible) = link.page_of_frame(&id).map(|page| page.look()).unwrap_or_default();
+        let page = link.page_of_frame(&id);
+        let (size, is_visible) = page.as_ref().map(|page| page.look()).unwrap_or_default();
+        let url = info["url"].as_str().unwrap_or_default();
+        let url = page.map_or_else(|| url.to_owned(), |page| page.known(url));
         let view = json!({
             "attached": true, "empty": size.width == 0 || size.height == 0, "visible": is_visible,
             "screenX": 0, "screenY": 0, "width": size.width, "height": size.height,
         });
         json!({
-            "description": view.to_string(), "id": id, "title": info["title"], "type": "page", "url": info["url"],
+            "description": view.to_string(), "id": id, "title": info["title"], "type": "page", "url": url,
             "webSocketDebuggerUrl": format!("ws://{place}/devtools/page/{id}"),
         })
     };

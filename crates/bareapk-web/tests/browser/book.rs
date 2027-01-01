@@ -67,7 +67,9 @@ impl Client for Book {
             Event::Resource { url } => format!("resource {url}"),
             Event::Error { request, error, text } => format!("error {} {error:?} {text}", request.url),
             Event::HttpError { request, response } => format!("http {} {}", response.status, request.url),
-            Event::Console { level, text, line, .. } => format!("console {level:?} {text} {line}"),
+            Event::Console { level, text, source, line } => {
+                format!("console {level:?} {text} {line} {source}")
+            }
             Event::Scrolled { x, y } => format!("scrolled {x} {y}"),
             Event::Download { url, disposition, mime, length } => {
                 format!("download {url} {disposition} {mime} {length}")
@@ -97,8 +99,8 @@ impl Client for Book {
 
     fn ask(&self, question: Question) {
         match question {
-            Question::Dialog { kind, text, default, reply, .. } => {
-                self.write(format!("dialog {kind:?} {text} {default}"));
+            Question::Dialog { kind, url, text, default, reply } => {
+                self.write(format!("dialog {kind:?} {text} {default} {url}"));
                 reply(Some("typed".into()));
             }
             Question::Login { host, realm, is_first, reply } => {
