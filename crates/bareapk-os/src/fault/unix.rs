@@ -418,6 +418,9 @@ pub fn install() {
         // Without `SA_NODEFER` a second fault after a jump out of the handler would end the process.
         new.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER | libc::SA_RESTART;
         libc::sigemptyset(&mut new.sa_mask);
+        // In the middle of a handler, the registers of the thread are not those of the guest.
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        libc::sigaddset(&mut new.sa_mask, super::redirect::INTERRUPT);
         for (signal, old) in SIGNALS.iter().zip(&mut old) {
             libc::sigaction(*signal, std::ptr::null(), old);
         }

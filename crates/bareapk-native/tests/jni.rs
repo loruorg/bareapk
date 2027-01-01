@@ -1,100 +1,20 @@
 //! Java code and a guest library that call each other. `cargo xtask native-fixtures` builds both.
 
+#[path = "common/java.rs"]
+mod java;
 #[path = "common/session.rs"]
 mod session;
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-
-use bareapk_native::{Abi, Jni, Setup, Start, user};
-use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_native::{Abi, user};
+use bareapk_vm::Thrown;
+use java::{Started, call_main, new_loader, start};
 use session::APP;
-
-#[derive(Clone, Default)]
-struct Printed(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Printed {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn fixtures(abi: Abi) -> Option<PathBuf> {
-    let folder = std::env::var_os("BAREAPK_FIXTURES").map(PathBuf::from).unwrap_or_else(|| {
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
-        target.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")).join("fixtures")
-    });
-    let jni = if abi == Abi::Arm64 { "jni".to_owned() } else { format!("jni-{}", abi.name()) };
-    let jni = folder.join(jni);
-    if !jni.join("programs.dex").exists() {
-        eprintln!("SKIPPED: run `cargo xtask native-fixtures jni` to build the programs of this test");
-        return None;
-    }
-    Some(jni)
-}
-
-fn new_loader(env: &Env) -> Result<Ref, Thrown> {
-    env.new_object(
-        "dalvik/system/PathClassLoader",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V",
-        (env.new_string(&format!("{APP}/programs.dex"))?, env.new_string(APP)?, Ref::NULL),
-    )
-}
-
-fn call_main(env: &Env, arguments: &[&str]) -> Result<(), Thrown> {
-    let loader = new_loader(env)?;
-    let class = env.find_class_in(loader, "Jni")?;
-    let main = env.method(class, "main", "([Ljava/lang/String;)V")?;
-    env.invoke(main, Ref::NULL, (env.new_string_array(arguments)?,))
-}
-
-struct Started {
-    env: Attached,
-    jni: Arc<Jni>,
-    out: Printed,
-    _folder: session::Folder,
-}
-
-/// A runtime with the program and its library, before the first class of the program.
-fn start(abi: Abi, checked: bool) -> Option<Started> {
-    let files = fixtures(abi)?;
-    let file = |name: &str| (name.to_owned(), files.join(name));
-    let (os, folder) = session::kernel_for(abi, vec![file("programs.dex"), file("libjnifixture.so")])?;
-    let out = Printed::default();
-    let fd = os.open_stream(None, Some(Box::new(out.clone())), "output").unwrap();
-    for standard in [1, 2] {
-        os.dup2(fd, standard, false).unwrap();
-    }
-    // A crash after the end of the program counts too, for example when the threads end.
-    os.set_crash_log(Box::new(|signal, report| {
-        eprintln!("signal {signal}\n{report}");
-        std::process::abort();
-    }));
-    let mut registry = Registry::new();
-    bareapk_vm::natives::register(&mut registry);
-    registry
-        .class("android/os/SystemClock")
-        .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
-    let mut options = Options::new(session::image()?, os.clone());
-    options.heap_max = 128 << 20;
-    let setup = Setup { start: Start { abi, ..Start::default() }, ..Setup::default() };
-    let env = Vm::start(options, registry).unwrap_or_else(|e| panic!("{e}"));
-    let jni = Arc::new(Jni::new(env.vm(), setup));
-    jni.check_calls(checked);
-    assert!(env.vm().set_native_linker(jni.clone()));
-    Some(Started { env, jni, out, _folder: folder })
-}
 
 /// Runs the Java program and returns what it prints.
 fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
-    let Started { env, jni, out, _folder } = start(abi, checked)?;
+    let Started { env, jni, out, folder: _folder } = start(abi, checked)?;
     let result = call_main(&env, arguments);
-    let mut text = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
+    let mut text = out.text();
     if let Err(t) = result {
         text += &format!("uncaught {}", env.describe(env.catch(t)));
     }
@@ -106,12 +26,9 @@ fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
 }
 
 fn compare(abi: Abi, checked: bool) {
-    let Some(text) = run(abi, &[], checked) else { return };
-    let expected = include_str!("../../../tests/fixtures/jni/Jni.expected").replace("\r\n", "\n");
-    for (i, (got, want)) in text.lines().zip(expected.lines()).enumerate() {
-        assert_eq!(got, want, "line {}\n{text}", i + 1);
+    if let Some(text) = run(abi, &[], checked) {
+        java::compare(&text);
     }
-    assert_eq!(text.lines().count(), expected.lines().count(), "{text}");
 }
 
 #[test]

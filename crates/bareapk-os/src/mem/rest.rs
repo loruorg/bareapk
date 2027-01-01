@@ -46,7 +46,11 @@ impl Memory {
         if !bareapk_mem::COMES_ALONE {
             return None;
         }
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        if state.members.len() > 1 {
+            // They work, and most of what they have is in images.
+            return None;
+        }
         let page = state.host.page_size();
         let is_meant = |a: &&Area| {
             let access = a.prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
@@ -54,7 +58,7 @@ impl Memory {
             is_own && access == PROT_READ | PROT_WRITE && a.end - a.start < HUGE
         };
         let mut parts: Vec<(usize, usize)> = vec![];
-        for area in state.table.areas.values().filter(is_meant) {
+        for area in state.member(self.me).table.areas.values().filter(is_meant) {
             match parts.last_mut() {
                 // A piece can lie in two areas that differ in their names only.
                 Some((start, len)) if *start + *len == area.start => *len += area.end - area.start,

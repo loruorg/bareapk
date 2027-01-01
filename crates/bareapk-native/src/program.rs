@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_os::abi::*;
-use bareapk_os::{Actor, Child, ChildEnd, Errno, Fd, Os};
+use bareapk_os::{Actor, Child, ChildEnd, Errno, Fd, Os, fault};
 use parking_lot::Mutex;
 
 use crate::abi::Abi;
@@ -17,7 +17,7 @@ use crate::hostlib::HostLibrary;
 use crate::process::{Process, Start};
 use crate::signal::{self, Info};
 use crate::syscall::threads::HOST_STACK;
-use crate::thread::Exit;
+use crate::thread::{Exit, Thread};
 
 /// Exit code of a program that is there and cannot begin.
 const NOT_BEGUN: i32 = 127;
@@ -92,7 +92,8 @@ pub fn start(parent: &Arc<Os>, start: &Start, program: Program) -> Result<i32, E
     os.set_command_line(call.arguments.clone());
     let pid = os.getpid();
     let next = Next { os, call, kind, masks: Masks::default() };
-    Life { next, end, start: start.clone(), parent: parent.clone(), family: Weak::new() }.begin()?;
+    let first = First::Program(next);
+    Life { first, end, start: start.clone(), parent: parent.clone(), family: Weak::new() }.begin()?;
     Ok(pid)
 }
 
@@ -168,9 +169,25 @@ pub(crate) struct Next {
     pub masks: Masks,
 }
 
+/// What a process begins as.
+pub(crate) enum First {
+    Program(Next),
+    /// The copy that `fork` makes, with its only thread.
+    Copy(Box<Thread>),
+}
+
+impl First {
+    fn os(&self) -> &Arc<Os> {
+        match self {
+            First::Program(next) => &next.os,
+            First::Copy(main) => main.os(),
+        }
+    }
+}
+
 /// A process from its first program to its end.
 pub(crate) struct Life {
-    pub next: Next,
+    pub first: First,
     pub end: ChildEnd,
     pub start: Start,
     pub parent: Arc<Os>,
@@ -237,7 +254,7 @@ pub(crate) fn status_of(code: i32) -> i32 {
 impl Life {
     /// Starts the thread that becomes the main thread of the process.
     pub fn begin(self) -> Result<(), Errno> {
-        let name = format!("program {}", self.next.os.getpid());
+        let name = format!("program {}", self.first.os().getpid());
         let thread = std::thread::Builder::new().name(name).stack_size(HOST_STACK);
         let run = move || bareapk_mem::with_named_stack(|| self.run());
         thread.spawn(run).map(drop).map_err(|_| Errno::EAGAIN)
@@ -247,26 +264,35 @@ impl Life {
         let now = Arc::new(Mutex::new(Now::default()));
         let hears = now.clone();
         self.end.on_signal(Box::new(move |signal| Now::hear(&hears, signal)));
-        let mut next = self.next;
-        let status = loop {
-            next.os.become_main_thread();
-            let name = next.call.path.rsplit('/').next().unwrap_or_default();
-            next.os.task().set_name(name);
-            let (status, following) = match next.kind {
-                Kind::Machine => machine(&next, &self.start, &now),
-                Kind::Host => (host(&next, &self.start, &now), None),
+        let mut first = self.first;
+        let (os, status) = loop {
+            let os = first.os().clone();
+            os.become_main_thread();
+            let (status, following) = match first {
+                First::Copy(main) => {
+                    // This thread is new, and it runs guest code at once.
+                    fault::install();
+                    live(*main, true, &now)
+                }
+                First::Program(next) => {
+                    os.task().set_name(next.call.path.rsplit('/').next().unwrap_or_default());
+                    match next.kind {
+                        Kind::Machine => machine(&next, &self.start, &now),
+                        Kind::Host => (host(&next, &self.start, &now), None),
+                    }
+                }
             };
             let killed = Now::pause(&now);
             match following {
-                Some(following) if killed.is_none() => next = following,
-                _ => break killed.unwrap_or(status),
+                Some(following) if killed.is_none() => first = First::Program(following),
+                _ => break (os, killed.unwrap_or(status)),
             }
         };
-        self.parent.take_children(&next.os);
-        next.os.stop_threads();
-        // SAFETY: a command has used only files, and `machine` waits for the threads before it lets the memory go. Whatever a
+        self.parent.take_children(&os);
+        os.stop_threads();
+        // SAFETY: a command has used only files, and `live` waits for the threads before it lets the memory go. Whatever a
         // thread that is still there uses is not in the map any more.
-        unsafe { next.os.release() };
+        unsafe { os.release() };
         self.end.tell(status);
         if let Some(family) = self.family.upgrade().filter(|p| p.signals.get(signal::SIGCHLD).function > 1) {
             family.signal(Info { signal: signal::SIGCHLD, ..Info::default() });
@@ -302,22 +328,39 @@ fn machine(next: &Next, start: &Start, now: &Mutex<Now>) -> (i32, Option<Next>) 
             return (status_of(NOT_BEGUN), None);
         }
     };
-    process.is_program.store(true, std::sync::atomic::Ordering::Relaxed);
+    process.begin_program();
     process.signals.ignore(next.masks.ignored);
     main.sigmask = next.masks.blocked;
+    live(main, false, now)
+}
+
+/// Runs the main thread of a process and waits for the others. Gives the status of the process, and the program that it has
+/// put in its own place.
+fn live(mut main: Thread, is_copy: bool, now: &Mutex<Now>) -> (i32, Option<Next>) {
+    let (process, os) = (main.process().clone(), main.os().clone());
     Now::begin(now, |now| now.process = Arc::downgrade(&process));
     let exit = main.run();
     drop(main);
-    if let Exit::Thread(code) = exit {
-        // The others go on without the main thread, and the last one ends the process.
-        process.wait_for_threads(None);
-        process.exit(code);
-    } else {
-        process.exit(0);
+    match exit {
+        Exit::Thread(code) => {
+            // The others go on without the main thread, and the last one ends the process.
+            process.wait_for_threads(None);
+            process.exit(code);
+        }
+        Exit::Gate(_) if is_copy => {
+            // The function of the host that waits for this belongs to the parent.
+            process.note_missing("a function of the host that ends in another process");
+            let _ = process.died_of.set(signal::SIGKILL);
+            process.exit(128 + signal::SIGKILL);
+        }
+        _ => process.exit(0),
     }
     os.stop_threads();
     let is_quiet = process.wait_for_threads(Some(PATIENCE));
-    process.keep_code();
+    if !is_copy {
+        // The translations of a copy are those of its parent.
+        process.keep_code();
+    }
     let code = process.exit_code().unwrap_or(0);
     let status = process.died_of.get().copied().unwrap_or(status_of(code));
     let following = process.next.lock().take();
@@ -326,7 +369,7 @@ fn machine(next: &Next, start: &Start, now: &Mutex<Now>) -> (i32, Option<Next>) 
         unsafe { os.release() };
     } else {
         // A thread that hangs in the host can still touch its memory, so the memory stays.
-        process.note_missing(format!("the end of a thread of {}", call.path));
+        process.note_missing(format!("the end of a thread of {}", os.process_name()));
         os.keep_memory();
     }
     (status, following)

@@ -23,22 +23,25 @@ impl FileObject for Stream {
         self
     }
 
-    fn read(&self, _io: &Io<'_>, buf: &mut [u8]) -> Result<usize> {
+    fn read(&self, io: &Io<'_>, buf: &mut [u8]) -> Result<usize> {
         let from = self.from.as_ref().ok_or(Errno::EBADF)?;
         // The wait can be long, and the memory of the caller must not go to the host for so long. See `mem::Use`.
         let mut own = vec![0; buf.len().min(MOST)];
-        let n = from.lock().read(&mut own)?;
+        let n = io.os.task().away(|| from.lock().read(&mut own))?;
         buf[..n].copy_from_slice(&own[..n]);
         Ok(n)
     }
 
-    fn write(&self, _io: &Io<'_>, buf: &[u8]) -> Result<usize> {
-        let mut to = self.to.as_ref().ok_or(Errno::EBADF)?.lock();
+    fn write(&self, io: &Io<'_>, buf: &[u8]) -> Result<usize> {
+        let to = self.to.as_ref().ok_or(Errno::EBADF)?;
+        let task = io.os.task();
         for part in buf.chunks(MOST) {
             let own = part.to_vec();
-            to.write_all(&own)?;
+            task.away(|| {
+                let mut to = to.lock();
+                to.write_all(&own).and_then(|()| to.flush())
+            })?;
         }
-        to.flush()?;
         Ok(buf.len())
     }
 

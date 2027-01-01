@@ -93,7 +93,8 @@ impl Engine {
         let before = RUNNING.replace(s);
         let why = s.enter(cpu);
         RUNNING.set(before);
-        s.is_extended = why != reason::HOST;
+        // A thread that did not come to the guest has the same state as before.
+        s.is_extended &= why != reason::HOST;
         match why {
             reason::HOST => Ok(Stop::Host(s.function as u16)),
             reason::ATTENTION => {
@@ -161,6 +162,7 @@ fn on_signal(context: &mut Context<'_>, fault: &Fault) -> Action {
         }
     }
     s.save_extended(context);
+    s.is_extended = true;
     let why = match fault.kind {
         Kind::SystemCall => reason::SERVICE,
         Kind::Interrupt => reason::ATTENTION,

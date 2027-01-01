@@ -27,8 +27,7 @@ pub(crate) const HOST_STACK: usize = 8 << 20;
 fn clone(t: &mut Thread, a: Args) -> Result<Answer> {
     let (flags, stack, parent_tid, tls, child_tid) = (a[0], a[1], a[2], a[3], a[4]);
     if flags & CLONE_THREAD == 0 {
-        t.fork(flags, stack, [parent_tid, child_tid], tls)?;
-        return Ok(0u64.into());
+        return Ok(t.fork(flags, stack, [parent_tid, child_tid], tls)?.into());
     }
     if flags & CLONE_VM == 0 {
         return Err(Errno::EINVAL);
@@ -250,7 +249,7 @@ fn post(t: &Thread, tid: i32, info: Info) -> Result<Answer> {
     valid(info.signal)?;
     let id = t.os().identity();
     if t.fork.is_some() && (tid == 0 || tid == t.tid()) {
-        signal::send(&t.link, info);
+        signal::send(t.process(), &t.link, info);
         return Ok(0u64.into());
     }
     let threads = t.process().threads.lock();
@@ -262,7 +261,7 @@ fn post(t: &Thread, tid: i32, info: Info) -> Result<Answer> {
     };
     let link = link.ok_or(Errno::ESRCH)?.clone();
     drop(threads);
-    signal::send(&link, info);
+    signal::send(t.process(), &link, info);
     Ok(0u64.into())
 }
 
@@ -409,8 +408,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             220 => clone(t, a),
             x86_64::FORK | x86_64::VFORK => {
                 let flags = if number == x86_64::VFORK { CLONE_VM } else { 0 };
-                t.fork(flags, 0, [0; 2], 0)?;
-                Ok(0u64.into())
+                Ok(t.fork(flags, 0, [0; 2], 0)?.into())
             }
             x86_64::PAUSE => {
                 while signal::waiting(t).is_none() && t.process().exit_code().is_none() {

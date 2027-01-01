@@ -1,11 +1,17 @@
 // The native side of `Jni.java`.
+#define _GNU_SOURCE
+#include <errno.h>
 #include <jni.h>
 #include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static JavaVM *vm;
 static jclass jni_class;
@@ -396,6 +402,82 @@ FN(jint, locked)(JNIEnv *env, jclass k, jobject lock, jintArray counter, jint ro
         (*env)->MonitorExit(env, lock);
     }
     return 0;
+}
+
+// A collector stops all threads that it knows with a signal, also those that are in Java code.
+enum { STOP = SIGXCPU, GO = SIGPWR };
+static struct { pthread_t thread; pid_t number; char *stack; } known_threads[2];
+static sem_t answer;
+static volatile int asked, is_right;
+static int arrivals;
+
+static void on_stop(int s) {
+    (void)s;
+    int n = asked, before = errno;
+    char here;
+    long distance = known_threads[n].stack - &here;
+    is_right = pthread_equal(pthread_self(), known_threads[n].thread) && gettid() == known_threads[n].number
+        && distance > -(1 << 20) && distance < 1 << 20;
+    sem_post(&answer);
+    sigset_t others;
+    sigfillset(&others);
+    sigdelset(&others, GO);
+    sigsuspend(&others);
+    sem_post(&answer);
+    errno = before;
+}
+
+static void on_go(int s) { (void)s; }
+
+static int answers(void) {
+    struct timespec end;
+    clock_gettime(CLOCK_REALTIME, &end);
+    end.tv_sec += 10;
+    int r;
+    do r = sem_timedwait(&answer, &end);
+    while (r && errno == EINTR);
+    return r == 0;
+}
+
+// The calling thread can be stopped from now on. It runs `r` meanwhile.
+FN(jint, known)(JNIEnv *env, jclass k, jint n, jobject r) {
+    (void)k;
+    char here;
+    known_threads[n].thread = pthread_self();
+    known_threads[n].number = gettid();
+    known_threads[n].stack = &here;
+    if (!r) return 0;
+    jmethodID run = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, r), "run", "()V");
+    // These stay in registers over the call.
+    jint a = n * 3 + 4, b = n * 5 + 6;
+    (*env)->CallVoidMethod(env, r, run);
+    return a * 100 + b;
+}
+
+FN(jint, stop)(JNIEnv *env, jclass k, jint n) {
+    (void)env;
+    (void)k;
+    struct sigaction action = {.sa_handler = on_stop, .sa_flags = SA_RESTART};
+    sigfillset(&action.sa_mask);
+    sigaction(STOP, &action, NULL);
+    action.sa_handler = on_go;
+    sigaction(GO, &action, NULL);
+    sem_init(&answer, 0, 0);
+    asked = n;
+    if (pthread_kill(known_threads[n].thread, STOP)) return -1;
+    return answers() ? 1 + is_right : 0;
+}
+
+FN(jint, go)(JNIEnv *env, jclass k, jint n) {
+    (void)env;
+    (void)k;
+    return !pthread_kill(known_threads[n].thread, GO) && answers();
+}
+
+FN(jint, arrive)(JNIEnv *env, jclass k, jint count) {
+    (void)env;
+    (void)k;
+    return __atomic_add_fetch(&arrivals, count, __ATOMIC_SEQ_CST);
 }
 
 static jint twice(JNIEnv *env, jclass k, jint v) { (void)env; (void)k; return v * 2; }
