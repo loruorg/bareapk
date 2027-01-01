@@ -260,6 +260,12 @@ fn chromedriver_uses_a_page() {
     let sum = ask("POST", "/execute/sync", json!({ "script": "return 6 * arguments[0]", "args": [7] }));
     assert_eq!(sum, 42);
     assert!(ask("GET", "/screenshot", json!({})).as_str().is_some_and(|picture| picture.len() > 1000));
+    let button = "<button onclick=\"this.textContent = 'for ' + this.id\" id=Zoe>buy</button>";
+    let url = format!("data:text/html,{}", button.replace(' ', "%20").replace('"', "%22"));
+    s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
+    s.wait("finished data:text/html");
+    assert_eq!(ask("GET", "/url", json!({})), *url);
+    assert_eq!(ask("POST", &format!("/element/{}/click", find("button")), json!({})), Value::Null);
     drive(port, "DELETE", &format!("/session/{session}"), &json!({}));
     driver.kill().unwrap();
     driver.wait().unwrap();
