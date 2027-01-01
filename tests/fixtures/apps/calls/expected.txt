@@ -30,3 +30,10 @@ Calls: far onDestroy
 Calls: scheduled 1
 Calls: job 4 in com.bareapk.calls:work with hello
 Calls: work is over
+Calls: again connected
+Calls: again start first, flags 0
+Calls: again gone
+Calls: again start null, flags 0
+Calls: again connected, alive true
+Calls: again stopped true
+Calls: again is over

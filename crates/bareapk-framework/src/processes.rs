@@ -5,6 +5,7 @@
 //! The first process has the window and the activities. When it ends, the others end too.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,8 @@ pub(crate) enum Errand {
     Bind(Packed),
     /// The binder of the connection.
     Unbind(Packed),
+    /// The next start of a service whose process has died.
+    Again(Packed),
     /// Something that all share has changed.
     Hear(News),
 }
@@ -60,6 +63,15 @@ pub(crate) enum News {
         table: String,
         name: String,
     },
+    /// A process has died with these services.
+    Ended {
+        process: String,
+        left: Arc<Vec<activity::Left>>,
+    },
+    /// A process could not start.
+    Lost {
+        process: String,
+    },
 }
 
 impl News {
@@ -68,6 +80,8 @@ impl News {
             Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
             Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
             Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
+            Self::Ended { process, left } => activity::ended(env, process, left),
+            Self::Lost { process } => activity::lost(env, process),
         }
     }
 }
@@ -75,7 +89,7 @@ impl News {
 impl Errand {
     /// What ends something has nothing to do in a process that does not run.
     fn starts_a_process(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::Bind(_))
+        matches!(self, Self::Start(_) | Self::Bind(_) | Self::Again(_))
     }
 
     fn run(self, env: &Env) -> Result<(), Thrown> {
@@ -89,6 +103,7 @@ impl Errand {
                 remote::unpack(env, it, |parcel| activity::take_bind(env, intent(parcel)?, parcel))
             }
             Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
+            Self::Again(it) => remote::unpack(env, it, |parcel| activity::take_again(env, parcel)),
             Self::Hear(news) => news.run(env),
         }
     }
@@ -108,6 +123,8 @@ pub(crate) struct First {
 pub(crate) struct Processes {
     first: OnceLock<First>,
     others: Mutex<Vec<Arc<Process>>>,
+    /// The app ends, so nothing starts again.
+    is_over: AtomicBool,
 }
 
 /// A process beside the first one.
@@ -147,7 +164,7 @@ impl Processes {
 
     /// Gives an errand to a process, and starts that process when it does not run and the errand needs it. False when it was not
     /// needed.
-    pub fn ask(&self, name: &str, errand: Errand) -> Result<bool, String> {
+    pub fn ask(&self, name: &str, mut errand: Errand) -> Result<bool, String> {
         const GONE: &str = "the app has ended";
         let first = self.first.get().ok_or(GONE)?;
         let session = first.session.upgrade().ok_or(GONE)?;
@@ -155,9 +172,13 @@ impl Processes {
             return post(&*first.vm.upgrade().ok_or(GONE)?, errand).map(|()| true);
         }
         let mut others = self.others.lock();
-        if let Some(known) = others.iter().find(|p| p.name == name).cloned() {
+        while let Some(known) = others.iter().find(|p| p.name == name).cloned() {
             drop(others);
-            return known.take(errand).map(|()| true);
+            let Some(back) = known.take(errand)? else { return Ok(true) };
+            // That one is about to end, so the next one with this name does it.
+            self.forget(&known);
+            errand = back;
+            others = self.others.lock();
         }
         if !errand.starts_a_process() {
             return Ok(false);
@@ -178,6 +199,7 @@ impl Processes {
                 session.processes.forget(&new);
                 session
                     .log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
+                session.processes.tell_all(&News::Lost { process: new.name.clone() });
             }
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map_err(|e| e.to_string())?;
@@ -223,8 +245,22 @@ impl Processes {
         first.into_iter().chain(others.iter().filter_map(know)).collect()
     }
 
+    fn tell_all(&self, news: &News) {
+        if self.is_over.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(first) = self.first.get().and_then(|first| first.vm.upgrade()) {
+            let _ = post(&first, Errand::Hear(news.clone()));
+        }
+        let others = self.others.lock().clone();
+        for process in others {
+            let _ = process.take(Errand::Hear(news.clone()));
+        }
+    }
+
     /// The end of the first process is the end of all.
     pub fn end_all(&self) {
+        self.is_over.store(true, Ordering::Relaxed);
         let all = std::mem::take(&mut *self.others.lock());
         for process in all {
             process.end(&ExitReason::Stopped);
@@ -329,13 +365,15 @@ impl Process {
         }
     }
 
-    fn take(&self, errand: Errand) -> Result<(), String> {
+    /// Gives the errand back when the process is about to end.
+    fn take(&self, errand: Errand) -> Result<Option<Errand>, String> {
         if let Some(waiting) = self.waiting.lock().as_mut() {
             waiting.push(errand);
-            return Ok(());
+            return Ok(None);
         }
-        let vm = self.running.lock().as_ref().map(|r| r.vm.clone()).ok_or("the process ends")?;
-        post(&vm, errand)
+        let vm = self.running.lock().as_ref().map(|r| r.vm.clone());
+        let Some(vm) = vm else { return Ok(Some(errand)) };
+        post(&vm, errand).map(|()| None)
     }
 
     /// Ends this process and no other. The caller can be one of its own threads, so another one does the work.
@@ -377,6 +415,8 @@ impl Running {
             session.processes.forget(own);
         }
         crate::natives::media::silence(vm);
+        let left = Arc::new(activity::left(session, vm));
+        session.processes.tell_all(&News::Ended { process: session.process.clone(), left });
         if let Err(e) = vm.end_threads() {
             session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
             if let Ok(frozen) = vm.freeze() {

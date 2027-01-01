@@ -7,6 +7,7 @@ mod compat;
 mod far;
 pub(crate) mod loading;
 pub(crate) mod pending;
+mod restart;
 pub(crate) mod services;
 pub(crate) mod sleep;
 pub(crate) mod stack;
@@ -35,7 +36,8 @@ use services::services;
 use stack::Stack;
 
 pub(crate) use compat::read_disabled;
-pub(crate) use far::{take_bind, take_unbind};
+pub(crate) use far::{lost, take_bind, take_unbind};
+pub(crate) use restart::{Left, ended, left, take_again};
 pub(crate) use loading::running;
 
 /// `ActivityThread.H.BIND_APPLICATION`.
@@ -538,7 +540,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("peekService", |_: &M, env: &Env, intent: Ref, mime: Option<String>| {
             services(env).peek(env, intent, mime.as_deref())
         })
-        .method("serviceDoneExecuting", |_: &M, _: &Env| {})
+        .method(
+            "serviceDoneExecuting",
+            |_: &M, env: &Env, token: Ref, step: i32, number: i32, answer: i32| {
+                services(env).done(env, token, step, number, answer);
+            },
+        )
         .method("setServiceForeground", M::set_foreground)
         .method("getIntentSenderWithFeature", M::intent_sender)
         .method("sendIntentSender", M::send_intent_sender)

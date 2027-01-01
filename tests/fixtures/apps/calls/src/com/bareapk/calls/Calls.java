@@ -150,6 +150,32 @@ public class Calls extends Activity {
         extras.putString("text", "hello");
         JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class)).setExtras(extras).setMinimumLatency(10).build();
         say("scheduled " + getSystemService(JobScheduler.class).schedule(job));
+        main.postDelayed(this::again, 1500);
+    }
+
+    /** A service whose process dies comes back when it is still wanted. */
+    private void again() {
+        bindService(new Intent(this, Again.class), new ServiceConnection() {
+            private int count;
+
+            @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+                if (++count == 1) {
+                    say("again connected");
+                    startService(new Intent(Calls.this, Again.class).setAction("first"));
+                    return;
+                }
+                ServiceConnection connection = this;
+                main.postDelayed(() -> {
+                    say("again connected, alive " + binder.isBinderAlive());
+                    unbindService(connection);
+                    say("again stopped " + stopService(new Intent(Calls.this, Again.class)));
+                }, 500);
+            }
+
+            @Override public void onServiceDisconnected(ComponentName name) {
+                say("again gone");
+            }
+        }, Context.BIND_AUTO_CREATE);
     }
 
     private void messages() {
