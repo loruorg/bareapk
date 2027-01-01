@@ -146,6 +146,7 @@ impl Web {
             app: Some(session.app.manifest.package.clone()),
             program: None,
             spare: session.options.browser.clone(),
+            is_without_card: session.options.software_graphics,
             folder: browser_folder(&session.options.profile),
         };
         let vm = env.vm();

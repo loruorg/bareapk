@@ -30,6 +30,8 @@ pub struct Options {
     pub program: Option<PathBuf>,
     /// A browser for a computer that has none.
     pub spare: Option<PathBuf>,
+    /// Draw without the graphics card.
+    pub is_without_card: bool,
 }
 
 /// A program that can show pages.
