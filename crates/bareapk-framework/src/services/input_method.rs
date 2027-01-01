@@ -31,6 +31,8 @@ const EXPLICIT: i32 = 1;
 /// `WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE` and the two values that open a keyboard.
 const MASK_STATE: i32 = 0xf;
 const STATE_VISIBLE: [i32; 2] = [4, 5];
+/// The values that close the keyboard of the window before: `UNSPECIFIED`, `HIDDEN` and `ALWAYS_HIDDEN`.
+const STATE_HIDDEN: [i32; 3] = [0, 2, 3];
 
 /// `InputBindResult.ResultCode`.
 const WITH_SESSION: i32 = 0;
@@ -61,6 +63,8 @@ struct State {
     /// The class of a service that is being bound, and the object that hears of it.
     binding: Option<(String, Arc<Global>)>,
     field: Option<Arc<Field>>,
+    /// The window that had the focus last.
+    window: Option<Global>,
     sequence: i32,
     /// If the keyboard is to be on the screen.
     shown: bool,
@@ -210,6 +214,15 @@ impl Keyboards {
             self.state.lock().field = None;
             self.hide(env)?;
             return constant(env, "NO_EDITOR");
+        }
+        let is_other = {
+            let mut state = self.state.lock();
+            let is_other = state.window.as_ref().is_none_or(|window| window.get(env) != asked.window);
+            state.window = Some(env.global(asked.window));
+            is_other
+        };
+        if is_other && STATE_HIDDEN.contains(&(asked.soft_mode & MASK_STATE)) {
+            self.hide(env)?;
         }
         let field = Arc::new(Field {
             client: Given::new(env, asked.client),
@@ -492,6 +505,8 @@ fn operations(env: &Env) -> Result<Ref, Thrown> {
 /// The arguments of `startInputOrWindowGainedFocus` that count here.
 struct Asked {
     client: Ref,
+    /// The token of the window.
+    window: Ref,
     soft_mode: i32,
     info: Ref,
     connection: Ref,
@@ -525,12 +540,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
              env: &Env,
              _reason: i32,
              client: Ref,
-             _window: Ref,
+             window: Ref,
              _flags: i32,
              soft_mode: i32,
              _window_flags: i32,
              info: Ref,
-             connection: Ref| { k.start(env, &Asked { client, soft_mode, info, connection }) },
+             connection: Ref| {
+                k.start(env, &Asked { client, window, soft_mode, info, connection })
+            },
         )
         .method("showSoftInput", |k: &K, env: &Env| k.show(env))
         .method("hideSoftInput", |k: &K, env: &Env| k.hide(env))
