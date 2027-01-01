@@ -12,11 +12,19 @@ other pages from the app that have no script. For all other pages it uses a brow
 - Microsoft Edge
 - Brave
 
-Firefox and Safari do not work for this.
+Their beta and developer versions work too. Firefox, Safari and browsers in a Flatpak do not.
+
+A computer that has none of the four gets Chrome for Testing from `bareapk setup`. It is a browser of Google for programs, about
+200 MB to download and 400 MB on the disk. It lies in the folder of BareAPK, all apps share it, and it never updates itself:
+`bareapk setup` gets a newer one after an update of BareAPK. It starts with the same switches against updates and reports as an
+installed browser. `bareapk setup --browser` gets it later, and `bareapk setup --no-browser` leaves it out.
+
+Ubuntu gives only installed browsers the rights that they need to keep a web page apart from your files. BareAPK does not run
+one without that protection, so there you install a browser yourself, for example with `sudo snap install chromium`.
 
 The browser has no window. It starts with the first page that needs it, which takes about half a second, and ends 10 seconds
 after the last such page is closed, or with the app. When `stop` returns, no process of it is left. It needs about 400 MB of
-memory while it runs.
+memory while it runs. It draws WebGL with your graphics card, and with `--software-graphics` on the processor.
 
 ## Your data
 
@@ -36,11 +44,15 @@ reach it.
 
 ## Without a browser
 
-BareAPK shows each page as well as it can, but scripts do not run. The log says so:
+BareAPK shows each page as well as it can, but scripts do not run. A game, or a page from the network, shows one sentence in place of
+an empty window: "This page needs a browser." An app that you opened with `bareapk run` also names the command that gets one.
+The log says more:
 
 ```text
 W/chromium: this computer has no browser, so https://example.com may look wrong: the page has scripts
 ```
+
+A program that [controls the app](control.md#events) gets the event `needs`.
 
 ## Control a page
 

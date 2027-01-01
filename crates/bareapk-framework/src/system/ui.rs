@@ -172,9 +172,23 @@ pub(super) enum Answer {
 pub(super) struct Dialog<'a> {
     pub title: &'a str,
     pub message: Option<&'a str>,
+    /// Lies below the message.
+    pub view: Option<Ref>,
+    /// The text field in which the enter key means yes.
+    pub last_field: Option<Ref>,
     pub items: &'a [String],
     pub yes: Option<&'a str>,
     pub no: Option<&'a str>,
+}
+
+fn dialog_theme(env: &Env) -> Result<i32, Thrown> {
+    resource(env, "style", "Theme.DeviceDefault.Dialog.Alert.DayNight")
+}
+
+/// The context for the view of a dialog. The theme of the screen below can be another one.
+pub(super) fn in_dialog(env: &Env, activity: Ref) -> Result<Ref, Thrown> {
+    let types = "(Landroid/content/Context;I)V";
+    env.new_object("android/view/ContextThemeWrapper", types, (activity, dialog_theme(env)?))
 }
 
 /// Shows a dialog over an activity.
@@ -187,7 +201,7 @@ pub(super) fn dialog(
     const CLICK: &str = "android/content/DialogInterface$OnClickListener";
     const BUILDER: &str = "Landroid/app/AlertDialog$Builder;";
     const TEXT: &str = "Ljava/lang/CharSequence;";
-    let theme = resource(env, "style", "Theme.DeviceDefault.Dialog.Alert.DayNight")?;
+    let theme = dialog_theme(env)?;
     let builder = env.new_object(
         "android/app/AlertDialog$Builder",
         "(Landroid/content/Context;I)V",
@@ -211,6 +225,9 @@ pub(super) fn dialog(
     if let Some(message) = dialog.message {
         set("setMessage", message)?;
     }
+    if let Some(view) = dialog.view {
+        env.call::<Ref>(builder, "setView", &format!("(Landroid/view/View;){BUILDER}"), (view,))?;
+    }
     if !dialog.items.is_empty() {
         let items = env.new_string_array(dialog.items)?;
         env.call::<Ref>(builder, "setItems", &format!("([{TEXT}L{CLICK};){BUILDER}"), (items, click))?;
@@ -226,5 +243,18 @@ pub(super) fn dialog(
     })?;
     let types = format!("(Landroid/content/DialogInterface$OnCancelListener;){BUILDER}");
     env.call::<Ref>(builder, "setOnCancelListener", &types, (cancel,))?;
-    env.call::<Ref>(builder, "show", "()Landroid/app/AlertDialog;", ()).map(|_| ())
+    let shown: Ref = env.call(builder, "show", "()Landroid/app/AlertDialog;", ())?;
+    let Some(field) = dialog.last_field else { return Ok(()) };
+    let shown = env.global(shown);
+    let enter = callback(env, "android/widget/TextView$OnEditorActionListener", move |env, call| {
+        // A key is heard twice, when it goes down and when it comes up. Only the first time counts.
+        let key: Ref = call.get(env, 2)?;
+        if key.is_null() || env.call::<i32>(key, "getAction", "()I", ())? == 0 {
+            let yes: Ref = env.call(shown.get(env), "getButton", "(I)Landroid/widget/Button;", (-1,))?;
+            env.call::<bool>(yes, "performClick", "()Z", ())?;
+        }
+        Ok(Value::Boolean(true))
+    })?;
+    let types = "(Landroid/widget/TextView$OnEditorActionListener;)V";
+    env.call(field, "setOnEditorActionListener", types, (enter,))
 }

@@ -15,7 +15,7 @@ pub enum Error {
     Refused { url: String, status: u16 },
     /// The network failed.
     Network { url: String, detail: String },
-    /// A finished download has another checksum than Google's list says.
+    /// A finished download has another checksum than it must have.
     Checksum { path: String, expected: String, found: String },
     /// The progress callback asked to stop.
     Cancelled,
@@ -66,7 +66,7 @@ impl fmt::Display for Error {
             Self::Checksum { path, expected, found } => {
                 write!(
                     f,
-                    "{path} is damaged: its SHA-1 is {found}, not {expected}. Delete it and download it again"
+                    "{path} is damaged: its checksum is {found}, not {expected}. Delete it and download it again"
                 )
             }
             Self::Cancelled => write!(f, "stopped by the caller"),

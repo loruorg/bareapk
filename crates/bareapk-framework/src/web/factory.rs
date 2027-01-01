@@ -59,7 +59,7 @@ fn kind() -> Kind<Arc<Web>> {
         // The methods for all web views.
         .method("getDefaultUserAgent", |w: &W, env: &Env, _: Ref| user_agent(env, w))
         .method("findAddress", |_: &W, env: &Env, text: Option<String>| find_address(env, text))
-        .method("setWebContentsDebuggingEnabled", |_: &W, _: &Env, _: bool| {})
+        .method("setWebContentsDebuggingEnabled", |w: &W, _: &Env, on: bool| w.host.set_debugging(on))
         .method("freeMemoryForTests", |_: &W, _: &Env| {})
         .method("enableSlowWholeDocumentDraw", |_: &W, _: &Env| {})
         .method("clearClientCertPreferences", |_: &W, env: &Env, done: Ref| {

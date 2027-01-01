@@ -79,6 +79,17 @@ fn a_call_that_waits_can_be_interrupted() {
     s.clock_nanosleep(CLOCK_MONOTONIC, false, 1_000_000).unwrap();
 }
 
+/// Loops of games that look for work and then sleep for zero must not keep a processor busy.
+#[test]
+fn a_sleep_of_zero_is_a_rest() {
+    let s = session();
+    let start = Instant::now();
+    for _ in 0..200 {
+        s.clock_nanosleep(CLOCK_MONOTONIC, false, 0).unwrap();
+    }
+    assert!(start.elapsed() >= Duration::from_micros(200 * 50), "{:?}", start.elapsed());
+}
+
 #[test]
 fn event_counters() {
     let s = session();

@@ -9,6 +9,7 @@ use super::keys::{self, AES, CURVE_25519, EC, Entry, HMAC, RSA, TRIPLE_DES};
 use super::parameters::{Parameter, Parameters, tag};
 use super::{bytes, code, new_bytes, refuse};
 use crate::callback::callback;
+use crate::services::lock::{lock, since_start};
 
 /// Numbers of `KeyPurpose`.
 const ENCRYPT: i32 = 0;
@@ -79,6 +80,25 @@ fn digest(env: &Env, entry: &Entry, wanted: &[Parameter]) -> Result<(&'static st
     let number = allowed(env, entry, wanted, tag::DIGEST, code::INCOMPATIBLE_DIGEST)?;
     let known = usize::try_from(number).ok().and_then(|n| DIGESTS.get(n).copied());
     known.ok_or_else(|| refuse(env, code::INCOMPATIBLE_DIGEST, "no such digest"))
+}
+
+/// What a person has to allow before a key works. None when nothing is to do, else the number of the question for them. Some keys
+/// work for a while after the PIN, and have no question of their own.
+pub(super) fn question(env: &Env, entry: &Entry) -> Result<Option<i64>, Thrown> {
+    if !entry.parameters.has(tag::USER_SECURE_ID) {
+        return Ok(None);
+    }
+    let Some(seconds) = entry.parameters.int(tag::AUTH_TIMEOUT) else {
+        let mut number = [0; 8];
+        env.vm().os().getrandom(&mut number);
+        // 0 stands for no question.
+        return Ok(Some(i64::from_le_bytes(number) | 1));
+    };
+    if lock(env).was_here(seconds, since_start(env)) { Ok(None) } else { Err(not_allowed(env)) }
+}
+
+fn not_allowed(env: &Env) -> Thrown {
+    refuse(env, code::KEY_USER_NOT_AUTHENTICATED, "the key waits for the PIN of the device")
 }
 
 pub(super) fn begin(env: &Env, entry: &Entry, wanted: &[Parameter]) -> Result<Started, Thrown> {
@@ -323,8 +343,18 @@ fn agree(env: &Env, agreement: Ref, factory: &str, public: Ref) -> Result<Ref, T
 }
 
 /// The object that the app drives the operation with. The operation lives as long as this object.
-pub(super) fn object(env: &Env, started: Started) -> Result<Ref, Thrown> {
+/// `question` is the number that a person has to allow first.
+pub(super) fn object(env: &Env, started: Started, question: Option<i64>) -> Result<Ref, Thrown> {
     let work = Mutex::new(Some(Arc::new(started.work)));
+    let question = Mutex::new(question);
+    let allowed = move |env: &Env| {
+        let mut open = question.lock();
+        if open.is_some_and(|number| !lock(env).take(number)) {
+            return Err(not_allowed(env));
+        }
+        *open = None;
+        Ok(())
+    };
     callback(env, "android/system/keystore2/IKeystoreOperation", move |env, call| {
         let name = call.method().name();
         if name == "asBinder" {
@@ -335,10 +365,17 @@ pub(super) fn object(env: &Env, started: Started) -> Result<Ref, Thrown> {
         let current = work.lock().clone().ok_or_else(ended)?;
         let argument = |n: usize| call.get::<Ref>(env, n);
         match name.as_ref() {
-            "updateAad" => current.update_aad(env, argument(0)?).map(|()| Raw::Void),
-            "update" => current.update(env, argument(0)?).map(Raw::Ref),
+            "updateAad" => {
+                allowed(env)?;
+                current.update_aad(env, argument(0)?).map(|()| Raw::Void)
+            }
+            "update" => {
+                allowed(env)?;
+                current.update(env, argument(0)?).map(Raw::Ref)
+            }
             "finish" => {
                 *work.lock() = None;
+                allowed(env)?;
                 current.finish(env, argument(0)?, argument(1)?).map(Raw::Ref)
             }
             "abort" => {

@@ -188,7 +188,8 @@ fn a_setup_over_http() {
     let server = Server::with_platform();
     let (status, platform) = server.json("POST", "/v1/platform", Value::Null);
     assert_eq!((status, &platform["installed"], &platform["download_size"]), (200, &json!(true), &json!(0)));
-    let (status, events) = server.call("POST", "/v1/setup", json!({ "accept_license": true }));
+    let (status, events) =
+        server.call("POST", "/v1/setup", json!({ "accept_license": true, "browser": false }));
     let events = String::from_utf8(events).unwrap();
     let events: Vec<&str> = events.lines().filter_map(|line| line.strip_prefix("data: ")).collect();
     assert_eq!((status, events), (200, vec![r#"{"event":"prepare"}"#, r#"{"event":"finished"}"#]));
@@ -205,7 +206,7 @@ fn a_setup_for_ai_clients() {
     let server = Server::with_platform();
     let refused = server.tool("setup", json!({ "accept_license": false }));
     assert!(refused["isError"] == true && refused.to_string().contains("license"), "{refused}");
-    let begun = server.tool("setup", json!({ "accept_license": true }));
+    let begun = server.tool("setup", json!({ "accept_license": true, "browser": false }));
     assert_eq!(begun["content"][0]["text"], r#"{"ok":true}"#);
     let platform = || {
         let answer = server.tool("platform", json!({}));
@@ -229,7 +230,7 @@ fn the_driver_sends_the_events_of_a_request() {
     let mut answers =
         BufReader::new(answers).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
     let mut ask = |request: Value| writeln!(requests, "{request}").unwrap();
-    ask(json!({ "id": 7, "method": "setup", "params": { "accept_license": true } }));
+    ask(json!({ "id": 7, "method": "setup", "params": { "accept_license": true, "browser": false } }));
     assert_eq!(answers.next().unwrap(), json!({ "request": 7, "event": { "event": "prepare" } }));
     assert_eq!(answers.next().unwrap(), json!({ "request": 7, "event": { "event": "finished" } }));
     let done = answers.next().unwrap();

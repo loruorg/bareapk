@@ -303,7 +303,7 @@ class Methods:
         return AppPackage._read(self._ask("inspect", {"apk": apk, "icon_size": icon_size, "splits": splits}))
 
     def platform(self, *, abi: Optional[Literal["arm64-v8a", "x86_64", "armeabi-v7a"]] = None) -> PlatformStatus:
-        """Whether the Android platform files are installed. Apps need them, and `setup` gets them.
+        """Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both.
 
         ``abi``: Ask also for the libraries for this processor type.
         """
@@ -313,14 +313,15 @@ class Methods:
         """Google's license for the platform files. The user has to accept it before `setup`."""
         return License._read(self._ask("license", {}))
 
-    def setup(self, accept_license: bool, *, abi: Optional[Literal["arm64-v8a", "x86_64", "armeabi-v7a"]] = None, on_event: Optional[OnEvent] = None) -> PlatformStatus:
-        """Gets the platform files from Google, or what is missing of them. The download has about 700 MB.
+    def setup(self, accept_license: bool, *, abi: Optional[Literal["arm64-v8a", "x86_64", "armeabi-v7a"]] = None, browser: Optional[bool] = None, on_event: Optional[OnEvent] = None) -> PlatformStatus:
+        """Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
 
         ``accept_license``: The user has read the text of `license` and accepts it.
         ``abi``: Get also the libraries for this processor type.
+        ``browser``: Get a browser for the web pages of apps when this computer has none. It does so when this is absent.
         ``on_event``: Gets each event, with its kind in ``event``, on the thread that called this.
         """
-        return PlatformStatus._read(self._ask("setup", {"accept_license": accept_license, "abi": abi}, on_event))
+        return PlatformStatus._read(self._ask("setup", {"accept_license": accept_license, "abi": abi, "browser": browser}, on_event))
 
     def cancel_setup(self) -> bool:
         """Cancels a setup. The next one goes on with the download."""

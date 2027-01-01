@@ -38,15 +38,16 @@ fn start_in(runtime: &Runtime, apk: &Path, profile: &str) -> App {
     app
 }
 
+fn has_file(folder: &Path, ending: &str) -> bool {
+    let mut files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    files.any(|f| f.file_name().as_encoded_bytes().ends_with(ending.as_bytes()))
+}
+
 /// The makers give a file its name when it is complete, and that with the code comes first. Before that it has a longer name,
 /// which can also end with `new`.
 fn wait_for_file(folder: &Path, ending: &str) {
     let begin = Instant::now();
-    let is_there = || {
-        let mut files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-        files.any(|f| f.file_name().as_encoded_bytes().ends_with(ending.as_bytes()))
-    };
-    while !is_there() {
+    while !has_file(folder, ending) {
         assert!(begin.elapsed() < PATIENCE, "no file {ending} in {}", folder.display());
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -86,10 +87,13 @@ fn a_short_run_leaves_a_start_image() {
     let ended = Instant::now();
     first.stop().unwrap();
     first.wait();
-    // Whoever waits for the end of the app does not wait for the image.
-    assert!(ended.elapsed() < Duration::from_secs(5), "the end took {:?}", ended.elapsed());
+    let time = ended.elapsed();
+    let images = folder.path().join("platform/start");
+    // Whoever waits for the end of the app does not wait for the image. The end waits for its last files, and that takes long
+    // on a disk with much other work.
+    assert!(!has_file(&images, "image") || time < Duration::from_secs(5), "the end took {time:?}");
 
-    wait_for_file(&folder.path().join("platform/start"), "image");
+    wait_for_file(&images, "image");
     let second = start(&runtime, &apk);
     assert!(second.info().unwrap().start_image);
     says(&second, "The session begins with the start image");

@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
-use super::bind::{Layouts, SlotKind};
+use super::bind::{Kinds, Layouts};
 use super::exit::Held;
 use super::texture::next_number;
 use super::{Gpu, formats};
@@ -57,7 +57,7 @@ pub struct DepthStencil {
 pub struct Key {
     pub vertex: Options,
     pub fragment: Options,
-    pub slots: Vec<SlotKind>,
+    pub kinds: Kinds,
     pub inputs: Vec<InputBuffer>,
     pub topology: wgpu::PrimitiveTopology,
     pub strip: Option<wgpu::IndexFormat>,
@@ -73,13 +73,13 @@ pub struct Key {
 /// A pipeline with its number. None for one that the card has refused.
 type Made<T> = Option<(u64, T)>;
 
-type ComputeKey = (Options, Vec<SlotKind>);
+type ComputeKey = (Options, Kinds);
 
 pub struct CardProgram {
     gpu: Arc<Gpu>,
     linked: Arc<Linked>,
     modules: Held<Mutex<HashMap<(Stage, Options), wgpu::ShaderModule>>>,
-    layouts: Held<Mutex<HashMap<Vec<SlotKind>, Arc<Layouts>>>>,
+    layouts: Held<Mutex<HashMap<Kinds, Arc<Layouts>>>>,
     pipelines: Held<Mutex<HashMap<Key, Made<wgpu::RenderPipeline>>>>,
     compute: Held<Mutex<HashMap<ComputeKey, Made<wgpu::ComputePipeline>>>>,
     captures: OnceLock<Result<Captures, String>>,
@@ -142,13 +142,13 @@ impl CardProgram {
         Ok(made)
     }
 
-    pub fn layouts(&self, slots: &[SlotKind]) -> Arc<Layouts> {
+    pub fn layouts(&self, kinds: &Kinds) -> Arc<Layouts> {
         let mut all = self.layouts.lock();
-        if let Some(known) = all.get(slots) {
+        if let Some(known) = all.get(kinds) {
             return known.clone();
         }
-        let made = Arc::new(Layouts::new(&self.gpu, &self.linked, slots));
-        all.insert(slots.to_vec(), made.clone());
+        let made = Arc::new(Layouts::new(&self.gpu, &self.linked, kinds));
+        all.insert(kinds.clone(), made.clone());
         made
     }
 
@@ -165,7 +165,7 @@ impl CardProgram {
     }
 
     fn make_pipeline(&self, key: &Key) -> Result<(u64, wgpu::RenderPipeline), String> {
-        let layouts = self.layouts(&key.slots);
+        let layouts = self.layouts(&key.kinds);
         let vertex = self.module(Stage::Vertex, &key.vertex)?;
         let fragment = self.module(Stage::Fragment, &key.fragment)?;
         let attributes: Vec<Vec<wgpu::VertexAttribute>> = key
@@ -239,16 +239,12 @@ impl CardProgram {
         }
     }
 
-    pub fn compute(
-        &self,
-        options: &Options,
-        slots: &[SlotKind],
-    ) -> Result<(u64, wgpu::ComputePipeline), String> {
-        let key = (options.clone(), slots.to_vec());
+    pub fn compute(&self, options: &Options, kinds: &Kinds) -> Result<(u64, wgpu::ComputePipeline), String> {
+        let key = (options.clone(), kinds.clone());
         if let Some(known) = self.compute.lock().get(&key) {
             return known.clone().ok_or_else(|| "the card has refused this shader before".into());
         }
-        let layouts = self.layouts(slots);
+        let layouts = self.layouts(kinds);
         let module = self.module(Stage::Compute, options)?;
         let device = &self.gpu.card.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);

@@ -40,7 +40,7 @@ static void without_an_app(char **arguments) {
     if (!info) return;
     fclose(info);
     char kinds[8] = "";
-    CHECK(contains(bareapk_call(options, "setup", "{\"accept_license\": true}", note, kinds), "\"installed\":true"));
+    CHECK(contains(bareapk_call(options, "setup", "{\"accept_license\": true, \"browser\": false}", note, kinds), "\"installed\":true"));
     CHECK(strcmp(kinds, "pf") == 0);
 }
 

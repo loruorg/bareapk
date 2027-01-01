@@ -251,6 +251,9 @@ fn guest_thread(process: &Arc<Process>) -> Result<*mut Thread, NativeError> {
     if owner == me {
         return Ok(t);
     }
+    // The data of a thread goes in the reverse order of its first use. The end of a context runs code of the app, which needs the
+    // kernel, so that of the kernel must be there first.
+    process.os().gettid();
     // SAFETY: the pointers are valid until the thread ends.
     let is_mine = |t: *mut Thread| Arc::as_ptr(unsafe { (*t).process() }) == me;
     let known = OWNED.with_borrow(|all| all.0.iter().copied().find(|t| is_mine(*t)));

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The tests use the built-in test app. Build it with `cargo build -p bareapk --all-features`.
@@ -92,7 +93,7 @@ func TestEventsOfASetup(t *testing.T) {
 	must(t, err)
 	defer runtime.Close()
 	var kinds []string
-	status, err := runtime.Setup(context.Background(), true, nil, func(event SetupEvent) {
+	status, err := runtime.Setup(context.Background(), true, &SetupOptions{Browser: Ptr(false)}, func(event SetupEvent) {
 		kinds = append(kinds, event.Kind)
 		// The callback can use the runtime.
 		now, err := runtime.Platform(context.Background(), nil)
@@ -176,5 +177,26 @@ func TestEventsAndErrors(t *testing.T) {
 	}
 	if len(kinds) != 5 || kinds[0] != "started" || kinds[4] != "ended" {
 		t.Fatal(kinds)
+	}
+}
+
+func TestAProgramThatDiesLeavesNoProcess(t *testing.T) {
+	opened, err := Open(programs(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.command.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-opened.done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("nobody has waited for the program")
+	}
+	if opened.command.ProcessState == nil {
+		t.Fatal("the program is still in the list of processes")
+	}
+	if opened.Close() == nil {
+		t.Fatal("Close does not tell that the program was killed")
 	}
 }

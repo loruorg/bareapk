@@ -152,7 +152,7 @@ pub(super) fn find(name: &str) -> Option<Native> {
             let mut c = Call::new(env, gl, words);
             let (display, config, share) = (c.display()?, c.config()?, c.context()?);
             let wishes = c.attributes()?;
-            let made = env.blocking(|| gl.egl.create_context(display, config, share, &wishes));
+            let made = env.blocking(|| gl.create_context(display, config, share, &wishes));
             Ok(gl.egl.answer(made))
         },
         "eglDestroyContext" => |env, gl, words| {

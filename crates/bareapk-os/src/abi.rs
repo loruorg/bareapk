@@ -90,6 +90,7 @@ consts! { i32:
     MAP_TYPE = 0xf;
     MAP_FIXED = 0x10;
     MAP_ANONYMOUS = 0x20;
+    MAP_32BIT = 0x40;
     MAP_GROWSDOWN = 0x100;
     MAP_LOCKED = 0x2000;
     MAP_NORESERVE = 0x4000;

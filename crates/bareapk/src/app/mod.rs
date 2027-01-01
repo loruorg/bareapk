@@ -17,7 +17,7 @@ use bareapk_control::{
 };
 
 pub use self::element::Element;
-use self::process::Process;
+use self::process::{End, Process};
 use crate::{Key, Result, Selector, picture};
 
 /// How long a view may move before it counts as one that always moves.
@@ -96,6 +96,11 @@ impl App {
     /// Waits until the app ends.
     pub fn wait(&self) -> ExitReason {
         self.process.wait()
+    }
+
+    /// Tells when the app has ended and nothing of it is left. Unlike a clone, it does not keep the app.
+    pub(crate) fn end(&self) -> End {
+        self.process.end()
     }
 
     /// Package, version, visible activity and screen.

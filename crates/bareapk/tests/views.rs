@@ -4,6 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use bareapk::Request;
 use common::{begin, start, until};
 
 #[test]
@@ -50,6 +51,19 @@ fn a_window_goes_where_the_app_moves_it() {
     assert!(!is_red(500, 1000));
     session.app.tap(360.0, 1200.0).unwrap();
     until("the window is at its new place", || is_red(500, 1000) && !is_red(200, 500));
+}
+
+/// An app that takes a new density itself keeps its page. The page has to follow, also when its size in pixels stays.
+#[test]
+fn a_page_follows_a_density_alone() {
+    let Some(session) = start("zooms", "text=wide") else { return };
+    let width = || session.app.find("text=wide").unwrap().map(|text| text.bounds.right - text.bounds.left);
+    let first = width().unwrap();
+    for density in [160, 480, 320] {
+        session.app.request(Request::Resize { width: 720, height: 1280, density }).unwrap();
+        let wanted = first * density as i32 / 320;
+        until("the page has the density", || width().is_some_and(|w| (w - wanted).abs() <= 1));
+    }
 }
 
 /// A page beside the screen has the same button, and it comes first in the tree. A tap on it would hit nothing.

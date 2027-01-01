@@ -513,6 +513,9 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
 fn prepare(env: &Env, session: &Session) -> Result<(), Thrown> {
     crate::engine::samples::note_main_thread(env)?;
     env.run_steps(crate::start::STEPS)?;
+    // What an app writes to `System.out` and `System.err` goes to its log, such as the stack of an exception. It is no step,
+    // because each session makes the class `System` with its streams anew, also with a start image.
+    env.call_static::<()>("com/android/internal/os/RuntimeInit", "redirectLogStreams", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;

@@ -3,6 +3,7 @@
 use bareapk_native::{Thread, user};
 
 use super::{Answer, Guest, Library, text};
+use crate::{drawing, session};
 
 const LIBRARY: &str = "libvulkan.so";
 const VERSION_1_0: u32 = 1 << 22;
@@ -24,8 +25,11 @@ fn address(_: &Guest, t: &mut Thread) -> Answer {
     Ok(known.then(|| t.process().host_function(LIBRARY, &name)).flatten().unwrap_or(0))
 }
 
-/// The answer of the loader when no driver is there.
-fn fail(_: &Guest, _: &mut Thread) -> Answer {
+/// The answer of the loader when no driver is there. Some engines give up at the list of extensions, so each question counts.
+fn fail(g: &Guest, _: &mut Thread) -> Answer {
+    if let Some(session) = g.vm().and_then(|vm| session::of(&vm)) {
+        drawing::note_vulkan(&session);
+    }
     Ok(INITIALIZATION_FAILED)
 }
 
