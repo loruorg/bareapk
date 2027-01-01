@@ -89,6 +89,8 @@ struct Wish {
     /// Nanoseconds between two values.
     period: i64,
     next: i64,
+    /// Pages do not say whether they want to know.
+    is_page: bool,
 }
 
 #[derive(Default)]
@@ -143,11 +145,9 @@ pub(crate) fn listen(vm: &Vm, listener: &Arc<dyn Listener>, handle: i32, period_
     wishes.all.retain(|w| w.handle != handle || !is_same(&w.listener, listener));
     // The first value comes at once.
     let began = hub.os.monotonic_nanos();
-    wishes.all.push(Wish { listener: Arc::downgrade(listener), handle, began, period, next: 0 });
-    if !wishes.has_thread {
-        let own = hub.clone();
-        wishes.has_thread = bareapk_mem::spawn("sensors", bareapk_mem::STACK, move || own.run()).is_ok();
-    }
+    let listener = Arc::downgrade(listener);
+    wishes.all.push(Wish { listener, handle, began, period, next: 0, is_page: false });
+    hub.start(&mut wishes);
     hub.changed.notify_all();
     wishes.has_thread
 }
@@ -162,18 +162,49 @@ pub(crate) fn forget(vm: &Vm, listener: &Arc<dyn Listener>, handle: Option<i32>)
 
 /// True while the app listens to any sensor.
 pub(crate) fn are_heard(vm: &Vm) -> bool {
-    hub(vm).is_some_and(|hub| hub.wishes.lock().all.iter().any(|w| w.listener.strong_count() > 0))
+    hub(vm)
+        .is_some_and(|hub| hub.wishes.lock().all.iter().any(|w| !w.is_page && w.listener.strong_count() > 0))
+}
+
+/// Tells a listener of web pages about each movement, by all sensors one after the other. Most pages do not care, so there is
+/// no thread for it before the first movement.
+pub(crate) fn follow(vm: &Vm, listener: &Arc<dyn Listener>) {
+    const PERIOD: i64 = 33_000_000;
+    let Some(hub) = hub(vm) else { return };
+    let mut wishes = hub.wishes.lock();
+    for handle in 1..=ALL.len() as i32 {
+        let listener = Arc::downgrade(listener);
+        wishes.all.push(Wish {
+            listener,
+            handle,
+            began: i64::MIN / 2,
+            period: PERIOD,
+            next: 0,
+            is_page: true,
+        });
+    }
 }
 
 /// Tells everybody at once that the device moves.
 pub(crate) fn moved(vm: &Vm) {
     if let Some(hub) = hub(vm) {
-        hub.wishes.lock().all.iter_mut().for_each(|w| w.next = 0);
+        let mut wishes = hub.wishes.lock();
+        wishes.all.iter_mut().for_each(|w| w.next = 0);
+        if !wishes.all.is_empty() {
+            hub.start(&mut wishes);
+        }
         hub.changed.notify_all();
     }
 }
 
 impl Hub {
+    fn start(self: &Arc<Self>, wishes: &mut Wishes) {
+        if !wishes.has_thread {
+            let own = self.clone();
+            wishes.has_thread = bareapk_mem::spawn("sensors", bareapk_mem::STACK, move || own.run()).is_ok();
+        }
+    }
+
     fn run(&self) {
         let motion = &self.session.device.motion;
         let mut wishes = self.wishes.lock();

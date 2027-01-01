@@ -3,6 +3,7 @@ package com.bareapk.systemtest;
 import android.app.AlarmManager;
 import android.app.AppOpsManager;
 import android.app.PendingIntent;
+import android.app.WallpaperManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.app.usage.UsageStatsManager;
@@ -14,6 +15,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.PermissionGroupInfo;
 import android.content.pm.PermissionInfo;
+import android.hardware.Camera;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -54,16 +56,24 @@ final class Device {
                 + group.loadLabel(packages) + " " + (packages.getAllPermissionGroups(0).size() > 8) + " " + none;
     }
 
+    /** A device without cameras. Apps for old phones use the first one and do not ask if it is there. */
+    @SuppressWarnings("deprecation")
+    static String cameras() {
+        return Camera.getNumberOfCameras() + " " + thrown(() -> Camera.getCameraInfo(0, new Camera.CameraInfo()))
+                + thrown(() -> Camera.open(0)) + Camera.open();
+    }
+
     /** Which programs open links. Apps ask this before they start one. */
     static String links(Context context) {
         PackageManager packages = context.getPackageManager();
         Intent page = new Intent(Intent.ACTION_VIEW, Uri.parse("https://bareapk.com/"));
         Intent film = new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("https://bareapk.com/a.mp4"), "video/mp4");
         Intent mail = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:a@bareapk.com"));
+        Intent wallpaper = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
         Intent foreign = new Intent(page).setPackage("com.example.nothing");
         return (page.resolveActivity(packages) != null) + " " + packages.queryIntentActivities(page, 0).size() + " "
                 + (film.resolveActivity(packages) != null) + " " + (mail.resolveActivity(packages) != null) + " "
-                + foreign.resolveActivity(packages);
+                + foreign.resolveActivity(packages) + " " + (wallpaper.resolveActivity(packages) != null);
     }
 
     /** What an app without the permissions hears. */

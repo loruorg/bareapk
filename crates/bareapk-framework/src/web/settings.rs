@@ -8,7 +8,7 @@ use bareapk_web::page::{Cache, Settings};
 use super::view::View;
 use super::{Web, factory};
 
-const CLASS: &str = "com/bareapk/web/Settings";
+const CLASS: &str = "com/android/webview/chromium/Settings";
 
 type S = This<Arc<View>>;
 
@@ -227,6 +227,7 @@ impl Values {
         Settings {
             runs_scripts: self.scripts,
             user_agent: Some(self.agent()),
+            usual_agent: Some(self.default_agent.clone()),
             text_zoom: self.text_zoom.max(1) as u32,
             wide_viewport: self.wide,
             overview: self.overview,

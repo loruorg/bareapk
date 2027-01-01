@@ -20,9 +20,14 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    pub fn new(beat: Beat, now: i64) -> Self {
+    /// `wanted` is the rate of the phone, if it has one of its own.
+    pub fn new(beat: Beat, wanted: Option<f32>, now: i64) -> Self {
         let refresh = (beat.interval.as_nanos() as i64).max(1);
-        let every = bareapk_control::every(1e9 / refresh as f32);
+        let rate = 1e9 / refresh as f32;
+        let every = match wanted {
+            Some(wanted) => bareapk_control::every_near(rate, wanted),
+            None => bareapk_control::every(rate),
+        };
         let late = LATE.min(refresh / 4);
         let until = beat.until.as_nanos() as i64 + late;
         let until = if until > refresh { until - refresh } else { until };
@@ -102,7 +107,7 @@ mod tests {
     fn at(now: f64) -> (i64, Grid) {
         let now = (now * 1e6) as i64;
         let until = Duration::from_nanos((10 * MS - now.rem_euclid(10 * MS)) as u64);
-        (now, Grid::new(Beat { until, interval: Duration::from_millis(10) }, now))
+        (now, Grid::new(Beat { until, interval: Duration::from_millis(10) }, None, now))
     }
 
     /// The beat after the refresh with this number.
@@ -149,7 +154,7 @@ mod tests {
         let grid = |now: i64| {
             let interval = Duration::from_nanos(REFRESH as u64);
             let until = Duration::from_nanos((REFRESH - now % REFRESH) as u64);
-            Grid::new(Beat { until, interval }, now)
+            Grid::new(Beat { until, interval }, None, now)
         };
         // Frames begin 1 ms after a refresh.
         assert_eq!(grid(0).interval, 8 * MS);
@@ -157,6 +162,21 @@ mod tests {
         assert_eq!(grid(6 * MS).tick(MS), 9 * MS);
         assert_eq!(grid(9 * MS).tick(9 * MS), 17 * MS);
         assert_eq!(grid(2 * MS).shown(MS), 9 * MS);
+    }
+
+    #[test]
+    fn a_phone_has_even_pictures_on_each_screen() {
+        // Refreshes of the computer for each picture, for phones with 60, 90 and 120 pictures in a second.
+        let every = |screen: f64| {
+            let interval = Duration::from_secs_f64(1.0 / screen);
+            [60.0, 90.0, 120.0].map(|phone| {
+                let grid = Grid::new(Beat { until: interval, interval }, Some(phone), 0);
+                grid.interval / grid.refresh
+            })
+        };
+        assert_eq!(every(60.0), [1, 1, 1]);
+        assert_eq!((every(120.0), every(144.0)), ([2, 1, 1], [2, 2, 1]));
+        assert_eq!((every(240.0), every(90.0)), ([4, 3, 2], [2, 1, 1]));
     }
 
     /// Lets a program draw 1000 pictures: `ready` says when one is, from its number and the time at which it could begin. Gives

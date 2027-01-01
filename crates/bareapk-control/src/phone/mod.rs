@@ -3,6 +3,7 @@
 //! The JSON schema comes from these types, and [`Phone::read`] checks values against it. So each name, each limit and each text is in
 //! one place.
 
+mod addresses;
 mod battery;
 mod change;
 mod check;
@@ -18,6 +19,7 @@ mod screen;
 mod senses;
 mod software;
 
+pub use addresses::read_address;
 pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
 pub use change::Change;
 pub use fits::{PROPERTIES, SETTINGS};
@@ -192,6 +194,11 @@ impl Phone {
         Self::default().with(json)
     }
 
+    /// If it is a phone with a name of its own. Then it has the apps and the makers of Android in the places of BareAPK's.
+    pub fn is_named(&self) -> bool {
+        self.identity.device.is_some()
+    }
+
     /// The fields that it has.
     pub fn to_json(&self) -> Result<Value, Failure> {
         serde_json::to_value(self)
@@ -219,7 +226,7 @@ impl Phone {
             );
             return Err(Failure::new(FailureKind::NeedsRestart, text));
         }
-        Ok(Change { phone, paths })
+        Ok(Change { before: self.clone(), phone, paths })
     }
 
     fn with(&self, json: &Value) -> Result<Self, Failure> {

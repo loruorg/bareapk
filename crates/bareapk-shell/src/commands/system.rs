@@ -98,7 +98,7 @@ pub(super) fn id(env: &mut Env, arguments: &[String]) -> Done {
     let options = Options::read(env, "id", arguments, "nGgruZ", &[])?;
     let (uid, name) = (env.user.uid, env.user.name);
     if options.has('Z') {
-        env.print(if uid == 0 { "u:r:su:s0\n" } else { "u:r:shell:s0\n" })?;
+        env.print(bareapk_os::context_of(uid) + "\n")?;
         return Ok(0);
     }
     let groups: &[u32] = match uid {
@@ -133,7 +133,7 @@ pub(super) fn id(env: &mut Env, arguments: &[String]) -> Done {
     } else {
         let all = if groups.is_empty() { vec![uid] } else { groups.to_vec() };
         let groups: Vec<String> = all.into_iter().map(|g| format!("{g}({})", named(g))).collect();
-        let context = if uid == 0 { "u:r:su:s0" } else { "u:r:shell:s0" };
+        let context = bareapk_os::context_of(uid);
         format!("uid={uid}({name}) gid={uid}({name}) groups={} context={context}", groups.join(","))
     };
     env.print(text + "\n")?;

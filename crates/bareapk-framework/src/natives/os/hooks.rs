@@ -5,8 +5,9 @@ use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 use crate::raw::nothing;
 
-/// The context of an ordinary app, as `/proc/self/attr/current` has it.
-const APP_CONTEXT: &str = "u:r:untrusted_app:s0:c512,c768";
+fn own_context(env: &Env) -> String {
+    bareapk_os::context_of(env.vm().os().getuid())
+}
 
 pub(super) fn register(reg: &mut Registry) {
     const TEXT: &str = "(Ljava/lang/String;)V";
@@ -114,8 +115,8 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("android/os/SELinux")
         .method("isSELinuxEnabled", "()Z", |_: &Env| true)
         .method("isSELinuxEnforced", "()Z", |_: &Env| true)
-        .method("getContext", "()Ljava/lang/String;", |_: &Env| APP_CONTEXT)
-        .method("getPidContext", "(I)Ljava/lang/String;", |_: &Env, _process: i32| APP_CONTEXT)
+        .method("getContext", "()Ljava/lang/String;", own_context)
+        .method("getPidContext", "(I)Ljava/lang/String;", |env: &Env, _process: i32| own_context(env))
         .method("native_restorecon", "(Ljava/lang/String;I)Z", |_: &Env, _path: Ref, _flags: i32| true);
 }
 

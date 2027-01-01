@@ -292,7 +292,7 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
             "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n",
         ),
     );
-    own("attr/current", Item::fixed("u:r:untrusted_app:s0:c512,c768"));
+    own("attr/current", Item::text(|os| crate::context_of(os.identity.uid)));
     fs.put("mounts", Item::Link("self/mounts".to_owned()));
     fs.put("net", Item::Link("self/net".to_owned()));
     for name in ["tcp", "tcp6", "udp", "udp6", "route", "arp", "dev", "if_inet6"] {
@@ -312,10 +312,10 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     );
     fs.put(
         "loadavg",
-        Item::text(|os| {
-            let l = os.sysinfo().loads;
-            format!("{:.2} {:.2} {:.2} 1/{} {}\n", l[0], l[1], l[2], os.tasks.list().len(), os.identity.pid)
-        }),
+        Item::ForShell(Arc::new(|os| {
+            let (l, threads) = (os.sysinfo().loads, os.tasks.list().len());
+            format!("{:.2} {:.2} {:.2} 1/{threads} {}\n", l[0], l[1], l[2], os.identity.pid).into_bytes()
+        })),
     );
     fs.put(
         "version",
@@ -395,8 +395,17 @@ fn processor_files(os: &Os, path: &str) -> Option<Result<Item>> {
     (!names.is_empty()).then_some(Ok(Item::Dir(names)))
 }
 
+/// What a phone has for its battery. Apps know that it is there, and only the system reads it.
+fn battery_files(os: &Os, path: &str) -> Option<Result<Item>> {
+    let rest = path.strip_prefix("class/power_supply").filter(|_| os.hardware().is_some())?;
+    (rest.is_empty() || rest.starts_with("/battery")).then_some(Ok(Item::Denied))
+}
+
 pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("sysfs", Some(processor_files));
+    let fs = SyntheticFs::new(
+        "sysfs",
+        Some(|os, path| processor_files(os, path).or_else(|| battery_files(os, path))),
+    );
     let range = |os: &Os| format!("0-{}\n", os.cpu_count() - 1);
     for name in ["possible", "present", "online"] {
         fs.put(&format!("devices/system/cpu/{name}"), Item::text(range));

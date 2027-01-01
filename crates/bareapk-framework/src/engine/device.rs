@@ -11,11 +11,12 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
+use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
     ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row,
-    ServiceState, Stopper, Tasks, Tests as Asked,
+    ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -361,7 +362,11 @@ impl Device for App {
         Device::card(&self.runtime())
     }
 
-    fn battery(&self) -> (u8, bool) {
+    fn screen(&self) -> ScreenState {
+        Device::screen(&self.runtime())
+    }
+
+    fn battery(&self) -> Battery {
         Device::battery(&self.runtime())
     }
 

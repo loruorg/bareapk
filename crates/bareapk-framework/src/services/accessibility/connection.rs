@@ -206,7 +206,7 @@ pub(super) fn make(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
     type C = Connection;
     const INTERFACE: &str = "android/accessibilityservice/IAccessibilityServiceConnection";
     const TEXT: &str = "Ljava/lang/String;";
-    let name = format!("com/bareapk/service/accessibility_connection_{number}");
+    let name = format!("com/android/internal/service/accessibility_connection_{number}");
     let service = Service::new(&name, "android/os/Binder", &[INTERFACE], C { all, class, number })
         .otherwise(java::empty)
         .method("getServiceInfo", |c: &C, env: &Env| c.info(env))

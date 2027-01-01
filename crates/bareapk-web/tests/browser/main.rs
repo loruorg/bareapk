@@ -6,6 +6,7 @@ mod ending;
 mod files;
 mod memory;
 mod network;
+mod phone;
 mod rest;
 mod servers;
 mod sight;
@@ -539,9 +540,9 @@ fn a_new_size_stays() {
     for n in 0..60 {
         let width = if n % 2 == 0 { 600 } else { 800 };
         // Each of these lets a question for a picture go out at another moment before the next size.
-        s.page.set_size(Size { width: 700, height: 1200, density: 2.0 });
+        s.page.set_size(Size { width: 700, height: 1200, density: 2.0, screen: None });
         std::thread::sleep(Duration::from_millis(70 + n));
-        s.page.set_size(Size { width, height: 1200, density: 2.0 });
+        s.page.set_size(Size { width, height: 1200, density: 2.0, screen: None });
         std::thread::sleep(Duration::from_millis(250));
         s.until("innerWidth", &(width / 2).to_string());
     }
@@ -569,7 +570,7 @@ fn a_page_follows_the_density() {
          ontouchstart = e => at = Math.round(e.touches[0].clientX) + ',' + Math.round(e.touches[0].clientY)</script>",
     );
     for (width, height, density) in [(720, 1280, 3.0), (800, 1200, 2.0), (720, 1280, 1.5)] {
-        s.page.set_size(Size { width, height, density });
+        s.page.set_size(Size { width, height, density, screen: None });
         let edge = (100.0 * density) as u32;
         let end = Instant::now() + PATIENCE;
         loop {
@@ -624,7 +625,7 @@ fn a_page_with_a_late_size_has_pictures() {
     s.page = s.host.open(s.book.clone());
     s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
     s.show("<body style='background:rgb(10,200,30)'>");
-    s.page.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    s.page.set_size(Size { width: 800, height: 1200, density: 2.0, screen: None });
     let end = Instant::now() + PATIENCE;
     let has_colour = |picture: Picture| match picture {
         Picture::Pixels { bitmap, .. } => {
@@ -693,7 +694,7 @@ fn pictures_come_when_they_may() {
 #[test]
 fn a_page_moves_on_after_a_size_during_its_load() {
     let Some(mut s) = open(|_| {}) else { return };
-    let size = Size { width: 800, height: 1200, density: 2.0 };
+    let size = Size { width: 800, height: 1200, density: 2.0, screen: None };
     for round in 0..8u32 {
         s.page = s.host.open(s.book.clone());
         s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
@@ -759,6 +760,46 @@ fn the_last_picture_shows_the_last_state() {
     }
 }
 
+/// After each question for a picture the browser sends others by itself. A change of the page while they are on their way has no
+/// picture of its own.
+#[test]
+fn a_change_behind_other_pictures_shows() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<style>*{margin:0}canvas{width:100%;height:500px;display:block}p{height:300px}</style>\
+         <canvas width=400 height=500></canvas><p>",
+    );
+    s.evaluate(
+        "(() => { const c = document.querySelector('canvas').getContext('2d'); const d = c.createImageData(400, 500);\
+         for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 == 3 ? 255 : Math.random() * 256;\
+         c.putImageData(d, 0, 0) })()",
+    );
+    for round in 1..32_u32 {
+        let red = round * 8;
+        // First many pictures, then single changes at other times after the last one.
+        let steps = if round % 4 == 1 { 6 } else { 0 };
+        std::thread::sleep(Duration::from_millis(u64::from(round * 37 % 260)));
+        s.evaluate(&format!(
+            "(() => {{ let left = {steps}; const p = document.querySelector('p');\
+             const step = () => {{ p.style.background = left ? `rgb(${{left}},0,0)` : 'rgb({red},64,128)';\
+             if (left--) requestAnimationFrame(step) }}; step() }})()"
+        ));
+        let start = Instant::now();
+        let mut seen = None;
+        while seen != Some(0xff00_4080 | red << 16) {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "round {round} shows {seen:x?} after {:?}",
+                start.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+                seen = bitmap.pixel(400, 1100).map(|colour| colour.to_argb());
+            }
+        }
+    }
+}
+
 #[test]
 fn messages_go_both_ways() {
     let Some(mut s) = open(|_| {}) else { return };
@@ -805,7 +846,7 @@ fn a_page_asks_for_things() {
         "<title>New</title><script>opener.child = document.URL</script>",
     );
     let other = s.host.open(book.clone());
-    other.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    other.set_size(Size { width: 800, height: 1200, density: 2.0, screen: None });
     other.set_settings(Settings { runs_scripts: true, ..Settings::default() });
     *s.book.window.lock().unwrap() = Some(other.clone());
     s.tap(400.0, 900.0);
@@ -958,7 +999,7 @@ fn pages_live_side_by_side() {
     s.show("<title>first</title><script>n = 0; (function next() { n++; requestAnimationFrame(next) })()</script>");
     let book = Arc::new(Book::default());
     let other = s.host.open(book.clone());
-    other.set_size(Size { width: 300, height: 200, density: 2.0 });
+    other.set_size(Size { width: 300, height: 200, density: 2.0, screen: None });
     other.set_settings(Settings { runs_scripts: true, ..Settings::default() });
     other.load(Load::Data {
         body: "<div id=container></div><script>container.textContent = 'filled'; document.title = 'second'</script>".into(),

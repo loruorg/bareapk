@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
-use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, Phone, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
 use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
@@ -17,6 +17,7 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
+use crate::motion::Motion;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
@@ -107,6 +108,8 @@ pub(crate) struct Begin {
     pub pid: i32,
     /// The log of the device goes on.
     pub log: Arc<Log>,
+    /// How somebody holds the device.
+    pub motion: Motion,
     pub cause: Cause,
     /// Activities of apps that a phone would leave alone, the lowest first.
     pub open: Vec<Open>,
@@ -162,7 +165,7 @@ fn app_images(app_folder: &Path) -> PathBuf {
 }
 
 pub(crate) fn start(
-    options: SessionOptions,
+    mut options: SessionOptions,
     host: Arc<dyn EngineHost>,
     settings: Settings,
     begin: Option<Begin>,
@@ -193,12 +196,14 @@ pub(crate) fn start(
     let natives = std::thread::Builder::new().name("natives".into()).spawn(|| Natives::from(registry())).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
+    let has_data = std::fs::read_dir(options.profile.join("data")).is_ok_and(|mut all| all.next().is_some());
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let mut image = Image::open(&options.image)?;
     if let Some(phone) = &options.device {
         phone::check_start(phone)?;
         image = image.for_phone(phone);
     }
+    options.take_screen();
     let device = Device::new(&options, image.api);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
     let app_locales = String::from_utf8(app_locales).unwrap_or_default();
@@ -209,7 +214,11 @@ pub(crate) fn start(
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
-    os.set_network_policy(network);
+    if !has_data {
+        os.begin_fresh();
+    }
+    crate::phone::network::apply(&os, &device.phone(), network);
+    crate::services::telephony::write_properties(&os, &Phone::default(), &device.phone());
     os.set_open_ports(crate::services::network::open_ports(options.open_ports));
     timeline.end(Part::Kernel);
 

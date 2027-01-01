@@ -3,11 +3,12 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::work::Deep;
-use super::{Gpu, open, start, texture, with};
+use super::{Composer, Gpu, open, start, texture, with};
 use crate::device::{
     Attachment, Buffer, Clear, Description, Device, Kind, Rect, Region, Target, Texture, next_target_number,
 };
 use crate::pixels::format::{Base, Format};
+use crate::show::{Piece, Pixels, Place, Scene, Source};
 
 const SIZE: u32 = 4;
 
@@ -173,6 +174,61 @@ fn a_window_gets_the_same_pixels() {
                     wrong.map(|i| (i, got[i & !3..].first_chunk::<4>(), wanted[i & !3..].first_chunk::<4>()));
                 assert!(got == wanted, "{width}x{height}, shared: {}, {near:?}", gpu.card.shares);
             }
+        }
+        assert!(gpu.take_errors().is_empty());
+    }
+}
+
+/// A picture in memory.
+struct Memory((u32, u32), Vec<u8>);
+
+impl Pixels for Memory {
+    fn size(&self) -> (u32, u32) {
+        self.0
+    }
+
+    fn version(&self) -> u64 {
+        0
+    }
+
+    fn see(&self, f: &mut dyn FnMut(&[u8])) {
+        f(&self.1);
+    }
+}
+
+#[test]
+fn a_screen_in_a_window_is_as_sharp_as_without_a_card() {
+    let _one = ONE.lock();
+    let size = (90, 120);
+    let bytes: Vec<u8> = (0..size.0 * size.1)
+        .flat_map(|n| [(n * 37 % 251) as u8, (n / size.0 * 9) as u8, if n % 7 < 2 { 0 } else { 255 }, 255])
+        .collect();
+    let picture: Arc<dyn Pixels> = Arc::new(Memory(size, bytes.clone()));
+    for gpu in both_ways() {
+        let mut composer = Composer::new(&gpu);
+        // Smaller, larger, and smaller in one direction only.
+        for (width, height) in [(41, 50), (200, 260), (90, 60)] {
+            let window = sized(&gpu, Format::Rgba8, width + 3, height + 5);
+            let source = Source::Memory(picture.clone());
+            let piece = Piece { source, x: 0, y: 0, size, alpha: 1.0, dim: 0.0 };
+            let scene = Scene { width: size.0, height: size.1, pieces: vec![piece] };
+            composer.draw(&scene, &target(&window), Place { left: 2, top: 4, width, height });
+            let read = |at: [u32; 2], size: [u32; 2]| {
+                window.read(Region { level: 0, at: [at[0], at[1], 0], size: [size[0], size[1], 1] })
+            };
+            let got = read([2, 4], [width, height]);
+            let mut scaler = bareapk_gfx::scale::Scaler::new(size, (width, height));
+            let mut row = vec![0; width as usize];
+            for (y, got) in got.chunks(width as usize * 4).enumerate() {
+                scaler.row(&bytes, size.0 as usize * 4, y as u32, 0..width, &mut row);
+                for (x, (got, want)) in got.as_chunks::<4>().0.iter().zip(&row).enumerate() {
+                    let want = want.to_be_bytes();
+                    let far = (0..3).map(|c| got[c].abs_diff(want[c + 1])).max().unwrap_or(0);
+                    // Both have other small numbers between the directions.
+                    assert!(far <= 1, "{width}x{height} at {x},{y}: {got:?} and {want:?}");
+                }
+            }
+            assert_eq!(read([0, 0], [1, 1])[..3], [0; 3], "the rest of the window is black");
         }
         assert!(gpu.take_errors().is_empty());
     }

@@ -23,8 +23,11 @@ use sha2::Digest;
 
 use super::Context;
 use super::activity::pending;
+use super::telephony::has_modem;
 use crate::app::InstalledApp;
+use crate::device::Device;
 use crate::java;
+use crate::phone::bluetooth::exists;
 use crate::session::Session;
 use info::get;
 pub(crate) use intents::{Filters, matches};
@@ -66,12 +69,33 @@ const FEATURES: [&str; 26] = [
     "android.software.webview",
 ];
 
-pub(crate) fn features() -> impl Iterator<Item = &'static str> {
+/// What a phone with a modem has beside them.
+const MODEM: [&str; 8] = [
+    "android.hardware.telephony",
+    "android.hardware.telephony.calling",
+    "android.hardware.telephony.data",
+    "android.hardware.telephony.gsm",
+    "android.hardware.telephony.ims",
+    "android.hardware.telephony.messaging",
+    "android.hardware.telephony.radio.access",
+    "android.hardware.telephony.subscription",
+];
+
+/// What a phone with Bluetooth has beside them.
+const BLUETOOTH: [&str; 2] = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"];
+
+fn usual_features() -> impl Iterator<Item = &'static str> {
     FEATURES.into_iter().filter(|name| cfg!(feature = "pages") || *name != "android.software.webview")
 }
 
+/// If each phone has it.
 pub(crate) fn has_feature(name: &str) -> bool {
-    features().any(|own| own == name)
+    usual_features().any(|own| own == name)
+}
+
+pub(crate) fn features(device: &Device) -> impl Iterator<Item = &'static str> {
+    let modem = MODEM.into_iter().filter(|_| has_modem(device));
+    usual_features().chain(modem).chain(BLUETOOTH.into_iter().filter(|_| exists(device)))
 }
 
 const DOCUMENTS_PROVIDER: &str = "android.content.action.DOCUMENTS_PROVIDER";
@@ -422,7 +446,7 @@ impl Packages {
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
         let version = crate::phone::graphics::version(&self.session.device) as i32;
-        let names = features().map(Some).chain(gl);
+        let names = features(&self.session.device).map(Some).chain(gl);
         let list = java::list(env, names, |name| {
             info::feature(env, name, 0, if name.is_none() { version } else { 0 }, 0)
         })?;
@@ -430,7 +454,7 @@ impl Packages {
     }
 
     fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        version <= 0 && has_feature(&name)
+        version <= 0 && features(&self.session.device).any(|own| own == name)
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {

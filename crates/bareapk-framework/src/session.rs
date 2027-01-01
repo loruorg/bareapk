@@ -138,14 +138,17 @@ impl Session {
         host: Arc<dyn EngineHost>,
         app: InstalledApp,
         beside: Vec<InstalledApp>,
-        device: Device,
+        mut device: Device,
         os: Arc<Os>,
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
         let is_at_boot = begin.is_none();
         let (log, cause, open) = match begin {
-            Some(begin) => (begin.log, begin.cause, begin.open),
+            Some(begin) => {
+                device.motion = begin.motion;
+                (begin.log, begin.cause, begin.open)
+            }
             None => {
                 let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
                 (Arc::new(new), Cause::Restart, Vec::new())

@@ -23,7 +23,6 @@ pub const PROPERTIES: &[(&str, &str)] = &[
     ("gsm.version.baseband", "identity.radio"),
     ("ro.serialno", "identity.serial"),
     ("ro.boot.serialno", "identity.serial"),
-    ("net.bt.name", "identity.name"),
     ("ro.build.id", "build.id"),
     ("ro.build.display.id", "build.display"),
     ("ro.build.version.incremental", "build.incremental"),
@@ -53,6 +52,13 @@ pub const PROPERTIES: &[(&str, &str)] = &[
     ("gsm.sim.operator.numeric", "sim.operator"),
     ("gsm.sim.operator.alpha", "sim.operator_name"),
     ("gsm.sim.operator.iso-country", "sim.country"),
+    ("gsm.operator.alpha", "sim.operator_name"),
+    ("gsm.operator.iso-country", "sim.country"),
+    ("gsm.operator.numeric", "network.mobile.cell"),
+    ("gsm.operator.isroaming", "network.mobile.is_roaming"),
+    ("gsm.network.type", "network.mobile.type"),
+    ("gsm.current.phone-type", "sim.slots"),
+    ("persist.radio.multisim.config", "sim.slots"),
 ];
 
 /// What `Settings` has of other fields: the table, the name there, and the field.
@@ -96,6 +102,9 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     properties(phone)?;
     settings(phone)?;
     hardware(phone)?;
+    super::addresses::check(phone)?;
+    super::place::check(phone)?;
+    phone.screen.check()?;
     calendar(phone)?;
     imei(phone)
 }
@@ -361,6 +370,10 @@ mod tests {
         assert!(
             refusal(json!({ "sim": { "imei": ["490154203237518"], "slots": 0 } }))
                 .contains("device.sim.slots is 0")
+        );
+        assert_eq!(
+            refusal(json!({ "place": { "route": { "speed": 2 } } })),
+            "device.place.route has no points. It must have two or more."
         );
     }
 }

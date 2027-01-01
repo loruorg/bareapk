@@ -37,6 +37,10 @@ postcard = { workspace = true, optional = true }
 serde = { workspace = true, features = ["rc"], optional = true }
 wgpu = { workspace = true, optional = true }
 
+[dev-dependencies]
+# Without a version, a published package does not ask for it.
+bareapk-gfx = { path = "../bareapk-gfx", default-features = false }
+
 [target.'cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))'.dependencies]
 cranelift-codegen = { workspace = true, optional = true }
 cranelift-frontend = { workspace = true, optional = true }

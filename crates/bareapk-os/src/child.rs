@@ -251,6 +251,7 @@ impl Os {
             locks: self.locks.clone(),
             has_next: AtomicBool::new(false),
             behind: crate::behind::Behind::default(),
+            fresh: OnceLock::new(),
             limits: Mutex::new(*self.limits.lock()),
             tasks: own.tasks,
             clocks: clock::Clocks::new(),

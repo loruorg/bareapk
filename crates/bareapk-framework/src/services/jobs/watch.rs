@@ -47,7 +47,7 @@ impl Watch {
             return Ok(None);
         }
         let observer =
-            Service::new("com/bareapk/service/job_observer", "android/os/Binder", &[INTERFACE], number)
+            Service::new("com/android/internal/service/job_observer", "android/os/Binder", &[INTERFACE], number)
                 .method("onChangeEtc", |number: &u64, env: &Env, _own: bool, uris: Ref| {
                     jobs(env).content_changed(env, *number, uris)
                 })

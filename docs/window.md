@@ -36,6 +36,9 @@ app needs none of them.
 The app draws a picture for each refresh of your screen, as on a phone. On a screen with more than 185 refreshes in a second it
 draws one for each second or third refresh.
 
+With `device` the app sees the rate of that phone. An app on a phone with 120 pictures in a second draws 60 on a screen with 60. An
+app on a phone with 60 draws 60 on a screen with 120, and 72 on one with 144, because each picture stays for the same time.
+
 ## Mouse, trackpad and touch screen
 
 | You do | The app gets |

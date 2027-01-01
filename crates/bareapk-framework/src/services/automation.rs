@@ -151,7 +151,7 @@ impl Automation {
 pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type T = Automation;
     let value = T { session: session.clone() };
-    let service = Service::new("com/bareapk/service/automation", "android/os/Binder", &[INTERFACE], value)
+    let service = Service::new("com/android/internal/service/automation", "android/os/Binder", &[INTERFACE], value)
         .otherwise(java::empty)
         .method("connect", T::connect)
         .method("disconnect", T::disconnect)

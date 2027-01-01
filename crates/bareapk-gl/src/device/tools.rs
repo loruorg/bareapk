@@ -47,11 +47,14 @@ enum Kernel {
     HalveDeep,
     /// A picture with a transparency for all of it. The second number is 1 when the picture itself has none.
     Show,
+    /// A picture in another size, in one direction. The first number has the texels for each pixel of the target, and the second is
+    /// 1 for the way from above to below. `bareapk_gfx::scale` has the same curve.
+    Scale,
     /// Texels into a buffer. Each pixel of the target stands for four by four of them.
     Pack,
 }
 
-const COUNT: usize = 18;
+const COUNT: usize = 19;
 
 impl Kernel {
     fn text(self) -> String {
@@ -103,6 +106,29 @@ impl Kernel {
             Self::Show => (
                 format!("{array} uniform vec4 value; out vec4 c;"),
                 "vec4 p = textureLod(t, vec3(at, layer), 0.0); p.a = max(p.a, value.y); c = p * value.x;",
+            ),
+            Self::Scale => (
+                format!(
+                    "{array} uniform vec4 value; out vec4 c;
+                    float cubic(float x) {{
+                        x = abs(x);
+                        if (x < 1.0) return (1.5 * x - 2.5) * x * x + 1.0;
+                        return x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
+                    }}"
+                ),
+                "vec2 size = vec2(textureSize(t, 0).xy), here = at * size;
+                bool down = value.y > 0.5;
+                float middle = down ? here.y : here.x, last = (down ? size.y : size.x) - 1.0;
+                float width = max(value.x, 1.0), first = floor(middle - 2.0 * width - 0.5) + 1.0, all = 0.0;
+                vec4 sum = vec4(0.0);
+                for (int i = 0; i < int(ceil(4.0 * width)); i++) {
+                    float pixel = first + float(i), weight = cubic((pixel + 0.5 - middle) / width);
+                    int p = int(clamp(pixel, 0.0, last));
+                    ivec2 place = down ? ivec2(int(here.x), p) : ivec2(p, int(here.y));
+                    sum += weight * texelFetch(t, ivec3(place, int(layer)), 0);
+                    all += weight;
+                }
+                c = sum / all;",
             ),
             Self::Pack => (
                 format!(
@@ -443,6 +469,29 @@ impl Tools {
             ..Job::default()
         };
         self.run(device, target, &over(), scissor, 0, &job);
+    }
+
+    /// Draws a picture in another size along one direction. `texels` are those of the picture for each pixel of the target along it.
+    /// The colors can lie a little below 0 and above 1.
+    pub fn scale(
+        &self,
+        device: &dyn Device,
+        target: &Target,
+        p: &Shown<'_>,
+        place: [f32; 4],
+        (down, texels): (bool, f32),
+        scissor: Rect,
+    ) {
+        let source = Source { texture: p.picture, level: 0, layer: 0, opaque: p.opaque };
+        let job = Job {
+            kernel: Kernel::Scale,
+            source: Some((source, Filter::Nearest)),
+            place,
+            from: p.from,
+            value: [texels, f32::from(u8::from(down)), 0.0, 0.0].map(f32::to_bits),
+            ..Job::default()
+        };
+        self.run(device, target, &Raster { depth_write: false, ..Raster::default() }, scissor, 0, &job);
     }
 
     /// Writes the texels of a picture into a buffer, row after row without gaps. A quarter of the width and the height is enough

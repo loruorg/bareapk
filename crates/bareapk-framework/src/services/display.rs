@@ -1,15 +1,19 @@
 //! `IDisplayManager`: the screen of the device, and the displays that the app makes for itself.
 
 mod extra;
+pub(crate) mod phone;
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_shell::ScreenState;
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
 use super::activity::sleep;
+use super::provider::settings;
 use crate::device::State;
+use crate::device::screen::{place_of, rates};
 use crate::java;
 use crate::session::Session;
 use extra::extras;
@@ -20,13 +24,15 @@ pub(crate) const DEFAULT_DISPLAY: i32 = 0;
 const EVENT_ADDED: i32 = 1;
 const EVENT_CHANGED: i32 = 2;
 const EVENT_REMOVED: i32 = 3;
+const EVENT_BRIGHTNESS: i32 = 4;
 const TYPE_INTERNAL: i32 = 1;
 const STATE_OFF: i32 = 1;
 const STATE_ON: i32 = 2;
 /// `FLAG_SUPPORTS_PROTECTED_BUFFERS`, `FLAG_SECURE`, `FLAG_TRUSTED`.
 const FLAGS: i32 = 1 | 2 | 1 << 7;
-/// `ColorSpace.Named.SRGB`.
+/// Numbers of `ColorSpace.Named`.
 const SRGB: i32 = 0;
+const DISPLAY_P3: i32 = 7;
 
 struct Displays(Arc<Session>);
 
@@ -84,24 +90,42 @@ fn describe(env: &Env, state: &State, about: &Kind) -> Result<Ref, Thrown> {
         int(name, long)?;
     }
     int("logicalDensityDpi", state.display.density as i32)?;
-    float("physicalXDpi", state.display.density as f32)?;
-    float("physicalYDpi", state.display.density as f32)?;
     int("rotation", state.rotation())?;
-    int("modeId", 1)?;
-    int("defaultModeId", 1)?;
-    let rate = state.display.refresh_rate;
-    java::set_known(env, out, "renderFrameRate", rate)?;
-    let (native_width, native_height) = (state.display.width as i32, state.display.height as i32);
-    let mode = java::array(env, "android/view/Display$Mode", [()], |()| {
-        env.new_object("android/view/Display$Mode", "(IIIF)V", (1, native_width, native_height, rate))
-    })?;
-    env.set_field(out, "supportedModes", mode)?;
-    env.set_field(out, "supportedColorModes", env.new_array_from(&[0i32])?)?;
-    env.set_field(out, "presentationDeadlineNanos", (1e9 / f64::from(rate)) as i64)?;
+    phone::describe(env, state, out)?;
     float("brightnessMinimum", 0.0)?;
     float("brightnessMaximum", 1.0)?;
     float("brightnessDefault", 0.5)?;
     Ok(out)
+}
+
+/// The screen as tools see it.
+pub(crate) fn screen_state(vm: &Arc<Vm>, session: &Session) -> ScreenState {
+    let state = session.device.state();
+    let rates = rates(&state.phone.screen, state.display.refresh_rate);
+    ScreenState {
+        upright: (state.display.width as i32, state.display.height as i32),
+        size: state.size(),
+        free: state.app_frame(),
+        rotation: state.rotation(),
+        density: state.display.density,
+        dots: phone::dots(&state),
+        rate: place_of(state.display.refresh_rate, &rates),
+        rates,
+        hole: state.phone.screen.hole(),
+        hole_insets: state.hole_insets(),
+        corner_radius: phone::corner_radius(&state),
+        hdr: phone::hdr(&state),
+        is_wide_color: phone::is_wide(&state),
+        brightness: brightness(vm),
+        is_on: !sleep::is_asleep(vm),
+    }
+}
+
+/// The brightness that a person has set, from 0 to 1. The setting counts from 1 to 255.
+fn brightness(vm: &Arc<Vm>) -> f32 {
+    let set = settings::of(vm).and_then(|s| s.get("system", "screen_brightness"));
+    let set = set.and_then(|text| text.parse::<f32>().ok()).unwrap_or(128.0);
+    ((set - 1.0) / 254.0).clamp(0.0, 1.0)
 }
 
 impl Displays {
@@ -129,9 +153,15 @@ fn listen(env: &Env, callback: Ref) {
     env.vm().extension::<Listeners>().0.lock().push(Arc::new(env.global(callback)));
 }
 
-/// Tells the app that the screen has another size or rotation.
+/// Tells the app that the screen has another size, rotation or rate.
 pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
+    crate::guest::rate_changed(env.vm());
     tell(env, DEFAULT_DISPLAY, EVENT_CHANGED)
+}
+
+/// Tells the app that the screen is brighter or darker. It reads the value from the settings.
+pub(crate) fn brightness_changed(env: &Env) -> Result<(), Thrown> {
+    tell(env, DEFAULT_DISPLAY, EVENT_BRIGHTNESS)
 }
 
 fn tell(env: &Env, display: i32, event: i32) -> Result<(), Thrown> {
@@ -162,8 +192,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             extras(env.vm()).set_on(env, callback, on)
         })
         .method("getStableDisplaySize", Displays::size)
-        .method("getPreferredWideGamutColorSpaceId", |_: &Displays, _: &Env| SRGB)
-        .method("getBrightness", |_: &Displays, _: &Env| 0.5f32)
+        .method("getPreferredWideGamutColorSpaceId", |d: &Displays, _: &Env| {
+            if phone::is_wide(&d.0.device.state()) { DISPLAY_P3 } else { SRGB }
+        })
+        .method("getBrightness", |_: &Displays, env: &Env| brightness(env.vm()))
+        .method("getBrightnessInfo", |_: &Displays, env: &Env| {
+            // Nothing keeps the screen from its full brightness, and it has no mode for the sun.
+            let (now, no_mode, no_reason, sun) = (brightness(env.vm()), 0, 0, f32::INFINITY);
+            let class = "android/hardware/display/BrightnessInfo";
+            env.new_object(class, "(FFFIFI)V", (now, 0.0f32, 1.0f32, no_mode, sun, no_reason))
+        })
         .method("isUidPresentOnDisplay", |_: &Displays, _: &Env| true)
         .method("isMinimalPostProcessingRequested", |_: &Displays, _: &Env| false)
         .method("registerCallback", |_: &Displays, env: &Env, callback: Ref| listen(env, callback))

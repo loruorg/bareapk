@@ -181,6 +181,19 @@ impl Page for Core {
         }
     }
 
+    fn set_location(&self, at: Option<Location>) {
+        if self.state.lock().knows_location {
+            self.when_there(move |me, place| me.tell_location(place, at));
+        }
+    }
+
+    fn set_motion(&self, motion: Motion) {
+        let was = std::mem::replace(&mut self.state.lock().motion, motion);
+        if was != motion {
+            self.when_there(|me, place| me.apply_motion(place));
+        }
+    }
+
     fn set_focused(&self, focused: bool) {
         {
             let mut state = self.state.lock();

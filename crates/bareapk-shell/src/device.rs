@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use bareapk_control::phone::Battery;
 use bareapk_control::{Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
@@ -97,6 +98,9 @@ pub struct Answer {
     /// Names and values, as the platform writes them.
     pub extras: Option<String>,
 }
+
+mod screen;
+pub use screen::ScreenState;
 
 /// A service that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +268,9 @@ pub trait Device: Send + Sync {
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
 
+    /// Its screen.
+    fn screen(&self) -> ScreenState;
+
     /// Names of the packages that run now, first that of the process. They can share one process.
     fn running(&self) -> Vec<String> {
         vec![self.app().package]
@@ -357,8 +364,8 @@ pub trait Device: Send + Sync {
         String::new()
     }
 
-    /// Charge in percent, and if the battery is being charged.
-    fn battery(&self) -> (u8, bool);
+    /// The battery. A value that the phone does not know is absent.
+    fn battery(&self) -> Battery;
 
     /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
     fn content(&self, question: Content) -> Result<Vec<Row>, String>;

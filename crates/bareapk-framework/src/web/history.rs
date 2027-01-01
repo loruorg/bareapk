@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::view::View;
 
-const LIST: &str = "com/bareapk/web/BackForwardList";
-const ITEM: &str = "com/bareapk/web/HistoryItem";
+const LIST: &str = "com/android/webview/chromium/BackForwardList";
+const ITEM: &str = "com/android/webview/chromium/HistoryItem";
 /// Name of the state in a `Bundle`, as the web view of a phone has it.
 const STATE: &str = "WEBVIEW_CHROMIUM_STATE";
 

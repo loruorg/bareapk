@@ -1,6 +1,7 @@
 Place: on true true true
 Place: last nowhere
 Place: moon provider "moon" does not exist
+Place: raw data true true null
 Place: receiver on
 Place: ready
 > {"request":"set_location","latitude":52.52,"longitude":13.405,"altitude":35.0,"accuracy":5.0}

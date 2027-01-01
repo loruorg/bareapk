@@ -230,6 +230,9 @@ fn classes_with_a_native_beginning_can_be_used() {
 #[test]
 fn every_service_can_be_made() {
     let Some(env) = runtime() else { return };
+    // Without a word about it, the phone has none.
+    let bluetooth = serde_json::json!({ "bluetooth": { "is_on": true } });
+    crate::session::session(&env).device.change_phone(&bluetooth).unwrap();
     let mut wrong = Vec::new();
     for name in crate::services::names() {
         match crate::services::find(&env, name) {
