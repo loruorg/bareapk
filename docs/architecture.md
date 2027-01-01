@@ -498,8 +498,9 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - The pictures of a swapchain are plain ones of the card. `vkQueuePresentKHR` starts a copy into memory that the processor
   sees, and a thread gives it to the window when the card has finished. So size, screenshots and layers work as for all
   other pictures.
-- Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries have
-  no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card.
+- Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries name
+  Vulkan and no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card. All other
+  apps start without that driver too, also when they ask `PackageManager` for Vulkan.
 - Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
   the app sends the commands that copy them.
 - A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for
