@@ -2,13 +2,14 @@ package com.bareapk.tests;
 
 import android.app.Instrumentation;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /**
- * Tests that never end by themselves, as the server of a tool that controls apps. They can press a key at the start, and keep
- * to themselves what they see.
+ * Tests that never end by themselves, as the server of a tool that controls apps. They say what they see, and can press a key at
+ * the start. With `quiet` they ask for nothing: each question wakes the main thread of an app.
  */
 public class Stays extends Instrumentation {
     private int key;
@@ -28,10 +29,13 @@ public class Stays extends Instrumentation {
         waitForIdleSync();
         Log.i("Stopped", "the tool is ready");
         String seen = "";
+        while (isQuiet) {
+            SystemClock.sleep(Long.MAX_VALUE);
+        }
         while (true) {
             AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
             String now = root == null ? seen : root.getPackageName().toString();
-            if (!now.equals(seen) && !isQuiet) {
+            if (!now.equals(seen)) {
                 Log.i("Stopped", "the tool sees " + now);
                 seen = now;
             }
