@@ -50,8 +50,10 @@ fn a_still_page_rests_on_each_screen() {
             std::thread::sleep(Duration::from_millis(10));
             s.host.is_drawing()
         };
-        // By then the last doubt about the picture is over, on a slow computer a little later.
-        std::thread::sleep(Duration::from_secs(5));
+        // The last look at the picture comes now. It takes a moment, also when the browser has lost a question before it.
+        let busy = (0..500).filter(is_busy).count();
+        assert!(busy < 300, "{start}: a picture was on its way {busy} times of the first 500");
+        // On a slow computer that look ends later.
         let is_still = (0..25).any(|_| (0..100).filter(is_busy).count() == 0);
         assert!(is_still, "{start}: no second without a picture on its way");
         let busy = (0..300).filter(is_busy).count();
