@@ -15,8 +15,10 @@ use parking_lot::Mutex;
 use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
+use crate::natives::media::outlets;
 use crate::phone::battery;
 use crate::processes;
+use crate::services::audio::{HEADSET_PLUG, headset_intent};
 use crate::services::given::{Given, binder_of};
 use crate::services::needs::is_system;
 use crate::services::network;
@@ -729,6 +731,12 @@ impl Broadcasts {
     fn state(&self, env: &Env, action: &str) -> Result<Option<Ref>, Thrown> {
         if action == BATTERY_CHANGED {
             return battery::intent(env).map(Some);
+        }
+        if action == HEADSET_PLUG {
+            // One that was there and has gone is in the list of those that stay.
+            let is_in = outlets::has_headset(&self.session.device.phone());
+            let is_known = self.sticky.lock().contains_key(action);
+            return (is_in && !is_known).then(|| headset_intent(env)).transpose();
         }
         let is_wifi = action == "android.net.wifi.WIFI_STATE_CHANGED";
         let is_ringer = action == "android.media.RINGER_MODE_CHANGED";

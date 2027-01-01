@@ -98,7 +98,8 @@ fn plain_features(vm: &Vm, session: &Session) -> Vec<String> {
     let modem = MODEM.into_iter().filter(|_| has_modem(device));
     let bluetooth = BLUETOOTH.into_iter().filter(|_| exists(device));
     let cameras = camera::features(&camera::lenses(session));
-    let all = usual_features().chain(modem).chain(bluetooth).chain(cameras).map(str::to_owned);
+    let sound = crate::phone::media::features(device);
+    let all = usual_features().chain(modem).chain(bluetooth).chain(cameras).chain(sound).map(str::to_owned);
     all.chain(sensors::features(&sensors::all(vm))).collect()
 }
 

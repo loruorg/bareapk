@@ -19,6 +19,7 @@ use super::programs::{self, SIGKILL};
 use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::natives::media::{codec_list, outlets};
 use crate::phone::battery;
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
@@ -397,6 +398,8 @@ impl Device for Runtime {
             "role" => roles(env).command(env, &words),
             "alarm" => Ok(alarm::command(env, &words)),
             "audio" => audio::describe(env),
+            "media.audio_flinger" => Ok(outlets::describe(&crate::session::session(env))),
+            "media.player" => Ok(codec_list::describe(env.vm())),
             "deviceidle" => idle::command(env, &words),
             "lock_settings" => lock::command(env, &words),
             "notification" => disturb::command(env, &words),

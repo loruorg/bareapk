@@ -5,6 +5,7 @@
 
 mod engines;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bareapk_control::Phone;
@@ -126,13 +127,18 @@ impl List {
         let Some(codecs) = &phone.codecs else {
             return Self(engines::ALL.iter().map(|engine| Arc::new(Entry::of_engine(engine))).collect());
         };
+        let work: Vec<(&phone::Codec, Entry)> =
+            codecs.iter().filter_map(|codec| Some((codec, Entry::of_phone(codec)?))).collect();
+        // Each name leads to one codec. One that has it as its own comes before one that has it as an alias.
+        let mut taken: BTreeSet<&String> = work.iter().map(|(codec, _)| &codec.name).collect();
         let mut all = Vec::new();
-        for codec in codecs {
-            let Some(entry) = Entry::of_phone(codec) else { continue };
-            let aliases =
-                codec.aliases.iter().flatten().map(|name| Entry { name: name.clone(), ..entry.clone() });
-            let aliases: Vec<Entry> = aliases.collect();
-            all.extend(std::iter::once(entry).chain(aliases).map(Arc::new));
+        for (codec, entry) in &work {
+            all.push(Arc::new(entry.clone()));
+            for name in codec.aliases.iter().flatten() {
+                if taken.insert(name) {
+                    all.push(Arc::new(Entry { name: name.clone(), ..entry.clone() }));
+                }
+            }
         }
         Self(all)
     }
@@ -157,13 +163,15 @@ impl List {
         self.0.iter().find(fits).cloned()
     }
 
+    /// The other names of a codec that stand in the list.
+    fn aliases(&self, of: &Entry) -> Vec<String> {
+        let own = self.0.iter().filter(|e| e.is_alias() && e.canonical == of.name);
+        own.map(|e| e.name.clone()).collect()
+    }
+
     /// The list as the option `device` has it.
     fn describe(&self) -> Vec<phone::Codec> {
-        let aliases = |of: &Entry| -> Vec<String> {
-            let own = self.0.iter().filter(|e| e.is_alias() && e.canonical == of.name);
-            own.map(|e| e.name.clone()).collect()
-        };
-        self.0.iter().filter(|e| !e.is_alias()).map(|e| e.describe(aliases(e))).collect()
+        self.0.iter().filter(|e| !e.is_alias()).map(|e| e.describe(self.aliases(e))).collect()
     }
 }
 
@@ -178,6 +186,37 @@ pub(crate) fn list(vm: &Vm) -> Arc<List> {
 /// The codecs that an app sees, as the option `device` has them.
 pub(crate) fn seen(vm: &Vm) -> Vec<phone::Codec> {
     list(vm).describe()
+}
+
+/// The codecs as `dumpsys media.player` has them.
+pub(crate) fn describe(vm: &Vm) -> String {
+    let list = list(vm);
+    let mut out = String::new();
+    for (encoder, title) in [(false, "Decoder"), (true, "Encoder")] {
+        out += &format!("{title} infos by media types:\n");
+        let own: Vec<&Arc<Entry>> = list.0.iter().filter(|e| e.encoder == encoder && !e.is_alias()).collect();
+        let types: BTreeSet<&str> = own.iter().map(|e| e.codec.mime()).collect();
+        for mime in types {
+            out += &format!("Media type '{mime}':\n");
+            for e in own.iter().filter(|e| is_type(e.codec, mime)) {
+                let [is_encoder, vendor, software, hardware] =
+                    [ENCODER, VENDOR, SOFTWARE_ONLY, HARDWARE].map(|flag| u8::from(e.flags & flag != 0));
+                let (name, flags) = (&e.name, e.flags);
+                let aliases: Vec<String> = list.aliases(e).iter().map(|alias| format!("{alias:?}")).collect();
+                out += &format!(
+                    "  {title} \"{name}\" supports\n    aliases: [{}]\n    attributes: {flags:#x}: [\n      \
+                     encoder: {is_encoder},\n      vendor: {vendor},\n      software-only: {software},\n      \
+                     hw-accelerated: {hardware} ]\n",
+                    aliases.join(", ")
+                );
+                if let Some((width, height)) = e.largest {
+                    out += &format!("    size-range: 2x2-{width}x{height}\n");
+                }
+            }
+        }
+        out += "\n";
+    }
+    out
 }
 
 /// What a phone has and an app does not see: whole codecs, single types of them, and sizes above those that work here.
@@ -311,7 +350,10 @@ mod tests {
             { "name": "c2.exynos.hevc.encoder", "types": ["video/hevc"], "is_encoder": true },
             { "name": "c2.mtk.hevc.decoder", "types": ["video/dolby-vision", "video/hevc"] },
             { "name": "c2.google.av1.decoder", "types": ["video/av01"], "is_hardware": false, "max_width": 1920 },
-            { "name": "c2.android.avc.decoder", "types": ["video/avc"], "aliases": ["OMX.google.h264.decoder"] },
+            {
+                "name": "c2.android.avc.decoder", "types": ["video/avc"],
+                "aliases": ["OMX.google.h264.decoder", "c2.exynos.h264.decoder"]
+            },
         ]));
         let list = List::new(&phone);
         let names: Vec<(&str, &str, i32)> =

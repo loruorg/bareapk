@@ -580,6 +580,14 @@ the program has no right to it. The host does not hear of other priorities.
 
 A session that nobody hears asks for nothing of this.
 
+What an app hears about the loudspeaker is apart from all of this. `natives/media/outlets.rs` has the loudspeakers and microphones of
+the phone, its rate and the way of the sound, and every interface asks there. The mixer never does: it works at the rate of the
+computer, and a stream of `libaaudio` keeps at least two turns of our mixer, also on a phone whose own turns are shorter. When a headset
+comes or goes, the streams of `libaaudio` end with `AAUDIO_ERROR_DISCONNECTED`, as on a phone.
+
+`natives/media/codec_list` makes `MediaCodecList` from what works here (`engines.rs`) and the names of the phone. The first type of a
+codec that an engine can do decides which engine it is.
+
 No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
 code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
 

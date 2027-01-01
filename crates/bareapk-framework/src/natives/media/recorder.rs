@@ -20,11 +20,13 @@ use parking_lot::Mutex;
 use super::events::Listener;
 use super::microphone::{self, Microphone};
 use super::muxer::File;
+use super::outlets::{self, Wish};
 use super::recording::{Door, Film, Out, Phase, Shared, Voice, Work};
-use super::system;
 use crate::natives::view::surface::new_target;
 use crate::raw::nothing;
 
+/// `MEDIA_RECORDER_AUDIO_ROUTING_CHANGED`.
+const OTHER_WAY: i32 = 10_000;
 const CLASS: &str = "android/media/MediaRecorder";
 const CONTEXT: &str = "mNativeContext";
 const RUNTIME: &str = "java/lang/RuntimeException";
@@ -103,6 +105,9 @@ struct State {
 struct Recorder {
     state: Mutex<State>,
     weak: bareapk_vm::Global,
+    wish: Wish,
+    /// Hears when the sound comes from another microphone.
+    ear: Mutex<Option<Arc<Listener>>>,
 }
 
 impl State {
@@ -431,7 +436,12 @@ pub(super) fn register(reg: &mut Registry) {
             |env: &Env, this: Ref, weak: Ref, _: Ref, _: Ref| {
                 let state =
                     State { wishes: Wishes::default(), work: None, door: None, shared: None, thread: None };
-                let recorder = Recorder { state: Mutex::new(state), weak: env.global(weak) };
+                let recorder = Recorder {
+                    state: Mutex::new(state),
+                    weak: env.global(weak),
+                    wish: Wish::default(),
+                    ear: Mutex::default(),
+                };
                 env.set_field(this, CONTEXT, Peer::new(env, recorder).raw())
             },
         )
@@ -514,19 +524,26 @@ pub(super) fn register(reg: &mut Registry) {
             })
         })
         .method("getSurface", "()Landroid/view/Surface;", surface)
-        .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::MICROPHONE)
-        .method("native_setInputDevice", "(I)Z", |_: &Env, _: Ref, id: i32| {
-            id == 0 || id == system::MICROPHONE
+        .method("native_getRoutedDeviceId", "()I", |env: &Env, this: Ref| {
+            Ok::<_, Thrown>(recorder(env, this)?.wish.input(env.vm()))
+        })
+        .method("native_setInputDevice", "(I)Z", |env: &Env, this: Ref, id: i32| {
+            Ok::<_, Thrown>(recorder(env, this)?.wish.set(env.vm(), id, true))
+        })
+        .method("native_enableDeviceCallback", "(Z)V", |env: &Env, this: Ref, on: bool| {
+            let r = recorder(env, this)?;
+            let mut ear = r.ear.lock();
+            *ear = on.then(|| Arc::new(Listener::new(env, CLASS, r.weak.get(env))));
+            if let Some(ear) = &*ear {
+                outlets::watch_way(env.vm(), ear, OTHER_WAY);
+            }
+            Ok::<_, Thrown>(())
         });
-    // The microphone never changes, and nobody measures the app.
+    // Nobody measures the app.
     nothing(
         reg,
         CLASS,
-        &[
-            ("native_enableDeviceCallback", "(Z)V"),
-            ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
-            ("native_getPortId", "()I"),
-        ],
+        &[("native_getMetrics", "()Landroid/os/PersistableBundle;"), ("native_getPortId", "()I")],
     );
 }
 

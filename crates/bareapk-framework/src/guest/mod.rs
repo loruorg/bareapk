@@ -72,6 +72,13 @@ pub(crate) fn end(vm: &Vm) {
     guest.sensors.close();
 }
 
+/// The sound of the app goes to another loudspeaker, or comes from another microphone.
+pub(crate) fn sound_moved(vm: &Vm) {
+    if let Some(guest) = of(vm) {
+        sound::aaudio::moved(&guest);
+    }
+}
+
 /// Natives of platform classes that only exist for guest code.
 pub(crate) fn register(reg: &mut Registry) {
     activity::register_natives(reg);

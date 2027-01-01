@@ -88,6 +88,8 @@ pub(super) fn dumpsys(env: &mut Env, arguments: &[String]) -> Done {
             "netstats",
             "location",
             "audio",
+            "media.audio_flinger",
+            "media.player",
             "media_session",
             "telephony.registry",
             "SurfaceFlinger",
@@ -185,7 +187,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             )
         }
         "notification" => notifications(env),
-        "audio" => env.device.command(name, &[]).unwrap_or_default(),
+        "audio" | "media.audio_flinger" | "media.player" => env.device.command(name, &[]).unwrap_or_default(),
         "user" => USERS.to_owned(),
         "deviceidle" if !words.is_empty() => return super::settings::of_service(env, name, rest),
         "deviceidle" => {

@@ -16,7 +16,7 @@ pub(crate) mod graphics;
 pub(crate) mod graphics;
 mod hardware;
 mod identity;
-mod media;
+pub(crate) mod media;
 pub(crate) mod network;
 mod packages;
 pub(crate) mod place;

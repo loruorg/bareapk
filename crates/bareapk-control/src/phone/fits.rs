@@ -78,6 +78,12 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("secure", "location_mode", "place.is_on"),
     ("global", "bluetooth_on", "bluetooth.is_on"),
     ("secure", "bluetooth_address", "bluetooth.address"),
+    ("system", "volume_music_speaker", "audio.volumes.music"),
+    ("system", "volume_ring_speaker", "audio.volumes.ring"),
+    ("system", "volume_alarm_speaker", "audio.volumes.alarm"),
+    ("system", "volume_notification_speaker", "audio.volumes.notification"),
+    ("system", "volume_system_speaker", "audio.volumes.system"),
+    ("system", "volume_voice_earpiece", "audio.volumes.voice_call"),
 ];
 
 /// The version that each phone has.
