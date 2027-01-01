@@ -124,6 +124,10 @@ impl Stack {
         if !processes.only_serves() || self.with(id, needs_it) != Some(true) {
             return Ok(false);
         }
+        if self.session.has_ended() {
+            // The next runtime is on its way already, with what the activities had. They have nothing more to give.
+            return Ok(true);
+        }
         let runs = |r: &Record| !r.finishing && r.number.is_some();
         if self.records.lock().list.iter().any(runs) || processes.have_work() {
             return Ok(false);
