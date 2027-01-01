@@ -817,6 +817,11 @@ static fields, threads, a number and a heap of its own:
 - The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
   process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
+- The host knows only the memory of the whole program. What belongs to one process are its Java objects and its own mappings, and the
+  rest counts for all in equal parts (`bareapk-os/src/share.rs`). `/proc`, `ps`, `dumpsys meminfo` and `Debug.getMemoryInfo` use this.
+- `app_process` runs the `main` of a class in such a runtime too (`tool.rs`), without an application and an activity thread. It is a
+  child of the first process with the user, the files and the folder of the shell, and asks the services in `OF_THE_FIRST`. It gets its
+  classes from `CLASSPATH`.
 - Each process makes the providers that name it, at its start, and publishes them. The first one lets others wait for a provider whose
   process is still beginning (`activity/providers.rs`). The providers of the device, such as media and contacts, answer from the first
   process, and the settings from each.
