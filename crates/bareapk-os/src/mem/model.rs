@@ -89,12 +89,10 @@ fn compare(page: usize) {
         }
         at
     };
-    let mut state = parent.memory.state.lock();
     assert!(cfg!(unix) || page == PAGE);
     #[cfg(unix)]
-    state.host.use_pages_of(page);
-    let is_exact = state.host.page_size() == PAGE;
-    drop(state);
+    parent.memory.state.lock().host.use_pages_of(page);
+    let is_exact = parent.memory.state.lock().host.page_size() == PAGE;
     let mut all = vec![Model { os: parent.clone(), is_exact, pages: vec![Some((RW, 0)); PAGES] }];
     let mut ends = vec![];
     let (mut now, mut seed) = (0, 0x2545_f491_4f6c_dd1du64);
