@@ -222,9 +222,12 @@ impl Stack {
                 }
             }
             let was_there = |r: &Record| r.number == Some(number);
-            // One that should resume while its process died has its state still.
-            let keeps = |r: &Record| {
-                !r.finishing && r.saved.is_some() && !(has_crashed && r.state == State::Resumed)
+            // One that should resume while its process died has its state still. A process that ends before an activity gets there
+            // would do that each time.
+            let keeps = |r: &Record| match r.state {
+                State::Waiting => false,
+                State::Resumed if has_crashed => false,
+                _ => !r.finishing && r.saved.is_some(),
             };
             let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
             let mut kept = 0;
