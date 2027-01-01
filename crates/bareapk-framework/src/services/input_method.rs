@@ -16,7 +16,7 @@ use super::provider::settings;
 use crate::app::InstalledApp;
 use crate::callback::far_callback;
 use crate::java;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 const ACTION: &str = "android.view.InputMethod";
 const PACKAGE: &str = "com/android/internal/inputmethod/";
@@ -325,7 +325,7 @@ impl Keyboards {
         let (method, connection) = (keyboard.method.get(env), field.connection.get(env));
         let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
         let os = env.vm().os();
-        let who = (Ref::NULL, connection, os.getuid() as i32, os.getpid());
+        let who = (Ref::NULL, connection, app_user(env) as i32, os.getpid());
         let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
         env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$StartInputParams"), "()V", ())?;

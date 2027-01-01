@@ -19,7 +19,7 @@ use crate::callback::far_callback;
 use crate::java;
 use crate::kept;
 use crate::natives::os::binder;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 const AUTHENTICATOR: &str = "android.accounts.AccountAuthenticator";
 const RESPONSE: &str = "Landroid/accounts/IAccountAuthenticatorResponse;";
@@ -133,7 +133,7 @@ fn with_caller(env: &Env, options: Ref) -> Result<Ref, Thrown> {
         env.call::<()>(out, "putAll", "(Landroid/os/Bundle;)V", (options,))?;
     }
     let pid = binder::calling_pid(env);
-    for (key, value) in [("callerUid", env.vm().os().getuid() as i32), ("callerPid", pid)] {
+    for (key, value) in [("callerUid", app_user(env) as i32), ("callerPid", pid)] {
         env.call::<()>(out, "putInt", "(Ljava/lang/String;I)V", (env.new_string(key)?, value))?;
     }
     Ok(out)
@@ -176,7 +176,7 @@ impl Accounts {
         if self.own_types.get().is_some_and(|types| types.iter().any(|t| t == kind)) {
             return Ok(());
         }
-        let text = format!("uid {} cannot {what} of type: {kind}", env.vm().os().getuid());
+        let text = format!("uid {} cannot {what} of type: {kind}", app_user(env));
         Err(env.throw("java/lang/SecurityException", &text))
     }
 

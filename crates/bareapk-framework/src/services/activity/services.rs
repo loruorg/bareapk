@@ -16,7 +16,7 @@ use crate::natives::os::looper;
 use crate::processes::{self, Errand};
 use crate::services::notification;
 use crate::services::package::info;
-use crate::session::session;
+use crate::session::{app_user, session};
 
 /// `Context.BIND_AUTO_CREATE`.
 pub(crate) const BIND_AUTO_CREATE: i64 = 1;
@@ -348,7 +348,7 @@ impl Services {
     fn leave(&self, env: &Env) {
         let session = session(env);
         let is_used = || !self.list.lock().is_empty() || !self.waiting.lock().is_empty();
-        let Some(own) = session.other().filter(|_| processes::is_isolated(&session) && !is_used()) else {
+        let Some(own) = session.other().filter(|_| session.is_isolated() && !is_used()) else {
             return;
         };
         // An errand that is on its way may need the process.
@@ -658,7 +658,7 @@ impl Services {
             let out = env.new_object("android/app/ActivityManager$RunningServiceInfo", "()V", ())?;
             env.set_field(out, "service", name.get(env))?;
             env.set_field(out, "pid", env.vm().os().getpid())?;
-            env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
+            env.set_field(out, "uid", app_user(env) as i32)?;
             java::set_text(env, out, "process", Some(process))?;
             env.set_field(out, "started", started)?;
             env.set_field(out, "foreground", foreground.is_some())?;

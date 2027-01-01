@@ -14,7 +14,7 @@ use super::needs::check;
 use crate::app::InstalledApp;
 use crate::kept;
 use crate::processes::News;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 use crate::{java, permission};
 
 const MANAGER: &str = "android/app/AppOpsManager";
@@ -214,7 +214,7 @@ impl AppOps {
         let all = self.watchers.with(|w| {
             (w.op == op || w.op == ANY) && w.package.as_deref().is_none_or(|wanted| wanted == package)
         });
-        let uid = env.vm().os().getuid() as i32;
+        let uid = app_user(env) as i32;
         all.iter().try_for_each(|(callback, _)| {
             let name = env.new_string(package)?;
             let types = "(IILjava/lang/String;)V";
@@ -263,7 +263,7 @@ impl AppOps {
             self.set(env, number, &app, at as i32)?;
             return Ok(String::new());
         }
-        let uid = env.vm().os().getuid() as i32;
+        let uid = app_user(env) as i32;
         let mode = usize::try_from(self.mode(env, number, uid, Some(package))?).unwrap_or_default();
         let name: Ref = env.call_static(MANAGER, "opToName", "(I)Ljava/lang/String;", (number,))?;
         let name = java::string(env, name)?.unwrap_or_default();

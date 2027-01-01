@@ -79,6 +79,9 @@ pub(crate) struct Session {
     /// What this process runs in place of the app's first activity, or a tool that came into it later.
     tests: RwLock<Option<Arc<Tests>>>,
     pub os: Arc<Os>,
+    /// The user of the app. An isolated process has another one.
+    user: u32,
+    is_isolated: bool,
     /// The log of the app, in which the lines of this process have its number.
     pub log: Log,
     pub timeline: Arc<Timeline>,
@@ -160,6 +163,8 @@ impl Session {
             is_update,
             tests: RwLock::new(tests.map(Arc::new)),
             log,
+            user: os.getuid(),
+            is_isolated: false,
             os,
             timeline,
             code: Arc::default(),
@@ -184,6 +189,8 @@ impl Session {
             is_update: false,
             tests: RwLock::default(),
             log: self.log.of(os.getpid()),
+            user: self.user,
+            is_isolated: os.getuid() != self.user,
             os,
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),
@@ -199,6 +206,16 @@ impl Session {
     /// What this process is beside the first one. None for the first one itself.
     pub fn other(&self) -> Option<&Arc<Process>> {
         self.other.as_ref()
+    }
+
+    /// If this process is there for an isolated service and nothing else.
+    pub fn is_isolated(&self) -> bool {
+        self.is_isolated
+    }
+
+    /// The same as [`Shared::may`] for this process. An isolated one has no permission at all.
+    pub fn may(&self, permission: &str) -> bool {
+        !self.is_isolated && self.shared.may(permission)
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
@@ -427,6 +444,11 @@ impl Session {
 /// In a runtime that was started without [`start`](crate::start), which only tests of single natives do.
 pub(crate) fn session(env: &Env) -> Arc<Session> {
     of(env.vm()).expect("this runtime has no session")
+}
+
+/// The number of the user that the app has. Services compare with it, because they can run for an isolated process too.
+pub(crate) fn app_user(env: &Env) -> u32 {
+    session(env).user
 }
 
 pub(crate) fn of(vm: &Vm) -> Option<Arc<Session>> {

@@ -18,7 +18,7 @@ use super::idle::is_idle;
 use super::needs;
 use super::provider::settings;
 use crate::natives::os::looper;
-use crate::session::{Session, session};
+use crate::session::{Session, app_user, session};
 
 /// `AlarmManager.RTC_WAKEUP` and `RTC`: the time of the wall. The other types count from the start of the device.
 const WALL: [i32; 2] = [0, 1];
@@ -356,7 +356,7 @@ fn set(
         let session = session(env);
         let text = format!(
             "Maximum limit of concurrent alarms {most} reached for uid: {}, callingPackage: {}",
-            env.vm().os().getuid(),
+            app_user(env),
             session.app.package()
         );
         return Err(env.throw_state(&text));

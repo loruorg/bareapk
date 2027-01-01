@@ -15,7 +15,7 @@ use crate::app::InstalledApp;
 use crate::java;
 use crate::permission;
 use crate::processes::News;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
@@ -141,7 +141,7 @@ pub(crate) fn permission_changed(env: &Env, package: &str, name: &str) -> Result
 pub(crate) fn permission_changed_elsewhere(env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
     app_ops(env).permission_changed(env, package, name)?;
     let watchers = &env.vm().extension::<Watchers>().0;
-    let uid = env.vm().os().getuid() as i32;
+    let uid = app_user(env) as i32;
     watchers.tell(env, |watcher| env.call(watcher, "onPermissionsChanged", "(I)V", (uid,)))
 }
 
@@ -235,7 +235,7 @@ fn serial_number(session: &Session, env: &Env) -> Result<&'static str, Thrown> {
     if is_old && session.may("android.permission.READ_PHONE_STATE") {
         return Ok("unknown");
     }
-    let user = env.vm().os().getuid();
+    let user = app_user(env);
     let text =
         format!("getSerial: The user {user} does not meet the requirements to access device identifiers.");
     Err(env.throw("java/lang/SecurityException", &text))

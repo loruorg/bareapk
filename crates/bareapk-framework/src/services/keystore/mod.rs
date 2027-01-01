@@ -16,6 +16,7 @@ use self::keys::{Entry, Keys};
 use self::parameters::{Parameter, Parameters as _, Value, tag};
 use super::Context;
 use crate::java;
+use crate::session::app_user;
 
 const KEYSTORE: &str = "android/system/keystore2/";
 /// `Domain.APP` and `Domain.KEY_ID`.
@@ -162,7 +163,7 @@ impl Store {
     }
 
     fn list(&self, env: &Env, after: Option<&str>) -> Result<Ref, Thrown> {
-        let uid = i64::from(env.vm().os().getuid());
+        let uid = i64::from(app_user(env));
         let names = self.keys.names().into_iter().filter(|n| after.is_none_or(|after| n.as_str() > after));
         java::array(env, &format!("{KEYSTORE}KeyDescriptor"), names, |name| {
             new_descriptor(env, DOMAIN_APP, uid, Some(&name))

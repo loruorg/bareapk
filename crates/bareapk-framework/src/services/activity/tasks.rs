@@ -14,7 +14,7 @@ use crate::java;
 use crate::services::Context;
 use crate::services::package::info;
 use crate::services::window;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 use crate::system::{browser, permissions};
 
 /// Results of `startActivity`.
@@ -129,7 +129,7 @@ fn check_permission(env: &Env, intent: Ref, activity: Ref) -> Result<(), Thrown>
         return Ok(());
     }
     let (os, intent) = (env.vm().os(), java::string(env, intent)?.unwrap_or_default());
-    let (pid, uid) = (os.getpid(), os.getuid());
+    let (pid, uid) = (os.getpid(), app_user(env));
     let text = format!("Permission Denial: starting {intent} from pid={pid}, uid={uid} requires {wanted}");
     Err(env.throw("java/lang/SecurityException", &text))
 }
@@ -314,7 +314,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
         .method("getDisplayId", |_: &C, _: &Env, _: Ref| 0)
         .method("getCallingActivity", C::caller)
         .method("getCallingPackage", C::caller_package)
-        .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| env.vm().os().getuid() as i32)
+        .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| app_user(env) as i32)
         .method("getLaunchedFromPackage", |c: &C, _: &Env, _: Ref| c.session.app.package().to_owned())
         .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
             c.stack.set_orientation(env, token, orientation)

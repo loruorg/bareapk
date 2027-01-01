@@ -15,7 +15,7 @@ use super::disturb::disturb;
 use super::{Context, alarm, listeners, toast};
 use crate::java;
 use crate::natives::os::{binder, looper};
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 /// `NotificationManager.IMPORTANCE_DEFAULT`, `INTERRUPTION_FILTER_ALL`, and the first platform that asks for a permission.
 const IMPORTANCE_DEFAULT: i32 = 3;
@@ -45,7 +45,7 @@ impl Posted {
         let user: Ref = env.static_field("android/os/UserHandle", "SYSTEM")?;
         let text = "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;IILandroid/app/Notification;\
                     Landroid/os/UserHandle;Ljava/lang/String;J)V";
-        let (uid, pid) = (env.vm().os().getuid() as i32, env.vm().os().getpid());
+        let (uid, pid) = (app_user(env) as i32, env.vm().os().getpid());
         let object = self.object.get(env);
         let arguments = (package, package, self.id, tag, uid, pid, object, user, Ref::NULL, self.time);
         env.new_object(STATUS_BAR, text, arguments)

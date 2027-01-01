@@ -22,7 +22,7 @@ use crate::services::network;
 use crate::services::package::platform::platform;
 use crate::services::package::{info, matches};
 use crate::services::policy;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 pub(crate) use others::{ended, receive, take};
 
 const FLAG_REGISTERED_ONLY: i32 = 0x4000_0000;
@@ -216,7 +216,7 @@ pub(crate) fn check_sender(env: &Env, session: &Session, intent: Ref, is_sticky:
     }
     if is_protected(env, &action) {
         let os = env.vm().os();
-        let (pid, uid) = (os.getpid(), os.getuid());
+        let (pid, uid) = (os.getpid(), app_user(env));
         let text =
             format!("Permission Denial: not allowed to send broadcast {action} from pid={pid}, uid={uid}");
         return Err(env.throw("java/lang/SecurityException", &text));
@@ -234,7 +234,7 @@ pub(crate) fn check_sticky(env: &Env, session: &Session, what: &str) -> Result<(
         return Ok(());
     }
     let os = env.vm().os();
-    let (pid, uid) = (os.getpid(), os.getuid());
+    let (pid, uid) = (os.getpid(), app_user(env));
     let text = format!("Permission Denial: {what} pid={pid}, uid={uid} requires {STICKY}");
     Err(env.throw("java/lang/SecurityException", &text))
 }
@@ -547,7 +547,7 @@ impl Broadcasts {
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
         let package = env.new_string(self.session.app.package())?;
-        let uid = env.vm().os().getuid() as i32;
+        let uid = app_user(env) as i32;
         let text = "(Landroid/content/IIntentReceiver;Landroid/content/Intent;ILjava/lang/String;\
                     Landroid/os/Bundle;ZZZIIILjava/lang/String;)V";
         // Without an order nobody waits for the end of the receiver.
@@ -588,7 +588,7 @@ impl Broadcasts {
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
         let package = env.new_string(self.session.app.package())?;
-        let uid = env.vm().os().getuid() as i32;
+        let uid = app_user(env) as i32;
         let text = "(Landroid/content/Intent;Landroid/content/pm/ActivityInfo;\
                     Landroid/content/res/CompatibilityInfo;ILjava/lang/String;Landroid/os/Bundle;\
                     ZZIIILjava/lang/String;)V";

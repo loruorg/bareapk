@@ -6,15 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use bareapk_control::LogLevel;
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
 use super::disturb::disturb;
-use super::given::Audience;
+use super::given::{Audience, Given};
 use crate::natives::media::{self, microphone};
-use crate::session::Session;
+use crate::natives::os::remote;
+use crate::session::{Session, app_user};
 use players::Players;
 
 /// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
@@ -52,9 +53,24 @@ struct Focus {
     client: String,
     gain: i32,
     /// `IAudioFocusDispatcher`, which can be null.
-    listener: Arc<Global>,
+    listener: Given,
     /// What the holder has lost, as a negative number, or 0.
     lost: i32,
+}
+
+impl Holders {
+    /// One wants the focus no more. The one below it gets it back.
+    fn leave(&self, env: &Env, client: &str) -> Result<(), Thrown> {
+        let next = {
+            let mut all = self.0.lock();
+            all.retain(|f| f.client != client);
+            all.last_mut().filter(|f| f.lost != 0).map(|f| {
+                f.lost = 0;
+                (f.listener.clone(), f.client.clone())
+            })
+        };
+        next.map_or(Ok(()), |(listener, client)| tell(env, &listener, &client, GAIN))
+    }
 }
 
 struct Audio {
@@ -99,13 +115,13 @@ fn lowest(stream: i32) -> i32 {
     if stream == 0 { LOWEST_CALL } else { 0 }
 }
 
-fn tell(env: &Env, listener: &Global, client: &str, change: i32) -> Result<(), Thrown> {
-    let listener = listener.get(env);
-    if listener.is_null() {
+fn tell(env: &Env, listener: &Given, client: &str, change: i32) -> Result<(), Thrown> {
+    if listener.get(env).is_null() {
         return Ok(());
     }
     let client = env.new_string(client)?;
-    env.call(listener, "dispatchAudioFocusChange", "(ILjava/lang/String;)V", (change, client))
+    let types = "(ILjava/lang/String;)V";
+    listener.tell(env, |listener| env.call(listener, "dispatchAudioFocusChange", types, (change, client)))
 }
 
 impl Audio {
@@ -207,7 +223,7 @@ impl Audio {
         if !self.may_change("setMicrophoneMute") {
             return Ok(());
         }
-        if !microphone::set_muted(env.vm(), on) || !broadcasts::exist(env.vm()) {
+        if !media::set_deaf(&self.session, on) || !broadcasts::exist(env.vm()) {
             return Ok(());
         }
         broadcasts(env).send_system(env, "android.media.action.MICROPHONE_MUTE_CHANGED", |_| Ok(()))
@@ -227,7 +243,7 @@ impl Audio {
     /// Gives the volume of a stream to the mixer.
     fn apply(&self, env: &Env, stream: i32) {
         let part = self.volume(env, stream) as f32 / highest(stream) as f32;
-        media::mixer(env.vm()).set_level(index(stream), loudness(part));
+        media::set_level(&self.session, index(stream), loudness(part));
     }
 
     /// `AudioManager.ADJUST_*`: 1 louder, -1 softer, -100 off, 100 on, 101 the other of both.
@@ -251,12 +267,19 @@ impl Audio {
         env: &Env,
         _attributes: Ref,
         gain: i32,
-        _binder: Ref,
+        binder: Ref,
         listener: Ref,
         client: Option<String>,
     ) -> Result<i32, Thrown> {
         let client = client.unwrap_or_default();
-        let new = Focus { client: client.clone(), gain, listener: Arc::new(env.global(listener)), lost: 0 };
+        let new = Focus { client: client.clone(), gain, listener: Given::new(env, listener), lost: 0 };
+        if !binder.is_null() {
+            // Nobody else gives up the focus of a process that is gone.
+            let (focus, client) = (self.focus.clone(), client.clone());
+            remote::when_gone(env, binder, move |env| {
+                env.ignore(focus.leave(env, &client));
+            })?;
+        }
         let loser = {
             let mut all = self.focus.0.lock();
             all.retain(|f| f.client != client);
@@ -278,18 +301,7 @@ impl Audio {
     }
 
     fn abandon(&self, env: &Env, _listener: Ref, client: Option<String>) -> Result<i32, Thrown> {
-        let client = client.unwrap_or_default();
-        let next = {
-            let mut all = self.focus.0.lock();
-            all.retain(|f| f.client != client);
-            all.last_mut().filter(|f| f.lost != 0).map(|f| {
-                f.lost = 0;
-                (f.listener.clone(), f.client.clone())
-            })
-        };
-        if let Some((listener, client)) = next {
-            tell(env, &listener, &client, GAIN)?;
-        }
+        self.focus.leave(env, &client.unwrap_or_default())?;
         Ok(GRANTED)
     }
 }
@@ -317,7 +329,7 @@ pub(crate) fn describe(env: &Env) -> Result<String, Thrown> {
     let name =
         |names: &[&'static str], at: i32| names.get(at.unsigned_abs() as usize).copied().unwrap_or("unknown");
     let service = super::find(env, "audio")?;
-    let (package, uid) = (crate::session::session(env).app.package().to_owned(), env.vm().os().getuid());
+    let (package, uid) = (crate::session::session(env).app.package().to_owned(), app_user(env));
     let mut out = String::from("Audio Focus stack entries (last is top of stack):\n");
     for f in &*env.vm().extension::<Holders>().0.lock() {
         let (gain, loss) = (name(&GAINS, f.gain), name(&LOSSES, f.lost));
@@ -336,7 +348,7 @@ pub(crate) fn describe(env: &Env) -> Result<String, Thrown> {
         );
     }
     out += "\n  players:\n";
-    Ok(out + &env.vm().extension::<Players>().describe((uid, env.vm().os().getpid())))
+    Ok(out + &env.vm().extension::<Players>().describe(uid))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -402,8 +414,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("requestAudioFocus", A::request)
         .method("abandonAudioFocus", A::abandon)
-        .method("isMusicActive", |_: &A, env: &Env, remotely: bool| {
-            !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
+        .method("isMusicActive", |a: &A, _: &Env, remotely: bool| {
+            !remotely && media::is_group_active(&a.session, MUSIC)
         })
         .method("getDevicesForAttributesUnprotected", outputs)
         .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)

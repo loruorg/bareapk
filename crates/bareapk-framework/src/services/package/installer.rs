@@ -15,7 +15,7 @@ use crate::files;
 use crate::java;
 use crate::services::activity::pending::senders;
 use crate::services::provider::file_object;
-use crate::session::{Other, Prepared, Session};
+use crate::session::{Other, Prepared, Session, app_user};
 
 const INTERFACE: &str = "android/content/pm/IPackageInstaller";
 /// `PackageInstaller.STATUS_*`.
@@ -358,7 +358,7 @@ fn info(env: &Env, session: &Session, id: i32) -> Result<Ref, Thrown> {
     env.set_field(out, "sizeBytes", env.field::<i64>(params, "sizeBytes")?)?;
     env.set_field(out, "sessionId", id)?;
     env.set_field(out, "parentSessionId", -1)?;
-    java::set_known(env, out, "installerUid", env.vm().os().getuid() as i32)?;
+    java::set_known(env, out, "installerUid", app_user(env) as i32)?;
     for name in ["createdMillis", "updatedMillis"] {
         java::set_known(env, out, name, since)?;
     }
