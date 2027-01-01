@@ -17,7 +17,7 @@ This file fixes the decisions that more than one crate depends on. Change it in 
 | host | the computer and system that BareAPK runs on |
 | guest | code of the app or of the platform image |
 | image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
-| session | one running app: APK, data folder, device settings. One session is one host process |
+| session | one running app: APK, data folder, device settings. One session is one host process, which can hold several processes of the app |
 | profile | the data folder of a session, which locks it while it runs. Two sessions of one app with two profiles do not see each other |
 
 ## Requirements that shape the design
@@ -715,8 +715,7 @@ only while somebody looks.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
 bindings, the HTTP API, the MCP server and the adb server all send the same requests.
 
-All parts of an app run in one process of the host, also those with their own `android:process`. When an app ends its
-process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
+When an app ends its process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
 `engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
 shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
 gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
@@ -726,6 +725,19 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 `am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
+
+A service with its own `android:process` gets a second runtime in the same process of the host (`processes.rs`), with static
+fields, threads, a number and a heap of its own:
+
+- Its kernel comes from that of the first process, so both have the same files, pipes and network. For both, the parent is the same
+  as on a phone, and neither waits for the other.
+- `Session` is one process of the app, and `Shared` is what all have together: the app, the device, the log and the host.
+- What one asks of another is an `Errand`: an intent goes over as the bytes of a `Parcel`, because no reference may cross.
+  Only `startService` and `stopService` go over. `bindService` makes the service in the process that calls it.
+- A crash, `killProcess` or a signal ends only the process that it hits. The end of the first one ends all.
+- While the session is paused, the threads of all processes stand still.
+- Activities, receivers and providers run in the process that asks for them, and so does a service of an app with 32-bit machine code, of
+  an app under test, or on a web page. There is one runtime then.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 
