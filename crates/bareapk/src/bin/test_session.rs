@@ -273,6 +273,8 @@ impl Engine for TestApp {
             | Request::Scroll { .. }
             | Request::CapturedMouse { .. }
             | Request::Rotate { .. }
+            | Request::Tilt { .. }
+            | Request::SetAcceleration { .. }
             | Request::SetTheme { .. } => Reply::Done,
             Request::Stop => {
                 if self.state().is_slow_to_end {

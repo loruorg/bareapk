@@ -92,11 +92,16 @@ fn applications() -> Option<PathBuf> {
 
 impl Handler {
     /// Puts a session into the list. Gives the schemes that stay with other programs.
-    pub fn new(ticket: &Path, title: &str, schemes: &[String]) -> Result<(Self, Vec<String>), String> {
+    pub fn new(
+        ticket: &Path,
+        program: &Path,
+        title: &str,
+        schemes: &[String],
+    ) -> Result<(Self, Vec<String>), String> {
         let applications = applications().ok_or("this user has no home folder")?;
         std::fs::create_dir_all(&applications).map_err(|error| error.to_string())?;
         sweep(&applications);
-        let (program, arguments) = super::command(ticket)?;
+        let (program, arguments) = super::command(ticket, program)?;
         let taken = std::thread::scope(|scope| {
             let asked: Vec<_> = schemes.iter().map(|scheme| scope.spawn(move || is_taken(scheme))).collect();
             let answer = |asked: std::thread::ScopedJoinHandle<'_, _>| {

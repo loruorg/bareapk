@@ -71,6 +71,7 @@ The window keeps these keys for itself:
 | F11 or Ctrl+Command+F | F11 | Full screen on or off |
 | Command and +, - or 0 | Ctrl and +, - or 0 | Larger, smaller or normal contents |
 | Shift+Command+R | Ctrl+Shift+R | Turn the window |
+| Option+Arrow | Alt+Arrow | Tilt the device, in games that are steered this way |
 | Shift+Command+M | Ctrl+Shift+M | Scale the picture, or let the app follow the window |
 | Command+W | Alt+F4 | Close |
 

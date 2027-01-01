@@ -161,6 +161,23 @@ class Actions:
         """Holds the device in another way."""
         self._act("rotate", {"orientation": orientation})
 
+    def tilt(self, *, forward: Optional[float] = None, right: Optional[float] = None) -> None:
+        """Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat.
+
+        ``forward``: Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side.
+        ``right``: Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side.
+        """
+        self._act("tilt", {"forward": forward, "right": right})
+
+    def set_acceleration(self, x: float, y: float, z: float) -> None:
+        """Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81.
+
+        ``x``: To the right side of the device, in meters per second squared.
+        ``y``: To its upper side.
+        ``z``: Out of its screen.
+        """
+        self._act("set_acceleration", {"x": x, "y": y, "z": z})
+
     def resize(self, width: int, height: int, density: int) -> None:
         """Changes size and density of the screen.
 

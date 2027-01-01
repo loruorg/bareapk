@@ -77,6 +77,14 @@ public class Programs extends Activity {
         Os.kill(pid, 0);
         android.os.Process.killProcess(pid);
         log("by its number " + other.waitFor());
+        // A program that has hardly begun hears a signal too.
+        int ended = 0;
+        for (int i = 0; i < 20; i++) {
+            Process soon = Runtime.getRuntime().exec("sleep 100");
+            android.os.Process.killProcess(Integer.parseInt(soon.toString().replaceAll("^\\D*(\\d+).*", "$1")));
+            ended += soon.waitFor() == 137 ? 1 : 0;
+        }
+        log("at once " + ended);
         try {
             Os.kill(pid, 0);
             log("it is still there");

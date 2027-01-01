@@ -473,7 +473,11 @@ fn again() -> Result<ExitCode> {
 fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>> {
     let engine = engine::start(options, host)?;
     if let (Reply::Info(SessionInfo { adb: Some(address), .. }), _) = engine.handle(Request::Info)? {
-        eprintln!("adb connect {address}");
+        let port = address.rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+        match port.and_then(bareapk_adb::emulator_name) {
+            Some(name) => eprintln!("adb -s {name}"),
+            None => eprintln!("adb connect {address}"),
+        }
     }
     Ok(engine)
 }

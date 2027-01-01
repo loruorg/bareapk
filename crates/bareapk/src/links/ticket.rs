@@ -133,6 +133,8 @@ pub fn all(links: &Path) -> Vec<Ticket> {
         // A session writes its ticket after it has its lock.
         let Ok(bytes) = std::fs::read(folder.join(TICKET)) else { continue };
         if !is_alive(&folder) {
+            #[cfg(target_os = "macos")]
+            super::handler::forget(&folder);
             // Another process can do the same at this moment.
             let _ = std::fs::remove_dir_all(&folder);
         } else if let Ok(ticket) = serde_json::from_slice::<Ticket>(&bytes) {

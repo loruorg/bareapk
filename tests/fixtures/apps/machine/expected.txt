@@ -13,6 +13,8 @@ Machine: memory of 4096, rights 7 then 1, 0, reads 42, write refused 1
 Machine: files files
 Machine: libraries 6 runtimes 0 1 same 1
 Machine: package com.bareapk.machine
+Machine: patch 2 2 9 padding 5 column 3 color 8
+Machine: one family 1
 Machine: empty poll -3
 Machine: pipe x events 1 data
 Machine: poll -2

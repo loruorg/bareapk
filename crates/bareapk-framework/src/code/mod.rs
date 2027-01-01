@@ -9,9 +9,13 @@ use bareapk_native::{Abi, Jni, Process, Setup, Start, engine};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 
 use crate::session::Session;
+
 pub(crate) use calls::{GuestCall, GuestWatch};
 
 pub(crate) use crate::guest::register;
+
+/// Memory of the host that machine code can use.
+pub(crate) type Lent = bareapk_native::Loan;
 
 /// The types of machine code that run here, the best one first.
 pub(crate) fn offered() -> Vec<String> {
@@ -75,6 +79,11 @@ impl Code {
 
     pub fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>> {
         self.0.get()?.free_with(env, function, object)
+    }
+
+    /// A copy of some bytes that it can read and write. None before the app loads its first library.
+    pub fn lend(&self, bytes: Vec<u8>) -> Option<Lent> {
+        self.process()?.lend(bytes).ok()
     }
 
     /// What it wanted and nobody has written, with the number of calls.

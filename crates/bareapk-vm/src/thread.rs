@@ -5,6 +5,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::beginners::Beginners;
 use crate::mem::sys;
 use crate::{Env, Ref, Vm};
 
@@ -60,6 +61,8 @@ pub(crate) struct Shared {
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
+    /// It has not waited for anything yet.
+    pub is_new: AtomicBool,
     /// It only watches the others. When its time is over while the runtime sleeps, it waits until another thread goes on.
     is_watcher: bool,
     pub held: crate::debug::Held,
@@ -172,6 +175,7 @@ pub(crate) struct Threads {
     arrived: Condvar,
     /// Signals each end of a thread that is no daemon.
     pub ended: (Mutex<()>, Condvar),
+    pub beginners: Beginners,
 }
 
 /// Lock words have 16 bits for the owner.
@@ -194,6 +198,7 @@ impl Threads {
             over: AtomicBool::new(false),
             wake_native: Mutex::default(),
             activity: AtomicU8::new(Activity::Running as u8),
+            is_new: AtomicBool::new(false),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
             is_watcher: daemon && name == WATCHER,
@@ -233,6 +238,16 @@ impl Threads {
         }
         drop(guard);
         self.resume.notify_all();
+    }
+
+    /// The numbers of those that are outside of managed code now.
+    pub fn outside(&self, threads: &[Arc<Shared>]) -> Vec<u32> {
+        let _door = self.door.lock().unwrap_or_else(|e| e.into_inner());
+        let is_outside = |t: &&Arc<Shared>| {
+            // SAFETY: a thread goes through the door before its `Env` goes away, and the door is closed.
+            unsafe { t.env.load(Acquire).as_ref() }.is_some_and(|env| env.state.load(Relaxed) == NATIVE)
+        };
+        threads.iter().filter(is_outside).map(|t| t.id).collect()
     }
 
     pub fn has_user_threads(&self, except: u32) -> bool {
@@ -624,6 +639,10 @@ impl Env {
     }
 
     fn wait_as<R>(&self, activity: Activity, f: impl FnOnce() -> R) -> R {
+        // One that waits for a lock wants to go on.
+        if activity != Activity::Blocked {
+            self.now_idle();
+        }
         let before = self.shared.activity.swap(activity as u8, Relaxed);
         let out = self.blocking(f);
         self.shared.activity.store(before, Relaxed);
@@ -763,6 +782,7 @@ impl Drop for Attached {
         self.state.store(NATIVE, SeqCst);
         vm.threads.arrived.notify_all();
         self.shared.activity.store(Activity::Ended as u8, Relaxed);
+        self.now_idle();
         let id = self.shared.id;
         // A collection uses the pointer as long as the door is closed.
         let door = vm.threads.door.lock().unwrap_or_else(|e| e.into_inner());
