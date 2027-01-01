@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use bareapk_control::{LogLevel, LogLine};
 
+use crate::device::Logged;
 use crate::io::Done;
 use crate::options::Options;
 use crate::run::Env;
@@ -50,12 +51,12 @@ struct Style {
     year: bool,
     epoch: bool,
     utc: bool,
-    pid: i32,
     uid: Option<u32>,
 }
 
 impl Style {
-    fn write(&self, env: &Env, line: &LogLine) -> String {
+    fn write(&self, env: &Env, logged: &Logged) -> String {
+        let Logged { pid, line, .. } = logged;
         let (sec, ms) = ((line.time_ms / 1000) as i64, line.time_ms % 1000);
         let time = if self.epoch {
             format!("{sec:>10}.{ms:03}")
@@ -67,7 +68,7 @@ impl Style {
             };
             date.format(if self.year { "%Y-%m-%d %H:%M:%S" } else { "%m-%d %H:%M:%S" }) + &format!(".{ms:03}")
         };
-        let (letter, tag, pid, tid) = (line.level.letter(), &line.tag, self.pid, line.thread);
+        let (letter, tag, tid) = (line.level.letter(), &line.tag, line.thread);
         let uid = self.uid.map(|u| format!("{u:>5} ")).unwrap_or_default();
         let head = match self.format.as_str() {
             "brief" => format!("{letter}/{tag:<8}({pid:>5}): "),
@@ -138,14 +139,8 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
         Ok(pattern) => pattern,
         Err(error) => return env.fail(1, format!("logcat: {error}")),
     };
-    let mut style = Style {
-        format: "threadtime".into(),
-        year: false,
-        epoch: false,
-        utc: false,
-        pid: env.os().getpid(),
-        uid: None,
-    };
+    let mut style =
+        Style { format: "threadtime".into(), year: false, epoch: false, utc: false, uid: None };
     for format in options.values('v').flat_map(|v| v.split(',')) {
         match format {
             "year" => style.year = true,
@@ -159,10 +154,7 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
             _ => return env.fail(1, format!("logcat: Invalid parameter \"{format}\" to -v")),
         }
     }
-    if options.value('P').is_some_and(|pid| pid != style.pid.to_string()) && options.has('d') {
-        return Ok(0);
-    }
-    let foreign = options.value('P').is_some_and(|pid| pid != style.pid.to_string());
+    let of_process = |logged: &Logged| options.value('P').is_none_or(|pid| pid == logged.pid.to_string());
     let output = match options.value('f') {
         Some(file) => match env.create(file, true) {
             Ok(output) => output,
@@ -178,9 +170,9 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
     if since.is_some() && last.is_none() && start.is_none() {
         return env.fail(1, format!("logcat: -t \"{}\" not in time format", since.unwrap_or_default()));
     }
-    let fits = |line: &LogLine| {
-        !foreign
-            && filter.fits(line)
+    let fits = |logged: &Logged| {
+        let line = &logged.line;
+        filter.fits(line)
             && (!only_crashes || line.tag == "AndroidRuntime" || line.level == LogLevel::Fatal)
             && start.is_none_or(|start| line.time_ms >= start)
             && pattern.as_ref().is_none_or(|p| p.is_match(line.message.as_bytes()))
@@ -188,23 +180,25 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
     let mut left = options.number(env, "logcat", 'm', i64::MAX)?;
     let ends = options.has('d') || options.has('t') || options.has('L');
     let mut seen = 0;
-    let mut known: Vec<(u64, LogLine)> = env.device.logs(0, Duration::ZERO);
-    if let Some((number, _)) = known.last() {
-        seen = *number;
+    let mut known: Vec<Logged> = env.device.logs(0, Duration::ZERO);
+    if let Some(newest) = known.last() {
+        seen = newest.number;
     }
-    known.retain(|(_, line)| fits(line));
+    known.retain(of_process);
+    let has_process = options.value('P').is_none() || !known.is_empty();
+    known.retain(fits);
     if let Some(last) = last {
         known.drain(..known.len().saturating_sub(last));
     }
-    if style.format != "raw" && !foreign {
+    if style.format != "raw" && has_process {
         output.write(b"--------- beginning of main\n")?;
     }
     loop {
-        for (_, line) in &known {
+        for logged in &known {
             if left <= 0 {
                 return Ok(0);
             }
-            output.write(style.write(env, line).as_bytes())?;
+            output.write(style.write(env, logged).as_bytes())?;
             left -= 1;
         }
         if ends || left <= 0 {
@@ -213,10 +207,10 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
         env.check()?;
         output.check()?;
         known = env.device.logs(seen, Duration::from_millis(200));
-        if let Some((number, _)) = known.last() {
-            seen = *number;
+        if let Some(newest) = known.last() {
+            seen = newest.number;
         }
-        known.retain(|(_, line)| fits(line));
+        known.retain(|logged| of_process(logged) && fits(logged));
     }
 }
 

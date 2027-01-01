@@ -42,7 +42,8 @@ pub(crate) struct Shared {
     /// What tools installed beside the app.
     pub(super) beside: RwLock<Vec<Arc<InstalledApp>>>,
     pub device: Device,
-    pub log: Arc<Log>,
+    /// What no process has written by itself has the number of the first one.
+    pub log: Log,
     pub(super) shell_rights: RwLock<ShellRights>,
     /// The network of the device now. The options have that of the start.
     network: RwLock<Network>,
@@ -63,7 +64,7 @@ impl Shared {
         app: Arc<InstalledApp>,
         beside: Vec<Arc<InstalledApp>>,
         device: Device,
-        log: Arc<Log>,
+        log: Log,
         is_stopped: bool,
     ) -> Shared {
         Shared {

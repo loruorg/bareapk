@@ -165,12 +165,13 @@ impl Services {
         Ok((class, name))
     }
 
-    /// Gives an errand to another process of the app.
-    fn send(&self, env: &Env, process: &str, errand: Errand) {
+    /// Gives an errand to another process of the app. False when that one does not get it.
+    fn send(&self, env: &Env, process: &str, errand: Errand) -> bool {
         let session = session(env);
-        if let Err(why) = session.processes.ask(process, errand) {
+        session.processes.ask(process, errand).unwrap_or_else(|why| {
             session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
-        }
+            false
+        })
     }
 
     /// `startService`: gives the name of the service, or null if the app has none for the intent.
@@ -209,8 +210,7 @@ impl Services {
             return Ok(0);
         }
         if let Some(process) = processes::elsewhere(env, &session(env), info)? {
-            self.send(env, &process, far::intent(env, intent, Errand::Stop)?);
-            return Ok(1);
+            return Ok(self.send(env, &process, far::intent(env, intent, Errand::Stop)?).into());
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
         let known = self.with(&class, |s| s.started = false).is_some();
@@ -428,7 +428,9 @@ impl Services {
         }
         let others = far::unbind(env, connection, only)?;
         let has_others = !others.is_empty();
-        others.into_iter().for_each(|(process, errand)| self.send(env, &process, errand));
+        for (process, errand) in others {
+            self.send(env, &process, errand);
+        }
         Ok(waited || has_others || !classes.is_empty())
     }
 

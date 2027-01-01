@@ -4,11 +4,11 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ServiceState, Shell,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Logged, Row, ServiceState, Shell,
     Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
@@ -408,7 +408,7 @@ impl Device for Runtime {
         let _ = self.on_main(|env| input_method::keyboards(env).choose(env, None));
     }
 
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
         self.session.log.since(after, wait)
     }
 
@@ -439,7 +439,7 @@ impl Device for Runtime {
     }
 
     fn log_stacks(&self) {
-        self.log_error(format!("Threads of {}\n{}", self.session.app.package(), self.vm.describe_threads()));
+        self.session.log_stacks(&self.vm);
     }
 
     fn ignores_orientation(&self) -> bool {

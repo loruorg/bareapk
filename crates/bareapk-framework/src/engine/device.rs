@@ -11,10 +11,10 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
-use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row,
+    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Logged, Report, Row,
     ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
@@ -321,7 +321,7 @@ impl Device for App {
         Device::reset_keyboard(&self.runtime());
     }
 
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
         self.runtime().logs(after, wait)
     }
 

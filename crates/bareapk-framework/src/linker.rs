@@ -7,6 +7,7 @@ use bareapk_control::{ExitReason, LogLevel};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
 
 use crate::code::Code;
+use crate::processes;
 use crate::session::{Session, log_level};
 
 struct Linker {
@@ -47,11 +48,6 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
     }));
     session.code.connect(vm, session);
     // For a second process this does nothing: the one that starts it does the same with its end.
-    let code = Arc::downgrade(&session.code);
-    vm.os().on_signal(Box::new(move |signal| {
-        if let Some(code) = code.upgrade() {
-            code.signal(signal);
-        }
-    }));
+    vm.os().on_signal(processes::hear(session, vm));
     vm.set_native_linker(Linker { app: session.code.clone() });
 }

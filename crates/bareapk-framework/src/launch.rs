@@ -223,7 +223,7 @@ pub(crate) struct Started {
 pub(crate) struct Begin {
     pub pid: i32,
     /// The log of the device goes on.
-    pub log: Arc<Log>,
+    pub log: Log,
     pub cause: Cause,
     /// Activities of apps that a phone would leave alone, the lowest first.
     pub open: Vec<Open>,
@@ -329,11 +329,11 @@ pub(crate) fn start(
     // The runtime starts while this thread reads the app.
     let (tell, told) = sync_channel(1);
     let (give, given) = sync_channel(1);
-    let (for_others, app_images) = (settings.clone(), (uses == Uses::All).then_some(images));
+    let app_images = (uses == Uses::All).then_some(images);
     let start = Start {
         image: options.image.clone(),
         app_folder: made.path.clone(),
-        app_images: app_images.clone(),
+        app_images,
         os: os.clone(),
         ready,
         natives,
@@ -378,12 +378,6 @@ pub(crate) fn start(
     let running = told.recv().map_err(|_| internal("the runtime ended while it started")).flatten();
     // A broken image can be the reason.
     let (vm, keeper) = running.inspect_err(|_| session.end_trial(true))?;
-    session.processes.begin(First {
-        session: Arc::downgrade(&session),
-        vm: Arc::downgrade(&vm),
-        settings: for_others,
-        app_images,
-    });
     // The first text needs this, and this thread has nothing else to do.
     crate::natives::text::prepare(&vm);
     Ok(Started { session, vm, keeper })
@@ -445,7 +439,7 @@ fn main_thread(start: Start) {
     options.heap_max = LARGE_HEAP;
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(app_folder.join("dex"));
-    options.app_images = app_images;
+    options.app_images = app_images.clone();
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());
@@ -458,13 +452,22 @@ fn main_thread(start: Start) {
             return;
         }
     };
-    let keeper = compiler::install(env.vm(), settings.compiler);
+    let keeper = compiler::install(env.vm(), settings.compiler.clone());
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
     let what = if session.other().is_some() { "process" } else { "session" };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
     session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The {what} begins {with}"));
     session.attach(env.vm());
+    if session.other().is_none() {
+        // The first code of the app can ask for the others already.
+        session.processes.begin(First {
+            session: Arc::downgrade(&session),
+            vm: Arc::downgrade(env.vm()),
+            settings,
+            app_images,
+        });
+    }
     if !crate::natives::os::remote::open(env.vm()) {
         session.log_error("BareAPK", "this process cannot call the others");
     }
