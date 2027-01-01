@@ -16,7 +16,9 @@ use parking_lot::{Condvar, Mutex};
 use crate::compiler::Keeper;
 use crate::engine::Settings;
 use crate::natives::os::looper;
-use crate::services::activity;
+use crate::services::app_ops::app_ops;
+use crate::services::provider::settings;
+use crate::services::{activity, policy};
 use crate::session::Session;
 use crate::{java, launch};
 
@@ -29,6 +31,27 @@ const SIGKILL: i32 = 9;
 pub(crate) enum Errand {
     StartService(Vec<u8>),
     StopService(Vec<u8>),
+    Hear(News),
+}
+
+/// A change of something that all processes share. Those of the app that watch it can be in each of them.
+#[derive(Clone)]
+pub(crate) enum News {
+    /// The app has a permission more or less.
+    Permission { package: String, name: String },
+    /// An operation of `AppOpsManager` has another mode.
+    Operation { package: String, op: i32 },
+    Setting { table: String, name: String },
+}
+
+impl News {
+    fn run(&self, env: &Env) -> Result<(), Thrown> {
+        match self {
+            Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
+            Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
+            Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
+        }
+    }
 }
 
 impl Errand {
@@ -37,6 +60,7 @@ impl Errand {
         match self {
             Self::StartService(bytes) => activity::start_service(env, intent(&bytes)?),
             Self::StopService(bytes) => activity::stop_service(env, intent(&bytes)?),
+            Self::Hear(news) => news.run(env),
         }
     }
 }
@@ -113,6 +137,24 @@ impl Processes {
             }
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map(drop).map_err(|e| e.to_string())
+    }
+
+    /// Tells all processes that run, but not the one that says it. They hear it on their main threads.
+    pub fn tell(&self, from: &Session, news: &News) {
+        let others = self.others.lock().clone();
+        if others.is_empty() {
+            return;
+        }
+        let errand = || Errand::Hear(news.clone());
+        // A process that is about to end needs no news.
+        if from.other().is_some()
+            && let Some(first) = self.first.get().and_then(|first| first.vm.upgrade())
+        {
+            let _ = post(&first, errand());
+        }
+        for process in others.iter().filter(|process| process.name != from.process) {
+            let _ = process.take(errand());
+        }
     }
 
     /// The end of the first process is the end of all.

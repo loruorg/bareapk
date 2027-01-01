@@ -43,6 +43,11 @@ public class Twins extends Activity {
         }
         say("round " + round + " is over, count " + Both.count + " in " + Both.shortName());
         // The other process needs a moment for its end.
-        if (round == 1) handler.postDelayed(() -> send(2), 1000);
+        if (round == 1) {
+            handler.postDelayed(() -> send(2), 1000);
+        } else {
+            Watcher.watch(this, "from_stays", "twins");
+            startService(new Intent(this, Stays.class));
+        }
     }
 }

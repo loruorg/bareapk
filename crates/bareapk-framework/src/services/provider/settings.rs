@@ -14,6 +14,7 @@ use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::java;
 use crate::kept;
+use crate::processes::News;
 use crate::services::{effects, switched};
 use crate::session::Session;
 
@@ -341,9 +342,17 @@ fn check_write(env: &Env, table: &str) -> Result<(), Thrown> {
 
 /// Tells those who watch a value that it is another one.
 pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
+    let session = crate::session::session(env);
+    let news = News::Setting { table: table.to_owned(), name: name.to_owned() };
+    session.processes.tell(&session, &news);
     if table == "secure" {
         switched::follow(env, name);
     }
+    changed_elsewhere(env, table, name)
+}
+
+/// The same after a change in another process. That one has switched the services of the app on or off already.
+pub(crate) fn changed_elsewhere(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
     effects::follow(env, table, name);
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
@@ -396,24 +405,23 @@ fn android_id(session: &Session) -> String {
     format!("{:016x}", hash(0xcbf2_9ce4_8422_2325))
 }
 
-/// The place of the settings in the extensions of a runtime.
+/// One for all processes of the app.
 #[derive(Default)]
 struct Slot(std::sync::OnceLock<Arc<Settings>>);
 
+fn of_session(session: &Session) -> Arc<Settings> {
+    let make = |file, changes| Arc::new(Settings::new(session, file, changes));
+    kept::slot(&session.state::<Slot>().0, || session.options.profile.join(FILE), make).clone()
+}
+
 /// The settings of a session.
 pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
-    let session = crate::session::of(vm)?;
-    let make = |file, changes| Arc::new(Settings::new(&session, file, changes));
-    Some(kept::slot(&vm.extension::<Slot>().0, || session.options.profile.join(FILE), make).clone())
+    crate::session::of(vm).map(|session| of_session(&session))
 }
 
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let class = "com/bareapk/service/settings_provider";
-    let settings = of(env.vm()).unwrap_or_else(|| {
-        let file = session.options.profile.join(FILE);
-        let changes = kept::read(&file);
-        Arc::new(Settings::new(session, file, changes))
-    });
+    let settings = of_session(session);
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
