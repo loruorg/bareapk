@@ -63,7 +63,10 @@ impl Wish {
     /// `onStartCommand` has answered for a start.
     pub fn done(&mut self, number: i32, is_last: bool, answer: i32) {
         if answer == REDELIVER {
-            self.starts.iter_mut().filter(|s| s.number == number).for_each(|s| s.done += 1);
+            self.starts
+                .iter_mut()
+                .filter(|s| s.number == number)
+                .for_each(|s| (s.tries, s.done) = (0, s.done + 1));
         } else {
             self.starts.retain(|s| s.number != number);
         }
@@ -187,7 +190,7 @@ pub(crate) fn take_again(env: &Env, parcel: Ref) -> Result<(), Thrown> {
     let service = env.new_object("android/content/Intent", "()V", ())?;
     let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
     env.call::<Ref>(service, "setClassName", types, names)?;
-    let flags = if done > 0 { FLAG_REDELIVERY } else { 0 } | if tries > 1 { FLAG_RETRY } else { 0 };
+    let flags = if done > 0 { FLAG_REDELIVERY } else { 0 } | if tries > 0 { FLAG_RETRY } else { 0 };
     services(env).start_again(env, service, intent, (flags, tries, done))
 }
 
@@ -223,6 +226,7 @@ mod tests {
         wish.done(3, false, REDELIVER);
         wish.done(4, true, REDELIVER);
         assert_eq!(numbers(&wish), [Some(3), Some(4)]);
+        assert_eq!(wish.starts.iter().map(|s| (s.tries, s.done)).collect::<Vec<_>>(), [(0, 1), (0, 1)]);
         wish.stop(3);
         assert_eq!(numbers(&wish), [Some(4)]);
         wish.stop(-1);

@@ -13,28 +13,27 @@ public class Apart extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        for (int round = 1; round <= 2; round++) note(round).delete();
+        for (String name : new String[] {"1", "2", "Again"}) note(name).delete();
         send(1);
     }
 
-    private File note(int round) {
-        return new File(getFilesDir(), "round" + round);
+    private File note(String name) {
+        return new File(getFilesDir(), "round" + name);
     }
 
     private void send(int round) {
         Code.say("app");
         startService(new Intent(this, Far.class).putExtra("round", round));
-        look(round);
+        look(round == 1 ? "1" : "Again");
     }
 
-    private void look(int round) {
-        if (!note(round).exists()) {
-            handler.postDelayed(() -> look(round), 50);
-        } else if (round == 1) {
+    private void look(String name) {
+        if (!note(name).exists()) {
+            handler.postDelayed(() -> look(name), 50);
+        } else if (name.equals("1")) {
             send(2);
         } else {
-            // A crash needs a moment.
-            handler.postDelayed(() -> Code.say("app after the crash"), 1500);
+            Code.say("app after the crash");
         }
     }
 }
