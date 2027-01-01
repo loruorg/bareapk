@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::motion::Motion;
 use crate::phone::Store;
 use crate::phone::battery::Level;
+use crate::phone::route::Departure;
 
 /// Numbers of `android.content.res.Configuration`.
 mod value {
@@ -78,6 +79,8 @@ pub(crate) struct Device {
     pub store: Arc<Store>,
     /// The level of its battery, which can change with the time.
     pub level: Level,
+    /// For a phone that is on its way.
+    pub departure: Departure,
     /// How somebody tilts it.
     pub motion: Motion,
     /// API level of the platform.
@@ -286,7 +289,7 @@ impl Device {
         };
         let store = Arc::new(Store::new(options.device.as_deref()));
         let (level, motion) = (Level::new(&store.now()), Motion::default());
-        Self { state: RwLock::new(state), store, level, motion, api }
+        Self { state: RwLock::new(state), store, level, departure: Departure::now(), motion, api }
     }
 
     /// The phone that the app sees now.

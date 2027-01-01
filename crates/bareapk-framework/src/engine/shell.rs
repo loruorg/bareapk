@@ -395,7 +395,7 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::features().map(str::to_owned).collect()
+        package::features(&self.session.device).map(str::to_owned).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {

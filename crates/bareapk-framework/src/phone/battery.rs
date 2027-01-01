@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::Part;
 use crate::device::Device;
 use crate::services::activity::broadcasts::{self, Options, broadcasts, put_int};
-use crate::services::alarm;
+use crate::services::{alarm, jobs};
 use crate::session::{Session, session};
 
 pub(super) const BATTERY: Part = Part {
@@ -148,6 +148,11 @@ pub(crate) fn level(device: &Device) -> (u8, bool) {
 
 pub(crate) fn is_plugged(device: &Device) -> bool {
     plugged(&device.phone().battery) != Plugged::None
+}
+
+/// It is so until it has charged well again.
+pub(crate) fn is_low(device: &Device) -> bool {
+    device.level.0.lock().told.is_low
 }
 
 pub(crate) fn is_power_save(device: &Device) -> bool {
@@ -291,6 +296,7 @@ fn tell(env: &Env, session: &Session) -> Result<(), Thrown> {
         course.told = Told { percent, is_plugged, is_low, is_power_save };
         (old, course.told)
     };
+    jobs::look_again(env)?;
     // Pages hear of each level too.
     let has_pages = crate::web::phone_changed(env.vm());
     if has_pages || broadcasts::exist(env.vm()) {

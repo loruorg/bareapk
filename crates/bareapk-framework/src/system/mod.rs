@@ -2,6 +2,7 @@
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
 mod admin;
+mod bluetooth;
 pub(crate) mod browser;
 mod calendar;
 mod capture;
@@ -65,7 +66,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 19] = [
+static SCREENS: [Screen; 20] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -237,6 +238,15 @@ static SCREENS: [Screen; 19] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Bluetooth",
+        label: "Bluetooth",
+        theme: DIALOG,
+        icon: None,
+        open: bluetooth::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -296,6 +306,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         sounds::ACTION => 13,
         roles::ACTION | roles::OF_MESSAGES => 14,
         lock::CONFIRM => 18,
+        bluetooth::ON | bluetooth::OFF => 19,
         _ if settings::has(action) => 2,
         _ if capture::is_one(action) => 0,
         _ if clock::is_one(action) => 17,
@@ -341,6 +352,9 @@ pub(crate) fn resolve(env: &Env, intent: Ref, is_answered: bool) -> Result<Optio
             let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
             if package.as_deref() == Some(files::OF_PHONES) && action == "android.intent.action.MAIN" {
                 return info(env, &SCREENS[0]).map(Some);
+            }
+            if matches!(&*action, bluetooth::ON | bluetooth::OFF) && !bluetooth::exists(env) {
+                return Ok(None);
             }
             if action == "android.intent.action.MAIN" && is_for_home(env, intent)? {
                 return if is_answered { Ok(None) } else { home(env).map(Some) };

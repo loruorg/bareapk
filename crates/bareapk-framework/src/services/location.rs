@@ -6,6 +6,7 @@
 mod fences;
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use bareapk_control::{Failure, FailureKind};
 use bareapk_os::abi::CLOCK_BOOTTIME;
@@ -70,14 +71,18 @@ impl Position {
         if fits { Ok(()) } else { Err(Failure::new(FailureKind::InvalidRequest, text)) }
     }
 
-    /// Distance in metres on a sphere of the size of the earth.
     fn distance(&self, other: &Self) -> f64 {
-        const EARTH: f64 = 6_371_008.8;
-        let (a, b) = (self.latitude.to_radians(), other.latitude.to_radians());
-        let half = |angle: f64| (angle / 2.0).sin().powi(2);
-        let over = half(b - a) + a.cos() * b.cos() * half((other.longitude - self.longitude).to_radians());
-        2.0 * EARTH * over.sqrt().min(1.0).asin()
+        meters((self.latitude, self.longitude), (other.latitude, other.longitude))
     }
+}
+
+/// Distance between two pairs of latitude and longitude, on a sphere of the size of the earth.
+pub(crate) fn meters(from: (f64, f64), to: (f64, f64)) -> f64 {
+    const EARTH: f64 = 6_371_008.8;
+    let (a, b) = (from.0.to_radians(), to.0.to_radians());
+    let half = |angle: f64| (angle / 2.0).sin().powi(2);
+    let over = half(b - a) + a.cos() * b.cos() * half((to.1 - from.1).to_radians());
+    2.0 * EARTH * over.sqrt().min(1.0).asin()
 }
 
 /// Who gets positions.
@@ -122,6 +127,8 @@ struct Fix {
     time: i64,
     /// Nanoseconds since the start of the device.
     since_start: i64,
+    /// When the phone has set out, if it is on its way.
+    departure: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -135,6 +142,8 @@ struct State {
     readers: Vec<Arc<Global>>,
     receiver_runs: bool,
     fences: Vec<fences::Fence>,
+    /// A timer looks at the fences of a phone that is on its way.
+    follows: bool,
     /// Providers whose positions come from an app that tests with them.
     tested: Vec<String>,
 }
@@ -142,7 +151,8 @@ struct State {
 impl State {
     /// What the receiver has measured last. It measures again when that is old or somebody has moved.
     fn measure(&mut self, now: Fix) -> Fix {
-        let is_fresh = |f: &Fix| f.position == now.position && now.since_start - f.since_start < FRESH_NS;
+        let is_same = |f: &Fix| f.position == now.position || f.departure.is_some() && f.departure == now.departure;
+        let is_fresh = |f: &Fix| is_same(f) && now.since_start - f.since_start < FRESH_NS;
         let fix = self.fix.filter(is_fresh).unwrap_or(now);
         self.fix = Some(fix);
         fix
@@ -277,7 +287,8 @@ impl Locations {
         let Some(position) = self.position() else { return Ok(None) };
         let time: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
         let since_start = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default();
-        Ok(Some(self.state.lock().measure(Fix { position, time, since_start })))
+        let departure = place::departure(&self.session.device);
+        Ok(Some(self.state.lock().measure(Fix { position, time, since_start, departure })))
     }
 
     /// A `Location`, or null while there is none.
@@ -653,8 +664,13 @@ mod tests {
 
     #[test]
     fn all_listeners_get_one_fix() {
-        let here = Position::new(1.0, 2.0, 3.0, 4.0);
-        let at = |position, millis: i64| Fix { position, time: millis, since_start: millis * 1_000_000 };
+        let (here, start) = (Position::new(1.0, 2.0, 3.0, 4.0), Instant::now());
+        let at = |position, millis: i64| Fix {
+            position,
+            time: millis,
+            since_start: millis * 1_000_000,
+            departure: None,
+        };
         let mut state = State::default();
         let first = at(here, 7);
         assert_eq!(state.measure(first), first);
@@ -665,6 +681,11 @@ mod tests {
         // A second later.
         let next = at(there.position, 1008);
         assert_eq!(state.measure(next), next);
+        // A phone on its way is at another place each moment.
+        let on_its_way = |fix: Fix| Fix { departure: Some(start), ..fix };
+        let first = on_its_way(at(here, 2000));
+        assert_eq!(state.measure(first), first);
+        assert_eq!(state.measure(on_its_way(at(there.position, 2100))), first);
     }
 
     #[test]

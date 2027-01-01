@@ -25,6 +25,7 @@ const TRANSPORT_VPN: i32 = 4;
 /// Internet, not restricted, trusted, validated, foreground, not congested, not suspended, not managed by a carrier. Each
 /// request asks for the last one by itself. 17 is left out: it says that a login page waits.
 const CAPABILITIES: [i32; 8] = [12, 13, 14, 16, 19, 20, 21, 28];
+const INTERNET: i32 = 12;
 /// `NET_CAPABILITY_NOT_METERED`, `NOT_VPN` and `NOT_ROAMING`.
 const NOT_METERED: i32 = 11;
 const NOT_VPN: i32 = 15;
@@ -212,7 +213,8 @@ fn link(env: &Env) -> Result<Ref, Thrown> {
     let name = env.new_string(interface)?;
     env.call::<()>(out, "setInterfaceName", "(Ljava/lang/String;)V", (name,))?;
     let own = env.vm().os().interfaces().into_iter().filter(|i| i.name == interface);
-    for (address, length) in own.flat_map(|i| i.addresses) {
+    let near: Vec<_> = own.flat_map(|i| i.addresses).collect();
+    for &(address, length) in &near {
         let (address, length) = (env.new_inet_address(address, 0)?, i32::from(length));
         let one =
             env.new_object("android/net/LinkAddress", "(Ljava/net/InetAddress;I)V", (address, length))?;
@@ -222,14 +224,17 @@ fn link(env: &Env) -> Result<Ref, Thrown> {
         let server = env.new_inet_address(server, 0)?;
         env.call::<bool>(out, "addDnsServer", "(Ljava/net/InetAddress;)Z", (server,))?;
     }
-    if let Some(gateway) = shown::gateway(device) {
-        // The way to all addresses.
-        let all = if gateway.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let Some(gateway) = shown::gateway(device) else { return Ok(out) };
+    // The way to all addresses, and the one to those that are near. That one needs nobody between.
+    let all = if gateway.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let ways = near.into_iter().map(|(ip, length)| (ip, length, None)).chain([(all, 0, Some(gateway))]);
+    for (ip, length, over) in ways {
         let types = "(Ljava/net/InetAddress;I)V";
-        let all = env.new_object("android/net/IpPrefix", types, (env.new_inet_address(all, 0)?, 0))?;
+        let to = (env.new_inet_address(ip, 0)?, i32::from(length));
+        let to = env.new_object("android/net/IpPrefix", types, to)?;
+        let over = over.map_or(Ok(Ref::NULL), |gateway| env.new_inet_address(gateway, 0))?;
         let types = "(Landroid/net/IpPrefix;Ljava/net/InetAddress;Ljava/lang/String;)V";
-        let way =
-            env.new_object("android/net/RouteInfo", types, (all, env.new_inet_address(gateway, 0)?, name))?;
+        let way = env.new_object("android/net/RouteInfo", types, (to, over, name))?;
         env.call::<bool>(out, "addRoute", "(Landroid/net/RouteInfo;)Z", (way,))?;
     }
     Ok(out)
@@ -339,6 +344,14 @@ impl Connectivity {
     }
 }
 
+/// What is asked for the usual network of an app. Each one with a way to the internet will do.
+fn any_internet(env: &Env) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/net/NetworkCapabilities", "()V", ())?;
+    env.call::<()>(out, "clearAll", "()V", ())?;
+    env.call::<Ref>(out, "addCapability", "(I)Landroid/net/NetworkCapabilities;", (INTERNET,))?;
+    Ok(out)
+}
+
 /// Adds a listener and tells it of the network if that fits.
 fn add(env: &Env, wanted: Ref, place: i32, to: To, timeout: i32) -> Result<Ref, Thrown> {
     let hub = env.vm().extension::<Hub>();
@@ -354,7 +367,7 @@ fn add(env: &Env, wanted: Ref, place: i32, to: To, timeout: i32) -> Result<Ref, 
         (),
     )?;
     let kind = env.elements::<Ref>(types)?.get(place.max(0) as usize);
-    let wanted = if wanted.is_null() { capabilities(env)? } else { wanted };
+    let wanted = if wanted.is_null() { any_internet(env)? } else { wanted };
     let types = "(Landroid/net/NetworkCapabilities;IILandroid/net/NetworkRequest$Type;)V";
     let request = env.new_object("android/net/NetworkRequest", types, (wanted, -1, number, kind))?;
     let is_listener = place == LISTEN;
@@ -475,7 +488,7 @@ pub(crate) fn tell_change(env: &Env) -> Result<(), Thrown> {
             None => {}
         }
     }
-    Ok(())
+    super::jobs::look_again(env)
 }
 
 /// Sends the broadcasts about the network to all apps.

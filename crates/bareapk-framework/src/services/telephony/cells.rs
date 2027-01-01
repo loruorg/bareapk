@@ -88,7 +88,7 @@ pub(super) fn identity(env: &Env, session: &Session) -> Result<Ref, Thrown> {
 fn strength_of(env: &Env, kind: MobileType, signal: Option<i32>) -> Result<Ref, Thrown> {
     let class = format!("android/telephony/CellSignalStrength{}", names(kind));
     let Some(signal) = signal else { return env.new_object(&class, "()V", ()) };
-    match kind {
+    let out = match kind {
         // The power, errors and the distance.
         MobileType::G2 => env.new_object(&class, "(III)V", (signal.clamp(-113, -51), UNKNOWN, UNKNOWN)),
         // The power of all, errors, the power of the tower, and its part.
@@ -105,7 +105,14 @@ fn strength_of(env: &Env, kind: MobileType, signal: Option<i32>) -> Result<Ref, 
             let arguments = (UNKNOWN, UNKNOWN, UNKNOWN, signal, -10, 12);
             env.new_object(&class, "(IIIIII)V", arguments)
         }
-    }
+    }?;
+    // The bars of a phone come from the limits of its operator, and those of the classes are others.
+    const LIMITS: &str = "Landroid/os/PersistableBundle;";
+    let manager = "android/telephony/CarrierConfigManager";
+    let limits: Ref = env.call_static(manager, "getDefaultConfig", &format!("(){LIMITS}"), ())?;
+    let types = format!("({LIMITS}Landroid/telephony/ServiceState;)V");
+    env.call::<()>(out, "updateLevel", &types, (limits, Ref::NULL))?;
+    Ok(out)
 }
 
 /// `SignalStrength`, which has a part for each kind of network.

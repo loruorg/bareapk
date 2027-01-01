@@ -157,6 +157,8 @@ pub(super) fn create(env: &Env, web: &Arc<Web>, view: Ref, access: Ref) -> Resul
     views.push(Arc::downgrade(&made));
     drop(views);
     web.ear.get_or_init(|| super::motion::Ear::new(web, env.vm()));
+    // The battery can go down by itself, and pages show it.
+    crate::phone::battery::watch(env, &web.session);
     made.set(env, Slot::Access, access)?;
     env.new_of_kind(CLASS, "()V", (), made)
 }

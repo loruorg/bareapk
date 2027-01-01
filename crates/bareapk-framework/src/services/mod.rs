@@ -14,6 +14,7 @@ pub(crate) mod audio;
 pub(crate) mod auth;
 pub(crate) mod automation;
 mod awake;
+pub(crate) mod bluetooth;
 pub(crate) mod bound;
 pub(crate) mod clipboard;
 pub(crate) mod clock;
@@ -29,7 +30,7 @@ pub(crate) mod idle;
 mod inject;
 mod input;
 pub(crate) mod input_method;
-mod jobs;
+pub(crate) mod jobs;
 mod keystore;
 mod launcher;
 pub(crate) mod listeners;
@@ -73,8 +74,8 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::java;
 use crate::session::{Session, session};
+use crate::{java, phone};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
 
@@ -149,13 +150,22 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    if fixed::ABSENT.contains(&name) {
+    if fixed::ABSENT.contains(&name) || name == bluetooth::NAME && !phone::bluetooth::exists(&session(env).device) {
         return Ok(Ref::NULL);
     }
     let Some(entry) = TABLE.iter().find(|e| e.name == name) else {
         env.vm().note_missing(&format!("service {name}"));
         return Ok(Ref::NULL);
     };
+    of(env, entry)
+}
+
+/// The one object of a service, which the first who asks makes.
+fn of(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
+    let (running, name) = (env.vm().extension::<Running>(), entry.name);
+    if let Some(known) = running.known(name) {
+        return Ok(known.get(env));
+    }
     // Another version of the platform may not have the interface.
     if let Err(thrown) = env.find_class(entry.interface) {
         env.catch(thrown);

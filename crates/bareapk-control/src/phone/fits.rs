@@ -103,6 +103,7 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     settings(phone)?;
     hardware(phone)?;
     super::addresses::check(phone)?;
+    super::place::check(phone)?;
     calendar(phone)?;
     imei(phone)
 }
@@ -368,6 +369,10 @@ mod tests {
         assert!(
             refusal(json!({ "sim": { "imei": ["490154203237518"], "slots": 0 } }))
                 .contains("device.sim.slots is 0")
+        );
+        assert_eq!(
+            refusal(json!({ "place": { "route": { "speed": 2 } } })),
+            "device.place.route has no points. It must have two or more."
         );
     }
 }

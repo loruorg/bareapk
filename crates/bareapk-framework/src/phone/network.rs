@@ -141,18 +141,21 @@ fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
         return Ok(());
     }
     let all = broadcasts(env);
-    if change.has("network.is_airplane") {
-        let is_on = is_airplane(&session(env).device);
+    let airplane = |phone: &Phone| phone.network.is_airplane.unwrap_or_default();
+    let is_on = airplane(&change.phone);
+    if is_on != airplane(&change.before) {
         all.send_system(env, "android.intent.action.AIRPLANE_MODE", |intent| {
             let types = "(Ljava/lang/String;Z)Landroid/content/Intent;";
             env.call::<Ref>(intent, "putExtra", types, (env.new_string("state")?, is_on)).map(drop)
         })?;
     }
-    if change.has("network.kind") || change.has("network.is_airplane") || change.has("network.is_vpn") {
+    let shown = |phone: &Phone| (kind(phone), phone.network.is_vpn.unwrap_or_default());
+    if shown(&change.before) != shown(&change.phone) {
         network::announce(env)?;
     }
-    if change.has("network.wifi.rssi_dbm") {
-        let signal = wifi(&session(env).device).rssi_dbm.unwrap_or(WIFI_SIGNAL);
+    let signal = |phone: &Phone| phone.network.wifi.rssi_dbm.unwrap_or(WIFI_SIGNAL);
+    if signal(&change.before) != signal(&change.phone) {
+        let signal = signal(&change.phone);
         all.send_system(env, "android.net.wifi.RSSI_CHANGED", |intent| {
             put_int(env, intent, "newRssi", signal)
         })?;

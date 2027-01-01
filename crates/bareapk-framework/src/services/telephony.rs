@@ -264,6 +264,16 @@ fn around(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     java::list(env, has_tower.then_some(()), |()| cells::info(env, session))
 }
 
+/// Refuses an app that may not know the exact place, as the towers tell it. Older apps get an empty list.
+fn check_place(env: &Env, session: &Session) -> Result<(), Thrown> {
+    const Q: i32 = 29;
+    let may = session.may("android.permission.ACCESS_FINE_LOCATION") || session.app.manifest.target_sdk < Q;
+    if may || !has_modem(&session.device) {
+        return Ok(());
+    }
+    Err(env.throw("java/lang/SecurityException", "Not allowed to access cell info"))
+}
+
 /// Somebody who hears of changes.
 struct Listener {
     /// `IPhoneStateListener`.
@@ -324,7 +334,8 @@ pub(crate) fn tell_change(env: &Env, change: &Change) -> Result<(), Thrown> {
             env.ignore(env.call::<()>(listener.get(env), "onSubscriptionsChanged", "()V", ()));
         }
     }
-    if !is_about(&["sim", "network.kind", "network.is_airplane", "network.mobile"]) {
+    let has_had_modem = slots_of(&change.before) > 0 || slots_of(&change.phone) > 0;
+    if !has_had_modem || !is_about(&["sim", "network.kind", "network.is_airplane", "network.mobile"]) {
         return Ok(());
     }
     for listener in hub.states.lock().clone() {
@@ -358,11 +369,12 @@ pub(super) fn registry(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         let events = env.read_array::<i32>(events)?;
         let hub = env.vm().extension::<Hub>();
         hub.states.lock().retain(|l| l.callback.get(env) != callback);
-        if events.is_empty() || !has_modem(&s.device) {
+        if events.is_empty() {
             return Ok(());
         }
         hub.states.lock().push(Arc::new(Listener { callback: env.global(callback), events: events.clone() }));
-        if !at_once {
+        // Without a modem there is nothing to tell, until somebody gives the phone one.
+        if !at_once || !has_modem(&s.device) {
             return Ok(());
         }
         events.into_iter().try_for_each(|event| tell(env, s, callback, event))
@@ -373,11 +385,12 @@ pub(super) fn registry(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method(
             "addOnSubscriptionsChangedListener",
             |s: &S, env: &Env, _package: Ref, _feature: Ref, listener: Ref| {
-                if !has_modem(&s.device) {
-                    return Ok(());
-                }
                 env.vm().extension::<Hub>().cards.lock().push(Arc::new(env.global(listener)));
-                env.call::<()>(listener, "onSubscriptionsChanged", "()V", ())
+                if has_modem(&s.device) {
+                    env.call::<()>(listener, "onSubscriptionsChanged", "()V", ())
+                } else {
+                    Ok(())
+                }
             },
         )
         .method("removeOnSubscriptionsChangedListener", |_: &S, env: &Env, _package: Ref, listener: Ref| {
@@ -546,8 +559,12 @@ pub(super) fn phone(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getCallStateForSubscription", |_: &S, _: &Env| 0)
         .method("getDataActivity", |_: &S, _: &Env| 0)
         .method("getDataActivityForSubId", |_: &S, _: &Env| 0)
-        .method("getAllCellInfo", |s: &S, env: &Env| around(env, s))
+        .method("getAllCellInfo", |s: &S, env: &Env| {
+            check_place(env, s)?;
+            around(env, s)
+        })
         .method("requestCellInfoUpdate", |s: &S, env: &Env, _card: i32, callback: Ref| {
+            check_place(env, s)?;
             env.call::<()>(callback, "onCellInfo", "(Ljava/util/List;)V", (around(env, s)?,))
         })
         .method("getCellLocation", |s: &S, env: &Env| {
@@ -588,12 +605,16 @@ pub(super) fn phone(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 }
 
 /// Tells all apps that there is another card.
-pub(crate) fn announce(env: &Env) -> Result<(), Thrown> {
+pub(crate) fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
     use super::activity::broadcasts;
     if !broadcasts::exist(env.vm()) {
         return Ok(());
     }
-    let state = match state_of(&session(env).device.phone().sim) {
+    let (before, now) = (state_of(&change.before.sim), state_of(&change.phone.sim));
+    if before == SimState::Absent && now == before {
+        return Ok(());
+    }
+    let state = match now {
         SimState::Ready => "LOADED",
         SimState::Absent => "ABSENT",
         SimState::PinRequired => "LOCKED",
