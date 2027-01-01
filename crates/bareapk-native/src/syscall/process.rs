@@ -1,7 +1,7 @@
 //! The process, its user, its limits, and questions about the system.
 
 use bareapk_os::abi::*;
-use bareapk_os::{Errno, NANOS, Result};
+use bareapk_os::{Errno, GOES_ON, NANOS, Result, STOPPED};
 
 use super::files::{here, not_here};
 use super::{Answer, Args, ok, x86_64};
@@ -146,6 +146,8 @@ fn wait_with_details(t: &Thread, a: Args) -> Result<Answer> {
     const P_PID: u64 = 1;
     const CLD_EXITED: i32 = 1;
     const CLD_KILLED: i32 = 2;
+    const CLD_STOPPED: i32 = 5;
+    const CLD_CONTINUED: i32 = 6;
     let which = match a[0] {
         P_ALL => -1,
         P_PID => a[1] as i32,
@@ -155,8 +157,12 @@ fn wait_with_details(t: &Thread, a: Args) -> Result<Answer> {
     if a[2] != 0 {
         let mut b = [0i32; 32];
         if let Some((pid, status)) = ended {
-            let (code, value) =
-                if status & 0x7f == 0 { (CLD_EXITED, status >> 8) } else { (CLD_KILLED, status & 0x7f) };
+            let (code, value) = match status {
+                GOES_ON => (CLD_CONTINUED, crate::signal::SIGCONT),
+                _ if status & 0xff == STOPPED => (CLD_STOPPED, status >> 8),
+                _ if status & 0x7f == 0 => (CLD_EXITED, status >> 8),
+                _ => (CLD_KILLED, status & 0x7f),
+            };
             (b[0], b[2]) = (crate::signal::SIGCHLD, code);
             // With 64 bits, the part behind the first three numbers begins at the next multiple of 8.
             let at = if t.abi().is_wide() { 4 } else { 3 };

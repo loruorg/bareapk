@@ -9,7 +9,7 @@ use bareapk_os::{EpollEvent, Errno, Os, PollFd, Result};
 use super::files::{here, not_here};
 use super::{Answer, Args, ok, x86_64};
 use crate::abi::Abi;
-use crate::signal::UNBLOCKABLE;
+use crate::signal::{SIGTTIN, SIGTTOU, UNBLOCKABLE};
 use crate::thread::Thread;
 use crate::user;
 
@@ -67,7 +67,7 @@ fn with_mask<T>(t: &mut Thread, mask: u64, f: impl FnOnce(&Os) -> Result<T>) -> 
         let new = user::read::<u64>(mask)? & !UNBLOCKABLE;
         // `deliver` puts the old mask back after a handler has got its frame.
         t.saved_mask = Some(std::mem::replace(&mut t.sigmask, new));
-        if crate::signal::waiting(t).is_some() {
+        if crate::stop::wakes(t).is_some() {
             return Err(Errno::EINTR);
         }
     }
@@ -216,7 +216,21 @@ pub(super) fn lock(os: &Os, fd: i32, command: i32, b: &[u8; 32]) -> Result<Optio
     }
 }
 
-fn ioctl(os: &Os, fd: i32, request: u32, arg: u64) -> Result<Answer> {
+/// The result of a read. A program that may not have the keys of its terminal gets a signal.
+fn keys(t: &Thread, fd: i32, result: Result<usize>) -> Result<Answer> {
+    if result == Err(Errno::EIO) && t.os().is_behind(fd) {
+        crate::stop::behind(t, SIGTTIN)?;
+    }
+    ok(result)
+}
+
+fn ioctl(t: &Thread, fd: i32, request: u32, arg: u64) -> Result<Answer> {
+    let os = t.os();
+    if matches!(request, TCSETS | TCSETSW | TCSETSF | TCSETS2 | TCSETSW2 | TCSETSF2 | TIOCSPGRP)
+        && os.is_behind(fd)
+    {
+        crate::stop::behind(t, SIGTTOU)?;
+    }
     // The size of what the argument points to is in the number for most requests.
     let (size, writes) = match request {
         // `struct termios` of the kernel, and the size of a window.
@@ -293,7 +307,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             26 => ok(os.inotify_init(fd)),
             27 => ok(os.inotify_add_watch(fd, user::text(a[1])?, a[2] as u32)),
             28 => ok(os.inotify_rm_watch(fd, i1)),
-            29 => ioctl(os, fd, a[1] as u32, a[2]),
+            29 => ioctl(t, fd, a[1] as u32, a[2]),
             32 => ok(os.flock(fd, i1)),
             57 => ok(os.close(fd)),
             436 => ok(os.close_range(fd, if i1 < 0 { i32::MAX } else { i1 }, i2 & 4 != 0)),
@@ -305,9 +319,12 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 Ok(0u64.into())
             }
             62 => ok(os.lseek(fd, a[1] as i64, i2)),
-            63 => ok(os.read(fd, user::buffer(a[1], a[2])?)),
+            63 => keys(t, fd, os.read(fd, user::buffer(a[1], a[2])?)),
             64 => ok(os.write(fd, user::input(a[1], a[2])?)),
-            65 => read_vectors(t, a[1], a[2], |v| os.readv(fd, v)),
+            65 => match read_vectors(t, a[1], a[2], |v| os.readv(fd, v)) {
+                Err(e) => keys(t, fd, Err(e)),
+                read => read,
+            },
             66 => write_vectors(t, a[1], a[2], |v| os.writev(fd, v)),
             67 => ok(os.pread(fd, user::buffer(a[1], a[2])?, a[3] as i64)),
             68 => ok(os.pwrite(fd, user::input(a[1], a[2])?, a[3] as i64)),
