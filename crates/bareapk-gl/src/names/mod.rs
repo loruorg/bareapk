@@ -104,13 +104,22 @@ fn checked_limit(name: &str, value: i64) -> Result<(&'static Limit, i64), Wrong>
             "be the name of a limit of OpenGL ES, such as GL_MAX_TEXTURE_SIZE".into(),
         ));
     };
-    let (least, seen) = match limit.sense {
-        Sense::Most => (0, value.min(limit.best)),
-        Sense::Least => (1, value.max(limit.best)),
+    let (least, most) = match limit.sense {
+        Sense::Most => (0, i64::MAX),
+        // An offset can be below zero, and a distance cannot.
+        Sense::Least if limit.best < 0 => (i64::from(i32::MIN), 0),
+        Sense::Least => (1, i64::from(i32::MAX)),
     };
     if value < least {
         return Err(wrong(value.to_string(), format!("be {least} or more")));
     }
+    if value > most {
+        return Err(wrong(value.to_string(), format!("be {most} or less")));
+    }
+    let seen = match limit.sense {
+        Sense::Most => value.min(limit.best),
+        Sense::Least => value.max(limit.best),
+    };
     Ok((limit, seen))
 }
 
@@ -401,6 +410,7 @@ mod tests {
             ("GL_MAX_UNIFORM_BLOCK_SIZE", 1 << 40),
             ("GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT", 1),
             ("GL_MAX_SAMPLES", 1),
+            ("GL_MIN_PROGRAM_TEXEL_OFFSET", -8),
         ];
         let limits = limits.map(|(name, value)| (name.to_owned(), value)).to_vec();
         let names = Names::of(Card { limits, ..Card::default() }).unwrap();
