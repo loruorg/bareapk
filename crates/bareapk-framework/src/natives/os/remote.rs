@@ -47,7 +47,7 @@ struct Own {
     held: Mutex<HashMap<u64, Held>>,
     /// Who waits for the end of another process.
     links: Mutex<HashMap<u64, Link>>,
-    last_link: AtomicU64,
+    last_number: AtomicU64,
 }
 
 struct Held {
@@ -56,6 +56,8 @@ struct Held {
 }
 
 struct Link {
+    /// The number of the [`Proxy`] that has it.
+    of: u64,
     handle: Handle,
     recipient: Recipient,
 }
@@ -68,6 +70,8 @@ enum Recipient {
 
 /// The native part of a `BinderProxy`. It has the handle for as long as the Java object lives.
 pub(super) struct Proxy {
+    /// A handle can have two of these for a moment, when it arrives again.
+    number: u64,
     way: Way,
     handle: Handle,
     /// The name of its interface never changes.
@@ -81,7 +85,7 @@ pub(crate) fn open(vm: &Arc<Vm>) -> bool {
         vm: Arc::downgrade(vm),
         held: Mutex::default(),
         links: Mutex::default(),
-        last_link: AtomicU64::new(0),
+        last_number: AtomicU64::new(0),
     });
     let Some(binder) = vm.os().open_binder(own.clone()) else { return false };
     vm.extension::<Remote>().0.set(Way { binder, own }).is_ok()
@@ -92,6 +96,7 @@ fn way(env: &Env) -> Option<Way> {
 }
 
 /// Lets all processes find this binder as their service manager, until the app ends. False when there is one already.
+#[expect(dead_code, reason = "the services of a second process need it")]
 pub(crate) fn become_manager(env: &Env, object: Ref) -> Result<bool, Thrown> {
     let Some(way) = way(env) else { return Ok(false) };
     let number = way.own.hold(env, object)?;
@@ -102,11 +107,12 @@ pub(crate) fn become_manager(env: &Env, object: Ref) -> Result<bool, Thrown> {
     Ok(is_new)
 }
 
-/// The service manager of another process. None when no process has set one.
-pub(super) fn manager(env: &Env) -> Result<Option<Ref>, Thrown> {
+/// The binder that another process has given to [`become_manager`], and null when none has.
+#[expect(dead_code, reason = "the services of a second process need it")]
+pub(crate) fn manager(env: &Env) -> Result<Ref, Thrown> {
     match way(env) {
-        Some(way) if way.binder.is_alive(MANAGER) => way.proxy(env, MANAGER).map(Some),
-        _ => Ok(None),
+        Some(way) if way.binder.is_alive(MANAGER) => way.proxy(env, MANAGER),
+        _ => Ok(Ref::NULL),
     }
 }
 
@@ -174,6 +180,11 @@ impl Own {
         drop(gone);
     }
 
+    /// A number for something that the transport or this file must find again.
+    fn next_number(&self) -> u64 {
+        self.last_number.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn object(&self, number: u64) -> Option<Arc<Global>> {
         self.held.lock().get(&number).map(|held| held.object.clone())
     }
@@ -201,7 +212,8 @@ impl Way {
 
     /// The only `BinderProxy` of a handle. Takes one of the handles that the process has got.
     fn proxy(&self, env: &Env, handle: Handle) -> Result<Ref, Thrown> {
-        let data = Peer::new(env, Proxy { way: self.clone(), handle, interface: OnceLock::new() });
+        let number = self.own.next_number();
+        let data = Peer::new(env, Proxy { number, way: self.clone(), handle, interface: OnceLock::new() });
         let descriptor = "(JJ)Landroid/os/BinderProxy;";
         // The class looks for an object with the second number, which must not be zero.
         let found = env
@@ -274,9 +286,12 @@ impl Drop for Proxy {
             // Nobody can hear of the end of an object that is gone itself.
             let mut links = self.way.own.links.lock();
             let mine: Vec<u64> =
-                links.iter().filter(|(_, l)| l.handle == self.handle).map(|(cookie, _)| *cookie).collect();
-            mine.iter().for_each(|cookie| drop(self.way.binder.unlink_to_death(self.handle, *cookie)));
-            mine.iter().filter_map(|cookie| links.remove(cookie)).collect()
+                links.iter().filter(|(_, l)| l.of == self.number).map(|(cookie, _)| *cookie).collect();
+            let end = |cookie: &u64| {
+                self.way.binder.unlink_to_death(self.handle, *cookie);
+                links.remove(cookie)
+            };
+            mine.iter().filter_map(end).collect()
         };
         drop(gone);
         // The process that has the object can need a new thread to hear of this.
@@ -287,8 +302,8 @@ impl Drop for Proxy {
 impl Proxy {
     fn link(&self, env: &Env, recipient: Recipient) -> Result<(), Failure> {
         let Way { binder, own } = &self.way;
-        let cookie = own.last_link.fetch_add(1, Ordering::Relaxed) + 1;
-        let old = own.links.lock().insert(cookie, Link { handle: self.handle, recipient });
+        let cookie = own.next_number();
+        let old = own.links.lock().insert(cookie, Link { of: self.number, handle: self.handle, recipient });
         drop(old);
         env.blocking(|| binder.link_to_death(self.handle, cookie)).inspect_err(|_| {
             let gone = own.links.lock().remove(&cookie);
@@ -409,7 +424,7 @@ pub(super) fn unlink(env: &Env, this: Ref, recipient: Ref) -> Result<bool, Throw
     let found = {
         let links = own.links.lock();
         let is_it = |link: &Link| match &link.recipient {
-            Recipient::Java(known) => link.handle == proxy.handle && known.get(env) == recipient,
+            Recipient::Java(known) => link.of == proxy.number && known.get(env) == recipient,
             Recipient::Rust(_) => false,
         };
         links.iter().filter(|(_, link)| is_it(link)).map(|(cookie, _)| *cookie).max()
@@ -528,7 +543,7 @@ impl Side for Own {
     }
 
     fn died(&self, cookie: u64) {
-        let Some(Link { handle, recipient }) = self.links.lock().remove(&cookie) else { return };
+        let Some(Link { handle, recipient, .. }) = self.links.lock().remove(&cookie) else { return };
         self.with(|env, _| {
             let recipient = match recipient {
                 Recipient::Java(recipient) => recipient,

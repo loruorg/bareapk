@@ -52,7 +52,7 @@ pub(super) fn bind(
     if !sent.iter().any(|(known, to)| to == process && known.get(env) == connection) {
         sent.push((object, process.to_owned()));
     }
-    Ok(Errand::BindService(packed))
+    Ok(Errand::Bind(packed))
 }
 
 /// Ends the bindings of a connection in other processes. Gives an errand for each process that has one.
@@ -65,7 +65,7 @@ pub(super) fn unbind(env: &Env, connection: Ref) -> Result<Vec<(String, Errand)>
     }
     let binder = binder_of(env, connection)?;
     let write = |parcel| env.call(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,));
-    let errand = |(_, process)| Ok((process, Errand::UnbindService(remote::pack(env, write)?)));
+    let errand = |(_, process)| Ok((process, Errand::Unbind(remote::pack(env, write)?)));
     gone.into_iter().map(errand).collect()
 }
 

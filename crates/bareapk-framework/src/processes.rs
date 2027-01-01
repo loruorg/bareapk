@@ -29,28 +29,26 @@ const SIGKILL: i32 = 9;
 /// What one process asks of another. No object can go over, so each of these has a parcel that [`remote::pack`] has made.
 pub(crate) enum Errand {
     /// An intent.
-    StartService(Packed),
-    StopService(Packed),
+    Start(Packed),
+    Stop(Packed),
     /// An intent, the binder of the connection, and the flags.
-    BindService(Packed),
+    Bind(Packed),
     /// The binder of the connection.
-    UnbindService(Packed),
+    Unbind(Packed),
 }
 
 impl Errand {
     fn run(self, env: &Env) -> Result<(), Thrown> {
         let intent = |parcel| java::read_from(env, parcel, "android/content/Intent");
         match self {
-            Self::StartService(it) => {
+            Self::Start(it) => {
                 remote::unpack(env, it, |parcel| activity::start_service(env, intent(parcel)?))
             }
-            Self::StopService(it) => {
-                remote::unpack(env, it, |parcel| activity::stop_service(env, intent(parcel)?))
-            }
-            Self::BindService(it) => {
+            Self::Stop(it) => remote::unpack(env, it, |parcel| activity::stop_service(env, intent(parcel)?)),
+            Self::Bind(it) => {
                 remote::unpack(env, it, |parcel| activity::take_bind(env, intent(parcel)?, parcel))
             }
-            Self::UnbindService(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
+            Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
         }
     }
 }

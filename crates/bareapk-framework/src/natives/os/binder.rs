@@ -11,7 +11,6 @@ use parking_lot::Mutex;
 
 use super::remote;
 use crate::services;
-use crate::session::session;
 
 /// The Rust side of a `Binder`. Only its number matters, by which other processes know the object.
 struct Holder;
@@ -228,13 +227,7 @@ fn set_extension(env: &Env, this: Ref, extension: Ref) -> Result<(), Thrown> {
     services::set_binder_extension(env, this, extension)
 }
 
-/// The service manager, which a second process finds in the first one.
 fn context_object(env: &Env) -> Result<Ref, Thrown> {
-    if session(env).other().is_some()
-        && let Some(manager) = remote::manager(env)?
-    {
-        return Ok(manager);
-    }
     services::service_manager(env)
 }
 

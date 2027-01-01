@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::Condvar;
 
 use super::{Binder, Failure, Handle, Incoming, MANAGER, Message, ONE_WAY, Object};
-use crate::fd::OpenFile;
+use crate::file::OpenFile;
 use crate::{Fd, Os};
 
 /// Most threads of a process for calls, with the main thread of an app beside them.

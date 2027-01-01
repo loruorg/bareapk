@@ -180,7 +180,7 @@ impl Services {
             return Ok(Ref::NULL);
         }
         if let Some(process) = processes::elsewhere(env, &session(env), info)? {
-            self.send(env, &process, far::intent(env, intent, Errand::StartService)?);
+            self.send(env, &process, far::intent(env, intent, Errand::Start)?);
             return info::name_of(env, info);
         }
         let (class, name) = self.create(env, info)?;
@@ -209,7 +209,7 @@ impl Services {
             return Ok(0);
         }
         if let Some(process) = processes::elsewhere(env, &session(env), info)? {
-            self.send(env, &process, far::intent(env, intent, Errand::StopService)?);
+            self.send(env, &process, far::intent(env, intent, Errand::Stop)?);
             return Ok(1);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
