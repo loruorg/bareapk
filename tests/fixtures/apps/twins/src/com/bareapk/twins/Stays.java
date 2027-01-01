@@ -24,6 +24,7 @@ public class Stays extends Service {
         if ("write".equals(intent.getAction())) {
             say("stays writes");
             Settings.Global.putInt(getContentResolver(), "from_stays", 7);
+            Process.killProcess(Process.myPid());
         } else {
             say("stays is ready");
         }

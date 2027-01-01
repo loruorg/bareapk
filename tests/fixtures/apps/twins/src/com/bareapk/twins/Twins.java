@@ -3,6 +3,7 @@ package com.bareapk.twins;
 import static com.bareapk.twins.Both.say;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,6 +14,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import java.io.File;
 import java.nio.file.Files;
+import java.util.TreeSet;
 
 /** Starts a service in another process again and again. That process ends itself two times, and then the app ends it. At last it ends the app. */
 public class Twins extends Activity {
@@ -42,8 +44,10 @@ public class Twins extends Activity {
     private void look(int round) {
         try {
             String text = note.exists() ? new String(Files.readAllBytes(note.toPath())) : "";
-            if (text.startsWith("number ") && round == 3) {
-                kill(Integer.parseInt(text.substring(7)));
+            if (text.startsWith("number ")) {
+                int number = Integer.parseInt(text.substring(7));
+                say("sees " + processes(number));
+                if (round == 3) kill(number);
                 return;
             }
             if (!text.equals("end " + round)) {
@@ -58,10 +62,27 @@ public class Twins extends Activity {
         if (round == 1) {
             handler.postDelayed(() -> send(2), 1000);
         } else {
-            // It goes on when the third process has written the setting.
-            Watcher.watch(this, "from_stays", "twins", () -> send(3));
+            // The third process writes the setting and ends.
+            Watcher.watch(this, "from_stays", "twins", this::whenAlone);
             startService(new Intent(this, Stays.class));
         }
+    }
+
+    private void whenAlone() {
+        if (getSystemService(ActivityManager.class).getRunningAppProcesses().size() > 1) {
+            handler.postDelayed(this::whenAlone, 50);
+        } else {
+            send(3);
+        }
+    }
+
+    private String processes(int other) {
+        TreeSet<String> all = new TreeSet<>();
+        for (ActivityManager.RunningAppProcessInfo info : getSystemService(ActivityManager.class).getRunningAppProcesses()) {
+            String whose = info.pid == Process.myPid() ? " own" : info.pid == other ? " other" : " unknown";
+            all.add(info.processName.replace("com.bareapk.", "") + whose + " " + info.importance + " " + info.pkgList[0]);
+        }
+        return all.toString();
     }
 
     /** Ends the other process from here. The next one stays until the app is stopped. */
@@ -76,7 +97,7 @@ public class Twins extends Activity {
             Os.kill(number, 0);
             handler.postDelayed(() -> gone(number), 50);
         } catch (ErrnoException e) {
-            say("killed by its number, " + OsConstants.errnoName(e.errno));
+            say("killed by its number, " + OsConstants.errnoName(e.errno) + ", sees " + processes(number));
             send(4);
         }
     }
