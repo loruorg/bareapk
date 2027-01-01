@@ -5,7 +5,7 @@ use std::io::{PipeReader, PipeWriter, Read, Write, pipe};
 use std::path::PathBuf;
 
 use bareapk_jit::Options as Jit;
-use bareapk_vm::{Env, Options, Ref, Vm};
+use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
 
 mod common;
 use common::{Printed, registry, session};
@@ -276,6 +276,23 @@ fn run_program(env: &Env) {
     run().unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
 }
 
+/// The class of an object, read from its private field through reflection and as JNI does.
+fn read_class_word(env: &Env) -> Result<(), Thrown> {
+    let object = env.new_string("text")?;
+    let class = env.class_of(object).object();
+    let name = env.new_string("shadow$_klass_")?;
+    let above = env.find_class("java/lang/Object")?.object();
+    let field: Ref =
+        env.call(above, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", (name,))?;
+    env.call::<()>(field, "setAccessible", "(Z)V", (true,))?;
+    let found: Ref = env.call(field, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", (object,))?;
+    assert_eq!(found, class);
+    let fields = env.find_class("java/lang/Object")?.fields();
+    let word = fields.iter().find(|f| f.name() == "shadow$_klass_").unwrap();
+    assert_eq!(env.read_field(object, word), u64::from(class.offset()));
+    Ok(())
+}
+
 #[test]
 fn a_debugger_stops_and_changes_a_program() {
     let Some((image, folder)) = places() else { return };
@@ -288,6 +305,7 @@ fn a_debugger_stops_and_changes_a_program() {
     run_program(&env);
     assert_eq!(out.text(), "33 33 3\non purpose\n");
     out.0.lock().unwrap().clear();
+    read_class_word(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
 
     let ((from_client, to_vm), (from_vm, to_client)) = (pipe().unwrap(), pipe().unwrap());
     let vm = env.vm().clone();
@@ -354,6 +372,16 @@ fn look_around(c: &mut Client) {
     assert_eq!((value.u32(), value.u8()), (1, b's'));
     let name = value.u64();
     assert_eq!(c.text(name), "one");
+    // `Object` has a field with the class of the object. A debugger reads it and cannot change it.
+    let object = c.ask(3, 1, Out::default().u64(class)).u64();
+    let of_class = c.field(object, "shadow$_klass_");
+    let mut value = c.ask(9, 2, Out::default().u64(this).u32(1).u64(of_class));
+    assert_eq!((value.u32(), value.u8()), (1, b'c'));
+    let mirror = value.u64();
+    let mut reflected = c.ask(17, 1, Out::default().u64(mirror));
+    assert_eq!((reflected.u8(), reflected.u64()), (1, class));
+    let change = Out::default().u64(this).u32(1).u64(of_class).u64(mirror);
+    assert_eq!(c.try_ask(9, 3, change).err(), Some(25), "an invalid field");
     let to_string = c.method(class, "toString");
     let call = Out::default().u64(this).u64(thread).u64(class).u64(to_string).u32(0).u32(0);
     let mut answer = c.ask(9, 6, call);

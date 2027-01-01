@@ -256,7 +256,7 @@ impl Env {
             kind::GET => {
                 non_null()?;
                 let f = field();
-                Ok(self.load_raw(object, f.offset, f.letter(), crate::api::order(f)))
+                Ok(self.field_value(object, f).to_raw())
             }
             kind::PUT => {
                 non_null()?;
@@ -268,7 +268,7 @@ impl Env {
             kind::GET_STATIC => {
                 let f = field();
                 self.initialize(f.class_static())?;
-                Ok(self.load_raw(f.class().object(), f.offset, f.letter(), crate::api::order(f)))
+                Ok(self.field_value(f.class().object(), f).to_raw())
             }
             kind::PUT_STATIC => {
                 let f = field();
