@@ -15,7 +15,10 @@ pub const COMBINED_UNIFORM_BLOCKS: usize = 60;
 pub const UNIFORM_BUFFER_BINDINGS: usize = 72;
 pub const UNIFORM_BLOCK_SIZE: usize = 65536;
 pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
-pub const STORAGE_BLOCKS: usize = 16;
+pub const STORAGE_BLOCKS: usize = 8;
+/// Blocks, counters and images in which it counts, of one stage. Metal has 29 places for buffers, and two are for the back
+/// end.
+pub const STAGE_BUFFERS: usize = 27;
 pub const STORAGE_BUFFER_BINDINGS: usize = 32;
 pub const STORAGE_BLOCK_SIZE: usize = 1 << 27;
 pub const STORAGE_BUFFER_ALIGNMENT: usize = 256;
