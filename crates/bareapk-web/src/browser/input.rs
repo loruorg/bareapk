@@ -162,6 +162,7 @@ impl Core {
                 inputs.next(calls, !objects.is_empty(), Instant::now())
             };
             let Some((order, number)) = next else { return };
+            self.wake(place);
             if number.is_some() {
                 let me = self.me.clone();
                 self.host.later.run_at(Instant::now() + LIMIT, move || {

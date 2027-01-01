@@ -6,6 +6,7 @@ mod ending;
 mod files;
 mod memory;
 mod network;
+mod rest;
 mod servers;
 mod swipe;
 mod tools;
