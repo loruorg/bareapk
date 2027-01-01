@@ -759,6 +759,46 @@ fn the_last_picture_shows_the_last_state() {
     }
 }
 
+/// After each question for a picture the browser sends others by itself. A change of the page while they are on their way has no
+/// picture of its own.
+#[test]
+fn a_change_behind_other_pictures_shows() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<style>*{margin:0}canvas{width:100%;height:500px;display:block}p{height:300px}</style>\
+         <canvas width=400 height=500></canvas><p>",
+    );
+    s.evaluate(
+        "(() => { const c = document.querySelector('canvas').getContext('2d'); const d = c.createImageData(400, 500);\
+         for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 == 3 ? 255 : Math.random() * 256;\
+         c.putImageData(d, 0, 0) })()",
+    );
+    for round in 1..32_u32 {
+        let red = round * 8;
+        // First many pictures, then single changes at other times after the last one.
+        let steps = if round % 4 == 1 { 6 } else { 0 };
+        std::thread::sleep(Duration::from_millis(u64::from(round * 37 % 260)));
+        s.evaluate(&format!(
+            "(() => {{ let left = {steps}; const p = document.querySelector('p');\
+             const step = () => {{ p.style.background = left ? `rgb(${{left}},0,0)` : 'rgb({red},64,128)';\
+             if (left--) requestAnimationFrame(step) }}; step() }})()"
+        ));
+        let start = Instant::now();
+        let mut seen = None;
+        while seen != Some(0xff00_4080 | red << 16) {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "round {round} shows {seen:x?} after {:?}",
+                start.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+                seen = bitmap.pixel(400, 1100).map(|colour| colour.to_argb());
+            }
+        }
+    }
+}
+
 #[test]
 fn messages_go_both_ways() {
     let Some(mut s) = open(|_| {}) else { return };
