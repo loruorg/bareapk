@@ -128,10 +128,7 @@ impl News {
 impl Errand {
     /// What ends something has nothing to do in a process that does not run.
     fn starts_a_process(&self) -> bool {
-        matches!(
-            self,
-            Self::Open { .. } | Self::Start(_) | Self::Bind(_) | Self::Again(_) | Self::Receive(_)
-        )
+        matches!(self, Self::Open { .. } | Self::Start(_) | Self::Bind(_) | Self::Again(_) | Self::Receive(_))
     }
 
     fn run(self, env: &Env) -> Result<(), Thrown> {
