@@ -55,8 +55,7 @@ fn a_hidden_page_rests_and_comes_back() {
         s.evaluate("heard = []");
         page.set_sight(Sight::Hidden);
         s.until("heard.join()", "\"hidden\"");
-        let (frames, beats) = count(&page);
-        assert!(frames <= 1 && beats < 10, "{frames} pictures and {beats} beats");
+        until_rest(&page, "hidden");
         s.evaluate("document.body.style.background = 'blue'");
         page.set_sight(Sight::Seen);
         s.until("heard.join()", "\"hidden,visible\"");

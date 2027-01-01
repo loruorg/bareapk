@@ -118,6 +118,10 @@ fn both_engines_agree() {
         eprintln!("skipped: this computer has no browser");
         return;
     }
+    if host.program().is_some_and(|program| program.snap.is_some()) {
+        eprintln!("skipped: a browser in a snap has fonts of its own");
+        return;
+    }
     let fonts = Arc::new(SystemFonts::open(&image, None).unwrap());
     let platform = Arc::new(Platform { fonts, rules: Arc::new(BreakRules::open(&image)) });
     let settings = Settings { wide_viewport: true, ..Settings::default() };
