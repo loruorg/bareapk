@@ -168,7 +168,8 @@ impl Screen {
             }
             _ => {}
         }
-        let Cutout { left, top, right, bottom } = if alone.is_some() { Cutout::default() } else { self.cutout.clone() };
+        let Cutout { left, top, right, bottom } =
+            if alone.is_some() { Cutout::default() } else { self.cutout.clone() };
         let sides = [("left", left), ("top", top), ("right", right), ("bottom", bottom)];
         if sides.iter().any(|(_, side)| side.is_some())
             && let Some((name, _)) = sides.iter().find(|(_, side)| side.is_none())

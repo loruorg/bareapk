@@ -49,7 +49,7 @@ fn read(phone: &Phone) -> Result<Names, Failure> {
     Names::of(card).map_err(|e| Failure::new(FailureKind::InvalidRequest, format!("device.graphics.{e}")))
 }
 
-/// An error names the value that the card of this computer cannot have.
+/// An error names the value that no card can have.
 pub(crate) fn check(phone: &Phone) -> Result<(), Failure> {
     read(phone).map(drop)
 }
@@ -96,7 +96,7 @@ fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     own.extensions.get_or_insert_with(|| list(names.extensions(version)));
     own.egl_extensions.get_or_insert_with(|| list(names.egl_extensions().split_whitespace().collect()));
     for (name, value) in names.limits() {
-        own.limits.entry(name.to_owned()).or_insert(value);
+        own.limits.insert(name.to_owned(), value);
     }
 }
 
@@ -110,15 +110,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_limit_over_ours_has_its_whole_path() {
-        let limits = [("GL_MAX_TEXTURE_SIZE".to_owned(), 65536)].into();
-        let phone = Phone { graphics: Graphics { limits, ..Graphics::default() }, ..Phone::default() };
-        let error = check(&phone).unwrap_err();
+    fn a_wrong_limit_has_its_whole_path() {
+        let with = |value: i64| {
+            let limits = [("GL_MAX_TEXTURE_SIZE".to_owned(), value)].into();
+            Phone { graphics: Graphics { limits, ..Graphics::default() }, ..Phone::default() }
+        };
+        // One that is better than ours is no error.
+        assert!(check(&with(65536)).is_ok());
+        let error = check(&with(-1)).unwrap_err();
         assert_eq!(
             (error.kind, error.message.as_str()),
             (
                 FailureKind::InvalidRequest,
-                "device.graphics.limits[\"GL_MAX_TEXTURE_SIZE\"] is 65536. It must be 0 to 16384."
+                "device.graphics.limits[\"GL_MAX_TEXTURE_SIZE\"] is -1. It must be 0 or more."
             )
         );
         assert!(check(&Phone::default()).is_ok());
