@@ -331,7 +331,8 @@ impl Jobs {
         let Some(job) = gone else { return Ok(()) };
         if let State::Running(service, parameters) = &job.state {
             let text = "(Landroid/app/job/JobParameters;)V";
-            env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),))?;
+            // The process of the service can have ended, and then the job has too.
+            env.ignore(env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),)));
         }
         if matches!(job.state, State::Waiting) { Ok(()) } else { self.release(env, &job.class) }
     }

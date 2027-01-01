@@ -63,6 +63,8 @@ impl Code {
         None
     }
 
+    pub fn leave_thread(&self) {}
+
     pub fn leave(&self, _: &Vm, _: Duration) -> bool {
         true
     }

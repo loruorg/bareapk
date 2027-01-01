@@ -125,6 +125,13 @@ impl Code {
         is_gone
     }
 
+    /// The calling thread runs none of it any more.
+    pub fn leave_thread(&self) {
+        if let Some(jni) = self.0.get() {
+            jni.leave_thread();
+        }
+    }
+
     /// Ends all threads that run it.
     pub fn end(&self, vm: &Vm) {
         if let Some(process) = self.process() {

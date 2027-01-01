@@ -10,7 +10,7 @@ use bareapk_control::{
     Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Reply, Request,
     SessionOptions, WindowSize,
 };
-use bareapk_os::NetworkPolicy;
+use bareapk_os::{NetworkPolicy, OsConfig};
 use bareapk_shell::{Shell, Tasks, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
@@ -22,7 +22,7 @@ use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
 use crate::processes;
 use crate::services::activity::{self, loading};
-use crate::session::{Prepared, Session, Update, Updater};
+use crate::session::{Log, Prepared, Session, Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
 const MOST: usize = 6;
@@ -107,7 +107,8 @@ impl App {
         {
             // An app that ends at once waits here until its runtime is known.
             let mut now = keeper.now.lock();
-            let runtime = keeper.launch(options, None)?;
+            let runtime =
+                keeper.launch(options, keeper.settings.only_serves.then(|| keeper.without_app()))?;
             *now = Some(Now { runtime, starting: false, unwanted: false, starts: Vec::new() });
         }
         Ok(App { _owner: Some(Arc::new(Owner(keeper.clone()))), keeper })
@@ -229,6 +230,13 @@ impl Engine for App {
 }
 
 impl Keeper {
+    /// The start of a first process that has nothing of the app.
+    fn without_app(&self) -> Begin {
+        let pid = OsConfig::default().identity.pid;
+        let log = Log::new(self.host.clone(), pid);
+        Begin { pid, log, cause: Cause::Beside, open: Vec::new() }
+    }
+
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
         let relay = Relay { host: self.host.clone(), keeper: Arc::downgrade(self), own: OnceLock::new() };
         let relay = Arc::new(relay);

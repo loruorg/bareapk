@@ -79,7 +79,13 @@ pub(super) fn end(mut gone: Running) -> Option<i32> {
     }
     crate::natives::database::abandon(vm);
     looper::end(vm);
+    // The threads for calls of other processes wait in the kernel, and can have run machine code.
+    vm.os().stop_threads();
     let is_gone = session.code.leave(vm, PATIENCE);
+    if !is_gone {
+        let text = format!("a thread of {} does not leave its machine code", session.process);
+        session.log_error("ActivityManager", &text);
+    }
     crate::gl::end(vm, FAREWELL);
     let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
     os.end();

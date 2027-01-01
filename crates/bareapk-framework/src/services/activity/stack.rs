@@ -428,6 +428,7 @@ impl Stack {
         self.add(env, intent, info, class, flags, result_to)?;
         if self.session.is_stopped
             && !self.session.has_tool()
+            && !self.session.opens_beside
             && let Some(waiting) = self.next_process()
         {
             self.session.wake(waiting).map_err(|e| env.throw_state(&e))?;

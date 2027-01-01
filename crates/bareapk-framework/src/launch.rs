@@ -181,7 +181,7 @@ fn kernel(
         match &begin.cause {
             Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
             Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
-            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut config.process_name),
+            Cause::Stopped(_) | Cause::Beside => HOME_PROCESS.clone_into(&mut config.process_name),
             Cause::Update | Cause::Restart | Cause::Kept => {}
         }
     }
@@ -272,6 +272,8 @@ pub(crate) enum Cause {
     Tests(Tests),
     /// Somebody has stopped the app. The home screen has the process, and the app gets another one when it opens again.
     Stopped(Option<Eraser>),
+    /// The first process only serves. The app starts at once in one beside it, see [`Settings::only_serves`].
+    Beside,
 }
 
 /// Hears whether the data of the app is erased, which happens between the two processes.
@@ -520,6 +522,7 @@ fn main_thread(start: Start) {
         // The other processes still need the services here. First all threads of the app get the order to end, and this is one of them.
         env.wait_for_end();
         if let Some(env) = env.begin_again() {
+            session.code.leave_thread();
             main.serve(&env);
         }
     }

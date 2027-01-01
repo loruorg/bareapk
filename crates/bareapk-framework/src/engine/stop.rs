@@ -37,10 +37,11 @@ fn at_once(own: &Runtime, package: &str) -> Result<(), String> {
     if !is_here && !has_pages() && !all.packages().iter().any(|of| of == package) {
         return Ok(());
     }
-    all.end_package(package);
+    // The first process before the others, whose end it would answer.
     if is_here && !all.outlives(false) {
         return Err(format!("the process of {package} does not end"));
     }
+    all.end_package(package);
     all.wait_for_files(package);
     // The main thread of the first process comes to this when it has left the app.
     on_main(own, package, stop::remove)

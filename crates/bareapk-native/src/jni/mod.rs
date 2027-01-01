@@ -372,6 +372,13 @@ impl Jni {
         self.died_of.get().or_else(|| self.process()?.died_of.get()).copied()
     }
 
+    /// The calling thread goes on without machine code. Until it says so, [`end`](Self::end) waits for it.
+    pub fn leave_thread(&self) {
+        if let Some(process) = self.process() {
+            disown(process);
+        }
+    }
+
     /// Ends the machine code when the runtime has [ended its threads](Vm::end_threads), and waits for theirs. False when a thread
     /// hangs in the host. It can still use the memory of the process, which has to stay then, see [`Os::keep_memory`].
     pub fn end(&self, limit: Duration) -> bool {

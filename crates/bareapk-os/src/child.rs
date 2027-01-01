@@ -437,8 +437,17 @@ impl Os {
         all.iter().for_each(|k| k.signal(SIGKILL));
     }
 
-    /// Leaves all memory where it is, for a thread that did not end and can still use it.
+    /// Closes all files and gives back the locks, as the end of each process does.
+    fn close_files(&self) {
+        self.fds.clear();
+        if !self.has_next.load(Ordering::SeqCst) {
+            self.unlock_process();
+        }
+    }
+
+    /// Closes all files and leaves all memory where it is, for a thread that did not end and can still use it.
     pub fn keep_memory(&self) {
+        self.close_files();
         for area in self.memory.areas() {
             self.memory.forget(area.start, area.end - area.start);
         }
@@ -450,10 +459,7 @@ impl Os {
     /// # Safety
     /// All threads of the process have ended, and nobody else uses its memory.
     pub unsafe fn release(&self) {
-        self.fds.clear();
-        if !self.has_next.load(Ordering::SeqCst) {
-            self.unlock_process();
-        }
+        self.close_files();
         self.memory.clear();
     }
 }

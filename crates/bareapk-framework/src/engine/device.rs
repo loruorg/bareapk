@@ -397,7 +397,7 @@ impl Device for App {
         let own = self.runtime();
         if !stop::ends_process(&own, package) {
             Device::stop(&own, package)
-        } else if own.session.is_stopped {
+        } else if own.session.is_stopped && !Device::running(&own).iter().any(|of| of == package) {
             Ok(())
         } else {
             self.next(&own.session, Cause::Stopped(None))

@@ -207,7 +207,7 @@ impl ActivityManager {
             let asked = self.session.processes.ask_first(stack::arrival(env)?);
             return asked.map_err(|why| env.throw_state(&why));
         }
-        if self.session.is_stopped {
+        if self.session.is_stopped && !self.session.opens_beside {
             // Nothing of the app runs before somebody opens it, whatever was on.
             return self.stack.open_home(env);
         }

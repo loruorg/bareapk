@@ -79,6 +79,8 @@ pub(crate) struct Session {
     returns: AtomicBool,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
+    /// This process has nothing of the app, and starts it in one beside.
+    pub opens_beside: bool,
     /// The package that this process started with: that of the app, or the one that the tests are for.
     first: Arc<InstalledApp>,
     /// What this process runs in place of the app's first activity, or a tool that came into it later.
@@ -144,7 +146,8 @@ impl Session {
         let is_update = matches!(cause, Cause::Update);
         // An activity that the app itself has left behind ends like each other one when it fails.
         let returns = !open.is_empty() && !matches!(cause, Cause::Kept);
-        let is_stopped = matches!(cause, Cause::Stopped(_));
+        let is_stopped = matches!(cause, Cause::Stopped(_) | Cause::Beside);
+        let opens_beside = matches!(cause, Cause::Beside);
         let mut process = app.manifest.application.process.clone();
         let (mut waiting, mut tests) = (None, None);
         match cause {
@@ -158,7 +161,7 @@ impl Session {
                 }
                 tests = Some(new);
             }
-            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut process),
+            Cause::Stopped(_) | Cause::Beside => HOME_PROCESS.clone_into(&mut process),
             Cause::Update | Cause::Restart | Cause::Kept => {}
         }
         let app = Arc::new(app);
@@ -174,6 +177,7 @@ impl Session {
             returns: AtomicBool::new(returns),
             open: Mutex::new(open),
             is_update,
+            opens_beside,
             tests: RwLock::new(tests.map(Arc::new)),
             log,
             user: os.getuid(),
@@ -228,6 +232,7 @@ impl Session {
             open: Mutex::default(),
             returns: AtomicBool::new(false),
             is_update: false,
+            opens_beside: false,
             log: self.log.of(os.getpid()),
             user: self.user,
             is_isolated: os.getuid() != self.user,

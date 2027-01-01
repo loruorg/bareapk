@@ -219,6 +219,8 @@ pub(crate) struct Process {
     end: Mutex<Option<ChildEnd>>,
     /// Whether a fault has ended it. None until it ends.
     has_crashed: OnceLock<bool>,
+    /// A thread takes it away.
+    ends: AtomicBool,
     way: Mutex<Way>,
 }
 
@@ -278,6 +280,9 @@ impl Processes {
             return Ok(None);
         }
         let owner = owner_of(&session, name);
+        if name != launch::HOME_PROCESS && activity::loading::is_stopped(&session, owner.package()) {
+            return Err(format!("somebody has stopped {}", owner.package()));
+        }
         self.begin_one(&mut others, session, name.to_owned(), owner, Kind::of(name), vec![errand]).map(Some)
     }
 
@@ -303,6 +308,7 @@ impl Processes {
             changed: Condvar::new(),
             end: Mutex::default(),
             has_crashed: OnceLock::new(),
+            ends: AtomicBool::new(false),
             way: Mutex::default(),
         });
         others.push(new.clone());
@@ -760,6 +766,9 @@ impl Process {
         };
         // The first reason counts.
         let _ = self.has_crashed.set(session::is_crash(reason));
+        if self.ends.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let own = self.clone();
         let work = move || {
             let mut running = own.running.lock();

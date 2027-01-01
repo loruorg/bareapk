@@ -76,6 +76,9 @@ pub struct Settings {
     pub start_image: bool,
     /// Write the names of Java methods with machine code to `/tmp/perf-PID.map`, where the profiler of Linux looks for them.
     pub lists_code: bool,
+    /// Lets the first process only serve, as after the end of the app in it, and starts the app in one beside it. Then each answer of a
+    /// service goes from one process to another.
+    pub only_serves: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +87,7 @@ impl Default for Settings {
             compiler: compiler::Options::default(),
             start_image: crate::USES_START_IMAGE,
             lists_code: false,
+            only_serves: false,
         }
     }
 }
