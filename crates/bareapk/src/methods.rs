@@ -210,7 +210,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         name: "setup",
-        description: "Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.",
+        description: "Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub.",
         read_only: false,
         has_events: true,
         schema: schema::<GetPlatform>,

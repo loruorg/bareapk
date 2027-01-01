@@ -16,11 +16,12 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
-use super::given::Audience;
+use super::given::{Audience, binder_of};
 use super::package::info;
 use super::provider::settings;
 use super::switched::Switched;
 use crate::java;
+use crate::natives::os::remote;
 use crate::natives::view::input::{FROM_SYSTEM, Key};
 use crate::session::{Session, session};
 
@@ -48,6 +49,8 @@ const WINDOW_ADDED: i32 = 1;
 /// A service that runs.
 struct Running {
     class: String,
+    /// Tells a tool from the next one. 0 for a service.
+    tool: i32,
     /// `AccessibilityServiceInfo`.
     info: Arc<Global>,
     bound: Option<Bound>,
@@ -160,7 +163,13 @@ impl Accessibility {
             return Ok(());
         }
         let info = Arc::new(env.global(self.info(env, component)?));
-        self.state.lock().running.push(Running { class: class.to_owned(), info, bound: None, client: None });
+        self.state.lock().running.push(Running {
+            class: class.to_owned(),
+            tool: 0,
+            info,
+            bound: None,
+            client: None,
+        });
         let intent = bound::intent_for(env, &self.session, ACTION, class)?;
         let (own, name) = (self.clone(), class.to_owned());
         let bound = Bound::new(env, intent, move |env, binder| own.connected(env, &name, binder))?;
@@ -196,8 +205,14 @@ impl Accessibility {
 
     /// Connects a test or a tool, which sees everything. `client` is its `IAccessibilityServiceClient`.
     pub fn connect_tool(self: &Arc<Self>, env: &Env, client: Ref) -> Result<(), Thrown> {
-        if self.state.lock().running.iter().any(|r| r.class == TOOL) {
-            return Err(env.throw_state("UiAutomationService already registered!"));
+        let known = self.state.lock().running.iter().find(|r| r.class == TOOL).map(|r| r.client.clone());
+        if let Some(client) = known {
+            let binder = client.map(|client| binder_of(env, client.get(env)));
+            // The news of the end of a tool can come later than the next tool.
+            if binder.is_none_or(|binder| env.call(binder, "isBinderAlive", "()Z", ()).unwrap_or(true)) {
+                return Err(env.throw_state("UiAutomationService already registered!"));
+            }
+            self.disconnect_tool(env)?;
         }
         let info = env.new_object("android/accessibilityservice/AccessibilityServiceInfo", "()V", ())?;
         env.set_field(info, "eventTypes", ALL_EVENTS)?;
@@ -205,9 +220,22 @@ impl Accessibility {
         env.set_field(info, "flags", env.field::<i32>(info, "flags")? | REPORT_VIEW_IDS)?;
         env.call::<()>(info, "setCapabilities", "(I)V", (TOOL_CAPABILITIES,))?;
         let info = Arc::new(env.global(info));
-        self.state.lock().running.push(Running { class: TOOL.to_owned(), info, bound: None, client: None });
+        let tool = {
+            let mut state = self.state.lock();
+            state.last += 1;
+            let tool = state.last;
+            state.running.push(Running { class: TOOL.to_owned(), tool, info, bound: None, client: None });
+            tool
+        };
         // The windows open their way for services when they hear that there is one.
         self.tell_state(env)?;
+        let own = Arc::downgrade(self);
+        remote::when_gone(env, binder_of(env, client), move |env| {
+            let is_it = |own: &A| own.state.lock().running.iter().any(|r| r.tool == tool);
+            if let Some(own) = own.upgrade().filter(is_it) {
+                env.ignore(own.disconnect_tool(env));
+            }
+        })?;
         self.open(env, TOOL, client)
     }
 
@@ -218,6 +246,15 @@ impl Accessibility {
 
     pub fn disconnect_tool(&self, env: &Env) -> Result<(), Thrown> {
         self.disconnect(env, TOOL)
+    }
+
+    /// Connects a tool from a process without an app, until it goes or that process ends.
+    fn register_tool(self: &Arc<Self>, env: &Env, owner: Ref, client: Ref) -> Result<(), Thrown> {
+        self.connect_tool(env, client)?;
+        let own = self.clone();
+        remote::when_gone(env, owner, move |env| {
+            env.ignore(own.disconnect_tool(env));
+        })
     }
 
     fn disconnect(&self, env: &Env, class: &str) -> Result<(), Thrown> {
@@ -344,6 +381,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             a.listeners.remove(env, client);
             true
         })
+        .method(
+            "registerUiTestAutomationService",
+            |a: &A, env: &Env, owner: Ref, client: Ref, _info: Ref, _user: i32, _flags: i32| {
+                a.register_tool(env, owner, client)
+            },
+        )
+        .method("unregisterUiTestAutomationService", |a: &A, env: &Env, _client: Ref| a.disconnect_tool(env))
         .method("getInstalledAccessibilityServiceList", |a: &A, env: &Env| a.installed(env))
         .method("getEnabledAccessibilityServiceList", |a: &A, env: &Env, kinds: i32| a.infos(env, kinds))
         .method("getRecommendedTimeoutMillis", |_: &A, _: &Env| 0i64)

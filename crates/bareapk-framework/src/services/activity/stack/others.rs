@@ -2,17 +2,17 @@
 //! that has it, and that one asks for everything here, as both do with the system on a phone.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use bareapk_control::ExitReason;
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::{Mutex, ReentrantMutexGuard};
 
 use super::{Item, Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State, schedule};
 use crate::java;
-use crate::launch::Open;
+use crate::launch::{HOME_PROCESS, Open};
 use crate::natives::os::{binder, remote};
 use crate::processes::{self, Errand};
+use crate::services::activity::loading::is_stopped;
 use crate::services::activity::tasks;
 use crate::services::given::Given;
 use crate::services::window;
@@ -22,7 +22,7 @@ const THREAD: &str = "Landroid/app/IApplicationThread;";
 
 /// `IApplicationThread` of each other process, by its number.
 #[derive(Default)]
-pub(super) struct Threads(Mutex<HashMap<u64, Arc<Global>>>);
+pub(super) struct Threads(Mutex<HashMap<u64, Given>>);
 
 /// Who gets the steps of an activity.
 pub(super) enum Receiver {
@@ -177,18 +177,33 @@ impl Stack {
         let thread: Ref =
             env.call_static("android/app/IApplicationThread$Stub", "asInterface", &text, (binder,))?;
         let _turn = self.turn(env);
-        self.threads.0.lock().insert(number, Arc::new(env.global(thread)));
+        let thread = Given::new(env, thread);
+        self.threads.0.lock().insert(number, thread);
         self.settle(env)
+    }
+
+    /// `IApplicationThread` of another process that runs with a package.
+    pub fn thread_of(&self, process: &str, package: &str) -> Option<Given> {
+        let number = self.session.processes.number_of(process, package)?;
+        self.threads.0.lock().get(&number).cloned()
+    }
+
+    /// Calls `tell` with the `IApplicationThread` of each other process.
+    pub(super) fn tell_other_threads(
+        &self,
+        env: &Env,
+        tell: impl Fn(Ref) -> Result<(), Thrown>,
+    ) -> Result<(), Thrown> {
+        let all: Vec<Given> = self.threads.0.lock().values().cloned().collect();
+        all.iter().try_for_each(|thread| thread.tell(env, &tell))
     }
 
     /// Tells the other processes that the device has changed, before their activities hear it.
     pub(super) fn tell_others(&self, env: &Env, configuration: Ref) -> Result<(), Thrown> {
-        let all: Vec<Arc<Global>> = self.threads.0.lock().values().cloned().collect();
-        all.iter().try_for_each(|thread| {
+        self.tell_other_threads(env, |thread| {
             // The platform uses an item again after its transaction, so each process gets its own.
             let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", configuration);
-            Given::new(env, thread.get(env))
-                .tell(env, |thread| schedule(env, thread, Ref::NULL, &[item.object], None))
+            schedule(env, thread, Ref::NULL, &[item.object], None)
         })
     }
 
@@ -237,8 +252,10 @@ impl Stack {
             if is_first {
                 // The next process with its name is one like the others.
                 for r in records.list.iter_mut().filter(|r| !r.is_elsewhere) {
+                    let is_of_system = r.package == crate::system::PACKAGE;
                     r.is_elsewhere = true;
-                    r.process.clone_from(&self.session.process);
+                    r.process =
+                        if is_of_system { HOME_PROCESS.to_owned() } else { self.session.process.clone() };
                 }
             }
             let was_there = |r: &Record| r.number == Some(number);
@@ -247,6 +264,7 @@ impl Stack {
             let keeps = |r: &Record| match r.state {
                 State::Waiting => false,
                 State::Resumed if has_crashed => false,
+                _ if is_stopped(&self.session, &r.package) => false,
                 _ => !r.finishing && r.saved.is_some(),
             };
             let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
@@ -263,10 +281,33 @@ impl Stack {
             return Ok(());
         }
         self.forget(env, gone);
-        if left == 0 {
-            self.session.end_for_good(ExitReason::Finished { code: 0 });
+        self.go_on(env, left == 0)
+    }
+
+    /// Takes all activities of a package away. Nobody asks them.
+    pub fn drop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
+        let (gone, is_empty) = {
+            let mut records = self.records.lock();
+            let gone: Vec<Record> = records.list.extract_if(.., |r| r.package == package).collect();
+            (gone, records.list.is_empty())
+        };
+        if gone.is_empty() {
             return Ok(());
         }
-        self.settle(env)
+        self.forget(env, gone);
+        self.go_on(env, is_empty)
+    }
+
+    /// Activities went away. Without any other the app ends, and whoever controls the device sees the home screen.
+    fn go_on(&self, env: &Env, is_empty: bool) -> Result<(), Thrown> {
+        if !is_empty {
+            self.settle(env)
+        } else if self.session.is_controlled() {
+            self.open_home(env)
+        } else {
+            self.session.end_for_good(ExitReason::Finished { code: 0 });
+            Ok(())
+        }
     }
 }

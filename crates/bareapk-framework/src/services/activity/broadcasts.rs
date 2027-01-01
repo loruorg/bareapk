@@ -142,6 +142,7 @@ struct Broadcast {
     result_to: Option<Ear>,
     outcome: Outcome,
     ordered: bool,
+    sender: Sender,
 }
 
 #[derive(Default)]
@@ -340,7 +341,7 @@ impl Broadcasts {
             let activity: Ref = env.field(found, "activityInfo")?;
             // Broadcasts do not start an app that somebody has stopped.
             let package = java::text_field(env, activity, "packageName")?.unwrap_or_default();
-            if super::loading::is_stopped(env.vm(), &package) {
+            if super::loading::is_stopped(&self.session, &package) {
                 return Ok(());
             }
             let version: i32 =
@@ -422,6 +423,7 @@ impl Broadcasts {
             result_to,
             outcome: options.outcome,
             ordered: options.ordered,
+            sender: options.from,
         });
         self.go_on(env)?;
         Ok(SUCCESS)
@@ -441,6 +443,15 @@ impl Broadcasts {
             env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_INCLUDE_BACKGROUND,))?;
         }
         self.send(env, intent, Options::of_system()).map(|_| ())
+    }
+
+    /// What the receiver that runs now hears from the system, if the system has sent it.
+    pub fn system_action(&self, env: &Env) -> Result<Option<String>, Thrown> {
+        let intent = {
+            let queue = self.queue.lock();
+            queue.active.as_ref().filter(|b| b.sender == Sender::System).map(|b| b.intent.clone())
+        };
+        intent.map_or(Ok(None), |intent| java::text_field(env, intent.get(env), "mAction"))
     }
 
     /// Takes back an intent that stays for new receivers.
@@ -486,13 +497,7 @@ impl Broadcasts {
                 {
                     None => self.deliver_declared(env, intent, info.get(env), &outcome, ordered),
                     Some(process) => {
-                        let errand = others::pack(env, intent, info.get(env), &outcome, ordered)?;
-                        if let Err(why) = self.session.processes.ask(&process, errand) {
-                            let text = format!("nothing goes to the process {process}: {why}");
-                            self.session.log_error("ActivityManager", &text);
-                            return self.skip(env);
-                        }
-                        Ok(())
+                        self.deliver_elsewhere(env, &process, intent, info.get(env), &outcome, ordered)
                     }
                 },
             };
@@ -594,9 +599,45 @@ impl Broadcasts {
         outcome: &Outcome,
         ordered: bool,
     ) -> Result<(), Thrown> {
-        let thread = self.stack.thread(env);
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         apart::note(env, Part::Receiver, info)?;
+        self.hand_over(env, self.stack.thread(env), intent, info, outcome, ordered)
+    }
+
+    /// Gives a broadcast to a receiver of the manifest in another process, and starts that one when it does not run.
+    fn deliver_elsewhere(
+        &self,
+        env: &Env,
+        process: &str,
+        intent: Ref,
+        info: Ref,
+        outcome: &Outcome,
+        ordered: bool,
+    ) -> Result<(), Thrown> {
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        // The receivers that code has added hear of a broadcast through the same binder, and that keeps the order.
+        if let Some(thread) = self.stack.thread_of(process, &package) {
+            return thread.tell(env, |thread| self.hand_over(env, thread, intent, info, outcome, ordered));
+        }
+        let errand = others::pack(env, intent, info, outcome, ordered)?;
+        if let Err(why) = self.session.processes.ask(process, errand) {
+            let text = format!("nothing goes to the process {process}: {why}");
+            self.session.log_error("ActivityManager", &text);
+            return self.skip(env);
+        }
+        Ok(())
+    }
+
+    /// Gives a broadcast for a receiver of the manifest to the `IApplicationThread` of its process.
+    fn hand_over(
+        &self,
+        env: &Env,
+        thread: Ref,
+        intent: Ref,
+        info: Ref,
+        outcome: &Outcome,
+        ordered: bool,
+    ) -> Result<(), Thrown> {
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let name = info::name_of(env, info)?;
         let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -699,7 +740,7 @@ impl Broadcasts {
             put_int(env, intent, "wifi_state", 3)?;
             put_int(env, intent, "previous_wifi_state", 2)?;
         } else if is_ringer {
-            let audio = crate::services::find(env, "audio")?;
+            let audio = crate::services::interface(env, "audio")?;
             let mode = env.call(audio, "getRingerModeExternal", "()I", ())?;
             put_int(env, intent, "android.media.EXTRA_RINGER_MODE", mode)?;
         } else {

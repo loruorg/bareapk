@@ -127,6 +127,7 @@ impl Stack {
         let config: Ref = env.field(out, "configuration")?;
         let types = "(Landroid/content/res/Configuration;)V";
         env.call::<()>(config, "setTo", types, (self.session.device.configuration(env)?,))?;
+        java::set_known(env, out, "token", task_token(env)?)?;
         Ok(out)
     }
 
@@ -169,6 +170,23 @@ impl Stack {
         }
         self.settle(env)
     }
+}
+
+/// The name of the task for the system. Nobody can do anything with it, but a description without it goes to no other process.
+#[derive(Default)]
+struct Token(OnceLock<Global>);
+
+fn task_token(env: &Env) -> Result<Ref, Thrown> {
+    const INTERFACE: &str = "android/window/IWindowContainerToken";
+    let known = env.vm().extension::<Token>();
+    if let Some(token) = known.0.get() {
+        return Ok(token.get(env));
+    }
+    let binder = crate::services::object(env, "com/bareapk/service/task_token", INTERFACE, ());
+    let binder = publish(env, binder.otherwise(java::empty).build(env)?, INTERFACE)?;
+    let types = "(Landroid/window/IWindowContainerToken;)V";
+    let token = env.global(env.new_object("android/window/WindowContainerToken", types, (binder,))?);
+    Ok(known.0.get_or_init(|| token).get(env))
 }
 
 fn app_task(env: &Env, stack: Arc<Stack>) -> Result<Ref, Thrown> {

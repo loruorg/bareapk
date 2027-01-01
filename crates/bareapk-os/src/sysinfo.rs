@@ -110,6 +110,7 @@ impl Os {
         s
     }
 
+    /// The memory of all processes of the app together.
     pub fn memory_use(&self) -> MemoryUse {
         host::memory_use()
     }

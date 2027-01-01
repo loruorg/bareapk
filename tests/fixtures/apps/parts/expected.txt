@@ -46,8 +46,8 @@ Parts: file true
 Parts: permission false
 Parts: getSerial: The user 10100 does not meet the requirements to access device identifiers.
 Parts: shared /storage/emulated/0/Android/data/com.bareapk.parts/files/notes true mounted
-Parts: volume 15 of 15
 Parts: changed content://com.bareapk.parts/list/5
+Parts: volume 15 of 15
 Parts: focus of first -2
 Parts: focus of first 1
 Parts: channel Other news 2 1
@@ -58,6 +58,10 @@ Parts: in front 1
 Parts: in front no more
 Parts: scheduled 1 1
 Parts: job 4 hello
+Parts: jobs left 0
+Parts: nothing has changed, jobs 1
+Parts: job 6 saw a change
+Parts: changed [content://com.bareapk.parts.far/notes/1, content://com.bareapk.parts.far/notes/2] of [com.bareapk.parts.far]
 Parts: jobs left 0
 Parts: steps onPause
 Parts: permissions 5 android.permission.CAMERA android.permission.RECORD_AUDIO 0 -1

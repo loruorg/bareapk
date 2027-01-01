@@ -1,0 +1,8 @@
+Entry: Entry starts root true
+Entry: Entry ends root true
+Entry: Welcome starts root true
+Entry: Welcome is there root true
+Entry: Above starts root false
+Entry: Welcome is there root true
+> {"request":"key","action":"press","code":3,"meta":0}
+Entry: tile changed

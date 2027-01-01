@@ -87,6 +87,9 @@ fn platform() -> tempfile::TempDir {
     std::fs::create_dir_all(&place).unwrap();
     let info = json!({ "version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"] });
     std::fs::write(place.join("image.json"), info.to_string()).unwrap();
+    // A setup on a Mac downloads nothing for a folder that has its own Vulkan.
+    std::fs::create_dir(folder.path().join("vulkan")).unwrap();
+    std::fs::write(folder.path().join("vulkan/libMoltenVK.dylib"), "").unwrap();
     folder
 }
 

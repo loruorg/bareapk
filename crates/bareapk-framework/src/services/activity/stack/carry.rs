@@ -53,6 +53,19 @@ impl Stack {
         Ok(out)
     }
 
+    /// The first activity of the app opens again in the process that follows this one.
+    pub fn open_in_next_process(&self, env: &Env) -> Result<(), Thrown> {
+        let first = {
+            let records = self.records.lock();
+            let first = records.list.iter().find(|r| !r.finishing && r.package != system::PACKAGE);
+            first.map(|r| (r.id, r.intent.clone()))
+        };
+        let Some((id, intent)) = first else { return Ok(()) };
+        let parcel = to_bytes(env, intent.get(env))?;
+        self.with(id, |r| r.parcel = Some(parcel));
+        Ok(())
+    }
+
     /// Opens the activities of [`carry_over`](Self::carry_over) again. Only the highest one runs, and those below it start when a
     /// person goes back to them.
     pub fn open_again(&self, env: &Env, open: Vec<Open>) -> Result<(), Thrown> {

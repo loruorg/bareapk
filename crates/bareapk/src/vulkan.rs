@@ -13,6 +13,8 @@ use crate::Runtime;
 const URL: &str = "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar";
 /// A new version has a new name, so the old file is never taken for it.
 const NAME: &str = "libMoltenVK-1.4.2.dylib";
+/// The name of one that the user has put there. It goes before that of a setup.
+const OWN: &str = "libMoltenVK.dylib";
 
 /// The archive has the library for both processor types without compression, one after the other. A setup reads only its own.
 const PART: Part = if cfg!(target_arch = "x86_64") {
@@ -32,25 +34,31 @@ const PART: Part = if cfg!(target_arch = "x86_64") {
 };
 
 impl Runtime {
-    fn vulkan_file(&self) -> PathBuf {
-        self.data_folder().join("vulkan").join(NAME)
+    fn vulkan_folder(&self) -> PathBuf {
+        self.data_folder().join("vulkan")
     }
 
-    /// The Vulkan that a setup has made for this computer. The other systems have their own.
+    /// The Vulkan that the user or a setup has put there for a Mac. The other systems have their own.
     pub(crate) fn vulkan(&self) -> Option<PathBuf> {
-        Some(self.vulkan_file()).filter(|file| cfg!(target_os = "macos") && file.is_file())
+        let files = [OWN, NAME].map(|name| self.vulkan_folder().join(name));
+        files.into_iter().find(|file| cfg!(target_os = "macos") && file.is_file())
+    }
+
+    /// Bytes that a [setup](Self::set_up) downloads for games with Vulkan. Only a Mac without it needs them.
+    pub fn missing_vulkan(&self) -> u64 {
+        if cfg!(target_os = "macos") && self.vulkan().is_none() { PART.size as u64 } else { 0 }
     }
 
     /// Gets the Vulkan of a Mac when it is not there.
     pub(crate) fn install_vulkan(&self, progress: Progress) -> Result<(), Error> {
-        if !cfg!(target_os = "macos") || self.vulkan().is_some() {
+        if self.missing_vulkan() == 0 {
             return Ok(());
         }
         let bytes = Http::new()?.part(&PART, progress)?;
-        let file = self.vulkan_file();
+        let file = self.vulkan_folder().join(NAME);
         let new = file.with_extension("new");
         let written = (|| {
-            fs::create_dir_all(self.data_folder().join("vulkan"))?;
+            fs::create_dir_all(self.vulkan_folder())?;
             fs::write(&new, &bytes)?;
             fs::rename(&new, &file)
         })();
@@ -76,11 +84,16 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let runtime = Runtime::in_folder(folder.path()).unwrap();
         assert_eq!(runtime.vulkan(), None);
-        fs::create_dir(folder.path().join("vulkan")).unwrap();
-        fs::write(runtime.vulkan_file(), "code").unwrap();
-        assert_eq!(runtime.vulkan().is_some(), cfg!(target_os = "macos"));
-        // It is there, so nothing is downloaded.
-        runtime.install_vulkan(&mut |_| panic!("a download")).unwrap();
+        assert_eq!(runtime.missing_vulkan() > 0, cfg!(target_os = "macos"));
+        fs::create_dir(runtime.vulkan_folder()).unwrap();
+        for name in [NAME, OWN] {
+            let file = runtime.vulkan_folder().join(name);
+            fs::write(&file, "code").unwrap();
+            assert_eq!(runtime.vulkan(), cfg!(target_os = "macos").then_some(file));
+            // It is there, so nothing is downloaded.
+            assert_eq!(runtime.missing_vulkan(), 0);
+            runtime.install_vulkan(&mut |_| panic!("a download")).unwrap();
+        }
     }
 
     #[test]

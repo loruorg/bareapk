@@ -404,7 +404,12 @@ fn descriptors(reg: &mut Registry) {
         let number = env.descriptor(fd)?;
         env.quick("lseek", |os| os.lseek(number, at, whence)).map(|p| p as i64)
     })
-    .method("isatty", "(Ljava/io/FileDescriptor;)Z", |_: &Env, _: Ref, _: Ref| false)
+    .method("isatty", "(Ljava/io/FileDescriptor;)Z", |env: &Env, _: Ref, fd: Ref| {
+        let number = env.descriptor(fd)?;
+        // The size of `struct termios` of the kernel.
+        let mut settings = [0; 36];
+        Ok::<_, Thrown>(env.vm().os().ioctl(number, TCGETS, 0, &mut settings).is_ok())
+    })
     .method(
         "memfd_create",
         "(Ljava/lang/String;I)Ljava/io/FileDescriptor;",
@@ -539,7 +544,9 @@ fn process(reg: &mut Registry) {
     c.method("getpid", "()I", |env: &Env, _: Ref| env.vm().os().getpid())
         .method("getppid", "()I", |env: &Env, _: Ref| env.vm().os().getppid())
         .method("gettid", "()I", |env: &Env, _: Ref| env.vm().os().gettid())
-        .method("getpgid", "(I)I", |env: &Env, _: Ref, _: i32| env.vm().os().getppid())
+        .method("getpgid", "(I)I", |env: &Env, _: Ref, pid: i32| {
+            env.vm().os().getpgid(pid).map_err(|e| env.throw_errno("getpgid", e))
+        })
         .method("getuid", "()I", |env: &Env, _: Ref| env.vm().os().getuid() as i32)
         .method("geteuid", "()I", |env: &Env, _: Ref| env.vm().os().getuid() as i32)
         .method("getgid", "()I", |env: &Env, _: Ref| env.vm().os().identity().gid as i32)
@@ -677,10 +684,20 @@ fn process(reg: &mut Registry) {
         })
         .method("kill", "(II)V", |env: &Env, _: Ref, pid: i32, signal: i32| {
             let os = env.vm().os();
-            if pid != os.getpid() {
-                // Groups of processes do not exist here.
-                let sent = if pid > 0 { os.signal_child(pid, signal) } else { Err(Errno::EPERM) };
-                return sent.map_err(|e| env.throw_errno("kill", e));
+            if pid > 0 && pid != os.getpid() {
+                return os.signal_child(pid, signal).map_err(|e| env.throw_errno("kill", e));
+            }
+            if pid <= 0 {
+                let (others, has_own) = os.group_members(-pid);
+                // One that has ended meanwhile does not hold up the others.
+                others.iter().for_each(|pid| _ = os.signal_child(*pid, signal));
+                if !has_own {
+                    return if others.is_empty() {
+                        Err(env.throw_errno("kill", Errno::ESRCH))
+                    } else {
+                        Ok(())
+                    };
+                }
             }
             if signal != 0 {
                 env.vm().exit(128 + signal);

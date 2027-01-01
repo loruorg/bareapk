@@ -9,6 +9,8 @@ use parking_lot::Mutex;
 use crate::errno::{Errno, Result};
 use crate::fd::{Fd, Slots};
 use crate::fs::MountPoint;
+use crate::groups::Place;
+use crate::tty::Terminals;
 use crate::wait::{Attempt, Task, Tasks, WaitQueue, wait_for};
 use crate::{Actor, Identity, Memory, Neighbor, Os, clock, fd, fs, futex, proc};
 
@@ -37,6 +39,9 @@ pub struct Child {
     pub user: Option<Actor>,
     /// A process of the app itself, like its first one. Both have the same parent, so the app does not wait for it.
     pub is_beside: bool,
+    /// The process whose group and session it joins, when that is not the parent: a shell that starts its commands through the
+    /// app.
+    pub joins: Option<i32>,
 }
 
 /// Who hears the signals of a process.
@@ -48,8 +53,9 @@ enum Ear {
     Gone,
 }
 
-struct Kid {
-    pid: i32,
+pub(crate) struct Kid {
+    pub pid: i32,
+    pub place: Mutex<Place>,
     /// As `wait4` gives it.
     status: Mutex<Option<i32>>,
     ear: Mutex<Ear>,
@@ -76,6 +82,7 @@ pub(crate) struct Family {
     all: Mutex<Vec<(i32, Weak<Os>)>>,
     /// The first process, which no other one waits for, and its user.
     first: OnceLock<(Kid, u32)>,
+    pub terminals: Terminals,
 }
 
 impl Family {
@@ -87,11 +94,33 @@ impl Family {
     }
 
     /// Those that run, in the order of their numbers.
-    fn all(&self) -> Vec<Arc<Os>> {
+    pub(crate) fn all(&self) -> Vec<Arc<Os>> {
         let mut all: Vec<Arc<Os>> = self.all.lock().iter().filter_map(|(_, os)| os.upgrade()).collect();
         all.retain(|os| !os.tasks.has_ended());
         all.sort_unstable_by_key(|os| os.identity.pid);
         all
+    }
+
+    /// Shows all processes that have not gone to a function.
+    pub fn each(&self, see: &mut dyn FnMut(&Kid)) {
+        if let Some((first, _)) = self.first.get().filter(|(first, _)| !first.is_deaf()) {
+            see(first);
+        }
+        for os in self.all() {
+            os.children.all.lock().iter().filter(|kid| !kid.is_gone()).for_each(|kid| see(kid));
+        }
+    }
+
+    /// Sends a signal to a process without a question about its user.
+    pub fn signal_any(&self, pid: i32, signal: i32) {
+        if let Some((first, _)) = self.first.get().filter(|(first, _)| first.pid == pid) {
+            return first.signal(signal);
+        }
+        let kid_of = |os: &Arc<Os>| os.children.all.lock().iter().find(|k| k.pid == pid).cloned();
+        // Without the lock of the list, because the signal can end the process.
+        if let Some(kid) = self.all().iter().find_map(kid_of) {
+            kid.signal(signal);
+        }
     }
 }
 
@@ -165,6 +194,12 @@ impl Os {
         });
         let end = self.add_child(pid);
         end.kid.is_orphan.store(child.is_beside, Ordering::SeqCst);
+        if child.is_beside {
+            *end.kid.place.lock() = Place::of_app(self.identity.ppid);
+        }
+        if let Some(place) = child.joins.and_then(|pid| self.family.place(pid)) {
+            *end.kid.place.lock() = place;
+        }
         Ok((os, end))
     }
 
@@ -178,8 +213,16 @@ impl Os {
         }
         let has_turn = self.task().has_turn();
         let os = self.relative(self.copied(tasks, pid, None));
+        self.pass_program(&os);
         os.main_task().set_turn(has_turn);
         (os, self.add_child(pid))
+    }
+
+    /// A child runs the same program until it starts another one.
+    fn pass_program(&self, to: &Os) {
+        if let Ok(program) = self.readlink("/proc/self/exe") {
+            to.set_program(&String::from_utf8_lossy(&program));
+        }
     }
 
     /// The process that `fork` makes: a copy of this one with the same open files, and with the same memory at the same
@@ -289,6 +332,7 @@ impl Os {
             start_stack: AtomicU64::new(original.map_or(0, |os| os.start_stack.load(Ordering::Relaxed))),
             is_heard: AtomicBool::new(self.is_heard.load(Ordering::Relaxed)),
             crash_log: Mutex::new(None),
+            objects: Mutex::new(None),
             environment: own.environment,
             props: self.props.clone(),
             props_file: self.props_file.clone(),
@@ -301,8 +345,8 @@ impl Os {
                 if point.at == "/proc" { os.proc_fs.clone() } else { point.fs.clone() };
             os.mounts.add(MountPoint { fs, ..point.clone() });
         }
-        if let Some(Ok(program)) = original.map(|os| os.readlink("/proc/self/exe")) {
-            os.set_program(&String::from_utf8_lossy(&program));
+        if let Some(original) = original {
+            original.pass_program(&os);
         }
         self.family.add(&os);
         os
@@ -310,7 +354,8 @@ impl Os {
 
     /// Notes the first process of a family.
     pub(crate) fn begin_family(&self) {
-        let _ = self.family.first.set((Kid::new(self.identity.pid), self.identity.uid));
+        let place = Place::of_app(self.identity.ppid);
+        let _ = self.family.first.set((Kid::new(self.identity.pid, place), self.identity.uid));
         self.family.add(self);
     }
 
@@ -337,23 +382,32 @@ impl Os {
         }
     }
 
+    /// True when the first process of an app has ended for everybody. Its runtime can still serve the other ones.
+    pub fn is_over(&self) -> bool {
+        self.first_kid().is_some_and(Kid::is_deaf)
+    }
+
     /// The other processes of the family that the caller may see. Android hides those of other users, but not from the command
     /// line.
     pub(crate) fn relatives(&self) -> Vec<Arc<Os>> {
         let uid = self.caller().uid;
         let sees = |os: &Arc<Os>| os.identity.uid == uid || uid == 0 || uid == crate::config::SHELL;
         let mut all = self.family.all();
-        all.retain(|os| os.identity.pid != self.identity.pid && sees(os));
+        all.retain(|os| os.identity.pid != self.identity.pid && !os.is_over() && sees(os));
         all
     }
 
     fn add_child(&self, pid: i32) -> ChildEnd {
-        let kid = Arc::new(Kid::new(pid));
+        let kid = Arc::new(Kid::new(pid, self.own_place()));
         let mut all = self.children.all.lock();
         all.retain(|k| !k.is_gone());
         all.push(kid.clone());
         drop(all);
         ChildEnd { kid, parent: self.children.clone() }
+    }
+
+    pub(crate) fn has_child(&self, pid: i32) -> bool {
+        self.children.all.lock().iter().any(|kid| kid.pid == pid)
     }
 
     /// The main thread of a process that [`Os::child`], [`Os::fork`] or [`Os::next_program`] has made.
@@ -437,8 +491,17 @@ impl Os {
         all.iter().for_each(|k| k.signal(SIGKILL));
     }
 
-    /// Leaves all memory where it is, for a thread that did not end and can still use it.
+    /// Closes all files and gives back the locks, as the end of each process does. Threads that still end find no file any more.
+    pub fn close_files(&self) {
+        self.fds.clear();
+        if !self.has_next.load(Ordering::SeqCst) {
+            self.unlock_process();
+        }
+    }
+
+    /// Closes all files and leaves all memory where it is, for a thread that did not end and can still use it.
     pub fn keep_memory(&self) {
+        self.close_files();
         for area in self.memory.areas() {
             self.memory.forget(area.start, area.end - area.start);
         }
@@ -450,18 +513,16 @@ impl Os {
     /// # Safety
     /// All threads of the process have ended, and nobody else uses its memory.
     pub unsafe fn release(&self) {
-        self.fds.clear();
-        if !self.has_next.load(Ordering::SeqCst) {
-            self.unlock_process();
-        }
+        self.close_files();
         self.memory.clear();
     }
 }
 
 impl Kid {
-    fn new(pid: i32) -> Kid {
+    fn new(pid: i32, place: Place) -> Kid {
         Kid {
             pid,
+            place: Mutex::new(place),
             status: Mutex::new(None),
             ear: Mutex::new(Ear::Early(vec![])),
             is_orphan: AtomicBool::new(false),
@@ -649,6 +710,27 @@ mod tests {
         end.on_signal(Box::new(move |signal| to.lock().push(signal)));
         os.signal_child(child.getpid(), 2).unwrap();
         assert_eq!(*heard.lock(), [15, 9, 2]);
+    }
+
+    #[test]
+    fn the_thread_that_made_the_session_is_not_its_main_thread() {
+        let os = app();
+        assert_eq!(os.gettid(), os.getpid());
+        let (tell, told) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let main = os.clone();
+        let thread = std::thread::spawn(move || {
+            main.become_main_thread();
+            tell.send(main.gettid()).unwrap();
+            // It sleeps while this one waits for a child. Each has to hear what is for itself.
+            wait.recv().unwrap();
+            assert_eq!(main.gettid(), main.getpid());
+        });
+        assert_eq!(told.recv(), Ok(os.getpid()));
+        assert_ne!(os.gettid(), os.getpid());
+        assert!(!Arc::ptr_eq(&os.task(), &os.main_task()));
+        go.send(()).unwrap();
+        thread.join().unwrap();
     }
 
     #[test]

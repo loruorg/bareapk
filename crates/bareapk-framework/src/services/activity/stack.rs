@@ -28,11 +28,12 @@ use super::sleep;
 use crate::java;
 use crate::launch::{Open, Waiting};
 use crate::processes;
-use crate::services::alarm;
 use crate::services::given::unless_gone;
 use crate::services::package::info;
 use crate::services::window;
+use crate::services::{alarm, bound};
 use crate::session::Session;
+pub(crate) use density::is_any_fragile;
 pub(super) use infos::{TASK, describe_task};
 use others::{Receiver, Threads};
 pub(crate) use others::{arrival, ask_to_open, asked_to_open};
@@ -205,12 +206,12 @@ fn schedule(env: &Env, thread: Ref, token: Ref, callbacks: &[Ref], state: Option
 /// If the theme of an activity lets what lies below shine through, as a dialog does.
 fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
     let theme: i32 = env.call(info, "getThemeResource", "()I", ())?;
-    let types = "()Landroid/app/Application;";
-    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
-    if theme == 0 || app.is_null() {
+    // The first activity comes before its application, and nothing lies below it.
+    if theme == 0 || bound::application(env)?.is_null() {
         return Ok(false);
     }
-    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
+    let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+    let resources = bound::resources_of(env, &package)?;
     let types = "()Landroid/content/res/Resources$Theme;";
     let style: Ref = env.call(resources, "newTheme", types, ())?;
     env.call::<()>(style, "applyStyle", "(IZ)V", (theme, true))?;
@@ -309,11 +310,13 @@ impl Stack {
         records.list.iter().rev().map(|r| (r.package.clone(), r.class.clone(), name(r.state))).collect()
     }
 
-    /// If an activity is the first one of its task. A home screen that is below it has a task of its own.
+    /// If an activity is the first one of its task. A home screen that is below it has a task of its own, and those that end
+    /// do not count: a first screen that opens another one and ends at once leaves it alone.
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
         let records = self.records.lock();
-        let first = records.list.iter().find(|r| r.class != crate::system::HOME).or(records.list.first());
-        first.is_some_and(|r| r.token.get(env) == token)
+        let Some(at) = records.list.iter().position(|r| r.token.get(env) == token) else { return false };
+        let is_below = |r: &Record| r.class != crate::system::HOME && !r.finishing;
+        !records.list[..at].iter().any(is_below)
     }
 
     pub fn is_top(&self, env: &Env, token: Ref) -> bool {
@@ -427,6 +430,8 @@ impl Stack {
         }
         self.add(env, intent, info, class, flags, result_to)?;
         if self.session.is_stopped
+            && !self.session.has_tool()
+            && !self.session.opens_beside
             && let Some(waiting) = self.next_process()
         {
             self.session.wake(waiting).map_err(|e| env.throw_state(&e))?;
@@ -451,8 +456,9 @@ impl Stack {
         let elsewhere = processes::elsewhere(env, &self.session, info)?;
         let is_elsewhere = elsewhere.is_some();
         let is_here = !is_elsewhere && self.session.runs(&process);
+        super::loading::allow(&self.session, &package);
         if is_here {
-            super::loading::open(env, &package)?;
+            super::loading::prepare(env, &package)?;
         }
         let token = others::new_token(env, self)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
@@ -845,7 +851,9 @@ impl Stack {
         let hidden = !self.records.lock().list.iter().any(shows);
         if hidden && self.unseen.load(Ordering::Relaxed) {
             // Nobody sees the app now, so it gives up what it only needs for drawing.
-            env.call::<()>(self.thread(env), "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,))?;
+            let trim = |thread| env.call::<()>(thread, "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,));
+            trim(self.thread(env))?;
+            self.tell_other_threads(env, trim)?;
         }
         Ok(())
     }

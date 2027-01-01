@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use bareapk_control::{Failure, FailureKind, Network, OpenPort, OpenPorts};
 use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
-use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::broadcasts::put_int;
 use super::activity::pending::fire;
 use super::{Context, needs};
 use crate::java;
+use crate::session::Session;
 
 const NETWORK: i32 = 100;
 /// `ConnectivityManager.TYPE_WIFI` and `NetworkCapabilities.TRANSPORT_WIFI`.
@@ -333,9 +334,10 @@ fn tell(env: &Env, number: i32, what: i32) -> Result<(), Thrown> {
 }
 
 /// Changes the network of a running session. Nothing goes the old way after this.
-pub(crate) fn change(vm: &Vm, policy: NetworkPolicy) {
-    vm.os().set_network_policy(policy);
-    super::discovery::network_changed(vm);
+pub(crate) fn change(session: &Session, os: &Os, policy: NetworkPolicy) {
+    os.set_network_policy(policy);
+    // All processes have one network, and each has searches of its own.
+    session.processes.runtimes().iter().for_each(super::discovery::network_changed);
 }
 
 /// Tells the app that it has a network now, or none any more, if that is another state than before.

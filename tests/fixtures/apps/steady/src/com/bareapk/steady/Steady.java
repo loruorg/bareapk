@@ -10,7 +10,7 @@ import android.util.Log;
 
 /** Plays four tones at once, one through each way that an app has, while other threads collect garbage all the time. */
 public class Steady extends Activity {
-    private static final int RATE = 48000;
+    static final int RATE = 48000;
     /** 10 ms. */
     private static final int BLOCK = 480;
 
@@ -38,7 +38,21 @@ public class Steady extends Activity {
         return 0;
     }
 
-    private static void log(String text) {
+    /** Starts the tones of machine code. */
+    boolean startMachineCode() throws Exception {
+        return start(lateBlock());
+    }
+
+    /** Plays 400 Hz until the end. */
+    void play() throws Exception {
+        playTrack();
+    }
+
+    boolean hasEnded() {
+        return ended;
+    }
+
+    static void log(String text) {
         Log.i("Steady", text);
     }
 
@@ -50,10 +64,10 @@ public class Steady extends Activity {
 
     private void run() {
         try {
-            Thread track = new Thread(this::play, "track");
+            Thread track = new Thread(this::playFirst, "track");
             Thread garbage = new Thread(this::collect, "garbage");
             track.start();
-            log("machine code " + start(lateBlock()));
+            log("machine code " + startMachineCode());
             garbage.start();
             Thread.sleep(seconds() * 1000);
             ended = true;
@@ -71,8 +85,16 @@ public class Steady extends Activity {
         }
     }
 
-    /** 400 Hz, from a thread with the priority of sound. */
-    private void play() {
+    private void playFirst() {
+        try {
+            play();
+        } catch (Exception e) {
+            log("failed: " + e);
+        }
+    }
+
+    /** From a thread with the priority of sound. */
+    private void playTrack() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
         AudioFormat format = new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();

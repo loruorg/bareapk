@@ -43,8 +43,8 @@ pub trait Commands: Send + Sync + fmt::Debug {
     }
 }
 
-/// Stops a command of the host.
-pub type Stopper = Box<dyn Fn() + Send + Sync>;
+/// Tells a command of the host about a signal that would end a program. True when the command goes on all the same.
+pub type Stopper = Box<dyn Fn(i32) -> bool + Send + Sync>;
 
 /// What `execve` gets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub struct Program {
     pub files: Vec<Fd>,
     /// Its user, when that is not the one of the parent.
     pub user: Option<Actor>,
+    /// The process whose group and session it joins, when that is not the parent.
+    pub joins: Option<i32>,
 }
 
 /// Starts a program as a child of a process, and gives its number. [`Os::wait_child`] waits for its end, and
@@ -80,6 +82,7 @@ pub fn start(parent: &Arc<Os>, start: &Start, program: Program) -> Result<i32, E
         files: program.files,
         user: program.user,
         is_beside: false,
+        joins: program.joins,
     })?;
     let kind = match Kind::of(&os, start, &mut call) {
         Ok(kind) => kind,
@@ -221,8 +224,7 @@ impl Now {
                 process.signal(Info { signal, ..Info::default() });
             }
         } else if let Some(stop) = &now.stop {
-            if !signal::ignored_by_default(signal) {
-                stop();
+            if !signal::ignored_by_default(signal) && !stop(signal) {
                 now.killed = Some(signal);
             }
         } else {

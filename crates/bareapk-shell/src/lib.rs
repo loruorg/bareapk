@@ -36,6 +36,8 @@ mod terminal;
 mod test;
 #[cfg(feature = "commands")]
 mod time;
+#[cfg(feature = "commands")]
+mod tty;
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -47,8 +49,8 @@ use parking_lot::Mutex;
 #[cfg(not(feature = "commands"))]
 pub use absent::is_command;
 pub use device::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Kind, Logged, Report, Row, Said,
-    ServiceState, Tests,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Kind, Logged,
+    Report, Row, Said, ServiceState, Tests,
 };
 use io::{Input, Output};
 #[cfg(feature = "commands")]
@@ -105,6 +107,8 @@ pub struct Streams {
     error: Output,
     terminal: Option<Size>,
     stop: Stopper,
+    /// The process that the shell is, if it is one of the device.
+    process: Option<i32>,
 }
 
 impl Streams {
@@ -120,10 +124,11 @@ impl Streams {
             error: Output::new(Box::new(error)),
             terminal: None,
             stop: Stopper::default(),
+            process: None,
         }
     }
 
-    /// Open files of the device. They stay open.
+    /// Open files of the process that the command is. They stay open.
     pub fn of_files(os: &Arc<Os>, input: Fd, output: Fd, error: Fd) -> Streams {
         Streams {
             input: Input::descriptor(os, input),
@@ -131,6 +136,7 @@ impl Streams {
             error: Output::descriptor(os, error),
             terminal: None,
             stop: Stopper::default(),
+            process: Some(os.getpid()),
         }
     }
 
@@ -154,6 +160,10 @@ pub struct Stopper(Arc<Stopping>);
 #[derive(Default)]
 struct Stopping {
     is_stopped: AtomicBool,
+    /// Only by a person, who can still go on with the shell.
+    is_interrupted: AtomicBool,
+    /// The line of a person that runs now, or the last one.
+    line: Mutex<Option<Stopper>>,
     /// Work for the end, with its numbers.
     then: Mutex<(u64, Vec<(u64, Hook)>)>,
 }
@@ -176,13 +186,43 @@ impl Stopper {
     /// The command ends before its next step.
     pub fn stop(&self) {
         self.0.is_stopped.store(true, Ordering::SeqCst);
+        if let Some(line) = self.0.line.lock().take() {
+            line.stop();
+        }
         let hooks = std::mem::take(&mut self.0.then.lock().1);
         hooks.into_iter().for_each(|(_, hook)| hook());
     }
 
+    /// Ends only the line that a person has typed, as Control and C does, and the shell goes on. Programs of that line hear of
+    /// it from the terminal. False when nobody types into this shell.
+    pub fn interrupt(&self) -> bool {
+        let line = self.0.line.lock();
+        line.as_ref().is_some_and(|line| {
+            line.0.is_interrupted.store(true, Ordering::SeqCst);
+            true
+        })
+    }
+
+    /// Begins the next line of a person.
+    #[cfg(feature = "commands")]
+    fn begin_line(&self) -> Stopper {
+        let line = Stopper::default();
+        *self.0.line.lock() = Some(line.clone());
+        if self.is_stopped() {
+            line.stop();
+        }
+        line
+    }
+
+    /// The program that was interrupted went on and has ended by itself, so the line goes on too.
+    #[cfg(feature = "commands")]
+    fn go_on(&self) {
+        self.0.is_interrupted.store(false, Ordering::SeqCst);
+    }
+
     /// If somebody has stopped the command.
     pub fn is_stopped(&self) -> bool {
-        self.0.is_stopped.load(Ordering::SeqCst)
+        self.0.is_stopped.load(Ordering::SeqCst) || self.0.is_interrupted.load(Ordering::SeqCst)
     }
 
     /// Does this too when somebody stops the command, at once if that has happened already.

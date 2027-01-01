@@ -187,19 +187,37 @@ unsafe fn make(
 
 /// `vkDestroyDevice`
 pub unsafe fn destroy(v: &Vulkan, a: &Arguments) -> u64 {
-    let Some(device) = v.devices.lock().remove(&handle(a.wide(0))) else { return 0 };
+    // SAFETY: the app does not use the device any more.
+    unsafe { end(v, handle(a.wide(0))) };
+    0
+}
+
+/// Ends a device after its last work.
+///
+/// # Safety
+///
+/// Nobody uses the device any more.
+pub unsafe fn end(v: &Vulkan, device: vk::Device) {
+    let Some(device) = v.devices.lock().remove(&device) else { return };
     let made = device.functions.handle();
     v.queues.lock().retain(|_, q| q.device != made);
-    // An app has to end its swapchains before this. One that does not would leave a thread behind.
+    // SAFETY: by the promise of the caller, and the device is not in our lists. The card can still draw for an app that was killed.
+    // A lost one gives an error here, and has ended its work too.
+    unsafe {
+        let _ = device.functions.device_wait_idle();
+        for (end, object) in v.objects.take(made.as_raw()) {
+            v.pass(&end, &Arguments::default().with(0, made.as_raw()).with(1, object));
+        }
+    }
+    // One that is left would keep a thread.
     v.swapchains.lock().retain(|_, s| s.device() != made);
     v.packed.forget(made);
     let rooms = std::mem::take(&mut *device.rooms.lock());
-    // SAFETY: the app does not use the device any more, and it is not in our lists.
+    // SAFETY: as above, and nothing of the device is left.
     unsafe {
         rooms.into_iter().for_each(|room| room.end(&device.functions));
         device.functions.destroy_device(None);
     }
-    0
 }
 
 /// `vkGetDeviceQueue`

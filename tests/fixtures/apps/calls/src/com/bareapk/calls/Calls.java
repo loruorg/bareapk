@@ -10,6 +10,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.hardware.HardwareBuffer;
 import android.os.Binder;
@@ -109,6 +110,7 @@ public class Calls extends Activity {
                 reply -> say("home " + (reply.readStrongBinder() == mine) + ", same proxy " + (reply.readStrongBinder() == far)));
         file();
         picture();
+        large();
         try {
             IBinder.DeathRecipient kept = () -> main.postDelayed(this::dead, 200);
             IBinder.DeathRecipient gone = () -> say("this one was taken back");
@@ -143,6 +145,17 @@ public class Calls extends Activity {
             call(Far.PICTURE, data -> buffer.writeToParcel(data, 0), reply -> say(reply.readString() + ", then it is "
                     + Integer.toHexString(Far.pixel(buffer)) + ", same number " + (reply.readLong() == buffer.getId())));
         }
+    }
+
+    /** As much as the screen of a device, which is more than a call may have. */
+    private void large() {
+        Bitmap bitmap = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(Color.CYAN);
+        call(Far.LARGE, data -> bitmap.writeToParcel(data, 0), reply -> {
+            String text = reply.readString();
+            Bitmap back = Bitmap.CREATOR.createFromParcel(reply);
+            say(text + ", back with " + Integer.toHexString(back.getPixel(0, 0)) + " " + Integer.toHexString(back.getPixel(1, 0)));
+        });
     }
 
     private void dead() {

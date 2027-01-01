@@ -513,7 +513,7 @@ func (r *Runtime) License(ctx context.Context) (License, error) {
 	return result, err
 }
 
-// Setup: Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
+// Setup: Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub.
 func (r *Runtime) Setup(ctx context.Context, acceptLicense bool, options *SetupOptions, onEvent func(SetupEvent)) (PlatformStatus, error) {
 	arguments := map[string]any{"accept_license": acceptLicense}
 	var result PlatformStatus

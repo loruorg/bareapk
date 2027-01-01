@@ -1,6 +1,8 @@
 //! `IJobScheduler`: work that the app wants to be done when the device is ready for it.
 //!
-//! A session has power, room and time, so a job waits only for its delay and for the network.
+//! A session has power, room and time, so a job waits only for its delay, for the network and for a change of content.
+
+mod watch;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
@@ -9,9 +11,11 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
+use super::given::unless_gone;
 use super::{Context, alarm};
 use crate::java;
 use crate::session::Session;
+use watch::Watch;
 
 /// `JobScheduler.RESULT_SUCCESS` and `JobInfo.NETWORK_TYPE_NONE`.
 const SUCCESS: i32 = 1;
@@ -33,6 +37,14 @@ struct Job {
     class: String,
     failures: u32,
     state: State,
+    /// Set for a job that runs when some content changes.
+    watch: Option<Arc<Watch>>,
+}
+
+impl Job {
+    fn end_watch(&self, env: &Env) -> Result<(), Thrown> {
+        self.watch.as_ref().map_or(Ok(()), |watch| watch.end(env))
+    }
 }
 
 #[derive(Clone)]
@@ -143,11 +155,13 @@ impl Jobs {
         let number = {
             let mut list = self.list.lock();
             list.next += 1;
-            let number = list.next;
-            let info = Arc::new(env.global(info));
-            list.jobs.push(Job { number, namespace, id, info, class, failures: 0, state: State::Waiting });
-            number
+            list.next
         };
+        let watch = Watch::new(env, number, info)?;
+        let kept = Arc::new(env.global(info));
+        let state = State::Waiting;
+        let job = Job { number, namespace, id, info: kept, class, failures: 0, state, watch };
+        self.list.lock().jobs.push(job);
         self.start_after(env, number, long(env, info, "getMinLatencyMillis")?.max(0));
         Ok(SUCCESS)
     }
@@ -161,6 +175,9 @@ impl Jobs {
         let Some(job) = self.find(number).filter(|j| matches!(j.state, State::Waiting)) else {
             return Ok(());
         };
+        if job.watch.as_ref().is_some_and(|watch| !watch.is_ready()) {
+            return Ok(());
+        }
         let wants_network = int(env, job.info.get(env), "getNetworkType")? != NO_NETWORK;
         if wants_network && !super::network::is_online(env.vm().os()) {
             self.start_after(env, number, RETRY_NETWORK);
@@ -174,6 +191,7 @@ impl Jobs {
         let connection = self.connection(env)?;
         if services(env).bind(env, intent, connection, &Ask::plain(BIND_AUTO_CREATE))? == 0 {
             self.list.lock().jobs.retain(|j| j.number != number);
+            job.end_watch(env)?;
             return Err(env.throw_argument(&format!("No such service {}", job.class)));
         }
         Ok(())
@@ -256,6 +274,10 @@ impl Jobs {
             let connectivity = super::find(env, "connectivity")?;
             super::needs::as_system(|| env.call(connectivity, "getActiveNetwork", text, ()))?
         };
+        let (uris, authorities) = match &job.watch {
+            Some(watch) => watch.changes(env)?,
+            None => (Ref::NULL, Ref::NULL),
+        };
         let text = "(Landroid/os/IBinder;Ljava/lang/String;ILandroid/os/PersistableBundle;Landroid/os/Bundle;\
                     Landroid/content/ClipData;IZZZ[Landroid/net/Uri;[Ljava/lang/String;Landroid/net/Network;)V";
         let arguments = (
@@ -269,8 +291,8 @@ impl Jobs {
             false,
             is("isExpedited")?,
             is("isUserInitiated")?,
-            Ref::NULL,
-            Ref::NULL,
+            uris,
+            authorities,
             network,
         );
         env.new_object("android/app/job/JobParameters", text, arguments)
@@ -299,6 +321,7 @@ impl Jobs {
             self.start_after(env, job.number, long(env, info, "getIntervalMillis")?);
         } else {
             self.list.lock().jobs.retain(|j| j.number != job.number);
+            job.end_watch(env)?;
         }
         self.release(env, &job.class)
     }
@@ -329,9 +352,12 @@ impl Jobs {
             at.map(|at| list.jobs.remove(at))
         };
         let Some(job) = gone else { return Ok(()) };
+        job.end_watch(env)?;
         if let State::Running(service, parameters) = &job.state {
             let text = "(Landroid/app/job/JobParameters;)V";
-            env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),))?;
+            let stop = env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),));
+            // The process of the service can have ended, and then the job has too.
+            unless_gone(env, stop)?;
         }
         if matches!(job.state, State::Waiting) { Ok(()) } else { self.release(env, &job.class) }
     }

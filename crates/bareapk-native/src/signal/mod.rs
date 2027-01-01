@@ -29,6 +29,8 @@ pub const SIGPIPE: i32 = 13;
 pub const SIGCHLD: i32 = 17;
 pub const SIGCONT: i32 = 18;
 pub const SIGSTOP: i32 = 19;
+/// The last of those that stop a process.
+const SIGTTOU: i32 = 22;
 pub const SIGURG: i32 = 23;
 pub const SIGWINCH: i32 = 28;
 const SIGSYS: i32 = 31;
@@ -168,7 +170,9 @@ pub fn take(thread: &Thread, mask: u64) -> Option<Info> {
 }
 
 pub(crate) fn ignored_by_default(signal: i32) -> bool {
-    matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
+    // A process cannot be stopped here. One that goes on is better than one that ends, for example after Control and Z.
+    const STOPS: std::ops::RangeInclusive<i32> = SIGSTOP..=SIGTTOU;
+    matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) || STOPS.contains(&signal)
 }
 
 /// The handler of a signal that is waiting and would run it or end the process.
@@ -372,6 +376,17 @@ pub fn report(thread: &Thread, info: &Info) -> String {
     let (sp, pc) = (thread.abi().sp(c), thread.code_address());
     let sp = if thread.abi().is_wide() { sp } else { sp as u32 as u64 };
     s += &format!("    sp  {sp:016x}  pc  {:016x}  nzcv {:x}\nbacktrace:\n", pc, c.nzcv >> 28);
+    let mut all = vec![pc];
+    all.extend(callers(thread, sp));
+    for (i, at) in all.iter().enumerate() {
+        s += &format!("    #{i:02} pc {}\n", place(thread, *at));
+    }
+    s
+}
+
+/// The addresses to which the function that runs now and those around it return.
+fn callers(thread: &Thread, sp: u64) -> Vec<u64> {
+    let c = &thread.cpu;
     // A function without a frame of its own comes back to the address in the link register, or on top of the stack.
     let (mut frame, back) = match thread.abi() {
         Abi::Arm64 => (c.x[29], c.x[30]),
@@ -379,8 +394,8 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         // T32 code keeps its frame in R7, A32 code in R11. The lowest bit of a return address tells which one the caller is.
         Abi::Arm32 => (if c.x[14] & 1 == 1 { c.x[7] } else { c.x[11] }, c.x[14]),
     };
-    let mut all = vec![pc, back];
-    while all.len() < 32 {
+    let mut all = vec![back];
+    while all.len() < 31 {
         let Some([next, lr]) = frame_at(thread.abi(), frame) else { break };
         if lr == 0 || next <= frame {
             break;
@@ -390,10 +405,14 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         }
         frame = next;
     }
-    for (i, at) in all.iter().enumerate() {
-        s += &format!("    #{i:02} pc {}\n", place(thread, *at));
-    }
-    s
+    all
+}
+
+/// The place in the code of the app that has called the function of the host.
+pub(crate) fn caller(thread: &Thread) -> String {
+    let sp = thread.abi().sp(&thread.cpu);
+    let sp = if thread.abi().is_wide() { sp } else { sp as u32 as u64 };
+    callers(thread, sp).first().map_or_else(String::new, |at| place(thread, *at))
 }
 
 /// The frame of the caller and the address to return to, from the frame at this address.

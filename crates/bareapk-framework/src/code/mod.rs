@@ -120,9 +120,23 @@ impl Code {
     /// Ends it after the threads of the runtime, and waits until none of its threads is left. False when one hangs in the host
     /// and can still use the memory of the process.
     pub fn leave(&self, vm: &Vm, limit: Duration) -> bool {
-        let is_gone = self.0.get().is_none_or(|jni| jni.end(limit));
-        crate::guest::end(vm);
-        is_gone
+        let Some(jni) = self.0.get() else {
+            crate::guest::end(vm);
+            return true;
+        };
+        jni.end(limit, || crate::guest::end(vm))
+    }
+
+    /// The names of the threads that run it, or can.
+    pub fn threads(&self) -> Vec<String> {
+        self.0.get().map(|jni| jni.threads()).unwrap_or_default()
+    }
+
+    /// The calling thread runs none of it any more.
+    pub fn leave_thread(&self) {
+        if let Some(jni) = self.0.get() {
+            jni.leave_thread();
+        }
     }
 
     /// Ends all threads that run it.

@@ -31,6 +31,7 @@ mod fence;
 mod file;
 pub mod fs;
 mod futex;
+mod groups;
 mod inotify;
 mod locks;
 mod mem;
@@ -45,11 +46,13 @@ pub mod priority;
 mod proc;
 mod props;
 mod remote;
+mod share;
 mod shared_file;
 mod shm;
 mod stream;
 mod sysinfo;
 mod thing;
+mod tty;
 mod usage;
 pub mod user;
 mod wait;
@@ -79,6 +82,7 @@ pub use net::{
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use remote::Remote;
+pub use share::{CountObjects, ProcessMemory};
 pub use shared_file::patiently;
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use thing::Thing;
@@ -139,6 +143,7 @@ pub struct Os {
     /// Somebody hears the app, so its threads for sound run before others.
     pub(crate) is_heard: AtomicBool,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
+    pub(crate) objects: Mutex<Option<share::CountObjects>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
     pub(crate) props_file: Arc<props::AreaFile>,
@@ -159,6 +164,11 @@ impl Os {
         if let Some(binder) = self.binder.get() {
             binder.end();
         }
+    }
+
+    /// Ends the call in which each thread waits with `EINTR`, or its next one.
+    pub fn interrupt_threads(&self) {
+        self.tasks.list().iter().for_each(|task| task.interrupt());
     }
 
     /// True after [`Os::stop_threads`].
@@ -210,6 +220,7 @@ impl Os {
             start_stack: AtomicU64::new(0),
             is_heard: AtomicBool::new(false),
             crash_log: Mutex::new(None),
+            objects: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),
             props_file: Arc::default(),
@@ -312,7 +323,9 @@ impl Os {
 
     /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
     pub fn new_thread(&self, name: &str) -> Arc<Task> {
-        self.tasks.create(name)
+        let task = self.tasks.create(name);
+        task.set_of_app();
+        task
     }
 
     pub fn adopt_thread(&self, task: Arc<Task>) {

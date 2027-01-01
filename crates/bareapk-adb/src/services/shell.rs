@@ -2,8 +2,9 @@
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_shell::{Shell, Size, Streams};
 
@@ -23,6 +24,11 @@ const WINDOW_SIZE: u8 = 5;
 const USUAL_SIZE: Size = Size { columns: 80, rows: 24 };
 /// How long to wait for the size. Clients send it first.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// How long a command goes on after its client has gone, when it reads nothing.
+const FAREWELL: Duration = Duration::from_secs(1);
+/// How many blocks of input wait for a command that does not read them, and their size.
+const BLOCKS: usize = 16;
+const BLOCK: usize = 32 << 10;
 
 /// How the client wants a command to run.
 struct Kind {
@@ -74,9 +80,29 @@ pub(crate) fn run(link: &Arc<Link>, name: &str, command: &str, stream: &Arc<Stre
         let code = start(&shell, command, streams, kind.has_terminal.then_some(size));
         let _ = Packets { stream: stream.clone(), id: EXIT }.write_all(&[code as u8]);
     } else {
+        let (typed, input) = sync_channel(BLOCKS);
         let writer = Writer(stream.clone());
-        let streams = Streams::new(Reader(stream.clone()), writer.clone(), writer);
-        start(&shell, command, streams, kind.has_terminal.then_some(USUAL_SIZE));
+        let input = Typed::new(input);
+        let reads = input.reads.clone();
+        let streams = Streams::new(input, writer.clone(), writer);
+        let (stopper, reader) = (streams.stopper(), Reader(stream.clone()));
+        let started = spawn("adb input", move || {
+            pass(reader, &typed);
+            drop(typed);
+            // The client has gone. A phone sends `SIGHUP` then, and here the command can take the rest of its input first.
+            let (mut last, mut since) = (0, Instant::now());
+            while since.elapsed() < FAREWELL {
+                std::thread::sleep(FAREWELL / 20);
+                let now = reads.load(Ordering::Relaxed);
+                if now != last {
+                    (last, since) = (now, Instant::now());
+                }
+            }
+            stopper.stop();
+        });
+        if started.is_ok() {
+            start(&shell, command, streams, kind.has_terminal.then_some(USUAL_SIZE));
+        }
     }
     true
 }
@@ -87,6 +113,16 @@ fn start(shell: &Shell, command: &str, streams: Streams, terminal: Option<Size>)
         None => streams,
     };
     if command.is_empty() { shell.interact(streams) } else { shell.run(command, streams) }
+}
+
+/// Gives the command what the client sends, until that one goes or the command has ended.
+fn pass(mut from: Reader, typed: &SyncSender<Vec<u8>>) {
+    let mut block = vec![0; BLOCK];
+    while let Ok(count @ 1..) = from.read(&mut block) {
+        if typed.send(block[..count].to_vec()).is_err() {
+            return;
+        }
+    }
 }
 
 /// Takes the packets of the client apart, until it goes.
@@ -123,16 +159,19 @@ struct Typed {
     block: Vec<u8>,
     at: usize,
     is_over: bool,
+    /// How often the command has asked for input.
+    reads: Arc<AtomicU64>,
 }
 
 impl Typed {
     fn new(blocks: Receiver<Vec<u8>>) -> Typed {
-        Typed { blocks, block: Vec::new(), at: 0, is_over: false }
+        Typed { blocks, block: Vec::new(), at: 0, is_over: false, reads: Arc::default() }
     }
 }
 
 impl Read for Typed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         while self.at == self.block.len() && !self.is_over {
             self.block = self.blocks.recv().unwrap_or_default();
             self.at = 0;

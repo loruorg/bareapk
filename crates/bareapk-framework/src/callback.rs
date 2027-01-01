@@ -48,6 +48,15 @@ pub(crate) fn far_callback(
     if !processes::can_have_others(&session(env)) {
         return callback(env, interface, code);
     }
+    binder(env, interface, code)
+}
+
+/// The binder of [`far_callback`], for an object that another process calls already.
+pub(crate) fn binder(
+    env: &Env,
+    interface: &str,
+    code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
+) -> Result<Ref, Thrown> {
     let name = format!("com/bareapk/far/{}", interface.replace('/', "_"));
     let spec = ClassSpec {
         name: &name,

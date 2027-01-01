@@ -3,6 +3,7 @@
 //! - `host` opens the library of the computer.
 //! - `call` passes the arguments of an app to it.
 //! - `functions` knows which functions need more than that, and finds the code behind a name.
+//! - `objects` knows what a device still has when its app ends, and `gate` keeps an app that ends out of the driver.
 //! - `instance` and `device` hide what Android does not have, and add what it has.
 //! - `surface` and `swapchain` show pictures in a [`Window`], and `named` knows functions of the computer that get one of them.
 //! - `packed` has the compressed pictures of phones, which most cards of computers cannot read.
@@ -13,10 +14,12 @@
 mod call;
 mod device;
 mod functions;
+mod gate;
 mod host;
 mod instance;
 mod lists;
 mod named;
+mod objects;
 mod packed;
 mod surface;
 mod swapchain;

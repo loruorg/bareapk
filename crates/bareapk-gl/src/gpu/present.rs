@@ -31,6 +31,9 @@ impl Presenter {
         // The app waits for the screen by itself, so nothing else has to.
         let modes = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate];
         let mode = modes.into_iter().find(|m| can.present_modes.contains(m));
+        // Windows shows each picture that waits in the line of a window, also with these modes. A line that has become longer once
+        // stays so, because the app draws one picture for each refresh, and then all of them come late.
+        let is_windows = gpu.card.adapter.get_info().backend == wgpu::Backend::Dx12;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -38,7 +41,7 @@ impl Presenter {
             width: 1,
             height: 1,
             present_mode: mode.unwrap_or(wgpu::PresentMode::Fifo),
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: if is_windows { 1 } else { 2 },
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: Vec::new(),
         };

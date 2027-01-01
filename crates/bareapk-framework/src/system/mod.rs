@@ -475,6 +475,11 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
+/// Makes the classes of all screens, in a process that opens them for another one.
+pub(crate) fn prepare_all(env: &Env) -> Result<(), Thrown> {
+    SCREENS.iter().try_for_each(|screen| prepare(env, screen))
+}
+
 /// Makes the class of a screen when it is first needed.
 fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
     if let Err(thrown) = env.find_class(screen.class) {

@@ -181,7 +181,7 @@ fn kernel(
         match &begin.cause {
             Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
             Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
-            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut config.process_name),
+            Cause::Stopped(_) | Cause::Beside => HOME_PROCESS.clone_into(&mut config.process_name),
             Cause::Update | Cause::Restart | Cause::Kept => {}
         }
     }
@@ -272,6 +272,8 @@ pub(crate) enum Cause {
     Tests(Tests),
     /// Somebody has stopped the app. The home screen has the process, and the app gets another one when it opens again.
     Stopped(Option<Eraser>),
+    /// The first process only serves. The app starts at once in one beside it, see [`Settings::only_serves`].
+    Beside,
 }
 
 /// Hears whether the data of the app is erased, which happens between the two processes.
@@ -351,6 +353,7 @@ pub(crate) fn start(
         app_folder: made.path.clone(),
         app_images,
         os: os.clone(),
+        class_path: None,
         ready,
         natives,
         settings,
@@ -415,6 +418,7 @@ pub(crate) fn start_beside(
     let start = Start {
         image: session.options.image.clone(),
         os: session.os.clone(),
+        class_path: session.program().and_then(|program| program.class_path.clone()),
         ready: None,
         natives: None,
         app_folder: session.app.made.path.clone(),
@@ -433,6 +437,8 @@ pub(crate) fn start_beside(
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
+    /// For a program of Java. An app gets its classes from its package.
+    class_path: Option<String>,
     ready: Option<Ready>,
     /// None if there is no thread for them.
     natives: Option<JoinHandle<Natives>>,
@@ -448,7 +454,19 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, app_images, os, ready, natives, settings, timeline, given, tell } = start;
+    let Start {
+        image,
+        app_folder,
+        app_images,
+        os,
+        class_path,
+        ready,
+        natives,
+        settings,
+        timeline,
+        given,
+        tell,
+    } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
@@ -456,6 +474,7 @@ fn main_thread(start: Start) {
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(app_folder.join("dex"));
     options.app_images = app_images.clone();
+    options.class_path = class_path.unwrap_or(options.class_path);
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());
@@ -520,6 +539,7 @@ fn main_thread(start: Start) {
         // The other processes still need the services here. First all threads of the app get the order to end, and this is one of them.
         env.wait_for_end();
         if let Some(env) = env.begin_again() {
+            session.code.leave_thread();
             main.serve(&env);
         }
     }
@@ -527,6 +547,9 @@ fn main_thread(start: Start) {
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
+    if let Some(program) = session.program() {
+        return crate::tool::run(env, session, program);
+    }
     env.round(|| prepare(env, session))?;
     if let Some(window) = session.host.window() {
         session.device.change(|state| {

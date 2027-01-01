@@ -45,7 +45,10 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
     }));
     let crash = Arc::downgrade(session);
     vm.os().set_crash_log(Box::new(move |_, report| {
-        if let Some(session) = crash.upgrade() {
+        // Threads of a process that has ended lose their files before they stop. What they say of that is for nobody.
+        let is_over =
+            |own: &Arc<Session>| own.has_ended() || own.other().is_none() && own.processes.only_serves();
+        if let Some(session) = crash.upgrade().filter(|own| !is_over(own)) {
             session.log.write(0, LogLevel::Fatal, "DEBUG".to_owned(), report.to_owned());
             session.end(ExitReason::Crashed { trace: report.to_owned() });
         }

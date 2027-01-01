@@ -10,6 +10,7 @@ import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.ImageWriter;
@@ -81,6 +82,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 play(holder);
                 save();
                 read();
+                texture();
                 film();
                 written();
                 drawn();
@@ -400,6 +402,36 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         }
         i.close();
         pixels.close();
+        thread.quit();
+    }
+
+    // A texture hears of a picture also when no thread of the app shows it, but the codec at its time.
+    private void texture() throws Exception {
+        HandlerThread thread = new HandlerThread("textures");
+        thread.start();
+        CountDownLatch there = new CountDownLatch(1);
+        SurfaceTexture texture = new SurfaceTexture(false);
+        texture.setOnFrameAvailableListener(t -> there.countDown(), new Handler(thread.getLooper()));
+        Surface surface = new Surface(texture);
+        MediaExtractor e = open("video/");
+        MediaCodec c = MediaCodec.createDecoderByType("video/avc");
+        c.configure(chosen(e), surface, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int o;
+        while ((o = c.dequeueOutputBuffer(info, 1000)) < 0) {
+            int i = c.dequeueInputBuffer(1000);
+            if (i < 0) continue;
+            int size = e.readSampleData(c.getInputBuffer(i), 0);
+            c.queueInputBuffer(i, 0, Math.max(size, 0), Math.max(e.getSampleTime(), 0), size < 0 ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+            e.advance();
+        }
+        c.releaseOutputBuffer(o, System.nanoTime() + 50_000_000);
+        log("texture " + there.await(5, TimeUnit.SECONDS));
+        c.release();
+        e.release();
+        surface.release();
+        texture.release();
         thread.quit();
     }
 

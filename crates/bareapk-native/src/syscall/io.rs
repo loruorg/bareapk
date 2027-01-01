@@ -219,8 +219,13 @@ pub(super) fn lock(os: &Os, fd: i32, command: i32, b: &[u8; 32]) -> Result<Optio
 fn ioctl(os: &Os, fd: i32, request: u32, arg: u64) -> Result<Answer> {
     // The size of what the argument points to is in the number for most requests.
     let (size, writes) = match request {
-        TCGETS => (60, true),
+        // `struct termios` of the kernel, and the size of a window.
+        TCGETS => (36, true),
+        TCSETS | TCSETSW | TCSETSF => (36, false),
         TIOCGWINSZ => (8, true),
+        TIOCSWINSZ => (8, false),
+        TIOCGPGRP | TIOCGSID | TIOCOUTQ => (4, true),
+        TIOCSPGRP => (4, false),
         FIONBIO => (4, false),
         FIONREAD => (4, true),
         0x4004_667f | 0x5450 | 0x5451 => (0, false),

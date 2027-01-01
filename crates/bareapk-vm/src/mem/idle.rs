@@ -5,12 +5,14 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Vm;
 
 /// The app has stopped working when it took no new part of the heap for this long.
 const QUIET: Duration = Duration::from_millis(500);
+/// An app that goes on working gives back after this time what it has not needed meanwhile.
+const LOOK: Duration = Duration::from_secs(5);
 /// A collection is not worth its time for less garbage than this can be.
 const LITTLE: usize = 512 << 10;
 
@@ -29,6 +31,7 @@ pub(crate) struct Activity {
 enum Reason {
     Rest,
     Growth,
+    Look,
 }
 
 impl Activity {
@@ -54,9 +57,9 @@ impl Activity {
         self.changed.notify_one();
     }
 
-    /// Returns after the heap was used and then was quiet, or when somebody has asked for a collection. None if the runtime
-    /// ends.
-    fn wait(&self) -> Option<Reason> {
+    /// Returns after the heap was used and then was quiet, when somebody has asked for a collection, or when the heap is in
+    /// use and the last look is long ago. None if the runtime ends.
+    fn wait(&self, look: &mut Instant) -> Option<Reason> {
         let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
         let sleeps =
             |stopped: &mut bool| !*stopped && !self.awake.load(Acquire) && !self.wants_full.load(Acquire);
@@ -64,6 +67,10 @@ impl Activity {
         loop {
             if *stopped {
                 return None;
+            }
+            if look.elapsed() >= LOOK {
+                *look = Instant::now();
+                return Some(Reason::Look);
             }
             if self.wants_full.swap(false, AcqRel) {
                 return Some(Reason::Growth);
@@ -84,11 +91,13 @@ impl Vm {
     pub(crate) fn watch_heap(self: &Arc<Self>) {
         let (activity, vm) = (self.heap().activity.clone(), Arc::downgrade(self));
         let work = move || {
-            while let Some(reason) = activity.wait() {
+            let mut look = Instant::now();
+            while let Some(reason) = activity.wait(&mut look) {
                 let Some(vm) = Weak::upgrade(&vm) else { return };
                 match reason {
                     Reason::Rest => vm.tidy_heap(),
                     Reason::Growth => vm.collect_all(),
+                    Reason::Look => vm.trim_unused(),
                 }
             }
         };
@@ -130,6 +139,23 @@ impl Vm {
         }
     }
 
+    /// The same for an app that goes on: only what it has not needed since the last look goes back.
+    fn trim_unused(&self) {
+        if self.gc_stats().last.is_none_or(|last| last.elapsed() >= LOOK) {
+            // It made much garbage and now makes little, which needs less memory.
+            self.heap().adapt(Duration::ZERO, LOOK);
+        }
+        loop {
+            let turn = self.gc_turn.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_packed() || !self.heap().trim_unused(|start, len| self.bring_back(start, len)) {
+                return;
+            }
+            drop(turn);
+            // A thread that waits for the turn gets it now.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn collect_all(self: &Arc<Self>) {
         match self.attach("heap", true) {
             Ok(env) => self.collect_beside(&env, None),
@@ -149,8 +175,9 @@ mod tests {
         let thread = {
             let (activity, rounds) = (activity.clone(), rounds.clone());
             std::thread::spawn(move || {
-                while activity.wait().is_some() {
-                    rounds.fetch_add(1, Relaxed);
+                let mut look = Instant::now();
+                while let Some(reason) = activity.wait(&mut look) {
+                    rounds.fetch_add(u32::from(!matches!(reason, Reason::Look)), Relaxed);
                 }
             })
         };
@@ -158,7 +185,7 @@ mod tests {
             let mut longest = Duration::ZERO;
             for _ in 0..10 {
                 activity.note();
-                let start = std::time::Instant::now();
+                let start = Instant::now();
                 std::thread::sleep(QUIET / 20);
                 longest = longest.max(start.elapsed());
             }
@@ -166,8 +193,8 @@ mod tests {
             if longest < QUIET / 2 {
                 assert_eq!(rounds.load(Relaxed), round - 1, "not while somebody works");
             }
-            let end = std::time::Instant::now() + QUIET * 20;
-            while rounds.load(Relaxed) < round && std::time::Instant::now() < end {
+            let end = Instant::now() + QUIET * 20;
+            while rounds.load(Relaxed) < round && Instant::now() < end {
                 std::thread::sleep(QUIET / 10);
             }
             assert_eq!(rounds.load(Relaxed), round);

@@ -71,6 +71,7 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
     if signal != SIGKILL {
         return;
     }
+    env.ignore(crate::services::activity::boot::process_ends(env));
     session.end(ExitReason::Finished { code: 128 + signal });
     stay(env);
 }
@@ -222,8 +223,8 @@ fn cores(env: &Env) -> Result<Ref, Thrown> {
     env.new_array_from(&all)
 }
 
-fn rss(env: &Env, _pid: i32) -> Result<Ref, Thrown> {
-    let kb = env.vm().os().memory_use().resident as i64 / 1024;
+fn rss(env: &Env, pid: i32) -> Result<Ref, Thrown> {
+    let kb = env.vm().os().memory_of(pid).unwrap_or_default().resident as i64 / 1024;
     // All, file, anonymous, swap, shared memory.
     env.new_array_from(&[kb, 0, kb, 0, 0])
 }
@@ -267,7 +268,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("parseProcLine", "([BII[I[Ljava/lang/String;[J[F)Z", parse_proc_line)
         .method("getPids", "(Ljava/lang/String;[I)[I", pids)
         .method("getPidsForCommands", "([Ljava/lang/String;)[I", |env: &Env, _: Ref| env.new_array::<i32>(0))
-        .method("getPss", "(I)J", |env: &Env, _: i32| env.vm().os().memory_use().resident as i64)
+        .method("getPss", "(I)J", |env: &Env, pid: i32| {
+            env.vm().os().memory_of(pid).unwrap_or_default().proportional as i64
+        })
         .method("getRss", "(I)[J", rss)
         .method("nativePidFdOpen", "(II)I", |env: &Env, _: i32, _: i32| -> Result<i32, Thrown> {
             Err(crate::java::errno_exception(env, "nativePidFdOpen", bareapk_os::Errno::ENOSYS))

@@ -229,6 +229,23 @@ pub struct Executable {
     pub files: [Fd; 3],
     /// Its user. `None` is that of the app.
     pub user: Option<Actor>,
+    /// The process of the shell, whose terminal it uses. `None` when the shell is no process of the device.
+    pub joins: Option<i32>,
+}
+
+/// A class of Java that a command starts in a process of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JavaProgram {
+    /// The name of the process.
+    pub process: String,
+    /// The class with `main`, as Java writes it.
+    pub class: String,
+    /// What `main` gets.
+    pub arguments: Vec<String>,
+    /// Files with classes, with colons between them. Without it, the folder of the program.
+    pub class_path: Option<String>,
+    /// The command with its files, its folder and its user.
+    pub command: Executable,
 }
 
 /// A line of the log.
@@ -275,9 +292,20 @@ pub trait Device: Send + Sync {
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
 
-    /// Names of the packages that run now, first that of the process. They can share one process.
+    /// Names of the packages that run now, first that of the process.
     fn running(&self) -> Vec<String> {
         vec![self.app().package]
+    }
+
+    /// Those of them that share the first process.
+    fn running_in_first(&self) -> Vec<String> {
+        self.running()
+    }
+
+    /// Numbers and names of the processes of a package, or of all without one.
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        let all = self.os().runtimes();
+        all.into_iter().filter(|(_, name)| package.is_none_or(|package| name == package)).collect()
     }
 
     /// Sends a broadcast to one receiver after the other, and waits until the last one is done.
@@ -350,6 +378,11 @@ pub trait Device: Send + Sync {
 
     /// Runs a program with machine code to its end and gives its exit code. `stopper` can end it earlier.
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno>;
+
+    /// Runs a program of Java to its end and gives its exit code. `stopper` can end it earlier. An error says why it cannot start.
+    fn run_java(&self, _program: JavaProgram, _stopper: &Stopper) -> Result<i32, String> {
+        Err("this device has no runtime for it".into())
+    }
 
     /// Writes into the log what all threads of the app do, for `kill -3`.
     fn log_stacks(&self);

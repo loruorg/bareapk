@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, SessionOptions};
 use bareapk_os::Os;
+use bareapk_shell::{JavaProgram, User};
 use bareapk_vm::{Env, Vm};
 use parking_lot::{Mutex, RwLock};
 
@@ -79,6 +80,10 @@ pub(crate) struct Session {
     returns: AtomicBool,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
+    /// This process has nothing of the app, and starts it in one beside.
+    pub opens_beside: bool,
+    /// The device has only just started. No process after this one hears of that.
+    pub is_at_boot: bool,
     /// The package that this process started with: that of the app, or the one that the tests are for.
     first: Arc<InstalledApp>,
     /// What this process runs in place of the app's first activity, or a tool that came into it later.
@@ -137,6 +142,7 @@ impl Session {
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
+        let is_at_boot = begin.as_ref().is_none_or(|begin| matches!(begin.cause, Cause::Beside));
         let (log, cause, open) = match begin {
             Some(begin) => (begin.log.of(os.getpid()), begin.cause, begin.open),
             None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
@@ -144,7 +150,8 @@ impl Session {
         let is_update = matches!(cause, Cause::Update);
         // An activity that the app itself has left behind ends like each other one when it fails.
         let returns = !open.is_empty() && !matches!(cause, Cause::Kept);
-        let is_stopped = matches!(cause, Cause::Stopped(_));
+        let is_stopped = matches!(cause, Cause::Stopped(_) | Cause::Beside);
+        let opens_beside = matches!(cause, Cause::Beside);
         let mut process = app.manifest.application.process.clone();
         let (mut waiting, mut tests) = (None, None);
         match cause {
@@ -158,7 +165,7 @@ impl Session {
                 }
                 tests = Some(new);
             }
-            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut process),
+            Cause::Stopped(_) | Cause::Beside => HOME_PROCESS.clone_into(&mut process),
             Cause::Update | Cause::Restart | Cause::Kept => {}
         }
         let app = Arc::new(app);
@@ -174,6 +181,8 @@ impl Session {
             returns: AtomicBool::new(returns),
             open: Mutex::new(open),
             is_update,
+            opens_beside,
+            is_at_boot,
             tests: RwLock::new(tests.map(Arc::new)),
             log,
             user: os.getuid(),
@@ -219,21 +228,23 @@ impl Session {
     /// The session of another process of the same app, on a kernel that comes from this one.
     pub fn beside(&self, process: Arc<Process>, os: Arc<Os>) -> Arc<Self> {
         Arc::new(Self {
-            first: self.first.clone(),
+            first: process.owner().clone(),
             shared: self.shared.clone(),
             process: process.name().to_owned(),
-            other: Some(process),
+            tests: RwLock::new(process.tool().cloned()),
             waiting: Mutex::default(),
             open: Mutex::default(),
             returns: AtomicBool::new(false),
             is_update: false,
-            tests: RwLock::default(),
+            opens_beside: false,
+            is_at_boot: false,
             log: self.log.of(os.getpid()),
             user: self.user,
-            is_isolated: os.getuid() != self.user,
+            is_isolated: process.program().is_none() && os.getuid() != self.user,
             // An isolated one has no right to the files of the app.
             databases: if os.getuid() == self.user { self.databases.clone() } else { os.clone() },
             os,
+            other: Some(process),
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),
             drawing: Drawing::default(),
@@ -251,14 +262,22 @@ impl Session {
         self.other.as_ref()
     }
 
+    /// What this process runs in place of the app.
+    pub fn program(&self) -> Option<&JavaProgram> {
+        self.other.as_ref().and_then(|own| own.program())
+    }
+
     /// If this process is there for an isolated service and nothing else.
     pub fn is_isolated(&self) -> bool {
         self.is_isolated
     }
 
-    /// The same as [`Shared::may`] for this process. An isolated one has no permission at all.
+    /// The same as [`Shared::may`] for this process. An isolated one has no permission at all, and a program of the shell has those that
+    /// tools need.
     pub fn may(&self, permission: &str) -> bool {
-        !self.is_isolated && self.shared.may(permission)
+        let is_of_shell =
+            self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
+        is_of_shell || !self.is_isolated && self.shared.may(permission)
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
@@ -278,28 +297,40 @@ impl Session {
         self.follow_internet();
     }
 
+    /// If a package is installed beside the app.
+    pub fn has_beside(&self) -> bool {
+        !self.beside.read().is_empty()
+    }
+
     pub fn remove_package(&self, name: &str) {
         self.beside.write().retain(|b| b.package() != name);
         self.follow_internet();
     }
 
-    /// If this process belongs to a tool: to tests that have their own package as the target, and control apps from outside.
-    pub fn is_of_tool(&self) -> bool {
-        self.tests().is_some_and(|tests| tests.target != self.app.package())
+    /// If a tool controls the device: tests that have their own package as the target, in this process or in their own.
+    pub fn has_tool(&self) -> bool {
+        self.tests().is_some_and(|tests| tests.target != self.app.package()) || self.processes.have_tool()
+    }
+
+    /// If this process has the home screen and nothing of the app, which somebody has stopped or which has ended.
+    pub fn is_of_home(&self) -> bool {
+        self.other.as_ref().map_or(self.is_stopped, |own| own.is_of_home())
     }
 
     /// If somebody controls the device from outside: with a tool in this process, or through `adb`. Like a phone, the device
     /// then goes on when the app has ended. Tests of the app itself decide alone what comes after an activity.
     pub fn is_controlled(&self) -> bool {
-        self.is_of_tool() || !self.has_tests() && self.updater.get().is_some_and(|u| u.has_clients())
+        self.has_tool() || !self.has_tests() && self.updater.get().is_some_and(|u| u.has_clients())
     }
 
+    /// The tests that run in this process.
     pub fn tests(&self) -> Option<Arc<Tests>> {
         self.tests.read().clone()
     }
 
+    /// If tests of the app or a tool look at the device, from whatever process.
     pub fn has_tests(&self) -> bool {
-        self.tests.read().is_some()
+        self.tests.read().is_some() || self.processes.have_tool()
     }
 
     /// A tool comes into the process, or it could not begin.
@@ -324,13 +355,16 @@ impl Session {
         self.device.api >= since && self.disabled_changes().binary_search(&id).is_err()
     }
 
-    /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
+    /// If the parts of a process run here. The system has no process of its own. Packages beside the app have one only where several
+    /// runtimes can be.
     pub fn runs(&self, process: &str) -> bool {
+        if process == self.process || process == crate::system::PACKAGE {
+            return true;
+        }
         let package = process.split(':').next().unwrap_or_default();
-        process == self.process
-            || process == crate::system::PACKAGE
-            || self.has_tests() && process == self.app.manifest.application.process
-            || self.beside.read().iter().any(|b| b.package() == package)
+        !processes::can_split(self)
+            && (self.tests().is_some() && process == self.app.manifest.application.process
+                || self.beside.read().iter().any(|b| b.package() == package))
     }
 
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
@@ -448,8 +482,9 @@ impl Session {
     /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Relaxed);
-        if let Some(tests) = self.tests() {
-            tests.crashed();
+        // Who waits for a tool with a process of its own hears of the end when that process is gone.
+        if let Some(tests) = self.tests().filter(|_| self.other.is_none()) {
+            tests.over();
         }
         self.end(ExitReason::Stopped);
     }

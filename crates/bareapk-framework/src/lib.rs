@@ -71,6 +71,7 @@ mod system;
 mod tests;
 mod text;
 mod timeline;
+mod tool;
 mod trial;
 #[cfg(feature = "pages")]
 mod web;

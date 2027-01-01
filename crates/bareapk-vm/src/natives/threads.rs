@@ -123,7 +123,8 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         let text = format!("pthread_create (stack size {stack} bytes) failed: {why}");
         env.throw("java/lang/OutOfMemoryError", &text)
     };
-    let Some(shared) = vm.threads.add(&name, daemon, is_of_app(&name)) else {
+    let is_of_app = is_of_app(&name);
+    let Some(shared) = vm.threads.add(&name, daemon, is_of_app) else {
         return Err(no_memory("too many threads"));
     };
     if env.field::<bool>(thread, EARLY_PERMIT)? {
@@ -139,6 +140,9 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
     let start = move || {
         let Ok(env) = child.attach_as(shared) else { return child.threads.beginners.rest(id) };
         child.threads.beginners.begin(id);
+        if is_of_app {
+            child.os().task().set_of_app();
+        }
         env.peer.set(handle.get(&env));
         drop(handle);
         env.note_thread(true);

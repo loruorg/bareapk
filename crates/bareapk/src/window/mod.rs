@@ -24,6 +24,8 @@ mod saved;
 mod show;
 mod title;
 mod view;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod wayland;
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock, mpsc};
@@ -35,7 +37,7 @@ use bareapk_control::{
 use bareapk_gl::show::{Gpu, Scene};
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
-use beat::Beats;
+use beat::{Beats, Refreshes};
 use orders::Orders;
 use show::{Screen, Shown};
 
@@ -90,6 +92,7 @@ impl EngineHost for Host {
     }
 
     fn present(&self, frame: FrameView<'_>) {
+        self.beats.picture();
         // The next picture comes to the same place, so a failure only costs this one.
         if let Ok(true) = self.screen.show(&frame) {
             let _ = self.window.send_event(Note::Shown);
@@ -127,6 +130,7 @@ impl EngineHost for Host {
         let Some(scene) = scene.downcast_ref::<Scene>().filter(|_| self.next.pass()) else {
             return false;
         };
+        self.beats.picture();
         match self.screen.show_scene(scene) {
             Shown::First => _ = self.window.send_event(Note::Shown),
             Shown::Again => {}

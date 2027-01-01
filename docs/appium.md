@@ -50,8 +50,15 @@ Each app has its own port, so several sessions can run at the same time. Give ea
 - Back on the first screen of the app leads to the home screen. The app waits behind it, and `mobile: activateApp` brings it back
   as it was.
 - `mobile: terminateApp` ends the app and shows the home screen. `mobile: activateApp` opens it again with nothing left in its memory.
-- When a session ends, the app starts again and shows the same pages with their saved state.
+- When the app crashes, the session goes on, and the log of the app says why.
+- When a session ends, the app stays open.
+- With an app that has only 32-bit machine code, the server of Appium shares its process. A crash then ends the session, and after a
+  session the app starts again and shows the same pages with their saved state.
 - The window of the app can be behind another one or minimized during a session.
+- There is no keyboard on the screen, as on a phone with a hardware keyboard. Maestro's `hideKeyboard` presses Back without a look, and
+  that leaves the page, so take it out of your flows.
+- Firefox has its pages in the view tree. Its pages move all the time, so set `waitForIdleTimeout`, or each question waits 10 seconds.
+  Chromium gives its pages to the context `WEBVIEW_chrome` only, with a ChromeDriver of the same version.
 - The parts of a page in a `WebView` are in the view tree, so you can find and tap them without a change of the context.
 - A page that [a browser of your computer](web.md) shows also has the context `WEBVIEW_com.example.notes`. The app must be debuggable or
   call `WebView.setWebContentsDebuggingEnabled(true)`. Name a ChromeDriver for the version of that browser in

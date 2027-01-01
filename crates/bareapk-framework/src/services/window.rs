@@ -16,17 +16,18 @@ use parking_lot::Mutex;
 use super::activity::sleep;
 use super::display::DEFAULT_DISPLAY;
 use super::given::binder_of;
-use super::{Context, accessibility, effects};
+use super::{Context, accessibility, effects, needs};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::os::binder;
+use crate::natives::view::capture;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::natives::view::window_infos;
 use crate::screen::{self, Shown};
-use crate::session::Session;
+use crate::session::{Session, session};
 use crate::timeline::Part;
 use drag::Drag;
 pub(crate) use drag::Step;
@@ -423,7 +424,9 @@ impl Windows {
         if visible {
             if first {
                 result |= FIRST_TIME | SURFACE_CHANGED;
-                env.blocking(|| env.vm().let_new_threads_run());
+                // Those of the process that asks.
+                let other = self.session.processes.runtime(binder::calling_pid(env));
+                env.blocking(|| other.as_ref().unwrap_or(env.vm()).let_new_threads_run());
             }
             surface::assign(env, control, &layer, "WindowManager.relayout")?;
         } else {
@@ -830,6 +833,16 @@ struct Manager {
 }
 
 impl Manager {
+    /// Takes a picture of the screen for a tool. The call has no answer, so only the log says that somebody may not have one.
+    fn capture(&self, env: &Env, _display: i32, arguments: Ref, listener: Ref) -> Result<(), Thrown> {
+        let session = session(env);
+        if let Err(thrown) = needs::check(env, &session, &["READ_FRAME_BUFFER"]) {
+            session.log_error("WindowManager", &env.describe(env.catch(thrown)));
+            return Ok(());
+        }
+        capture::capture(env, arguments, listener)
+    }
+
     /// The app has one process, so one session serves every caller.
     fn open(&self, env: &Env, _callback: Ref) -> Result<Ref, Thrown> {
         let known = self.session.lock().clone();
@@ -934,6 +947,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
+        .method("captureDisplay", M::capture)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)

@@ -10,14 +10,24 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import java.util.Arrays;
 import java.util.Locale;
 
 /** Follows the position that a controller sets. */
 public class Place extends Activity {
+    private final String[] news = new String[4];
     private LocationManager manager;
 
     private static void log(String text) {
         Log.i("Place", text);
+    }
+
+    /** Each listener hears of the first position through a binder of its own, so they can come in any order. */
+    private void first(int place, String text) {
+        news[place] = text;
+        if (!Arrays.asList(news).contains(null)) {
+            for (String line : news) log(line);
+        }
     }
 
     private static String text(Location at) {
@@ -53,13 +63,13 @@ public class Place extends Activity {
 
             @Override
             public void onFirstFix(int millis) {
-                log("fix");
+                first(1, "fix");
             }
 
             @Override
             public void onSatelliteStatusChanged(GnssStatus status) {
                 if (!seen) {
-                    log("satellites " + (status.getSatelliteCount() > 3) + " " + status.usedInFix(0));
+                    first(2, "satellites " + (status.getSatelliteCount() > 3) + " " + status.usedInFix(0));
                 }
                 seen = true;
             }
@@ -68,7 +78,8 @@ public class Place extends Activity {
             @Override
             public void onNmeaMessage(String text, long time) {
                 if (text.startsWith("$GPGGA")) {
-                    log("receiver says " + text.trim().replaceFirst("\\d{6}\\.\\d\\d", "now").replaceFirst("\\*.*", ""));
+                    first(3, "receiver says "
+                            + text.trim().replaceFirst("\\d{6}\\.\\d\\d", "now").replaceFirst("\\*.*", ""));
                     manager.removeNmeaListener(this);
                 }
             }
@@ -78,8 +89,13 @@ public class Place extends Activity {
 
             @Override
             public void onLocationChanged(Location at) {
-                log("at " + text(at) + " " + (System.currentTimeMillis() - at.getTime() < 10_000));
-                if (++count == 2) {
+                String line = "at " + text(at) + " " + (System.currentTimeMillis() - at.getTime() < 10_000);
+                if (++count == 1) {
+                    first(0, line);
+                } else {
+                    log(line);
+                }
+                if (count == 2) {
                     manager.removeUpdates(this);
                     log("last " + text(manager.getLastKnownLocation("network")));
                 }
@@ -87,6 +103,7 @@ public class Place extends Activity {
         };
         // The second position is 2 km away, and the one between them is too near.
         manager.requestLocationUpdates("gps", 0, 100, listener, Looper.getMainLooper());
-        new Handler(Looper.getMainLooper()).post(() -> log("ready"));
+        // The first news of the receiver comes from another process, and before this.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> log("ready"), 200);
     }
 }

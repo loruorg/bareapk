@@ -115,7 +115,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("statusbar", "com/android/internal/statusbar/IStatusBarService"),
     made("storagestats", "android/app/usage/IStorageStatsManager", super::storage_stats::make),
     plain("system_config", "android/os/ISystemConfig"),
-    plain("telecom", "com/android/internal/telecom/ITelecomService"),
+    made("telecom", "com/android/internal/telecom/ITelecomService", super::telecom::make),
     plain("telephony.registry", "com/android/internal/telephony/ITelephonyRegistry"),
     plain("textclassification", "android/service/textclassifier/ITextClassifierService"),
     plain("textservices", "com/android/internal/textservice/ITextServicesManager"),
