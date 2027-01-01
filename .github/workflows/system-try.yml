@@ -1,0 +1,144 @@
+name: system-try
+
+# All tests of a state on a system that it has never seen, with the platform files and all test apps. Only for branches of these names.
+on:
+  push:
+    branches: ["try/020-mac-*", "try/020-win-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: system-try-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run: { shell: bash }
+
+jobs:
+  fixtures:
+    name: test apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "21" }
+      # The same versions as on the computers of the project: xtask takes the newest ones that it finds.
+      - name: Android tools
+        run: |
+          sdk=$RUNNER_TEMP/sdk; mkdir -p "$sdk/build-tools" "$sdk/platforms"
+          for part in build-tools/35.0.0 platforms/android-34; do
+            if [ ! -d "$ANDROID_HOME/$part" ]; then
+              printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${part/\//;}" > /dev/null
+            fi
+            ln -s "$ANDROID_HOME/$part" "$sdk/$part"
+          done
+          echo "ANDROID_NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/27.* | tail -1)" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - run: cargo xtask app-fixtures 2>&1 | tail -3
+      - run: cargo xtask native-fixtures 2>&1 | tail -3
+      - run: cargo xtask java-fixtures 2>&1 | tail -3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fixtures
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            target/fixtures/apps/*.apk
+            target/fixtures/java
+            target/fixtures/jni*
+            target/fixtures/native
+
+  system:
+    name: tests
+    needs: fixtures
+    runs-on: ${{ startsWith(github.ref_name, 'try/020-mac-') && 'macos-latest' || 'windows-latest' }}
+    timeout-minutes: 240
+    env:
+      DATA: ${{ github.workspace }}/try/data
+      BAREAPK_IMAGE: ${{ github.workspace }}/try/data/platforms/android-34
+      OPTIONS: --profile quick --workspace --all-features
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { save-if: false }
+      - uses: actions/download-artifact@v8
+        with: { name: fixtures, path: target/fixtures }
+      - name: Build
+        timeout-minutes: 60
+        run: |
+          mkdir -p try/out; ls target/fixtures/apps/*.apk | wc -l
+          cargo test $OPTIONS --no-run 2>&1 | tee try/out/build.txt | tail -5
+      - name: Platform files
+        id: platform
+        timeout-minutes: 25
+        run: |
+          program=$(ls target/quick/bareapk target/quick/bareapk.exe 2> /dev/null | head -1 || true)
+          "$program" --data "$DATA" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 2
+          for abi in armeabi-v7a x86_64; do
+            "$program" --data "$DATA" setup --accept-license --abi $abi 2>&1 | tr '\r' '\n' | tail -n 2
+          done
+          ls "$BAREAPK_IMAGE"
+      - name: Kernel, machine code and units
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          names=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' | tr -d '\r' \
+            | sort -u | grep -vxE 'apps|java|turns|window|links' | sed 's/^/--test /')
+          cargo test $OPTIONS --no-fail-fast --lib --bins $names > try/out/units.txt 2>&1 || true
+          grep -aE '^test .*FAILED|panicked at|^error' try/out/units.txt | head -60 || true
+          awk '/^test result/ {p += $4; f += $6} END {print p " passed, " f " failed"}' try/out/units.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -aq '^test result: ok' try/out/units.txt && ! grep -aqE '^test result: F|^error' try/out/units.txt
+      # One program for each app, so that a crash does not hide the others.
+      - name: Each test app
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
+        timeout-minutes: 70
+        run: |
+          limit() { if command -v timeout > /dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
+          program=$PWD/$(grep -aE 'Executable tests.apps\.rs' try/out/build.txt | grep bareapk-framework | sed 's/.*(\(.*\)).*/\1/' | tr '\\' /)
+          [ -x "$program" ]
+          one() { (cd crates/bareapk-framework && APP=$1 limit 400 "$program" > "../../try/out/app-$1.txt" 2>&1); }
+          # The first run makes the start image for all others.
+          one hello || one hello || true
+          red=
+          for folder in tests/fixtures/apps/*/; do
+            app=$(basename "$folder"); [ -e "$folder/expected.txt" ] || continue
+            code=0; one "$app" || code=$?
+            if [ $code = 0 ]; then echo "ok $app"; rm "try/out/app-$app.txt"; continue; fi
+            red="$red $app"; echo "RED $app, exit $code"
+            grep -aE 'line [0-9]+ differs|^  expected|^  logged|^  then|^  end|panicked|stays in memory|SIG' "try/out/app-$app.txt" | cut -c1-300 | head -24 || true
+          done
+          echo "red test apps:${red:- none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -z "$red" ]
+      - name: Programs in Java
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
+        timeout-minutes: 40
+        run: cargo test $OPTIONS --no-fail-fast --test java --test turns 2>&1 | tee try/out/java.txt | grep -av 'No Compatibility callbacks' | tail -80
+      - name: All test apps in one program
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
+        timeout-minutes: 45
+        run: cargo test $OPTIONS --no-fail-fast --test apps 2>&1 | tee try/out/apps.txt | grep -aE '^test |differs|^  expected|^  logged|stays in memory|failed:|skipped|^error'
+      - name: Two browsers
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          mkdir -p try/apks; program=$(ls target/quick/bareapk target/quick/bareapk.exe 2> /dev/null | head -1 || true)
+          for script in org.chromium.chrome.fdroid org.mozilla.fennec_fdroid; do
+            apk=$(sed -n 's/^apk //p' tests/apps/$script.txt)
+            curl -fsS --retry 2 --retry-delay 20 -o "try/apks/$apk" "https://f-droid.org/repo/$apk"
+          done
+          code=0
+          cargo run --profile quick -p xtask -- apps try/apks chromium fennec --only-scripts --jobs 1 --program "$program" || code=$?
+          cp target/apps/*.{png,txt,log} try/out/ || true
+          exit $code
+      - name: Reports of crashes
+        if: ${{ !cancelled() }}
+        run: cp ~/Library/Logs/DiagnosticReports/*.ips try/out/ 2> /dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: results, path: try/out, retention-days: 7 }
