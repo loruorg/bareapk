@@ -99,13 +99,12 @@ public final class Steps extends Activity {
         } else if (resumed == 3) {
             handler.post(this::services);
         } else if (resumed == 5) {
-            // Another page at each return must not go on for ever.
             page();
             handler.post(this::finish);
         }
     }
 
-    /** Another program shows a page, and then the app goes on. */
+    /** Another program shows a page, and the app goes on when a person touches it. */
     private void page() {
         Say.it("page");
         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://bareapk.com/")));

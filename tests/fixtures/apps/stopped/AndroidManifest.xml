@@ -13,6 +13,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".Inner" android:exported="true" />
         <receiver android:name=".Hears" android:exported="true" />
         <service android:name=".Works" android:exported="true" />
     </application>

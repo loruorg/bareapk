@@ -281,7 +281,11 @@ fn hand_over(
 fn start(env: &Env, this: Ref, number: i64) {
     let Some(bridge) = bridge(env, number) else { return };
     let mut buffers = HashMap::new();
-    while let Some(command) = env.blocking(|| bridge.next()) {
+    let next = || {
+        let own = bridge.clone();
+        env.wait_outside(move || own.end(), || bridge.next())
+    };
+    while let Some(command) = next() {
         let done = env.round(|| env.ignore(hand_over(env, this, &mut buffers, &command)));
         if done.is_none() {
             bridge.answer(command.number, Answer::Number(-i64::from(Errno::EIO.raw())));

@@ -174,7 +174,7 @@ fn main_argument(name: &str) -> Option<&'static str> {
         "rotate" => "orientation",
         "set_locale" => "locale",
         "shell" => "command",
-        "picture" | "read_file" => "name",
+        "picture" | "read_file" | "folder" => "name",
         "pixel" => "at",
         _ => return None,
     })

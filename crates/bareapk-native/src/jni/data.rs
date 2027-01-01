@@ -9,11 +9,14 @@ use crate::user;
 
 pub fn new_string(c: &mut Call<'_>) -> Answer {
     let (at, len) = (c.arg(1), c.int(2));
-    if at == 0 {
-        return Ok(0);
-    }
-    let bytes = user::read_bytes(at, 2 * len.max(0) as usize)
-        .map_err(|_| Trouble::Fatal(format!("NewString with the invalid address {at:#x}")))?;
+    let count =
+        usize::try_from(len).map_err(|_| Trouble::Fatal(format!("NewString with {len} characters")))?;
+    // Without characters the address has no meaning, and can be null.
+    let bytes = match count {
+        0 => Vec::new(),
+        _ => user::read_bytes(at, 2 * count)
+            .map_err(|_| Trouble::Fatal(format!("NewString with the invalid address {at:#x}")))?,
+    };
     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
     Ok(c.local(c.env.new_string_utf16(&units)?))
 }

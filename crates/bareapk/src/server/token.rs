@@ -48,7 +48,7 @@ pub fn token(data: &Path) -> Result<String> {
 }
 
 /// Compares in a time that does not depend on where the first difference is.
-pub(super) fn same(given: &str, token: &str) -> bool {
+pub(crate) fn same(given: &str, token: &str) -> bool {
     given.len() == token.len()
         && given.bytes().zip(token.bytes()).fold(0, |difference, (a, b)| difference | (a ^ b)) == 0
 }

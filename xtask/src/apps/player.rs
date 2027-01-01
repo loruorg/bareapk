@@ -36,11 +36,15 @@ const MOST_SWIPES: usize = 40;
 /// Milliseconds of a swipe.
 const FAST: u64 = 200;
 const SLOW: u64 = 900;
+/// The profile of the app in which a script runs.
+const PROFILE: &str = "script";
 
 /// Folders of one run.
 pub struct Places {
     pub apk: PathBuf,
     pub shared: PathBuf,
+    /// What the program keeps, with the data of the app.
+    pub data: PathBuf,
     /// Where pictures go, with the name of the app as their first part.
     pub out: PathBuf,
     pub name: String,
@@ -296,6 +300,7 @@ impl<'a> Player<'a> {
         match name {
             "start" => return self.start(arguments),
             "requests" => return Ok(json!(self.server.map(Server::requests))),
+            "folder" => return self.folder(arguments),
             "read_file" => {
                 let file = self.places.shared.join(arguments["name"].as_str().unwrap_or_default());
                 // The app may still write it.
@@ -346,6 +351,17 @@ impl<'a> Player<'a> {
         }
     }
 
+    /// Makes a folder in the data of the app, which does not run.
+    fn folder(&mut self, arguments: &Value) -> Outcome {
+        if self.app.is_some() {
+            return Err("`folder` comes before a start of the app, or after `stop`".into());
+        }
+        let data = self.places.data.join("profiles").join(&self.places.name).join(PROFILE).join("data");
+        let folder = data.join(arguments["name"].as_str().unwrap_or_default());
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        Ok(Value::Null)
+    }
+
     /// Starts the app, or starts it again with the data that it has saved.
     fn start(&mut self, options: &Value) -> Outcome {
         if let Some(app) = self.app.take()
@@ -357,7 +373,7 @@ impl<'a> Player<'a> {
         }
         let mut all = json!({
             "apk": self.places.apk,
-            "profile": "script",
+            "profile": PROFILE,
             "locale": "en-US",
             "time_zone": "UTC",
             "shared_folder": self.places.shared,

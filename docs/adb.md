@@ -56,6 +56,8 @@ These commands show what the app does in a state that is rare on your desk:
 `screenrecord /sdcard/film.mp4` films the app in H.264, without sound, until Ctrl-C, `killall -INT screenrecord` or the time limit
 of 180 seconds. `adb exec-out screenrecord --output-format=h264 -` gives the stream alone.
 
+A window with `FLAG_SECURE` is black in both, as [on a phone](control.md#screens-that-an-app-protects).
+
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
 A debugger attaches to the only process of the device, also when the app is not debuggable:
@@ -77,6 +79,9 @@ An APK with another package name comes beside the app and stays in the profile u
 All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
 others. Start an app with its own `bareapk run` when it does not need the others.
 
+While `adb` is connected, the home screen comes when the app ends, when it crashes, and when you go back from its first screen.
+`adb shell am start` opens the app again. Without `adb`, the session ends with the app.
+
 `adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
 process when you open it again. `adb shell pm clear <package>` also erases its data. When tests run, or when the app came with
 `adb install` beside the first one, only the app that you name ends. Its threads then go on until they end by themselves.
@@ -91,8 +96,9 @@ adb shell pm list instrumentation
 adb shell am instrument -w com.example.notes.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value for
-programs that read them. The app starts again with the tests in its process. When they are done, it starts as before.
+`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value
+for programs that read them. `-m` writes them as protobuf, which Android's own test tools and Maestro ask for. The app starts
+again with the tests in its process. When they are done, it starts as before.
 
 Tools that bring their own tests, and control the app from outside with `UiAutomation`, run beside the app, which goes on. [Appium](appium.md)
 is one of them.

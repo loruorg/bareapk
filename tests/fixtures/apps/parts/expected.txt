@@ -64,6 +64,8 @@ Parts: permissions 5 android.permission.CAMERA android.permission.RECORD_AUDIO 0
 Parts: steps onResume 4
 Parts: page
 Parts: steps onPause
+> {"request":"pointer","action":"down","id":0,"x":500,"y":900}
+> {"request":"pointer","action":"up","id":0,"x":500,"y":900}
 Parts: steps onResume 5
 Parts: page
 Parts: steps onPause

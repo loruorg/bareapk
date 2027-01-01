@@ -251,6 +251,7 @@ impl Runtime {
     }
 
     pub(super) fn scroll(&self, at: (f32, f32), steps: (f32, f32)) -> Result<(), Failure> {
+        activity::touched(&self.vm);
         let windows = window::windows_of(&self.vm)
             .ok_or_else(|| Failure::new(FailureKind::Unsupported, "the app shows no window yet"))?;
         if let (Some(window), _) = windows.touched(at.0, at.1) {
@@ -329,6 +330,7 @@ impl Runtime {
             let pressed = self.fingers.held.lock().contains_key(&code);
             return if pressed { self.key_up(code, meta) } else { Ok(()) };
         }
+        activity::touched(&self.vm);
         if let Some(text) = text.clone()
             && self.on_main(move |env| editor::commit(env, &text))?
         {
@@ -372,6 +374,7 @@ impl Runtime {
     /// Text goes to the editor that has the focus, as from a keyboard on the screen. Where the Enter key of that has an action,
     /// a new line does the action.
     pub(super) fn text(&self, text: &str) -> Result<(), Failure> {
+        activity::touched(&self.vm);
         let mut rest = text;
         while let Some((line, next)) = rest.split_once('\n') {
             if !self.on_main(editor::has_action)? {

@@ -82,6 +82,29 @@ pub(crate) fn name(files: &[impl AsRef<Path>]) -> Result<String> {
     Ok(base_of(&open(files)?).map(|base| base.package.clone()).unwrap_or_default())
 }
 
+fn read_manifest(base: &Part) -> Result<Manifest> {
+    let failed = |error| cannot_read(&base.file, &error);
+    let mut assets = AssetManager::new();
+    assets.set_apks(vec![Arc::new(
+        ApkAssets::from_archive(base.archive.clone(), None, Usage::default()).map_err(failed)?,
+    )]);
+    let mut config = Config::default();
+    (config.sdk, config.density) = (SDK, 420);
+    config.set_locale("en-US");
+    assets.set_config(config);
+    Manifest::read(&mut assets, 0).map_err(failed)
+}
+
+/// The manifest of an app, with the values of its resources.
+pub(crate) fn manifest(files: &[impl AsRef<Path>]) -> Result<Manifest> {
+    let bundle = open(files)?;
+    base_of(&bundle).map_or_else(|| Err(no_base()), read_manifest)
+}
+
+fn no_base() -> Failure {
+    Failure::new(FailureKind::InvalidRequest, "there is no base APK")
+}
+
 impl AppPackage {
     /// Reads an APK and its splits, or an archive with split APKs (`.apks`, `.xapk`, `.apkm`). It reads all bytes, because the
     /// signature is for all of them.
@@ -96,19 +119,8 @@ impl AppPackage {
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         }
         let bundle = open(files)?;
-        let Some(base) = base_of(&bundle) else {
-            return Err(Failure::new(FailureKind::InvalidRequest, "there is no base APK"));
-        };
-        let failed = |error| cannot_read(&base.file, &error);
-        let mut assets = AssetManager::new();
-        assets.set_apks(vec![Arc::new(
-            ApkAssets::from_archive(base.archive.clone(), None, Usage::default()).map_err(failed)?,
-        )]);
-        let mut config = Config::default();
-        (config.sdk, config.density) = (SDK, 420);
-        config.set_locale("en-US");
-        assets.set_config(config);
-        let manifest = Manifest::read(&mut assets, 0).map_err(failed)?;
+        let base = base_of(&bundle).ok_or_else(no_base)?;
+        let manifest = read_manifest(base)?;
         let mut abis: Vec<_> = bundle.parts.iter().flat_map(|part| abis(&part.archive)).collect();
         abis.sort_unstable();
         abis.dedup();
