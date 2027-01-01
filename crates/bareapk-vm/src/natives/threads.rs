@@ -119,7 +119,9 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         let text = format!("pthread_create (stack size {stack} bytes) failed: {why}");
         env.throw("java/lang/OutOfMemoryError", &text)
     };
-    let Some(shared) = vm.threads.add(&name, daemon, is_of_app(&name)) else { return Err(no_memory("too many threads")) };
+    let Some(shared) = vm.threads.add(&name, daemon, is_of_app(&name)) else {
+        return Err(no_memory("too many threads"));
+    };
     if env.field::<bool>(thread, EARLY_PERMIT)? {
         shared.unpark();
     }
