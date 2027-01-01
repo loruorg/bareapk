@@ -318,6 +318,12 @@ impl Binder {
         self.hub.0.lock().is_alive(self.pid, handle)
     }
 
+    /// If a one-way call is on its way between any of the processes that call each other, or one of them still works on it. Who has
+    /// sent it goes on at once, so nothing else shows that a process has something to do.
+    pub fn has_one_way_calls(&self) -> bool {
+        self.hub.0.lock().has_one_way()
+    }
+
     /// These objects are gone, and the process goes on. For the others it is as if the process of the objects had ended.
     pub fn end_objects(&self, objects: &[u64]) {
         self.with(|state| state.end_objects(self.pid, objects));
