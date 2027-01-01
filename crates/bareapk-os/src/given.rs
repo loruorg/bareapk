@@ -159,7 +159,13 @@ impl Os {
                     return Err(Errno::ENOENT);
                 }
                 let modified = file.modified;
-                HostFs::new(HostFolder { uid, gid, file_mode: mode, modified, ..HostFolder::read_only(path) })?
+                HostFs::new(HostFolder {
+                    uid,
+                    gid,
+                    file_mode: mode,
+                    modified,
+                    ..HostFolder::read_only(path)
+                })?
             }
         })
     }
