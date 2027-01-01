@@ -468,6 +468,11 @@ impl Heap {
         self.since() + self.native.load(Relaxed) >= self.trigger.load(Relaxed)
     }
 
+    /// True while a quarter of the heap is free.
+    pub fn has_room(&self) -> bool {
+        self.used() < self.max() / 4 * 3
+    }
+
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
     pub fn note_native(&self, bytes: usize) {
         self.native.fetch_add(bytes, Relaxed);
