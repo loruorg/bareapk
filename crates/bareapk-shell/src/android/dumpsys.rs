@@ -160,6 +160,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             )
         }
         "notification" => notifications(env),
+        "audio" => env.device.command(name, &[]).unwrap_or_default(),
         "user" => USERS.to_owned(),
         "deviceidle" if !words.is_empty() => return super::settings::of_service(env, name, rest),
         "deviceidle" => {
