@@ -35,7 +35,7 @@ use bareapk_web::cookies::Jar;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 
-use crate::natives::os::looper;
+use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
 use crate::worker::Worker;
 
@@ -50,8 +50,8 @@ pub(crate) struct Web {
     pub session: Arc<Session>,
     /// Answers requests of pages, one after the other as on a phone.
     pub requests: Worker,
-    /// Runs methods that scripts call.
-    pub bridge: Worker,
+    /// The thread for methods that scripts call. It has a queue for messages as on a phone, because plugins make handlers there.
+    pub bridge: OnceLock<Arc<Looper>>,
     pub stores: stores::Stores,
 }
 
@@ -158,9 +158,25 @@ impl Web {
             engines,
             session,
             requests: Worker::new(vm, "ThreadPoolForeg"),
-            bridge: Worker::new(vm, "JavaBridge"),
+            bridge: OnceLock::new(),
             stores: stores::Stores::default(),
         }
+    }
+
+    /// Starts the thread for methods that scripts call, before a page can call the first one.
+    fn open_bridge(&self, env: &Env) -> Result<(), Thrown> {
+        if self.bridge.get().is_some() {
+            return Ok(());
+        }
+        let name = env.new_string("JavaBridge")?;
+        let thread = env.new_object("android/os/HandlerThread", "(Ljava/lang/String;)V", (name,))?;
+        env.call::<()>(thread, "start", "()V", ())?;
+        let looper: Ref = env.call(thread, "getLooper", "()Landroid/os/Looper;", ())?;
+        let queue = env.call(looper, "getQueue", "()Landroid/os/MessageQueue;", ())?;
+        let looper = looper::of_queue(env, queue)?;
+        // Only one thread of the app may use its views, so nobody else has made one meanwhile.
+        self.bridge.get_or_init(|| looper);
+        Ok(())
     }
 
     pub fn vm(&self) -> Weak<Vm> {

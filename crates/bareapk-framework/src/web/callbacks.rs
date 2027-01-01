@@ -59,7 +59,12 @@ impl Client for Ear {
     fn call(&self, call: ObjectCall, reply: Reply<Result<ScriptValue, String>>) {
         let Some(view) = self.view.upgrade() else { return reply(Ok(ScriptValue::Undefined)) };
         let web = view.web.clone();
-        web.bridge.run(move |env| reply(objects::call(env, &view, call)));
+        // Without the thread there is no object either.
+        let Some(bridge) = web.bridge.get() else { return reply(Ok(ScriptValue::Undefined)) };
+        bridge.post(move |env| {
+            reply(objects::call(env, &view, call));
+            Ok(())
+        });
     }
 
     fn message(&self, port: u64, message: Message) {
