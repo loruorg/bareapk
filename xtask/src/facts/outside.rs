@@ -89,13 +89,12 @@ pub fn ask(shell: &mut Shell, of_app: &str) -> Result<Outside, String> {
     };
 
     let (own, other) = (properties(text("getprop")), properties(of_app));
-    let differs = |(name, value): (&&str, &&str)| {
-        let of_app = other.get(name)?;
-        (of_app != value && !is_for_shell(name)).then(|| (*name, *value, *of_app))
-    };
-    for (name, in_shell, in_app) in own.iter().filter_map(differs) {
-        say(&format!("property {name}"), "getprop of the shell", Some(in_shell.to_owned()));
-        say(&format!("property {name}"), "getprop of the app", Some(in_app.to_owned()));
+    for (name, in_shell) in &own {
+        let Some(in_app) = other.get(name).filter(|in_app| *in_app != in_shell && !is_for_shell(name)) else {
+            continue;
+        };
+        say(&format!("property {name}"), "getprop of the shell", Some((*in_shell).to_owned()));
+        say(&format!("property {name}"), "getprop of the app", Some((*in_app).to_owned()));
     }
     for (fact, name) in [
         ("identity.model", "ro.product.model"),
