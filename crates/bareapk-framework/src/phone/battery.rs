@@ -83,16 +83,19 @@ impl Course {
         (self.from + self.speed * hours).clamp(0.0, 100.0)
     }
 
-    /// A phone shows whole percent, and never one that it has not.
+    /// A phone shows whole percent. It shows each one until the next one is there, on the way down and on the way up.
     fn percent(&self, now: Instant) -> u8 {
-        // A level just below the next one is there already. The time to it is not exact to the last digit.
-        (self.exact(now) + 1e-6).floor() as u8
+        // The time to a level is not exact to the last digit.
+        const NEAR: f64 = 1e-6;
+        let exact = self.exact(now);
+        let shown = if self.speed < 0.0 { (exact - NEAR).ceil() } else { (exact + NEAR).floor() };
+        shown as u8
     }
 
     /// Milliseconds until the level shows another number. `None` when it stays.
     fn next(&self, now: Instant) -> Option<i64> {
         let (exact, shown) = (self.exact(now), f64::from(self.percent(now)));
-        let way = if self.speed > 0.0 { shown + 1.0 - exact } else { exact - shown + 1e-3 };
+        let way = if self.speed > 0.0 { shown + 1.0 - exact } else { exact - shown + 1.0 };
         let goes_on = self.speed > 0.0 && shown < 100.0 || self.speed < 0.0 && shown > 0.0;
         goes_on.then(|| (way / self.speed.abs() * 3_600_000.0).ceil().max(1.0) as i64)
     }
@@ -340,8 +343,8 @@ mod tests {
     fn the_level_falls_with_the_time() {
         let course = course(80.0, -12.0);
         let at = |minutes: u64| course.since + Duration::from_secs(60 * minutes);
-        assert_eq!([0, 4, 5, 6, 60, 600].map(|m| course.percent(at(m))), [80, 79, 79, 78, 68, 0]);
-        // Five minutes for each percent, and at once for the first one.
+        assert_eq!([0, 4, 5, 6, 60, 600].map(|m| course.percent(at(m))), [80, 80, 79, 79, 68, 0]);
+        // Five minutes for each percent.
         let to = |m| course.next(at(m)).map(|millis| at(m) + Duration::from_millis(millis as u64));
         let mut now = at(0);
         for percent in (70..80).rev() {

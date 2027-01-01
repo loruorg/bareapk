@@ -19,11 +19,8 @@ use crate::session::{Session, session};
 
 /// The service in the list of the phone. All others come from it.
 pub(super) const NAME: &str = "bluetooth_manager";
-static ADAPTER: Entry = Entry {
-    name: "bluetooth_adapter",
-    interface: "android/bluetooth/IBluetooth",
-    make: Some(adapter),
-};
+static ADAPTER: Entry =
+    Entry { name: "bluetooth_adapter", interface: "android/bluetooth/IBluetooth", make: Some(adapter) };
 /// `BluetoothProfile.HEADSET` and the others that an app can ask for, each with the interface behind it.
 static PROFILES: [(i32, Entry); 7] = [
     (1, of_profile("bluetooth_headset", "android/bluetooth/IBluetoothHeadset")),
@@ -210,7 +207,11 @@ fn name_of(env: &Env, own: &Own, device: Ref, to: Ref) -> Result<(), Thrown> {
 }
 
 fn tell_search(env: &Env, word: &str) -> Result<(), Thrown> {
-    broadcasts(env).send_system(env, &format!("android.bluetooth.adapter.action.DISCOVERY_{word}"), |_| Ok(()))
+    broadcasts(env).send_system(
+        env,
+        &format!("android.bluetooth.adapter.action.DISCOVERY_{word}"),
+        |_| Ok(()),
+    )
 }
 
 fn start_search(env: &Env, own: &Own) -> Result<bool, Thrown> {
@@ -273,7 +274,9 @@ fn adapter(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     ] {
         service = service.method(name, quiet::of_app);
     }
-    for name in ["cancelBondProcess", "getBatteryLevel", "getConnectionState", "getRemoteUuids", "registerCallback"] {
+    for name in
+        ["cancelBondProcess", "getBatteryLevel", "getConnectionState", "getRemoteUuids", "registerCallback"]
+    {
         service = service.method(name, quiet::of_object);
     }
     for name in ["getActiveDevices", "getProfileConnectionState"] {
@@ -298,8 +301,12 @@ fn adapter(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let is_paired = known(env, s, device)?.is_some();
             answer_int(env, to, if is_paired { PAIRED } else { NOT_PAIRED })
         })
-        .method("getRemoteName", |s: &Own, env: &Env, device: Ref, _app: Ref, to: Ref| name_of(env, s, device, to))
-        .method("getRemoteAlias", |s: &Own, env: &Env, device: Ref, _app: Ref, to: Ref| name_of(env, s, device, to))
+        .method("getRemoteName", |s: &Own, env: &Env, device: Ref, _app: Ref, to: Ref| {
+            name_of(env, s, device, to)
+        })
+        .method("getRemoteAlias", |s: &Own, env: &Env, device: Ref, _app: Ref, to: Ref| {
+            name_of(env, s, device, to)
+        })
         .method("getRemoteClass", |s: &Own, env: &Env, device: Ref, _app: Ref, to: Ref| {
             about(env, s, (device, to), "getRemoteClass", |paired| class_of(kind_of(paired)))
         })
@@ -344,14 +351,16 @@ fn profile(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 }
 
 fn connect_profile(env: &Env, own: &Own, number: i32, connection: Ref) -> bool {
-    let Some((_, entry)) = PROFILES.iter().find(|(own, _)| *own == number).filter(|_| state(own) == ON) else {
+    let Some((_, entry)) = PROFILES.iter().find(|(own, _)| *own == number).filter(|_| state(own) == ON)
+    else {
         return false;
     };
     let connection = Arc::new(env.global(connection));
     // A phone tells it after the method has returned.
     alarm::after(env, 0, move |env| {
         let service = super::of(env, entry)?;
-        let (package, class) = (env.new_string("com.android.bluetooth")?, env.new_string(&entry.name.replace('_', "."))?);
+        let (package, class) =
+            (env.new_string("com.android.bluetooth")?, env.new_string(&entry.name.replace('_', "."))?);
         let name = env.new_object(
             "android/content/ComponentName",
             "(Ljava/lang/String;Ljava/lang/String;)V",
@@ -375,7 +384,9 @@ pub(crate) fn is_on(session: &Session) -> bool {
 
 /// Switches it, and tells everybody in a moment. It gives false when the phone refuses.
 pub(crate) fn set(env: &Env, session: &Session, is_on: bool) -> bool {
-    let Ok(change) = session.device.change_phone(&json!({ "bluetooth": { "is_on": is_on } })) else { return false };
+    let Ok(change) = session.device.change_phone(&json!({ "bluetooth": { "is_on": is_on } })) else {
+        return false;
+    };
     alarm::after(env, 0, move |env| {
         crate::phone::heard(env, &change)?;
         crate::phone::announce(env, &change)
@@ -410,9 +421,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getBluetoothGatt", |s: &Own, env: &Env| {
             if state(s) == ON { super::of(env, &low_energy::GATT) } else { Ok(Ref::NULL) }
         })
-        .method("bindBluetoothProfileService", |s: &Own, env: &Env, number: i32, _name: Ref, connection: Ref| {
-            connect_profile(env, s, number, connection)
-        })
+        .method(
+            "bindBluetoothProfileService",
+            |s: &Own, env: &Env, number: i32, _name: Ref, connection: Ref| {
+                connect_profile(env, s, number, connection)
+            },
+        )
         .method("unbindBluetoothProfileService", |_: &Own, _: &Env| {})
         .method("isBleScanAlwaysAvailable", |_: &Own, _: &Env| false)
         .method("isBleAppPresent", |_: &Own, _: &Env| false)

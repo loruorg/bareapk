@@ -402,7 +402,10 @@ fn battery_files(os: &Os, path: &str) -> Option<Result<Item>> {
 }
 
 pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("sysfs", Some(|os, path| processor_files(os, path).or_else(|| battery_files(os, path))));
+    let fs = SyntheticFs::new(
+        "sysfs",
+        Some(|os, path| processor_files(os, path).or_else(|| battery_files(os, path))),
+    );
     let range = |os: &Os| format!("0-{}\n", os.cpu_count() - 1);
     for name in ["possible", "present", "online"] {
         fs.put(&format!("devices/system/cpu/{name}"), Item::text(range));

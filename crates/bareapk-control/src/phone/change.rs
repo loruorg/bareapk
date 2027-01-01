@@ -83,7 +83,11 @@ mod tests {
 
     #[test]
     fn a_change_knows_what_is_inside() {
-        let change = Change { before: Phone::default(), phone: Phone::default(), paths: vec!["network.wifi.ssid".into(), "sensors".into()] };
+        let change = Change {
+            before: Phone::default(),
+            phone: Phone::default(),
+            paths: vec!["network.wifi.ssid".into(), "sensors".into()],
+        };
         for path in ["network", "network.wifi", "network.wifi.ssid", "sensors"] {
             assert!(change.has(path), "{path}");
         }

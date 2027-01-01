@@ -12,7 +12,7 @@ use super::Part;
 use crate::device::Device;
 use crate::services::activity::broadcasts::{self, broadcasts, put_int};
 use crate::services::{network, telephony, wifi};
-use crate::session::{Session, session};
+use crate::session::Session;
 
 pub(super) const NETWORK: Part = Part {
     works: &["network"],
