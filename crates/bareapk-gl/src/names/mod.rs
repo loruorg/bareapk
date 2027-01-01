@@ -312,6 +312,7 @@ impl Names {
     }
 
     /// The same by its word. It is one of the table.
+    #[cfg(any(test, feature = "draw"))]
     pub(crate) fn limit_of(&self, word: u32) -> i64 {
         table::find(word).map_or(0, |limit| self.limit(limit))
     }
