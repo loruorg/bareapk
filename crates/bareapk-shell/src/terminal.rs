@@ -2,7 +2,16 @@
 
 use crate::Size;
 use crate::io::{Input, Output, Stop};
-use crate::run::Env;
+use crate::run::{Env, INTERRUPTED};
+use crate::tty::Tty;
+
+/// Where the person is.
+pub(crate) enum Screen {
+    /// At another computer, whose terminal passes on each key and shows each byte as it is.
+    Far(Size),
+    /// In a terminal of the device.
+    Own(Tty),
+}
 
 /// Puts a return before each new line, as a terminal in raw mode needs.
 struct Raw(Output);
@@ -27,6 +36,7 @@ impl std::io::Write for Raw {
 
 struct Editor {
     input: Input,
+    screen: Screen,
     output: Output,
     line: Vec<char>,
     /// Place of the cursor in the line.
@@ -48,6 +58,9 @@ enum Typed {
 
 impl Editor {
     fn byte(&self) -> Option<u8> {
+        if let Screen::Own(tty) = &self.screen {
+            return tty.byte();
+        }
         let mut byte = [0];
         matches!(self.input.read(&mut byte), Ok(1)).then_some(byte[0])
     }
@@ -95,6 +108,17 @@ impl Editor {
     }
 
     fn read(&mut self) -> Result<Typed, Stop> {
+        if let Screen::Own(tty) = &self.screen {
+            tty.edit();
+        }
+        let typed = self.read_line();
+        if let Screen::Own(tty) = &self.screen {
+            tty.leave();
+        }
+        typed
+    }
+
+    fn read_line(&mut self) -> Result<Typed, Stop> {
         (self.line, self.at, self.shown) = (Vec::new(), 0, self.known.len());
         self.show()?;
         loop {
@@ -156,27 +180,56 @@ fn prompt(env: &Env) -> String {
     format!("{failed}{device}:{} {sign} ", env.folder)
 }
 
-pub(crate) fn interact(env: &mut Env, size: Size) -> i32 {
+/// What `ENV` names is run first, as `mksh` does it. Apps with a terminal prepare their shell with that.
+fn prepare(env: &mut Env) -> Result<(), Stop> {
+    let Some(file) = env.get("ENV").filter(|file| !file.is_empty()) else { return Ok(()) };
+    let Ok(Ok(text)) = env.open(&file).map(|input| input.all()) else { return Ok(()) };
+    env.status = env.run_text(&String::from_utf8_lossy(&text))?;
+    Ok(())
+}
+
+fn measure(env: &mut Env, screen: &Screen) {
+    let size = match screen {
+        Screen::Far(size) => *size,
+        Screen::Own(tty) => tty.size(),
+    };
     env.export("COLUMNS", &size.columns.to_string());
     env.export("LINES", &size.rows.to_string());
-    let raw = env.io.output.clone();
-    env.io.output = Output::new(Box::new(Raw(raw.clone())));
-    env.io.error = Output::new(Box::new(Raw(env.io.error.clone())));
+}
+
+pub(crate) fn interact(env: &mut Env, screen: Screen) -> i32 {
+    measure(env, &screen);
+    let output = env.io.output.clone();
+    if matches!(screen, Screen::Far(_)) {
+        // A terminal of the device does this itself.
+        env.io.output = Output::new(Box::new(Raw(output.clone())));
+        env.io.error = Output::new(Box::new(Raw(env.io.error.clone())));
+    }
     let mut editor = Editor {
         input: env.io.input.clone(),
-        output: raw,
+        screen,
+        output,
         line: Vec::new(),
         at: 0,
         prompt: String::new(),
         known: Vec::new(),
         shown: 0,
     };
+    if matches!(editor.screen, Screen::Own(_))
+        && let Err(stop) = prepare(env)
+    {
+        return crate::start::code(Err(stop));
+    }
+    let shell = env.stopped.clone();
     loop {
         editor.prompt = prompt(env);
-        let mut text = match editor.read() {
+        let typed = editor.read();
+        // The screen can have another size since the last line.
+        measure(env, &editor.screen);
+        let mut text = match typed {
             Ok(Typed::Line(line)) => line,
             Ok(Typed::Dropped) => {
-                env.status = 130;
+                env.status = INTERRUPTED;
                 continue;
             }
             Ok(Typed::Over) | Err(_) => return env.status,
@@ -194,9 +247,22 @@ pub(crate) fn interact(env: &mut Env, size: Size) -> i32 {
             continue;
         }
         editor.known.push(text.clone());
+        env.stopped = shell.begin_line();
         match env.run_text(&text) {
-            Ok(code) => env.status = code,
+            // Control and C. A command that waited for its input has ended as if there was no more of it.
+            Ok(_) | Err(Stop::Closed) if env.stopped.is_stopped() && !shell.is_stopped() => {
+                env.status = INTERRUPTED;
+            }
+            Ok(code) => {
+                env.status = code;
+                if let Screen::Own(tty) = &mut editor.screen
+                    && code == 0
+                {
+                    tty.keep();
+                }
+            }
             Err(Stop::Exit(code)) => return code,
+            // Nobody reads any more.
             Err(Stop::Closed) => return 141,
             Err(_) => env.status = 0,
         }

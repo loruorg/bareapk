@@ -229,6 +229,8 @@ pub struct Executable {
     pub files: [Fd; 3],
     /// Its user. `None` is that of the app.
     pub user: Option<Actor>,
+    /// The process of the shell, whose terminal it uses. `None` when the shell is no process of the device.
+    pub joins: Option<i32>,
 }
 
 /// A line of the log.

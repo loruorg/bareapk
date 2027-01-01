@@ -1,0 +1,17 @@
+name ok
+screen: shell tty 1 leads 1 front 1 own 1<return><line>
+screen: abx<back> <back>c<return><line>line of 4<return><line>
+screen: signal 28, 100 x 24<return><line>
+screen: waiting<return><line>
+screen: ^Ccommand ended by signal 2<return><line>
+settings 0
+lines 1, speed 1
+raw 0
+screen: line of 1<line>
+screen: line of 2<line>
+screen: line of 2<line>over<line>
+shell ended with 7
+nobody writes: -1 I/O error
+screen: ready<return><line>
+without a screen: signal 1
+no terminal here: No such device or address

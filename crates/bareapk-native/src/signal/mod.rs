@@ -29,6 +29,8 @@ pub const SIGPIPE: i32 = 13;
 pub const SIGCHLD: i32 = 17;
 pub const SIGCONT: i32 = 18;
 pub const SIGSTOP: i32 = 19;
+/// The last of those that stop a process.
+const SIGTTOU: i32 = 22;
 pub const SIGURG: i32 = 23;
 pub const SIGWINCH: i32 = 28;
 const SIGSYS: i32 = 31;
@@ -168,7 +170,9 @@ pub fn take(thread: &Thread, mask: u64) -> Option<Info> {
 }
 
 pub(crate) fn ignored_by_default(signal: i32) -> bool {
-    matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
+    // A process cannot be stopped here. One that goes on is better than one that ends, for example after Control and Z.
+    const STOPS: std::ops::RangeInclusive<i32> = SIGSTOP..=SIGTTOU;
+    matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) || STOPS.contains(&signal)
 }
 
 /// The handler of a signal that is waiting and would run it or end the process.

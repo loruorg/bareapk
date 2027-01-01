@@ -31,6 +31,7 @@ mod fence;
 mod file;
 pub mod fs;
 mod futex;
+mod groups;
 mod inotify;
 mod locks;
 mod mem;
@@ -50,6 +51,7 @@ mod shm;
 mod stream;
 mod sysinfo;
 mod thing;
+mod tty;
 mod usage;
 pub mod user;
 mod wait;
@@ -159,6 +161,11 @@ impl Os {
         if let Some(binder) = self.binder.get() {
             binder.end();
         }
+    }
+
+    /// Ends the call in which each thread waits with `EINTR`, or its next one.
+    pub fn interrupt_threads(&self) {
+        self.tasks.list().iter().for_each(|task| task.interrupt());
     }
 
     /// True after [`Os::stop_threads`].

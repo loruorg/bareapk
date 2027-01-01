@@ -12,6 +12,8 @@ use crate::io::{Capture, Done, Input, Io, Lent, Output, Stop, pipe};
 use crate::parse::{Item, Node, Redirect, Target, parse};
 use crate::{Device, Executable, Stopper, User};
 
+/// Exit code of what Control and C has ended.
+pub(crate) const INTERRUPTED: i32 = 130;
 /// The folders with programs.
 pub(crate) const PATH: &str =
     "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/vendor/bin";
@@ -48,6 +50,8 @@ pub(crate) struct Env {
     pub options: Options,
     pub io: Io,
     pub stopped: Stopper,
+    /// The process that the shell is.
+    pub process: Option<i32>,
     depth: usize,
     /// Commands that run beside the others. Copies of the environment do not wait for them.
     jobs: Jobs,
@@ -116,6 +120,7 @@ impl Env {
             options: Options::default(),
             io,
             stopped,
+            process: None,
             depth: 0,
             jobs: Jobs::default(),
             device,
@@ -771,8 +776,12 @@ impl Env {
                 folder: self.folder.clone(),
                 files: lent.each_ref().map(|file| file.fd()),
                 user: self.user.actor(),
+                joins: self.process,
             };
             let done = self.device.execute(program, &self.stopped);
+            if done.is_ok_and(|code| code != INTERRUPTED) {
+                self.stopped.go_on();
+            }
             // What the program has written is on its way until its files are closed.
             lent.into_iter().for_each(Lent::close);
             done

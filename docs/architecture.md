@@ -673,6 +673,14 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   (`fork.rs`). So `fork` with `execve` works, and a child of the app that goes on for more than 10 seconds without a program
   is ended. The log names it. `vfork` works in this way for all, and so does `fork` of a program with more than 256 MB of
   memory that it can change.
+- Each process belongs to a group and a session (`bareapk-os/src/groups.rs`). The processes of an app are in the group of their
+  parent, as on a phone, and a signal can go to a whole group.
+- An app that shows a terminal opens `/dev/ptmx` and gets the side of the screen. The shell in it has `/dev/pts/N`
+  (`bareapk-os/src/tty`). The work on lines is code without the kernel (`line.rs`). Control and C goes to the group in front of the
+  terminal, a new size too, and when the screen goes, the first process of the session hears it.
+- In a terminal of the device, the shell sets the keys to come one by one while a person changes a line, and gives the terminal
+  back for each command. A command of the host has no group of its own: Control and C reaches the shell, and the shell ends that line.
+  Nothing stops a process, so Control and Z has no effect.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
