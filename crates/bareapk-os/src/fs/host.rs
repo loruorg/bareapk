@@ -616,6 +616,11 @@ impl HostFile {
         }
     }
 
+    /// The file of the host, when a change of it goes to the disk.
+    pub(crate) fn on_disk(&self) -> Option<&Arc<File>> {
+        self.home.as_ref().map(|_| &self.file)
+    }
+
     /// Writes the contents to the disk, and gives the wait for the journal as work for another thread. It keeps
     /// the file open when the app closes it. None when the system has no such parts.
     pub(crate) fn sync_apart(&self) -> Result<Option<impl FnOnce() -> Result<()> + Send + 'static>> {

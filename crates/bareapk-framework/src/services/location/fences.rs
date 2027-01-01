@@ -29,12 +29,7 @@ impl Locations {
     pub(super) fn add_fence(&self, env: &Env, fence: Ref, intent: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
         let number = |name: &str| env.call::<f64>(fence, name, "()D", ());
-        let center = Position {
-            latitude: number("getLatitude")?,
-            longitude: number("getLongitude")?,
-            altitude: 0.0,
-            accuracy: 0.0,
-        };
+        let center = Position::new(number("getLatitude")?, number("getLongitude")?, 0.0, 0.0);
         let radius: f32 = env.call(fence, "getRadius", "()F", ())?;
         let ends: i64 = env.field(fence, "mExpirationRealtimeMs")?;
         let intent = Arc::new(env.global(intent));

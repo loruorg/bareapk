@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{
-    Actor, Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind,
-    SockAddr, UnixAddr, act_as, net::name_of,
+    Actor, Connection, Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy,
+    ProxyKind, SockAddr, UnixAddr, act_as, net::name_of,
 };
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -794,4 +794,31 @@ fn interfaces_answer_requests() {
     assert_eq!(&r[16..24], &[2, 0, 0, 0, 127, 0, 0, 1]);
     r[..4].copy_from_slice(b"none");
     assert_eq!(s.ioctl(udp, 0x8913, 0, &mut r), Err(Errno::ENODEV));
+}
+
+/// A program sees the connection of its phone, and not that of the computer.
+#[test]
+fn a_session_shows_the_connection_of_its_phone() {
+    let s = session();
+    let own: IpAddr = "100.72.13.5".parse().unwrap();
+    let name = Some("rmnet_data0".to_owned());
+    s.show_connection(Connection { name, addresses: Some(vec![(own, 30)]), has_tunnel: true });
+    let names: Vec<String> = s.interfaces().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["lo", "rmnet_data0", "tun0"]);
+    let u = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    s.connect(u, &inet("192.0.2.1:9")).unwrap();
+    let SockAddr::Inet(from) = s.getsockname(u).unwrap() else { panic!() };
+    assert_eq!(from.ip(), own);
+    // A server at this address, and a program that goes to it.
+    let server = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(server, &inet("100.72.13.5:0")).unwrap();
+    s.listen(server, 1).unwrap();
+    let at = s.getsockname(server).unwrap();
+    let client = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.connect(client, &at).unwrap();
+    assert_eq!(s.getpeername(client), Ok(at));
+    let other = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    assert_eq!(s.bind(other, &inet("100.72.13.6:0")), Err(Errno::EADDRNOTAVAIL));
+    s.show_connection(Connection::default());
+    assert!(s.interfaces().iter().all(|i| i.name != "rmnet_data0"));
 }

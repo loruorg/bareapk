@@ -3,6 +3,7 @@
 //! The JSON schema comes from these types, and [`Phone::read`] checks values against it. So each name, each limit and each text is in
 //! one place.
 
+mod addresses;
 mod battery;
 mod change;
 mod check;
@@ -17,6 +18,7 @@ mod screen;
 mod senses;
 mod software;
 
+pub use addresses::read_address;
 pub use change::Change;
 pub use fits::{PROPERTIES, SETTINGS};
 pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
@@ -24,7 +26,10 @@ pub use graphics::{Graphics, Vulkan};
 pub use hardware::{Abi, Core, Memory, Processor};
 pub use identity::{Build, Identity, Properties};
 pub use media::{Audio, Codec, Volumes};
-pub use network::{Bluetooth, Cell, Mobile, MobileType, NearbyWifi, Network, NetworkKind, Paired, PairedKind, Sim, SimState, Wifi, WifiSecurity, WifiStandard};
+pub use network::{
+    Bluetooth, Cell, Mobile, MobileType, NearbyWifi, Network, NetworkKind, Paired, PairedKind, Sim, SimState,
+    Wifi, WifiSecurity, WifiStandard,
+};
 pub use place::{Place, Provider, Repeat, Route, RoutePoint};
 pub use screen::{Cutout, Hdr, Screen};
 pub use senses::{Camera, CameraLevel, Facing, Sensor};
@@ -192,7 +197,9 @@ impl Phone {
         let phone = self.with(json)?;
         let paths = change::paths(&self.to_json()?, &phone.to_json()?);
         if let Some(path) = paths.iter().find(|path| !LIVE.iter().any(|live| change::is_in(path, live))) {
-            let text = format!("{ROOT}.{path} cannot change while the app is open. Start the app again with the new value.");
+            let text = format!(
+                "{ROOT}.{path} cannot change while the app is open. Start the app again with the new value."
+            );
             return Err(Failure::new(FailureKind::NeedsRestart, text));
         }
         Ok(Change { phone, paths })
@@ -242,7 +249,10 @@ mod tests {
         assert_eq!(phone.to_json().unwrap(), example());
         assert_eq!((phone.battery.percent, phone.network.kind), (Some(76), Some(NetworkKind::Wifi)));
         assert_eq!(phone.features["example.feature"], Feature::Version(3));
-        assert_eq!(Phone::read(&json!({ "battery": { "percent": null }, "sim": {} })).unwrap(), Phone::default());
+        assert_eq!(
+            Phone::read(&json!({ "battery": { "percent": null }, "sim": {} })).unwrap(),
+            Phone::default()
+        );
         assert_eq!(Phone::default().to_json().unwrap(), json!({}));
     }
 
@@ -252,14 +262,30 @@ mod tests {
             ("battery.percent", json!(140), "device.battery.percent is 140. It must be 0 to 100."),
             ("battery.percent", json!(7.5), "device.battery.percent is 7.5. It must be a whole number."),
             ("battery.capacity_mah", json!(0), "device.battery.capacity_mah is 0. It must be 1 or more."),
-            ("battery.plugged", json!("car"), "device.battery.plugged is \"car\". It must be none, ac, usb or wireless."),
+            (
+                "battery.plugged",
+                json!("car"),
+                "device.battery.plugged is \"car\". It must be none, ac, usb or wireless.",
+            ),
             ("battery", json!(5), "device.battery is 5. It must be an object."),
-            ("features", json!({ "a": "b" }), "device.features[\"a\"] is \"b\". It must be true or false or a whole number."),
+            (
+                "features",
+                json!({ "a": "b" }),
+                "device.features[\"a\"] is \"b\". It must be true or false or a whole number.",
+            ),
             ("processor.abis", json!([]), "device.processor.abis has 0 entries. It must have 1 or more."),
             ("network.dns", json!([null]), "device.network.dns[0] is null. Leave the entry out."),
             ("sensors", json!([{ "type": "x" }]), "device.sensors[0].name is missing."),
-            ("screen.cutout.up", json!(1), "device.screen.cutout.up is not known. device.screen.cutout has bottom, left, right and top."),
-            ("files", json!([{ "path": "/a" }]), "device.files[0] must have one of text, file or is_missing, and only one."),
+            (
+                "screen.cutout.up",
+                json!(1),
+                "device.screen.cutout.up is not known. device.screen.cutout has bottom, left, right and top.",
+            ),
+            (
+                "files",
+                json!([{ "path": "/a" }]),
+                "device.files[0] must have one of text, file or is_missing, and only one.",
+            ),
             (
                 "sim.country",
                 json!("DE"),
@@ -286,9 +312,16 @@ mod tests {
         ] {
             let failure = old.change(&json).unwrap_err();
             assert_eq!(failure.kind, FailureKind::NeedsRestart);
-            assert!(failure.message.starts_with(&format!("device.{path} cannot change")), "{}", failure.message);
+            assert!(
+                failure.message.starts_with(&format!("device.{path} cannot change")),
+                "{}",
+                failure.message
+            );
         }
-        assert_eq!(old.change(&json!({ "battery": { "percent": 101 } })).unwrap_err().kind, FailureKind::InvalidRequest);
+        assert_eq!(
+            old.change(&json!({ "battery": { "percent": 101 } })).unwrap_err().kind,
+            FailureKind::InvalidRequest
+        );
     }
 
     #[test]
@@ -302,6 +335,9 @@ mod tests {
         for name in ["\"null\"", "\"format\"", "\"default\"", "$ref", "anyOf"] {
             assert!(!text.contains(name), "{name}");
         }
-        assert_eq!(schema["properties"]["battery"]["properties"]["percent"], json!({ "type": "integer", "minimum": 0, "maximum": 100 }));
+        assert_eq!(
+            schema["properties"]["battery"]["properties"]["percent"],
+            json!({ "type": "integer", "minimum": 0, "maximum": 100 })
+        );
     }
 }

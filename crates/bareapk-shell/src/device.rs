@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use bareapk_control::phone::Battery;
 use bareapk_control::{Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
@@ -352,8 +353,8 @@ pub trait Device: Send + Sync {
     /// Makes the screen listen to activities, or not.
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure>;
 
-    /// Charge in percent, and if the battery is being charged.
-    fn battery(&self) -> (u8, bool);
+    /// The battery. A value that the phone does not know is absent.
+    fn battery(&self) -> Battery;
 
     /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
     fn content(&self, question: Content) -> Result<Vec<Row>, String>;

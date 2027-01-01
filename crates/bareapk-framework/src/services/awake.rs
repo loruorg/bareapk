@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 
 use super::activity::sleep;
 use super::{Context, needs};
+use crate::phone::battery;
 
 /// A lock that an app holds, and who hears that the system has taken it.
 struct Lock {
@@ -88,7 +89,7 @@ pub(super) fn battery_stats(env: &Env, context: &Context) -> Result<Ref, Thrown>
     let session = context.session.clone();
     context
         .service(())
-        .method("isCharging", move |_: &(), _: &Env| session.device.state().charging)
+        .method("isCharging", move |_: &(), _: &Env| battery::is_plugged(&session.device))
         .method("takeUidSnapshot", |_: &(), env: &Env, uid: i32| health(env, uid))
         .method("takeUidSnapshots", |_: &(), env: &Env, uids: Ref| {
             let uids = env.read_array::<i32>(uids)?;

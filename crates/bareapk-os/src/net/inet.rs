@@ -335,6 +335,7 @@ impl InetSocket {
                 let mut o = self.outside.lock();
                 o.link = Link::Host(host);
                 o.remote = Some(to);
+                o.own = os.shown_address(to.is_ipv4());
                 drop(o);
                 os.net.outsides.add(&self.outside, &self.end.queue);
             }

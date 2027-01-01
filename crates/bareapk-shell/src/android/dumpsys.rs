@@ -1,5 +1,6 @@
 //! `dumpsys`: the state of services as text, in the form that tools look for.
 
+use bareapk_control::phone::{Battery, BatteryHealth, BatteryStatus, Plugged};
 use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
 use super::ask;
@@ -110,21 +111,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             _ => activities(env) + &services(env, &[]),
         },
         "battery" if !words.is_empty() => return super::settings::battery(env, rest),
-        "battery" => {
-            let (percent, charging) = battery_state(env);
-            // `BATTERY_STATUS_CHARGING`, `FULL` and `DISCHARGING`.
-            let status = match (charging, percent) {
-                (true, 100..) => 5,
-                (true, _) => 2,
-                _ => 3,
-            };
-            format!(
-                "Current Battery Service state:\n  AC powered: {charging}\n  USB powered: false\n  Wireless powered: false\n  \
-                 Dock powered: false\n  Max charging current: 0\n  Max charging voltage: 0\n  Charge counter: 10000\n  \
-                 status: {status}\n  health: 2\n  present: true\n  level: {percent}\n  scale: 100\n  voltage: 5000\n  \
-                 temperature: 250\n  technology: Li-ion\n"
-            )
-        }
+        "battery" => battery(&env.device.battery()),
         "window" => window(env, &words),
         "display" => display(env),
         "input" => input(env),
@@ -247,8 +234,39 @@ fn services(env: &Env, names: &[&str]) -> String {
     out
 }
 
-pub(super) fn battery_state(env: &Env) -> (u8, bool) {
-    env.device.battery()
+fn battery(battery: &Battery) -> String {
+    let plugged = battery.plugged.unwrap_or(Plugged::None);
+    let is = |kind| plugged == kind;
+    // `BatteryManager.BATTERY_STATUS_*` and `BATTERY_HEALTH_*`.
+    let status = match battery.status {
+        None => 1,
+        Some(BatteryStatus::Charging) => 2,
+        Some(BatteryStatus::Discharging) => 3,
+        Some(BatteryStatus::NotCharging) => 4,
+        Some(BatteryStatus::Full) => 5,
+    };
+    let health = match battery.health {
+        None => 1,
+        Some(BatteryHealth::Good) => 2,
+        Some(BatteryHealth::Overheat) => 3,
+        Some(BatteryHealth::Dead) => 4,
+        Some(BatteryHealth::OverVoltage) => 5,
+        Some(BatteryHealth::Cold) => 7,
+    };
+    let percent = battery.percent.unwrap_or_default();
+    let charge = battery.capacity_mah.unwrap_or_default() * 10 * u64::from(percent);
+    format!(
+        "Current Battery Service state:\n  AC powered: {}\n  USB powered: {}\n  Wireless powered: {}\n  \
+         Dock powered: false\n  Max charging current: 0\n  Max charging voltage: 0\n  Charge counter: {charge}\n  \
+         status: {status}\n  health: {health}\n  present: true\n  level: {percent}\n  scale: 100\n  voltage: {}\n  \
+         temperature: {}\n  technology: {}\n",
+        is(Plugged::Ac),
+        is(Plugged::Usb),
+        is(Plugged::Wireless),
+        battery.voltage_mv.unwrap_or_default(),
+        (battery.temperature.unwrap_or_default() * 10.0).round(),
+        battery.technology.as_deref().unwrap_or_default(),
+    )
 }
 
 fn window(env: &Env, words: &[&str]) -> String {

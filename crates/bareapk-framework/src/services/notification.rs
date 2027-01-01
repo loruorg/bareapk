@@ -465,6 +465,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let list = java::list(env, env.elements::<Ref>(all)?.iter(), Ok)?;
             java::slice(env, list)
         })
+        .method("isPackagePaused", |_: &M, _: &Env| false)
         .method("areNotificationsEnabled", |m: &M, _: &Env| is_allowed(&m.session))
         .method("areNotificationsEnabledForPackage", |m: &M, _: &Env| is_allowed(&m.session))
         .method(

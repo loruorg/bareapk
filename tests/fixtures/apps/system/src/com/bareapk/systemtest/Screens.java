@@ -68,6 +68,7 @@ public class Screens extends Activity {
         try {
             log("packages " + Device.packages(this));
             log("permissions " + Device.permissions(this));
+            log("cameras " + Device.cameras());
             log("browser " + Device.links(this));
             log("refusals " + Device.refusals(this));
             log("sounds " + Device.sounds(this));

@@ -10,23 +10,29 @@ use super::awake::Locks;
 use super::enabled::Enabled;
 use super::idle::is_idle;
 use crate::kept;
+use crate::phone::battery;
 use crate::session::Session;
 
 fn is_on(_: &Locks, env: &Env) -> bool {
     !sleep::is_asleep(env.vm())
 }
 
-/// Power saving is off, and the screen stays on until somebody turns it off.
+/// The screen stays on until somebody turns it off.
 pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let saver = |_: &Locks, env: &Env| {
+    let (session, own) = (context.session.clone(), context.session.clone());
+    let saver = move |_: &Locks, env: &Env| {
         let builder = env.new_object("android/os/PowerSaveState$Builder", "()V", ())?;
+        let is_on = battery::is_power_save(&session.device);
+        for name in ["setBatterySaverEnabled", "setGlobalBatterySaverEnabled"] {
+            env.call::<Ref>(builder, name, "(Z)Landroid/os/PowerSaveState$Builder;", (is_on,))?;
+        }
         env.call::<Ref>(builder, "build", "()Landroid/os/PowerSaveState;", ())
     };
     context
         .service(Locks::default())
         .method("isInteractive", is_on)
         .method("isDisplayInteractive", is_on)
-        .method("isPowerSaveMode", |_: &Locks, _: &Env| false)
+        .method("isPowerSaveMode", move |_: &Locks, _: &Env| battery::is_power_save(&own.device))
         // `PowerManager.POWER_SAVE_MODE_TRIGGER_PERCENTAGE`.
         .method("getPowerSaveModeTrigger", |_: &Locks, _: &Env| 0)
         .method("getBatteryDischargePrediction", |_: &Locks, _: &Env| Ref::NULL)
@@ -82,26 +88,11 @@ pub(super) fn thermal(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .build(env)
 }
 
-/// `BatteryManager.BATTERY_PROPERTY_*`: capacity in percent and the state. The others are for makers of phones.
-const CAPACITY: i32 = 4;
-const STATUS: i32 = 6;
-/// `BatteryManager.BATTERY_STATUS_*`.
-const CHARGING: i64 = 2;
-const DISCHARGING: i64 = 3;
-const FULL: i64 = 5;
-
 pub(super) fn battery(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type S = Arc<Session>;
     let property = |s: &S, env: &Env, id: i32, out: Ref| -> Result<i32, Thrown> {
-        let state = s.device.state();
-        let value = match (id, state.charging) {
-            (CAPACITY, _) => state.battery_percent.into(),
-            (STATUS, true) if state.battery_percent == 100 => FULL,
-            (STATUS, true) => CHARGING,
-            (STATUS, false) => DISCHARGING,
-            // The caller gives its app the value for "not supported".
-            _ => return Ok(-1),
-        };
+        // The caller gives its app the value for "not supported".
+        let Some(value) = battery::property(&s.device, id) else { return Ok(-1) };
         env.call::<()>(out, "setLong", "(J)V", (value,))?;
         Ok(0)
     };
