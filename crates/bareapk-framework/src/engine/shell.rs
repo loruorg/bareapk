@@ -8,8 +8,8 @@ use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Logged, Row, ServiceState,
-    Shell, Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged, Row,
+    ServiceState, Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -287,6 +287,16 @@ impl Runtime {
     }
 }
 
+/// The exit code of a program that somebody can stop.
+fn wait_for(os: &Arc<Os>, pid: i32, stopper: &Stopper) -> i32 {
+    let kernel = os.clone();
+    let _hooked = stopper.then(move || {
+        // It can have ended a moment ago.
+        let _ = kernel.signal_child(pid, SIGKILL);
+    });
+    programs::wait(os, pid)
+}
+
 impl Device for Runtime {
     fn tasks(&self) -> Tasks {
         self.vm.extension::<Tasks>().as_ref().clone()
@@ -435,13 +445,11 @@ impl Device for Runtime {
     }
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
-        let pid = crate::code::programs::start(&self.vm, program)?;
-        let os = self.vm.os().clone();
-        let _hooked = stopper.then(move || {
-            // It can have ended a moment ago.
-            let _ = os.signal_child(pid, SIGKILL);
-        });
-        Ok(programs::wait(self.vm.os(), pid))
+        Ok(wait_for(self.vm.os(), crate::code::programs::start(&self.vm, program)?, stopper))
+    }
+
+    fn run_java(&self, program: JavaProgram, stopper: &Stopper) -> Result<i32, String> {
+        Ok(wait_for(self.vm.os(), self.session.processes.run(program)?, stopper))
     }
 
     fn log_stacks(&self) {

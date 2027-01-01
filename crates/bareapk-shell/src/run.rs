@@ -757,13 +757,26 @@ impl Env {
 
     /// Runs a program with machine code, which gets the streams of the command as files.
     fn machine(&mut self, path: String, name: &str, arguments: &[String]) -> Done {
+        let done = self.with_files(path, name, arguments, |env, program| env.device.execute(program, &env.stopped));
+        self.check()?;
+        done.flatten().or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
+    }
+
+    /// Lets `run` start a program that gets the streams of the command as files, and waits until all that it has written is there.
+    pub(crate) fn with_files<R>(
+        &self,
+        path: String,
+        name: &str,
+        arguments: &[String],
+        run: impl FnOnce(&Env, Executable) -> R,
+    ) -> Result<R, Errno> {
         let os = self.os().clone();
         let lent = self
             .io
             .input
             .lend(&os)
             .and_then(|input| Ok([input, self.io.output.lend(&os)?, self.io.error.lend(&os)?]));
-        let done = lent.and_then(|lent| {
+        lent.map(|lent| {
             let program = Executable {
                 path,
                 arguments: std::iter::once(name.to_owned()).chain(arguments.iter().cloned()).collect(),
@@ -772,13 +785,11 @@ impl Env {
                 files: lent.each_ref().map(|file| file.fd()),
                 user: self.user.actor(),
             };
-            let done = self.device.execute(program, &self.stopped);
+            let done = run(self, program);
             // What the program has written is on its way until its files are closed.
             lent.into_iter().for_each(Lent::close);
             done
-        });
-        self.check()?;
-        done.or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
+        })
     }
 
     /// Runs a program with its own name and arguments, as a new shell.

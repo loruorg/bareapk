@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, SessionOptions};
 use bareapk_os::Os;
+use bareapk_shell::{JavaProgram, User};
 use bareapk_vm::{Env, Vm};
 use parking_lot::{Mutex, RwLock};
 
@@ -195,7 +196,6 @@ impl Session {
             first: self.first.clone(),
             shared: self.shared.clone(),
             process: process.name().to_owned(),
-            other: Some(process),
             waiting: Mutex::default(),
             open: Mutex::default(),
             returns: AtomicBool::new(false),
@@ -203,10 +203,11 @@ impl Session {
             tests: RwLock::default(),
             log: self.log.of(os.getpid()),
             user: self.user,
-            is_isolated: os.getuid() != self.user,
+            is_isolated: process.program().is_none() && os.getuid() != self.user,
             // An isolated one has no right to the files of the app.
             databases: if os.getuid() == self.user { self.databases.clone() } else { os.clone() },
             os,
+            other: Some(process),
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),
             drawing: Drawing::default(),
@@ -223,14 +224,21 @@ impl Session {
         self.other.as_ref()
     }
 
+    /// What this process runs in place of the app.
+    pub fn program(&self) -> Option<&JavaProgram> {
+        self.other.as_ref().and_then(|own| own.program())
+    }
+
     /// If this process is there for an isolated service and nothing else.
     pub fn is_isolated(&self) -> bool {
         self.is_isolated
     }
 
-    /// The same as [`Shared::may`] for this process. An isolated one has no permission at all.
+    /// The same as [`Shared::may`] for this process. An isolated one has no permission at all, and a program of the shell has those that
+    /// tools need.
     pub fn may(&self, permission: &str) -> bool {
-        !self.is_isolated && self.shared.may(permission)
+        let is_of_shell = self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
+        is_of_shell || !self.is_isolated && self.shared.may(permission)
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.

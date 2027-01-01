@@ -14,8 +14,8 @@ use bareapk_apk::sign;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Logged, Report, Row,
-    ServiceState, Stopper, Tasks, Tests as Asked,
+    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
+    Report, Row, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -263,6 +263,10 @@ impl Device for App {
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
         Device::execute(&self.runtime(), program, stopper)
+    }
+
+    fn run_java(&self, program: JavaProgram, stopper: &Stopper) -> Result<i32, String> {
+        Device::run_java(&self.runtime(), program, stopper)
     }
 
     fn log_stacks(&self) {

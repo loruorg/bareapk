@@ -16,6 +16,7 @@ use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
 use bareapk_os::{Actor, Child, ChildEnd, SignalSink};
+use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
@@ -200,6 +201,8 @@ pub(crate) struct Process {
     /// Whether a fault has ended it. None until it ends.
     has_crashed: OnceLock<bool>,
     way: Mutex<Way>,
+    /// What it runs in place of the app.
+    program: Option<JavaProgram>,
 }
 
 /// The way of errands to a main thread that is ready.
@@ -246,7 +249,7 @@ impl Processes {
             return post(&*first.vm.upgrade().ok_or(GONE)?, errand).map(|()| Some(FIRST));
         }
         let mut others = self.others.lock();
-        while let Some(known) = others.iter().find(|p| p.name == name).cloned() {
+        while let Some(known) = others.iter().find(|p| p.name == name && p.program.is_none()).cloned() {
             drop(others);
             let Some(back) = known.take(errand)? else { return Ok(Some(known.number)) };
             // That one is about to end, so the next one with this name does it.
@@ -257,18 +260,8 @@ impl Processes {
         if !errand.starts_a_process() {
             return Ok(None);
         }
-        let number = self.last.fetch_add(1, Ordering::Relaxed) + 1;
-        let new = Arc::new(Process {
-            name: name.to_owned(),
-            number,
-            pid: OnceLock::new(),
-            waiting: Mutex::new(Some(vec![errand])),
-            running: Mutex::default(),
-            changed: Condvar::new(),
-            end: Mutex::default(),
-            has_crashed: OnceLock::new(),
-            way: Mutex::default(),
-        });
+        let new = Arc::new(self.new_process(name.to_owned(), Some(errand), None));
+        let number = new.number;
         others.push(new.clone());
         drop(others);
         // The caller is a thread of the app, which does not wait for the other process.
@@ -282,6 +275,35 @@ impl Processes {
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map_err(|e| e.to_string())?;
         Ok(Some(number))
+    }
+
+    /// Starts a program of Java as a child of the first process, and gives its number. The caller waits for its end.
+    pub fn run(&self, program: JavaProgram) -> Result<i32, String> {
+        const GONE: &str = "the device has ended";
+        let first = self.first.get().filter(|_| !self.is_over.load(Ordering::Relaxed)).ok_or(GONE)?;
+        let session = first.session.upgrade().ok_or(GONE)?;
+        if !can_split(&session) {
+            return Err("there is one runtime for all here, and the app has it".to_owned());
+        }
+        let new = Arc::new(self.new_process(program.process.clone(), None, Some(program)));
+        self.others.lock().push(new.clone());
+        new.start(&session).inspect_err(|_| self.forget(&new))?;
+        new.pid.get().copied().ok_or_else(|| NO_MAIN.to_owned())
+    }
+
+    fn new_process(&self, name: String, errand: Option<Errand>, program: Option<JavaProgram>) -> Process {
+        Process {
+            name,
+            number: self.last.fetch_add(1, Ordering::Relaxed) + 1,
+            pid: OnceLock::new(),
+            waiting: Mutex::new(errand.map(|errand| vec![errand])),
+            running: Mutex::default(),
+            changed: Condvar::new(),
+            end: Mutex::default(),
+            has_crashed: OnceLock::new(),
+            way: Mutex::default(),
+            program,
+        }
     }
 
     /// Tells all processes that run, but not the one that says it. They hear it on their main threads.
@@ -415,7 +437,8 @@ impl Processes {
                 importance: importance.unwrap_or(activity::IMPORTANCE_SERVICE),
             })
         };
-        first.into_iter().chain(others.iter().filter_map(know)).collect()
+        let of_app = others.iter().filter(|process| process.program.is_none());
+        first.into_iter().chain(of_app.filter_map(know)).collect()
     }
 
     fn tell_all(&self, news: &News) {
@@ -521,24 +544,20 @@ fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
 
 impl Process {
     fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
-        let child = Child {
-            command_line: vec![self.name.clone()],
-            environment: first.os.environment().to_vec(),
-            folder: "/".into(),
-            files: vec![0, 1, 2],
-            is_beside: true,
-            user: user_for(&first.app, &self.name),
-        };
-        let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
+        let (os, end) = first.os.child(self.child(first)).map_err(|e| e.message().to_owned())?;
         // A process starts once.
         let _ = self.pid.set(os.getpid());
         *self.end.lock() = Some(end);
-        let text = format!("Start proc {}:{} for a service", os.getpid(), self.name);
-        first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+        if self.program.is_none() {
+            let text = format!("Start proc {}:{} for a service", os.getpid(), self.name);
+            first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+        }
         let session = first.beside(self.clone(), os);
         let start = first.processes.first.get().ok_or("the first one is gone")?;
         open_services(&start.vm.upgrade().ok_or("the first one is gone")?)?;
-        let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
+        // The image of the app is for its own classes.
+        let app_images = start.app_images.clone().filter(|_| self.program.is_none());
+        let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), app_images)
             .map_err(|e| e.message)?;
         if let Some(end) = &*self.end.lock() {
             end.on_signal(hear(&session, &vm));
@@ -548,8 +567,40 @@ impl Process {
         Ok(())
     }
 
+    /// What its kernel begins with.
+    fn child(&self, first: &Session) -> Child {
+        let Some(program) = &self.program else {
+            return Child {
+                command_line: vec![self.name.clone()],
+                environment: first.os.environment().to_vec(),
+                folder: "/".into(),
+                files: vec![0, 1, 2],
+                is_beside: true,
+                user: user_for(&first.app, &self.name),
+            };
+        };
+        let command = &program.command;
+        let mut command_line = command.arguments.clone();
+        if let Some(own) = command_line.first_mut() {
+            own.clone_from(&self.name);
+        }
+        Child {
+            command_line,
+            environment: command.environment.clone(),
+            folder: command.folder.clone(),
+            files: command.files.to_vec(),
+            is_beside: false,
+            user: command.user,
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The program that it runs in place of the app.
+    pub fn program(&self) -> Option<&JavaProgram> {
+        self.program.as_ref()
     }
 
     pub fn number(&self) -> u64 {
@@ -674,7 +725,9 @@ impl Running {
         let missed = session.other().map(|own| own.close()).unwrap_or_default();
         let left = Arc::new(activity::left(session, vm, missed));
         if let Some(own) = session.other().filter(|own| !own.has_left()) {
-            session.log_death();
+            if own.program.is_none() {
+                session.log_death();
+            }
             let (process, number) = (session.process.clone(), own.number);
             let has_crashed = own.has_crashed.get().copied().unwrap_or_default();
             session.processes.tell_all(&News::Ended { process, number, has_crashed, left });

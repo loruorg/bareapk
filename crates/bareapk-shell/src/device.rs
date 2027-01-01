@@ -231,6 +231,21 @@ pub struct Executable {
     pub user: Option<Actor>,
 }
 
+/// A class of Java that a command starts in a process of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JavaProgram {
+    /// The name of the process.
+    pub process: String,
+    /// The class with `main`, as Java writes it.
+    pub class: String,
+    /// What `main` gets.
+    pub arguments: Vec<String>,
+    /// Files with classes, with colons between them. Without it, the folder of the program.
+    pub class_path: Option<String>,
+    /// The command with its files, its folder and its user.
+    pub command: Executable,
+}
+
 /// A line of the log.
 #[derive(Clone, Debug)]
 pub struct Logged {
@@ -350,6 +365,11 @@ pub trait Device: Send + Sync {
 
     /// Runs a program with machine code to its end and gives its exit code. `stopper` can end it earlier.
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno>;
+
+    /// Runs a program of Java to its end and gives its exit code. `stopper` can end it earlier. An error says why it cannot start.
+    fn run_java(&self, _program: JavaProgram, _stopper: &Stopper) -> Result<i32, String> {
+        Err("this device has no runtime for it".into())
+    }
 
     /// Writes into the log what all threads of the app do, for `kill -3`.
     fn log_stacks(&self);
