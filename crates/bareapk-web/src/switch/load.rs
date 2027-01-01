@@ -109,6 +109,9 @@ impl Switch {
             }
         };
         let has_browser = self.engines.browser.program().is_some();
+        if has_browser && self.engines.browser.is_open_to_tools() {
+            return to_browser("tools may look into it".into());
+        }
         let got = self.fetch(&load);
         let (body, mime) = match got {
             Got::Document { body, mime } => (body, mime),

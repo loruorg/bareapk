@@ -516,6 +516,10 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   newest version. It is a spare (`SessionOptions::browser`), so an installed browser always comes first. A session keeps a
   lock on it, and a later setup removes only versions that nobody holds. On a Linux that gives the rights for a sandbox only
   to installed programs, `setup` gets none, because BareAPK never starts a browser without its sandbox for a normal user.
+- Tools such as Appium look into pages as on a phone (`browser/devtools.rs`): HTTP for the list of pages, then the DevTools
+  protocol over a WebSocket. A tool gets sessions of its own, reaches only pages of this app, and no order for the whole
+  browser. A request that names an origin is refused, because a page in the browser of a person can reach a forwarded port.
+  An app opens this with `setWebContentsDebuggingEnabled(true)` or by being debuggable. Then each page goes to the browser.
 - An app that needs a browser on a computer without one sends `Event::Needs` once. The page is shown as well as possible.
 - The browser gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10

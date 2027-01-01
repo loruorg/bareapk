@@ -5,6 +5,7 @@ mod ending;
 mod network;
 mod servers;
 mod swipe;
+mod tools;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;

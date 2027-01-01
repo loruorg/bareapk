@@ -243,6 +243,16 @@ fn a_page_with_a_script_goes_to_the_browser() {
 }
 
 #[test]
+fn a_page_for_tools_is_in_the_browser() {
+    let Some(mut s) = open(true) else { return };
+    s.engines.browser().set_debugging(true);
+    s.load("file:///android_asset/help.html");
+    s.wait("note a browser shows file:///android_asset/help.html: tools may look into it");
+    s.wait("title Help");
+    s.page.close();
+}
+
+#[test]
 fn a_page_without_a_browser_is_shown_as_well_as_possible() {
     let Some(mut s) = open(false) else { return };
     s.page.load(Load::Data {

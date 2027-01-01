@@ -211,6 +211,12 @@ impl Core {
         self.is_closed.load(Ordering::Acquire)
     }
 
+    /// Its size, and whether somebody can see it.
+    pub(super) fn look(&self) -> (Size, bool) {
+        let state = self.state.lock();
+        (state.size, state.is_visible)
+    }
+
     pub(super) fn has_target(&self, target: &str) -> bool {
         self.state.lock().place.as_ref().is_some_and(|p| p.target == target)
     }

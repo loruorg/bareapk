@@ -15,7 +15,7 @@ categories = ["web-programming", "rendering"]
 [features]
 default = ["browser"]
 ## Pages in a browser of the computer. Without it only the small engine shows pages, on systems that have no other programs.
-browser = ["dep:getrandom", "dep:libc", "dep:polling", "dep:rustls", "dep:rustls-rustcrypto", "dep:sha2", "dep:socket2", "dep:windows-sys"]
+browser = ["dep:getrandom", "dep:libc", "dep:polling", "dep:rustls", "dep:rustls-rustcrypto", "dep:sha1", "dep:sha2", "dep:socket2", "dep:windows-sys"]
 
 [dependencies]
 bareapk-gfx.workspace = true
@@ -28,6 +28,7 @@ rustls = { workspace = true, optional = true }
 rustls-rustcrypto = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 socket2 = { workspace = true, optional = true }
 taffy.workspace = true

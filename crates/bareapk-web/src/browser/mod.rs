@@ -9,6 +9,7 @@ mod calls;
 mod cdp;
 mod certificate;
 mod content;
+mod devtools;
 mod events;
 mod find;
 mod flow;
@@ -98,6 +99,7 @@ pub struct Host {
     forgets: AtomicBool,
     /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
     plays_alone: AtomicBool,
+    is_open_to_tools: AtomicBool,
     me: Weak<Host>,
 }
 
@@ -119,6 +121,10 @@ pub(crate) struct Link {
     announced: Condvar,
     /// Sessions of service workers.
     services: Mutex<HashSet<String>>,
+    /// Sessions of tools.
+    guests: Mutex<HashMap<String, devtools::Guest>>,
+    /// Pages for which a tool gets a session now.
+    expected: Mutex<Vec<String>>,
     has_ended: AtomicBool,
     /// It knows the password of the relay.
     has_knocked: AtomicBool,
@@ -150,6 +156,7 @@ impl Host {
             relay: Relay::new(Way::Off),
             forgets: AtomicBool::new(false),
             plays_alone: AtomicBool::new(false),
+            is_open_to_tools: AtomicBool::new(false),
             me: me.clone(),
         })
     }
@@ -556,6 +563,8 @@ impl Host {
                 sessions: Mutex::default(),
                 announced: Condvar::new(),
                 services: Mutex::default(),
+                guests: Mutex::default(),
+                expected: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 has_knocked: AtomicBool::new(false),
                 decoder: frames::Decoder::default(),
@@ -807,6 +816,9 @@ pub(crate) struct Target {
 
 impl Listener for Link {
     fn event(&self, session: Option<&str>, method: &str, params: &RawValue) {
+        if self.guest_event(session, method, params) {
+            return;
+        }
         if let Some(session) = session
             && let Some(page) = self.page(session)
         {
