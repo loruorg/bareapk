@@ -22,7 +22,9 @@ mod media;
 mod misc;
 mod sound;
 mod vulkan;
-pub(crate) use vulkan::{is_required as requires_vulkan, version as vulkan_version};
+pub(crate) use vulkan::{
+    is_required as requires_vulkan, note_missing as note_no_vulkan, version as vulkan_version,
+};
 pub(crate) mod window;
 mod worker;
 

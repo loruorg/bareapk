@@ -195,7 +195,13 @@ pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
             unsafe { a.address::<vk::Instance>(2).write(instance.handle()) };
             result(vk::Result::SUCCESS)
         }
-        Err(e) => result(e),
+        Err(e) => {
+            // The loader of the computer is there, and no driver.
+            if e == vk::Result::ERROR_INCOMPATIBLE_DRIVER {
+                (v.app.no_card)();
+            }
+            result(e)
+        }
     }
 }
 

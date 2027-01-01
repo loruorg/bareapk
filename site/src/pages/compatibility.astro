@@ -59,7 +59,8 @@ const mark = (value: boolean | string) =>
     <h2>What an app can use</h2>
     <p>
       Apps can be written in Java or Kotlin, with views or Compose. Their native code can be for arm64, 32-bit Arm
-      or x86-64, on every computer that BareAPK runs on. OpenGL ES works up to version 3.2. Sound, video, files, network,
+      or x86-64, on every computer that BareAPK runs on. OpenGL ES works up to version 3.2, and games that need Vulkan get
+      <a href="/docs/graphics">that of your computer</a>. Sound, video, files, network,
       notifications, widgets and location work, and your program sets the location.
     </p>
 
@@ -71,7 +72,7 @@ const mark = (value: boolean | string) =>
       <li>There is no camera. An app that asks for one is told that the device has none.</li>
       <li>Calls do not work. An SMS fails as on a phone without a SIM card.</li>
       <li>There are no sensors, and no Bluetooth, NFC or fingerprint reader.</li>
-      <li>Vulkan is missing. Game engines go on with OpenGL ES if the app contains that part.</li>
+      <li>Apps with 32-bit code get no Vulkan. Game engines go on with OpenGL ES if the app contains that part.</li>
       <li>
         Web pages inside of apps need Chrome, Chromium, Edge or Brave on the computer. Firefox and Safari do not work for
         this. <a href="/docs/web">Without a browser</a> an app shows simple pages only.

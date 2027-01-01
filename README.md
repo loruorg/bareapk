@@ -51,7 +51,7 @@ This is version 0.1.3. Its commands and interfaces can still change.
 On a Ryzen 9 7900X with Debian 13, without a network, the median of these apps shows its first picture 36 ms after its very first start and
 26 ms after later starts. While it is open it uses 9 MB of memory, 4 MB of them its own. 50 sessions of one app use 152 MB together at rest.
 
-Apps can be written in Java or Kotlin, with views or Compose, and can have native code for arm64, 32-bit Arm and x86-64. OpenGL ES works up to version 3.2.
+Apps can be written in Java or Kotlin, with views or Compose, and can have native code for arm64, 32-bit Arm and x86-64. OpenGL ES works up to version 3.2, and games that need Vulkan get [that of your computer](docs/graphics.md).
 
 These things do not work:
 
@@ -59,7 +59,7 @@ These things do not work:
 - Play Integrity, so banking apps and some games refuse to run
 - video with copy protection (DRM)
 - cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
-- Vulkan: apps get OpenGL ES
+- Vulkan in apps with 32-bit code
 - apps that need several processes, such as Firefox
 - web pages in apps on a computer without Chrome, Chromium, Edge or Brave
 

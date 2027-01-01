@@ -143,10 +143,19 @@ fn has_word(code: &[u8], word: &str) -> bool {
     memchr::memmem::find(code, word.as_bytes()).is_some()
 }
 
+/// Notes that an app that requires Vulkan reads in the list of features that there is none. Some engines give up then.
+pub(crate) fn note_missing(session: &Arc<Session>) {
+    let reason = refusal(session, is_wide(session)).unwrap_or(NoVulkan::NoDriver);
+    drawing::note_vulkan(session, reason);
+}
+
+fn is_wide(session: &Session) -> bool {
+    session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default().is_wide()
+}
+
 /// The version of Vulkan of the best card, without what is behind the second point. Nothing stays open.
 pub(crate) fn version(session: &Session) -> Option<u32> {
-    let abi = session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default();
-    if refusal(session, abi.is_wide()).is_some() {
+    if refusal(session, is_wide(session)).is_some() {
         return None;
     }
     let version = bareapk_vulkan::version_of_cards(session.options.vulkan.as_deref(), takes_software())?;

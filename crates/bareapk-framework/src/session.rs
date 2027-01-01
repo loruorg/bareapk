@@ -189,10 +189,16 @@ impl Session {
     }
 
     /// The version of Vulkan of the graphics card, for an app that gets it.
-    pub fn vulkan(&self) -> Option<u32> {
+    pub fn vulkan(self: &Arc<Self>) -> Option<u32> {
         *self.vulkan.get_or_init(|| {
             #[cfg(feature = "code")]
-            return crate::guest::vulkan_version(self);
+            {
+                let version = crate::guest::vulkan_version(self);
+                if version.is_none() && self.requires_vulkan() {
+                    crate::guest::note_no_vulkan(self);
+                }
+                version
+            }
             #[cfg(not(feature = "code"))]
             None
         })
