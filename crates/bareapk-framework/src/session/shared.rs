@@ -34,6 +34,8 @@ impl ShellRights {
 pub(crate) struct Shared {
     pub options: SessionOptions,
     pub host: Arc<dyn EngineHost>,
+    /// Nothing of the app runs, because somebody has stopped it. The first process belongs to the home screen.
+    pub is_stopped: bool,
     pub app: Arc<InstalledApp>,
     /// What tools installed beside the app.
     pub(super) beside: RwLock<Vec<Arc<InstalledApp>>>,
@@ -51,17 +53,19 @@ impl Shared {
     pub(super) fn new(
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
-        app: InstalledApp,
-        beside: Vec<InstalledApp>,
+        app: Arc<InstalledApp>,
+        beside: Vec<Arc<InstalledApp>>,
         device: Device,
         log: Arc<Log>,
+        is_stopped: bool,
     ) -> Shared {
         Shared {
             network: RwLock::new(options.network.clone()),
             options,
             host,
-            app: Arc::new(app),
-            beside: RwLock::new(beside.into_iter().map(Arc::new).collect()),
+            is_stopped,
+            app,
+            beside: RwLock::new(beside),
             device,
             log,
             shell_rights: RwLock::default(),

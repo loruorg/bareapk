@@ -175,20 +175,30 @@ fn pem(certificate: &[u8]) -> String {
     out + "-----END CERTIFICATE-----\n"
 }
 
-/// Copies a folder with links to its files, or with copies on a disk without links.
+/// Copies a folder with links to its files, or with copies on a disk without links. Other programs that use the platform replace
+/// their start images in it meanwhile, so a file that is gone is left out.
 fn link_all(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        let target = to.join(entry.file_name());
-        // A link to a folder stands for the folder.
-        if std::fs::metadata(entry.path())?.is_dir() {
-            link_all(&entry.path(), &target)?;
-        } else if std::fs::hard_link(entry.path(), &target).is_err() {
-            std::fs::copy(entry.path(), &target)?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        match link(&source, &target) {
+            Err(_) if !source.exists() => {}
+            done => done?,
         }
     }
     Ok(())
+}
+
+fn link(source: &Path, target: &Path) -> std::io::Result<()> {
+    // A link to a folder stands for the folder.
+    if std::fs::metadata(source)?.is_dir() {
+        link_all(source, target)
+    } else if std::fs::hard_link(source, target).is_ok() {
+        Ok(())
+    } else {
+        std::fs::copy(source, target).map(|_| ())
+    }
 }
 
 #[cfg(test)]

@@ -270,7 +270,7 @@ impl Running {
 pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
-    let can_split = cfg!(not(target_os = "wasi")) && !is_small && session.tests.is_none();
+    let can_split = cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests();
     if !can_split {
         return Ok(None);
     }

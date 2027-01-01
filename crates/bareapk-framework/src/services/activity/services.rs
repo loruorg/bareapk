@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::attr;
+use bareapk_shell::ServiceState;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -51,6 +52,7 @@ struct Waiting {
 }
 
 struct Running {
+    package: String,
     class: String,
     token: Arc<Global>,
     /// `ComponentName`.
@@ -88,10 +90,16 @@ pub(crate) fn services(env: &Env) -> Arc<Services> {
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
-/// Class names of the services that run.
-pub(crate) fn running(vm: &Vm) -> Vec<String> {
+/// The services that run.
+pub(crate) fn running(vm: &Vm) -> Vec<ServiceState> {
+    let state = |r: &Running| ServiceState {
+        package: r.package.clone(),
+        class: r.class.clone(),
+        started: r.started,
+        foreground: r.foreground,
+    };
     let services = vm.extension::<Slot>().0.get().cloned();
-    services.map(|s| s.list.lock().iter().map(|r| r.class.clone()).collect()).unwrap_or_default()
+    services.map(|s| s.list.lock().iter().map(state).collect()).unwrap_or_default()
 }
 
 impl Services {
@@ -102,7 +110,13 @@ impl Services {
         let mime = java::text(env, mime)?;
         let found: Ref =
             env.call(packages, "resolveService", text, (intent, mime, info::get::META_DATA, 0))?;
-        if found.is_null() { Ok(Ref::NULL) } else { env.field(found, "serviceInfo") }
+        if found.is_null() {
+            return Ok(Ref::NULL);
+        }
+        let info: Ref = env.field(found, "serviceInfo")?;
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        // Nobody starts an app that a person has stopped but the person.
+        Ok(if super::loading::is_stopped(env.vm(), &package) { Ref::NULL } else { info })
     }
 
     fn with<R>(&self, class: &str, run: impl FnOnce(&mut Running) -> R) -> Option<R> {
@@ -119,11 +133,13 @@ impl Services {
         if let Some(name) = self.with(&class, |s| s.name.clone()) {
             return Ok((class, name.get(env)));
         }
-        super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        super::loading::prepare(env, &package)?;
         apart::note(env, Part::Service, info)?;
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let name = info::name_of(env, info)?;
         self.list.lock().push(Running {
+            package,
             class: class.clone(),
             token: Arc::new(env.global(token)),
             name: Arc::new(env.global(name)),
@@ -219,7 +235,16 @@ impl Services {
             let at = list.iter().position(|s| s.class == class && !s.started && !s.is_held());
             at.map(|at| list.remove(at))
         };
-        let Some(gone) = gone else { return Ok(()) };
+        gone.map_or(Ok(()), |gone| self.end(env, &gone))
+    }
+
+    /// Ends the services of a package, whoever uses them.
+    pub fn stop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
+        let gone: Vec<Running> = self.list.lock().extract_if(.., |s| s.package == package).collect();
+        gone.iter().try_for_each(|gone| self.end(env, gone))
+    }
+
+    fn end(&self, env: &Env, gone: &Running) -> Result<(), Thrown> {
         if let Some(id) = gone.foreground.or(gone.left) {
             notification::let_go(env, id, true)?;
         }

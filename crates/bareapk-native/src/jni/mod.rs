@@ -406,6 +406,11 @@ impl Jni {
         self.libraries.symbol(process, env, path, loader, function)
     }
 
+    /// Lets another class loader load libraries again. `is_gone` picks them by their paths.
+    pub fn forget_libraries(&self, is_gone: impl Fn(&str) -> bool) {
+        self.libraries.forget(is_gone);
+    }
+
     /// A global reference for guest code.
     pub fn global(&self, env: &Env, r: Ref) -> u64 {
         self.rt.refs.add_global(env, r)
