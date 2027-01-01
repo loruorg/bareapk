@@ -22,7 +22,8 @@ Rooms: the mouse is mine true
 < done
 Rooms: the mouse goes 3.0 -4.5
 Rooms: the mouse is mine false
-Rooms: mouse gives 5 6, opened 10
+Rooms: text k
+Rooms: mouse gives 5 k, opened 10
 Rooms: hall is in front
 Rooms: game to crash in rooms:game, opened 4, other number true, for .Hall, task root false
 Rooms: game is ready

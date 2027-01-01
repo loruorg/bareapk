@@ -3,6 +3,7 @@ package com.bareapk.rooms;
 import static com.bareapk.rooms.House.say;
 
 import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Process;
@@ -50,7 +51,8 @@ public class Game extends Activity implements TextWatcher {
 
     @Override public void onPointerCaptureChanged(boolean has) {
         say("the mouse is mine " + has);
-        if (!has) finishWith("6");
+        // Another thread types, as some apps do it with their own windows.
+        if (!has) new Thread(() -> new Instrumentation().sendStringSync("k")).start();
     }
 
     private void end(View view) {
@@ -69,7 +71,7 @@ public class Game extends Activity implements TextWatcher {
 
     @Override public void afterTextChanged(Editable text) {
         say("text " + text);
-        if (way.equals("text")) finishWith(text.toString());
+        if (way.equals("text") || way.equals("mouse")) finishWith(text.toString());
     }
 
     @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}

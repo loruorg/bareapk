@@ -190,7 +190,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 
 /// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
 /// stack of activities, the accounts, and what the app has planned or shown.
-const OF_THE_FIRST: [&str; 19] = [
+const OF_THE_FIRST: [&str; 20] = [
     "account",
     "activity_task",
     "alarm",
@@ -199,6 +199,7 @@ const OF_THE_FIRST: [&str; 19] = [
     "content",
     "device_policy",
     "deviceidle",
+    "input",
     "jobscheduler",
     "launcherapps",
     "location",
