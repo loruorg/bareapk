@@ -43,7 +43,7 @@ mod needs;
 pub(crate) mod network;
 pub(crate) mod notification;
 pub(crate) mod package;
-mod policy;
+pub(crate) mod policy;
 pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
