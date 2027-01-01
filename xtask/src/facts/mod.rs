@@ -177,7 +177,7 @@ fn change() -> Value {
         "place": { "latitude": 48.8584, "longitude": 2.2945, "accuracy": 5, "altitude": 35 },
         "region": { "locale": "fr-FR", "time_zone": "Europe/Paris", "is_24_hour": true, "font_scale": 1.15 },
         "network": { "kind": "mobile", "addresses": ["10.64.3.7/30"], "gateway": "10.64.3.6", "dns": ["10.64.3.1"] },
-        "sim": { "state": "ready", "operator": "20801", "operator_name": "Orange F", "country": "fr" },
+        "sim": { "state": "ready", "operator": "20801", "operator_name": "Orange F", "country": "fr", "imsi": "208011234567890" },
         "identity": { "name": "Rose" },
         "screen": { "brightness": 99 },
     })
