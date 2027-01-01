@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::broadcasts::needs_exported;
 use super::pending::{Sending, senders};
-use super::stack::{Stack, StartOptions, TASK};
+use super::stack::{Stack, StartOptions, TASK, ask_to_open};
 use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
@@ -141,6 +141,9 @@ pub(crate) fn open(
     mime: Option<String>,
     options: StartOptions,
 ) -> Result<i32, Thrown> {
+    if crate::session::session(env).other().is_some() {
+        return ask_to_open(env, intent, mime.as_deref(), &options);
+    }
     let is_request = java::text_field(env, intent, "mAction")?.as_deref() == Some(crate::system::ASK);
     if is_request && answer_request(env, intent, &options)? {
         return Ok(SUCCESS);

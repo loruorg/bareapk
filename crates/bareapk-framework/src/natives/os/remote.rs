@@ -106,7 +106,6 @@ fn way(env: &Env) -> Option<Way> {
 }
 
 /// Lets all processes find this binder as their service manager, until the app ends. False when there is one already.
-#[expect(dead_code, reason = "the services of a second process need it")]
 pub(crate) fn become_manager(env: &Env, object: Ref) -> Result<bool, Thrown> {
     let Some(way) = way(env) else { return Ok(false) };
     let number = way.own.hold(env, object)?;
@@ -118,7 +117,6 @@ pub(crate) fn become_manager(env: &Env, object: Ref) -> Result<bool, Thrown> {
 }
 
 /// The binder that another process has given to [`become_manager`], and null when none has.
-#[expect(dead_code, reason = "the services of a second process need it")]
 pub(crate) fn manager(env: &Env) -> Result<Ref, Thrown> {
     match way(env) {
         Some(way) if way.binder.is_alive(MANAGER) => way.proxy(env, MANAGER),

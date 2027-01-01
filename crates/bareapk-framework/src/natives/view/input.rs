@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::motion::{self, Motion};
 use crate::natives::os::looper::{self, Looper};
+use crate::natives::os::parcel;
 
 /// A key as `KeyEvent` has it.
 #[derive(Clone, Debug)]
@@ -38,15 +39,31 @@ pub(crate) enum InputEvent {
 /// The way of input to one window.
 pub(crate) struct Channel {
     pub name: String,
-    /// `IBinder` that names the window for input.
+    /// `IBinder` that names the window for input, in the runtime that has made the channel.
     token: Global,
     receiver: Mutex<Weak<Receiver>>,
     /// Events from before the window listened.
     early: Mutex<Vec<InputEvent>>,
 }
 
-/// The Rust side of an `InputChannel`. Copies share the way.
-pub(crate) struct End(pub Arc<Channel>);
+/// The Rust side of an `InputChannel`. Copies share the way, also in another process.
+pub(crate) struct End {
+    channel: Arc<Channel>,
+    /// The `IBinder` of the channel as an object of this runtime.
+    token: Global,
+}
+
+impl End {
+    /// An end in the process that has made the channel.
+    fn new(env: &Env, channel: Arc<Channel>) -> Peer<End> {
+        let token = env.global(channel.token.get(env));
+        Peer::new(env, End { channel, token })
+    }
+
+    fn copy(&self, env: &Env) -> Peer<End> {
+        Peer::new(env, End { channel: self.channel.clone(), token: env.global(self.token.get(env)) })
+    }
+}
 
 /// The Rust side of an `InputEventReceiver`.
 struct Receiver {
@@ -222,13 +239,13 @@ pub(crate) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown
 
 /// Gives an `InputChannel` object its way.
 pub(crate) fn assign(env: &Env, object: Ref, channel: &Arc<Channel>) -> Result<(), Thrown> {
-    let peer = Peer::new(env, End(channel.clone()));
+    let peer = End::new(env, channel.clone());
     env.call(object, "setNativeInputChannel", "(J)V", (peer.raw(),))
 }
 
 fn open_pair(env: &Env, name: Option<String>) -> Result<Ref, Thrown> {
     let channel = Channel::new(env, name.unwrap_or_default())?;
-    let ends = [Peer::new(env, End(channel.clone())).raw(), Peer::new(env, End(channel)).raw()];
+    let ends = [End::new(env, channel.clone()).raw(), End::new(env, channel).raw()];
     env.new_array_from(&ends)
 }
 
@@ -237,11 +254,11 @@ fn init(env: &Env, object: Ref, channel: Ref, queue: Ref) -> Result<Peer<Handle>
     let end = Peer::<End>::from_raw(env, raw)
         .ok_or_else(|| env.throw_argument("InputChannel is not initialized."))?;
     let receiver = Arc::new(Receiver::new(looper::of_queue(env, queue)?, env.global(object)));
-    *end.0.receiver.lock() = Arc::downgrade(&receiver);
-    for event in std::mem::take(&mut *end.0.early.lock()) {
+    *end.channel.receiver.lock() = Arc::downgrade(&receiver);
+    for event in std::mem::take(&mut *end.channel.early.lock()) {
         receiver.post(event);
     }
-    Ok(Peer::new(env, Handle { receiver, channel: end.0.clone() }))
+    Ok(Peer::new(env, Handle { receiver, channel: end.channel.clone() }))
 }
 
 /// Reads a `KeyEvent`.
@@ -269,13 +286,23 @@ fn send_motion(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Res
 }
 
 fn write_channel(env: &Env, _this: Ref, parcel: Ref, raw: i64) -> Result<(), Thrown> {
-    let kept = Peer::<End>::from_raw(env, raw).map_or(0, |end| Peer::new(env, End(end.0.clone())).raw());
-    crate::natives::os::parcel::of_object(env, parcel)?.write_i64(kept);
+    let parcel = parcel::of_object(env, parcel)?;
+    match Peer::<End>::from_raw(env, raw) {
+        Some(end) => {
+            parcel.write_host(end.channel.clone());
+            parcel.write_binder(env, end.token.get(env));
+        }
+        // A window can ask for no input.
+        None => [(); 2].into_iter().for_each(|()| parcel.write_binder(env, Ref::NULL)),
+    }
     Ok(())
 }
 
 fn read_channel(env: &Env, _this: Ref, parcel: Ref) -> Result<i64, Thrown> {
-    Ok(crate::natives::os::parcel::of_object(env, parcel)?.read_i64())
+    let parcel = parcel::of_object(env, parcel)?;
+    let (channel, token) = (parcel.read_host::<Channel>(), parcel.read_binder(env));
+    let end = channel.filter(|_| !token.is_null()).map(|channel| End { channel, token: env.global(token) });
+    Ok(end.map_or(0, |end| Peer::new(env, end).raw()))
 }
 
 pub(super) fn register(reg: &mut Registry) {
@@ -285,9 +312,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeOpenInputChannelPair", "(Ljava/lang/String;)[J", open_pair)
         .method("nativeGetFinalizer", "()J", |env: &Env| Peer::<End>::finalizer(env))
         .method("nativeDispose", "(J)V", |_: &Env, _: Ref, _: E| {})
-        .method("nativeDup", "(J)J", |env: &Env, _: Ref, end: E| Peer::new(env, End(end.0.clone())))
-        .method("nativeGetName", "(J)Ljava/lang/String;", |_: &Env, _: Ref, end: E| end.0.name.clone())
-        .method("nativeGetToken", "(J)Landroid/os/IBinder;", |env: &Env, _: Ref, end: E| end.0.token.get(env))
+        .method("nativeDup", "(J)J", |env: &Env, _: Ref, end: E| end.copy(env))
+        .method("nativeGetName", "(J)Ljava/lang/String;", |_: &Env, _: Ref, end: E| end.channel.name.clone())
+        .method("nativeGetToken", "(J)Landroid/os/IBinder;", |env: &Env, _: Ref, end: E| end.token.get(env))
         .method("nativeReadFromParcel", "(Landroid/os/Parcel;)J", read_channel)
         .method("nativeWriteToParcel", "(Landroid/os/Parcel;J)V", write_channel);
     reg.class("android/view/InputEventReceiver")
@@ -324,7 +351,7 @@ pub(super) fn register(reg: &mut Registry) {
                 let receiver = Receiver::new(looper::of_queue(env, queue)?, env.global(object));
                 Ok::<_, Thrown>(Peer::new(
                     env,
-                    Handle { receiver: Arc::new(receiver), channel: end.0.clone() },
+                    Handle { receiver: Arc::new(receiver), channel: end.channel.clone() },
                 ))
             },
         )

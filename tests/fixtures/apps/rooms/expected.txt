@@ -1,0 +1,52 @@
+Rooms: application of rooms
+Rooms: hall is in front
+Rooms: application of rooms:game
+Rooms: game to win in rooms:game, opened 1, other number true, for .Hall, task root false
+Rooms: game is ready
+> {"request": "shell", "command": "uiautomator dump /sdcard/w.xml >/dev/null; grep -o 'text=\"END IT\"' /sdcard/w.xml; input tap 540 1200"}
+< "code":0,"output":"text=\"END IT\"\n"
+Rooms: a touch to win
+Rooms: win gives 5 7, opened 10
+Rooms: hall is in front
+Rooms: game to text in rooms:game, opened 2, other number true, for .Hall, task root false
+Rooms: game is ready
+> {"request": "text", "text": "Zoe"}
+< done
+Rooms: text Zoe
+Rooms: text gives 5 Zoe, opened 10
+Rooms: hall is in front
+Rooms: game to crash in rooms:game, opened 3, other number true, for .Hall, task root false
+Rooms: game is ready
+> {"request": "shell", "command": "input tap 540 1200"}
+< "code":0
+Rooms: a touch to crash
+Rooms: crash gives 0 nothing, opened 10
+Rooms: hall is in front
+Rooms: application of rooms:game
+Rooms: game to die in rooms:game, opened 1, other number true, for .Hall, task root false
+Rooms: game is ready
+> {"request": "shell", "command": "input tap 540 1200"}
+< "code":0
+Rooms: a touch to die
+Rooms: die gives 0 nothing, opened 10
+Rooms: hall is in front
+Rooms: application of rooms:game
+Rooms: game to back in rooms:game, opened 1, other number true, for .Hall, task root false
+Rooms: game is ready
+> {"request": "key", "action": "press", "code": 4}
+< done
+Rooms: back gives 0 nothing, opened 10
+Rooms: hall is in front
+Rooms: hall pauses
+Rooms: glass is ready in rooms:game, number 1
+> {"request": "view_tree"}
+< the hall
+> {"request": "key", "action": "press", "code": 4}
+< done
+Rooms: hall is in front
+Rooms: glass is ready in rooms:game, number 2
+Rooms: glass is alone, 1 process, com.bareapk.rooms:game, task root true
+> {"request": "view_tree"}
+< glass
+> {"request": "key", "action": "press", "code": 4}
+< done

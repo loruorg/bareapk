@@ -20,7 +20,7 @@ use crate::engine::Settings;
 use crate::natives::os::{looper, remote};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
-use crate::services::{activity, policy};
+use crate::services::{self, activity, policy};
 use crate::session::Session;
 use crate::{java, launch};
 
@@ -44,6 +44,15 @@ pub(crate) enum Errand {
     Again(Packed),
     /// Something that all share has changed.
     Hear(News),
+    /// An activity waits for the process.
+    Open,
+    /// What the first process needs to open an activity.
+    Show(Packed),
+    /// A second process has begun, and the stack of activities gets the binder of its main thread.
+    Arrive {
+        process: String,
+        thread: Packed,
+    },
 }
 
 /// A change of something that all processes share. Those of the app that watch it can be in each of them.
@@ -80,8 +89,14 @@ impl News {
             Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
             Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
             Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
-            Self::Ended { process, left } => activity::ended(env, process, left),
-            Self::Lost { process } => activity::lost(env, process),
+            Self::Ended { process, left } => {
+                activity::stack(env).lost(env, process)?;
+                activity::ended(env, process, left)
+            }
+            Self::Lost { process } => {
+                activity::stack(env).lost(env, process)?;
+                activity::lost(env, process)
+            }
         }
     }
 }
@@ -89,7 +104,7 @@ impl News {
 impl Errand {
     /// What ends something has nothing to do in a process that does not run.
     fn starts_a_process(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::Bind(_) | Self::Again(_))
+        matches!(self, Self::Open | Self::Start(_) | Self::Bind(_) | Self::Again(_))
     }
 
     fn run(self, env: &Env) -> Result<(), Thrown> {
@@ -105,6 +120,11 @@ impl Errand {
             Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
             Self::Again(it) => remote::unpack(env, it, |parcel| activity::take_again(env, parcel)),
             Self::Hear(news) => news.run(env),
+            Self::Open => Ok(()),
+            Self::Show(it) => remote::unpack(env, it, |parcel| activity::asked_to_open(env, parcel)),
+            Self::Arrive { process, thread } => {
+                remote::unpack(env, thread, |parcel| activity::stack(env).arrived(env, &process, parcel))
+            }
         }
     }
 }
@@ -122,6 +142,8 @@ pub(crate) struct First {
 #[derive(Default)]
 pub(crate) struct Processes {
     first: OnceLock<First>,
+    /// The first process has ended for the app, and its runtime only serves the others.
+    only_serves: AtomicBool,
     others: Mutex<Vec<Arc<Process>>>,
     /// The app ends, so nothing starts again.
     is_over: AtomicBool,
@@ -224,10 +246,61 @@ impl Processes {
         }
     }
 
+    /// The first process ends, as the app wants it. If a person works with an activity of another process, that one still needs the
+    /// services here, so the runtime goes on without the app. False if it can end.
+    pub fn outlives(&self) -> bool {
+        if self.only_serves() {
+            return true;
+        }
+        let Some(vm) = self.first.get().and_then(|first| first.vm.upgrade()) else { return false };
+        let Some(main) = looper::main(&vm).filter(|_| activity::has_others(&vm)) else { return false };
+        if !self.only_serves.swap(true, Ordering::SeqCst) {
+            // Nobody finds it any more.
+            vm.os().end_signals();
+            main.post(|env| {
+                let result = activity::stack(env).leave_to_others(env);
+                env.ignore(result);
+                if let Some(main) = looper::main(env.vm()) {
+                    main.serve(env);
+                }
+                Ok(())
+            });
+        }
+        true
+    }
+
+    /// If the first process has ended for the app.
+    pub fn only_serves(&self) -> bool {
+        self.only_serves.load(Ordering::SeqCst)
+    }
+
+    /// Gives an errand to the first process.
+    pub fn ask_first(&self, errand: Errand) -> Result<(), String> {
+        let first = self.first.get().and_then(|first| first.vm.upgrade());
+        post(&*first.ok_or("the app has ended")?, errand)
+    }
+
+    /// If a person works with an activity of this process now.
+    pub fn is_in_front(&self, name: &str) -> bool {
+        let first = self.first.get().and_then(|first| first.vm.upgrade());
+        first.is_some_and(|first| activity::is_in_front(&first, name))
+    }
+
+    /// The runtime of a process beside the first one.
+    pub fn runtime(&self, pid: i32) -> Option<Arc<Vm>> {
+        let process = self.others.lock().iter().find(|p| p.pid.get() == Some(&pid)).cloned()?;
+        process.running.lock().as_ref().map(|running| running.vm.clone())
+    }
+
+    /// If there are processes beside the first one.
+    pub fn has_others(&self) -> bool {
+        !self.others.lock().is_empty()
+    }
+
     /// Those that run, the first one before the others. It can wait for one that is being paused.
     pub fn known(&self) -> Vec<Known> {
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
-        let first = first.map(|(session, vm)| Known {
+        let first = first.filter(|_| !self.only_serves()).map(|(session, vm)| Known {
             name: session.process.clone(),
             pid: session.os.getpid(),
             importance: activity::importance(&session, &vm),
@@ -319,6 +392,12 @@ fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
     Ok(())
 }
 
+/// Lets other processes ask for the services of the first one.
+fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
+    let env = vm.attach("process", true).map_err(|e| e.to_string())?;
+    services::open_to_others(&env).map_err(|thrown| env.describe(env.catch(thrown)))
+}
+
 impl Process {
     fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
         let child = Child {
@@ -337,6 +416,7 @@ impl Process {
         first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
         let session = first.beside(self.clone(), os);
         let start = first.processes.first.get().ok_or("the first one is gone")?;
+        open_services(&start.vm.upgrade().ok_or("the first one is gone")?)?;
         let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
             .map_err(|e| e.message)?;
         if let Some(end) = &*self.end.lock() {
@@ -414,6 +494,7 @@ impl Running {
         self.frozen = None;
         let Self { session, vm, .. } = &self;
         session.retire();
+        session.screen.set_walls(session.os.getpid(), Vec::new());
         // Another one with the same name can have begun already.
         if let Some(own) = session.other() {
             session.processes.forget(own);
@@ -454,10 +535,11 @@ fn can_split(session: &Session) -> bool {
     cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
 }
 
-/// If the app names a second process for one of its services, and can have it.
+/// If the app names a second process for one of its services or activities, and can have it.
 pub(crate) fn can_have_others(session: &Session) -> bool {
     let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
-    can_split(session) && manifest.services.iter().any(|service| service.process != *own)
+    let mut parts = manifest.services.iter().chain(&manifest.activities);
+    can_split(session) && parts.any(|part| part.process != *own)
 }
 
 /// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.

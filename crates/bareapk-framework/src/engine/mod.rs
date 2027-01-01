@@ -6,6 +6,7 @@ mod carry;
 pub(crate) mod copies;
 pub(crate) mod device;
 mod editor;
+mod fronts;
 mod host;
 mod idle;
 pub(crate) mod input;
@@ -42,7 +43,7 @@ use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::{Addresses, compiler, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -105,11 +106,11 @@ impl Runtime {
     }
 
     /// The main thread of the app. A request can come right after the start, when there is none yet, so this waits for it.
-    fn main_thread(&self) -> Result<Arc<looper::Looper>, Failure> {
+    fn main_thread(&self, vm: &Vm) -> Result<Arc<looper::Looper>, Failure> {
         const PAUSE: Duration = Duration::from_millis(2);
         let end = Instant::now() + PATIENCE;
         loop {
-            if let Some(main) = looper::main(&self.vm) {
+            if let Some(main) = looper::main(vm) {
                 return Ok(main);
             }
             if self.session.has_ended() {
@@ -127,10 +128,19 @@ impl Runtime {
         &self,
         work: impl FnOnce(&Env) -> Result<R, Thrown> + Send + 'static,
     ) -> Result<R, Failure> {
+        self.on_main_of(&self.vm, work)
+    }
+
+    /// The same for the runtime of a process of the app.
+    fn on_main_of<R: Send + 'static>(
+        &self,
+        vm: &Arc<Vm>,
+        work: impl FnOnce(&Env) -> Result<R, Thrown> + Send + 'static,
+    ) -> Result<R, Failure> {
         if self.frozen.lock().is_some() {
             return Err(Failure::new(FailureKind::InvalidRequest, PAUSED));
         }
-        let main = self.main_thread()?;
+        let main = self.main_thread(vm)?;
         let (tell, told) = sync_channel(1);
         main.post(move |env| {
             let result = work(env).map_err(|thrown| env.describe(env.catch(thrown)));
@@ -142,7 +152,7 @@ impl Runtime {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
             Err(_) => {
-                self.report_silence();
+                self.report_silence(vm);
                 let text = "the main thread of the app does not answer. The log says what it does";
                 Err(Failure::new(FailureKind::Timeout, text))
             }
@@ -150,8 +160,8 @@ impl Runtime {
     }
 
     /// Tells what the app does while it does not answer, as a phone does.
-    fn report_silence(&self) {
-        let threads = self.vm.describe_threads();
+    fn report_silence(&self, vm: &Vm) {
+        let threads = vm.describe_threads();
         self.log_error(format!("ANR in {}\n{threads}", self.session.app.package()));
         // The first thread is the main one, and each begins with its name in quotes.
         let main = threads.split_inclusive('\n').enumerate();
@@ -309,7 +319,7 @@ impl Runtime {
     /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
     pub fn keep_pages(&self) -> std::io::Result<()> {
         // A session that has rested has given most pages back, so it does not know what a start needs.
-        if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
+        if self.session.quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
             return Ok(());
         }
         let awake = self.vm.attach("prepare", true)?;
@@ -403,9 +413,9 @@ impl Runtime {
 fn memory(vm: &Vm) -> MemoryReport {
     // The parts take a while on a busy computer. Those of a runtime that falls asleep meanwhile are from before its sleep.
     let asleep = vm.is_packed();
-    let screen = screen::of(vm);
-    let count =
-        |f: fn(&crate::quiet::Quiet) -> &AtomicU32| screen.quiet.get().map_or(0, |q| f(q).load(Relaxed));
+    let session = session::of(vm);
+    let quiet = session.as_ref().and_then(|session| session.quiet.get());
+    let count = |f: fn(&crate::quiet::Quiet) -> &AtomicU32| quiet.map_or(0, |q| f(q).load(Relaxed));
     let heap = bareapk_mem::heap_use();
     let part = |p: bareapk_mem::Part| MemoryPart {
         name: p.name,
@@ -489,7 +499,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Compose { text } => {
-                self.on_main(move |env| editor::compose(env, &text))?;
+                self.on_front(move |env| editor::compose(env, &text))?;
                 Reply::Done
             }
             Request::Hover { at } => {

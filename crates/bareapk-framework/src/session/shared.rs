@@ -11,6 +11,7 @@ use super::{Log, Updater};
 use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::processes::Processes;
+use crate::screen::Screen;
 use crate::trial::Trial;
 
 /// The permissions of the shell that a test has taken for its process.
@@ -48,6 +49,8 @@ pub(crate) struct Shared {
     /// The network of the device now. The options have that of the start.
     network: RwLock<Network>,
     pub processes: Processes,
+    /// What all processes show, one above the other.
+    pub screen: Arc<Screen>,
     pub(super) updater: OnceLock<Box<dyn Updater>>,
     /// Keeps the browser of a setup until the session ends, also before a page needs it.
     _browser: Option<std::fs::File>,
@@ -79,6 +82,7 @@ impl Shared {
             log,
             shell_rights: RwLock::default(),
             processes: Processes::default(),
+            screen: Arc::default(),
             updater: OnceLock::new(),
             needs: Mutex::default(),
             trial: OnceLock::new(),

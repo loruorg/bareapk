@@ -751,8 +751,8 @@ process and the user of the app. `activity/loading.rs` makes the `Application` o
 first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
 sends events and takes pictures.
 
-A service with its own `android:process` gets a second runtime in the same process of the host (`processes.rs`), with static
-fields, threads, a number and a heap of its own:
+A service or an activity with its own `android:process` gets a second runtime in the same process of the host (`processes.rs`), with
+static fields, threads, a number and a heap of its own:
 
 - Its kernel comes from that of the first process, so both have the same files, pipes and network. For both, the parent is the same
   as on a phone, and neither waits for the other.
@@ -764,10 +764,16 @@ fields, threads, a number and a heap of its own:
 - What a service keeps in the profile is there once for all processes, in `Shared::state`: taken addresses, modes of operations and
   settings. It has no object of a runtime in it. The process with a change tells the others (`Processes::tell`), and each one tells
   those of its own who watch. All other services have a state for each process.
-- A crash, `killProcess` or a signal ends only the process that it hits. The end of the first one ends all.
+- There is one stack of activities, one list of windows and one screen. The first process has them, and a second one asks it for the
+  services in `OF_THE_FIRST` (`services/mod.rs`). `activity/stack/others.rs` sends the steps of an activity to the process that has it. Surfaces
+  and the way of input go over as objects of the program, because both runtimes are in it. `engine/fronts.rs` finds the process that
+  has a window, for the view tree and for text.
+- An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`.
+- A crash, `killProcess` or a signal ends only the process that it hits. Its activities go, and the one below hears that its result was
+  canceled. The end of the first one ends all. If an activity of another process is open then, the session starts again as that process.
 - While the session is paused, the threads of all processes stand still.
-- Activities, receivers and providers run in the process that asks for them, and so does a service of an app with 32-bit machine code, of
-  an app under test, or on a web page. There is one runtime then.
+- Receivers and providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
+  one runtime, and all parts of the app run in it.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 

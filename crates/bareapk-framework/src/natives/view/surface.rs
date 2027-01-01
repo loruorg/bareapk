@@ -103,6 +103,12 @@ pub(crate) fn layer_of(env: &Env, control: Ref) -> Result<Arc<Layer>, Thrown> {
     control.map(|c| c.0.clone()).ok_or_else(|| env.throw_state(text))
 }
 
+/// The number of the layer behind a `SurfaceControl`, which is the same in all processes. None for one without a layer.
+pub(crate) fn number_of(env: &Env, control: Ref) -> Result<Option<i32>, Thrown> {
+    let raw = env.field::<i64>(control, "mNativeObject")?;
+    Ok(Peer::<Control>::from_raw(env, raw).map(|control| control.0.id))
+}
+
 /// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
 #[derive(Clone)]
 pub(crate) struct Target {
@@ -119,15 +125,11 @@ struct Queue {
     layer: Mutex<Option<Arc<Layer>>>,
 }
 
-#[derive(Default)]
-struct Numbers(AtomicI32);
-
 impl Layer {
     pub fn new(vm: &Vm, width: i32, height: i32) -> Arc<Self> {
-        let numbers = vm.extension::<Numbers>();
-        let id = numbers.0.fetch_add(1, Ordering::Relaxed) + 1;
-        let layer = Arc::new(Self::alone(id, width, height));
-        screen::of(vm).add_layer(&layer);
+        let screen = screen::of(vm);
+        let layer = Arc::new(Self::alone(screen.next_number(), width, height));
+        screen.add_layer(&layer);
         layer
     }
 
@@ -190,6 +192,10 @@ impl Layer {
             }),
             None => Some(Place { x, y, scale, alpha }),
         }
+    }
+
+    pub fn number(&self) -> i32 {
+        self.id
     }
 
     /// The last picture that was drawn into the layer.
@@ -313,7 +319,7 @@ impl Target {
 
     pub(crate) fn count(&self) {
         self.layer.state.lock().frames += 1;
-        if let Some(quiet) = self.screen.quiet.get() {
+        if let Some(quiet) = self.session.quiet.get() {
             quiet.frame();
         }
     }
@@ -462,8 +468,11 @@ fn read_control(env: &Env, parcel: Ref) -> Result<i64, Thrown> {
     Ok(layer.map_or(0, |layer| Peer::new(env, Control(layer)).raw()))
 }
 
-fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), Thrown> {
-    parcel::of_object(env, parcel)?.write_host(control.0.clone());
+/// The platform has noted before this if there is a layer, and reads none then.
+fn write_control(env: &Env, raw: i64, parcel: Ref) -> Result<(), Thrown> {
+    if let Some(control) = Peer::<Control>::from_raw(env, raw) {
+        parcel::of_object(env, parcel)?.write_host(control.0.clone());
+    }
     Ok(())
 }
 
@@ -540,12 +549,18 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeSetAutoRefreshEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
         .method("nativeSetFrameRate", "(JFII)I", |_: &Env, _: S, _: f32, _: i32, _: i32| 0)
         .method("nativeReadFromParcel", "(JLandroid/os/Parcel;)J", |env: &Env, _: i64, parcel: Ref| {
-            // The surface of another process keeps the screen of that one.
+            // The pictures come from this process now, which must not rest meanwhile.
             let target = parcel::of_object(env, parcel)?.read_host::<Target>();
-            Ok::<i64, Thrown>(target.map_or(0, |target| Peer::new(env, target.again()).raw()))
+            let own = target.map(|target| Target { session: session(env), ..target.again() });
+            Ok::<i64, Thrown>(own.map_or(0, |target| Peer::new(env, target).raw()))
         })
-        .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", |env: &Env, target: S, parcel: Ref| {
-            parcel::of_object(env, parcel)?.write_host(Arc::new(target.again()));
+        .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", |env: &Env, raw: i64, parcel: Ref| {
+            let parcel = parcel::of_object(env, parcel)?;
+            match Peer::<Target>::from_raw(env, raw) {
+                Some(target) => parcel.write_host(Arc::new(target.again())),
+                // The other side always reads one.
+                None => parcel.write_binder(env, Ref::NULL),
+            }
             Ok::<(), Thrown>(())
         });
     register_queue(reg);

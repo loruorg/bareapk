@@ -189,9 +189,9 @@ pub(super) fn gather(env: &Env, layer: Option<&Layer>, number: u64) -> Result<Re
 }
 
 fn write_parcel(env: &Env, from: Peer<Transaction>, parcel: Ref) -> Result<(), Thrown> {
-    let kept = Peer::new(env, Transaction::default());
+    let kept = Transaction::default();
     kept.take_from(&from);
-    parcel::of_object(env, parcel)?.write_i64(kept.raw());
+    parcel::of_object(env, parcel)?.write_host(Arc::new(kept));
     Ok(())
 }
 
@@ -232,7 +232,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| t.take_from(&other))
         .method("nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V", write_parcel)
         .method("nativeReadTransactionFromParcel", "(Landroid/os/Parcel;)J", |env: &Env, parcel: Ref| {
-            Ok::<i64, Thrown>(parcel::of_object(env, parcel)?.read_i64())
+            let new = Transaction::default();
+            if let Some(kept) = parcel::of_object(env, parcel)?.read_host::<Transaction>() {
+                new.take_from(&kept);
+            }
+            Ok::<i64, Thrown>(Peer::new(env, new).raw())
         })
         .method(
             "nativeAddTransactionCommittedListener",

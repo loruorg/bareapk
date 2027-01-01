@@ -2,7 +2,9 @@
 
 mod apart;
 mod drag;
+mod ends;
 mod focus;
+mod sight;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +15,13 @@ use parking_lot::Mutex;
 
 use super::activity::sleep;
 use super::display::DEFAULT_DISPLAY;
-use super::{Context, accessibility, alarm, effects};
+use super::given::binder_of;
+use super::{Context, accessibility, effects};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
+use crate::natives::os::binder;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::natives::view::window_infos;
@@ -28,6 +32,7 @@ use drag::Drag;
 pub(crate) use drag::Step;
 use focus::Front;
 pub(crate) use focus::Touched;
+pub(crate) use sight::InSight;
 
 const SESSION: &str = "android/view/IWindowSession";
 /// Results of `addToDisplay`: `ADD_FLAG_IN_TOUCH_MODE` and `ADD_FLAG_APP_VISIBLE`.
@@ -65,6 +70,8 @@ const OPAQUE: [i32; 4] = [-1, 2, 3, 4];
 struct Window {
     /// `IWindow`.
     object: Global,
+    /// Its `IBinder`, which is the same in each call. A call of another process brings a new `IWindow` for it.
+    binder: Global,
     /// The number of the display that it is on.
     display: i32,
     /// What the window belongs to: its activity, or for a panel the `IWindow` below it.
@@ -75,6 +82,8 @@ struct Window {
     config: Arc<Global>,
     layer: Arc<Layer>,
     channel: Option<Arc<Channel>>,
+    /// The process that it belongs to.
+    pid: i32,
     /// `WindowManager.LayoutParams.type`.
     kind: i32,
     style: Style,
@@ -254,12 +263,13 @@ fn place(env: &Env, layer: &Layer, frame: Frame, params: Ref) -> Result<bool, Th
 impl Windows {
     /// The place of an `IWindow` above the lowest one. None for a window that is not on the screen.
     pub fn place_of(&self, env: &Env, window: Ref) -> Option<usize> {
-        self.list.lock().iter().position(|w| w.object.get(env) == window)
+        let binder = binder_of(env, window);
+        self.list.lock().iter().position(|w| w.binder.get(env) == binder)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
-        &self,
+        self: &Arc<Self>,
         env: &Env,
         window: Ref,
         params: Ref,
@@ -295,12 +305,14 @@ impl Windows {
         let token: Ref = env.field(params, "token")?;
         let mut new = Window {
             object: env.global(window),
+            binder: env.global(binder_of(env, window)),
             display,
             token: env.global(token),
             params: Arc::new(env.global(params)),
             config: Arc::new(env.global(self.session.device.configuration_of(env, &state)?)),
             layer: Layer::new(env.vm(), width, height),
             channel: way,
+            pid: binder::calling_pid(env),
             kind: env.field(params, "type")?,
             style: Style::read(env, params)?,
             frame: (0, 0, width, height),
@@ -315,23 +327,25 @@ impl Windows {
             id: None,
         };
         let mut list = if display == DEFAULT_DISPLAY { self.list.lock() } else { self.apart.lock() };
-        if let Some(parent) = list.iter().find(|w| w.object.get(env) == token) {
+        if let Some(parent) = list.iter().find(|w| w.binder.get(env) == token) {
             new.owner = parent.owner.clone();
         }
         new.in_front = self.front.lock().is_owner(env, new.owner.get(env));
-        let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
+        let belongs = |w: &Window| w.binder.get(env) == token || w.token.get(env) == token;
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
         list.insert(at, new);
+        drop(list);
+        self.watch(env, window)?;
         Ok(APP_VISIBLE | if self.is_touched() { IN_TOUCH_MODE } else { 0 })
     }
 
     /// None for a window that was removed. What the app still wanted for it changes nothing, as on a phone: a picture can
     /// become ready after the end of its window.
     fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Option<R> {
-        // Each call brings the same object, because both sides are in one process.
+        let binder = binder_of(env, window);
         for all in [&self.list, &self.apart] {
-            if let Some(found) = all.lock().iter_mut().find(|w| w.object.get(env) == window) {
+            if let Some(found) = all.lock().iter_mut().find(|w| w.binder.get(env) == binder) {
                 return Some(run(found));
             }
         }
@@ -651,40 +665,6 @@ impl Windows {
         look
     }
 
-    fn remove(self: &Arc<Self>, env: &Env, window: Ref) {
-        /// So long a picture stays when the activity draws nothing more.
-        const FROZEN_MS: i64 = 2000;
-        let gone = [&self.list, &self.apart].into_iter().find_map(|all| {
-            let mut all = all.lock();
-            let at = all.iter().position(|w| w.object.get(env) == window)?;
-            Some(all.remove(at))
-        });
-        let last =
-            gone.filter(|w| w.kind == BASE && w.visible && w.is_drawn && self.is_held(env, w.token.get(env)));
-        if let Some(w) = last {
-            self.last.lock().push((w.owner, w.layer));
-            let own = self.clone();
-            alarm::after(env, FROZEN_MS, move |env| {
-                own.forget_last(env, None);
-                Ok(())
-            });
-        }
-        self.changed(env);
-    }
-
-    /// Takes the last picture of an activity from the screen, or of all.
-    fn forget_last(&self, env: &Env, token: Option<Ref>) {
-        let is_less = {
-            let mut last = self.last.lock();
-            let before = last.len();
-            last.retain(|(of, _)| token.is_some_and(|token| of.get(env) != token));
-            last.len() < before
-        };
-        if is_less {
-            self.changed(env);
-        }
-    }
-
     /// `IWindowId`, by which the app tells windows apart.
     fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
         match self.with(env, window, |w| w.id.clone()) {
@@ -693,10 +673,10 @@ impl Windows {
             None => return Ok(Ref::NULL),
         }
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
-        let (own, about) = (self.clone(), env.global(window));
+        let (own, about) = (self.clone(), env.global(binder_of(env, window)));
         let id = callback(env, "android/view/IWindowId", move |env, call| {
             let is_focused =
-                || own.list.lock().iter().any(|w| w.focused && w.object.get(env) == about.get(env));
+                || own.list.lock().iter().any(|w| w.focused && w.binder.get(env) == about.get(env));
             Ok(match &*call.method().name() {
                 "isFocused" => Value::Boolean(is_focused()),
                 "asBinder" => Value::Ref(token.get(env)),
@@ -709,23 +689,6 @@ impl Windows {
         let kept = Arc::new(env.global(id));
         self.with(env, window, |w| w.id = Some(kept));
         Ok(id)
-    }
-
-    /// If a person can see a window, which is an `IWindow`: a window without transparent parts that fills the screen hides
-    /// all below it.
-    pub fn is_seen(&self, env: &Env, window: Ref) -> Result<bool, Thrown> {
-        let (width, height) = self.session.device.state().size();
-        let list = self.list.lock();
-        let mut found = false;
-        for w in list.iter().filter(|w| w.visible) {
-            let (left, top, right, bottom) = w.frame;
-            let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
-            if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
-                found = false;
-            }
-            found |= w.object.get(env) == window;
-        }
-        Ok(found)
     }
 }
 

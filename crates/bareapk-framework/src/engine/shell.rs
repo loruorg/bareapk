@@ -247,7 +247,7 @@ impl Runtime {
     pub(super) fn give_permission(&self, app: Arc<InstalledApp>, name: String, granted: bool) {
         app.set_permission(name.clone(), granted);
         // An app that has not started yet asks later.
-        if let Ok(main) = self.main_thread() {
+        if let Ok(main) = self.main_thread(&self.vm) {
             main.post(move |env| crate::services::permission_changed(env, app.package(), &name));
         }
     }

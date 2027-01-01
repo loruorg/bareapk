@@ -39,6 +39,7 @@ pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
 pub(crate) use loading::running;
 pub(crate) use restart::{Left, ended, left, take_again};
+pub(crate) use stack::asked_to_open;
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
@@ -74,10 +75,21 @@ pub(crate) fn stop_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
     services(env).stop(env, intent, None).map(drop)
 }
 
-/// How much a process matters. One beside the first has no activities, so that is as much as its services do.
+/// If a person works with an activity of a process now. `first` is the runtime with the stack.
+pub(crate) fn is_in_front(first: &Vm, process: &str) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.is_in_front(process))
+}
+
+/// If activities of other processes are open.
+pub(crate) fn has_others(first: &Vm) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.has_others())
+}
+
+/// How much a process matters.
 pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
     match session.other() {
         None => IMPORTANCE_FOREGROUND,
+        Some(_) if session.processes.is_in_front(&session.process) => IMPORTANCE_FOREGROUND,
         Some(own) if own.is_beginning() || !services::running(vm).is_empty() => IMPORTANCE_SERVICE,
         Some(_) => IMPORTANCE_CACHED,
     }
@@ -162,7 +174,13 @@ impl ActivityManager {
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Application);
         if let Some(other) = self.session.other() {
-            return other.attached(env);
+            other.attached(env)?;
+            let process = &self.session.process;
+            if self.session.app.manifest.activities.iter().any(|a| a.process == *process) {
+                let asked = self.session.processes.ask_first(stack::arrival(env)?);
+                return asked.map_err(|why| env.throw_state(&why));
+            }
+            return Ok(());
         }
         if self.session.is_stopped {
             // Nothing of the app runs before somebody opens it, whatever was on.
