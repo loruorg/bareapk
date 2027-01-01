@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
+use bareapk_os::Os;
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
+use super::beat::Line;
 use super::clock;
 use super::scale::{Rows, scale};
 use super::transaction::{
@@ -63,9 +65,8 @@ pub(crate) struct Layer {
     changes: AtomicU64,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
-    /// When a producer that draws by itself gets its next buffer, in nanoseconds of the monotonic clock. The last picture is on
-    /// the screen one beat later.
-    free: Mutex<i64>,
+    /// The pictures of a producer that draws by itself.
+    line: Mutex<Line>,
     /// Runs after each new picture, for a `SurfaceTexture`.
     pub listener: Mutex<Option<Listener>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
@@ -145,7 +146,7 @@ impl Layer {
             content: Mutex::default(),
             changes: AtomicU64::new(0),
             by_hand: Mutex::default(),
-            free: Mutex::default(),
+            line: Mutex::default(),
             listener: Mutex::default(),
             taker: Mutex::default(),
             format: AtomicI32::new(1),
@@ -242,22 +243,29 @@ impl Layer {
 }
 
 impl Target {
-    /// Waits until a producer that draws by itself gets the next buffer. The screen takes one picture at each of its beats, and
-    /// one more can wait in line. Without this a game that draws as fast as it can takes a whole core.
-    pub fn wait_for_buffer(&self, now: i64) {
-        let ahead = *self.layer.free.lock() - now;
-        if ahead > 0 {
-            std::thread::sleep(Duration::from_nanos(ahead as u64));
+    /// Shows a picture of a producer that draws by itself, after the one before it. `waits` is false for a producer that wants to
+    /// see each picture at once.
+    pub fn in_line(&self, os: &Os, waits: bool, show: impl FnOnce()) {
+        let now = os.monotonic_nanos();
+        if waits && !self.is_off_screen() {
+            let left = self.layer.line.lock().before(clock::grid(&self.session, now), now);
+            sleep(left);
         }
+        show();
+        self.queue_buffer(os);
     }
 
-    /// Notes that a producer has drawn a picture, which comes on the screen after those before it.
-    pub fn queue_buffer(&self, now: i64) {
-        let mut free = self.layer.free.lock();
-        *free = match clock::grid(&self.session, now) {
-            Some(grid) => grid.shown(*free + grid.interval) - grid.interval,
-            None => (*free + self.interval()).clamp(now - self.interval(), now + self.interval()),
-        };
+    /// Notes that the host has a new picture of a producer that draws by itself.
+    pub fn queue_buffer(&self, os: &Os) {
+        let now = os.monotonic_nanos();
+        let grid = clock::grid(&self.session, now);
+        self.layer.line.lock().add(grid, now, self.interval());
+    }
+
+    /// Waits until a producer that draws by itself gets the next buffer.
+    pub fn wait_for_buffer(&self, os: &Os) {
+        let left = self.layer.line.lock().after(os.monotonic_nanos());
+        sleep(left);
     }
 
     /// Nanoseconds between two beats of a screen that does not say them.
@@ -414,6 +422,12 @@ impl Target {
     pub fn size(&self) -> (i32, i32) {
         let state = self.layer.state.lock();
         (state.width, state.height)
+    }
+}
+
+fn sleep(nanos: i64) {
+    if nanos > 0 {
+        std::thread::sleep(Duration::from_nanos(nanos as u64));
     }
 }
 

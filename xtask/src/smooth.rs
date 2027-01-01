@@ -15,7 +15,7 @@ const USAGE: &str =
   --title    what the title bar shows when the app runs
   --data     the data folder of the program, which has the platform files
   --rate     refreshes of the screen in a second. The usual number is 60
-  --size     pixels of the screen. The usual size is 800x900
+  --size     pixels of the screen, or of the window on a desktop. The usual size is 800x900
   --x11      the window uses X11 and not Wayland
   --card     the graphics card puts the windows together, and programs can show its pictures
   --seconds  how long the film is. The usual time is 8
@@ -180,6 +180,10 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     desk.aim(&mut command);
     let _program = command.spawn().map(Running).map_err(failed)?;
     let window = wait_for("the window of the app", || desk.window(&o.title))?;
+    if cfg!(not(target_os = "linux")) {
+        window.resize(o.screen.width, o.screen.height);
+        std::thread::sleep(Duration::from_secs(1));
+    }
     let mut film = window.film().ok_or("this desk gives no film")?;
     std::thread::sleep(o.warm);
     for tap in &o.taps {
@@ -188,7 +192,8 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
     film();
     let rate = desk.rate().unwrap_or(o.screen.rate);
-    println!("{} {rate} Hz", desk.name());
+    let (width, height) = window.size().unwrap_or_default();
+    println!("{} {rate} Hz, {width}x{height}", desk.name());
     if !o.film.is_zero() {
         std::thread::sleep(o.film);
         let shots = film();

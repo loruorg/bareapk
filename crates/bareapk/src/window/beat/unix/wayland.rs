@@ -18,7 +18,7 @@ use winit::window::Window;
 
 use super::{
     super::super::wayland::{Link, link, text},
-    Interval, Refresh, Server, nanos,
+    Guess, Refresh, Server, nanos,
 };
 
 struct Heard {
@@ -26,18 +26,7 @@ struct Heard {
     is_monotonic: bool,
     last: Option<Refresh>,
     /// For a screen that says nothing about its refreshes.
-    interval: Interval,
-}
-
-impl Heard {
-    /// Takes the time of a picture on such a screen.
-    fn guess(&mut self, at: i64) {
-        if let Some(last) = self.last {
-            let (time, interval) = (at - last.at, self.interval.nanos);
-            self.interval.learn(time, ((time + interval / 2) / interval).max(1));
-        }
-        self.last = Some(Refresh { at, interval: self.interval.nanos });
-    }
+    guess: Guess,
 }
 
 pub(super) struct Feedback {
@@ -56,7 +45,7 @@ impl Feedback {
         let presentation = globals.bind(&queue.handle(), 1..=1, ()).map_err(text)?;
         connection.flush().map_err(text)?;
         let _window = Arc::clone(window);
-        let heard = Heard { is_monotonic: false, last: None, interval: Interval::new(usual) };
+        let heard = Heard { is_monotonic: false, last: None, guess: Guess::new(usual) };
         Ok(Box::new(Self { connection, queue, heard, presentation, surface, _window }))
     }
 }
@@ -130,32 +119,11 @@ impl Dispatch<WpPresentationFeedback, ()> for Heard {
         let at = nanos(seconds.min(i64::MAX as u64) as i64, tv_nsec);
         let is_hardware = matches!(flags, WEnum::Value(kind) if kind.contains(Kind::HwClock));
         if refresh == 0 && !is_hardware {
-            heard.guess(at);
+            heard.guess.hear(at, None);
+            heard.last = heard.guess.refresh();
         } else {
             // A screen that waits for each picture has no refresh of its own, and then it is zero.
             heard.last = Some(Refresh { at, interval: refresh.into() });
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pictures_tell_the_refreshes_of_a_screen() {
-        const MS: i64 = 1_000_000;
-        let interval = |times: &mut dyn Iterator<Item = i64>| {
-            let mut heard = Heard { is_monotonic: true, last: None, interval: Interval::new(16_666_667) };
-            times.for_each(|at| heard.guess(at * MS));
-            heard.last.map_or(0, |l| l.interval)
-        };
-        assert_eq!(interval(&mut [1000].into_iter()), 16_666_667);
-        // An app can draw for each refresh or for each second one.
-        for step in [16, 32] {
-            let found = interval(&mut (0..60).map(|i| 1000 + step * i));
-            assert!((found - 16 * MS).abs() < MS / 50, "{found}");
-        }
-        assert_eq!(interval(&mut [1000, 1008, 1016, 1024].into_iter()), 8 * MS);
     }
 }

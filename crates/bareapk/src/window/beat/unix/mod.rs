@@ -19,35 +19,64 @@ struct Refresh {
     interval: i64,
 }
 
-/// Learns the time between two refreshes from the times of some of them. Screens without hardware are late now and then.
-struct Interval {
-    nanos: i64,
-    /// The last answer that was far from the others.
+/// Learns the refreshes of a screen from the times of some of them. Screens without hardware say them late now and then.
+struct Guess {
+    interval: i64,
+    /// The last interval that was far from the others.
     odd: i64,
+    /// The last time as the screen said it, and as it has to be after all those before it.
+    last: Option<(i64, i64)>,
+    /// How many times were far from what they had to be, one after the other.
+    strays: u32,
 }
 
-impl Interval {
-    /// `usual` is what the monitor says.
+impl Guess {
+    /// `usual` is the time between two refreshes as the monitor says it.
     fn new(usual: i64) -> Self {
-        Self { nanos: usual.max(1), odd: 0 }
+        Self { interval: usual.max(1), odd: 0, last: None, strays: 0 }
     }
 
-    /// So many refreshes took this time.
-    fn learn(&mut self, time: i64, count: i64) {
-        /// A long time has other things in it.
+    /// Takes the time of a refresh. `count` says how many came since the last one, if the screen knows it.
+    fn hear(&mut self, at: i64, count: Option<i64>) {
+        /// After a longer time the next refresh can be anywhere.
         const MOST: i64 = 8;
-        if time <= 0 || !(1..=MOST).contains(&count) {
+        const STRAYS: u32 = 3;
+        let Some((said, real)) = self.last else {
+            self.last = Some((at, at));
+            return;
+        };
+        let count = count.unwrap_or_else(|| ((at - real + self.interval / 2) / self.interval).max(1));
+        if at <= said || !(1..=MOST).contains(&count) {
+            (self.last, self.strays) = (Some((at, at)), 0);
             return;
         }
-        let found = time / count;
+        self.learn((at - said) / count);
+        let expected = real + count * self.interval;
+        let off = at - expected;
+        let is_near = off.abs() <= self.interval / 4;
+        self.strays = if is_near { 0 } else { self.strays + 1 };
+        let real = match self.strays {
+            0 => expected + off / 8,
+            STRAYS => at,
+            _ => expected,
+        };
+        self.last = Some((at, real));
+        self.strays %= STRAYS;
+    }
+
+    fn learn(&mut self, found: i64) {
         let is_near = |known: i64| (found - known).abs() <= known / 8;
-        if is_near(self.nanos) {
-            self.nanos += (found - self.nanos) / 8;
+        if is_near(self.interval) {
+            self.interval += (found - self.interval) / 8;
         } else if is_near(self.odd) {
             // It was no accident: the window is on another screen.
-            self.nanos = found;
+            self.interval = found;
         }
         self.odd = found;
+    }
+
+    fn refresh(&self) -> Option<Refresh> {
+        self.last.map(|(_, at)| Refresh { at, interval: self.interval })
     }
 }
 
@@ -130,19 +159,37 @@ mod tests {
 
     const MS: i64 = 1_000_000;
 
+    /// What is known after these times in milliseconds, on a monitor that says 60 refreshes in a second.
+    fn guess(times: impl IntoIterator<Item = i64>) -> (i64, i64) {
+        let mut own = Guess::new(16_666_667);
+        times.into_iter().for_each(|at| own.hear(at * MS, None));
+        own.refresh().map_or((0, 0), |r| (r.at, r.interval))
+    }
+
     #[test]
-    fn some_times_tell_the_interval() {
-        let learn = |times: &[(i64, i64)]| {
-            let mut own = Interval::new(16_666_667);
-            times.iter().for_each(|(time, count)| own.learn(time * MS, *count));
-            own.nanos
+    fn some_times_tell_the_refreshes() {
+        let is_near = |(at, interval): (i64, i64), ms: i64| {
+            (at - ms * MS).abs() < MS / 5 && (interval - 16 * MS).abs() < MS / 20
         };
-        let is_16 = |nanos: i64| (nanos - 16 * MS).abs() < MS / 50;
-        assert!(is_16(learn(&[(16, 1); 60])) && is_16(learn(&[(32, 2); 60])));
-        assert_eq!(learn(&[(8, 1), (8, 1)]), 8 * MS, "the window has come to another screen");
-        let steady = [(16, 1); 60];
-        assert!(is_16(learn(&[&steady[..], &[(21, 1)], &steady[..1], &[(11, 1)]].concat())), "late once");
-        assert_eq!(learn(&[(8000, 480), (0, 1), (-5, 1), (16, 0), (16, -1)]), 16_666_667);
+        assert_eq!(guess([1000]), (1000 * MS, 16_666_667));
+        // An app can draw for each refresh or for each second one.
+        assert!(is_near(guess((0..=90).map(|i| 1000 + 16 * i)), 2440));
+        assert!(is_near(guess((0..=90).map(|i| 1000 + 32 * i)), 3880));
+        // Some of the times are late.
+        let late = |i: i64| 1000 + 16 * i + if i % 20 == 10 { 6 } else { 0 };
+        for last in [90, 91, 92] {
+            let found = guess((0..=last).map(late));
+            assert!((found.0 - (1000 + 16 * last) * MS).abs() < MS, "{last}: {found:?}");
+        }
+        // Nothing is known from a long time, or from times in the wrong order.
+        assert_eq!(guess([1000, 9000]), (9000 * MS, 16_666_667));
+        assert_eq!(guess([1000, 1000, 900]), (900 * MS, 16_666_667));
+    }
+
+    #[test]
+    fn a_window_on_another_screen_gets_its_refreshes() {
+        let (at, interval) = guess((0..90).map(|i| 1000 + 16 * i).chain((0..12).map(|i| 2433 + 8 * i)));
+        assert!((interval - 8 * MS).abs() < MS / 20 && (at - 2521 * MS).abs() < MS, "{at} {interval}");
     }
 
     #[test]

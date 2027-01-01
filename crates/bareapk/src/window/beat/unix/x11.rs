@@ -14,7 +14,7 @@ use x11rb::{
 
 use super::{
     super::super::front::x11::{id, text},
-    Interval, Refresh, Server,
+    Guess, Refresh, Server,
 };
 
 pub(super) struct Present {
@@ -22,8 +22,7 @@ pub(super) struct Present {
     window: u32,
     /// Number of the last refresh.
     number: u64,
-    last: Option<Refresh>,
-    interval: Interval,
+    guess: Guess,
     /// An answer is on its way.
     asked: bool,
 }
@@ -39,19 +38,15 @@ impl Present {
         let events = connection.generate_id().map_err(text)?;
         let wanted = connection.present_select_input(events, window, EventMask::COMPLETE_NOTIFY);
         wanted.map_err(text)?.check().map_err(text)?;
-        let interval = Interval::new(usual);
-        Ok(Self { connection, window, number: 0, last: None, interval, asked: false })
+        Ok(Self { connection, window, number: 0, guess: Guess::new(usual), asked: false })
     }
 
     /// A refresh with its time in microseconds and its number. The numbers start again when the window goes to another screen.
     fn hear(&mut self, micros: u64, number: u64) {
         let Ok(at) = i64::try_from(micros.saturating_mul(1000)) else { return };
-        if let Some(last) = self.last {
-            let count = number.checked_sub(self.number).and_then(|n| i64::try_from(n).ok());
-            self.interval.learn(at - last.at, count.unwrap_or(0));
-        }
+        let count = number.checked_sub(self.number).and_then(|n| i64::try_from(n).ok());
+        self.guess.hear(at, Some(count.unwrap_or(0)));
         self.number = number;
-        self.last = Some(Refresh { at, interval: self.interval.nanos });
     }
 }
 
@@ -75,7 +70,7 @@ impl Server for Present {
                 self.hear(event.ust, event.msc);
             }
         }
-        Ok(self.last)
+        Ok(self.guess.refresh())
     }
 }
 
