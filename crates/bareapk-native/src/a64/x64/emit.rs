@@ -137,7 +137,7 @@ enum With {
 struct Cold {
     label: Label,
     back: Label,
-    index: usize,
+    pub(super) index: usize,
 }
 
 struct Exit {
