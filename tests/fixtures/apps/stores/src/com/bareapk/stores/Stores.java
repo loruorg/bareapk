@@ -57,16 +57,32 @@ public class Stores extends Activity {
         } catch (IOException e) {
             say("failed " + e);
         }
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(resolver.openInputStream(uri("far"))))) {
-            say("file: " + in.lines().collect(Collectors.joining()));
-        } catch (IOException e) {
-            say("failed " + e);
-        }
-        say(resolver.call(uri("far"), "ask", null, null).getString("text"));
-        say(resolver.call(uri("far"), "every", null, null).getString("text"));
+        say("file: " + read(uri("far")));
+        say("shared file: " + read(Uri.parse(far("share", null))));
+        // Each process changes the keys after the other one has read them.
+        say("keys: " + Base.keys("first"));
+        say("keys there: " + far("key", "second"));
+        say("keys: " + Base.keys("third"));
+        say(far("ask", null));
+        say(far("every", null));
         say(resolver.call(uri("every"), "say", null, null).getString("text"));
         resolver.call(uri("far"), "end", null, null);
         // The process is gone after a moment, and the next use starts it again.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> say("after its end: " + notes("far")), 1000);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            say("after its end: " + notes("far"));
+            say("keys there: " + far("key", null));
+        }, 1000);
+    }
+
+    private String far(String method, String argument) {
+        return resolver.call(uri("far"), method, argument, null).getString("text");
+    }
+
+    private String read(Uri uri) {
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(resolver.openInputStream(uri)))) {
+            return in.lines().collect(Collectors.joining());
+        } catch (IOException e) {
+            return "failed " + e;
+        }
     }
 }

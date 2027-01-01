@@ -6,7 +6,15 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.util.Log;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.util.Collections;
+import java.util.TreeSet;
+import javax.crypto.KeyGenerator;
 
 /** What all providers of this app have in common. */
 abstract class Base extends ContentProvider {
@@ -26,6 +34,22 @@ abstract class Base extends ContentProvider {
         Bundle out = new Bundle();
         out.putString("text", text);
         return out;
+    }
+
+    /** Makes a key that the system keeps, and gives the names of all keys of the app. */
+    static String keys(String added) {
+        try {
+            if (added != null) {
+                KeyGenerator maker = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+                maker.init(new KeyGenParameterSpec.Builder(added, KeyProperties.PURPOSE_ENCRYPT).build());
+                maker.generateKey();
+            }
+            KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            return String.join(" ", new TreeSet<>(Collections.list(store.aliases())));
+        } catch (GeneralSecurityException | IOException e) {
+            return "failed " + e;
+        }
     }
 
     @Override public boolean onCreate() {
