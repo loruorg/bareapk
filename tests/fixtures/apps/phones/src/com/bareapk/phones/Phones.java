@@ -47,9 +47,21 @@ public class Phones extends Activity {
         String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         say("name " + Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME) + ", own number " + (id.length() == 16 && !id.equals("0123456789abcdef")) + ", example " + example());
         say(language(getResources().getConfiguration()) + ", " + TimeZone.getDefault().getID() + ", 24 hours " + DateFormat.is24HourFormat(this));
+        say("battery " + capacity());
         say("sensor " + text("/sys/class/thermal/thermal_zone0/temp") + ", load " + new File("/proc/loadavg").exists());
         say("photos " + photos());
         listen();
+    }
+
+    /** Apps about hardware read it like this, because no public class has it. */
+    private String capacity() {
+        try {
+            Class<?> type = Class.forName("com.android.internal.os.PowerProfile");
+            Object profile = type.getConstructor(Context.class).newInstance(this);
+            return type.getMethod("getBatteryCapacity").invoke(profile) + " " + type.getMethod("getAveragePower", String.class).invoke(profile, "battery.capacity");
+        } catch (ReflectiveOperationException e) {
+            return e.toString();
+        }
     }
 
     private String example() {

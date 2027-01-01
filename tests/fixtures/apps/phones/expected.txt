@@ -8,6 +8,7 @@ Phones: memory 4294967296, heap 192 384, limit 192, small true
 Phones: disk 64000000000, free 32000000000
 Phones: name Kitchen, own number true, example first
 Phones: de-DE 1.15, Europe/Berlin, 24 hours true
+Phones: battery 4485.0 4485.0
 Phones: sensor 27500, load false
 Phones: photos [beach.png DCIM/Trip/ 10 1704412800 null]
 > {"request": "shell", "command": "getprop ro.product.model; getprop ro.product.vendor.model; getprop | grep -ci bareapk; getprop ro.serialno; cat /vendor/build.prop"}

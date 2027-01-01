@@ -13,6 +13,7 @@
     "total_bytes": 4294967296, "heap_size_mb": 384, "heap_growth_limit_mb": 192, "is_low_ram": true,
     "storage_total_bytes": 64000000000, "storage_free_bytes": 32000000000
   },
+  "battery": { "capacity_mah": 4485 },
   "settings": { "global": { "example": "first" } },
   "region": { "locale": "de-DE", "time_zone": "Europe/Berlin", "is_24_hour": true, "font_scale": 1.15 },
   "files": [

@@ -247,11 +247,11 @@ impl Locations {
             .ok_or_else(|| env.throw_argument(&format!("provider \"{name}\" does not exist")))
     }
 
-    /// `LocationManager` leaves out the fused provider in its lists, too.
+    /// In the order in which a phone starts them.
     fn names(&self, env: &Env, only_enabled: bool) -> Result<Ref, Thrown> {
         let device = &self.session.device;
         let fits = |name: &&str| place::has_provider(device, name) && (!only_enabled || place::is_on(device));
-        java::list(env, [PASSIVE, NETWORK, GPS].into_iter().filter(fits), |name| env.new_string(name))
+        java::list(env, [PASSIVE, NETWORK, FUSED, GPS].into_iter().filter(fits), |name| env.new_string(name))
     }
 
     fn is_tested(&self, provider: &str) -> bool {
