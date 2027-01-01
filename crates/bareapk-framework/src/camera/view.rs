@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bareapk_control::phone::Facing;
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Paint, Surface};
 use bareapk_gfx::color::Color;

@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
-use crate::camera::{self, device, of_phone::Lens};
+use crate::camera::{self, device, of_phone::Lens, request};
 use crate::java;
 use crate::session::{Session, session};
 
