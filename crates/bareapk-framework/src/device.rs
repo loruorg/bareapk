@@ -1,5 +1,9 @@
 //! The device of a session: its screen, language and other settings, which can change while an app runs.
 
+pub(crate) mod screen;
+
+use std::sync::Arc;
+
 use bareapk_apk::res::Config;
 use bareapk_control::{Display, Orientation, SessionOptions, Theme};
 use bareapk_vm::{Env, Ref, Thrown};
@@ -7,6 +11,7 @@ use parking_lot::RwLock;
 
 use crate::motion::Motion;
 use crate::services::location::Position;
+use screen::{Insets, Screen};
 
 /// Numbers of `android.content.res.Configuration`.
 mod value {
@@ -20,8 +25,11 @@ mod value {
     pub const UI_CAR: i32 = 3;
     pub const UI_DAY: i32 = 0x10;
     pub const UI_NIGHT: i32 = 0x20;
-    /// Neither a wide range of colours nor of brightness.
-    pub const COLOR_STANDARD: i32 = 1 | 4;
+    /// The range of colours, and that of brightness.
+    pub const COLOR_NARROW: i32 = 1;
+    pub const COLOR_WIDE: i32 = 2;
+    pub const COLOR_DIM: i32 = 4;
+    pub const COLOR_BRIGHT: i32 = 8;
     pub const LAYOUT_LTR: i32 = 0x40;
     pub const LAYOUT_RTL: i32 = 0x80;
     pub const LAYOUT_LONG_NO: i32 = 0x10;
@@ -34,6 +42,8 @@ mod value {
 #[derive(Clone, Debug)]
 pub(crate) struct State {
     pub display: Display,
+    /// What the phone says about its screen.
+    pub screen: Arc<Screen>,
     /// How a person holds the device.
     pub orientation: Orientation,
     /// What the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
@@ -77,11 +87,17 @@ pub(crate) struct Device {
     pub motion: Motion,
     /// API level of the platform.
     pub api: u32,
+    /// The screen has a bar of the system. This stays as it was at the start.
+    pub has_bars: bool,
 }
 
 /// Heights of the bars of the system, in dp.
 const STATUS_BAR: f32 = 24.0;
 const NAVIGATION_BAR: f32 = 48.0;
+/// The upper bar of a phone is as high as the hole for its camera needs. Held sideways, it has this height at most.
+const SIDEWAYS_STATUS_BAR: f32 = 28.0;
+/// A lower bar with less than this has no buttons. It stays below when the phone is turned.
+const BUTTONS: f32 = 40.0;
 /// From this width of the shorter side on, the buttons stay below when the device is turned.
 const TABLET: i32 = 600;
 
@@ -89,7 +105,8 @@ impl State {
     /// The same for a display that an app has made: its own size, always upright, without the bars of a phone.
     pub fn on(self, display: Display) -> Self {
         let orientation = Orientation::Portrait;
-        Self { display, orientation, ignores_requests: true, system_bars: false, ..self }
+        let screen = Arc::default();
+        Self { display, screen, orientation, ignores_requests: true, system_bars: false, ..self }
     }
 
     /// Width and height in pixels, as the device is held now.
@@ -152,32 +169,64 @@ impl State {
         (dp * self.scale()).round() as i32
     }
 
-    /// The place of the bar with the time, on a screen that has bars.
+    /// The height of a bar on the phone held upright: as the phone says, or the usual one on a screen with bars.
+    fn bar(&self, given: Option<i32>, usual: f32) -> i32 {
+        given.unwrap_or_else(|| if self.system_bars { self.pixels(usual) } else { 0 })
+    }
+
+    /// The heights of the upper bar: on the phone held upright, and held sideways.
+    pub fn status_bar_heights(&self) -> (i32, i32) {
+        let height = self.bar(self.screen.status_bar, STATUS_BAR);
+        (height, height.min(self.pixels(SIDEWAYS_STATUS_BAR)))
+    }
+
+    pub fn navigation_bar_height(&self) -> i32 {
+        self.bar(self.screen.navigation_bar, NAVIGATION_BAR)
+    }
+
+    /// What the hole for the camera takes on each side, as the phone is held now.
+    pub fn hole_insets(&self) -> Insets {
+        let size = (self.display.width as i32, self.display.height as i32);
+        let upright = self.screen.hole.map_or([0; 4], |hole| screen::insets_of(hole, size));
+        screen::turned(upright, self.rotation())
+    }
+
+    /// The place of the bar with the time, on a screen that has one.
     pub fn status_bar(&self) -> Option<Frame> {
-        self.system_bars.then(|| (0, 0, self.size().0, self.pixels(STATUS_BAR)))
+        let (upright, sideways) = self.status_bar_heights();
+        let height = if self.is_turned() { sideways } else { upright };
+        // The bar contains the hole.
+        (height > 0).then(|| (0, 0, self.size().0, height.max(self.hole_insets()[1])))
     }
 
     /// The place of the bar with the buttons. On a phone that is held sideways, it is at the lower end of the phone.
     pub fn navigation_bar(&self) -> Option<Frame> {
-        let ((width, height), bar) = (self.size(), self.pixels(NAVIGATION_BAR));
-        let place = if width <= height || self.dp(height) >= TABLET {
+        let ((width, height), bar) = (self.size(), self.navigation_bar_height());
+        let place = if width <= height || self.dp(height) >= TABLET || !self.has_buttons() {
             (0, height - bar, width, height)
         } else if self.rotation() == 3 {
             (0, 0, bar, height)
         } else {
             (width - bar, 0, width, height)
         };
-        self.system_bars.then_some(place)
+        (bar > 0).then_some(place)
     }
 
-    /// The screen without the bar for the buttons.
+    /// Whether the lower bar has buttons. A lower one is only a place for swipes.
+    pub fn has_buttons(&self) -> bool {
+        self.navigation_bar_height() >= self.pixels(BUTTONS)
+    }
+
+    /// The screen without the bar for the buttons and the hole for the camera.
     pub fn app_frame(&self) -> Frame {
         let (width, height) = self.size();
+        let [left, top, right, bottom] = self.hole_insets();
+        let (left, top, right, bottom) = (left, top, width - right, height - bottom);
         match self.navigation_bar() {
-            None => (0, 0, width, height),
-            Some((left, top, right, _)) if left == 0 && right == width => (0, 0, width, top),
-            Some((0, _, right, _)) => (right, 0, width, height),
-            Some((left, ..)) => (0, 0, left, height),
+            None => (left, top, right, bottom),
+            Some((0, from, to, _)) if to == width => (left, top, right, bottom.min(from)),
+            Some((0, _, to, _)) => (left.max(to), top, right, bottom),
+            Some((from, ..)) => (left, top, right.min(from), bottom),
         }
     }
 
@@ -221,6 +270,12 @@ impl State {
         kind | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
     }
 
+    /// The ranges of colours and of brightness.
+    fn color_mode(&self) -> i32 {
+        let colors = if self.screen.is_wide_color { value::COLOR_WIDE } else { value::COLOR_NARROW };
+        colors | if self.screen.hdr.is_empty() { value::COLOR_DIM } else { value::COLOR_BRIGHT }
+    }
+
     /// The configuration for resources that are read before the app runs.
     pub fn config(&self, api: u32) -> Config {
         let (w, h) = self.size();
@@ -236,7 +291,7 @@ impl State {
         config.ui_mode = self.ui_mode() as u8;
         config.smallest_width_dp = self.dp(w.min(h)) as u16;
         (config.width_dp, config.height_dp) = (self.dp(w) as u16, self.dp(h) as u16);
-        config.color_mode = value::COLOR_STANDARD as u8;
+        config.color_mode = self.color_mode() as u8;
         config
     }
 }
@@ -257,6 +312,7 @@ impl Device {
     pub fn new(options: &SessionOptions, api: u32) -> Self {
         let state = State {
             display: options.display,
+            screen: Arc::default(),
             orientation: options.orientation,
             requested: UNSPECIFIED,
             locked: None,
@@ -273,11 +329,23 @@ impl Device {
             system_bars: options.system_bars,
             in_car: false,
         };
-        Self { state: RwLock::new(state), motion: Motion::default(), api }
+        let has_bars = state.status_bar_heights().0 > 0 || state.navigation_bar_height() > 0;
+        Self { state: RwLock::new(state), motion: Motion::default(), api, has_bars }
     }
 
     pub fn state(&self) -> State {
         self.state.read().clone()
+    }
+
+    /// Pictures in a second, as the app sees its screen.
+    pub fn rate(&self) -> f32 {
+        self.state.read().display.refresh_rate
+    }
+
+    /// The same when the phone says it. Otherwise the screen of the computer decides.
+    pub fn rate_of_phone(&self) -> Option<f32> {
+        let state = self.state.read();
+        state.screen.rate.map(|_| state.display.refresh_rate)
     }
 
     /// Changes the device and gives the new state.
@@ -329,12 +397,12 @@ impl Device {
         set("navigationHidden", value::HIDDEN_YES)?;
         set("screenLayout", state.screen_layout())?;
         set("uiMode", state.ui_mode())?;
-        set("colorMode", value::COLOR_STANDARD)?;
+        set("colorMode", state.color_mode())?;
         set("densityDpi", state.display.density as i32)?;
         // Since Android 15 the size of the configuration has the bars in it. Before, it had not.
         let (left, top, right, bottom) = state.app_frame();
         let status = state.status_bar().map_or(0, |bar| bar.3);
-        let (width, height) = if self.api >= 35 { (w, h) } else { (right - left, bottom - top - status) };
+        let (width, height) = if self.api >= 35 { (w, h) } else { (right - left, bottom - top.max(status)) };
         let (width, height) = (state.dp(width), state.dp(height));
         set("screenWidthDp", width)?;
         set("screenHeightDp", height)?;
@@ -376,6 +444,7 @@ mod tests {
     fn state(width: u32, height: u32, orientation: Orientation, requested: i32) -> State {
         State {
             display: Display { width, height, ..Display::default() },
+            screen: Arc::default(),
             orientation,
             requested,
             locked: None,
@@ -407,6 +476,36 @@ mod tests {
         );
         assert_eq!(with(Orientation::Landscape).app_frame(), (0, 0, 2274, 1080));
         assert_eq!(with(Orientation::ReverseLandscape).app_frame(), (126, 0, 2400, 1080));
+    }
+
+    /// A phone with a hole in the middle above, and a lower bar without buttons.
+    fn phone(orientation: Orientation, navigation_bar: i32) -> State {
+        let screen = Screen {
+            hole: Some((489, 30, 591, 118)),
+            status_bar: Some(118),
+            navigation_bar: Some(navigation_bar),
+            ..Screen::default()
+        };
+        State { screen: Arc::new(screen), ..state(1080, 2400, orientation, -1) }
+    }
+
+    #[test]
+    fn a_phone_has_bars_and_a_hole() {
+        let upright = phone(Orientation::Portrait, 63);
+        assert_eq!(upright.status_bar(), Some((0, 0, 1080, 118)));
+        assert_eq!(upright.navigation_bar(), Some((0, 2337, 1080, 2400)));
+        assert_eq!(upright.app_frame(), (0, 118, 1080, 2337));
+        // Held sideways, the hole is on the left, and the place for swipes stays below.
+        let sideways = phone(Orientation::Landscape, 63);
+        assert_eq!((sideways.hole_insets(), sideways.has_buttons()), ([118, 0, 0, 0], false));
+        assert_eq!(sideways.status_bar(), Some((0, 0, 2400, 74)));
+        assert_eq!(sideways.app_frame(), (118, 0, 2400, 1017));
+        // Buttons go to the other end of the phone.
+        assert_eq!(phone(Orientation::Landscape, 126).app_frame(), (118, 0, 2274, 1080));
+        assert_eq!(phone(Orientation::ReverseLandscape, 126).app_frame(), (126, 0, 2282, 1080));
+        // A display that an app has made is no phone.
+        let other = upright.on(Display::default());
+        assert_eq!((other.status_bar(), other.app_frame()), (None, (0, 0, 1080, 2400)));
     }
 
     #[test]

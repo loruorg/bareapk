@@ -15,7 +15,7 @@ use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
     ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row,
-    ServiceState, Stopper, Tasks, Tests as Asked,
+    ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -355,6 +355,10 @@ impl Device for App {
 
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
         Device::ignore_orientation(&self.runtime(), on)
+    }
+
+    fn screen(&self) -> ScreenState {
+        Device::screen(&self.runtime())
     }
 
     fn battery(&self) -> (u8, bool) {

@@ -14,7 +14,7 @@ mod options;
 mod request;
 
 pub use channel::{Channel, FromController, FromSession, Payload, Receiver, Sender};
-pub use engine::{Beat, Engine, EngineHost, OwnPicture, WindowSize, every};
+pub use engine::{Beat, Engine, EngineHost, OwnPicture, WindowSize, every, every_near};
 pub use event::{Event, ExitReason, LogLevel, LogLine, Need, PointerShape, WindowState};
 pub use failure::{Failure, FailureKind};
 pub use frame::{Frame, FrameBuffer, FrameView};

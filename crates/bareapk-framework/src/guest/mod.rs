@@ -32,6 +32,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_native::{Exit, HostLibrary, Loan, Objects, Thread, user};
 use bareapk_vm::{Env, Registry, Vm};
+pub(crate) use looper::rate_changed;
 use lent::{addresses, long, signed};
 use parking_lot::Mutex;
 
