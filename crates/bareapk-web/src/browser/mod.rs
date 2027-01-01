@@ -5,6 +5,7 @@
 //! never waits. A third one unpacks pictures.
 
 mod asks;
+mod blink;
 mod calls;
 mod cdp;
 mod certificate;
@@ -56,6 +57,7 @@ pub use crate::common::{Loopback, Options, Program, ServiceLoad, Stream};
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
+pub use blink::StillCursors;
 use cdp::{Connection, Listener};
 pub use find::{USED, find, hold, version_of_spare};
 use page::Core;
@@ -102,6 +104,7 @@ pub struct Host {
     is_open_to_tools: AtomicBool,
     /// A browser has ended by itself. Most often its graphics are the reason, so the next ones draw on the processor.
     is_without_card: AtomicBool,
+    waiters: blink::Waiters,
     me: Weak<Host>,
 }
 
@@ -159,6 +162,7 @@ impl Host {
             plays_alone: AtomicBool::new(false),
             is_open_to_tools: AtomicBool::new(false),
             is_without_card: AtomicBool::new(false),
+            waiters: blink::Waiters::default(),
             me: me.clone(),
         })
     }

@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -29,6 +29,8 @@ pub struct Book {
     pub taken: Mutex<Vec<String>>,
     tell: Mutex<Option<Sender<()>>>,
     pub window: Mutex<Option<Arc<dyn Page>>>,
+    /// How often the page had something new to show.
+    pub draws: AtomicU32,
     pub has_network: AtomicBool,
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
@@ -57,7 +59,9 @@ impl Book {
 }
 
 impl Client for Book {
-    fn redraw(&self) {}
+    fn redraw(&self) {
+        self.draws.fetch_add(1, Relaxed);
+    }
 
     fn event(&self, event: Event) {
         self.write(match event {

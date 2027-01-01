@@ -23,6 +23,9 @@ pub fn hold(_: &std::path::Path) -> Option<std::fs::File> {
     None
 }
 
+/// See the engine with a browser.
+pub struct StillCursors;
+
 impl Host {
     pub fn new(options: Options, cookies: Arc<Jar>) -> Arc<Self> {
         Arc::new(Self { cookies, options })
@@ -95,6 +98,10 @@ impl Host {
 
     pub fn is_drawing(&self) -> bool {
         false
+    }
+
+    pub fn hold_cursors(&self) -> StillCursors {
+        StillCursors
     }
 
     pub fn shut_down(&self) {}
