@@ -20,7 +20,6 @@ use crate::made::Made;
 use crate::motion::Motion;
 use crate::natives::os::looper;
 use crate::processes::{self, First};
-use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
