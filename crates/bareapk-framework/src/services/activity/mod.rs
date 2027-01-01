@@ -24,7 +24,7 @@ use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
 use super::package::{info, platform, providers_of};
-use super::{notification, provider};
+use super::{at_first, notification, provider};
 use crate::instrument;
 use crate::java;
 use crate::natives::os::{binder, debug, looper};
@@ -677,5 +677,5 @@ fn has_remains(env: &Env, session: &Session) -> bool {
 /// Lets another program of the host open an address.
 pub(crate) fn open_url(env: &Env, url: String) -> Result<(), Thrown> {
     crate::session::session(env).host.event(Event::OpenUrl { url });
-    stack(env).visit_other(env)
+    at_first(env, |env| stack(env).visit_other(env))
 }

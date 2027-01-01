@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use bareapk_os::binder::Packed;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::given::Audience;
-use super::{Context, bound};
+use super::{Context, at_first, bound};
 use crate::java;
-use crate::natives::os::binder;
+use crate::natives::os::{binder, remote};
+use crate::session::session;
 
 /// `PrintJobInfo.STATE_*`.
 pub(crate) const CREATED: i32 = 1;
@@ -44,9 +46,21 @@ fn text_of(env: &Env, id: Ref) -> Result<String, Thrown> {
     env.string(env.call(id, "flattenToString", "()Ljava/lang/String;", ())?)
 }
 
-/// The job that the data of an intent for the print screen names.
-pub(crate) fn job(env: &Env, id: &str) -> Option<Arc<Job>> {
+fn known(env: &Env, id: &str) -> Option<Arc<Job>> {
     env.vm().extension::<Printing>().jobs.lock().iter().find(|j| j.id == id).cloned()
+}
+
+/// The job that the data of an intent for the print screen names. A screen in another process has its own copy of it.
+pub(crate) fn job(env: &Env, id: &str) -> Result<Option<Arc<Job>>, Thrown> {
+    let here = known(env, id);
+    if here.is_some() || session(env).other().is_none() {
+        return Ok(here);
+    }
+    let packed = at_first(env, |env| known(env, id).map(|job| job.pack(env)).transpose())?;
+    let Some(packed) = packed else { return Ok(None) };
+    let job = Arc::new(remote::unpack(env, packed, |parcel| Job::read(env, id, parcel))?);
+    env.vm().extension::<Printing>().jobs.lock().push(job.clone());
+    Ok(Some(job))
 }
 
 impl Job {
@@ -60,21 +74,56 @@ impl Job {
         env.call(self.info.get(env), "getAttributes", "()Landroid/print/PrintAttributes;", ())
     }
 
-    pub fn set_attributes(&self, env: &Env, attributes: Ref) -> Result<(), Thrown> {
+    fn keep_attributes(&self, env: &Env, attributes: Ref) -> Result<(), Thrown> {
         let types = "(Landroid/print/PrintAttributes;)V";
         env.call(self.info.get(env), "setAttributes", types, (attributes,))
+    }
+
+    pub fn set_attributes(&self, env: &Env, attributes: Ref) -> Result<(), Thrown> {
+        self.keep_attributes(env, attributes)?;
+        let bytes = java::to_parcel(env, attributes)?;
+        at_first(env, |env| {
+            let Some(job) = known(env, &self.id) else { return Ok(()) };
+            job.keep_attributes(env, java::from_parcel(env, "android/print/PrintAttributes", &bytes)?)
+        })
+    }
+
+    fn pack(&self, env: &Env) -> Result<Packed, Thrown> {
+        let adapter: Ref = env.call(self.adapter.get(env), "asBinder", "()Landroid/os/IBinder;", ())?;
+        remote::pack(env, |parcel| {
+            java::write_to(env, parcel, self.info.get(env))?;
+            env.call(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (adapter,))
+        })
+    }
+
+    /// The opposite of [`pack`](Self::pack).
+    fn read(env: &Env, id: &str, parcel: Ref) -> Result<Job, Thrown> {
+        let info = java::read_from(env, parcel, "android/print/PrintJobInfo")?;
+        let adapter: Ref = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
+        let types = "(Landroid/os/IBinder;)Landroid/print/IPrintDocumentAdapter;";
+        let adapter: Ref =
+            env.call_static("android/print/IPrintDocumentAdapter$Stub", "asInterface", types, (adapter,))?;
+        Ok(Job { id: id.to_owned(), info: env.global(info), adapter: env.global(adapter) })
     }
 
     pub fn state(&self, env: &Env) -> Result<i32, Thrown> {
         env.call(self.info.get(env), "getState", "()I", ())
     }
 
+    fn keep_state(&self, env: &Env, state: i32) -> Result<(), Thrown> {
+        env.call(self.info.get(env), "setState", "(I)V", (state,))
+    }
+
     pub fn set_state(&self, env: &Env, state: i32) -> Result<(), Thrown> {
-        env.call::<()>(self.info.get(env), "setState", "(I)V", (state,))?;
-        let id = new_id(env, &self.id)?;
-        let types = "(Landroid/print/PrintJobId;)V";
-        let listeners = &env.vm().extension::<Printing>().listeners;
-        listeners.tell(env, |listener| env.call(listener, "onPrintJobStateChanged", types, (id,)))
+        self.keep_state(env, state)?;
+        at_first(env, |env| {
+            let Some(job) = known(env, &self.id) else { return Ok(()) };
+            job.keep_state(env, state)?;
+            let id = new_id(env, &self.id)?;
+            let types = "(Landroid/print/PrintJobId;)V";
+            let listeners = &env.vm().extension::<Printing>().listeners;
+            listeners.tell(env, |listener| env.call(listener, "onPrintJobStateChanged", types, (id,)))
+        })
     }
 }
 
@@ -185,7 +234,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let found = p.jobs.lock().iter().find(|j| j.id == id).cloned();
             found.map_or(Ok(Ref::NULL), |job| java::copy(env, job.info.get(env)))
         })
-        .method("cancelPrintJob", |_: &P, env: &Env, id: Ref| match job(env, &text_of(env, id)?) {
+        .method("cancelPrintJob", |_: &P, env: &Env, id: Ref| match job(env, &text_of(env, id)?)? {
             Some(job) if job.state(env)? == CREATED => job.set_state(env, CANCELED),
             _ => Ok(()),
         })

@@ -8,6 +8,7 @@ use super::ui::{self, Answer, Dialog};
 use crate::callback::callback;
 use crate::java;
 use crate::services::alarm;
+use crate::services::at_first;
 use crate::services::clock::{Clock, Entry, When, clock, now};
 
 /// The permission that an app needs for the actions.
@@ -93,10 +94,18 @@ fn describe(entry: &Entry, now: i64) -> String {
     format!("{what}{label}\n{state}")
 }
 
+/// What the clock of the device says or does.
+fn ask<R>(env: &Env, ask: impl FnOnce(&Env, &Clock) -> Result<R, Thrown>) -> Result<R, Thrown> {
+    at_first(env, |env| ask(env, &clock(env)))
+}
+
+fn entries(env: &Env) -> Result<Vec<Entry>, Thrown> {
+    ask(env, |_, clock| Ok(clock.list()))
+}
+
 pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let intent = ui::intent(env, activity)?;
     let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
-    let clock = clock(env);
     if let Some(id) = number(env, intent, RINGS)? {
         show(env, activity)?;
         return ring(env, activity, id as u64);
@@ -114,7 +123,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
             let is_silent =
                 ui::text_extra(env, intent, &extra("RINGTONE"))?.is_some_and(|sound| sound == "silent");
             let when = When::Alarm { hour, minute, days: days(env, intent)? };
-            if clock.add(env, when, label, is_silent)?.is_some() {
+            if ask(env, |env, clock| clock.add(env, when, label, is_silent))?.is_some() {
                 ui::toast(env, activity, &format!("Alarm set for {hour:02}:{minute:02}"))?;
             }
         }
@@ -125,22 +134,23 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
                 return choose_length(env, activity, label);
             };
             let when = When::Timer { length: i64::from(seconds) * 1000 };
-            clock.add(env, when, label, false)?;
+            ask(env, |env, clock| clock.add(env, when, label, false))?;
         }
-        "DISMISS_ALARM" => dismiss(env, &clock, intent, &label)?,
+        "DISMISS_ALARM" => dismiss(env, intent, &label)?,
         "DISMISS_TIMER" => {
             // Those that ring. One that still runs goes on.
             let is_over = |e: &&Entry| matches!(e.when, When::Timer { .. }) && e.next.is_none();
-            for entry in clock.list().iter().filter(is_over) {
-                clock.delete(env, entry.id)?;
-            }
+            ask(env, |env, clock| {
+                let over: Vec<Entry> = clock.list().into_iter().filter(|e| is_over(&e)).collect();
+                over.iter().try_for_each(|entry| clock.delete(env, entry.id))
+            })?;
         }
         "SNOOZE_ALARM" => {
             let minutes = number(env, intent, &extra("SNOOZE_DURATION"))?.map_or(SNOOZE, i64::from);
             // The one that rang last is the one that a person means.
             let off = |e: &&Entry| matches!(e.when, When::Alarm { .. }) && e.next.is_none();
-            if let Some(last) = clock.list().iter().rfind(off) {
-                clock.snooze(env, last.id, minutes.clamp(1, 600))?;
+            if let Some(last) = entries(env)?.iter().rfind(off) {
+                ask(env, |env, clock| clock.snooze(env, last.id, minutes.clamp(1, 600)))?;
             }
         }
         _ => {}
@@ -149,8 +159,8 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
 }
 
 /// Switches off the alarms that an app names.
-fn dismiss(env: &Env, clock: &Clock, intent: Ref, label: &str) -> Result<(), Thrown> {
-    let mut on: Vec<Entry> = clock.list();
+fn dismiss(env: &Env, intent: Ref, label: &str) -> Result<(), Thrown> {
+    let mut on = entries(env)?;
     on.retain(|e| matches!(e.when, When::Alarm { .. }) && e.next.is_some());
     on.sort_by_key(|e| e.next);
     match ui::text_extra(env, intent, &extra("SEARCH_MODE"))?.as_deref() {
@@ -169,7 +179,7 @@ fn dismiss(env: &Env, clock: &Clock, intent: Ref, label: &str) -> Result<(), Thr
         // `android.next`, and an app that does not say which one it means.
         _ => on.truncate(1),
     }
-    on.iter().try_for_each(|e| clock.switch(env, e.id, false))
+    ask(env, |env, clock| on.iter().try_for_each(|e| clock.switch(env, e.id, false)))
 }
 
 /// The list of all alarms and timers.
@@ -185,7 +195,7 @@ fn show(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let timer =
         ui::button(env, activity, "Add timer", move |env| choose_length(env, own.get(env), String::new()))?;
     ui::add(env, content, timer)?;
-    let (all, time) = (clock(env).list(), now(env)?);
+    let (all, time) = (entries(env)?, now(env)?);
     if all.is_empty() {
         ui::add(env, content, ui::paragraph(env, activity, "No alarms and no timers.")?)?;
     }
@@ -198,8 +208,8 @@ fn show(env: &Env, activity: Ref) -> Result<(), Thrown> {
         let screen = screen.clone();
         ui::dialog(env, screen.clone().get(env), &dialog, move |env, answer| {
             match answer {
-                Answer::Yes => clock(env).switch(env, entry.id, entry.next.is_none())?,
-                Answer::No => clock(env).delete(env, entry.id)?,
+                Answer::Yes => ask(env, |env, clock| clock.switch(env, entry.id, entry.next.is_none()))?,
+                Answer::No => ask(env, |env, clock| clock.delete(env, entry.id))?,
                 _ => return Ok(()),
             }
             show(env, screen.get(env))
@@ -216,7 +226,7 @@ fn choose_time(env: &Env, activity: Ref, label: String) -> Result<(), Thrown> {
     let screen = env.global(activity);
     let chosen = callback(env, LISTENER, move |env, call| {
         let when = When::Alarm { hour: call.get(env, 1)?, minute: call.get(env, 2)?, days: Vec::new() };
-        clock(env).add(env, when, label.clone(), false)?;
+        ask(env, |env, clock| clock.add(env, when, label.clone(), false))?;
         show(env, screen.get(env)).map(|()| Value::Void)
     })?;
     let types = "(Landroid/content/Context;)Z";
@@ -235,7 +245,8 @@ fn choose_length(env: &Env, activity: Ref, label: String) -> Result<(), Thrown> 
     ui::dialog(env, activity, &dialog, move |env, answer| {
         let Answer::Item(at) = answer else { return Ok(()) };
         let Some(minutes) = LENGTHS.get(at) else { return Ok(()) };
-        clock(env).add(env, When::Timer { length: minutes * 60_000 }, label.clone(), false)?;
+        let when = When::Timer { length: minutes * 60_000 };
+        ask(env, |env, clock| clock.add(env, when, label.clone(), false))?;
         show(env, screen.get(env))
     })
 }
@@ -256,7 +267,7 @@ fn play(env: &Env, activity: Ref) -> Result<Ref, Thrown> {
 
 /// Rings until a person says something.
 fn ring(env: &Env, activity: Ref, id: u64) -> Result<(), Thrown> {
-    let Some(entry) = clock(env).entry(id) else { return Ok(()) };
+    let Some(entry) = ask(env, |_, clock| Ok(clock.entry(id)))? else { return Ok(()) };
     let sound = if entry.is_silent { Ref::NULL } else { play(env, activity)? };
     let sound = Arc::new(env.global(sound));
     let stop = move |env: &Env| match sound.get(env).non_null() {
@@ -282,9 +293,9 @@ fn ring(env: &Env, activity: Ref, id: u64) -> Result<(), Thrown> {
     ui::dialog(env, activity, &dialog, move |env, answer| {
         stop(env)?;
         if answer == Answer::No {
-            clock(env).snooze(env, id, SNOOZE)?;
+            ask(env, |env, clock| clock.snooze(env, id, SNOOZE))?;
         } else if is_timer {
-            clock(env).delete(env, id)?;
+            ask(env, |env, clock| clock.delete(env, id))?;
         }
         ui::finish(env, screen.get(env), Ref::NULL)
     })

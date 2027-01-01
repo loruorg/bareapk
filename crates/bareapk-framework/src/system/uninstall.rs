@@ -4,6 +4,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
 use crate::java;
+use crate::services::at_first;
 use crate::services::package::uninstall::{self, NUMBER};
 
 /// `Activity.RESULT_OK` and `RESULT_FIRST_USER`, which means that the package is still there.
@@ -25,7 +26,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let screen = env.global(activity);
     let Some(app) = session.package(&package) else {
         // Nobody can remove what is not there, and the dialog says so.
-        let _ = uninstall::answer(env, number, &package, false)?;
+        let _ = at_first(env, |env| uninstall::answer(env, number, &package, false))?;
         let ok = ui::text(env, activity, "ok")?;
         let dialog = Dialog { title: "App not found", yes: Some(&ok), ..Dialog::default() };
         return ui::dialog(env, activity, &dialog, move |env, _| close(env, screen.get(env), FAILED));
@@ -41,7 +42,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     };
     ui::dialog(env, activity, &dialog, move |env, answer| {
         let agrees = matches!(answer, Answer::Yes);
-        let done = uninstall::answer(env, number, &package, agrees)?;
+        let done = at_first(env, |env| uninstall::answer(env, number, &package, agrees))?;
         if let Err(reason) = &done {
             crate::session::session(env).log_error("PackageInstaller", reason);
         }

@@ -821,11 +821,12 @@ own, and the user of the app. `am instrument` starts the process again for the t
 `services/automation.rs` is the `UiAutomation` of tests: it sees the windows as an accessibility service does, sends events and takes
 pictures.
 
-Tests whose target is their own package are a tool, such as the servers of Appium and Maestro. A tool gets a process beside the
-app, and its `UiAutomation` is in the first process, which has the windows. `am force-stop` and a crash end the processes of a package
+Tests whose target is their own package are a tool, such as the servers of Appium and Maestro. A tool gets a process beside the app,
+and its `UiAutomation` is in the first process, which has the windows. `am force-stop` and a crash end the processes of a package
 and leave the tool alone. `engine/stop.rs` gives the app no word before it, as a phone does. When the app was in the first process,
-that one goes on as the system, and the next start of the app is a process beside it. The kernel then closes the files and ports
-of the app there (`Os::close_files_of_app`). An app without a tool has no second process for this.
+that one goes on as the system, and the next start of the app is a process beside it. The kernel then closes the files and ports of
+the app there (`Os::close_files_of_app`), whose numbers stay taken until an object of the app has closed them, too. An app without a
+tool has no second process for this.
 
 With 32-bit code there can be only one runtime. There a tool comes into the process of the app, `activity/loading.rs` makes the
 `Application` of each further package, and a stop ends the activities step by step.
@@ -853,6 +854,8 @@ process of the host (`processes.rs`), with static fields, threads, a number and 
   (`Os::open_thing`). Both sides then have the same memory and the same picture.
 - Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
   in the file (`bareapk-os/src/futex.rs`).
+- The screens of the system, such as the settings and the home screen, are in the process `com.bareapk.home` when the app is not in the
+  first one. What they show and change belongs to the services, so their Rust code goes there with `services::at_first`.
 - What an app has only once is in `OF_THE_FIRST` too, such as accounts, alarms, jobs, notifications and media sessions. Each process
   has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
   all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names
