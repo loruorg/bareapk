@@ -7,7 +7,10 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
+import android.media.ImageReader;
+import android.media.ImageWriter;
 import android.opengl.EGL14;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
@@ -113,6 +116,30 @@ public class Graphics extends Activity {
         surface.release();
         texture.release();
         thread.quit();
+        screen.close();
+        return out;
+    }
+
+    /** A finished picture goes into a texture to which nobody gave a size, as those of a film do. It keeps its own size. */
+    private static String unsized() throws Exception {
+        Offscreen screen = new Offscreen(null);
+        SurfaceTexture texture = new SurfaceTexture(Program.texture(Program.EXTERNAL));
+        Surface surface = new Surface(texture);
+        ImageReader from = ImageReader.newInstance(8, 8, PixelFormat.RGBA_8888, 2);
+        Canvas canvas = from.getSurface().lockCanvas(null);
+        paint(canvas, 8, 8);
+        from.getSurface().unlockCanvasAndPost(canvas);
+        ImageWriter to = ImageWriter.newInstance(surface, 2, PixelFormat.RGBA_8888);
+        to.queueInputImage(from.acquireNextImage());
+        texture.updateTexImage();
+        float[] turn = new float[16];
+        texture.getTransformMatrix(turn);
+        Program.outside().draw(turn);
+        String out = Program.at(8, 13) + " " + Program.at(8, 2) + " " + glGetError();
+        to.close();
+        from.close();
+        surface.release();
+        texture.release();
         screen.close();
         return out;
     }
@@ -243,6 +270,7 @@ public class Graphics extends Activity {
             check("memory", Graphics::memory);
             check("bitmap", Graphics::bitmap);
             check("outside", Graphics::outside);
+            check("unsized", Graphics::unsized);
             check("chain", Graphics::chain);
             runOnUiThread(() -> setContentView(all));
             check("drawn", () -> drawn.await(10, TimeUnit.SECONDS));

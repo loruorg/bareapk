@@ -57,7 +57,8 @@ fn of_reveal(env: &Env, x: i32, y: i32, from: f32, to: f32) -> A {
     made
 }
 
-/// Makes a function that calls Java code with an object. A thread that the runtime does not know belongs to it meanwhile.
+/// Makes a function that calls Java code with an object. A thread that the runtime does not know belongs to it meanwhile, with
+/// a `Thread` object, because code such as `Handler.sendMessage` reads variables of its thread.
 pub(crate) fn callback(
     env: &Env,
     object: Ref,
@@ -72,7 +73,7 @@ pub(crate) fn callback(
         match vm.current() {
             Some(env) => _ = run(env),
             // Without room for one more thread, nobody hears of it.
-            None => _ = vm.attach("listener", true).map(|env| run(&env)),
+            None => _ = vm.attach_java("listener", true).map(|env| run(&env)),
         }
     })
 }

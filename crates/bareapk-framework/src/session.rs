@@ -70,6 +70,8 @@ pub(crate) struct Session {
     returns: AtomicBool,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
+    /// The device has only just started. No process after this one hears of that.
+    pub is_at_boot: bool,
     /// Nothing of the app runs, because somebody has stopped it. The process belongs to the home screen.
     pub is_stopped: bool,
     pub app: Arc<InstalledApp>,
@@ -141,6 +143,7 @@ impl Session {
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
+        let is_at_boot = begin.is_none();
         let (log, cause, open) = match begin {
             Some(begin) => (begin.log, begin.cause, begin.open),
             None => {
@@ -181,6 +184,7 @@ impl Session {
             returns: AtomicBool::new(!open.is_empty()),
             open: Mutex::new(open),
             is_update,
+            is_at_boot,
             is_stopped,
             app,
             beside: RwLock::new(beside),

@@ -1,6 +1,8 @@
+import { restFilms } from "../films";
 import { peek, type Stage } from "../peel/stage";
 import { type App, type Engine, EngineError, type Progress, type Session } from "./engine";
-import { errorText, fileText, missingText, readyText } from "./texts";
+import { type Cut, clearMark, markApp, takeCut } from "./mark";
+import { cutText, errorText, fileText, missingText, readyText } from "./texts";
 
 /** Part of the peel that the download takes off. The start takes the rest, and the first picture lets it fall. */
 const DOWNLOADED = 0.9;
@@ -14,6 +16,7 @@ type State =
   | { kind: "start" }
   | { kind: "run"; app: App }
   | { kind: "closed"; app: string }
+  | { kind: "cut"; cut: Cut }
   | { kind: "error"; error: EngineError; app: string };
 
 interface Parts {
@@ -71,15 +74,19 @@ export function mountDemo(
     element.dataset.demo = state.kind;
     const busy = state.kind === "download" || state.kind === "start";
     const runs = state.kind === "run";
+    restFilms(busy || runs);
     parts.main.hidden = busy || runs || state.kind === "missing";
     parts.stop.hidden = !busy && !runs;
     parts.back.hidden = !runs;
     parts.own.hidden = busy || runs || state.kind === "missing";
     for (const part of extras) part.toggleAttribute("hidden", busy || runs || state.kind === "missing");
     // The reason of an error needs the place.
-    if (state.kind === "error") note?.toggleAttribute("hidden", true);
+    if (state.kind === "error" || state.kind === "cut") note?.toggleAttribute("hidden", true);
     // A program on the computer has what the browser lacks.
-    parts.install.hidden = !(state.kind === "error" && ["needs", "memory", "picture"].includes(state.error.kind));
+    parts.install.hidden = !(
+      state.kind === "cut" ||
+      (state.kind === "error" && ["needs", "memory", "picture"].includes(state.error.kind))
+    );
     parts.screen.tabIndex = runs ? 0 : -1;
     parts.say.textContent = text(state);
     // A screen reader reads the bar when it wants. It would read each change of the text.
@@ -87,7 +94,9 @@ export function mountDemo(
     parts.bar.hidden = !busy;
     if (state.kind === "download") parts.bar.value = state.loaded / state.total;
     if (state.kind === "start") parts.bar.removeAttribute("value");
-    const other = last instanceof File && state.kind === "error" && state.error.kind !== "network";
+    const other =
+      (state.kind === "cut" && state.cut.isFile) ||
+      (last instanceof File && state.kind === "error" && state.error.kind !== "network");
     parts.main.dataset.own = String(other);
     parts.main.textContent = label(state, other);
   };
@@ -95,7 +104,7 @@ export function mountDemo(
   const label = (state: State, other: boolean) => {
     if (other) return `Run ${own.name} here`;
     if (state.kind === "error") return state.error.kind === "network" ? "Go on" : "Start again";
-    if (state.kind === "closed") return "Start again";
+    if (state.kind === "closed" || state.kind === "cut") return "Start again";
     return state.kind === "ready" && state.again ? `Run ${own.name} again` : `Run ${own.name} here`;
   };
 
@@ -117,6 +126,8 @@ export function mountDemo(
           : "It runs in this browser. Press Free play and drag across the cube to turn a layer. Scramble and Solve are below it.";
       case "closed":
         return `${state.app} has closed itself.`;
+      case "cut":
+        return cutText(state.cut);
       case "error":
         return errorText(state.error, state.app, !(last instanceof File));
     }
@@ -162,6 +173,7 @@ export function mountDemo(
     const app = nameOf(apk);
     const control = new AbortController();
     running = control;
+    markApp({ app, isFile: apk instanceof File });
     film(false);
     stage.open = stage.alone = false;
     element.classList.toggle("other", apk instanceof File);
@@ -189,6 +201,7 @@ export function mountDemo(
       session = await started;
     } catch (reason) {
       running = undefined;
+      clearMark();
       if (control.signal.aborted) return rest();
       const error = reason instanceof EngineError ? reason : new EngineError("crash", String(reason));
       if (!(reason instanceof EngineError)) console.error(reason);
@@ -206,6 +219,7 @@ export function mountDemo(
     pause();
     const end = await session.ended;
     session = undefined;
+    clearMark();
     if (end.by === "page" || next) return rest();
     const name = parts.title.textContent ?? app;
     if (end.by === "app") show({ kind: "closed", app: name });
@@ -271,6 +285,8 @@ export function mountDemo(
     else running?.abort();
   });
   document.addEventListener("visibilitychange", pause);
+  // This does not come when the browser ends the page.
+  addEventListener("pagehide", clearMark);
   new IntersectionObserver(([entry]) => {
     element.dataset.away = String(!(entry?.isIntersecting ?? true));
     pause();
@@ -278,7 +294,8 @@ export function mountDemo(
 
   root.hidden = false;
   stage.open = stage.alone = false;
-  show({ kind: "ready", again: false });
+  const cut = takeCut();
+  show(cut ? { kind: "cut", cut } : { kind: "ready", again: false });
   if (root.classList.contains("pressed")) press();
   if (still.matches) peel.restore();
   else peek(stage);

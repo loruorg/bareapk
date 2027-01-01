@@ -1,6 +1,6 @@
 // The tones of machine code: 1200 Hz from a callback of AAudio, 3600 Hz from a thread that writes to AAudio, and 2000 Hz from the
 // buffers of OpenSL ES. When the app shall be late, it has only two of these buffers, as some game libraries do, and each block of
-// sound comes up to 25 ms after the call for it.
+// sound comes up to 25 ms after the call for it. The callbacks can also ask Java code for their sound.
 
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
@@ -35,6 +35,27 @@ static long queue_at;
 static sem_t empty;
 static pthread_t filler;
 
+static JavaVM* vm;
+static jclass maker;
+static jmethodID make_sound;
+static pthread_key_t attached;
+
+static void detach(void* word) {
+    (*vm)->DetachCurrentThread(vm);
+}
+
+// The next frames of a tone from Java code, which makes an array for them. The thread belongs to the system.
+static void ask_java(int16_t* out, int frames, long at, int hertz) {
+    JNIEnv* env;
+    if ((*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return;
+        pthread_setspecific(attached, env);
+    }
+    jshortArray made = (*env)->CallStaticObjectMethod(env, maker, make_sound, frames, (jlong)at, hertz);
+    (*env)->GetShortArrayRegion(env, made, 0, frames, out);
+    (*env)->DeleteLocalRef(env, made);
+}
+
 // Some blocks come late, but the app makes its sound faster than it plays.
 static void wait_a_little(unsigned* seed) {
     int busy = block * 1000000LL / RATE * 2 / 5;
@@ -49,7 +70,13 @@ static aaudio_data_callback_result_t give(AAudioStream* s, void* word, void* sou
     static unsigned seed = 1;
     wait_a_little(&seed);
     float* out = sound;
-    for (int i = 0; i < frames; i++, stream_at++) out[2 * i] = out[2 * i + 1] = tone(stream_at, 1200);
+    static int16_t made[MOST];
+    for (int from = 0; maker != NULL && from < frames; from += MOST) {
+        int count = frames - from < MOST ? frames - from : MOST;
+        ask_java(made, count, stream_at, 1200);
+        for (int i = from; i < from + count; i++, stream_at++) out[2 * i] = out[2 * i + 1] = made[i - from] / 32768.0f;
+    }
+    for (int i = 0; maker == NULL && i < frames; i++, stream_at++) out[2 * i] = out[2 * i + 1] = tone(stream_at, 1200);
     atomic_fetch_add(&stream_turns, 1);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
@@ -100,7 +127,9 @@ static int start_writer(void) {
 static void fill(SLAndroidSimpleBufferQueueItf queue, void* word) {
     int16_t* out = buffers[next_buffer];
     next_buffer = (next_buffer + 1) % buffer_count;
-    for (int i = 0; i < block; i++, queue_at++) out[2 * i] = out[2 * i + 1] = 32767 * tone(queue_at, 2000);
+    static int16_t made[MOST];
+    if (maker != NULL) ask_java(made, block, queue_at, 2000);
+    for (int i = 0; i < block; i++, queue_at++) out[2 * i] = out[2 * i + 1] = maker != NULL ? made[i] : (int16_t)(32767 * tone(queue_at, 2000));
     (*queue)->Enqueue(queue, out, 2 * block * sizeof(int16_t));
     atomic_fetch_add(&queue_turns, 1);
 }
@@ -153,6 +182,15 @@ JNIEXPORT jboolean JNICALL Java_com_bareapk_steady_Steady_start(JNIEnv* env, jcl
         is_late = 1;
     }
     return start_stream() && start_writer() && start_queue();
+}
+
+// The same with callbacks that ask Java code. Another player has the tone of the thread that writes.
+JNIEXPORT jboolean JNICALL Java_com_bareapk_steady_Others_startWithJava(JNIEnv* env, jclass type) {
+    (*env)->GetJavaVM(env, &vm);
+    pthread_key_create(&attached, detach);
+    make_sound = (*env)->GetStaticMethodID(env, type, "sound", "(IJI)[S");
+    maker = (*env)->NewGlobalRef(env, type);
+    return start_stream() && start_queue();
 }
 
 JNIEXPORT jintArray JNICALL Java_com_bareapk_steady_Steady_stop(JNIEnv* env, jclass type) {

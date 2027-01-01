@@ -37,7 +37,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 24] = [
+const FEATURES: [&str; 26] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -57,9 +57,11 @@ const FEATURES: [&str; 24] = [
     "android.software.app_compat_overrides",
     "android.software.app_widgets",
     "android.software.cant_save_state",
+    "android.software.connectionservice",
     "android.software.file_based_encryption",
     "android.software.input_methods",
     "android.software.print",
+    "android.software.telecom",
     "android.software.verified_boot",
     "android.software.webview",
 ];
@@ -594,6 +596,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstallSourceInfo", Packages::install_source)
         .method("hasSigningCertificate", Packages::has_certificate)
         // It has no modules that are updated on their own.
+        .method("getModuleInfo", |_: &Packages, _: &Env| Ref::NULL)
         .method("getInstalledModules", |_: &Packages, env: &Env| {
             env.new_object("java/util/ArrayList", "()V", ())
         })

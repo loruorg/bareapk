@@ -7,6 +7,7 @@ mod call;
 mod data;
 mod library;
 mod members;
+mod names;
 mod refs;
 mod table;
 
@@ -610,8 +611,7 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
     let result = env.managed(|| {
         if rt.checked.load(Relaxed) && !env.exception().is_null() && !table::is_allowed_with_exception(index)
         {
-            let e = env.describe(env.exception());
-            return Err(Trouble::Fatal(format!("JNI function {index} called with a pending exception: {e}")));
+            return Err(Trouble::Fatal("a function that needs the exception to be handled first".into()));
         }
         f(&mut Call { rt, env, thread: p })
     });
@@ -623,7 +623,15 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
         Ok(v) if !t.abi().is_wide() => t.cpu.x[0] = v & 0xffff_ffff,
         Ok(v) => t.cpu.x[0] = v,
         Err(Trouble::Thrown) => t.cpu.x[0] = 0,
-        Err(Trouble::Fatal(text)) => return fatal(t, &text),
+        Err(Trouble::Fatal(text)) => {
+            let caller = crate::signal::caller(t);
+            let mut text = format!("{text}\n    in call to {}\n    from pc {caller}", names::name(index));
+            let pending = env.managed(|| (!env.exception().is_null()).then(|| env.describe(env.exception())));
+            if let Some(pending) = pending {
+                text += &format!("\n    with the pending exception {pending}");
+            }
+            return fatal(t, &text);
+        }
     }
     Ok(())
 }

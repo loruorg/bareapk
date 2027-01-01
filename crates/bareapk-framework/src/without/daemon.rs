@@ -1,5 +1,5 @@
-//! A build that does not talk to the local network. Every search and every offer of an app fails, as on a device without a
-//! network.
+//! A build that does not talk to the local network. Searches of an app find nothing and its offers fail, as on a device
+//! without a network.
 
 use std::convert::Infallible;
 

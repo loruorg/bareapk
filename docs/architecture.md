@@ -111,7 +111,10 @@ older folders do not have. A start with a smaller number, or without a file or f
   the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
   writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
   is new and alive, not on the size of the heap. The app goes on before the free memory between the objects is known: no thread
-  gets a part of an old block until the collector has looked at it (`mem/heap/sweep.rs`), and takes new blocks meanwhile.
+  gets a part of a used block until the collector has looked at it (`mem/heap/sweep.rs`), and takes empty blocks meanwhile. A
+  collection must not touch the list of those, or an app that is always busy takes new memory until the heap is full.
+  A thread that makes little garbage leaves a due collection to the others and waits for no lock of them (`Heap::may_go_on`,
+  `mem/heap/reserve.rs`): on a busy computer that can take 100 ms, and `AudioTrack` has sound for 40 ms.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
@@ -119,7 +122,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
-  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again. An app
+  that never stops gives back every 5 seconds the empty blocks that it has not needed in that time.
 - Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it after a
   collection, as long as finalizers end (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
   `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
