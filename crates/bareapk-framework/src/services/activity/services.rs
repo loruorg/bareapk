@@ -13,13 +13,15 @@ use super::restart::{self, Start, Wish};
 use super::stack::Stack;
 use crate::java;
 use crate::natives::os::looper;
-use crate::processes::{self, Errand};
+use crate::processes::{self, Cell, Errand};
 use crate::services::notification;
 use crate::services::package::info;
 use crate::session::{app_user, session};
 
 /// `Context.BIND_AUTO_CREATE`.
 pub(crate) const BIND_AUTO_CREATE: i64 = 1;
+/// `Context.BIND_SHARED_ISOLATED_PROCESS`.
+const BIND_SHARED_ISOLATED_PROCESS: i64 = 0x2000;
 const STATE_TOP: i32 = 2;
 /// `Service.STOP_FOREGROUND_REMOVE`.
 const STOP_FOREGROUND_REMOVE: i32 = 1;
@@ -42,6 +44,10 @@ pub(crate) struct Ask<'a> {
 impl Ask<'_> {
     pub const fn plain(flags: i64) -> Self {
         Self { mime: None, flags, from: None, instance: None }
+    }
+
+    fn cell(&self) -> Cell<'_> {
+        Cell { instance: self.instance, is_shared: self.flags & BIND_SHARED_ISOLATED_PROCESS != 0 }
     }
 }
 
@@ -251,7 +257,7 @@ impl Services {
         if info.is_null() {
             return Ok(Ref::NULL);
         }
-        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, Cell::default())? {
             self.send(env, &process, far::intent(env, intent, Errand::Start)?);
             return info::name_of(env, info);
         }
@@ -313,7 +319,7 @@ impl Services {
         if info.is_null() {
             return Ok(0);
         }
-        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, Cell::default())? {
             return Ok(self.send(env, &process, far::intent(env, intent, Errand::Stop)?).into());
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -434,7 +440,7 @@ impl Services {
         if info.is_null() {
             return Ok(0);
         }
-        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, ask.instance)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, ask.cell())? {
             let class = java::text_field(env, info, "name")?.unwrap_or_default();
             let (name, instance) = (info::name_of(env, info)?, ask.instance);
             let to = far::Target { process: &process, class: &class, name, instance };

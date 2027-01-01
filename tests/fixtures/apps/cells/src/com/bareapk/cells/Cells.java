@@ -16,8 +16,10 @@ import android.util.Log;
 import java.util.HashSet;
 import java.util.Set;
 
-/** Binds an isolated service several times. Each name is a process of its own, which ends with its service. */
+/** Binds isolated services several times. Each name is a process of its own, which ends with its last service. */
 public class Cells extends Activity {
+    private static final int SHARED = BIND_AUTO_CREATE | BIND_SHARED_ISOLATED_PROCESS;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<Integer> numbers = new HashSet<>();
 
@@ -28,12 +30,16 @@ public class Cells extends Activity {
         private IBinder binder;
 
         Room(String name, Runnable next) {
+            this(Cell.class, name, Context.BIND_AUTO_CREATE, next);
+        }
+
+        Room(Class<?> service, String name, int flags, Runnable next) {
             this.name = name;
             this.next = next;
-            Intent intent = new Intent(Cells.this, Cell.class);
+            Intent intent = new Intent(Cells.this, service);
             boolean bound = name == null
-                    ? bindService(intent, this, Context.BIND_AUTO_CREATE)
-                    : bindIsolatedService(intent, Context.BIND_AUTO_CREATE, name, getMainExecutor(), this);
+                    ? bindService(intent, this, flags)
+                    : bindIsolatedService(intent, flags, name, getMainExecutor(), this);
             if (!bound) say(name + " is not there");
         }
 
@@ -76,6 +82,8 @@ public class Cells extends Activity {
 
     private Room one;
     private Room two;
+    private Room seat;
+    private Room bench;
 
     private static void say(String text) {
         Log.i("Cells", text);
@@ -83,28 +91,41 @@ public class Cells extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        refuse(Near.class, "one");
-        refuse(Cell.class, "one-two");
+        refuse(new Intent(this, Near.class), BIND_AUTO_CREATE, "one");
+        refuse(new Intent(this, Cell.class), BIND_AUTO_CREATE, "one-two");
+        refuse(new Intent("somewhere").setPackage(getPackageName()), BIND_AUTO_CREATE, "one");
+        refuse(new Intent(this, Near.class), SHARED, null);
+        refuse(new Intent(this, Cell.class), SHARED, "one");
+        refuse(new Intent(this, Seat.class), SHARED, null);
         numbers.add(android.os.Process.myPid());
         one = new Room("one", () -> two = new Room("two", () -> one.ask(this::change)));
     }
 
-    private void refuse(Class<?> service, String name) {
-        try {
-            ServiceConnection nobody = new ServiceConnection() {
-                @Override public void onServiceConnected(ComponentName component, IBinder binder) {}
+    private void refuse(Intent service, int flags, String name) {
+        ServiceConnection nobody = new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName component, IBinder binder) {}
 
-                @Override public void onServiceDisconnected(ComponentName component) {}
-            };
-            bindIsolatedService(new Intent(this, service), BIND_AUTO_CREATE, name, getMainExecutor(), nobody);
+            @Override public void onServiceDisconnected(ComponentName component) {}
+        };
+        try {
+            if (name == null) bindService(service, nobody, flags);
+            else bindIsolatedService(service, flags, name, getMainExecutor(), nobody);
             say("no error");
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | SecurityException e) {
             say(e.getMessage());
         }
     }
 
     private void change() {
-        one.leave(() -> one = new Room("one", () -> two.ask(() -> new Room(null, this::end))));
+        one.leave(() -> one = new Room("one", () -> two.ask(() -> new Room(null, this::share))));
+    }
+
+    /** Two services in one process, which lives until both are gone. */
+    private void share() {
+        seat = new Room(Seat.class, "hall", SHARED, () -> bench = new Room(Bench.class, "hall", SHARED, () -> {
+            unbindService(seat);
+            bench.ask(() -> bench.leave(this::end));
+        }));
     }
 
     private void end() {
