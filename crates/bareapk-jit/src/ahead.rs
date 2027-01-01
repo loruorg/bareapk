@@ -148,8 +148,18 @@ fn make_with(
                     let Translated { bytes, inlined, calls, links, probes, counter, has_loop, names } = m;
                     let seen = noted(method);
                     size.fetch_add(bytes.len(), Relaxed);
-                    let piece =
-                        Piece { method, bytes, inlined, calls, links, probes, counter, has_loop, seen, names };
+                    let piece = Piece {
+                        method,
+                        bytes,
+                        inlined,
+                        calls,
+                        links,
+                        probes,
+                        counter,
+                        has_loop,
+                        seen,
+                        names,
+                    };
                     (piece, None)
                 }
                 Ok(Err(e)) => (empty(method), Some(e)),
