@@ -98,6 +98,12 @@ impl Swapchain {
     pub fn device(&self) -> vk::Device {
         self.own.device.functions.handle()
     }
+
+    /// The app gets no picture any more, and nobody waits for one.
+    pub fn lose(&self) {
+        self.own.free.lock().is_lost = true;
+        self.own.changed.notify_all();
+    }
 }
 
 impl Drop for Swapchain {

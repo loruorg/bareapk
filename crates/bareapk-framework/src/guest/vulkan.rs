@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use bareapk_apk::manifest::Manifest;
 use bareapk_apk::native;
@@ -41,13 +42,18 @@ const GLOBAL: [&str; 7] = [
 /// No library of the platform has more functions of Vulkan.
 const MOST_NAMES: usize = 1 << 10;
 
-/// What the app has of Vulkan.
-struct State {
+/// How long the end of a process waits for the last work of the card.
+const FAREWELL: Duration = Duration::from_secs(2);
+
+/// What the app has of Vulkan. Its first call makes it.
+pub(super) type Known = OnceLock<Arc<State>>;
+
+pub(super) struct State {
     session: Weak<Session>,
     /// Why there is no Vulkan, or no card.
     reason: NoVulkan,
     /// None without a Vulkan on the computer.
-    vulkan: Option<Vulkan>,
+    vulkan: Option<Arc<Vulkan>>,
     /// Functions that the library exports, by their place in it, as far as somebody has called them.
     exported: Box<[OnceLock<Function>]>,
     /// Addresses for guest code, by the names that it has asked for.
@@ -119,7 +125,7 @@ fn refusal(session: &Session, is_wide: bool) -> Option<NoVulkan> {
     if session.options.software_graphics {
         return Some(NoVulkan::Software);
     }
-    let needs = || takes_software() || is_required(&session.app.manifest) || !has_gl(&session.app);
+    let needs = || takes_software() || is_required(&session.app.manifest) || has_only_vulkan(&session.app);
     (!needs()).then_some(NoVulkan::OtherWay)
 }
 
@@ -129,20 +135,39 @@ pub(crate) fn is_required(manifest: &Manifest) -> bool {
     manifest.features.iter().any(|f| f.required && f.name.as_ref().is_some_and(names))
 }
 
-/// Whether the machine code of an app can draw with OpenGL ES. Engines that have both ways take Vulkan where they find it, and that
-/// needs the driver of the card and its memory from the first picture on, also for an app that draws little.
-fn has_gl(app: &InstalledApp) -> bool {
-    let Some(abi) = app.abi.as_deref() else { return true };
-    let knows =
-        |code: &[u8]| ["libGLES", "libEGL.so", "eglGetDisplay"].iter().any(|word| has_word(code, word));
-    app.apks.iter().filter_map(|apk| Archive::open(&apk.file).ok()).any(|archive| {
-        let all = native::libraries(&archive, abi);
-        all.iter().any(|library| archive.read(&library.entry).is_ok_and(|code| knows(&code)))
-    })
+/// Whether the machine code of an app draws with Vulkan and knows no other way. Most apps have machine code for other things, such
+/// as a database. Engines that also know OpenGL ES take Vulkan where they find it, and that needs the driver of the card and its
+/// memory from the first picture on, also for an app that draws little.
+fn has_only_vulkan(app: &InstalledApp) -> bool {
+    let Some(abi) = app.abi.as_deref() else { return false };
+    let mut known = Ways::default();
+    for archive in app.apks.iter().filter_map(|apk| Archive::open(&apk.file).ok()) {
+        for library in native::libraries(&archive, abi) {
+            if let Ok(code) = archive.read(&library.entry) {
+                known.add(&code);
+            }
+            if known.gl {
+                return false;
+            }
+        }
+    }
+    known.vulkan
 }
 
-fn has_word(code: &[u8], word: &str) -> bool {
-    memchr::memmem::find(code, word.as_bytes()).is_some()
+/// The ways to draw that machine code names.
+#[derive(Default)]
+struct Ways {
+    gl: bool,
+    vulkan: bool,
+}
+
+impl Ways {
+    fn add(&mut self, code: &[u8]) {
+        let knows =
+            |words: &[&str]| words.iter().any(|word| memchr::memmem::find(code, word.as_bytes()).is_some());
+        self.gl |= knows(&["libGLES", "libEGL.so", "eglGetDisplay"]);
+        self.vulkan |= knows(&["libvulkan", "vkGetInstanceProcAddr"]);
+    }
 }
 
 /// Notes that an app that requires Vulkan reads in the list of features that there is none. Some engines give up then.
@@ -172,10 +197,11 @@ impl State {
         let own = session.as_ref().map(Arc::downgrade).unwrap_or_default();
         let asker = own.clone();
         let vulkan = session.filter(|_| refused.is_none()).and_then(|session| {
-            let (guest, os, log) = (guest.clone(), session.os.clone(), session.log.clone());
+            let (guest, log) = (guest.clone(), session.log.clone());
             let windows = move |name: u64| {
-                let window = guest.upgrade()?.window(name)?;
-                Some(Arc::new(Shown { window, os: os.clone() }) as Arc<dyn bareapk_vulkan::Window>)
+                let guest = guest.upgrade()?;
+                let (window, os) = (guest.window(name)?, guest.vm()?.os().clone());
+                Some(Arc::new(Shown { window, os }) as Arc<dyn bareapk_vulkan::Window>)
             };
             let missing = move |what: &str| {
                 log.write(0, LogLevel::Warn, "BareAPK".into(), format!("missing: {what}, in Vulkan"));
@@ -186,7 +212,7 @@ impl State {
                 missing: Box::new(missing),
                 no_card: Box::new(move || note(&asker, NoVulkan::NoDriver)),
             };
-            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app)
+            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app).map(Arc::new)
         });
         let exported = (0..MOST_NAMES).map(|_| OnceLock::new()).collect();
         Self { session: own, reason, vulkan, exported, addresses: Mutex::default() }
@@ -205,6 +231,17 @@ impl State {
 fn note(session: &Weak<Session>, reason: NoVulkan) {
     if let Some(session) = session.upgrade() {
         drawing::note_vulkan(&session, reason);
+    }
+}
+
+/// The process has ended, and the app cannot give back what it has of the card. Its driver must not go on for it, because the
+/// memory of the process goes next.
+pub(super) fn end(known: &Known) {
+    let Some(state) = known.get() else { return };
+    if state.vulkan.as_ref().is_some_and(|v| !v.end(FAREWELL))
+        && let Some(session) = state.session.upgrade()
+    {
+        session.log_error("BareAPK", "the graphics card still works for a process of the app that has ended");
     }
 }
 
@@ -239,7 +276,7 @@ fn address(state: &Arc<State>, t: &Thread) -> u64 {
     let made = match found {
         Some(function) if !is_address => t.process().add_function(Box::new(move |t| {
             let state = own.upgrade();
-            match state.as_ref().and_then(|s| s.vulkan.as_ref()) {
+            match state.as_ref().and_then(|s| s.vulkan.as_deref()) {
                 Some(vulkan) => call(vulkan, &function, t),
                 None => t.give(0),
             }
@@ -291,11 +328,27 @@ fn run(state: &Arc<State>, place: usize, name: &str, t: &mut Thread) -> bool {
 /// The library, whose code is made at the first call.
 pub(super) fn library(vm: &Arc<Vm>, guest: &Arc<Guest>) -> HostLibrary {
     let (runtime, guest) = (Arc::downgrade(vm), Arc::downgrade(guest));
-    let state: OnceLock<Arc<State>> = OnceLock::new();
     let library = HostLibrary::new(LIBRARY).names(GLOBAL.map(str::to_owned));
     library.rest(move |t, place, name| -> Result<bool, Exit> {
-        let Some(vm) = runtime.upgrade() else { return Ok(false) };
-        let state = state.get_or_init(|| Arc::new(State::new(&vm, &guest, t.abi().is_wide())));
+        let (Some(vm), Some(tables)) = (runtime.upgrade(), guest.upgrade()) else { return Ok(false) };
+        let state = tables.vulkan.get_or_init(|| Arc::new(State::new(&vm, &guest, t.abi().is_wide())));
         Ok(run(state, place, name, t))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_code_names_its_ways_to_draw() {
+        let of = |code: &[&[u8]]| {
+            let mut known = Ways::default();
+            code.iter().for_each(|code| known.add(code));
+            (known.gl, known.vulkan)
+        };
+        assert_eq!(of(&[b"\0sqlite3_open\0liblog.so\0"]), (false, false));
+        assert_eq!(of(&[b"\0libvulkan.so\0"]), (false, true));
+        assert_eq!(of(&[b"\0vkGetInstanceProcAddr\0", b"\0libGLESv3.so\0"]), (true, true));
+    }
 }

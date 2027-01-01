@@ -48,8 +48,8 @@ pub(crate) fn of(vm: &Vm) -> Option<Arc<Guest>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
-/// Ends the threads that call functions of the app, after its process has ended. They wait for news from objects of the host,
-/// not for the process, and each one keeps the process.
+/// Ends what the app has left open, after its process has ended: threads that call functions of the app, and objects of the host.
+/// The threads wait for news from such objects, not for the process, and each one keeps the process.
 pub(crate) fn end(vm: &Vm) {
     let Some(guest) = of(vm) else { return };
     guest.codecs.take_all().iter().for_each(|c| c.close());
@@ -59,6 +59,11 @@ pub(crate) fn end(vm: &Vm) {
     guest.layers.close();
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
+    vulkan::end(&guest.vulkan);
+    // The session keeps the machine code, and the kernel keeps the libraries that the app has not opened. Both keep these tables, so
+    // nothing here may keep one of the two.
+    drop((guest.windows.take_all(), guest.loopers.take_all(), guest.assets.take_all(), guest.muxers.take_all()));
+    guest.sensors.close();
 }
 
 /// Natives of platform classes that only exist for guest code.
@@ -101,6 +106,7 @@ pub(crate) struct Guest {
     muxers: Objects<media::Writing>,
     sources: Objects<media::Custom>,
     sensors: sensors::Tables,
+    vulkan: vulkan::Known,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -192,6 +198,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         muxers: Objects::default(),
         sources: Objects::default(),
         sensors: sensors::Tables::default(),
+        vulkan: vulkan::Known::default(),
     })
 }
 

@@ -72,7 +72,9 @@ pub fn app_library(
             execute(Command::new(glslc).args(["-O", "-mfmt=c", "-o"]).arg(list).arg(&path))?;
         }
     }
-    execute(clang.args(["-landroid", "-llog", "-laaudio", "-lOpenSLES", "-lmediandk", "-lvulkan", "-lm"]))?;
+    let sound_and_media = ["-laaudio", "-lOpenSLES", "-lmediandk"];
+    let graphics = ["-lvulkan", "-lEGL", "-lGLESv2"];
+    execute(clang.args(["-landroid", "-llog", "-lm"]).args(sound_and_media).args(graphics))?;
     Ok(())
 }
 

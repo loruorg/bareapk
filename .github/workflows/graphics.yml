@@ -1,10 +1,11 @@
 name: graphics
 
-# The scenes of OpenGL ES on the systems that the tests of `ci` do not name: they pass there also without a graphics card.
+# The scenes of OpenGL ES and the pictures of Vulkan on the systems that the tests of `ci` do not name: they pass there also
+# without a graphics card.
 on:
   push:
     branches: [main]
-    paths: [crates/bareapk-gl/**, Cargo.lock, .github/workflows/graphics.yml]
+    paths: [crates/bareapk-gl/**, crates/bareapk-vulkan/**, Cargo.lock, .github/workflows/graphics.yml]
   workflow_dispatch:
 
 permissions:
@@ -38,3 +39,22 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p bareapk-gl --no-fail-fast
+      # macOS has no Vulkan. This is the part of the file that `bareapk setup --vulkan` reads.
+      - if: runner.os == 'macOS'
+        run: |
+          file="$RUNNER_TEMP/libMoltenVK.dylib"
+          curl -fsSL -r 53876736-59182575 -o "$file" https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+          echo "2d6104e391b035d3a512751d2e8e054f6d783ce68ddf6c53611907234ff05193  $file" | shasum -a 256 -c
+          VULKAN="$file" cargo test -p bareapk-vulkan
+
+  vulkan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VULKAN: libvulkan.so.1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      # This driver draws on the processor.
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libvulkan1 mesa-vulkan-drivers
+      - run: cargo test -p bareapk-vulkan
