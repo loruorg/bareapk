@@ -349,10 +349,22 @@ impl Os {
                 return Err(Errno::EISDIR);
             }
             Err(Errno::ENOENT) if place.dir_only && flags & O_CREAT != 0 => return Err(Errno::EISDIR),
+            Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => {}
             Err(e) if *e != Errno::ENOENT || flags & O_CREAT == 0 => return Err(*e),
             _ => {}
         }
         let created = found.is_err();
+        if created && self.has_mounts_below(&place.path) {
+            // A folder that is there only for what lies in it.
+            let (inner, path) = (Box::new(Hollow), place.guest_path());
+            return match flags & (O_ACCMODE | O_CREAT) {
+                O_RDONLY => {
+                    let folder = MountedDir { inner, path: path.clone(), os: self.me.clone() };
+                    Ok(OpenFile::new(self, Box::new(folder), flags, path))
+                }
+                _ => Err(Errno::EISDIR),
+            };
+        }
         let mode = mode & 0o7777 & !self.umask(None);
         let object = match place.fs.stat(self, &place.rel) {
             Ok(s) if s.mode & S_IFMT == S_IFIFO && flags & O_PATH == 0 => {
@@ -431,7 +443,8 @@ impl Os {
     }
 
     fn has_mounts_below(&self, path: &str) -> bool {
-        self.mounts.list().iter().any(|m| m.at.len() > path.len() && below(&m.at, path).is_some())
+        let is_below = |m: &MountPoint| m.at.len() > path.len() && below(&m.at, path).is_some();
+        self.mounts.list().iter().any(|m| is_below(m) && !m.fs.is_gone())
     }
 
     /// `access`. `mode` is `F_OK` or a set of `R_OK`, `W_OK`, `X_OK`.
@@ -500,8 +513,12 @@ impl Os {
             return Err(Errno::EINVAL);
         }
         let place = self.walk_at(dir, if folder { path.trim_end_matches('/') } else { &path }, false)?;
-        if self.mounts.list().iter().any(|m| m.at == place.path) {
-            return Err(Errno::EBUSY);
+        if let Some(mount) = self.mounts.list().iter().find(|m| m.at == place.path) {
+            return match mount.is_hidden && !folder {
+                true if mount.fs.is_gone() => Err(Errno::ENOENT),
+                true => self.forget_given(&place.path),
+                false => Err(Errno::EBUSY),
+            };
         }
         if folder {
             if self.has_mounts_below(&place.path) {
@@ -539,8 +556,9 @@ impl Os {
             return Err(Errno::ENOTDIR);
         }
         let mounts = self.mounts.list();
-        if mounts.iter().any(|m| m.at == a.path || m.at == b.path) {
-            return Err(Errno::EBUSY);
+        if let Some(mount) = mounts.iter().find(|m| m.at == a.path || m.at == b.path) {
+            // A program copies a file that is on another disk.
+            return Err(if mount.is_hidden { Errno::EXDEV } else { Errno::EBUSY });
         }
         if !Arc::ptr_eq(&a.fs, &b.fs) {
             return Err(Errno::EXDEV);
@@ -843,6 +861,31 @@ fn check_attribute(name: &str) -> Result<()> {
         Some(("user", rest)) if !rest.is_empty() => Err(Errno::ERANGE),
         Some(("security" | "trusted" | "system", _)) => Err(Errno::EPERM),
         _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+/// What a file system has of a folder that exists only for the mounts inside.
+struct Hollow;
+
+impl FileObject for Hollow {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn read(&self, _io: &crate::file::Io<'_>, _buf: &mut [u8]) -> Result<usize> {
+        Err(Errno::EISDIR)
+    }
+
+    fn read_at(&self, _buf: &mut [u8], _at: u64) -> Result<usize> {
+        Err(Errno::EISDIR)
+    }
+
+    fn stat(&self) -> Result<Stat> {
+        Ok(memory::folder_stat(0o755))
+    }
+
+    fn entries(&self) -> Result<Vec<DirEntry>> {
+        Ok(Vec::new())
     }
 }
 
