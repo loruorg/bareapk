@@ -45,9 +45,19 @@ pub(crate) fn far_callback(
     interface: &str,
     code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
 ) -> Result<Ref, Thrown> {
-    if !processes::can_have_others(&session(env)) {
-        return callback(env, interface, code);
+    if processes::can_have_others(&session(env)) {
+        binder(env, interface, code)
+    } else {
+        callback(env, interface, code)
     }
+}
+
+/// The same as a binder that other processes can call, also in an app with one process.
+pub(crate) fn binder(
+    env: &Env,
+    interface: &str,
+    code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
+) -> Result<Ref, Thrown> {
     let name = format!("com/bareapk/far/{}", interface.replace('/', "_"));
     let spec = ClassSpec {
         name: &name,

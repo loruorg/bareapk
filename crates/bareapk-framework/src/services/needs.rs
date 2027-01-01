@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use bareapk_vm::{Env, Service, Thrown};
 
+use crate::natives::os::binder::is_from_shell;
 use crate::session::{Session, app_user};
 
 /// An interface, with the permissions for some of its methods.
@@ -167,7 +168,7 @@ pub(super) fn guard<T: Send + Sync + 'static>(
         let mut permission = String::new();
         for name in *any {
             permission = format!("android.permission.{name}");
-            if AS_SYSTEM.get() || session.may(&permission) {
+            if AS_SYSTEM.get() || session.may(&permission) || is_from_shell(env) {
                 return Ok(());
             }
         }
@@ -185,7 +186,7 @@ pub(super) fn is_system() -> bool {
 /// Refuses an app that has none of these permissions.
 pub(super) fn check(env: &Env, session: &Session, any: &[&str]) -> Result<(), Thrown> {
     let has = |name: &&str| session.may(&format!("android.permission.{name}"));
-    if AS_SYSTEM.get() || any.iter().any(has) {
+    if AS_SYSTEM.get() || any.iter().any(has) || is_from_shell(env) {
         return Ok(());
     }
     let names: Vec<String> = any.iter().map(|name| format!("android.permission.{name}")).collect();

@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bareapk_shell::User;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -113,6 +114,11 @@ fn calling(env: &Env) -> Caller {
 
 fn calling_uid(env: &Env) -> i32 {
     calling(env).uid
+}
+
+/// If a tool calls that somebody has started on the command line.
+pub(crate) fn is_from_shell(env: &Env) -> bool {
+    other(env).is_some_and(|caller| [User::SHELL.uid as i32, User::ROOT.uid as i32].contains(&caller.uid))
 }
 
 /// If the system calls, and not the app.

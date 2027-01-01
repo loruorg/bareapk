@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 use super::binder::{self, Caller};
 use super::parcel::{self, Host, Parcel, Shared};
 use crate::processes;
+use crate::services::unpack;
 use crate::session::session;
 
 /// Calls that each binder answers without its Java code: whether it is there, and the name of its interface.
@@ -568,7 +569,8 @@ impl Own {
         let done = binder::for_caller(env, caller, || {
             // The parcels of Java around these two do not own them.
             let arguments = (call.code as i32, data.raw(), reply.raw(), flags & !FOR_SYSTEM);
-            env.call::<bool>(object.get(env), "execTransact", "(IJJI)Z", arguments)
+            let front = unpack::front_of(env, object.get(env))?;
+            env.call::<bool>(front, "execTransact", "(IJJI)Z", arguments)
         });
         data.free();
         let answer = match done {
