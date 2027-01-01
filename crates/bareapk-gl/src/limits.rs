@@ -16,6 +16,7 @@ pub const UNIFORM_BUFFER_BINDINGS: usize = 72;
 pub const UNIFORM_BLOCK_SIZE: usize = 65536;
 pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
 pub const STORAGE_BLOCKS: usize = 16;
+pub const COMBINED_STORAGE_BLOCKS: usize = 2 * STORAGE_BLOCKS;
 pub const STORAGE_BUFFER_BINDINGS: usize = 32;
 pub const STORAGE_BLOCK_SIZE: usize = 1 << 27;
 pub const STORAGE_BUFFER_ALIGNMENT: usize = 256;
