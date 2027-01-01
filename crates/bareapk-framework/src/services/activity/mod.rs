@@ -4,8 +4,11 @@ pub(crate) mod apart;
 pub(crate) mod boot;
 pub(crate) mod broadcasts;
 mod compat;
+mod far;
 pub(crate) mod loading;
 pub(crate) mod pending;
+pub(crate) mod providers;
+mod restart;
 pub(crate) mod services;
 pub(crate) mod sleep;
 pub(crate) mod stack;
@@ -21,25 +24,31 @@ use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
 use super::package::{info, platform, providers_of};
-use super::provider;
+use super::{at_first, notification, provider};
 use crate::instrument;
 use crate::java;
-use crate::natives::os::{debug, looper};
+use crate::natives::os::{binder, debug, looper};
 use crate::natives::text;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
 use pending::{Wanted, senders};
-use services::services;
+use services::{Ask, services};
 use stack::Stack;
 
 pub(crate) use compat::read_disabled;
-pub(crate) use loading::running;
+pub(crate) use far::{lost, take_bind, take_unbind};
+pub(crate) use loading::{running, running_here};
+pub(crate) use restart::{Left, ended, left, take_again};
+pub(crate) use stack::{asked_to_open, is_any_fragile};
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
 /// `RunningAppProcessInfo.IMPORTANCE_FOREGROUND`.
 const IMPORTANCE_FOREGROUND: i32 = 100;
+const IMPORTANCE_FOREGROUND_SERVICE: i32 = 125;
+pub(crate) const IMPORTANCE_SERVICE: i32 = 300;
+pub(crate) const IMPORTANCE_CACHED: i32 = 400;
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
 
@@ -57,6 +66,49 @@ pub(crate) fn touched(vm: &Vm) {
     let is_away = vm.extension::<Slot>().0.get().is_some_and(|stack| stack.is_away());
     if is_away && let Some(main) = looper::main(vm) {
         main.post(|env| stack(env).come_back(env));
+    }
+}
+
+/// Does in this process what another one has asked for.
+pub(crate) fn start_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
+    services(env).start(env, intent, None).map(drop)
+}
+
+pub(crate) fn stop_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
+    services(env).stop(env, intent, None).map(drop)
+}
+
+/// If a person works with an activity of a process now. `first` is the runtime with the stack.
+pub(crate) fn is_in_front(first: &Vm, process: &str) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.is_in_front(process))
+}
+
+/// If an activity of the process with a number is in front, or comes there as soon as the process is ready.
+pub(crate) fn opens_in(first: &Vm, number: u64) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.opens_in(number))
+}
+
+/// If activities of other processes are open.
+pub(crate) fn has_others(first: &Vm) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.has_others())
+}
+
+/// Makes a package ready in this process, because one of its activities comes next.
+pub(crate) fn open_package(env: &Env, package: &str) -> Result<(), Thrown> {
+    loading::prepare(env, package)
+}
+
+/// How much a process matters.
+pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
+    let Some(own) = session.other() else { return IMPORTANCE_FOREGROUND };
+    let is_in_front = |process: &str| session.processes.is_in_front(process);
+    match services::in_use(vm) {
+        _ if is_in_front(&session.process) => IMPORTANCE_FOREGROUND,
+        // It matters as much as the one that holds its service.
+        Some(used) if used.holders.iter().any(|holder| is_in_front(holder)) => IMPORTANCE_FOREGROUND,
+        Some(used) if used.is_in_foreground => IMPORTANCE_FOREGROUND_SERVICE,
+        None if !own.is_beginning() => IMPORTANCE_CACHED,
+        _ => IMPORTANCE_SERVICE,
     }
 }
 
@@ -80,6 +132,16 @@ pub(crate) fn next_process(vm: &Vm) -> Option<crate::launch::Waiting> {
     vm.extension::<Slot>().0.get()?.next_process()
 }
 
+/// If [`next_process`] has no answer, because activities of the app wait for a new first process, with what they have saved.
+pub(crate) fn has_kept(vm: &Vm) -> bool {
+    vm.extension::<Slot>().0.get().is_some_and(|stack| stack.has_kept())
+}
+
+/// Takes these activities, the lowest first.
+pub(crate) fn take_kept(vm: &Vm) -> Vec<crate::launch::Open> {
+    vm.extension::<Slot>().0.get().map(|stack| stack.take_kept()).unwrap_or_default()
+}
+
 struct ActivityManager {
     session: Arc<Session>,
     stack: Arc<Stack>,
@@ -89,6 +151,8 @@ impl ActivityManager {
     /// The app process is ready. It is told what it is, and then its first activity opens.
     fn attach(&self, env: &Env, thread: Ref, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Attach);
+        // What this thread has opened until now belongs to the system.
+        env.vm().os().task().set_of_app();
         self.stack.set_thread(env, thread);
         let data = env.new_object("android/app/ActivityThread$AppBindData", "()V", ())?;
         self.fill_bind_data(env, data)?;
@@ -104,8 +168,12 @@ impl ActivityManager {
         crate::services::effects::start(env, &self.session);
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
-        if self.session.is_stopped {
-            loading::stop(env.vm(), self.session.app.package());
+        if self.session.is_of_home() {
+            if self.session.other().is_none() {
+                loading::stop(&self.session, self.session.app.package());
+            } else {
+                crate::system::prepare_all(env)?;
+            }
             env.set_field(data, "appInfo", platform::application(env, crate::system::PACKAGE)?)?;
         } else {
             let first = self.session.first_package();
@@ -138,14 +206,20 @@ impl ActivityManager {
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Application);
-        if self.session.is_stopped {
+        if let Some(other) = self.session.other() {
+            other.attached(env)?;
+            // Also one without activities hears of changes of the device.
+            let asked = self.session.processes.ask_first(stack::arrival(env)?);
+            return asked.map_err(|why| env.throw_state(&why));
+        }
+        if self.session.is_stopped && !self.session.opens_beside {
             // Nothing of the app runs before somebody opens it, whatever was on.
             return self.stack.open_home(env);
         }
         let open = std::mem::take(&mut *self.session.open.lock());
         if !open.is_empty() {
             self.stack.open_again(env, open)?;
-        } else if self.session.is_of_tool() {
+        } else if self.session.has_tool() {
             self.stack.open_home(env)?;
         } else if !self.session.has_tests() {
             // Tests open what they need themselves.
@@ -163,15 +237,19 @@ impl ActivityManager {
     fn content_provider(
         &self,
         env: &Env,
-        _thread: Ref,
+        thread: Ref,
         _package: Option<String>,
         name: Option<String>,
     ) -> Result<Ref, Thrown> {
-        provider::holder(env, &self.session, &name.unwrap_or_default())
+        let name = name.unwrap_or_default();
+        match providers::elsewhere(env, &self.session, thread, &name)? {
+            Some(holder) => Ok(holder),
+            None => provider::holder(env, &self.session, &name),
+        }
     }
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
-        let own = uid == env.vm().os().getuid() as i32;
+        let own = uid == app_user(env) as i32;
         let has = name.is_some_and(|name| self.session.may(&name));
         // The system may do everything.
         if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
@@ -181,7 +259,7 @@ impl ActivityManager {
     fn send_broadcast(
         &self,
         env: &Env,
-        _thread: Ref,
+        thread: Ref,
         _feature: Ref,
         intent: Ref,
         mime: Option<String>,
@@ -212,8 +290,17 @@ impl ActivityManager {
             excluded.extend(more("requireNoneOfPermissions")?);
         }
         let from = broadcasts::Sender::App;
-        let options =
-            broadcasts::Options { mime, result_to, outcome, ordered, sticky, permissions, excluded, from };
+        let options = broadcasts::Options {
+            mime,
+            result_to,
+            thread,
+            outcome,
+            ordered,
+            sticky,
+            permissions,
+            excluded,
+            from,
+        };
         broadcasts(env).send(env, intent, options)
     }
 
@@ -221,7 +308,7 @@ impl ActivityManager {
     fn register_receiver(
         &self,
         env: &Env,
-        _thread: Ref,
+        thread: Ref,
         package: Option<String>,
         _feature: Ref,
         _id: Ref,
@@ -232,13 +319,14 @@ impl ActivityManager {
         flags: i32,
     ) -> Result<Ref, Thrown> {
         crate::services::policy::check_user(env, &self.session, user)?;
-        broadcasts(env).register(env, receiver, filter, broadcasts::Wish { package, permission, flags })
+        let wish = broadcasts::Wish { package, permission, flags };
+        broadcasts(env).register(env, (receiver, thread), filter, wish)
     }
 
     /// If a user has the right to an address because somebody gave it. That an address is the app's own does not count.
     fn check_address(&self, env: &Env, address: Ref, _pid: i32, uid: i32) -> Result<i32, Thrown> {
         let text = java::string(env, address)?.unwrap_or_default();
-        let own = env.vm().os().getuid() as i32;
+        let own = app_user(env) as i32;
         Ok(if uid == 0 || uid == own && provider::is_granted(env, &text) { GRANTED } else { DENIED })
     }
 
@@ -295,7 +383,27 @@ impl ActivityManager {
         connection: Ref,
         flags: i64,
     ) -> Result<i32, Thrown> {
-        services(env).bind(env, intent, mime.as_deref(), connection, flags)
+        services(env).bind(env, intent, connection, &Ask { mime: mime.as_deref(), ..Ask::plain(flags) })
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn bind_instance(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _token: Ref,
+        intent: Ref,
+        mime: Option<String>,
+        connection: Ref,
+        flags: i64,
+        instance: Option<String>,
+    ) -> Result<i32, Thrown> {
+        let is_usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+        if instance.as_ref().is_some_and(|name| !name.chars().all(is_usual)) {
+            return Err(env.throw_argument("Illegal instanceName"));
+        }
+        let ask = Ask { mime: mime.as_deref(), instance: instance.as_deref(), ..Ask::plain(flags) };
+        services(env).bind(env, intent, connection, &ask)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -309,6 +417,9 @@ impl ActivityManager {
         flags: i32,
         kind: i32,
     ) -> Result<(), Thrown> {
+        if token.is_null() && binder::is_from_system(env) {
+            return notification::of_other(env, id, notification, flags);
+        }
         services(env).set_foreground(env, token, id, notification, flags, kind)
     }
 
@@ -361,7 +472,11 @@ impl ActivityManager {
         senders(env).send(env, sender, code, intent, mime, finished)
     }
 
-    fn crash(&self, env: &Env, _app: Ref, crash: Ref) -> Result<(), Thrown> {
+    fn crash(&self, env: &Env, app: Ref, crash: Ref) -> Result<(), Thrown> {
+        if app.is_null() && binder::is_from_shell(env) {
+            // A tool has no application. It has told the log, and ends itself.
+            return Ok(());
+        }
         if instrument::crash(env, &self.session, crash)? {
             return Ok(());
         }
@@ -372,18 +487,20 @@ impl ActivityManager {
 
     fn memory_state(&self, env: &Env, out: Ref) -> Result<(), Thrown> {
         env.set_field(out, "pid", env.vm().os().getpid())?;
-        env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
-        env.set_field(out, "importance", IMPORTANCE_FOREGROUND)?;
+        env.set_field(out, "uid", app_user(env) as i32)?;
+        env.set_field(out, "importance", importance(&self.session, env.vm()))?;
         java::set_text(env, out, "processName", Some(&self.session.process))
     }
 
     fn processes(&self, env: &Env) -> Result<Ref, Thrown> {
-        java::list(env, [()], |()| {
+        let package = self.session.first_package().package();
+        java::list(env, env.blocking(|| self.session.processes.known(package)), |process| {
             let out = env.new_object("android/app/ActivityManager$RunningAppProcessInfo", "()V", ())?;
-            self.memory_state(env, out)?;
-            let packages = self.session.packages();
-            let names: Vec<&str> = packages.iter().map(|app| app.package()).collect();
-            env.set_field(out, "pkgList", env.new_string_array(&names)?)?;
+            env.set_field(out, "pid", process.pid)?;
+            env.set_field(out, "uid", app_user(env) as i32)?;
+            env.set_field(out, "importance", process.importance)?;
+            java::set_text(env, out, "processName", Some(&process.name))?;
+            env.set_field(out, "pkgList", env.new_string_array(&[package])?)?;
             Ok(out)
         })
     }
@@ -436,12 +553,18 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("attachApplication", M::attach)
         .method("finishAttachApplication", M::finish_attach)
         .method("getContentProvider", M::content_provider)
-        .method("publishContentProviders", |_: &M, _: &Env| {})
+        .method("publishContentProviders", |_: &M, env: &Env, _: Ref, holders: Ref| {
+            providers::publish(env, holders)
+        })
+        // The next use asks for it again.
+        .method("unstableProviderDied", |_: &M, _: &Env| {})
         .method("removeContentProvider", |_: &M, _: &Env| {})
         .method("refContentProvider", |_: &M, _: &Env| true)
-        // The app asks this when it finds no provider for an address, and waits many seconds for the answer.
-        .method("getMimeTypeFilterAsync", |_: &M, env: &Env, _: Ref, _: i32, callback: Ref| {
+        // The app asks this when no provider for an address runs yet, and waits many seconds for the answer.
+        .method("getMimeTypeFilterAsync", |_: &M, env: &Env, uri: Ref, _: i32, callback: Ref| {
             let out = env.new_object("android/os/Bundle", "()V", ())?;
+            let (key, kind) = (env.new_string("result")?, providers::type_of(env, uri)?);
+            env.call::<()>(out, "putString", "(Ljava/lang/String;Ljava/lang/String;)V", (key, kind))?;
             env.call::<()>(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
         })
         .method("checkPermission", M::check_permission)
@@ -459,9 +582,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             instrument::finish(env, &m.session, code, results)
         })
         .method("getMyMemoryState", M::memory_state)
-        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| {
-            state_of(uid == env.vm().os().getuid() as i32)
-        })
+        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| state_of(uid == app_user(env) as i32))
         .method("getPackageProcessState", |m: &M, _: &Env, package: String| {
             state_of(m.session.package(&package).is_some())
         })
@@ -496,7 +617,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("stopServiceToken", |_: &M, env: &Env, _: Ref, token: Ref, number: i32| {
             services(env).stop_self(env, token, number)
         })
-        .method("bindServiceInstance", M::bind_service)
+        .method("bindServiceInstance", M::bind_instance)
         .method("bindService", M::bind_service)
         .method("unbindService", |_: &M, env: &Env, connection: Ref| {
             services(env).unbind(env, connection, None)
@@ -511,7 +632,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("peekService", |_: &M, env: &Env, intent: Ref, mime: Option<String>| {
             services(env).peek(env, intent, mime.as_deref())
         })
-        .method("serviceDoneExecuting", |_: &M, _: &Env| {})
+        .method(
+            "serviceDoneExecuting",
+            |_: &M, env: &Env, token: Ref, step: i32, number: i32, answer: i32| {
+                services(env).done(env, token, step, number, answer);
+            },
+        )
         .method("setServiceForeground", M::set_foreground)
         .method("getIntentSenderWithFeature", M::intent_sender)
         .method("sendIntentSender", M::send_intent_sender)
@@ -542,7 +668,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("setProcessStateSummary", |_: &M, _: &Env| {})
         .method("setActivityLocusContext", |_: &M, _: &Env| {})
-        .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
+        .method("getLaunchedFromUid", |_: &M, env: &Env| app_user(env) as i32)
         .method("getLaunchedFromPackage", |m: &M, _: &Env| m.session.app.package().to_owned())
         .build(env)
 }
@@ -560,5 +686,5 @@ fn has_remains(env: &Env, session: &Session) -> bool {
 /// Lets another program of the host open an address.
 pub(crate) fn open_url(env: &Env, url: String) -> Result<(), Thrown> {
     crate::session::session(env).host.event(Event::OpenUrl { url });
-    stack(env).visit_other(env)
+    at_first(env, |env| stack(env).visit_other(env))
 }

@@ -126,7 +126,8 @@ fn lines(os: &Os) -> Vec<Line> {
         let Disk { at, device, source, kind, options } = *disk;
         all.push(Line { device, at: at.to_owned(), source: source.to_owned(), kind, options });
         if at == MODULES {
-            let mut names: Vec<String> = act_as(Some(ROOT), || os.read_dir(MODULES)).into_iter().flatten().map(|e| e.name).collect();
+            let mut names: Vec<String> =
+                act_as(Some(ROOT), || os.read_dir(MODULES)).into_iter().flatten().map(|e| e.name).collect();
             names.sort();
             all.extend(names.iter().zip(5..).map(|(name, number)| Line {
                 device: (7, number * 8),

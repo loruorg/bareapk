@@ -33,7 +33,7 @@ mod visualizer;
 pub(crate) use system::{OUT_SPEAKER, SPEAKER};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bareapk_control::LogLevel;
@@ -47,6 +47,7 @@ use parking_lot::Mutex;
 use crate::natives::graphics::bitmap::{self, NewBitmap};
 use crate::raw::nothing;
 use crate::screen::Picture;
+use crate::session::Session;
 
 pub(super) fn register(reg: &mut Registry) {
     codec::register(reg);
@@ -153,11 +154,54 @@ fn host(vm: &Vm) -> Host {
     }
 }
 
+/// What a person has set for the sound of the device. Each process has a mixer and recordings of its own, which follow it.
+struct Device {
+    levels: Mutex<[f32; GROUPS]>,
+    is_deaf: AtomicBool,
+}
+
+impl Default for Device {
+    fn default() -> Self {
+        Self { levels: Mutex::new([1.0; GROUPS]), is_deaf: AtomicBool::new(false) }
+    }
+}
+
+fn device(vm: &Vm) -> Option<Arc<Device>> {
+    crate::session::of(vm).map(|session| session.state::<Device>())
+}
+
+/// Sets how loud a group is in all processes.
+pub(crate) fn set_level(session: &Session, group: usize, level: f32) {
+    // A process that begins now reads it there.
+    session.state::<Device>().levels.lock()[group] = level;
+    for vm in session.processes.runtimes() {
+        if let Some(sound) = vm.known_extension::<Sound>() {
+            sound.set_level(group, level);
+        }
+    }
+}
+
+/// If some process plays a sound of a group.
+pub(crate) fn is_group_active(session: &Session, group: usize) -> bool {
+    let runtimes = session.processes.runtimes();
+    runtimes.iter().any(|vm| vm.known_extension::<Sound>().is_some_and(|sound| sound.is_group_active(group)))
+}
+
+/// Turns the microphone off or on for all processes. True when that changes something.
+pub(crate) fn set_deaf(session: &Session, on: bool) -> bool {
+    let was = session.state::<Device>().is_deaf.swap(on, Ordering::Relaxed);
+    session.processes.runtimes().iter().for_each(|vm| microphone::set_muted(vm, on));
+    was != on
+}
+
 pub(crate) fn mixer(vm: &Vm) -> Arc<Sound> {
-    vm.extension_or(|| Sound {
-        mixer: Mixer::with(host(vm)),
-        waiting: AtomicUsize::new(0),
-        told: Mutex::default(),
+    vm.extension_or(|| {
+        let mixer = Mixer::with(host(vm));
+        if let Some(device) = device(vm) {
+            let levels = *device.levels.lock();
+            levels.into_iter().enumerate().for_each(|(group, level)| mixer.set_level(group, level));
+        }
+        Sound { mixer, waiting: AtomicUsize::new(0), told: Mutex::default() }
     })
 }
 

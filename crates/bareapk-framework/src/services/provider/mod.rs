@@ -18,12 +18,12 @@ use std::sync::Arc;
 
 use bareapk_apk::manifest::Component;
 use bareapk_os::Fd;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use crate::java;
 use crate::services::activity::apart::{self, Part};
-use crate::session::Session;
+use crate::session::{Session, session};
+use crate::{java, processes};
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
     path_of as document_path,
@@ -49,12 +49,12 @@ pub(crate) fn as_shell<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Addresses that a person gave the app, which it may use without a permission for all of their kind.
+/// Addresses that a person gave the app, which it may use without a permission for all of their kind. Each process may use them.
 #[derive(Default)]
 struct Granted(Mutex<Vec<String>>);
 
 pub(crate) fn grant(env: &Env, address: &str) {
-    env.vm().extension::<Granted>().0.lock().push(address.to_owned());
+    session(env).state::<Granted>().0.lock().push(address.to_owned());
 }
 
 /// If an address is the granted one or lies below it.
@@ -64,7 +64,7 @@ fn covers(granted: &str, asked: &str) -> bool {
 
 /// If a person gave the app this address or one above it, now or in an earlier run.
 pub(crate) fn is_granted(env: &Env, address: &str) -> bool {
-    env.vm().extension::<Granted>().0.lock().iter().any(|granted| covers(granted, address))
+    session(env).state::<Granted>().0.lock().iter().any(|granted| covers(granted, address))
         || crate::services::grants::kept(env, |granted| covers(granted, address))
 }
 
@@ -270,9 +270,7 @@ impl Transport {
     /// Refuses an app that may not read or not write here.
     fn check(&self, env: &Env, writes: bool, uri: &Uri) -> Result<(), Thrown> {
         let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
-        let may = is_from_shell()
-            || crate::session::session(env).may(needed)
-            || !writes && is_granted(env, &uri.text);
+        let may = is_from_shell() || session(env).may(needed) || !writes && is_granted(env, &uri.text);
         if may {
             return Ok(());
         }
@@ -419,7 +417,7 @@ impl Transport {
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
     let class = format!("com/android/internal/service/provider_{}", name.replace(['.', '-'], "_"));
-    let service = Service::new(&class, "android/os/Binder", &[INTERFACE], Transport(provider))
+    let mut service = crate::services::object(env, &class, INTERFACE, Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)
         .method("getTypeAsync", T::mime_later)
@@ -446,9 +444,13 @@ fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Th
         .method("createCancellationSignal", |_: &T, env: &Env| {
             let class = "android/os/CancellationSignal";
             env.call_static::<Ref>(class, "createTransport", "()Landroid/os/ICancellationSignal;", ())
-        })
-        .build(env)?;
-    super::publish(env, service, INTERFACE)
+        });
+    if processes::can_have_others(&session(env)) {
+        // The class that unpacks calls names the rows after it that it sends to another process.
+        let name = class.replace('/', ".");
+        service = service.method("getProviderName", move |_: &T, _: &Env| name.clone());
+    }
+    super::publish(env, service.build(env)?, INTERFACE)
 }
 
 /// Waits for the reminders of a calendar that an earlier session has made.
@@ -550,6 +552,9 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
         let info = super::package::info::component(env, &app, component, 0)?;
         apart::note(env, Part::Provider, info)?;
         (info, running(env, authority)?)
+    } else if session.other().is_some() && authority != "settings" && system_info(env, authority)?.is_some() {
+        // The others keep something in memory, such as what is being changed now. So there is one of each.
+        return super::activity::providers::ask_first(env, authority);
     } else if let (Some(info), Some(object)) =
         (system_info(env, authority)?, system(env, session, authority)?)
     {

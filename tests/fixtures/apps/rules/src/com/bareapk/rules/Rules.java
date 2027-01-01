@@ -31,6 +31,7 @@ import android.os.SystemClock;
 import android.service.notification.Condition;
 import android.util.Log;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Meets rules of the system that an app hears of only on a device: limits, permissions and the state of things. */
@@ -38,6 +39,8 @@ public final class Rules extends Activity {
     private final Handler handler = new Handler();
     private NotificationManager notifications;
     private AlarmManager alarms;
+    private boolean isAwake;
+    private boolean isLate;
 
     /** Something that can be switched on. */
     public static final class Part extends BroadcastReceiver {
@@ -187,7 +190,12 @@ public final class Rules extends Activity {
     /** The answer of an authenticator goes to the caller, without what is not for the caller. */
     private void accounts() {
         AccountManager manager = AccountManager.get(this);
-        manager.addOnAccountsUpdatedListener(accounts -> say("accounts " + accounts.length), handler, false);
+        // These news have no order with the answers, but the last one comes after all of them.
+        List<Integer> counts = new ArrayList<>();
+        manager.addOnAccountsUpdatedListener(accounts -> {
+            counts.add(accounts.length);
+            if (accounts.length == 0) counts.forEach(count -> say("accounts " + count));
+        }, handler, false);
         say("not ours: " + thrown(() -> manager.getPassword(new Account("ada", "com.example"))));
         manager.addAccount(Accounts.TYPE, null, null, null, null, first -> {
             say("one step: " + failed(first));
@@ -246,19 +254,30 @@ public final class Rules extends Activity {
         sleep();
     }
 
+    /** The end of the sleep and the alarm that waited for it have no order between them. */
+    private void wake(Runnable seen) {
+        seen.run();
+        if (isAwake && isLate) {
+            say("sleeps false");
+            say("late alarm");
+        }
+    }
+
     /** While the device sleeps, only alarms come that ask for it. */
     private void sleep() {
         PowerManager power = getSystemService(PowerManager.class);
         registerReceiver(new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                say("sleeps " + power.isDeviceIdleMode());
                 if (!power.isDeviceIdleMode()) {
                     unregisterReceiver(this);
+                    wake(() -> isAwake = true);
                     return;
                 }
+                say("sleeps true");
                 long soon = SystemClock.elapsedRealtime() + 50;
-                alarms.setExact(AlarmManager.ELAPSED_REALTIME, soon, "late", () -> say("late alarm"), handler);
+                alarms.setExact(AlarmManager.ELAPSED_REALTIME, soon, "late",
+                        () -> wake(() -> isLate = !power.isDeviceIdleMode()), handler);
                 Intent work = new Intent("com.bareapk.rules.WORK").setPackage(getPackageName());
                 registerReceiver(new BroadcastReceiver() {
                     @Override

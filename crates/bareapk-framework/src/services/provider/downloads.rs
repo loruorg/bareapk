@@ -2,6 +2,7 @@
 //! and a broadcast tell how it went.
 
 mod place;
+mod rules;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -138,6 +139,7 @@ impl State {
         if row[2].to_int() == TO_FILE && env.disk(|os| os.stat(&path)).is_ok() {
             return Ok(EXISTS);
         }
+        rules::follow(env, self.session.app.package())?;
         let url = env.new_object("java/net/URL", "(Ljava/lang/String;)V", (env.new_string(&text(0))?,))?;
         let connection: Ref = env.call(url, "openConnection", "()Ljava/net/URLConnection;", ())?;
         for name in ["setConnectTimeout", "setReadTimeout"] {

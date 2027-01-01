@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use super::Context;
 use super::telephony::has_modem;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::kept;
 use crate::phone::network;
-use crate::session::{Session, session};
+use crate::session::{Session, app_user, session};
 
 const FILE: &str = "traffic.json";
 const HOUR_MS: i64 = 3_600_000;
@@ -71,22 +71,22 @@ pub(crate) struct History {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<History>>);
 
-fn history(vm: &Vm, session: &Session) -> Arc<History> {
+fn history(session: &Session) -> Arc<History> {
     let file = || session.options.profile.join(FILE);
     let is_on_mobile = is_on_mobile(&session.device.phone());
     let make = |file, hours| Arc::new(History::new(file, hours, is_on_mobile));
-    kept::slot(&vm.extension::<Slot>().0, file, make).clone()
+    kept::slot(&session.state::<Slot>().0, file, make).clone()
 }
 
 fn is_on_mobile(phone: &Phone) -> bool {
     network::kind(phone) == NetworkKind::Mobile
 }
 
-/// The phone has another connection. What went over the one before counts for that one.
+/// The phone has another connection. What went over the one before counts for that one. All processes have one history.
 pub(crate) fn network_changed(env: &Env, change: &Change) {
     let (before, now) = (is_on_mobile(&change.before), is_on_mobile(&change.phone));
     if before != now {
-        history(env.vm(), &session(env)).change(env.vm().os().traffic(), before, now);
+        history(&session(env)).change(env.vm().os().traffic(), before, now);
     }
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn save(vm: &Vm, session: &Session) {
     if total == Traffic::default() {
         return;
     }
-    if let Some(history) = vm.extension::<Slot>().0.get() {
+    if let Some(history) = session.state::<Slot>().0.get() {
         return history.update(total);
     }
     // Nobody has read the file yet, and the end of a session does not wait for the disk.
@@ -246,8 +246,8 @@ fn asked(call: &Invocation<'_>) -> Asked {
 /// `INetworkStatsSession`.
 fn open(env: &Env, history: &Arc<History>) -> Result<Ref, Thrown> {
     let history = history.clone();
-    callback(env, "android/net/INetworkStatsSession", move |env, call| {
-        let own = env.vm().os().getuid() as i32;
+    far_callback(env, "android/net/INetworkStatsSession", move |env, call| {
+        let own = app_user(env) as i32;
         let name = call.method().name();
         match name.as_ref() {
             "close" => return Ok(Value::Void),
@@ -297,9 +297,9 @@ fn number(all: Traffic, kind: i32) -> i64 {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type H = Arc<History>;
-    let own = |env: &Env| env.vm().os().getuid() as i32;
+    let own = |env: &Env| app_user(env) as i32;
     context
-        .service(history(env.vm(), context.session))
+        .service(history(context.session))
         .method("openSession", |h: &H, env: &Env| open(env, h))
         .method("openSessionForUsageStats", |h: &H, env: &Env, _flags: i32, _package: String| open(env, h))
         .method("getTotalStats", |_: &H, env: &Env, kind: i32| number(env.vm().os().traffic(), kind))

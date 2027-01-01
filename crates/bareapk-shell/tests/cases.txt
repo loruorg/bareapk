@@ -872,3 +872,16 @@ printf 0123456789 > d1; dd if=d1 of=d2 bs=4K iflag=skip_bytes,count_bytes skip=2
 01xyz
 cd
 dd: unknown iflag 'fast'
+====
+mkdir -p own; echo 'echo mine $1' > own/ls; echo 'echo tool' > own/tool; chmod +x own/ls own/tool
+OLD=$PATH; PATH=$PWD/own:$PATH; ls 5; tool; command -v ls | grep -c own
+PATH=$OLD:$PWD/own; ls own; tool; command -v ls | grep -c own
+rm -r own
+---- 0
+mine 5
+tool
+1
+ls
+tool
+tool
+0

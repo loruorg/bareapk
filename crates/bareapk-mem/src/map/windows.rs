@@ -72,6 +72,27 @@ fn count(start: usize, size: usize) -> (u64, u64) {
     (resident, own)
 }
 
+/// Bytes of a range that are in memory and that no other process has.
+pub fn own_bytes(start: usize, len: usize) -> u64 {
+    let (mut own, mut at) = (0, start);
+    while at < start + len {
+        // SAFETY: zeros are valid for the structure, and the call fills it.
+        let (found, info) = unsafe {
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            (VirtualQuery(at as *const _, &mut info, size_of_val(&info)), info)
+        };
+        if found == 0 {
+            break;
+        }
+        let end = (info.BaseAddress as usize + info.RegionSize).min(start + len);
+        if info.State == MEM_COMMIT {
+            own += count(at, end - at).1;
+        }
+        at = end;
+    }
+    own
+}
+
 /// The file behind an address, as the system names it.
 fn file_at(address: usize) -> String {
     let mut path = [0u16; 1024];
@@ -114,4 +135,35 @@ pub fn writable_parts(start: usize, len: usize) -> Vec<(usize, usize)> {
         at = end;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::System::Memory::{
+        MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+    };
+
+    use super::*;
+
+    #[test]
+    fn counting_touches_no_page() {
+        let page = crate::pages::page_size();
+        let len = 64 * page;
+        // SAFETY: new memory, and only its first pages are used.
+        unsafe {
+            let start = VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_READWRITE);
+            assert!(!start.is_null());
+            assert!(!VirtualAlloc(start, 4 * page, MEM_COMMIT, PAGE_READWRITE).is_null());
+            start.cast::<u8>().write_bytes(7, 2 * page);
+            // The second page cannot be read, and the third was never used. Behind the fourth there is nothing yet.
+            let mut old = 0;
+            assert_ne!(VirtualProtect(start.wrapping_byte_add(page), page, PAGE_NOACCESS, &mut old), 0);
+            let own = crate::own_bytes(&[(start as usize, len)]);
+            assert!((page as u64..=2 * page as u64).contains(&own), "{own}");
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            VirtualQuery(start.wrapping_byte_add(4 * page), &mut info, size_of_val(&info));
+            assert_eq!((info.State, info.RegionSize), (MEM_RESERVE, len - 4 * page));
+            VirtualFree(start, 0, MEM_RELEASE);
+        }
+    }
 }

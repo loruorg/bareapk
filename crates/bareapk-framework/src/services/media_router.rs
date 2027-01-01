@@ -21,7 +21,7 @@ const VARIABLE: i32 = 1;
 const MUSIC: i32 = 3;
 
 fn volume(env: &Env) -> Result<i32, Thrown> {
-    env.call(super::find(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))
+    env.call(super::interface(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))
 }
 
 /// Gives a builder the numbers that a route and a session have in common.
@@ -78,7 +78,7 @@ fn register(_: &(), env: &Env, router: Ref, _package: Ref) -> Result<(), Thrown>
 fn set_volume(_: &(), env: &Env, router: Ref, _what: Ref, volume: i32) -> Result<(), Thrown> {
     let package = env.new_string(crate::session::session(env).app.package())?;
     let types = "(IIILjava/lang/String;)V";
-    env.call::<()>(super::find(env, "audio")?, "setStreamVolume", types, (MUSIC, volume, 0, package))?;
+    env.call::<()>(super::interface(env, "audio")?, "setStreamVolume", types, (MUSIC, volume, 0, package))?;
     if router.is_null() {
         return Ok(());
     }

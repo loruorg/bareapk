@@ -58,6 +58,7 @@ mod motion;
 mod natives;
 mod permission;
 mod phone;
+mod processes;
 mod processor;
 mod quiet;
 mod raw;
@@ -72,6 +73,7 @@ mod system;
 mod tests;
 mod text;
 mod timeline;
+mod tool;
 mod trial;
 #[cfg(feature = "pages")]
 mod web;
@@ -97,7 +99,7 @@ pub use image::{FORMAT as IMAGE_FORMAT, RULES as IMAGE_RULES};
 pub use made::forget;
 pub use start::{Addresses, USES_START_IMAGE, make_app_image, make_start_image, survey_start_image};
 #[cfg(feature = "pages")]
-pub use web::browser_folder;
+pub use web::browser_folders;
 
 /// Adds the natives of the framework to a runtime that has not started yet.
 pub fn register(reg: &mut Registry) {

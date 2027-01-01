@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_os::abi::{AF_INET, AF_UNIX, SHUT_RDWR, SO_REUSEADDR, SOCK_CLOEXEC, SOCK_STREAM, SOL_SOCKET};
-use bareapk_os::{Errno, Fd, Os, SockAddr};
+use bareapk_os::{Errno, Fd, Os, SockAddr, act_as};
 use parking_lot::Mutex;
 
 use super::pump;
@@ -87,8 +87,8 @@ fn command(link: &Arc<Link>, order: &str) -> Result<String, String> {
                 }
                 link.reverse.remove(&os, from);
             }
-            let (socket, port) =
-                listen(&os, from).map_err(|e| format!("cannot listen on {from}: {}", e.message()))?;
+            let (socket, port) = act_as(link.shared.user().actor(), || listen(&os, from))
+                .map_err(|e| format!("cannot listen on {from}: {}", e.message()))?;
             let from = port.map_or_else(|| from.to_owned(), |port| format!("tcp:{port}"));
             let to: Arc<str> = to.into();
             link.reverse.0.lock().push(Rule { from, to: to.clone(), socket });

@@ -131,7 +131,7 @@ fn start(
     let made = (0..streams).try_for_each(|i| pipes.add(fds.get(i), i == 0));
     let started = made.and_then(|()| {
         let files = [pipes.own[0], pipes.own[1], pipes.own[streams - 1]];
-        run(env, Executable { path, arguments: words, environment, folder, files, user: None })
+        run(env, Executable { path, arguments: words, environment, folder, files, user: None, joins: None })
     });
     let pid = match started {
         Ok(pid) => pid,

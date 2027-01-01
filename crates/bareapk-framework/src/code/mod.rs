@@ -4,6 +4,7 @@ mod calls;
 pub(crate) mod programs;
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use bareapk_native::{Abi, Jni, Process, Setup, Start, engine};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
@@ -101,6 +102,40 @@ impl Code {
     pub fn thaw(&self) {
         if let Some(process) = self.process() {
             process.thaw();
+        }
+    }
+
+    /// A signal from another process. By default it ends this one.
+    pub fn signal(&self, signal: i32) {
+        if let Some(jni) = self.0.get() {
+            jni.signal(signal);
+        }
+    }
+
+    /// The signal that has ended the process: a crash of machine code, or one from another process.
+    pub fn died_of(&self) -> Option<i32> {
+        self.0.get()?.died_of()
+    }
+
+    /// Ends it after the threads of the runtime, and waits until none of its threads is left. False when one hangs in the host
+    /// and can still use the memory of the process.
+    pub fn leave(&self, vm: &Vm, limit: Duration) -> bool {
+        let Some(jni) = self.0.get() else {
+            crate::guest::end(vm);
+            return true;
+        };
+        jni.end(limit, || crate::guest::end(vm))
+    }
+
+    /// The names of the threads that run it, or can.
+    pub fn threads(&self) -> Vec<String> {
+        self.0.get().map(|jni| jni.threads()).unwrap_or_default()
+    }
+
+    /// The calling thread runs none of it any more.
+    pub fn leave_thread(&self) {
+        if let Some(jni) = self.0.get() {
+            jni.leave_thread();
         }
     }
 

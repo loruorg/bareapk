@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bareapk_control::phone::NetworkKind;
 use bareapk_control::{Failure, FailureKind, Network, OpenPort, OpenPorts, Phone};
 use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
-use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::broadcasts::put_int;
@@ -14,7 +14,7 @@ use super::activity::pending::fire;
 use super::{Context, needs, telephony};
 use crate::java;
 use crate::phone::network as shown;
-use crate::session::session;
+use crate::session::{Session, session};
 
 /// `ConnectivityManager.TYPE_*`.
 const TYPE_MOBILE: i32 = 0;
@@ -451,9 +451,10 @@ fn tell(env: &Env, number: i32, what: i32, of: Option<i32>) -> Result<(), Thrown
 }
 
 /// Changes the network of a running session. Nothing goes the old way after this.
-pub(crate) fn change(vm: &Arc<Vm>, phone: &Phone, policy: NetworkPolicy) {
-    shown::apply(vm.os(), phone, policy);
-    super::discovery::network_changed(vm);
+pub(crate) fn change(session: &Session, os: &Os, phone: &Phone, policy: NetworkPolicy) {
+    shown::apply(os, phone, policy);
+    // All processes have one network, and each has searches of its own.
+    session.processes.runtimes().iter().for_each(super::discovery::network_changed);
 }
 
 /// Tells those who listen in this runtime what the network is now: another one, the same with other properties, or none.

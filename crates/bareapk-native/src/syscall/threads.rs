@@ -12,7 +12,7 @@ use super::{Answer, Args, ok, x86_64};
 use crate::cpu::Cpu;
 use crate::signal::{self, AltStack, Handler, Info, UNBLOCKABLE};
 use crate::thread::{Exit, Thread};
-use crate::user;
+use crate::{stop, user};
 
 const CLONE_VM: u64 = 0x100;
 const CLONE_THREAD: u64 = 0x10000;
@@ -245,6 +245,20 @@ fn kill(t: &Thread, tid: i32, signal: i32) -> Result<Answer> {
     post(t, tid, Info { signal, code, address, value: 0 })
 }
 
+/// Sends a signal to all processes of a group. 0 is the own group.
+pub(crate) fn signal_group(t: &Thread, group: i32, signal: i32) -> Result<()> {
+    let os = t.os();
+    let (others, has_own) = os.group_members(group);
+    if others.is_empty() && !has_own {
+        return Err(Errno::ESRCH);
+    }
+    for pid in others {
+        // One that has ended meanwhile does not hold up the others.
+        let _ = os.signal_child(pid, signal);
+    }
+    if has_own { kill(t, 0, signal).map(drop) } else { Ok(()) }
+}
+
 fn post(t: &Thread, tid: i32, info: Info) -> Result<Answer> {
     valid(info.signal)?;
     let id = t.os().identity();
@@ -300,11 +314,15 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 Ok(0u64.into())
             }
             129 => {
-                let pid = i(0);
-                if pid > 0 && pid != os.getpid() {
-                    return ok(valid(i(1)).and_then(|signal| os.signal_child(pid, signal)));
+                let (pid, signal) = (i(0), valid(i(1))?);
+                if pid == os.getpid() {
+                    return kill(t, 0, signal);
                 }
-                kill(t, 0, i(1))
+                if pid > 0 {
+                    return ok(os.signal_child(pid, signal));
+                }
+                // Nobody here may send something to all processes of the device.
+                if pid == -1 { Err(Errno::ESRCH) } else { ok(signal_group(t, -pid, signal)) }
             }
             130 => kill(t, i(0), i(1)),
             131 => {
@@ -346,8 +364,8 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             133 => {
                 let new: u64 = user::read(a[0])?;
                 t.saved_mask = Some(std::mem::replace(&mut t.sigmask, new & !UNBLOCKABLE));
-                while signal::waiting(t).is_none() && t.process().exit_code().is_none() {
-                    // Only a signal ends this.
+                while stop::wakes(t).is_none() && t.process().exit_code().is_none() && !t.is_late() {
+                    // Only a signal ends this, or the time of a child without a program.
                     let _ = os.sleep_until(Instant::now() + Duration::from_secs(3600));
                 }
                 Err(Errno::EINTR)
@@ -396,7 +414,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                     if limit.is_some_and(|l| Instant::now() >= l) {
                         return Err(Errno::EAGAIN);
                     }
-                    if signal::waiting(t).is_some() || t.process().exit_code().is_some() {
+                    if stop::wakes(t).is_some() || t.process().exit_code().is_some() {
                         return Err(Errno::EINTR);
                     }
                     let _ =
@@ -411,7 +429,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 Ok(t.fork(flags, 0, [0; 2], 0)?.into())
             }
             x86_64::PAUSE => {
-                while signal::waiting(t).is_none() && t.process().exit_code().is_none() {
+                while stop::wakes(t).is_none() && t.process().exit_code().is_none() {
                     let _ = os.sleep_until(Instant::now() + Duration::from_secs(3600));
                 }
                 Err(Errno::EINTR)

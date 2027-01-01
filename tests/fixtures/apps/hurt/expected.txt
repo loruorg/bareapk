@@ -1,0 +1,32 @@
+Hurt: page 1
+> {"request": "shell", "command": "pm install -t {apps}/tests.apk; am instrument com.bareapk.tests/.Stays"}
+< "code":0,"output":"Success\n"
+Stopped: the tool is ready
+Stopped: the tool sees com.bareapk.hurt
+> {"request": "shell", "command": "am start -n com.bareapk.hurt/.Page --es how throw | wc -l"}
+< "code":0,"output":"1\n"
+Stopped: the tool sees android
+> {"request": "shell", "command": "pidof com.bareapk.hurt; am start -W -n com.bareapk.hurt/.Page | grep State"}
+< "code":0,"output":"LaunchState: COLD\n"
+Hurt: page 1
+Stopped: the tool sees com.bareapk.hurt
+> {"request": "shell", "command": "am start -n com.bareapk.hurt/.Page --es how exit | wc -l"}
+< "code":0,"output":"1\n"
+Stopped: the tool sees android
+> {"request": "shell", "command": "pidof com.bareapk.hurt; am start -W -n com.bareapk.hurt/.Page | grep State"}
+< "code":0,"output":"LaunchState: COLD\n"
+Hurt: page 1
+Stopped: the tool sees com.bareapk.hurt
+> {"request": "shell", "command": "am start -n com.bareapk.hurt/.Page --es how kill | wc -l"}
+< "code":0,"output":"1\n"
+Stopped: the tool sees android
+> {"request": "shell", "command": "pidof com.bareapk.hurt; am start -W -n com.bareapk.hurt/.Page | grep State"}
+< "code":0,"output":"LaunchState: COLD\n"
+Hurt: page 1
+Stopped: the tool sees com.bareapk.hurt
+> {"request": "shell", "command": "pidof com.bareapk.tests | wc -w; am force-stop com.bareapk.tests; pidof com.bareapk.tests; pidof com.bareapk.hurt | wc -w"}
+< "code":0,"output":"1\n1\n"
+> {"request": "shell", "command": "am start -n com.bareapk.hurt/.Page | wc -l"}
+< "code":0,"output":"1\n"
+Hurt: nothing happens
+Hurt: the process goes on

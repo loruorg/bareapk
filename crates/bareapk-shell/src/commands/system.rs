@@ -62,7 +62,8 @@ pub(super) fn date(env: &mut Env, arguments: &[String]) -> Done {
 /// A property as the user of the shell sees it. The serial number is for the command line, and nobody else finds it.
 fn property(env: &Env, name: &str) -> Option<String> {
     let os = env.os();
-    let is_serial = matches!(name, "ro.serialno" | "ro.boot.serialno") && env.user.uid < bareapk_os::FIRST_APP;
+    let is_serial =
+        matches!(name, "ro.serialno" | "ro.boot.serialno") && env.user.uid < bareapk_os::FIRST_APP;
     if is_serial {
         return Some(os.hardware().and_then(|phone| phone.serial()).unwrap_or_else(|| "unknown".to_owned()));
     }
@@ -466,7 +467,7 @@ pub(super) fn top(env: &mut Env, arguments: &[String]) -> Done {
         let passed = uptime_ms.saturating_sub(before.1).max(1);
         let used = cpu_ms.saturating_sub(before.0) as f64 * 100.0 / passed as f64;
         before = (cpu_ms, uptime_ms);
-        let (info, memory) = (env.os().sysinfo(), env.os().memory_use());
+        let info = env.os().sysinfo();
         let mut out = String::from("Tasks: 1 total,   1 running,   0 sleeping,   0 stopped,   0 zombie\n");
         out += &format!(
             "  Mem: {:>8}K total, {:>8}K used, {:>8}K free\n",
@@ -476,6 +477,7 @@ pub(super) fn top(env: &mut Env, arguments: &[String]) -> Done {
         );
         out += "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS\n";
         for p in processes(env) {
+            let memory = env.os().memory_of(p.pid).unwrap_or_default();
             let share = memory.resident as f64 * 100.0 / info.total_ram.max(1) as f64;
             let seconds = cpu_ms as f64 / 1000.0;
             out += &format!(

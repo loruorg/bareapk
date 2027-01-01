@@ -10,7 +10,7 @@ use super::bound::{self, Bound};
 use super::notification;
 use super::package::component_name;
 use super::switched::Switched;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::session::{Session, session};
 
@@ -77,7 +77,7 @@ fn rankings(env: &Env) -> Result<Ref, Thrown> {
 /// The object from which a service takes a notification.
 fn holder(env: &Env, notification: Ref) -> Result<Ref, Thrown> {
     let kept = env.global(notification);
-    callback(env, "android/service/notification/IStatusBarNotificationHolder", move |env, call| {
+    far_callback(env, "android/service/notification/IStatusBarNotificationHolder", move |env, call| {
         Ok(Value::Ref(if call.method().name() == "get" { kept.get(env) } else { Ref::NULL }))
     })
 }

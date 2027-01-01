@@ -5,6 +5,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
 use crate::files;
+use crate::services::at_first;
 use crate::services::package::installer;
 use crate::session::{Prepared, Session};
 
@@ -56,7 +57,8 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let types = "(Ljava/lang/String;I)I";
     let id: i32 = env.call(intent, "getIntExtra", types, (env.new_string(SESSION)?, 0))?;
     let prepared = if id != 0 {
-        installer::waiting(env, id).ok_or_else(|| "This update is not there any more.".to_owned())
+        let waiting = at_first(env, |env| Ok(installer::waiting(env, id)))?;
+        waiting.ok_or_else(|| "This update is not there any more.".to_owned())
     } else {
         from_file(env, &session, activity, intent)?
     };
@@ -106,8 +108,11 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
                     .map(drop)
                     .map_err(|e| env.throw_state(&format!("the update cannot start: {e}")));
             }
-            (Prepared::Other(other), Answer::Yes) => installer::ask_host(env, id, other.clone()),
-            _ if id != 0 => installer::refuse(env, id)?,
+            (Prepared::Other(other), Answer::Yes) => at_first(env, |env| {
+                installer::ask_host(env, id, other.clone());
+                Ok(())
+            })?,
+            _ if id != 0 => at_first(env, |env| installer::refuse(env, id))?,
             _ => {}
         }
         ui::finish(env, screen.get(env), Ref::NULL)

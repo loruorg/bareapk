@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 
 use super::ui::{self, Dialog};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::natives::os::binder;
 use crate::services::print::{self, CANCELED, COMPLETED, CREATED, FAILED, Job};
@@ -23,7 +23,7 @@ fn job(env: &Env, activity: Ref) -> Result<Option<Arc<Job>>, Thrown> {
         return Ok(None);
     }
     let id = java::string(env, env.call(data, "getSchemeSpecificPart", "()Ljava/lang/String;", ())?)?;
-    Ok(id.and_then(|id| print::job(env, &id)))
+    id.map_or(Ok(None), |id| print::job(env, &id))
 }
 
 fn paper(env: &Env, job: &Job) -> Result<Ref, Thrown> {
@@ -164,11 +164,11 @@ pub(super) fn result(env: &Env, activity: Ref, request: i32, code: i32, data: Re
 fn write(env: &Env, job: Arc<Job>, activity: Ref, file: Ref) -> Result<(), Thrown> {
     let screen = Arc::new(env.global(activity));
     let (own, seen, file) = (job.clone(), screen.clone(), env.global(file));
-    let laid_out = callback(env, "android/print/ILayoutResultCallback", move |env, call| {
+    let laid_out = far_callback(env, "android/print/ILayoutResultCallback", move |env, call| {
         match &*call.method().name() {
             "onLayoutFinished" => {
                 let (job, screen) = (own.clone(), seen.clone());
-                let written = callback(env, "android/print/IWriteResultCallback", move |env, call| {
+                let written = far_callback(env, "android/print/IWriteResultCallback", move |env, call| {
                     match &*call.method().name() {
                         "onWriteFinished" => {
                             end(env, &job, COMPLETED)?;

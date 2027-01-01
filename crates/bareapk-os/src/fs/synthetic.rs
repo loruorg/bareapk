@@ -7,17 +7,18 @@ use parking_lot::RwLock;
 
 use super::memory::{empty_statfs, folder_stat, read_slice};
 use super::{FileSystem, Found, names};
-use crate::Os;
 use crate::abi::*;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, FileObject, Io, MapSource, OpenFile, Stat, StatFs};
+use crate::{Os, tty};
 
 /// Makes the contents of a file.
 pub type Content = Arc<dyn Fn(&Os) -> Vec<u8> + Send + Sync>;
 /// Takes what a guest writes to a file.
 pub type Sink = Arc<dyn Fn(&Os, &[u8]) -> Result<()> + Send + Sync>;
-/// Opens a device. The descriptor says the same about it as its path does, and programs compare the two.
-pub(crate) type Device = fn(&Os, Stat) -> Result<Box<dyn FileObject>>;
+/// Opens a device, with the flags of `open`. The descriptor says the same about it as its path does, and programs compare the
+/// two.
+pub(crate) type Device = fn(&Os, Stat, i32) -> Result<Box<dyn FileObject>>;
 
 #[derive(Clone)]
 pub(crate) enum Item {
@@ -144,6 +145,8 @@ impl SyntheticFs {
             && path.starts_with(&os.identity.pid.to_string());
         let (uid, gid) = match item {
             Item::ForShell(_) => (0, crate::config::SHELL),
+            // A terminal belongs to the app that made it.
+            Item::Device(mode, ..) if mode & 0o777 == 0o600 => (os.identity.uid, os.identity.gid),
             _ if own => (os.identity.uid, os.identity.gid),
             _ => (0, 0),
         };
@@ -196,7 +199,7 @@ impl FileSystem for SyntheticFs {
         let write = flags & O_ACCMODE != O_RDONLY;
         let (content, sink) = match item {
             Item::Dir(names) => return Ok(Box::new(SyntheticDir { names, stat })),
-            Item::Device(_, _, open) => return open(os, stat),
+            Item::Device(_, _, open) => return open(os, stat, flags),
             Item::Text(_) if write => return Err(Errno::EACCES),
             Item::ForShell(_) if write || !os.caller().may(&stat, R_OK) => return Err(Errno::EACCES),
             Item::Text(content) | Item::ForShell(content) => (content, None),
@@ -335,39 +338,41 @@ impl FileObject for Simple {
 
 /// `/dev` with the devices that apps may open.
 pub(crate) fn dev() -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("tmpfs", None);
+    let fs = SyntheticFs::new("tmpfs", Some(tty::entry));
+    fs.put("ptmx", Item::Device(S_IFCHR | 0o666, 0x502, tty::open_master));
+    fs.put("pts", Item::Dir(Vec::new()));
     fs.put(
         "null",
-        Item::Device(S_IFCHR | 0o666, 0x103, |_, stat| Ok(Box::new(Simple { kind: Kind::Null, stat }))),
+        Item::Device(S_IFCHR | 0o666, 0x103, |_, stat, _| Ok(Box::new(Simple { kind: Kind::Null, stat }))),
     );
     fs.put(
         "zero",
-        Item::Device(S_IFCHR | 0o666, 0x105, |_, stat| Ok(Box::new(Simple { kind: Kind::Zero, stat }))),
+        Item::Device(S_IFCHR | 0o666, 0x105, |_, stat, _| Ok(Box::new(Simple { kind: Kind::Zero, stat }))),
     );
     fs.put(
         "full",
-        Item::Device(S_IFCHR | 0o666, 0x107, |_, stat| Ok(Box::new(Simple { kind: Kind::Full, stat }))),
+        Item::Device(S_IFCHR | 0o666, 0x107, |_, stat, _| Ok(Box::new(Simple { kind: Kind::Full, stat }))),
     );
     fs.put(
         "random",
-        Item::Device(S_IFCHR | 0o666, 0x108, |_, stat| Ok(Box::new(Simple { kind: Kind::Random, stat }))),
+        Item::Device(S_IFCHR | 0o666, 0x108, |_, stat, _| Ok(Box::new(Simple { kind: Kind::Random, stat }))),
     );
     fs.put(
         "urandom",
-        Item::Device(S_IFCHR | 0o666, 0x109, |_, stat| Ok(Box::new(Simple { kind: Kind::Random, stat }))),
+        Item::Device(S_IFCHR | 0o666, 0x109, |_, stat, _| Ok(Box::new(Simple { kind: Kind::Random, stat }))),
     );
     fs.put(
         "ashmem",
-        Item::Device(S_IFCHR | 0o666, 0xa3c, |os, stat| {
+        Item::Device(S_IFCHR | 0o666, 0xa3c, |os, stat, _| {
             crate::shm::SharedMemory::ashmem(os, stat).map(|m| Box::new(m) as _)
         }),
     );
-    fs.put("tty", Item::Device(S_IFCHR | 0o666, 0x500, |_, _| Err(Errno::ENXIO)));
+    fs.put("tty", Item::Device(S_IFCHR | 0o666, 0x500, tty::open_own));
     // Programs connect to these. Some look first whether they are there.
     for (socket, mode) in [("socket/logdw", 0o222), ("socket/dnsproxyd", 0o666)] {
-        fs.put(socket, Item::Device(S_IFSOCK | mode, 0, |_, _| Err(Errno::ENXIO)));
+        fs.put(socket, Item::Device(S_IFSOCK | mode, 0, |_, _, _| Err(Errno::ENXIO)));
     }
-    for denied in ["kmsg", "binder", "hwbinder", "vndbinder", "ptmx"] {
+    for denied in ["kmsg", "binder", "hwbinder", "vndbinder"] {
         fs.put(denied, Item::Denied);
     }
     fs.put("fd", Item::Link("/proc/self/fd".to_owned()));

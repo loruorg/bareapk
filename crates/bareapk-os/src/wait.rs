@@ -33,10 +33,22 @@ pub struct Task {
     turn: Arc<OnceLock<Turn>>,
     /// The thread uses the memory of the process, which has the turn for that long.
     has_turn: AtomicBool,
+    /// Gives up what the thread can make again.
+    spare: Mutex<Option<Spare>>,
+    /// The thread has worked since it gave that up.
+    has_worked: AtomicBool,
+    /// It runs code of the app, and is none of the system or of the host.
+    is_of_app: AtomicBool,
     /// The thread of the host that this is, see [`host_thread`]. Another one that has it from before must not sleep on it, because a
     /// wake-up reaches only one sleeper.
     owner: AtomicU64,
 }
+
+/// Frees memory of a thread that waits for long.
+type Spare = Box<dyn Fn() + Send>;
+
+/// A wait for longer than this is a rest.
+const LONG: Duration = Duration::from_secs(2);
 
 impl Task {
     fn new(tid: i32, name: String, turn: Arc<OnceLock<Turn>>) -> Task {
@@ -51,8 +63,16 @@ impl Task {
             started: Instant::now(),
             turn,
             has_turn: AtomicBool::new(false),
+            spare: Mutex::default(),
+            has_worked: AtomicBool::new(false),
+            is_of_app: AtomicBool::new(false),
             owner: AtomicU64::new(0),
         }
+    }
+
+    /// The thread runs code of the app from now on. What it opens then closes [with the app](crate::Os::close_files_of_app).
+    pub fn set_of_app(&self) {
+        self.is_of_app.store(true, Ordering::Relaxed);
     }
 
     /// Waits until the memory has the contents of this process. A thread calls this before it runs code of the guest, and
@@ -150,7 +170,39 @@ impl Task {
 
     /// Sleeps until somebody calls `unpark`, or until `deadline`. May wake for no reason.
     pub(crate) fn park(&self, deadline: Option<Instant>) {
-        self.away(|| self.parker.park(deadline));
+        self.away(|| {
+            if !self.has_worked.load(Ordering::Relaxed) {
+                return self.parker.park(deadline);
+            }
+            let long = Instant::now() + LONG;
+            if deadline.is_some_and(|deadline| deadline <= long) {
+                return self.parker.park(deadline);
+            }
+            self.parker.park(Some(long));
+            if Instant::now() >= long {
+                // The caller looks for what it waits for, and sleeps again without this.
+                self.rest();
+            }
+        });
+    }
+
+    fn rest(&self) {
+        self.has_worked.store(false, Ordering::Relaxed);
+        if let Some(give_up) = &*self.spare.lock() {
+            give_up();
+        }
+        bareapk_mem::empty_thread_cache();
+        bareapk_mem::trim_stack();
+    }
+
+    /// Says how the thread frees memory when it waits for long. The thread itself calls it, from inside of a call that waits.
+    pub fn set_spare(&self, give_up: Option<Box<dyn Fn() + Send>>) {
+        *self.spare.lock() = give_up;
+    }
+
+    /// Notes that the thread has run code of the guest, so its next long wait is a rest again.
+    pub fn note_work(&self) {
+        self.has_worked.store(true, Ordering::Relaxed);
     }
 }
 
@@ -321,6 +373,16 @@ impl Tasks {
 
     pub fn has_ended(&self) -> bool {
         self.over.load(Ordering::SeqCst)
+    }
+
+    /// If the calling thread runs code of the app. One that the session does not know is a thread of the host.
+    pub fn is_of_app(&self) -> bool {
+        TASKS.with_borrow(|tasks| {
+            let own = tasks.iter().find(|(session, _)| *session == self.session);
+            own.is_some_and(|(_, task)| {
+                task.is_of_app.load(Ordering::Relaxed) && task.owner.load(Ordering::Relaxed) == host_thread()
+            })
+        })
     }
 
     /// The calling thread is no thread of this session any more. The task stays in the list.

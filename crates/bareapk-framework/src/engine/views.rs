@@ -1,5 +1,6 @@
 //! The views on the screen, as assistive technology sees them.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Bounds, Failure, ViewNode};
@@ -7,8 +8,9 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Runtime;
 use crate::java;
+use crate::natives::view::surface;
 use crate::services::accessibility::accessibility;
-use crate::services::window;
+use crate::services::window::{self, InSight};
 
 /// `AccessibilityNodeProvider.HOST_VIEW_ID`.
 const HOST: i32 = -1;
@@ -50,6 +52,14 @@ struct Tree {
     focused: Option<usize>,
 }
 
+/// The views of the windows of one process, each with its place among the windows of all.
+#[derive(Default)]
+struct Part {
+    windows: Vec<(usize, ViewNode)>,
+    /// There is a surface whose content no view describes.
+    paints: bool,
+}
+
 /// The views of all windows, the lowest window first.
 pub(super) fn read(runtime: &Runtime) -> Result<Vec<ViewNode>, Failure> {
     read_tree(runtime).map(|tree| tree.windows)
@@ -64,22 +74,37 @@ pub(super) fn read_in_use(runtime: &Runtime) -> Result<Option<ViewNode>, Failure
 }
 
 fn read_tree(runtime: &Runtime) -> Result<Tree, Failure> {
-    let (first, is_told) = runtime.on_main(|env| {
-        let (tree, paints) = tree(env)?;
-        Ok((tree, accessibility(env).look(env, paints)?))
-    })?;
+    let (first, is_told) = tree(runtime, true)?;
     let (mut now, end) = (first.clone(), Instant::now() + PATIENCE);
     while is_told && now == first && Instant::now() < end {
         std::thread::sleep(PAUSE);
-        now = runtime.on_main(|env| Ok(tree(env)?.0))?;
+        now = tree(runtime, false)?.0;
     }
     Ok(now)
 }
 
-/// The views, and if there is a surface among them whose content no view describes.
-fn tree(env: &Env) -> Result<(Tree, bool), Thrown> {
-    let windows = crate::services::window::windows(env);
-    let (mut out, mut paints) = (Tree::default(), false);
+/// The views of all processes, and if an app has heard for the first time that somebody reads them.
+fn tree(runtime: &Runtime, tells: bool) -> Result<(Tree, bool), Failure> {
+    let seen = Arc::new(runtime.on_main(|env| window::windows(env).in_sight(env))?);
+    let (mut windows, mut is_told) = (Vec::new(), false);
+    for vm in runtime.with_windows() {
+        let seen = seen.clone();
+        let (part, told) = runtime.on_main_of(&vm, move |env| {
+            let part = part(env, &seen)?;
+            let told = accessibility(env).look(env, tells && part.paints)?;
+            Ok((part, told))
+        })?;
+        windows.extend(part.windows);
+        is_told |= told;
+    }
+    windows.sort_by_key(|(place, _)| *place);
+    let focused = windows.iter().position(|(place, _)| seen[*place].focused);
+    Ok((Tree { windows: windows.into_iter().map(|(_, view)| view).collect(), focused }, is_told))
+}
+
+/// The views of this process in the windows that a person sees.
+fn part(env: &Env, seen: &[InSight]) -> Result<Part, Thrown> {
+    let mut out = Part::default();
     each_root(env, |root| {
         if !env.call::<bool>(root, "isShown", "()Z", ())? {
             return Ok(());
@@ -89,16 +114,13 @@ fn tree(env: &Env) -> Result<(Tree, bool), Thrown> {
         if owner.is_null() {
             return Ok(());
         }
-        let window = env.field(owner, "mWindow")?;
-        if windows.is_seen(env, window)? {
-            if windows.has_focus(env, window) {
-                out.focused = Some(out.windows.len());
-            }
-            out.windows.push(view(env, root, 0, &mut paints)?);
+        let layer = surface::number_of(env, env.field(owner, "mSurfaceControl")?)?;
+        if let Some(place) = seen.iter().position(|window| Some(window.layer) == layer) {
+            out.windows.push((place, view(env, root, 0, &mut out.paints)?));
         }
         Ok(())
     })?;
-    Ok((out, paints))
+    Ok(out)
 }
 
 fn view(env: &Env, object: Ref, depth: usize, paints: &mut bool) -> Result<ViewNode, Thrown> {

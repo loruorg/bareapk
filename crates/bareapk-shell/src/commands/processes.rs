@@ -11,9 +11,9 @@ use crate::options::Options;
 use crate::run::Env;
 use crate::tasks::Task;
 
-/// A process of the device. Packages that run beside each other share one, and each of them counts here with its name, because
+/// A process of the device. Packages can share the first one, and then each of them counts here with its name, because
 /// tools look for it. Each program that they have started is one, and each command that goes on counts as one too.
-pub(super) struct Process {
+pub(crate) struct Process {
     pub pid: i32,
     pub uid: u32,
     pub name: String,
@@ -42,10 +42,10 @@ fn parent(env: &Env, pid: i32) -> Option<String> {
     status.lines().find_map(|line| line.strip_prefix("PPid:\t")).map(str::to_owned)
 }
 
-pub(super) fn processes(env: &Env) -> Vec<Process> {
+pub(crate) fn processes(env: &Env) -> Vec<Process> {
     let (os, own) = (env.os(), env.os().process_name());
-    let mut names = env.device.running();
-    // A tool can have the process of an app that was stopped.
+    let mut names = env.device.running_in_first();
+    // A tool can have the process of an app that was stopped, and the system goes on without the app.
     let is_stopped = !names.contains(&own) && env.device.packages().iter().any(|p| p.package == own);
     names.retain(|name| *name != own);
     if !is_stopped {
@@ -53,7 +53,8 @@ pub(super) fn processes(env: &Env) -> Vec<Process> {
     }
     let (pid, uid) = (os.getpid(), env.device.app().uid);
     let app = |name: String| Process { pid, uid, line: name.clone(), name, task: None, is_program: false };
-    let apps = names.into_iter().map(app);
+    // The first process can have ended while others go on.
+    let apps = names.into_iter().filter(|_| !os.is_over()).map(app);
     let numbers = env.names_in("/proc").into_iter().filter_map(|name| name.parse().ok());
     let programs = numbers.filter(|number| *number != pid).filter_map(|number| program(env, number));
     let programs: Vec<Process> = programs.collect();
@@ -83,7 +84,6 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
             ["USER", "PID", "PPID", "VSZ", "RSS", "WCHAN", "ADDR", "S", "NAME"].map(str::to_owned).to_vec()
         }
     };
-    let memory = env.os().memory_use();
     let mut rows = vec![fields.clone()];
     for p in processes(env) {
         let wanted = |letter: char, value: String| {
@@ -104,6 +104,7 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
                 threads.push((tid, String::from_utf8_lossy(&name).trim().to_owned()));
             }
         }
+        let memory = env.os().memory_of(p.pid).unwrap_or_default();
         for (tid, thread) in threads {
             let value = |field: &String| match field.as_str() {
                 "USER" => user_name(p.uid),

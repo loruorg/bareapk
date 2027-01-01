@@ -134,6 +134,45 @@ fn descriptors_travel_through_sockets() {
 }
 
 #[test]
+fn things_of_the_program_travel_as_files() {
+    let s = session();
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    let thing = Arc::new(String::from("rose"));
+    let file = s.open_thing("/dmabuf:", thing.clone()).unwrap();
+    s.sendmsg(a, b"take", 0, None, &[Control::Rights(vec![file])]).unwrap();
+    s.close(file).unwrap();
+    let got = s.recvmsg(b, &mut [0; 8], 0).unwrap();
+    let [Control::Rights(files)] = &got.control[..] else { panic!("{got:?}") };
+    let there = s.thing_of(files[0]).unwrap().downcast::<String>().unwrap();
+    assert!(Arc::ptr_eq(&there, &thing));
+    drop(there);
+    s.close(files[0]).unwrap();
+    assert_eq!(Arc::strong_count(&thing), 1);
+    assert_eq!(s.thing_of(a).err(), Some(Errno::EINVAL));
+}
+
+#[test]
+fn fences_are_over() {
+    let s = session();
+    let (a, b) = (s.open_fence().unwrap(), s.open_fence().unwrap());
+    let mut look = [PollFd { fd: a, events: POLLIN as i16, revents: 0 }];
+    assert_eq!(s.poll(&mut look, None).unwrap(), 1);
+    // A name, then the other file, and room for the new one.
+    let mut merge = [0; 48];
+    merge[32..36].copy_from_slice(&b.to_le_bytes());
+    s.ioctl(a, SYNC_IOC_MERGE, 0, &mut merge).unwrap();
+    let both = i32::from_le_bytes(merge[36..40].try_into().unwrap());
+    let (mut info, mut part) = ([0; 56], [0u8; 80]);
+    info[40] = 1;
+    info[48..].copy_from_slice(&(part.as_mut_ptr() as u64).to_le_bytes());
+    s.ioctl(both, SYNC_IOC_FILE_INFO, 0, &mut info).unwrap();
+    assert_eq!((info[32], info[40], part[64]), (1, 1, 1));
+    assert!(u64::from_le_bytes(part[72..].try_into().unwrap()) > 0);
+    merge[32..36].copy_from_slice(&1000i32.to_le_bytes());
+    assert_eq!(s.ioctl(a, SYNC_IOC_MERGE, 0, &mut merge), Err(Errno::EBADF));
+}
+
+#[test]
 fn unix_names() {
     let s = session();
     for name in [SockAddr::unix_path(format!("{APP}/sock")), SockAddr::unix_abstract("service")] {

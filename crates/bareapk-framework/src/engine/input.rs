@@ -331,7 +331,7 @@ impl Runtime {
         let mut tilting = self.fingers.tilting.lock();
         if !tilting[at] {
             let alone = meta & (ALT_ON | CTRL_ON | SHIFT_ON | META_ON) == ALT_ON;
-            if !down || !alone || !sensors::are_heard(&self.vm) {
+            if !down || !alone || !self.session.processes.runtimes().iter().any(|vm| sensors::are_heard(vm)) {
                 return false;
             }
         }
@@ -369,12 +369,12 @@ impl Runtime {
         }
         activity::touched(&self.vm);
         if let Some(text) = text.clone()
-            && self.on_main(move |env| editor::commit(env, &text))?
+            && self.on_front(move |env| editor::commit(env, &text))?
         {
             return Ok(());
         }
         let plain = meta & (ALT_ON | CTRL_ON | SHIFT_ON | META_ON) == 0;
-        if matches!(code, ENTER | NUMPAD_ENTER) && plain && self.on_main(editor::enter)? {
+        if matches!(code, ENTER | NUMPAD_ENTER) && plain && self.on_front(editor::enter)? {
             return Ok(());
         }
         match (code, text) {
@@ -414,7 +414,7 @@ impl Runtime {
         activity::touched(&self.vm);
         let mut rest = text;
         while let Some((line, next)) = rest.split_once('\n') {
-            if !self.on_main(editor::has_action)? {
+            if !self.on_front(editor::has_action)? {
                 break;
             }
             if !line.is_empty() {
@@ -423,7 +423,7 @@ impl Runtime {
             // The app sees the text with its next frame, as between two keys of a person. One that always moves has seen it
             // after this time too.
             let _ = self.wait_for_idle(50, 500);
-            self.on_main(editor::enter)?;
+            self.on_front(editor::enter)?;
             rest = next;
             if rest.is_empty() {
                 return Ok(());
@@ -437,7 +437,7 @@ impl Runtime {
     fn write(&self, text: &str) -> Result<(), Failure> {
         let strokes = {
             let text = text.to_owned();
-            self.on_main(move |env| {
+            self.on_front(move |env| {
                 if editor::commit(env, &text)? {
                     return Ok(Some(Vec::new()));
                 }

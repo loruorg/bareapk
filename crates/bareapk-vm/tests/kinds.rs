@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::Ordering::Relaxed;
 
-use bareapk_vm::{Env, Kind, Options, Ref, Registry, This, Thrown, Vm};
+use bareapk_vm::{Env, Kind, Options, Ref, Registry, Service, This, Thrown, Vm};
 
 const COUNTER: &str = "com/bareapk/test/Counter";
 
@@ -29,6 +29,17 @@ fn check(env: &Env) -> Result<(), Thrown> {
         .build(env);
     let thrown = env.catch(wrong.expect_err("no method has this name"));
     assert!(env.describe(thrown).contains("no such method"));
+    a_service_completes_its_superclass(env)
+}
+
+/// What the class above leaves open belongs to the service, as the methods of its interfaces do.
+fn a_service_completes_its_superclass(env: &Env) -> Result<(), Thrown> {
+    let list = Service::new("com/bareapk/test/Numbers", "java/util/AbstractList", &[], 3)
+        .method("size", |count: &i32, _: &Env| *count)
+        .method("get", |_: &i32, env: &Env, at: i32| env.new_string(&at.to_string()))
+        .build(env)?;
+    let text = env.string(env.call(list, "toString", "()Ljava/lang/String;", ())?)?;
+    assert_eq!(text, "[0, 1, 2]");
     Ok(())
 }
 

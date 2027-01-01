@@ -70,8 +70,6 @@ struct Mapped {
     tables: Bytes,
     /// The file that it comes from. Another session can put a new one in its place, but this one stays as it is.
     file: Mutex<fs::File>,
-    /// Regions that are not used, because the host does something else there.
-    hidden: HashSet<u32>,
 }
 
 impl Mapped {
@@ -96,6 +94,8 @@ pub struct Library {
     path: PathBuf,
     key: [u8; 32],
     mapped: Option<Mapped>,
+    /// Regions of the file that are not used, because the host does something else there.
+    hidden: HashSet<u32>,
     /// Regions of this session that are in no file yet, and those that are.
     pub fresh: usize,
     saved: usize,
@@ -112,6 +112,7 @@ impl Library {
             path: folder.join(name + ".code"),
             key,
             mapped: None,
+            hidden: HashSet::new(),
             fresh: 0,
             saved: 0,
         }
@@ -130,7 +131,13 @@ impl Library {
         // The time tells which files are in use. When it cannot be set, the file is made again some day.
         let _ = file.set_modified(SystemTime::now());
         let Some((code, tables)) = map(&file, &head) else { return };
-        self.mapped = Some(Mapped { code, head, tables, file: Mutex::new(file), hidden: HashSet::new() });
+        self.mapped = Some(Mapped { code, head, tables, file: Mutex::new(file) });
+    }
+
+    /// Lets go of the file, and of the regions of this session. Nobody may run their code any more.
+    #[cfg(target_os = "linux")]
+    pub fn close(&mut self) {
+        (self.mapped, self.fresh, self.saved) = (None, 0, 0);
     }
 
     /// The distance of a guest address from the first one, when it is in the library.
@@ -154,7 +161,7 @@ impl Library {
     /// The translation of a guest address.
     pub fn find(&self, pc: u64) -> Option<u64> {
         let (entry, m) = (self.offset(pc)?, self.mapped.as_ref()?);
-        let u = m.tables().find(entry).filter(|_| !m.hidden.contains(&entry))?;
+        let u = m.tables().find(entry).filter(|_| !self.hidden.contains(&entry))?;
         m.at(u.code, u.code_len)
     }
 
@@ -172,8 +179,8 @@ impl Library {
 
     /// Does not use the region at a guest address any more.
     pub fn hide(&mut self, pc: u64) {
-        if let (Some(entry), Some(m)) = (self.offset(pc), &mut self.mapped) {
-            m.hidden.insert(entry);
+        if let Some(entry) = self.offset(pc).filter(|_| self.mapped.is_some()) {
+            self.hidden.insert(entry);
         }
     }
 
@@ -192,8 +199,7 @@ impl Library {
 
     /// What is necessary to write the file, without this library.
     pub fn plan(&self) -> Plan {
-        let hidden = self.mapped.as_ref().map(|m| m.hidden.clone()).unwrap_or_default();
-        Plan { path: self.path.clone(), key: self.key, hidden }
+        Plan { path: self.path.clone(), key: self.key, hidden: self.hidden.clone() }
     }
 }
 

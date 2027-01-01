@@ -396,7 +396,7 @@ export abstract class Methods {
     return this.ask("license", {});
   }
 
-  /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
+  /** Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub. */
   setup(acceptLicense: boolean, options: {
     /** Get also the libraries for this processor type. */
     abi?: "arm64-v8a" | "x86_64" | "armeabi-v7a";
