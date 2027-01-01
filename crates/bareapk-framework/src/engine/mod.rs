@@ -602,7 +602,13 @@ impl Engine for Runtime {
                 // First the network, and then the app hears of it: an app that hangs must not keep the old one.
                 network::change(&self.vm, policy);
                 // Each one has to change, also after an error of another one.
-                let changes: Vec<_> = self.session.processes.runtimes().iter().map(|vm| crate::web::network_changed(vm)).collect();
+                let changes: Vec<_> = self
+                    .session
+                    .processes
+                    .runtimes()
+                    .iter()
+                    .map(|vm| crate::web::network_changed(vm))
+                    .collect();
                 changes.into_iter().collect::<Result<(), _>>().map_err(|e| {
                     let text = format!("web pages have no network, because the change failed: {e}");
                     Failure::new(FailureKind::Internal, text)
