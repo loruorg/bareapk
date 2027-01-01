@@ -440,11 +440,15 @@ impl Device for Runtime {
     }
 
     fn processes_with_java(&self) -> Vec<i32> {
-        vec![self.vm.os().getpid()]
+        // Nobody debugs the system and its screens.
+        let known = |app: &Arc<InstalledApp>| self.session.processes.known(app.package());
+        self.session.packages().iter().flat_map(known).map(|process| process.pid).collect()
     }
 
-    fn debug(&self, _: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
-        self.vm.serve_debugger(from, to)
+    fn debug(&self, pid: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        let own = Some(&self.vm).filter(|vm| vm.os().getpid() == pid).cloned();
+        let vm = own.or_else(|| self.session.processes.runtime(pid));
+        vm.ok_or_else(|| io::Error::other(format!("the process {pid} has ended")))?.serve_debugger(from, to)
     }
 
     fn clear_logs(&self) {

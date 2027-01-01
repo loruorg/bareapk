@@ -86,10 +86,10 @@ A window with `FLAG_SECURE` is black in both, as [on a phone](control.md#screens
 
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
-A debugger attaches to the only process of the device, also when the app is not debuggable:
+A debugger attaches to each process of an app, also when the app is not debuggable:
 
 ```bash
-adb forward tcp:8700 jdwp:$(adb jdwp)
+adb forward tcp:8700 jdwp:$(adb shell pidof com.example.notes)
 jdb -attach localhost:8700
 ```
 
@@ -102,15 +102,17 @@ signature as the app that you started. An older version needs `-d`, unless the a
 session ends. The next `bareapk run` starts the file that you name.
 
 An APK with another package name comes beside the app and stays in the profile until `adb uninstall`. `adb shell am start -n` opens it.
-All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
-others. Start an app with its own `bareapk run` when it does not need the others.
+Each app has its own process, and a crash of one leaves the others alone. They share one user, so each can read the files of the
+others. Beside an app that has only 32-bit machine code, all of them share its process, too, and a crash ends the session. Start an app
+with its own `bareapk run` when it does not need the others.
 
 While `adb` is connected, the home screen comes when the app ends, when it crashes, and when you go back from its first screen.
 `adb shell am start` opens the app again. Without `adb`, the session ends with the app.
 
 `adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
-process when you open it again. `adb shell pm clear <package>` also erases its data. When tests run, or when the app came with
-`adb install` beside the first one, only the app that you name ends. Its threads then go on until they end by themselves.
+process when you open it again. The programs that it has started end, too. `adb shell pm clear <package>` also erases its data.
+Another app, or a tool that controls the app, goes on. With 32-bit machine code, the threads of an app that shares its process go on
+until they end by themselves.
 
 ## Tests
 
