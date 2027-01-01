@@ -10,6 +10,10 @@ use super::{Content, Part, Picture, Screen};
 use crate::natives::view::surface::Target;
 use crate::session::Session;
 
+pub(crate) fn on_card() -> (u64, u64) {
+    (0, 0)
+}
+
 pub(crate) fn rest(_: &Vm) {}
 
 /// The card belongs to the page.

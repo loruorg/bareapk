@@ -28,7 +28,7 @@ use crate::session::Session;
 use crate::sheet::{self, Sheet};
 use crate::timeline;
 use cards::Cards;
-pub(crate) use cards::{Frame, has_card, leave_card, rest};
+pub(crate) use cards::{Frame, has_card, leave_card, on_card, rest};
 pub(crate) use wall::Wall;
 
 /// Premultiplied RGBA, rows from the top without gaps.

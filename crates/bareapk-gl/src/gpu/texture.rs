@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use super::Gpu;
 use super::exit::{self, Held};
 use super::formats;
+use super::tally::Counted;
 use crate::device::{Channel, Description, Kind, OutOfMemory, Region, Texture};
 use crate::pixels::format::{Class, Format};
 
@@ -55,12 +56,25 @@ enum Later {
     Made,
 }
 
+/// Memory of the card.
+struct Made {
+    texture: wgpu::Texture,
+    _size: Counted,
+}
+
+impl From<wgpu::Texture> for Made {
+    fn from(texture: wgpu::Texture) -> Self {
+        let _size = Counted::picture(&texture);
+        Self { texture, _size }
+    }
+}
+
 pub struct CardTexture {
     me: Weak<CardTexture>,
     pub gpu: Arc<Gpu>,
     pub description: Description,
     /// A depth or a stencil has no memory until somebody uses it, because most apps with an interface only clear it.
-    texture: Held<OnceLock<wgpu::Texture>>,
+    texture: Held<OnceLock<Made>>,
     later: Mutex<Later>,
     views: Held<Mutex<HashMap<Look, View>>>,
     /// The batch of commands that has used it last.
@@ -117,7 +131,7 @@ impl CardTexture {
         let texture = OnceLock::new();
         if !waits {
             let scope = gpu.card.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let _ = texture.set(make(gpu, &d));
+            let _ = texture.set(make(gpu, &d).into());
             if super::start::wait_for(scope.pop()).is_some() {
                 return Err(OutOfMemory);
             }
@@ -126,7 +140,7 @@ impl CardTexture {
         Ok(Self::with(gpu, d, texture, later))
     }
 
-    fn with(gpu: &Arc<Gpu>, d: Description, texture: OnceLock<wgpu::Texture>, later: Later) -> Arc<Self> {
+    fn with(gpu: &Arc<Gpu>, d: Description, texture: OnceLock<Made>, later: Later) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             gpu: gpu.clone(),
@@ -140,7 +154,7 @@ impl CardTexture {
 
     /// The picture of the card, which gets its memory now if it has none.
     pub fn texture(&self) -> &wgpu::Texture {
-        self.texture.get_or_init(|| {
+        let made = self.texture.get_or_init(|| {
             let mut later = self.later.lock();
             let made = make(&self.gpu, &self.description);
             if let Later::Waits(depth, stencil) = std::mem::replace(&mut *later, Later::Made)
@@ -148,8 +162,9 @@ impl CardTexture {
             {
                 self.start_with(&made, depth, stencil);
             }
-            made
-        })
+            made.into()
+        });
+        &made.texture
     }
 
     /// Whether the picture has memory. It never gives it up again.
@@ -207,7 +222,8 @@ impl CardTexture {
             target: true,
             storage: false,
         };
-        Self::with(gpu, description, OnceLock::from(texture), Later::Made)
+        let made = Made { texture, _size: Counted::nothing() };
+        Self::with(gpu, description, OnceLock::from(made), Later::Made)
     }
 
     /// The picture as the interface has it.

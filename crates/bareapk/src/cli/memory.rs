@@ -85,6 +85,13 @@ fn print(report: &MemoryReport, lines: usize) {
         kilobytes(report.heap_gaps),
         kilobytes(report.heap_free)
     );
+    if report.card_pictures + report.card_buffers > 0 {
+        println!(
+            "Graphics card: {} KB in pictures, {} KB in buffers",
+            kilobytes(report.card_pictures),
+            kilobytes(report.card_buffers)
+        );
+    }
     println!(
         "Rests: {}, releases of files: {}{}",
         report.rests,
