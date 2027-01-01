@@ -371,6 +371,7 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            is_secure: crate::screen::of(&self.vm).is_secure(&self.session),
             open_ports: crate::services::network::shown_ports(self.vm.os().open_ports()),
             start_image: self.vm.has_start_image(),
             app_image: self.vm.has_app_image(),
@@ -506,7 +507,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Icon { size, shortcut } => return self.icon(size, shortcut),
-            Request::Screenshot { raw } => return self.screenshot(raw),
+            Request::Screenshot { raw, hide_secure } => return self.screenshot(raw, hide_secure),
             Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
                 self.give_permission(self.session.app.clone(), permission, granted);

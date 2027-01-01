@@ -123,6 +123,14 @@ struct Part {
     size: (u32, u32),
     alpha: f32,
     dim: f32,
+    is_secure: bool,
+}
+
+/// A picture of the screen for somebody who asked for one.
+pub(crate) struct Shot {
+    pub picture: Picture,
+    /// The app wants no pictures of a part of it.
+    pub is_secure: bool,
 }
 
 impl Part {
@@ -326,18 +334,29 @@ impl Screen {
         give(&buffer, part);
     }
 
-    /// The present picture, or None before the app has drawn.
-    pub fn picture(&self, session: &Session) -> Option<Picture> {
+    /// If the app wants no pictures of something that is on the screen now.
+    pub fn is_secure(&self, session: &Session) -> bool {
+        self.parts(session).iter().any(|part| part.is_secure)
+    }
+
+    /// The present picture, or None before the app has drawn. With `hide_secure` it is black where the app wants no pictures.
+    pub fn picture(&self, session: &Session, hide_secure: bool) -> Option<Shot> {
         let (width, height) = size(session);
         let _still = self.still.lock();
-        let pieces: Vec<_> = self.parts(session).iter().map(Part::piece).collect();
-        if pieces.is_empty() {
+        let parts = self.parts(session);
+        if parts.is_empty() {
             return None;
         }
+        let piece = |part: &Part| {
+            let is_hidden = hide_secure && part.is_secure;
+            if is_hidden { Piece::black(part.x, part.y, part.size, part.dim) } else { part.piece() }
+        };
+        let pieces: Vec<_> = parts.iter().map(piece).collect();
         self.note_look();
         let mut pixels = vec![0; width as usize * height as usize * 4];
         Stack::new(&pieces, width, height).mix(&mut pixels, IRect::new(0, 0, width as i32, height as i32));
-        Some(Picture { width, height, pixels })
+        let is_secure = parts.iter().any(|part| part.is_secure);
+        Some(Shot { picture: Picture { width, height, pixels }, is_secure })
     }
 
     /// Makes the pictures small until somebody draws again. False when somebody still looks, so another rest is due.
@@ -371,6 +390,7 @@ impl Screen {
                 size: (b.picture.width, b.picture.height),
                 alpha: 1.0,
                 dim: 0.0,
+                is_secure: false,
                 mark: (0, 0),
                 content: Content::Memory(b.picture),
             }));
@@ -429,6 +449,7 @@ fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Part>) {
             y: place.y.round() as i32,
             size: (scaled(width, place.scale.0), scaled(height, place.scale.1)),
             alpha: place.alpha,
+            is_secure: layer.is_secure(),
             dim: 0.0,
             mark,
             content,
@@ -459,7 +480,16 @@ mod tests {
             out.iter().map(|p| (p.content.picture().look()[0], p.x)).collect::<Vec<_>>()
         };
         assert_eq!(pieces(&all), [(3, 6), (5, 11), (1, 1), (4, 7)]);
+        let secure = |all: &[Arc<Layer>]| {
+            let mut out = Vec::new();
+            collect(all, &window, &mut out);
+            out.iter().map(|p| p.is_secure).collect::<Vec<_>>()
+        };
+        below.state.lock().is_secure = true;
+        assert_eq!(secure(&all), [true, true, false, false]);
         below.state.lock().visible = false;
         assert_eq!(pieces(&all), [(1, 1), (4, 7)]);
+        window.state.lock().is_secure = true;
+        assert_eq!(secure(&all), [true, true]);
     }
 }

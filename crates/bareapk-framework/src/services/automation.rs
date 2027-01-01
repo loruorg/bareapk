@@ -57,9 +57,9 @@ impl Automation {
 
     /// A part of the screen as a `Bitmap`, or null before the app has drawn.
     fn screenshot(&self, env: &Env, part: Ref) -> Result<Ref, Thrown> {
-        let picture = env.blocking(|| screen::of(env.vm()).picture(&self.session));
+        let shot = env.blocking(|| screen::of(env.vm()).picture(&self.session, true));
         // Tests take no picture for a fault, also while no app shows anything.
-        let picture = picture.unwrap_or_else(|| screen::dark(&self.session));
+        let picture = shot.map_or_else(|| screen::dark(&self.session), |shot| shot.picture);
         let (width, height) = (picture.width as i32, picture.height as i32);
         let (mut left, mut top, mut right, mut bottom) = (0, 0, width, height);
         if !part.is_null() {

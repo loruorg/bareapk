@@ -150,6 +150,7 @@ impl Device for Plain {
                 density: 420,
                 orientation: Orientation::Portrait,
                 paused: false,
+                is_secure: false,
                 abi: Some("arm64-v8a".into()),
                 api_level: 34,
                 adb: None,
@@ -159,7 +160,7 @@ impl Device for Plain {
                 next_start: NextStart::Open,
             }),
             Request::Screenshot { .. } => {
-                return Ok((Reply::Screenshot { width: 2, height: 1 }, vec![9; 8]));
+                return Ok((Reply::Screenshot { width: 2, height: 1, is_secure: false }, vec![9; 8]));
             }
             Request::ViewTree => Reply::ViewTree {
                 windows: vec![ViewNode {
