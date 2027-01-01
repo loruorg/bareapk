@@ -227,7 +227,7 @@ impl Runtime {
 
     pub(super) fn tilt(&self, to: Tilt) {
         self.session.device.motion.tilt(to, self.vm.os().monotonic_nanos());
-        sensors::moved(&self.vm);
+        self.all().iter().for_each(|vm| sensors::moved(vm));
     }
 
     pub(super) fn change_device(
@@ -573,7 +573,7 @@ impl Engine for Runtime {
                     return Err(Failure::new(FailureKind::InvalidRequest, text));
                 }
                 self.session.device.motion.accelerate(value, self.vm.os().monotonic_nanos());
-                sensors::moved(&self.vm);
+                self.all().iter().for_each(|vm| sensors::moved(vm));
                 Reply::Done
             }
             Request::Resize { width, height, density } => {
@@ -601,9 +601,8 @@ impl Engine for Runtime {
                 self.session.set_network(network);
                 // First the network, and then the app hears of it: an app that hangs must not keep the old one.
                 network::change(&self.vm, policy);
-                let all = self.session.processes.runtimes();
                 // Each one has to change, also after an error of another one.
-                let changes: Vec<_> = all.iter().map(|vm| crate::web::network_changed(vm)).collect();
+                let changes: Vec<_> = self.all().iter().map(|vm| crate::web::network_changed(vm)).collect();
                 changes.into_iter().collect::<Result<(), _>>().map_err(|e| {
                     let text = format!("web pages have no network, because the change failed: {e}");
                     Failure::new(FailureKind::Internal, text)
