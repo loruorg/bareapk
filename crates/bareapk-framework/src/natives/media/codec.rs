@@ -92,7 +92,8 @@ fn set_up(
     _pid: i32,
     _uid: i32,
 ) -> Result<(), Thrown> {
-    let entry = if is_type { codec_list::by_mime(&name, encoder) } else { codec_list::by_name(&name) };
+    let list = codec_list::list(env.vm());
+    let entry = if is_type { list.by_mime(&name, encoder) } else { list.by_name(&name) };
     let Some(entry) = entry else {
         env.vm().note_missing(&format!("the {} {name}", if encoder { "encoder" } else { "decoder" }));
         let text = format!("Failed to initialize {name}, error 0xfffffffe (NAME_NOT_FOUND)");
@@ -359,10 +360,10 @@ pub(super) fn register(reg: &mut Registry) {
             with(env, this, |m| m.format())?.to_map(env)
         })
         .method("getCanonicalName", "()Ljava/lang/String;", |env: &Env, this: Ref| {
-            Ok::<_, Thrown>(codec(env, this)?.machine.entry.name.to_owned())
+            Ok::<_, Thrown>(codec(env, this)?.machine.entry.canonical.clone())
         })
         .method("getOwnCodecInfo", "()Landroid/media/MediaCodecInfo;", |env: &Env, this: Ref| {
-            codec_list::info(env, codec(env, this)?.machine.entry)
+            codec_list::info(env, &codec(env, this)?.machine.entry)
         })
         .method("native_setSurface", "(Landroid/view/Surface;)V", set_surface)
         .method("createInputSurface", "()Landroid/view/Surface;", input_surface)
