@@ -67,6 +67,7 @@ pub enum Facing {
 pub enum CameraLevel {
     Limited,
     Full,
+    #[serde(rename = "level_3")]
     Level3,
     External,
 }

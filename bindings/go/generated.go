@@ -14,13 +14,15 @@ type StartOptions struct {
 	AdbPort *int `json:"adb_port,omitempty"`
 	// Dark theme.
 	Dark *bool `json:"dark,omitempty"`
-	// Dots per inch.
+	// Dots per inch. Without it 420.
 	Density *int `json:"density,omitempty"`
+	// The phone that the app sees: model, screen, battery, place, network and more. Without it, the app sees the phone of BareAPK. `bareapk actions` has all fields under `device`.
+	Device map[string]any `json:"device,omitempty"`
 	// Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.
 	FixedScreen *bool `json:"fixed_screen,omitempty"`
 	// Change between light and dark together with this computer. This needs a window.
 	FollowTheme *bool `json:"follow_theme,omitempty"`
-	// Height of the screen in pixels.
+	// Height of the screen in pixels. Without it 2400.
 	Height *int `json:"height,omitempty"`
 	// Show the notifications of the app as notifications of this computer. This needs a window.
 	HostNotifications *bool `json:"host_notifications,omitempty"`
@@ -52,7 +54,7 @@ type StartOptions struct {
 	TimeZone string `json:"time_zone,omitempty"`
 	// Title of the window in place of the name of the app. This needs a window.
 	Title string `json:"title,omitempty"`
-	// Width of the screen in pixels.
+	// Width of the screen in pixels. Without it 1080.
 	Width *int `json:"width,omitempty"`
 	// Show a window. Without it the app is headless.
 	Window *bool `json:"window,omitempty"`
@@ -393,6 +395,18 @@ func (app *App) SetLocation(ctx context.Context, latitude float64, longitude flo
 func (app *App) SetBattery(ctx context.Context, percent int, options *SetBatteryOptions) error {
 	arguments := map[string]any{"percent": percent}
 	return app.act(ctx, "set_battery", arguments, options, nil)
+}
+
+// SetDevice: Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once.
+func (app *App) SetDevice(ctx context.Context, device map[string]any) error {
+	arguments := map[string]any{"device": device}
+	return app.act(ctx, "set_device", arguments, nil, nil)
+}
+
+// GetDevice: The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing.
+func (app *App) GetDevice(ctx context.Context) error {
+	arguments := map[string]any{}
+	return app.act(ctx, "get_device", arguments, nil, nil)
 }
 
 // SetPermission: Grants a permission or takes it back.
