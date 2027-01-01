@@ -127,13 +127,14 @@ impl News {
 impl Errand {
     /// What ends something has nothing to do in a process that does not run.
     fn starts_a_process(&self) -> bool {
-        matches!(
-            self,
-            Self::Open { .. } | Self::Start(_) | Self::Bind(_) | Self::Again(_) | Self::Receive(_)
-        )
+        matches!(self, Self::Open { .. } | Self::Start(_) | Self::Bind(_) | Self::Again(_) | Self::Receive(_))
     }
 
     fn run(self, env: &Env) -> Result<(), Thrown> {
+        env.shielded(|| self.run_for_system(env))
+    }
+
+    fn run_for_system(self, env: &Env) -> Result<(), Thrown> {
         let intent = |parcel| java::read_from(env, parcel, "android/content/Intent");
         match self {
             Self::Start(it) => {
@@ -301,7 +302,9 @@ impl Processes {
         }
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
         let Some((session, vm)) = first else { return false };
-        let Some(main) = looper::main(&vm).filter(|_| activity::has_others(&vm)) else { return false };
+        if looper::main(&vm).is_none() || !activity::has_others(&vm) {
+            return false;
+        }
         if self.only_serves.swap(true, Ordering::SeqCst) {
             return true;
         }
@@ -310,15 +313,10 @@ impl Processes {
         session.log_death();
         let left = Arc::new(activity::left(&session, &vm));
         self.tell_all(&News::Ended { process: session.process.clone(), number: FIRST, left });
-        main.post(|env| {
-            if let Some(main) = looper::main(env.vm()) {
-                main.serve_from_now();
-            }
-            Ok(())
-        });
-        // Without a thread for this, those of the app go on until they end by themselves.
-        let _ = std::thread::Builder::new().name("end".into()).spawn(move || end_app(&session, &vm));
-        true
+        let thread = std::thread::Builder::new().name("end".into()).spawn(move || end_app(&session, &vm));
+        // Without a thread for this, nothing can go on.
+        self.only_serves.store(thread.is_ok(), Ordering::SeqCst);
+        thread.is_ok()
     }
 
     /// If the first process has this name.
@@ -342,7 +340,8 @@ impl Processes {
         let Some(first) = self.first.get() else { return false };
         let is_first = || first.session.upgrade().is_some_and(|session| session.process == name);
         // A first one that only serves others is none of the app any more.
-        (!self.only_serves() && is_first()) || first.vm.upgrade().is_some_and(|vm| activity::is_in_front(&vm, name))
+        (!self.only_serves() && is_first())
+            || first.vm.upgrade().is_some_and(|vm| activity::is_in_front(&vm, name))
     }
 
     /// The runtime of a process beside the first one.
@@ -473,8 +472,13 @@ fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
 /// Ends what the app has in the first process, whose runtime goes on for the others.
 fn end_app(session: &Session, vm: &Arc<Vm>) {
     crate::natives::media::silence(vm);
-    if let Err(e) = vm.end_app_threads() {
+    if let Err(e) = vm.end_app() {
         session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
+        return session.end_for_good(ExitReason::Finished { code: 0 });
+    }
+    // The main thread leaves the app, and then does the work of the system, see `launch.rs`.
+    if let Some(main) = looper::main(vm) {
+        main.wake();
     }
     session.code.end(vm);
     crate::gl::end(vm, FAREWELL);

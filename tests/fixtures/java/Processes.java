@@ -1,3 +1,4 @@
+import java.util.concurrent.CountDownLatch;
 import java.util.function.Function;
 
 /** Runs in two processes at the same time in the test `processes.rs`. As a program it has only itself to ask. */
@@ -23,6 +24,52 @@ public class Processes {
     /** The other process gets no exception as an object, because it has another class for it. */
     static String fail(String text) {
         throw new IllegalArgumentException(text);
+    }
+
+    private static final Object LOCK = new Object();
+
+    /** Starts two threads that end only with the app: one has the lock, and one waits for it. */
+    static String hold(String text) throws InterruptedException {
+        CountDownLatch has = new CountDownLatch(1);
+        new Thread(() -> {
+            synchronized (LOCK) {
+                has.countDown();
+                try {
+                    Thread.sleep(Long.MAX_VALUE);
+                } catch (Throwable e) {
+                    count = -1;
+                } finally {
+                    count = -2;
+                }
+            }
+        }).start();
+        has.await();
+        new Thread(() -> {
+            synchronized (LOCK) {
+                count = -3;
+            }
+        }).start();
+        return text;
+    }
+
+    /** Has a lock and never ends by itself. */
+    static String spin(String text) {
+        try {
+            synchronized (Processes.class) {
+                while (true) Thread.yield();
+            }
+        } finally {
+            count = -4;
+        }
+    }
+
+    /** Needs both locks. */
+    static String take(String text) {
+        synchronized (LOCK) {
+            synchronized (Processes.class) {
+                return text + count;
+            }
+        }
     }
 
     public static void main(String[] args) {

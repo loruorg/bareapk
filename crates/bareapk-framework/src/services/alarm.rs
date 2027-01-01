@@ -276,7 +276,7 @@ impl Alarms {
 impl Work {
     fn run(&self, env: &Env) -> Result<(), Thrown> {
         match self {
-            Work::Call(call) => call(env),
+            Work::Call(call) => env.shielded(|| call(env)),
             Work::Send(target) => {
                 senders(env).send(env, target.get(env), 0, Ref::NULL, None, Ref::NULL).map(|_| ())
             }

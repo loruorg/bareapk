@@ -201,6 +201,9 @@ impl Tasks {
 #[derive(Default)]
 struct Keep(Mutex<Vec<Box<dyn Any + Send + Sync>>>);
 
+/// What a thread does that has no process any more.
+pub(crate) type AfterExit = Box<dyn Fn(&Env) + Send + Sync>;
+
 pub struct Vm {
     /// The first field, so that its threads end before anything else goes away.
     pub(crate) compiler: OnceLock<Box<dyn Compiler>>,
@@ -266,7 +269,7 @@ pub struct Vm {
     free_functions: RwLock<Vec<FreeFunction>>,
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
     /// See [`Vm::after_exit`].
-    pub(crate) after_exit: OnceLock<Box<dyn Fn(&Env) + Send + Sync>>,
+    pub(crate) after_exit: OnceLock<AfterExit>,
     /// The object that ends a thread as an exception.
     pub(crate) death: OnceLock<Global>,
     /// All threads end.

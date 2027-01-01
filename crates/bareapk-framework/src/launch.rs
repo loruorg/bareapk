@@ -499,6 +499,8 @@ fn main_thread(start: Start) {
         Ok(()) => ExitReason::Finished { code: 0 },
         // Another process has taken the place of this one, or nobody has the app any more.
         Err(_) if env.vm().is_over() => return,
+        // The app has ended, and the thread has left it.
+        Err(_) if env.is_leaving() => ExitReason::Finished { code: 0 },
         Err(thrown) => {
             let error = env.catch(thrown);
             let trace = env.describe(error);
@@ -511,10 +513,13 @@ fn main_thread(start: Start) {
         }
     };
     session.end(reason);
-    // The other processes can still need the services of the first one.
     let only_serves = session.number() == processes::FIRST && session.processes.only_serves();
     if let Some(main) = looper::main(env.vm()).filter(|_| only_serves) {
-        main.serve(&env);
+        // The other processes still need the services here. First all threads of the app get the order to end, and this is one of them.
+        env.wait_for_end();
+        if env.begin_again() {
+            main.serve(&env);
+        }
     }
 }
 
