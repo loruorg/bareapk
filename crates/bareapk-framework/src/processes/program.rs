@@ -25,6 +25,7 @@ impl Processes {
         if !can_split(&session) {
             return Err("a program of Java cannot run beside an app on a web page".to_owned());
         }
+        self.expect_others();
         let (name, owner) = (program.process.clone(), session.app.clone());
         let new = Arc::new(self.new_process(name, owner, Kind::Program(Box::new(program)), None));
         self.others.lock().push(new.clone());

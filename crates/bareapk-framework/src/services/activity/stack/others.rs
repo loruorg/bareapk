@@ -2,9 +2,10 @@
 //! that has it, and that one asks for everything here, as both do with the system on a phone.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bareapk_control::ExitReason;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::{Mutex, ReentrantMutexGuard};
 
 use super::{Item, Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State, schedule};
@@ -247,6 +248,7 @@ impl Stack {
         let _turn = self.wait_for_others(env);
         self.threads.0.lock().remove(&number);
         let is_first = number == processes::FIRST;
+        let mut tokens = if is_first { self.tokens_for_others(env)? } else { HashMap::new() };
         let (gone, kept, left) = {
             let mut records = self.records.lock();
             if is_first {
@@ -268,6 +270,11 @@ impl Stack {
                 _ => !r.finishing && r.saved.is_some(),
             };
             let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
+            for r in &mut records.list {
+                if let Some(token) = tokens.remove(&r.id) {
+                    r.token = token;
+                }
+            }
             let mut kept = 0;
             for r in records.list.iter_mut().filter(|r| was_there(r)) {
                 (r.state, r.number) = (State::Waiting, None);
@@ -282,6 +289,15 @@ impl Stack {
         }
         self.forget(env, gone);
         self.go_on(env, left == 0)
+    }
+
+    /// New tokens for the activities of this process, by their numbers. Another process cannot name those of before, because nobody else
+    /// was there when they were made.
+    fn tokens_for_others(&self, env: &Env) -> Result<HashMap<u64, Arc<Global>>, Thrown> {
+        let own: Vec<u64> =
+            self.records.lock().list.iter().filter(|r| !r.is_elsewhere).map(|r| r.id).collect();
+        let token = |id| Ok((id, Arc::new(env.global(env.new_object("android/os/Binder", "()V", ())?))));
+        own.into_iter().map(token).collect()
     }
 
     /// Takes all activities of a package away. Nobody asks them.
