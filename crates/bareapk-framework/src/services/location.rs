@@ -331,7 +331,8 @@ impl Locations {
         let provider = self.provider(env, name)?;
         let once = matches!(receiver, Receiver::Once(_));
         let interval: i64 = env.call(request, "getIntervalMillis", "()J", ())?;
-        self.remove(env, receiver.object().get(env))?;
+        // One listener can hear of several providers. The same one for the same provider takes the place of its last request.
+        self.remove(env, receiver.object().get(env), Some(provider))?;
         let number = {
             let mut state = self.state.lock();
             state.next += 1;
@@ -436,10 +437,11 @@ impl Locations {
         self.receiver_changed(env)
     }
 
-    fn remove(&self, env: &Env, object: Ref) -> Result<(), Thrown> {
+    /// Forgets the requests of a receiver, all of them or those to one provider.
+    fn remove(&self, env: &Env, object: Ref, only: Option<&str>) -> Result<(), Thrown> {
         // An intent is another object each time, and its class knows which ones are equal.
         let requests = self.state.lock().requests.clone();
-        for request in requests {
+        for request in requests.into_iter().filter(|r| only.is_none_or(|provider| r.provider == provider)) {
             let other = request.receiver.object().get(env);
             if other == object || env.call::<bool>(other, "equals", "(Ljava/lang/Object;)Z", (object,))? {
                 self.state.lock().requests.retain(|r| r.number != request.number);
@@ -585,8 +587,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
                 l.request(env, &name, request, Receiver::Intent(Arc::new(env.global(intent))))
             },
         )
-        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| l.remove(env, listener))
-        .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| l.remove(env, intent))
+        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| l.remove(env, listener, None))
+        .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| {
+            l.remove(env, intent, None)
+        })
         .method("requestListenerFlush", |_: &L, env: &Env, _name: String, listener: Ref, code: i32| {
             env.call::<()>(listener, "onFlushComplete", "(I)V", (code,))
         })
