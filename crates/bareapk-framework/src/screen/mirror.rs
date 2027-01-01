@@ -90,7 +90,7 @@ mod tests {
     fn rows(picture: &Picture) -> Vec<String> {
         let letter = |pixel: &[u8]| if pixel[0] > 127 { 'w' } else { 'b' };
         let rows = picture.pixels.chunks_exact(picture.width as usize * 4);
-        rows.map(|row| row.chunks_exact(4).map(letter).collect()).collect()
+        rows.map(|row| row.as_chunks::<4>().0.iter().map(letter).collect()).collect()
     }
 
     #[test]

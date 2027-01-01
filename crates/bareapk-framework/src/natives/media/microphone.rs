@@ -32,7 +32,7 @@ enum Source {
 enum Heard {
     Nothing,
     Room(Ear),
-    Device(Echo),
+    Device(Box<Echo>),
 }
 
 struct State {
@@ -116,7 +116,7 @@ impl Microphone {
         let heard = match &self.source {
             Source::Nothing => Heard::Nothing,
             Source::Room(session) => listen(session.clone()),
-            Source::Device(session) => Heard::Device(Echo::new(session.clone(), self.format.rate)),
+            Source::Device(session) => Heard::Device(Box::new(Echo::new(session.clone(), self.format.rate))),
         };
         *self.state.lock() = State { since: Some(Instant::now()), read: 0, heard };
     }
