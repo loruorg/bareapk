@@ -42,6 +42,17 @@ public class Glass extends Activity {
         } catch (ErrnoException e) {
             List<ActivityManager.RunningAppProcessInfo> all = getSystemService(ActivityManager.class).getRunningAppProcesses();
             say("glass is alone, " + all.size() + " process, " + all.get(0).processName + ", task root " + isTaskRoot());
+            listen(-1);
+        }
+    }
+
+    /** Waits until nobody writes any more. */
+    private void listen(long before) {
+        long now = getFileStreamPath("noise").length();
+        if (now == before) {
+            say("the hall is silent");
+        } else {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> listen(now), 200);
         }
     }
 }

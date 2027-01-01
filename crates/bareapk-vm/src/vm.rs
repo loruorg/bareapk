@@ -265,8 +265,10 @@ pub struct Vm {
     /// Functions that free native objects. Java code has their numbers.
     free_functions: RwLock<Vec<FreeFunction>>,
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
-    /// The object that ends each thread as an exception, once the runtime is over.
-    pub(crate) over: OnceLock<Global>,
+    /// The object that ends a thread as an exception.
+    pub(crate) death: OnceLock<Global>,
+    /// All threads end.
+    pub(crate) over: AtomicBool,
     /// See [`Vm::keep_garbage_while`].
     pub(crate) wait_with_garbage: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
     daemons: AtomicBool,
@@ -431,7 +433,8 @@ impl Vm {
             options,
             free_functions: RwLock::default(),
             exit: OnceLock::new(),
-            over: OnceLock::new(),
+            death: OnceLock::new(),
+            over: AtomicBool::new(false),
             wait_with_garbage: OnceLock::new(),
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),

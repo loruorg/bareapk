@@ -10,6 +10,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.widget.TextView;
+import java.io.FileOutputStream;
+import java.io.IOException;
 
 /** Opens activities of another process, one after the other, and hears how each of them ends. */
 public class Hall extends Activity {
@@ -48,9 +50,21 @@ public class Hall extends Activity {
         } else if (way++ == WAYS.length) {
             startActivity(new Intent(this, Glass.class));
         } else {
-            // The other process goes on without this one.
+            // The other process goes on without this one, and no thread is left here.
+            new Thread(this::write).start();
             startActivity(new Intent(this, Glass.class).putExtra("pid", Process.myPid()));
             Process.killProcess(Process.myPid());
+        }
+    }
+
+    private void write() {
+        try (FileOutputStream out = openFileOutput("noise", MODE_APPEND)) {
+            while (true) {
+                out.write('a');
+                Thread.sleep(5);
+            }
+        } catch (IOException | InterruptedException e) {
+            throw new IllegalStateException(e);
         }
     }
 

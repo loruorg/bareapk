@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::lang::deadline;
 use crate::object::Ref;
-use crate::thread::Activity;
+use crate::thread::{Activity, is_of_app};
 use crate::{Attached, Env, Registry, Thrown, Vm};
 
 /// The smallest stack of a thread for code of the host. Bytecode has a stack of its own.
@@ -119,7 +119,9 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         let text = format!("pthread_create (stack size {stack} bytes) failed: {why}");
         env.throw("java/lang/OutOfMemoryError", &text)
     };
-    let Some(shared) = vm.threads.add(&name, daemon) else { return Err(no_memory("too many threads")) };
+    let Some(shared) = vm.threads.add(&name, daemon, is_of_app(&name)) else {
+        return Err(no_memory("too many threads"));
+    };
     if env.field::<bool>(thread, EARLY_PERMIT)? {
         shared.unpark();
     }
@@ -152,7 +154,7 @@ impl Env {
         if let Err(t) = self.call_method::<()>(peer, known.thread_run, &[]) {
             self.report_uncaught(t);
         }
-        if self.vm().is_over() {
+        if self.shared.over.load(SeqCst) {
             // Nobody is left who could hear of the end of this thread.
             return;
         }

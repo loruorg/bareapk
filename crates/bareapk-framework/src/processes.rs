@@ -274,7 +274,7 @@ impl Processes {
                 let result = activity::stack(env).leave_to_others(env);
                 env.ignore(result);
                 if let Some(main) = looper::main(env.vm()) {
-                    main.serve(env);
+                    main.serve_from_now();
                 }
                 Ok(())
             });

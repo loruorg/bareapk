@@ -6,6 +6,7 @@
 mod carry;
 mod changes;
 mod density;
+mod ends;
 mod home;
 mod infos;
 mod others;
@@ -25,7 +26,6 @@ use parking_lot::{Mutex, ReentrantMutex};
 use super::sleep;
 use crate::java;
 use crate::launch::Waiting;
-use crate::natives::os::looper;
 use crate::processes;
 use crate::services::alarm;
 use crate::services::package::info;
@@ -821,37 +821,6 @@ impl Stack {
         Ok(())
     }
 
-    /// The end of the session waits no more for an activity.
-    fn note_closed(&self, id: u64) {
-        if let Some((waiting, tell)) = &mut *self.closing.lock() {
-            waiting.retain(|w| *w != id);
-            if waiting.is_empty() {
-                // Whoever waited may have given up.
-                let _ = tell.try_send(());
-            }
-        }
-    }
-
-    /// Stops all activities because the session ends, and tells `done` when they have saved their state. The platform waits
-    /// in `onStop` for settings that are still to be written.
-    pub fn close(&self, env: &Env, done: SyncSender<()>) -> Result<(), Thrown> {
-        let open: Vec<u64> = {
-            let records = self.records.lock();
-            let is_open = |r: &&Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
-            records.list.iter().filter(is_open).map(|r| r.id).collect()
-        };
-        if open.is_empty() {
-            let _ = done.try_send(());
-        }
-        *self.closing.lock() = Some((open.clone(), done));
-        for id in open {
-            // The app goes through the states in between by itself.
-            let item = Item::new(env, "StopActivityItem")?;
-            self.send(env, id, &[], Some(item.object))?;
-        }
-        Ok(())
-    }
-
     fn destroy(&self, env: &Env, id: u64) -> Result<(), Thrown> {
         self.with(id, |r| r.state = State::Destroying);
         let item = Item::new(env, "DestroyActivityItem")?.set("mFinished", true);
@@ -871,32 +840,6 @@ impl Stack {
             self.session.end(ExitReason::Finished { code: 0 });
         }
         Ok(())
-    }
-
-    /// Nothing is left to show. The last activities go away, and then the session ends. When the app has left notifications
-    /// or services, a person still needs them, and the home screen comes.
-    fn end(&self, env: &Env) -> Result<(), Thrown> {
-        let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
-        if !was_home && (self.session.is_of_tool() || super::has_remains(env, &self.session)) {
-            return self.open_home(env);
-        }
-        window::windows(env).leave();
-        // The windows hear first that they have lost the focus.
-        match looper::main(env.vm()) {
-            Some(main) => {
-                main.post(|env| super::stack(env).destroy_all(env));
-                Ok(())
-            }
-            None => self.destroy_all(env),
-        }
-    }
-
-    fn destroy_all(&self, env: &Env) -> Result<(), Thrown> {
-        let left: Vec<u64> = {
-            let records = self.records.lock();
-            records.list.iter().filter(|r| r.state != State::Destroying).map(|r| r.id).collect()
-        };
-        left.into_iter().try_for_each(|id| self.destroy(env, id))
     }
 
     /// An activity ends itself. The answer is yes too when it ends already: it must not go on as if it were shown.

@@ -780,7 +780,11 @@ static fields, threads, a number and a heap of its own:
   in the file (`bareapk-os/src/futex.rs`).
 - An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`.
 - A crash, `killProcess` or a signal ends only the process that it hits. Its activities go, and the one below hears that its result was
-  canceled. The end of the first one ends all. If an activity of another process is open then, the session starts again as that process.
+  canceled.
+- The first process has the services for all. When it ends while an activity of another process is open, its runtime stays for them
+  (`Processes::outlives`): its activities and the threads of the app end, and its main thread does only work of the system
+  (`Looper::serve`). An activity that needs this process again ends the runtime, and the session starts anew with that activity.
+  A crash of the first process ends the session.
 - While the session is paused, the threads of all processes stand still.
 - Receivers and providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.

@@ -75,6 +75,8 @@ pub(crate) struct Looper {
     watched: Mutex<HashMap<Fd, (Watch, u64)>>,
     last: AtomicU64,
     posts: Mutex<VecDeque<Work>>,
+    /// The thread does nothing of the app any more, see [`Looper::serve`].
+    only_serves: AtomicBool,
     /// Descriptors without a function that were ready together with others. Polls of guest code return them one by one.
     pub answers: Mutex<VecDeque<(Fd, i32, GuestWatch)>>,
 }
@@ -130,6 +132,7 @@ impl Looper {
             watched: Mutex::default(),
             last: AtomicU64::new(0),
             posts: Mutex::default(),
+            only_serves: AtomicBool::new(false),
             answers: Mutex::default(),
         })
     }
@@ -339,6 +342,11 @@ impl Looper {
     }
 
     /// Waits once, then runs what is due. `queue` gets the events of descriptors.
+    /// Lets the thread [serve](Self::serve) as soon as it has done the work that it has taken already.
+    pub fn serve_from_now(&self) {
+        self.only_serves.store(true, Ordering::SeqCst);
+    }
+
     /// Does from now on only what Rust code posts, and nothing of the app. For the main thread of a process that has ended while others
     /// still need its services. Returns when the runtime ends.
     pub fn serve(&self, env: &Env) {
@@ -376,6 +384,9 @@ impl Looper {
                 Work::Java(work) => work(env)?,
                 Work::Guest(call) => call.run(env).map(|_| ())?,
             }
+        }
+        if self.only_serves.load(Ordering::SeqCst) {
+            self.serve(env);
         }
         Ok(())
     }
