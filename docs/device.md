@@ -44,6 +44,21 @@ nothing. The tables below mark what can change with "live".
 `get_device` gives all values as the app sees them now. `not_supported` beside them lists the fields that the app sees and that do
 nothing, such as a sensor without values.
 
+## Photos, downloads and other files
+
+`files` puts files on the phone, with a text or with a file of your computer. Apps find a file below `/sdcard` also in the gallery and in
+the list of downloads:
+
+```python
+app.set_device({"files": [
+    {"path": "/sdcard/DCIM/Camera/beach.jpg", "file": "/home/anna/beach.jpg", "modified_at": 1722853230000},
+    {"path": "/sdcard/Download/notes.txt", "text": "Buy guavas"},
+]})
+```
+
+The app needs the permission for photos, as on a phone. It can delete such a file, and the file comes back with the next start. Your own
+file on the computer never changes.
+
 ## What has to fit
 
 BareAPK checks the object before the app starts, and the message names the field: `device.battery.percent is 140. It must be 0 to 100.`

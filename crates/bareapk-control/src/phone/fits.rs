@@ -95,6 +95,7 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     properties(phone)?;
     settings(phone)?;
     hardware(phone)?;
+    calendar(phone)?;
     imei(phone)
 }
 
@@ -223,6 +224,14 @@ fn hardware(phone: &Phone) -> Result<(), Failure> {
     Ok(())
 }
 
+fn calendar(phone: &Phone) -> Result<(), Failure> {
+    let all = phone.calendar.as_deref().unwrap_or_default();
+    match all.iter().position(|event| event.ends_at < event.starts_at) {
+        Some(at) => refuse(format!("device.calendar[{at}].ends_at is before starts_at.")),
+        None => Ok(()),
+    }
+}
+
 /// The last digit that belongs to these, by the rule of Luhn.
 fn check_digit(digits: &str) -> u32 {
     let sum: u32 = digits
@@ -335,6 +344,8 @@ mod tests {
             "device.memory.available_bytes is 1000000001. It must not be over device.memory.total_bytes, which is 1000000000."
         );
         assert!(refusal(json!({ "processor": { "abis": ["x86", "x86"] } })).contains("twice"));
+        let event = json!({ "calendar": [{ "title": "Lunch", "starts_at": 5, "ends_at": 4 }] });
+        assert_eq!(refusal(event), "device.calendar[0].ends_at is before starts_at.");
         assert!(
             refusal(json!({ "processor": { "cores": [{}, { "min_khz": 2, "max_khz": 1 }] } }))
                 .contains("cores[1].min_khz")
