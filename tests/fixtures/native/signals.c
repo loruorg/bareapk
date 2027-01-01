@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -90,6 +91,16 @@ static int deep(int n) {
     return deep(n + 1) + room[0];
 }
 
+static volatile int is_over, heard;
+static void hear(int s) { heard = s; }
+
+// Asks the kernel again and again while signals come. Nothing may be lost between a call and a handler.
+static void *ask(void *arg) {
+    long pid = getpid(), wrong = 0;
+    while (!is_over) wrong += syscall(SYS_getpid) != pid;
+    return (void *)wrong;
+}
+
 int main(void) {
     jmp_buf plain;
     volatile int count = 0;
@@ -157,6 +168,13 @@ int main(void) {
     void *got;
     pthread_join(t, &got);
     printf("sigwait %d\n", (long)got == WAITED_FOR);
+
+    signal(SIGUSR2, hear);
+    pthread_create(&t, NULL, ask, NULL);
+    for (int i = 0; i < 20000; i++) pthread_kill(t, SIGUSR2);
+    is_over = 1;
+    pthread_join(t, &got);
+    printf("between calls %ld %d\n", (long)got, heard == SIGUSR2);
 
     // A handler ends a call that waits.
     memset(&a, 0, sizeof a);
