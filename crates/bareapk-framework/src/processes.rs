@@ -221,6 +221,8 @@ pub(crate) struct Process {
     end: Mutex<Option<ChildEnd>>,
     /// Whether a fault has ended it. None until it ends.
     has_crashed: OnceLock<bool>,
+    /// The first process has worked on all that this one has said before its end.
+    is_heard: AtomicBool,
     /// A thread takes it away.
     ends: AtomicBool,
     /// It can have files and ports open, which the next process with its name needs.
@@ -402,6 +404,7 @@ impl Processes {
             changed: Condvar::new(),
             end: Mutex::default(),
             has_crashed: OnceLock::new(),
+            is_heard: AtomicBool::new(false),
             ends: AtomicBool::new(false),
             has_files: AtomicBool::new(true),
             way: Mutex::default(),
@@ -463,7 +466,9 @@ impl Processes {
             return self.first_end.get().copied().filter(|_| self.only_serves());
         }
         let others = self.others.lock();
-        others.iter().find(|p| p.number == number).map_or(Some(false), |p| p.has_crashed.get().copied())
+        let end =
+            |p: &Arc<Process>| p.has_crashed.get().copied().filter(|_| p.is_heard.load(Ordering::SeqCst));
+        others.iter().find(|p| p.number == number).map_or(Some(false), end)
     }
 
     /// If the first process has this name.

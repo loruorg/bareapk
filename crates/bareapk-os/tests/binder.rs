@@ -441,6 +441,36 @@ fn one_way_calls_keep_their_order() {
 }
 
 #[test]
+fn what_somebody_has_said_stays_after_the_end() {
+    let (open, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let first = vec![(
+        1,
+        function(move |_, _| {
+            gate.lock().recv().unwrap();
+            Ok(Message::default())
+        }),
+    )];
+    let (_app, first, second) = pair(first, vec![]);
+    let pid = second.binder.pid();
+    assert!(!first.binder.is_called_by(pid));
+    (0..2).for_each(|_| _ = second.binder.call(MANAGER, 0, ONE_WAY, &Message::default()).unwrap());
+    assert!(first.binder.is_called_by(pid) && !second.binder.is_called_by(first.binder.pid()));
+    drop(second);
+    open.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(first.binder.is_called_by(pid), "the other call waits");
+    open.send(()).unwrap();
+    for _ in 0..5000 {
+        if !first.binder.is_called_by(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the calls do not end");
+}
+
+#[test]
 fn others_hear_of_an_end() {
     let (begun, begins) = mpsc::channel();
     let begun = Mutex::new(begun);
