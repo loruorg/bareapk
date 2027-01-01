@@ -1,4 +1,5 @@
 import type { EngineError, Missing } from "./engine";
+import type { Cut } from "./mark";
 
 /** Bytes as a visitor reads them. */
 export const megabytes = (bytes: number) => {
@@ -26,6 +27,11 @@ export const missingText = (missing: Missing[]) => {
 };
 
 export const fileText = "Let go, and it runs here. The file stays in this browser.";
+
+export const cutText = ({ app, isFile }: Cut) => {
+  const what = `Your browser closed this page while ${app} was running, and loaded it again.`;
+  return isFile ? `${what} Open the file again to try once more.` : `${what} You can start it once more.`;
+};
 
 /** Names that a maker of apps knows. All else from inside of the engine goes to the console only. */
 const READABLE = /^([A-Z][A-Za-z]*(Exception|Error)|it gave no reason)$/;
