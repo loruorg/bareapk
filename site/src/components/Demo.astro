@@ -31,7 +31,8 @@ const size = pack ? pack.app.wire + atOnce(pack.parts).reduce((sum, part) => sum
     Your own APK stays in this browser<span class="drop">, also when you drop it on the phone</span>. Small apps run best.
     There is no network, no native code and no web pages here.
   </p>
-  <input type="file" accept=".apk,.apks,.xapk,.apkm,application/vnd.android.package-archive" data-demo="file" hidden />
+  {/* The last type is for iOS, which knows none of the others and shows their files in gray. */}
+  <input type="file" accept=".apk,.apks,.xapk,.apkm,application/vnd.android.package-archive,application/octet-stream" data-demo="file" hidden />
 </div>
 
 {pack && (

@@ -180,6 +180,9 @@ const schema = [
   .live canvas {
     touch-action: none;
   }
+  .live canvas:focus:not(:focus-visible) {
+    outline: none;
+  }
   .live canvas:focus-visible {
     outline-offset: -3px;
     border-radius: 0;

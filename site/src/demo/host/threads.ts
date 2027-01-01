@@ -12,7 +12,8 @@ import { type Call, Ended, wasi } from "./wasi.ts";
 /** Nobody has put the data of the program into the memory. */
 const untouched = 0;
 const filling = 1;
-const filled = 2;
+/** The first thread has started another one, so it has all the memory that the program takes at its start. */
+const ready = 2;
 /** WASI allows no more. */
 const LAST_THREAD = 2 ** 29 - 1;
 
@@ -54,13 +55,17 @@ function dequeue(words: Int32Array): { thread: number; argument: number } {
  * The life of a worker. It returns only when a thread has ended the program.
  *
  * The first instance puts the data of the program into the memory. Only that one also has the values of the first thread that
- * other threads do not see, so it has to run that thread itself. The others wait until the memory is ready.
+ * other threads do not see, so it has to run that thread itself.
+ *
+ * The others are made when the memory has its size. In Safari an instance that is older than a part of the memory can read and
+ * write there, but it can never fill or copy that part at once.
  */
 export function serve(kit: Kit, post: Post): void {
   const words = new Int32Array(kit.words);
   const views = new Views(kit.memory);
   const turn = () => Atomics.add(words, word.turn, 1);
   const spawn = (argument: number): number => {
+    if (Atomics.compareExchange(words, word.memory, filling, ready) === filling) Atomics.notify(words, word.memory);
     const thread = Atomics.add(words, word.lastThread, 1) + 1;
     if (thread > LAST_THREAD || !enqueue(words, thread, argument)) return -6;
     if (Atomics.load(words, word.free) < 0) post({ type: "grow" });
@@ -87,8 +92,6 @@ export function serve(kit: Kit, post: Post): void {
     if (bareapk_screen) Atomics.store(words, word.screen, bareapk_screen());
     Atomics.add(words, word.begun, 1);
     if (isFirst) {
-      Atomics.store(words, word.memory, filled);
-      Atomics.notify(words, word.memory);
       _start();
       post({ type: "exit", turn: turn(), code: 0 });
       return;
@@ -132,5 +135,8 @@ function isTrap(error: unknown): boolean {
 }
 
 function describe(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error);
+  if (!(error instanceof Error)) return String(error);
+  const words = `${error.name}: ${error.message}`;
+  // Only Chromium begins the stack with the words.
+  return error.stack?.startsWith(words) ? error.stack : `${words}\n${error.stack ?? ""}`;
 }
