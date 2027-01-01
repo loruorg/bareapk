@@ -259,7 +259,7 @@ impl Core {
 
     /// A request for a document ends without one, and nobody waits for it.
     fn nothing_comes(&self) {
-        self.state.lock().pending = None;
+        self.state.lock().nothing_waits();
     }
 
     pub(super) fn paused(&self, params: &RawValue) {

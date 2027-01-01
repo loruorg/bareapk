@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::super::second::{Order, script_in};
 use super::super::trips::{Document, Own};
 use super::super::{events, requests};
 use super::{Core, State};
@@ -44,6 +45,36 @@ impl Core {
             place.send("Page.reload", json!({}));
         }
     }
+
+    /// Goes where the embedder wants. `is_second` if a browser has ended on the way there.
+    pub(in super::super) fn go_to(&self, load: Load, is_second: bool) {
+        self.need(move |me, place| {
+            if let Load::Url { url, .. } = &load
+                && let Some(script) = script_in(url)
+            {
+                return me.run_script(place, decode_percent(script), None);
+            }
+            me.state.lock().order = Order::of(&load, is_second);
+            match load {
+                Load::Url { url, headers } if scheme(&url).as_deref() == Some("data") => {
+                    me.load_from_address(place, &url, headers);
+                }
+                Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }, None),
+                Load::Post { url, body } => {
+                    me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None)
+                }
+                Load::Data { body, mime, base, history } => {
+                    let shown = history.unwrap_or_else(|| "about:blank".into());
+                    let (body, encoding) = (Arc::new(body), Some("utf-8".into()));
+                    me.load_data(
+                        place,
+                        Document { body, mime, encoding, known: "about:blank".into(), shown },
+                        base,
+                    );
+                }
+            }
+        });
+    }
 }
 
 impl Page for Core {
@@ -52,25 +83,7 @@ impl Page for Core {
     }
 
     fn load(&self, load: Load) {
-        self.need(move |me, place| match load {
-            Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
-                me.run_script(place, decode_percent(&url[11..]), None);
-            }
-            Load::Url { url, headers } if scheme(&url).as_deref() == Some("data") => {
-                me.load_from_address(place, &url, headers);
-            }
-            Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }, None),
-            Load::Post { url, body } => me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None),
-            Load::Data { body, mime, base, history } => {
-                let shown = history.unwrap_or_else(|| "about:blank".into());
-                let (body, encoding) = (Arc::new(body), Some("utf-8".into()));
-                me.load_data(
-                    place,
-                    Document { body, mime, encoding, known: "about:blank".into(), shown },
-                    base,
-                );
-            }
-        });
+        self.go_to(load, false);
     }
 
     fn reload(&self) {

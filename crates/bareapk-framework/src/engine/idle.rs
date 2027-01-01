@@ -34,6 +34,8 @@ impl Runtime {
     /// Returns when the main thread has slept, no frame was on its way and the screen has not changed for some time.
     pub(super) fn wait_for_idle(&self, quiet_ms: u64, timeout_ms: u64) -> Result<(), Failure> {
         let screen = screen::of(&self.vm);
+        // A cursor that blinks is no work of the app. On a computer with much other work, its frames would leave no time of quiet.
+        let _still = crate::web::hold_cursors(&self.vm);
         let start = Instant::now();
         let mut last_frame = None;
         loop {
