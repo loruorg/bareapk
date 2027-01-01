@@ -11,6 +11,7 @@
 
 mod ends;
 mod kind;
+mod program;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Actor, Child, ChildEnd, SignalSink};
+use bareapk_os::{Actor, ChildEnd, SignalSink};
 use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
@@ -382,28 +383,6 @@ impl Processes {
         self.are_expected.store(true, Ordering::Relaxed);
     }
 
-    /// Starts a program of Java as a child of the first process, and gives its number. The caller waits for its end.
-    pub fn run(&self, program: JavaProgram) -> Result<i32, String> {
-        const GONE: &str = "the device has ended";
-        let first = self.first.get().filter(|_| !self.is_over.load(Ordering::Relaxed)).ok_or(GONE)?;
-        let session = first.session.upgrade().ok_or(GONE)?;
-        if let Some(abi) = session.app.abi.as_deref().filter(|abi| !abi.contains("64")) {
-            let package = session.app.package();
-            return Err(format!(
-                "a program of Java cannot run beside {package}, because that app has 32-bit machine code ({abi}). \
-                 Start the program beside an app with 64-bit machine code or with none"
-            ));
-        }
-        if !can_split(&session) {
-            return Err("a program of Java cannot run beside an app on a web page".to_owned());
-        }
-        let (name, owner) = (program.process.clone(), session.app.clone());
-        let new = Arc::new(self.new_process(name, owner, Kind::Program(Box::new(program)), None));
-        self.others.lock().push(new.clone());
-        new.start(&session).inspect_err(|_| self.forget(&new))?;
-        new.pid.get().copied().ok_or_else(|| NO_MAIN.to_owned())
-    }
-
     fn new_process(
         &self,
         name: String,
@@ -686,35 +665,6 @@ impl Process {
         *self.running.lock() = Some(Running { session, vm, frozen: None, _keeper: keeper });
         self.changed.notify_all();
         Ok(())
-    }
-
-    /// What its kernel begins with.
-    fn child(&self, first: &Session) -> Child {
-        let Some(program) = self.program() else {
-            return Child {
-                command_line: vec![self.name.clone()],
-                environment: first.os.environment().to_vec(),
-                folder: "/".into(),
-                files: vec![0, 1, 2],
-                is_beside: true,
-                joins: None,
-                user: user_for(&self.owner, &self.name),
-            };
-        };
-        let command = &program.command;
-        let mut command_line = command.arguments.clone();
-        if let Some(own) = command_line.first_mut() {
-            own.clone_from(&self.name);
-        }
-        Child {
-            command_line,
-            environment: command.environment.clone(),
-            folder: command.folder.clone(),
-            files: command.files.to_vec(),
-            is_beside: false,
-            joins: command.joins,
-            user: command.user,
-        }
     }
 
     pub fn name(&self) -> &str {
