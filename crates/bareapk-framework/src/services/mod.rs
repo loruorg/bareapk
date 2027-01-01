@@ -72,6 +72,7 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::java;
+use crate::natives::os::remote;
 use crate::processes;
 use crate::session::{Session, session};
 use names::TABLE;
@@ -177,6 +178,26 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     TABLE.iter().map(|e| e.name)
 }
 
+/// Services that a second process has from the first one: there is one stack of activities, and one list of windows.
+const OF_THE_FIRST: [&str; 2] = ["activity_task", "window"];
+
+/// Lets the other processes find the services of this one.
+pub(crate) fn open_to_others(env: &Env) -> Result<(), Thrown> {
+    // False says that they find them already.
+    remote::become_manager(env, service_manager(env)?).map(drop)
+}
+
+/// A service of the first process, for another one.
+fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    let text = "(Landroid/os/IBinder;)Landroid/os/IServiceManager;";
+    let manager: Ref =
+        env.call_static("android/os/IServiceManager$Stub", "asInterface", text, (remote::manager(env)?,))?;
+    if manager.is_null() {
+        return Err(env.throw_state("the first process of the app has ended"));
+    }
+    env.call(manager, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;", (env.new_string(name)?,))
+}
+
 /// The service with a name, or null when a device has none.
 pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let running = env.vm().extension::<Running>();
@@ -202,7 +223,8 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    let object = make(env, entry)?;
+    let is_far = OF_THE_FIRST.contains(&name) && session(env).other().is_some();
+    let object = if is_far { ask_first(env, name)? } else { make(env, entry)? };
     running.keep(name.to_owned(), Arc::new(env.global(object)));
     Ok(object)
 }

@@ -103,6 +103,12 @@ pub(crate) fn layer_of(env: &Env, control: Ref) -> Result<Arc<Layer>, Thrown> {
     control.map(|c| c.0.clone()).ok_or_else(|| env.throw_state(text))
 }
 
+/// The number of the layer behind a `SurfaceControl`, which is the same in all processes. None for one without a layer.
+pub(crate) fn number_of(env: &Env, control: Ref) -> Result<Option<i32>, Thrown> {
+    let raw = env.field::<i64>(control, "mNativeObject")?;
+    Ok(Peer::<Control>::from_raw(env, raw).map(|control| control.0.id))
+}
+
 /// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
 #[derive(Clone)]
 pub(crate) struct Target {
@@ -186,6 +192,10 @@ impl Layer {
             }),
             None => Some(Place { x, y, scale, alpha }),
         }
+    }
+
+    pub fn number(&self) -> i32 {
+        self.id
     }
 
     /// The last picture that was drawn into the layer.

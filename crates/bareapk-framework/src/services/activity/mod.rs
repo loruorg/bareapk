@@ -39,6 +39,7 @@ pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
 pub(crate) use loading::running;
 pub(crate) use restart::{Left, ended, left, take_again};
+pub(crate) use stack::asked_to_open;
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
@@ -162,7 +163,13 @@ impl ActivityManager {
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Application);
         if let Some(other) = self.session.other() {
-            return other.attached(env);
+            other.attached(env)?;
+            let process = &self.session.process;
+            if self.session.app.manifest.activities.iter().any(|a| a.process == *process) {
+                let asked = self.session.processes.ask_first(stack::arrival(env)?);
+                return asked.map_err(|why| env.throw_state(&why));
+            }
+            return Ok(());
         }
         if self.session.is_stopped {
             // Nothing of the app runs before somebody opens it, whatever was on.

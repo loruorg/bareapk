@@ -2,7 +2,9 @@
 
 mod apart;
 mod drag;
+mod ends;
 mod focus;
+mod sight;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +20,7 @@ use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
+use crate::natives::os::binder;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::natives::view::window_infos;
@@ -28,6 +31,7 @@ use drag::Drag;
 pub(crate) use drag::Step;
 use focus::Front;
 pub(crate) use focus::Touched;
+pub(crate) use sight::InSight;
 
 const SESSION: &str = "android/view/IWindowSession";
 /// Results of `addToDisplay`: `ADD_FLAG_IN_TOUCH_MODE` and `ADD_FLAG_APP_VISIBLE`.
@@ -75,6 +79,8 @@ struct Window {
     config: Arc<Global>,
     layer: Arc<Layer>,
     channel: Option<Arc<Channel>>,
+    /// The process that it belongs to.
+    pid: i32,
     /// `WindowManager.LayoutParams.type`.
     kind: i32,
     style: Style,
@@ -301,6 +307,7 @@ impl Windows {
             config: Arc::new(env.global(self.session.device.configuration_of(env, &state)?)),
             layer: Layer::new(env.vm(), width, height),
             channel: way,
+            pid: binder::calling_pid(env),
             kind: env.field(params, "type")?,
             style: Style::read(env, params)?,
             frame: (0, 0, width, height),
@@ -323,6 +330,8 @@ impl Windows {
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
         list.insert(at, new);
+        drop(list);
+        self.watch(env, window)?;
         Ok(APP_VISIBLE | if self.is_touched() { IN_TOUCH_MODE } else { 0 })
     }
 
@@ -651,40 +660,6 @@ impl Windows {
         look
     }
 
-    fn remove(self: &Arc<Self>, env: &Env, window: Ref) {
-        /// So long a picture stays when the activity draws nothing more.
-        const FROZEN_MS: i64 = 2000;
-        let gone = [&self.list, &self.apart].into_iter().find_map(|all| {
-            let mut all = all.lock();
-            let at = all.iter().position(|w| w.object.get(env) == window)?;
-            Some(all.remove(at))
-        });
-        let last =
-            gone.filter(|w| w.kind == BASE && w.visible && w.is_drawn && self.is_held(env, w.token.get(env)));
-        if let Some(w) = last {
-            self.last.lock().push((w.owner, w.layer));
-            let own = self.clone();
-            alarm::after(env, FROZEN_MS, move |env| {
-                own.forget_last(env, None);
-                Ok(())
-            });
-        }
-        self.changed(env);
-    }
-
-    /// Takes the last picture of an activity from the screen, or of all.
-    fn forget_last(&self, env: &Env, token: Option<Ref>) {
-        let is_less = {
-            let mut last = self.last.lock();
-            let before = last.len();
-            last.retain(|(of, _)| token.is_some_and(|token| of.get(env) != token));
-            last.len() < before
-        };
-        if is_less {
-            self.changed(env);
-        }
-    }
-
     /// `IWindowId`, by which the app tells windows apart.
     fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
         match self.with(env, window, |w| w.id.clone()) {
@@ -709,23 +684,6 @@ impl Windows {
         let kept = Arc::new(env.global(id));
         self.with(env, window, |w| w.id = Some(kept));
         Ok(id)
-    }
-
-    /// If a person can see a window, which is an `IWindow`: a window without transparent parts that fills the screen hides
-    /// all below it.
-    pub fn is_seen(&self, env: &Env, window: Ref) -> Result<bool, Thrown> {
-        let (width, height) = self.session.device.state().size();
-        let list = self.list.lock();
-        let mut found = false;
-        for w in list.iter().filter(|w| w.visible) {
-            let (left, top, right, bottom) = w.frame;
-            let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
-            if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
-                found = false;
-            }
-            found |= w.object.get(env) == window;
-        }
-        Ok(found)
     }
 }
 

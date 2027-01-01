@@ -1,0 +1,184 @@
+//! Activities of the other processes. There is one stack, in the first process. It sends the steps of an activity to the process
+//! that has it, and that one asks for everything here, as both do with the system on a phone.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bareapk_control::ExitReason;
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::{Mutex, ReentrantMutexGuard};
+
+use super::{Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State};
+use crate::java;
+use crate::natives::os::{binder, remote};
+use crate::processes::{self, Errand};
+use crate::services::window;
+use crate::session::session;
+
+const THREAD: &str = "Landroid/app/IApplicationThread;";
+
+/// `IApplicationThread` of each other process, by its name.
+#[derive(Default)]
+pub(super) struct Threads(Mutex<HashMap<String, Arc<Global>>>);
+
+/// Who gets the steps of an activity.
+pub(super) enum Receiver {
+    Thread(Ref),
+    /// Its process has not come yet.
+    Later,
+}
+
+/// What a second process says of itself when it can have activities: its name, and its main thread.
+pub(crate) fn arrival(env: &Env) -> Result<Errand, Thrown> {
+    let thread = super::super::stack(env).thread(env);
+    let packed = remote::pack(env, |parcel| {
+        let binder: Ref = env.call(thread, "asBinder", "()Landroid/os/IBinder;", ())?;
+        env.call(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,))
+    })?;
+    Ok(Errand::Arrive { process: session(env).process.clone(), thread: packed })
+}
+
+/// Lets the first process open an activity, for one that has no stack. What comes of it is not known here.
+pub(crate) fn ask_to_open(
+    env: &Env,
+    intent: Ref,
+    mime: Option<&str>,
+    options: &StartOptions,
+) -> Result<i32, Thrown> {
+    let packed = remote::pack(env, |parcel| {
+        let text = |text: Option<&str>| {
+            env.call::<()>(parcel, "writeString", "(Ljava/lang/String;)V", (java::text(env, text)?,))
+        };
+        java::write_to(env, parcel, intent)?;
+        text(mime)?;
+        env.call::<()>(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (options.result_to,))?;
+        text(options.result_who.as_deref())?;
+        env.call(parcel, "writeInt", "(I)V", (options.request_code,))
+    })?;
+    let asked = session(env).processes.ask_first(Errand::Show(packed));
+    asked.map(|()| START_SUCCESS).map_err(|why| env.throw_state(&why))
+}
+
+/// Opens what [`ask_to_open`] of another process has packed.
+pub(crate) fn asked_to_open(env: &Env, parcel: Ref) -> Result<(), Thrown> {
+    let text = || java::string(env, env.call(parcel, "readString", "()Ljava/lang/String;", ())?);
+    let intent = java::read_from(env, parcel, "android/content/Intent")?;
+    let mime = text()?;
+    let result_to = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
+    let result_who = text()?;
+    let request_code = env.call(parcel, "readInt", "()I", ())?;
+    super::super::open(env, intent, mime, StartOptions { result_to, result_who, request_code }).map(drop)
+}
+
+/// The name of an activity for the system and for its process.
+pub(super) fn new_token(env: &Env, stack: &Stack) -> Result<Ref, Thrown> {
+    // Another process can only get a binder that somebody has.
+    if processes::can_have_others(&stack.session) {
+        env.new_object("android/os/Binder", "()V", ())
+    } else {
+        binder::proxy(env)
+    }
+}
+
+impl Record {
+    /// The process that the activity runs in, when that is not the one of the stack.
+    fn other_process(&self) -> Option<&str> {
+        self.is_elsewhere.then_some(&*self.process)
+    }
+}
+
+impl Stack {
+    /// Waits until no other thread changes the order of the activities.
+    pub(super) fn turn(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
+        self.order.try_lock().unwrap_or_else(|| env.blocking(|| self.order.lock()))
+    }
+
+    /// A process for activities has come, and gets what has waited for it.
+    pub fn arrived(&self, env: &Env, process: &str, parcel: Ref) -> Result<(), Thrown> {
+        let binder: Ref = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
+        if binder.is_null() {
+            // It has ended already.
+            return Ok(());
+        }
+        let _turn = self.turn(env);
+        if self.threads.0.lock().contains_key(process) {
+            // The one before has ended, and the news of that is still on its way.
+            self.lost(env, process)?;
+        }
+        let text = format!("(Landroid/os/IBinder;){THREAD}");
+        let thread: Ref =
+            env.call_static("android/app/IApplicationThread$Stub", "asInterface", &text, (binder,))?;
+        let thread = Arc::new(env.global(thread));
+        self.threads.0.lock().insert(process.to_owned(), thread.clone());
+        let name = process.to_owned();
+        remote::when_gone(env, binder, move |env| {
+            let stack = super::super::stack(env);
+            let is_it = stack.threads.0.lock().get(&name).is_some_and(|known| Arc::ptr_eq(known, &thread));
+            if let (true, Err(thrown)) = (is_it, if is_it { stack.lost(env, &name) } else { Ok(()) }) {
+                let why = env.describe(env.catch(thrown));
+                stack.session.log_error("ActivityManager", &format!("activities of {name} stay: {why}"));
+            }
+        })?;
+        self.settle(env)
+    }
+
+    /// Who gets the steps of the activity with a token, or without one those of this process.
+    pub(super) fn receiver(&self, env: &Env, token: Ref) -> Receiver {
+        let process = {
+            let records = self.records.lock();
+            let record = records.list.iter().find(|r| !token.is_null() && r.token.get(env) == token);
+            record.and_then(Record::other_process).map(str::to_owned)
+        };
+        let Some(process) = process else { return Receiver::Thread(self.thread(env)) };
+        let thread = self.threads.0.lock().get(&process).cloned();
+        thread.map_or(Receiver::Later, |thread| Receiver::Thread(thread.get(env)))
+    }
+
+    /// Starts the process of an activity when that does not run yet. True if the activity has to wait for it.
+    pub(super) fn waits_for_process(&self, id: u64) -> bool {
+        let Some(process) = self.with(id, |r| r.other_process().map(str::to_owned)).flatten() else {
+            return false;
+        };
+        if self.threads.0.lock().contains_key(&process) {
+            return false;
+        }
+        if let Err(why) = self.session.processes.ask(&process, Errand::Open) {
+            self.session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
+        }
+        true
+    }
+
+    /// A process has ended, or could not begin. An activity that has saved its state is made again when a person comes back to
+    /// it, and the others are gone.
+    pub fn lost(&self, env: &Env, process: &str) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
+        self.threads.0.lock().remove(process);
+        let (gone, left) = {
+            let mut records = self.records.lock();
+            let keeps = |r: &Record| r.saved.is_some() && !r.finishing && r.state == State::Stopped;
+            for record in records.list.iter_mut().filter(|r| r.other_process() == Some(process) && keeps(r)) {
+                record.state = State::Waiting;
+            }
+            let ends = |r: &mut Record| r.other_process() == Some(process) && r.state != State::Waiting;
+            let gone: Vec<Record> = records.list.extract_if(.., ends).collect();
+            (gone, records.list.len())
+        };
+        if gone.is_empty() {
+            return Ok(());
+        }
+        for record in gone {
+            if let Some(to) = record.result_to {
+                self.with(to.id, |r| r.results.push(Outcome { to, code: RESULT_CANCELED, data: None }));
+            }
+            self.note_closed(record.id);
+            if let Some(windows) = window::windows_of(env.vm()) {
+                windows.forget_activity(env, record.token.get(env));
+            }
+        }
+        if left == 0 {
+            self.session.end(ExitReason::Finished { code: 0 });
+            return Ok(());
+        }
+        self.settle(env)
+    }
+}
