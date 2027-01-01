@@ -112,7 +112,7 @@ pub(crate) fn copy(env: &Env, object: Ref) -> Result<Ref, Thrown> {
 /// A `Parcelable` as the bytes of a `Parcel`.
 pub(crate) fn to_parcel(env: &Env, object: Ref) -> Result<Vec<u8>, Thrown> {
     let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
-    env.call::<()>(object, "writeToParcel", "(Landroid/os/Parcel;I)V", (parcel, 0))?;
+    write_to(env, parcel, object)?;
     let array: Ref = env.call(parcel, "marshall", "()[B", ())?;
     env.call::<()>(parcel, "recycle", "()V", ())?;
     Ok(env.read_array::<i8>(array)?.into_iter().map(|b| b as u8).collect())
@@ -124,11 +124,19 @@ pub(crate) fn from_parcel(env: &Env, class: &str, bytes: &[u8]) -> Result<Ref, T
     let array = env.new_array_from::<i8>(bytemuck::cast_slice(bytes))?;
     env.call::<()>(parcel, "unmarshall", "([BII)V", (array, 0, bytes.len() as i32))?;
     env.call::<()>(parcel, "setDataPosition", "(I)V", (0,))?;
-    let creator: Ref = env.static_field(class, "CREATOR")?;
-    let types = "(Landroid/os/Parcel;)Ljava/lang/Object;";
-    let object = env.call(creator, "createFromParcel", types, (parcel,))?;
     // The object can still read from the parcel later, so the parcel is not given back.
-    Ok(object)
+    read_from(env, parcel, class)
+}
+
+/// Writes a `Parcelable` into a parcel, without the name of its class.
+pub(crate) fn write_to(env: &Env, parcel: Ref, object: Ref) -> Result<(), Thrown> {
+    env.call(object, "writeToParcel", "(Landroid/os/Parcel;I)V", (parcel, 0))
+}
+
+/// The opposite of [`write_to`].
+pub(crate) fn read_from(env: &Env, parcel: Ref, class: &str) -> Result<Ref, Thrown> {
+    let creator: Ref = env.static_field(class, "CREATOR")?;
+    env.call(creator, "createFromParcel", "(Landroid/os/Parcel;)Ljava/lang/Object;", (parcel,))
 }
 
 /// What a method answers that has nothing to tell: an empty list, map or array of its type, else zero or null.

@@ -465,6 +465,9 @@ fn main_thread(start: Start) {
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
     session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The {what} begins {with}"));
     session.attach(env.vm());
+    if !crate::natives::os::remote::open(env.vm()) {
+        session.log_error("BareAPK", "this process cannot call the others");
+    }
     crate::linker::connect(env.vm(), &session);
     crate::quiet::watch(env.vm());
     let _ = tell.send(Ok((env.vm().clone(), keeper)));

@@ -9,13 +9,14 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{ExitReason, LogLevel};
+use bareapk_os::binder::Packed;
 use bareapk_os::{Child, ChildEnd};
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::compiler::Keeper;
 use crate::engine::Settings;
-use crate::natives::os::looper;
+use crate::natives::os::{looper, remote};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
 use crate::services::{activity, policy};
@@ -27,10 +28,15 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const FAREWELL: Duration = Duration::from_secs(2);
 const SIGKILL: i32 = 9;
 
-/// What one process asks of another. No object can go over, so an intent goes as the bytes of a `Parcel`.
+/// What one process asks of another. No object can go over, so each of these has a parcel that [`remote::pack`] has made.
 pub(crate) enum Errand {
-    StartService(Vec<u8>),
-    StopService(Vec<u8>),
+    /// An intent.
+    Start(Packed),
+    Stop(Packed),
+    /// An intent, the binder of the connection, and the flags.
+    Bind(Packed),
+    /// The binder of the connection.
+    Unbind(Packed),
     Hear(News),
 }
 
@@ -65,10 +71,16 @@ impl News {
 
 impl Errand {
     fn run(self, env: &Env) -> Result<(), Thrown> {
-        let intent = |bytes: &[u8]| java::from_parcel(env, "android/content/Intent", bytes);
+        let intent = |parcel| java::read_from(env, parcel, "android/content/Intent");
         match self {
-            Self::StartService(bytes) => activity::start_service(env, intent(&bytes)?),
-            Self::StopService(bytes) => activity::stop_service(env, intent(&bytes)?),
+            Self::Start(it) => {
+                remote::unpack(env, it, |parcel| activity::start_service(env, intent(parcel)?))
+            }
+            Self::Stop(it) => remote::unpack(env, it, |parcel| activity::stop_service(env, intent(parcel)?)),
+            Self::Bind(it) => {
+                remote::unpack(env, it, |parcel| activity::take_bind(env, intent(parcel)?, parcel))
+            }
+            Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
             Self::Hear(news) => news.run(env),
         }
     }
