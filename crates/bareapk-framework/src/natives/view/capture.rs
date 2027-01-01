@@ -29,11 +29,13 @@ pub(crate) fn shot(env: &Env, session: &Session, part: Ref) -> Result<Shot, Thro
         if part.is_null() { Ok(all) } else { env.field::<i32>(part, name) }
     };
     let (left, top) = (side("left", 0)?.clamp(0, width), side("top", 0)?.clamp(0, height));
-    let (right, bottom) = (side("right", width)?.clamp(left, width), side("bottom", height)?.clamp(top, height));
+    let (right, bottom) =
+        (side("right", width)?.clamp(left, width), side("bottom", height)?.clamp(top, height));
     if left == right || top == bottom {
         return Err(env.throw_argument("the crop is outside of the screen"));
     }
-    let rows = picture.pixels.chunks_exact(width as usize * 4).skip(top as usize).take((bottom - top) as usize);
+    let rows =
+        picture.pixels.chunks_exact(width as usize * 4).skip(top as usize).take((bottom - top) as usize);
     let pixels = rows.flat_map(|row| &row[left as usize * 4..right as usize * 4]).copied().collect();
     Ok(Shot { width: (right - left) as u32, height: (bottom - top) as u32, pixels })
 }
@@ -67,7 +69,8 @@ impl Listener {
         let buffer = Peer::new(env, BufferPeer::of(picture, USAGE));
         let buffer = env.new_object("android/hardware/HardwareBuffer", "(J)V", (buffer.raw(),))?;
         let class = "android/window/ScreenCapture$ScreenshotHardwareBuffer";
-        let types = "(Landroid/hardware/HardwareBuffer;IZZ)Landroid/window/ScreenCapture$ScreenshotHardwareBuffer;";
+        let types =
+            "(Landroid/hardware/HardwareBuffer;IZZ)Landroid/window/ScreenCapture$ScreenshotHardwareBuffer;";
         let made: Ref = env.call_static(class, "createFromNative", types, (buffer, SRGB, false, false))?;
         env.call(self.consumer.get(env), "accept", "(Ljava/lang/Object;)V", (made,))
     }
@@ -91,7 +94,8 @@ fn capture_for(env: &Env, arguments: Ref, listener: i64) -> Result<(), Thrown> {
     }
     let Shot { width, height, pixels } = shot(env, &session(env), part)?;
     let picture = env.blocking(|| Bitmap::from_bytes(ImageInfo::rgba(width, height), &pixels));
-    let picture = picture.ok_or_else(|| env.throw("java/lang/OutOfMemoryError", "a picture of the screen"))?;
+    let picture =
+        picture.ok_or_else(|| env.throw("java/lang/OutOfMemoryError", "a picture of the screen"))?;
     listener.0.clone().give(picture).map_err(|e| env.throw_state(&format!("no thread for a picture: {e}")))
 }
 
