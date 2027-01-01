@@ -285,14 +285,15 @@ fn own(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
                 lock[8..16].copy_from_slice(&(start as i64).to_le_bytes());
                 lock[16..24].copy_from_slice(&(len as i64).to_le_bytes());
                 lock[24..28].copy_from_slice(&pid.to_le_bytes());
-                if let Some(kind) = super::io::lock(&os, fd, i1, &lock)? {
-                    user::write(a[2], kind)?;
+                if let Some(b) = super::io::lock(&os, fd, i1, &lock)? {
+                    let word = |i: usize| [b[i], b[i + 1], b[i + 2], b[i + 3]];
+                    user::write(a[2], [word(0), word(8), word(16), word(24)])?;
                 }
                 Ok(0u64.into())
             }
             12..=14 => {
-                if let Some(kind) = super::io::lock(&os, fd, i1 - 7, &user::read(a[2])?)? {
-                    user::write(a[2], kind)?;
+                if let Some(found) = super::io::lock(&os, fd, i1 - 7, &user::read(a[2])?)? {
+                    user::write(a[2], found)?;
                 }
                 Ok(0u64.into())
             }
