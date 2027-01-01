@@ -63,6 +63,7 @@ pub struct Player<'a> {
     app: Option<String>,
     /// Its package.
     package: String,
+    has_started: bool,
     /// The last request that only reads, and its answer.
     last: (Value, Value),
     /// Events from here on belong to the last request.
@@ -148,6 +149,7 @@ impl<'a> Player<'a> {
             server,
             app: None,
             package: String::new(),
+            has_started: false,
             last: Default::default(),
             from: 0,
             started: 0,
@@ -419,6 +421,8 @@ impl<'a> Player<'a> {
         const NAME: &str = "tool-for-the-test.apk";
         // An app that ends in its first moment loses what it was about to save, also on a phone.
         self.settle();
+        // Questions that an app asks only once come again after the first start.
+        let stop = if std::mem::replace(&mut self.has_started, true) { "am force-stop" } else { "pm clear" };
         let package = &self.package;
         let copy = self.places.shared.join(NAME);
         std::fs::copy(tool, &copy).map_err(|e| format!("{}: {e}", tool.display()))?;
@@ -426,22 +430,30 @@ impl<'a> Player<'a> {
         let page = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
         let command = format!(
             "pm install -t {file} && rm {file} && am instrument -e quiet yes com.bareapk.tests/.Stays && \
-             am force-stop {package} && page=$({page} {package} | tail -n 1) && \
+             {stop} {package} && page=$({page} {package} | tail -n 1) && \
              case $page in */*) am start -W -n $page;; esac"
         );
         let done = self.do_action("shell", &json!({ "command": command }))?;
         if done["code"] == 0 { Ok(()) } else { Err(format!("the tool does not come: {done}")) }
     }
 
-    /// Waits until the app has no process any more. The session goes on for the tool, so it ends here.
+    /// Waits until no activity of the app is in front any more. As on a phone its process can stay, and the session goes on for the
+    /// tool, so that one ends here.
     fn ended_beside(&mut self) -> Outcome {
         let end = Instant::now() + END;
-        let command = json!({ "command": format!("pidof {}", self.package) });
-        while self.do_action("shell", &command)?["output"] != "" {
-            if Instant::now() >= end {
-                return Err("the app still runs".into());
+        let command = json!({ "command": "dumpsys activity activities | grep topResumedActivity" });
+        loop {
+            match self.act("shell", &command) {
+                Ok(front) if !front["output"].as_str().unwrap_or_default().contains(&self.package) => break,
+                Ok(_) if Instant::now() < end => std::thread::sleep(PAUSE),
+                Ok(_) => return Err("the app is still in front".into()),
+                // The app has erased the device, and the session ended with it.
+                Err(e) if matches!(e.kind.as_str(), "not_found" | "ended") => {
+                    self.app = None;
+                    return Ok(Value::Null);
+                }
+                Err(e) => return Err(text(&e)),
             }
-            std::thread::sleep(PAUSE);
         }
         let app = self.app.take();
         self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))

@@ -175,6 +175,7 @@ impl Extras {
         // All displays are private, unless they are public.
         let shown =
             shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
+        let wall = if flags & MIRROR != 0 { Wall::with_screen(env.vm(), session, flags & SECURE != 0) } else { Wall::default() };
         let extra = Arc::new(Extra {
             id,
             callback: Given::new(env, callback),
@@ -184,12 +185,8 @@ impl Extras {
             display: Mutex::new(new_display(int("getWidth")?, int("getHeight")?, int("getDensityDpi")?)),
             has_surface: AtomicBool::new(false),
             is_on: AtomicBool::new(true),
-            wall: Arc::default(),
+            wall: Arc::new(wall),
         });
-        if flags & MIRROR != 0 {
-            let started = extra.wall.mirror(session, flags & SECURE != 0);
-            started.map_err(|e| env.throw_state(&format!("no thread for the display: {e}")))?;
-        }
         let surface: Ref = env.call(config, "getSurface", "()Landroid/view/Surface;", ())?;
         self.connect(env, &extra, surface)?;
         self.all.lock().push(extra.clone());
@@ -198,11 +195,12 @@ impl Extras {
             env.ignore(gone.upgrade().map_or(Ok(()), |gone| extras(env.vm()).remove(env, &gone)));
         })?;
         self.renew_walls(env.vm());
+        // Nothing may change on the screen for a long time.
+        screen::of(env.vm()).show_walls();
         tell(env, id, EVENT_ADDED)?;
         if extra.is_lit() {
             extra.tell(env)?;
         }
-        screen::of(env.vm()).show_walls();
         Ok(id)
     }
 

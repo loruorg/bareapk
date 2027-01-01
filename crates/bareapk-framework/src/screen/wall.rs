@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use bareapk_gfx::geom::IRect;
+use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
-use super::mirror::{Mirror, fit};
-use super::{Part, Picture, Shown, dark, parts_of};
+use super::mirror::{Mirror, fitted};
+use super::{Part, Picture, Shown, parts_of};
 use crate::mix::Stack;
 use crate::natives::view::surface::{Layer, Target};
 use crate::session::Session;
@@ -28,62 +29,45 @@ struct Inside {
     windows: Vec<Shown>,
     /// What the surface shows now.
     last: Vec<Sign>,
-    /// Shows the screen while the display has no windows of its own.
-    mirror: Option<Mirror>,
 }
 
 #[derive(Default)]
-pub(crate) struct Wall(Mutex<Inside>);
+pub(crate) struct Wall {
+    inside: Mutex<Inside>,
+    /// It shows the screen while it has no windows.
+    mirror: Option<Mirror>,
+}
 
 impl Wall {
+    /// A display that shows the screen until it gets a window. Without `shows_secure`, windows that want no pictures are black.
+    pub fn with_screen(vm: &Arc<Vm>, session: &Arc<Session>, shows_secure: bool) -> Self {
+        Self { inside: Mutex::default(), mirror: Some(Mirror::new(vm, session, shows_secure)) }
+    }
+
     pub fn set_size(&self, size: (u32, u32)) {
-        let mut inside = self.0.lock();
+        let mut inside = self.inside.lock();
         inside.size = size;
         inside.last.clear();
     }
 
     pub fn set_target(&self, target: Option<Target>) {
-        let mut inside = self.0.lock();
+        let mut inside = self.inside.lock();
         inside.target = target;
         inside.last.clear();
     }
 
-    /// Lets the display show the screen when it has no windows of its own.
-    pub fn mirror(self: &Arc<Self>, session: &Arc<Session>, shows_secure: bool) -> std::io::Result<()> {
-        let mirror = Mirror::start(session, self, shows_secure)?;
-        self.0.lock().mirror = Some(mirror);
-        Ok(())
-    }
-
-    /// Gives the surface the picture of the screen, if that is another one than before.
-    pub(super) fn show_screen(&self, session: &Session, shows_secure: bool) {
-        let screen = &session.screen;
-        let new = screen.signs(session);
-        let (target, size) = {
-            let mut inside = self.0.lock();
-            let Some(target) = inside.target.clone().filter(|_| inside.windows.is_empty()) else { return };
-            if new == inside.last {
-                return;
-            }
-            inside.last = new;
-            (target, inside.size)
-        };
-        let shot = screen.picture(session, !shows_secure);
-        target.present_scaled(fit(shot.map_or_else(|| dark(session), |shot| shot.picture), size));
-    }
-
     pub fn set_windows(&self, windows: Vec<Shown>) {
-        self.0.lock().windows = windows;
+        self.inside.lock().windows = windows;
     }
 
     /// Gives the surface the present picture, if it is another one than before.
-    pub(super) fn show(&self, layers: &[Arc<Layer>]) {
+    pub(super) fn show(self: &Arc<Self>, layers: &[Arc<Layer>]) {
         let (target, picture) = {
-            let mut inside = self.0.lock();
-            let Some(target) = inside.target.clone() else { return };
-            if let Some(mirror) = inside.mirror.as_ref().filter(|_| inside.windows.is_empty()) {
-                return mirror.renew();
+            let mut inside = self.inside.lock();
+            if let Some(mirror) = self.mirror.as_ref().filter(|_| inside.windows.is_empty()) {
+                return mirror.look(self);
             }
+            let Some(target) = inside.target.clone() else { return };
             let parts = parts_of(layers, &inside.windows);
             let new: Vec<Sign> = parts.iter().map(sign).collect();
             if new == inside.last {
@@ -99,5 +83,24 @@ impl Wall {
         };
         // The surface can be a part of the screen, which asks for the walls again.
         target.present_scaled(picture);
+    }
+
+    /// Gives the surface what is on the screen now, if it is something else than before.
+    pub(super) fn show_screen(&self, session: &Session, shows_secure: bool) {
+        // A change after this makes another picture, and then this one was only too new.
+        let new = session.screen.signs(session);
+        let (target, size) = {
+            let mut inside = self.inside.lock();
+            let Some(target) = inside.target.clone().filter(|_| inside.windows.is_empty()) else { return };
+            if new == inside.last {
+                return;
+            }
+            inside.last = new;
+            (target, inside.size)
+        };
+        // Before the app has drawn there is none.
+        if let Some(shot) = session.screen.picture(session, !shows_secure) {
+            target.present_scaled(fitted(shot.picture, size));
+        }
     }
 }

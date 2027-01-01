@@ -1,130 +1,112 @@
-//! A display that shows what is on the screen, for a tool that films it or sends it to another computer.
+//! A display without windows shows what is on the screen, for tools that film it. A thread of its own draws it, so the app does not wait.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use parking_lot::{Condvar, Mutex};
+use bareapk_vm::Vm;
 
 use super::{Picture, Wall};
+use crate::natives::view::scale::scaled;
 use crate::session::Session;
+use crate::worker::Worker;
 
 /// Between two pictures at least. What changes meanwhile comes with the next one.
-const FRAME: Duration = Duration::from_millis(8);
+const PAUSE: Duration = Duration::from_millis(8);
 
-#[derive(Default)]
-struct State {
-    /// The screen can have another picture than the display.
-    is_old: bool,
-    is_over: bool,
+pub(super) struct Mirror {
+    session: Weak<Session>,
+    worker: Worker,
+    /// The display may show windows that want no pictures.
+    shows_secure: bool,
+    /// The thread has work already. It takes the newest picture, so one order is enough.
+    is_asked: Arc<AtomicBool>,
 }
-
-#[derive(Default)]
-struct Shared {
-    state: Mutex<State>,
-    news: Condvar,
-}
-
-/// The thread that brings the pictures, so that the app does not wait for them. It ends when this is dropped.
-pub(super) struct Mirror(Arc<Shared>);
 
 impl Mirror {
-    /// Without `shows_secure`, windows that want no pictures are black.
-    pub fn start(session: &Arc<Session>, wall: &Arc<Wall>, shows_secure: bool) -> std::io::Result<Mirror> {
-        let shared = Arc::new(Shared::default());
-        let (own, session, wall) = (shared.clone(), Arc::downgrade(session), Arc::downgrade(wall));
-        let run = move || own.run(&session, &wall, shows_secure);
-        std::thread::Builder::new().name("mirror".into()).spawn(run)?;
-        Ok(Mirror(shared))
+    pub fn new(vm: &Arc<Vm>, session: &Arc<Session>, shows_secure: bool) -> Self {
+        let worker = Worker::new(vm, "mirror");
+        Self { session: Arc::downgrade(session), worker, shows_secure, is_asked: Arc::default() }
     }
 
-    /// Something has drawn.
-    pub fn renew(&self) {
-        self.0.state.lock().is_old = true;
-        self.0.news.notify_one();
-    }
-}
-
-impl Drop for Mirror {
-    fn drop(&mut self) {
-        self.0.state.lock().is_over = true;
-        self.0.news.notify_one();
-    }
-}
-
-impl Shared {
-    fn run(&self, session: &Weak<Session>, wall: &Weak<Wall>, shows_secure: bool) {
-        loop {
-            {
-                let mut state = self.state.lock();
-                self.news.wait_while(&mut state, |state| !state.is_old && !state.is_over);
-                if state.is_over {
-                    return;
-                }
-                state.is_old = false;
-            }
-            // Nothing here holds the session while it waits.
-            let (Some(session), Some(wall)) = (session.upgrade(), wall.upgrade()) else { return };
-            wall.show_screen(&session, shows_secure);
-            drop((session, wall));
-            std::thread::sleep(FRAME);
+    /// Something on the screen is new.
+    pub fn look(&self, wall: &Arc<Wall>) {
+        if self.is_asked.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let (session, wall, is_asked) = (self.session.clone(), Arc::downgrade(wall), self.is_asked.clone());
+        let shows_secure = self.shows_secure;
+        self.worker.run(move |env| {
+            // What changes from now on needs another picture.
+            is_asked.store(false, Ordering::SeqCst);
+            if let (Some(session), Some(wall)) = (session.upgrade(), wall.upgrade()) {
+                env.blocking(|| wall.show_screen(&session, shows_secure));
+            }
+            env.blocking(|| std::thread::sleep(PAUSE));
+        });
     }
 }
 
-/// Adds black at two sides, so that the picture has the form of a display with this size.
-pub(super) fn fit(picture: Picture, (width, height): (u32, u32)) -> Picture {
+/// If a picture fills a display with this size. Encoders want even sizes, so a tool can be a pixel or two away from the shape of the
+/// screen, and the surface scales the picture by itself.
+fn has_shape(picture: &Picture, (width, height): (u32, u32)) -> bool {
+    /// A difference of less than one part in so many is none.
+    const PARTS: u64 = 64;
     let (own, wanted) =
         (u64::from(picture.width) * u64::from(height), u64::from(picture.height) * u64::from(width));
-    if width == 0 || height == 0 || own == 0 {
+    own.abs_diff(wanted) * PARTS < own.max(wanted)
+}
+
+/// A picture as large as possible in the middle of a black one.
+pub(super) fn fitted(picture: Picture, (width, height): (u32, u32)) -> Picture {
+    if width == 0 || height == 0 || has_shape(&picture, (width, height)) {
         return picture;
     }
-    let at_least = |length: u64, by: u32| length.div_ceil(u64::from(by)) as u32;
-    let new = if own < wanted {
-        (at_least(wanted, height), picture.height)
-    } else {
-        (picture.width, at_least(own, width))
-    };
-    // Encoders want even sizes, so a tool can be one or two pixels away from the form of the screen.
-    if new.0 - picture.width < picture.width / 64 && new.1 - picture.height < picture.height / 64 {
-        return picture;
+    let by = (width as f32 / picture.width as f32).min(height as f32 / picture.height as f32);
+    let length = |own: u32, most: u32| ((own as f32 * by).round() as u32).clamp(1, most);
+    let inner = scaled(&picture, length(picture.width, width), length(picture.height, height));
+    if (inner.width, inner.height) == (width, height) {
+        return inner;
     }
-    let (left, top) = ((new.0 - picture.width) / 2, (new.1 - picture.height) / 2);
-    let mut pixels = [0, 0, 0, 255].repeat(new.0 as usize * new.1 as usize);
-    let (from, to) = (picture.width as usize * 4, new.0 as usize * 4);
-    let rows = pixels.chunks_exact_mut(to).skip(top as usize);
-    for (row, old) in rows.zip(picture.pixels.chunks_exact(from)) {
-        row[left as usize * 4..][..from].copy_from_slice(old);
+    let mut pixels = [0, 0, 0, 255].repeat(width as usize * height as usize);
+    let (left, top) = ((width - inner.width) / 2, (height - inner.height) / 2);
+    let (row, stride) = (inner.width as usize * 4, width as usize * 4);
+    for (y, from) in inner.pixels.chunks_exact(row).enumerate() {
+        let start = (top as usize + y) * stride + left as usize * 4;
+        pixels[start..start + row].copy_from_slice(from);
     }
-    Picture { width: new.0, height: new.1, pixels }
+    Picture { width, height, pixels }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn white(width: u32, height: u32) -> Picture {
+        Picture { width, height, pixels: vec![255; width as usize * height as usize * 4] }
+    }
+
+    /// One letter for each pixel: white or black.
+    fn rows(picture: &Picture) -> Vec<String> {
+        let letter = |pixel: &[u8]| if pixel[0] > 127 { 'w' } else { 'b' };
+        let rows = picture.pixels.chunks_exact(picture.width as usize * 4);
+        rows.map(|row| row.chunks_exact(4).map(letter).collect()).collect()
+    }
+
     #[test]
-    fn a_picture_keeps_its_form() {
-        let red = |width: u32, height: u32| {
-            let pixels = [255, 0, 0, 255].repeat(width as usize * height as usize);
-            Picture { width, height, pixels }
-        };
-        let look = |picture: &Picture| {
-            let at = |x: u32, y: u32| picture.pixels[(y * picture.width + x) as usize * 4];
-            let (right, low) = (picture.width - 1, picture.height - 1);
-            (
-                picture.width,
-                picture.height,
-                at(0, 0),
-                at(picture.width / 2, picture.height / 2),
-                at(right, low),
-            )
-        };
-        assert_eq!(look(&fit(red(100, 200), (50, 100))), (100, 200, 255, 255, 255));
-        assert_eq!(look(&fit(red(100, 200), (200, 200))), (200, 200, 0, 255, 0));
-        assert_eq!(look(&fit(red(200, 100), (200, 200))), (200, 200, 0, 255, 0));
-        // 2400 by 1080 on a display of 1920 by 864, and with an even width that is not the exact one.
-        assert_eq!(look(&fit(red(1080, 2400), (864, 1920))).0, 1080);
-        assert_eq!(look(&fit(red(1080, 2340), (886, 1920))).0, 1080);
-        assert_eq!(look(&fit(red(10, 10), (0, 5))).0, 10);
+    fn the_screen_keeps_its_shape() {
+        assert_eq!(rows(&fitted(white(4, 8), (6, 4))), ["bbwwbb"; 4]);
+        assert_eq!(rows(&fitted(white(8, 4), (4, 4))), ["bbbb", "wwww", "wwww", "bbbb"]);
+        assert_eq!(rows(&fitted(white(3, 3), (3, 3))), ["www"; 3]);
+    }
+
+    #[test]
+    fn a_pixel_more_or_less_makes_no_bars() {
+        // Who shows the picture scales it, when it has the shape of the display already.
+        let size = |picture: Picture| (picture.width, picture.height);
+        assert_eq!(size(fitted(white(108, 240), (54, 120))), (108, 240));
+        assert_eq!(size(fitted(white(1080, 2340), (886, 1920))), (1080, 2340));
+        assert_eq!(size(fitted(white(100, 200), (110, 200))), (110, 200));
+        assert_eq!(size(fitted(white(10, 10), (0, 5))), (10, 10));
     }
 }
