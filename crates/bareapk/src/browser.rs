@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io::{self, Read as _},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -426,11 +426,27 @@ fn starts(program: &Path) -> Result<()> {
     Err(Failure::new(FailureKind::Unsupported, text))
 }
 
+/// Starts a program that was written a moment ago. When another thread starts one at the same time, its child holds all open files
+/// for an instant, and the system starts no program that somebody can still write.
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    const TRIES: u32 = 200;
+    for _ in 0..TRIES {
+        match command.spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+    command.spawn()
+}
+
 /// None when the program has told its version, else what it says.
 fn answer(program: &Path) -> io::Result<Option<String>> {
     let null = Stdio::null;
     let mut command = Command::new(program);
-    let mut child = command.arg("--version").stdin(null()).stdout(null()).stderr(Stdio::piped()).spawn()?;
+    command.arg("--version").stdin(null()).stdout(null()).stderr(Stdio::piped());
+    let mut child = spawn(&mut command)?;
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
