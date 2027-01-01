@@ -19,7 +19,9 @@ Lenses: old frame 460800
 Lenses: old focus true
 Lenses: shutter
 Lenses: old file 960x1280 wall 6 floor 4 blue true
-Lenses: ready
+Lenses: watches
+> {"request": "set_device", "device": {"cameras": [{"facing": "back", "view": "../../tests/fixtures/apps/codec/assets/colors.mp4"}, {"facing": "front"}]}}
+Lenses: film
 > {"request": "set_device", "device": {"cameras": [{"facing": "back"}]}}
 Lenses: left [0] 1
 Lenses: end
