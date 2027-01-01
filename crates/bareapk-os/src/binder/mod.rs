@@ -83,6 +83,13 @@ pub trait Side: Send + Sync {
     /// Answers a call, on one of those threads or on one that waits for an answer.
     fn call(&self, call: Incoming) -> Result<Message, i32>;
 
+    /// The answer of a [`call`](Self::call) is with the caller, or nobody gets it. The files in it are still those of this
+    /// process, and its objects had to stay until now. Comes once for each answer, on the thread that gave it, and also
+    /// after a one-way call.
+    fn answered(&self, answer: Message) {
+        let _ = answer;
+    }
+
     /// Others have the object from now on, so it must stay. Comes on the thread that sends it.
     fn keep(&self, object: u64);
 
@@ -288,13 +295,16 @@ impl Drop for Duty<'_> {
     fn drop(&mut self) {
         let _ = WORKS_ON.with_borrow_mut(Vec::pop);
         let (me, call) = (self.binder, self.call);
-        let failed = match std::mem::replace(&mut self.answer, Err(Failure::Dead)) {
-            Ok(message) => match me.with_held(&message, |state| state.answer(me.pid, call, Ok(&message))) {
-                Ok(()) => return,
-                Err(e) => e,
-            },
-            Err(e) => e,
+        let answer = std::mem::replace(&mut self.answer, Err(Failure::Dead));
+        let sent = match &answer {
+            Ok(message) => me.with_held(message, |state| state.answer(me.pid, call, Ok(message))),
+            Err(e) => Err(*e),
         };
-        me.with(|state| state.answer(me.pid, call, Err(failed)));
+        if let Err(e) = sent {
+            me.with(|state| state.answer(me.pid, call, Err(e)));
+        }
+        if let Ok(message) = answer {
+            me.side.answered(message);
+        }
     }
 }
