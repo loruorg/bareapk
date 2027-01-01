@@ -253,6 +253,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         title: &title,
         message: nothing,
         view: None,
+        last_field: None,
         items: &labels,
         yes: nothing.map(|_| ok.as_str()),
         no: None,

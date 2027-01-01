@@ -51,14 +51,19 @@ fn ask(
     labels: &[&str],
     done: impl Fn(&Env, Ref, Option<Vec<String>>) -> Result<(), Thrown> + Send + Sync + 'static,
 ) -> Result<(), Thrown> {
-    let column = ui::column(env, screen)?;
+    let context = ui::in_dialog(env, screen)?;
+    let column = ui::column(env, context)?;
     let fields: Result<Vec<_>, Thrown> =
-        labels.iter().map(|label| form::field(env, screen, column, (label, "", PIN))).collect();
+        labels.iter().map(|label| form::field(env, context, column, (label, "", PIN))).collect();
     let (fields, activity) = (fields?, env.global(screen));
+    // As far from the edge as the title.
+    let side = ui::dp(env, screen, 12)?;
+    env.call::<()>(column, "setPadding", "(IIII)V", (side, 0, side, 0))?;
     let dialog = Dialog {
         title,
-        message: Some(message),
+        message: Some(message).filter(|message| !message.is_empty()),
         view: Some(column),
+        last_field: fields.last().map(|field| field.get(env)),
         yes: Some("OK"),
         no: Some("Cancel"),
         ..Dialog::default()
@@ -139,7 +144,7 @@ pub(super) fn show(env: &Env, screen: Ref) -> Result<(), Thrown> {
     let text = if lock(env).is_set() {
         "This device has a PIN. Apps can ask for it, and their keys can wait for it."
     } else {
-        "This device has no PIN, and apps are told so. With one, they can ask if it is you."
+        "This device has no PIN. With one, apps can ask for it, and their keys can wait for it."
     };
     ui::add(env, content, ui::paragraph(env, screen, text)?)?;
     let button = |label: &str, run: fn(&Env, Ref) -> Result<(), Thrown>| {
