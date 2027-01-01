@@ -102,15 +102,17 @@ signature as the app that you started. An older version needs `-d`, unless the a
 session ends. The next `bareapk run` starts the file that you name.
 
 An APK with another package name comes beside the app and stays in the profile until `adb uninstall`. `adb shell am start -n` opens it.
-All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
-others. Start an app with its own `bareapk run` when it does not need the others.
+Each of them has a process of its own, so a crash of one leaves the others open. All have the same user, so each can read the files
+of the others. Start an app with its own `bareapk run` when it does not need the others.
 
 While `adb` is connected, the home screen comes when the app ends, when it crashes, and when you go back from its first screen.
 `adb shell am start` opens the app again. Without `adb`, the session ends with the app.
 
 `adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
-process when you open it again. `adb shell pm clear <package>` also erases its data. When tests run, or when the app came with
-`adb install` beside the first one, only the app that you name ends. Its threads then go on until they end by themselves.
+process when you open it again. `adb shell pm clear <package>` also erases its data. Only the app that you name ends.
+
+When the first app has only 32-bit machine code, all apps of the session share its process. A crash of one then ends the session, and
+after `am force-stop` the threads of an app go on until they end by themselves.
 
 ## Tests
 
