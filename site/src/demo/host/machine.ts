@@ -74,6 +74,7 @@ export class Machine {
   readonly #hands: Hand[] = [];
   readonly #early = new Map<number, FromThread>();
   #turn = 0;
+  #loads = 0;
   #end: ((end: MachineEnd) => void) | undefined;
 
   constructor(options: MachineOptions, surroundings: Surroundings) {
@@ -214,6 +215,7 @@ export class Machine {
     const [file, place] = [this.#files[index], this.kit.files[index]];
     if (!file || !place) return;
     let state: number = here;
+    this.#loads += 1;
     try {
       if (!file.load) throw new Error("nobody can load it");
       await file.load(new Uint8Array(place.data));
@@ -222,7 +224,13 @@ export class Machine {
       const text = `${file.name} could not be loaded: ${error instanceof Error ? error.message : error}\n`;
       this.#surroundings.output(2, new TextEncoder().encode(text));
     }
+    this.#loads -= 1;
     this.#set(index, state);
+  }
+
+  /** Whether the program waits for a file that is on its way. */
+  get isLoading(): boolean {
+    return this.#loads > 0;
   }
 
   /** Wakes the threads that wait for a file. */

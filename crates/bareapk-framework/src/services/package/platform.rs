@@ -1,10 +1,11 @@
 //! The packages that each device has: the platform and its command line. Their facts are in the resources of the platform.
 
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Manifest;
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
-use bareapk_apk::sign::{self, Signature};
+use bareapk_apk::sign::{self, Signature, SignatureScheme};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::info::{self, get};
@@ -14,6 +15,8 @@ use crate::system::PACKAGE;
 
 pub(crate) const SHELL: &str = "com.android.shell";
 const APK: &str = "/system/framework/framework-res.apk";
+/// In the platform folder, in DER.
+const CERTIFICATE: &str = "etc/security/platform.cer";
 pub(crate) const SYSTEM_UID: i32 = 1000;
 pub(crate) const SHELL_UID: i32 = 2000;
 /// 2009-01-01, the date of each file in a system image.
@@ -41,6 +44,7 @@ fn read(env: &Env) -> Option<Arc<Platform>> {
         assets.set_apks(vec![apk.clone()]);
         let manifest = Manifest::read(&mut assets, 0)?;
         let signature = apk.archive().and_then(|archive| sign::signers(archive, session.device.api).ok());
+        let signature = signature.or_else(|| unsigned(&session.options.image.join(CERTIFICATE)));
         Ok(Platform { manifest, signature })
     };
     match read() {
@@ -50,6 +54,13 @@ fn read(env: &Env) -> Option<Arc<Platform>> {
             None
         }
     }
+}
+
+/// The signature of a platform that is made from sources, not by a vendor. Nobody has signed its resources, so the certificate
+/// lies beside them.
+fn unsigned(certificate: &Path) -> Option<Signature> {
+    let der = std::fs::read(certificate).ok()?;
+    Some(Signature { scheme: SignatureScheme::V1, signers: vec![vec![der.into()]], lineage: Vec::new() })
 }
 
 /// The user of a package of the device.

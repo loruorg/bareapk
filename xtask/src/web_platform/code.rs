@@ -29,12 +29,12 @@ const KNOWN: [&str; 15] = [
     "org/",
     "sun/",
 ];
-const HELPERS: &str = "helpers.zip";
+pub const HELPERS: &str = "helpers.zip";
 /// The compiler asks for them. The DEX compiler replaces each use, so no device has them.
 const STUBS: [&str; 3] =
     ["module-info", "java/lang/invoke/LambdaMetafactory", "java/lang/invoke/SerializedLambda"];
 
-fn files(folder: &Path, end: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub fn files(folder: &Path, end: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let mut entries =
         std::fs::read_dir(folder)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();
@@ -56,11 +56,12 @@ fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Compiles the core classes (`java.*`, `sun.*`) out of their sources, beside the classes of the JAR. Gives a JAR of them.
-fn compile_core(tools: &Tools, jar: &Archive, sources: &Path, work: &Path) -> Result<PathBuf> {
+pub fn compile_core(tools: &Tools, jar_file: &Path, sources: &Path, work: &Path) -> Result<PathBuf> {
     let made = work.join("core.jar");
     if made.exists() {
         return Ok(made);
     }
+    let jar = Archive::open(jar_file)?;
     println!("compiling the core classes");
     let classes = work.join("classes");
     if classes.exists() {
@@ -115,7 +116,13 @@ fn compile_core(tools: &Tools, jar: &Archive, sources: &Path, work: &Path) -> Re
 
 /// Runs the DEX compiler. `helpers` names the archive for classes that belong to no single input, such as that for records, and
 /// the option for it: one run writes it, and the next ones read it.
-fn d8(tools: &Tools, options: &[&str], helpers: (&str, &Path), inputs: &[PathBuf], to: &Path) -> Result<()> {
+pub fn d8(
+    tools: &Tools,
+    options: &[&str],
+    helpers: (&str, &Path),
+    inputs: &[PathBuf],
+    to: &Path,
+) -> Result<()> {
     execute(
         Command::new(tools.java.join("java"))
             .args(["-Xmx4g", "-cp"])
@@ -165,7 +172,7 @@ impl Classes {
         std::fs::create_dir_all(work)?;
         let each = work.join("each.zip");
         if !each.exists() {
-            let core = compile_core(tools, &Archive::open(jar_file)?, sources, work)?;
+            let core = compile_core(tools, jar_file, sources, work)?;
             println!("making DEX files");
             let part = work.join("part.zip");
             // The compiler refuses to write over an old one.

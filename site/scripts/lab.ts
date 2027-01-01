@@ -22,7 +22,7 @@ export interface LabOptions {
   readonly words?: readonly string[];
   readonly size?: { width: number; height: number };
   /** Changes what the server says for a file or a script, for example to be late. True when it has answered. */
-  readonly answer?: (path: string, reply: ServerResponse) => boolean;
+  readonly answer?: (path: string, reply: ServerResponse, request: IncomingMessage) => boolean;
 }
 
 export interface Lab {
@@ -32,7 +32,7 @@ export interface Lab {
   close(): Promise<void>;
 }
 
-const headers = {
+export const headers = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
   "Cross-Origin-Resource-Policy": "same-origin",
@@ -79,8 +79,8 @@ async function serverOf(
   return { server, url };
 }
 
-export async function openLab(options: LabOptions): Promise<Lab> {
-  const { folder, kind = "chromium", size = { width: 400, height: 860 } } = options;
+/** The server alone, for a browser that somebody else opens. */
+export async function serveLab({ folder, answer }: Pick<LabOptions, "folder" | "answer">, kind: Kind) {
   const parts = JSON.parse(readFileSync(join(folder, "parts.json"), "utf8")) as Parts;
   const plain = new Set([...parts.apps, ...parts.papers].map((part) => part.url));
   const send = (reply: ServerResponse, type: string, body: Uint8Array, more: Record<string, string> = {}) => {
@@ -91,7 +91,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
   const { server, url } = await serverOf(new URL("../src/demo", import.meta.url).pathname, kind, (request, reply) => {
     const path = request.url ?? "/";
     if (path === "/") return send(reply, "text/html", Buffer.from(page));
-    if (options.answer?.(path, reply)) return true;
+    if (answer?.(path, reply, request)) return true;
     if (!path.startsWith("/demo/")) return false;
     const name = decodeURIComponent(path.slice("/demo/".length));
     const file = join(folder, name);
@@ -102,6 +102,12 @@ export async function openLab(options: LabOptions): Promise<Lab> {
     const type = name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
     return send(reply, type, readFileSync(file), plain.has(name) ? {} : { "Content-Encoding": "br" });
   });
+  return { server, url, parts };
+}
+
+export async function openLab(options: LabOptions): Promise<Lab> {
+  const { kind = "chromium", size = { width: 400, height: 860 } } = options;
+  const { server, url, parts } = await serveLab(options, kind);
   const players: Record<Kind, BrowserType> = { chromium, firefox, webkit };
   let browser: Browser | undefined;
   try {

@@ -46,7 +46,7 @@ pub(crate) struct Node {
     children: Vec<Self>,
 }
 
-const ANDROID: &str = "http://schemas.android.com/apk/res/android";
+pub const ANDROID: &str = "http://schemas.android.com/apk/res/android";
 
 impl Node {
     pub fn new(name: &str) -> Self {

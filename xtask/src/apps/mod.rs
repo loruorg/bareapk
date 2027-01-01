@@ -188,7 +188,7 @@ fn run_long(
         let folder = data_folder(out, name, "long")?;
         let apk = apk_of(&options.folder, script)?;
         let mut driver = Driver::start(program, options.session_program.as_deref(), &options.image, &folder)?;
-        let done = long::run(&mut driver, name, &apk, &options.start, time);
+        let done = long::run(&mut driver, name, &apk, &options.start, &script.allowed, time);
         std::fs::write(out.join(format!("{name}.long.log")), report::log(&driver.events()))
             .map_err(|e| format!("the log: {e}"))?;
         drop(driver);

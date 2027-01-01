@@ -100,6 +100,13 @@ public class Work extends Activity {
     private void pieces() throws Exception {
         boolean open = Charset.availableCharsets().values().stream().allMatch(c -> c != null && c.name() != null);
         log("charsets " + open + " " + Charset.isSupported("windows-1252"));
+        StringBuilder sets = new StringBuilder("one in");
+        for (String set : new String[] {"GBK", "Big5", "Shift_JIS", "EUC-KR", "EUC-JP"}) {
+            byte[] one = "\u4e00".getBytes(set);
+            sets.append(' ').append(Integer.toHexString((one[0] & 0xff) << 8 | one[1] & 0xff));
+            sets.append(' ').append(new String(one, set).equals("\u4e00"));
+        }
+        log(sets.toString());
 
         LocalServerSocket server = new LocalServerSocket("com.bareapk.work.socket");
         new Thread(() -> {

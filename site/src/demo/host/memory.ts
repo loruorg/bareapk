@@ -118,10 +118,11 @@ export function memoryLimits(program: Uint8Array): { initial: number; maximum: n
 
 const PAGE = 1 << 16;
 /**
- * Smaller limits for browsers that refuse the one of the program, in megabytes. The program asks for 640 at its start and needs a
- * little more for its records, so that is no good limit. Below the last one no app has room.
+ * Smaller limits for browsers that refuse the one of the program, in megabytes. The program takes all of it at its start, because
+ * no browser is safe for threads when the memory grows later. Pages that nobody touches cost nothing. Below the last one no app
+ * has room.
  */
-const LIMITS = [768, 656, 512, 384, 320];
+const LIMITS = [768, 640, 512, 384, 320];
 
 /** Makes the memory of a program. A browser sets the whole limit aside at once, and one on a phone can refuse that. */
 export function memoryFor({ initial, maximum }: { initial: number; maximum: number }): WebAssembly.Memory {

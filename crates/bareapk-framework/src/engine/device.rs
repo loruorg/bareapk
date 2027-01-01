@@ -153,7 +153,12 @@ fn manifest_of(base: &Part) -> Option<Manifest> {
 /// Checks another version of the app, or another app, and keeps its files in the profile.
 pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result<Prepared, String> {
     let files = Arc::new(keep(own, apks)?);
-    let bundle = Bundle::open(&files.files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
+    let bundle = Bundle::open(&files.files).map_err(|e| match e {
+        bareapk_apk::Error::MissingSplit { package } => {
+            format!("INSTALL_FAILED_MISSING_SPLIT: Missing split for {package}")
+        }
+        e => format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"),
+    })?;
     let base = bundle.parts.iter().find(|p| p.split.is_none());
     let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
     check(own, base, own.session.package(&base.package).as_deref(), downgrade)?;

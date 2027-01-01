@@ -82,6 +82,14 @@ pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
     Some(Shell::new(Arc::new(engine(vm)?), user))
 }
 
+/// The shell for a program that has started one of its commands. The command runs as the user of that program, which the shell of
+/// `adb` can have started.
+#[cfg(feature = "code")]
+pub(crate) fn of_program(vm: &Arc<Vm>, uid: u32) -> Option<Shell> {
+    let user = [User::ROOT, User::SHELL].into_iter().find(|user| user.uid == uid);
+    Some(Shell::new(Arc::new(engine(vm)?), user.unwrap_or_else(|| User::app(uid))))
+}
+
 /// The shell for the commands of tests, which have the rights of a person at a computer.
 pub(crate) fn of_tests(vm: &Arc<Vm>) -> Option<Shell> {
     Some(Shell::new(Arc::new(engine(vm)?), User::SHELL))
