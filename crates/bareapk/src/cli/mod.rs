@@ -256,8 +256,14 @@ pub fn run() -> Result<ExitCode> {
         Command::Setup { api, abi, package, vulkan, browser, no_browser, accept_license, json } => {
             // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
             let again = !browser && !vulkan && (no_browser || runtime.browser_status().download_size == 0);
-            let what =
-                Setup { api, abi, packages: package, again, without_browser: no_browser, vulkan: true };
+            let what = Setup {
+                api,
+                abi,
+                packages: package,
+                again,
+                without_browser: no_browser || vulkan,
+                vulkan: true,
+            };
             let code =
                 setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })?;
             // The platform files alone are not what somebody wants who asks for the browser.
