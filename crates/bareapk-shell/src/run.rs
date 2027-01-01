@@ -122,7 +122,9 @@ impl Env {
             user,
         };
         // Programs of Java find their time zones and languages through these.
-        for (name, value) in env.os.clone().environment().iter().filter(|(name, _)| name.starts_with("ANDROID_")) {
+        for (name, value) in
+            env.os.clone().environment().iter().filter(|(name, _)| name.starts_with("ANDROID_"))
+        {
             env.export(name, value);
         }
         let name = env.user.name;
