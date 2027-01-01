@@ -28,7 +28,7 @@ use crate::session::Session;
 use crate::sheet::{self, Sheet};
 use crate::timeline;
 use cards::Cards;
-pub(crate) use cards::{Frame, leave_card, rest};
+pub(crate) use cards::{Frame, has_card, leave_card, rest};
 pub(crate) use wall::Wall;
 
 /// Premultiplied RGBA, rows from the top without gaps.
@@ -352,6 +352,11 @@ impl Screen {
         self.cards.rest();
         self.layers().iter().filter_map(|l| l.content()).for_each(|c| c.pack());
         alone
+    }
+
+    /// Forgets the card that puts the pictures together.
+    pub fn rest_cards(&self) {
+        self.cards.rest();
     }
 
     fn parts(&self, session: &Session) -> Vec<Part> {

@@ -145,7 +145,7 @@ impl Switch {
             // The page stays, because there is nothing else that could show it.
             return self
                 .client
-                .event(Event::Note(format!("this computer has no browser for a page, but {why}")));
+                .event(Event::NeedsBrowser { why: format!("a page does less than it could: {why}") });
         }
         let why = why.to_owned();
         self.run(move |me| {

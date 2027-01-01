@@ -356,8 +356,9 @@ impl Emit<'_> {
         self.places.push(Place { at: self.a.code.len() as u32, index: self.index as u32, flags });
         // The flags from before are needed after this instruction, and it would destroy them.
         let later = self.region.flags_live[self.index] && !u.writes_flags;
-        // This one can fault after it has read the flags, and the interpreter needs them then.
-        let may_repeat = matches!(i, Inst::FpCondCompare { .. });
+        // This one can fault after it has read the flags, or belongs to an instruction with a condition. The interpreter then
+        // needs them once more.
+        let may_repeat = matches!(i, Inst::FpCondCompare { .. }) || u.needs_flags && !keeps;
         let returns = matches!(i, Inst::Ret { .. });
         if !self.memory_flags
             && !returns
@@ -899,7 +900,7 @@ fn needs_newer(i: &Inst, has_aes: bool) -> bool {
     match *i {
         Inst::Fp3 { .. } => true,
         Inst::V3Fp { op, .. } | Inst::VIndexed { op: VIndexed::Fp(op), .. } => {
-            matches!(op, V3Fp::Mla | V3Fp::Mls | V3Fp::Max | V3Fp::Min | V3Fp::MaxNm | V3Fp::MinNm)
+            matches!(op, V3Fp::Mla | V3Fp::Mls)
         }
         Inst::Fp1 { ty: 3, .. } | Inst::Fp1 { op: Fp1::Cvt(3), .. } => true,
         Inst::V2Fp { op: V2Fp::Cvtl | V2Fp::Cvtn, double: false, .. } => true,

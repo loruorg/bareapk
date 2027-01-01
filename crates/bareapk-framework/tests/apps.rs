@@ -18,6 +18,10 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// Where a device shows the shared folder of the computer.
 const SHARED: &str = "/storage/emulated/0/Computer";
 
+/// As the program has it. All apps run in this process, and that of the system keeps much of their memory.
+#[global_allocator]
+static ALLOCATOR: bareapk_mem::Allocator = bareapk_mem::Allocator;
+
 struct Listener(Mutex<Sender<Event>>);
 
 impl EngineHost for Listener {
@@ -45,6 +49,8 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     let options = SessionOptions {
         locale: Some("en-US".into()),
         system_bars: true,
+        // What apps log must not depend on the card of the computer.
+        software_graphics: true,
         shared_folder: expected.iter().any(|l| l.contains("{apps}")).then(|| apk.parent().unwrap().into()),
         ..SessionOptions::new(image, apk, &profile)
     };

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::lock;
 use super::switches::{self, Kind};
 use super::ui;
 use crate::java;
@@ -136,6 +137,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     if is_about_quiet(&action) {
         return open_quiet(env, activity, content);
     }
+    if lock::is_page(&action) {
+        return lock::show(env, activity);
+    }
     if !is_about_app(&action) {
         let text = "BareAPK has no such setting. Go back to the app.";
         ui::add(env, content, ui::paragraph(env, activity, text)?)?;
@@ -165,6 +169,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     if disturb::is_wanted(&session) {
         ui::add(env, content, quiet_switch(env, activity)?)?;
     }
+    let screen = env.global(activity);
+    let button = ui::button(env, activity, "Screen lock", move |env| lock::show(env, screen.get(env)))?;
+    ui::add(env, content, button)?;
     ui::show(env, activity, content)
 }
 

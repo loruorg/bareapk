@@ -10,6 +10,14 @@ crash: signal 6
   a copy: exit 6, 200000 bytes came
   here is 1 heap 1
 copies: exit 0
+  answers: 100, exit 5, here is 7
+  still busy: 0, then signal 9
+  three at once: 1, exit 3, exit 3
+  no rest: 1, exit 13, exit 13, exit 13, exit 13
+  the child ends first: exit 2, then 1 8 came
+  common memory: 150, exit 0
+  threads: exit 11, here is 0 1
+turns: exit 0
 nobody reads: signal 13
 it is ignored: exit 32
 fork: exit 5, the parent has 1

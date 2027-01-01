@@ -124,6 +124,11 @@ fn all() -> Vec<(usize, Function)> {
     out
 }
 
+/// Functions that run Java code, or wait for another thread: calls, new objects, the first use of a class, and locks.
+pub(super) fn can_wait(index: usize) -> bool {
+    matches!(index, 5 | 6 | 14 | 28..=30 | 33..=94 | 113..=144 | 217 | 229)
+}
+
 /// Functions that clean up, or look at the exception.
 pub(super) fn is_allowed_with_exception(index: usize) -> bool {
     matches!(index, 4 | 15..=20 | 22 | 23 | 166 | 170 | 191..=198 | 218 | 219 | 223 | 225 | 227 | 228)

@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{FailureKind, IntentKind, Request};
 
+use super::ask;
 use super::intent::{self, Call};
-use super::{ask, order};
+use crate::device::Answer;
 use crate::io::Done;
 use crate::run::Env;
 
@@ -90,19 +91,20 @@ pub(super) fn am(env: &mut Env, arguments: &[String]) -> Done {
                 Err(error) => return env.fail(255, format!("Error: {error}")),
             };
             env.print(format!("Broadcasting: {}\n", intent::text(&call, &env.device.app().package)))?;
-            match ask(env, Request::Send(call.intent)) {
-                Ok(_) => {
-                    env.print("Broadcast completed: result=0\n")?;
-                    Ok(0)
+            match env.device.broadcast(call.intent) {
+                Ok(Answer { code, data, extras }) => {
+                    let data = data.map(|data| format!(", data=\"{data}\"")).unwrap_or_default();
+                    let extras = extras.map(|extras| format!(", extras: {extras}")).unwrap_or_default();
+                    env.print(format!("Broadcast completed: result={code}{data}{extras}\n")).map(|()| 0)
                 }
-                Err(e) => env.fail(255, format!("Error: {}", e.message)),
+                Err(error) => env.fail(255, format!("Error: {error}")),
             }
         }
-        "force-stop" | "kill" | "kill-all" | "stop-app" => {
-            let own = env.device.app().package;
-            let named = rest.contains(&own) || command == "kill-all";
-            // Another package has nothing that runs.
-            if named { order(env, "am", Request::Stop) } else { Ok(0) }
+        "force-stop" | "stop-app" => stop(env, command, rest, false),
+        "kill" => stop(env, command, rest, true),
+        "kill-all" => {
+            let all = env.device.running();
+            stop(env, command, &all, true)
         }
         "stack" | "task" if rest.first().is_some_and(|a| a == "list") => {
             env.print(super::dumpsys::activities(env))?;
@@ -135,13 +137,48 @@ pub(super) fn am(env: &mut Env, arguments: &[String]) -> Done {
     }
 }
 
+/// Ends packages. With `spares_visible`, only those that nobody sees.
+fn stop(env: &mut Env, command: &str, arguments: &[String], spares_visible: bool) -> Done {
+    let mut words = arguments.iter();
+    let mut names = Vec::new();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--user" => drop(words.next()),
+            _ if word.starts_with('-') => {}
+            name => names.push(name),
+        }
+    }
+    if names.is_empty() && command != "kill-all" {
+        return env.fail(255, "Error: Argument expected: the name of a package");
+    }
+    let shown = env.device.activities();
+    let is_shown = |name: &str| shown.iter().any(|a| a.package == name && a.state == "RESUMED");
+    for name in names {
+        if spares_visible && is_shown(name) {
+            continue;
+        }
+        if let Err(error) = env.device.stop(name) {
+            return env.fail(255, format!("Error: {error}"));
+        }
+    }
+    Ok(0)
+}
+
 fn start(env: &mut Env, arguments: &[String]) -> Done {
     let call = match read(env, IntentKind::Activity, arguments) {
         Ok(call) => call,
         Err(error) => return env.fail(255, format!("Error: {error}")),
     };
     let app = env.device.app();
+    let package = call.package.clone().unwrap_or_else(|| app.package.clone());
+    if call.has("-S") {
+        env.print(format!("Stopping: {package}\n"))?;
+        if let Err(error) = env.device.stop(&package) {
+            return env.fail(1, format!("Error: {error}"));
+        }
+    }
     env.print(format!("Starting: {}\n", intent::text(&call, &app.package)))?;
+    let is_cold = !env.device.running().contains(&package);
     let before = env.device.activities();
     let begin = Instant::now();
     if let Err(e) = ask(env, Request::Send(call.intent.clone())) {
@@ -185,7 +222,7 @@ fn start(env: &mut Env, arguments: &[String]) -> Done {
         env.print("Status: timeout\nComplete\n")?;
         return Ok(0);
     };
-    let state = if before.is_empty() { "COLD" } else { "HOT" };
+    let state = if is_cold || before.is_empty() { "COLD" } else { "HOT" };
     env.print(format!(
         "Status: ok\nLaunchState: {state}\nActivity: {}\nTotalTime: {time}\nWaitTime: {time}\nComplete\n",
         class

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::{Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
 use crate::{Stopper, Tasks};
@@ -85,6 +85,30 @@ pub struct ActivityState {
     pub state: &'static str,
     /// Its intent as text.
     pub intent: String,
+}
+
+/// What the receivers of a broadcast have left at its end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// The code of the result.
+    pub code: i32,
+    /// A text.
+    pub data: Option<String>,
+    /// Names and values, as the platform writes them.
+    pub extras: Option<String>,
+}
+
+/// A service that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceState {
+    /// Name of its package.
+    pub package: String,
+    /// Full class name.
+    pub class: String,
+    /// Somebody has started it. Else it only has connections.
+    pub started: bool,
+    /// ID of its notification while it works in the foreground.
+    pub foreground: Option<i32>,
 }
 
 /// A row of a table: names of columns with values.
@@ -201,8 +225,18 @@ pub trait Device: Send + Sync {
     /// The activities that exist, the highest first.
     fn activities(&self) -> Vec<ActivityState>;
 
-    /// Class names of the services that run.
-    fn services(&self) -> Vec<String>;
+    /// The services that run.
+    fn services(&self) -> Vec<ServiceState>;
+
+    /// Names of the packages that run now, first that of the process. They can share one process.
+    fn running(&self) -> Vec<String> {
+        vec![self.app().package]
+    }
+
+    /// Sends a broadcast to one receiver after the other, and waits until the last one is done.
+    fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
+        self.ask(Request::Send(intent)).map(|_| Answer::default()).map_err(|e| e.message)
+    }
 
     /// The values of a table of settings: `system`, `secure` or `global`.
     fn settings(&self, table: &str) -> Vec<(String, String)>;
@@ -287,6 +321,9 @@ pub trait Device: Send + Sync {
     fn databases(&self) -> String {
         String::new()
     }
+
+    /// Ends what runs of a package. The device goes on. A package that does not run or is not there is no error.
+    fn stop(&self, package: &str) -> Result<(), String>;
 
     /// Deletes the data of a package, with what a person decided about its permissions. The app itself ends.
     fn clear_data(&self, package: &str) -> Result<(), String>;

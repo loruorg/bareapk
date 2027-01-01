@@ -28,7 +28,8 @@ serve /big.txt text/plain
 > press_key back
 > wait_for text=Activity
 > tap text=History
-> wait_for text~=December
+# The day, such as "Friday, January 1".
+> wait_for text~=day,
 > picture history
 > tap text=Tools
 > tap text=iPerf3

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use bareapk_native::{Abi, Exit, Start, user};
 use bareapk_os::NetworkPolicy;
+use bareapk_os::abi::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_EXEC, PROT_READ, PROT_WRITE};
 
 #[test]
 fn the_c_library_starts_and_can_be_called() {
@@ -45,7 +46,7 @@ fn calls(abi: Abi) {
 
 #[test]
 fn a_crash_is_reported_and_ends_the_session() {
-    [Abi::Arm64, Abi::X86_64].into_iter().for_each(crash);
+    Abi::ALL.into_iter().for_each(crash);
 }
 
 fn crash(abi: Abi) {
@@ -59,6 +60,24 @@ fn crash(abi: Abi) {
     );
     assert!(report.contains("/libc.so"), "{report}");
     assert_eq!(s.process.exit_code(), Some(139));
+}
+
+#[test]
+fn a_report_names_the_callers_in_32_bits() {
+    let Some(mut s) = session::start(vec![], &Start { abi: Abi::Arm32, ..Start::default() }) else { return };
+    let code: [u16; 14] = [
+        0xb580, 0x466f, 0xf000, 0xf801, 0xbd80, // push {r7, lr}; mov r7, sp; bl 0xa; pop {r7, pc}
+        0xb580, 0x466f, 0xf000, 0xf801, 0xbd80, // the same, with bl 0x14
+        0xb580, 0x466f, 0x2020, 0x7800, // push {r7, lr}; mov r7, sp; movs r0, #32; ldrb r0, [r0]
+    ];
+    let all = PROT_READ | PROT_WRITE | PROT_EXEC;
+    // SAFETY: a new mapping changes nothing that exists.
+    let at = unsafe { s.os.mmap(0, 4096, all, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) }.unwrap() as u64;
+    user::write_bytes(at, &code.map(u16::to_le_bytes).concat()).unwrap();
+    let Err(Exit::Signal { number: 11, report }) = s.main.call::<u64>(at | 1, &[]) else { panic!() };
+    for (number, place) in [(0, 0x1a), (1, 0x12), (2, 0x08)] {
+        assert!(report.contains(&format!("#{number:02} pc {place:016x}")), "{report}");
+    }
 }
 
 #[test]

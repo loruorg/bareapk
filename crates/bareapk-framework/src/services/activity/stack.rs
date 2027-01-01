@@ -3,10 +3,12 @@
 //! The app is told with `ClientTransaction`s, which its main thread runs later. It answers through
 //! `IActivityClientController`, and the answer to one step starts the next.
 
+mod carry;
 mod changes;
 mod density;
 mod home;
 mod infos;
+mod sight;
 mod task;
 mod way;
 
@@ -308,7 +310,7 @@ impl Stack {
 
     /// Starts an activity of the app. `info` is its `ActivityInfo`.
     pub fn start(&self, env: &Env, intent: Ref, info: Ref, options: StartOptions) -> Result<i32, Thrown> {
-        if self.session.tests.is_some() {
+        if self.session.has_tests() {
             // They come back from the home screen with their next activity.
             self.unseen.store(false, Ordering::Relaxed);
         }
@@ -377,6 +379,12 @@ impl Stack {
             return Ok(START_DELIVERED_TO_TOP);
         }
         self.add(env, intent, info, class, flags, result_to)?;
+        if self.session.is_stopped
+            && let Some(waiting) = self.next_process()
+        {
+            self.session.wake(waiting).map_err(|e| env.throw_state(&e))?;
+            return Ok(START_SUCCESS);
+        }
         self.settle(env)?;
         Ok(START_SUCCESS)
     }
@@ -393,7 +401,10 @@ impl Stack {
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        super::loading::prepare(env, &package)?;
+        let is_here = self.session.runs(&process);
+        if is_here {
+            super::loading::open(env, &package)?;
+        }
         let token = binder::proxy(env)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
@@ -401,7 +412,7 @@ impl Stack {
         env.call::<Ref>(copy, "setComponent", types, (info::name_of(env, info)?,))?;
         let orientation = env.field(info, "screenOrientation")?;
         let info_flags: i32 = env.field(info, "flags")?;
-        let parcel = if self.session.runs(&process) { None } else { Some(to_bytes(env, copy)?) };
+        let parcel = if is_here { None } else { Some(to_bytes(env, copy)?) };
         let record = Record {
             wished: Instant::now(),
             id: 0,
@@ -570,6 +581,9 @@ impl Stack {
         else {
             return Ok(());
         };
+        if let Some(package) = self.with(id, |r| r.package.clone()) {
+            crate::instrument::choose(env, &self.session, &package)?;
+        }
         let config = self.session.device.configuration(env)?;
         let overrides = self.session.device.overrides(env)?;
         let results = self.results(env, id)?;
@@ -751,27 +765,6 @@ impl Stack {
         Ok(())
     }
 
-    /// Somebody sees the screen or nobody does, as when another app comes in front of this one.
-    pub fn set_seen(&self, env: &Env, seen: bool) -> Result<(), Thrown> {
-        if self.unseen.swap(!seen, Ordering::Relaxed) == seen { self.settle(env) } else { Ok(()) }
-    }
-
-    /// Another program opens something for the app. On a phone it comes in front, and the activity goes on when the person
-    /// comes back. Here the app stays in sight: its activity pauses, and `paused` lets it go on at once.
-    pub fn visit_other(&self, env: &Env) -> Result<(), Thrown> {
-        // An app that opens an address each time it goes on would never come to an end.
-        if self.visited.swap(true, Ordering::Relaxed) {
-            return Ok(());
-        }
-        let resumed = |r: &&Record| r.state == State::Resumed && !r.finishing;
-        let id = self.records.lock().list.iter().find(resumed).map(|r| r.id);
-        id.map_or(Ok(()), |id| self.pause(env, id, false))
-    }
-
-    pub fn touched(&self) {
-        self.visited.store(false, Ordering::Relaxed);
-    }
-
     fn stop_all(&self, env: &Env) -> Result<(), Thrown> {
         let paused: Vec<u64> = {
             let mut records = self.records.lock();
@@ -842,7 +835,7 @@ impl Stack {
             records.list.is_empty()
         };
         // Tests open the next activity when they like.
-        if empty && self.session.tests.is_none() {
+        if empty && !self.session.has_tests() {
             self.session.end(ExitReason::Finished { code: 0 });
         }
         Ok(())
@@ -852,7 +845,7 @@ impl Stack {
     /// or services, a person still needs them, and the home screen comes.
     fn end(&self, env: &Env) -> Result<(), Thrown> {
         let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
-        if !was_home && super::has_remains(env, &self.session) {
+        if !was_home && (self.session.is_of_tool() || super::has_remains(env, &self.session)) {
             return self.open_home(env);
         }
         window::windows(env).leave();
@@ -931,6 +924,23 @@ impl Stack {
             self.destroy(env, id)?;
         }
         if settle { self.settle(env) } else { Ok(()) }
+    }
+
+    /// If a package still has an activity, or one that is about to go.
+    pub fn has(&self, package: &str) -> bool {
+        self.records.lock().list.iter().any(|r| r.package == package)
+    }
+
+    /// Ends the activities of a package at once. Nobody waits until they have stopped.
+    pub fn stop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
+        let ids: Vec<u64> = {
+            let records = self.records.lock();
+            let own = records.list.iter().rev().filter(|r| r.package == package && !r.finishing);
+            own.map(|r| r.id).collect()
+        };
+        ids.into_iter().try_for_each(|id| self.finish_id(env, id, RESULT_CANCELED, None, false))?;
+        self.remove_finished(env)?;
+        self.settle(env)
     }
 
     /// Ends an activity and those below it that have the same affinity, which here is all of them.

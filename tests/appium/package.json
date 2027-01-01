@@ -1,0 +1,12 @@
+{
+  "name": "bareapk-appium",
+  "private": true,
+  "type": "module",
+  "description": "One session of Appium with an app in BareAPK",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node session.mjs" },
+  "dependencies": {
+    "appium": "4.2.0",
+    "appium-uiautomator2-driver": "10.13.4"
+  }
+}

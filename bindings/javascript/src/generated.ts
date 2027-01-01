@@ -356,7 +356,7 @@ export abstract class Methods {
     return this.ask("inspect", { apk, ...options });
   }
 
-  /** Whether the Android platform files are installed. Apps need them, and `setup` gets them. */
+  /** Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both. */
   platform(options: {
     /** Ask also for the libraries for this processor type. */
     abi?: "arm64-v8a" | "x86_64" | "armeabi-v7a";
@@ -369,10 +369,12 @@ export abstract class Methods {
     return this.ask("license", {});
   }
 
-  /** Gets the platform files from Google, or what is missing of them. The download has about 700 MB. */
+  /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
   setup(acceptLicense: boolean, options: {
     /** Get also the libraries for this processor type. */
     abi?: "arm64-v8a" | "x86_64" | "armeabi-v7a";
+    /** Get a browser for the web pages of apps when this computer has none. It does so when this is absent. */
+    browser?: boolean;
   } = {}, onEvent?: (event: SetupEvent) => void): Promise<PlatformStatus> {
     return this.ask("setup", { acceptLicense, ...options }, onEvent);
   }

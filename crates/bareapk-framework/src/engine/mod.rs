@@ -2,6 +2,8 @@
 
 pub(crate) mod again;
 mod captured;
+mod carry;
+pub(crate) mod copies;
 pub(crate) mod device;
 mod editor;
 mod host;
@@ -12,6 +14,7 @@ mod picture;
 pub(crate) mod programs;
 pub(crate) mod samples;
 pub(crate) mod shell;
+mod stop;
 mod views;
 
 pub(crate) use editor::area as editor_area;
@@ -205,12 +208,12 @@ impl Runtime {
     }
 
     /// Tells the activities that nobody sees them any more, so that they save what they have. An app that takes too long
-    /// loses it, as on a phone.
-    fn say_goodbye(&self) {
-        let Some(main) = looper::main(&self.vm).filter(|_| !self.session.has_ended()) else { return };
+    /// loses it, as on a phone, and the answer is false.
+    fn say_goodbye(&self) -> bool {
+        let Some(main) = looper::main(&self.vm).filter(|_| !self.session.has_ended()) else { return false };
         let (tell, told) = sync_channel(1);
         main.post(move |env| activity::stack(env).close(env, tell));
-        let _ = told.recv_timeout(FAREWELL);
+        told.recv_timeout(FAREWELL).is_ok()
     }
 
     pub(super) fn change_device(

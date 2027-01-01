@@ -948,7 +948,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("useBLAST", |_: &M, _: &Env| true)
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
-        .method("isKeyguardSecure", |_: &M, _: &Env| false)
+        .method("isKeyguardSecure", |_: &M, env: &Env| super::lock::lock(env).is_set())
         .method("disableKeyguard", |m: &M, _: &Env| m.set_keyguard(true))
         .method("reenableKeyguard", |m: &M, _: &Env| m.set_keyguard(false))
         .method("exitKeyguardSecurely", M::exit_keyguard)

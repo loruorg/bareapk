@@ -1,12 +1,11 @@
 //! What a session knows about itself: its options, its app, its device and its log.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Network, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Need, Network, SessionOptions};
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -14,16 +13,17 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use crate::app::InstalledApp;
 use crate::code::Code;
 use crate::device::Device;
+use crate::drawing::{self, Drawing};
+use crate::engine::copies::Copies;
 use crate::instrument::Tests;
-use crate::launch::{Begin, Cause, Waiting};
+use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
 use crate::timeline::Timeline;
 use crate::trial::Trial;
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
 pub(crate) struct Update {
-    /// Copies in the profile.
-    pub files: Vec<PathBuf>,
+    pub files: Arc<Copies>,
     /// Name of the version.
     pub version: String,
 }
@@ -31,8 +31,7 @@ pub(crate) struct Update {
 /// Another app that this one brings. It needs a session of its own.
 #[derive(Clone, Debug)]
 pub(crate) struct Other {
-    /// Copies in the profile, for the host.
-    pub files: Vec<PathBuf>,
+    pub files: Arc<Copies>,
     pub package: String,
     pub label: String,
 }
@@ -51,8 +50,8 @@ pub(crate) trait Updater: Send + Sync {
     /// Ends this process and starts the new version. All threads that run Java code stop, so none of them can call it.
     fn run(&self, update: Update) -> Result<(), String>;
 
-    /// Ends the process of this session and starts the app as from the home screen.
-    fn restart(&self, own: &Session) -> Result<(), String>;
+    /// Ends the process of this session and starts another one.
+    fn replace(&self, own: &Session, cause: Cause) -> Result<(), String>;
 }
 
 pub(crate) struct Session {
@@ -62,18 +61,25 @@ pub(crate) struct Session {
     pub process: String,
     /// What this process was started for. The first activity takes it.
     pub waiting: Mutex<Option<Waiting>>,
+    /// Activities that were open in the process before this one, and that open again.
+    pub open: Mutex<Vec<Open>>,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
+    /// Nothing of the app runs, because somebody has stopped it. The process belongs to the home screen.
+    pub is_stopped: bool,
     pub app: Arc<InstalledApp>,
     /// What tools installed beside the app.
     beside: RwLock<Vec<Arc<InstalledApp>>>,
-    /// What this process runs in place of the app's first activity.
-    pub tests: Option<Tests>,
+    /// The package that this process started with: that of the app, or the one that the tests are for.
+    first: Arc<InstalledApp>,
+    /// What this process runs in place of the app's first activity, or a tool that came into it later.
+    tests: RwLock<Option<Arc<Tests>>>,
     pub device: Device,
     pub os: Arc<Os>,
     pub log: Arc<Log>,
     pub timeline: Arc<Timeline>,
     pub code: Arc<Code>,
+    pub drawing: Drawing,
     disabled_changes: OnceLock<Vec<i64>>,
     shell_rights: RwLock<ShellRights>,
     /// The network of the device now. The options have that of the start.
@@ -83,6 +89,10 @@ pub(crate) struct Session {
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     updater: OnceLock<Box<dyn Updater>>,
+    /// Keeps the browser of a setup until the session ends, also before a page needs it.
+    _browser: Option<std::fs::File>,
+    /// What the host has heard of already.
+    needs: Mutex<HashSet<Need>>,
     trial: OnceLock<Trial>,
 }
 
@@ -126,14 +136,15 @@ impl Session {
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
-        let (log, cause) = match begin {
-            Some(begin) => (begin.log, begin.cause),
+        let (log, cause, open) = match begin {
+            Some(begin) => (begin.log, begin.cause, begin.open),
             None => {
                 let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
-                (Arc::new(new), Cause::Restart)
+                (Arc::new(new), Cause::Restart, Vec::new())
             }
         };
         let is_update = matches!(cause, Cause::Update);
+        let is_stopped = matches!(cause, Cause::Stopped(_));
         let mut process = app.manifest.application.process.clone();
         let (mut waiting, mut tests) = (None, None);
         match cause {
@@ -147,29 +158,40 @@ impl Session {
                 }
                 tests = Some(new);
             }
+            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut process),
             Cause::Update | Cause::Restart => {}
         }
+        let app = Arc::new(app);
+        let beside: Vec<_> = beside.into_iter().map(Arc::new).collect();
+        // The target of tests is the app or a package beside it.
+        let target = tests.as_ref().and_then(|t: &Tests| beside.iter().find(|b| b.package() == t.target));
         Arc::new(Self {
+            first: target.unwrap_or(&app).clone(),
             network: RwLock::new(options.network.clone()),
+            _browser: options.browser.as_deref().and_then(crate::web::hold_browser),
             options,
             host,
             process,
             waiting: Mutex::new(waiting),
+            open: Mutex::new(open),
             is_update,
-            app: Arc::new(app),
-            beside: RwLock::new(beside.into_iter().map(Arc::new).collect()),
-            tests,
+            is_stopped,
+            app,
+            beside: RwLock::new(beside),
+            tests: RwLock::new(tests.map(Arc::new)),
             device,
             os,
             log,
             timeline,
             code: Arc::default(),
+            drawing: Drawing::default(),
             disabled_changes: OnceLock::new(),
             shell_rights: RwLock::default(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             updater: OnceLock::new(),
+            needs: Mutex::default(),
             trial: OnceLock::new(),
         })
     }
@@ -237,9 +259,26 @@ impl Session {
         self.follow_internet();
     }
 
-    /// The package that this process started with: that of the app, or the one that the tests are for.
-    pub fn first_package(&self) -> Arc<InstalledApp> {
-        self.tests.as_ref().and_then(|t| self.package(&t.target)).unwrap_or_else(|| self.app.clone())
+    /// If this process belongs to a tool: to tests that have their own package as the target, and control apps from outside.
+    pub fn is_of_tool(&self) -> bool {
+        self.tests().is_some_and(|tests| tests.target != self.app.package())
+    }
+
+    pub fn tests(&self) -> Option<Arc<Tests>> {
+        self.tests.read().clone()
+    }
+
+    pub fn has_tests(&self) -> bool {
+        self.tests.read().is_some()
+    }
+
+    /// A tool comes into the process, or it could not begin.
+    pub fn set_tool(&self, tests: Option<Arc<Tests>>) {
+        *self.tests.write() = tests;
+    }
+
+    pub fn first_package(&self) -> &Arc<InstalledApp> {
+        &self.first
     }
 
     /// Changes of the platform that are off for the app. The first call reads them from files.
@@ -260,7 +299,7 @@ impl Session {
         let package = process.split(':').next().unwrap_or_default();
         process == self.process
             || process == crate::system::PACKAGE
-            || self.tests.is_some() && process == self.app.manifest.application.process
+            || self.has_tests() && process == self.app.manifest.application.process
             || self.beside.read().iter().any(|b| b.package() == package)
     }
 
@@ -288,7 +327,9 @@ impl Session {
 
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
+        let reason = self.drawing.explain(reason);
         if self.ended.set(reason.clone()).is_ok() {
+            drawing::tell(self);
             // The host can end the process when it hears of the end.
             self.end_trial(is_crash(&reason));
             self.stop_helpers();
@@ -297,12 +338,26 @@ impl Session {
     }
 
     /// Deletes the data of the app and ends the session. The host hears it last, because then it can end the process.
-    pub fn erase(&self, vm: &Arc<Vm>) -> bareapk_os::Result<()> {
+    pub fn erase(&self, vm: &Arc<Vm>) -> Result<(), String> {
         // No code of the app runs again, so that it cannot write what is deleted.
         if let Ok(frozen) = vm.freeze() {
             std::mem::forget(frozen);
         }
         self.code.freeze();
+        self.stop_helpers();
+        let erased = self.erase_files(vm);
+        self.end(ExitReason::Stopped);
+        erased
+    }
+
+    /// Deletes the data of an app that does not run.
+    pub fn erase_files(&self, vm: &Vm) -> Result<(), String> {
+        self.erase_kept();
+        crate::files::erase_package(vm.os(), self.app.package())
+    }
+
+    /// Deletes what the system keeps for the app outside of its folder.
+    pub fn erase_kept(&self) {
         // What the system keeps for the app goes too. Most apps have neither of the two files.
         let profile = &self.options.profile;
         for file in [crate::services::locale::file(profile), crate::services::ui_mode::theme_file(profile)] {
@@ -311,14 +366,10 @@ impl Session {
                 bareapk_os::save(file, Vec::new());
             }
         }
-        // So does what pages have stored, once their browser is gone.
-        self.stop_helpers();
+        // So does what pages have stored.
         if let Err(e) = crate::web::erase(profile) {
             self.log_error("ActivityManager", &format!("cannot delete what pages have stored: {e}"));
         }
-        let erased = crate::files::remove_all(vm.os(), &self.app.data_dir());
-        self.end(ExitReason::Stopped);
-        erased
     }
 
     /// Runs `stop` when the session ends, for threads and connections of the computer that would go on without it.
@@ -330,6 +381,15 @@ impl Session {
         }
     }
 
+    /// Tells the host and the log of the app, once for each thing, that the app needs something that is not here. `message` is for
+    /// people and says what they can do.
+    pub fn needs(&self, what: Need, message: &str) {
+        if self.needs.lock().insert(what) {
+            self.log.write(0, LogLevel::Warn, "BareAPK".into(), message.to_owned());
+            self.host.event(Event::Needs { what, message: message.to_owned() });
+        }
+    }
+
     fn stop_helpers(&self) {
         let all = std::mem::take(&mut *self.helpers.lock());
         all.into_iter().for_each(|stop| stop());
@@ -338,10 +398,19 @@ impl Session {
     /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Relaxed);
-        if let Some(tests) = &self.tests {
+        if let Some(tests) = self.tests() {
             tests.crashed();
         }
         self.end(ExitReason::Stopped);
+    }
+
+    /// Waits until another process has taken the place of this one, or until the time is over.
+    pub fn wait_for_retirement(&self, most: Duration) {
+        const PAUSE: Duration = Duration::from_millis(5);
+        let end = Instant::now() + most;
+        while !self.is_retired() && Instant::now() < end {
+            std::thread::sleep(PAUSE);
+        }
     }
 
     pub fn is_retired(&self) -> bool {
@@ -364,7 +433,12 @@ impl Session {
 
     /// Starts the app again after its tests have ended.
     pub fn restart(&self) -> Result<(), String> {
-        self.updater()?.restart(self)
+        self.updater()?.replace(self, Cause::Restart)
+    }
+
+    /// Gives a stopped app a process again, with the activity that waits for it.
+    pub fn wake(&self, waiting: Waiting) -> Result<(), String> {
+        self.updater()?.replace(self, Cause::Activity(waiting))
     }
 
     pub fn run_update(&self, update: Update) -> Result<(), String> {

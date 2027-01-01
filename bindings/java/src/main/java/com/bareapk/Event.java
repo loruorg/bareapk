@@ -6,7 +6,7 @@ import java.util.Map;
 /**
  * Something that happened in an app. The kind is {@code started}, {@code first_frame}, {@code activity}, {@code log},
  * {@code toast}, {@code notifications}, {@code shortcuts}, {@code open_url}, {@code open_ports},
- * {@code install_app}, {@code resized}, {@code not_responding} or {@code ended}.
+ * {@code install_app}, {@code resized}, {@code not_responding}, {@code needs} or {@code ended}.
  */
 public record Event(String kind, Map<String, Object> fields) {
     static Event read(Object value) {

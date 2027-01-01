@@ -7,8 +7,9 @@ use super::Gpu;
 use super::texture::{View, next_number};
 use crate::glsl::Stage;
 use crate::glsl::link::{Linked, Stages};
-use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, storage_format};
+use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, format_of};
 use crate::glsl::types::Dim;
+use crate::pixels::format::Format;
 
 /// What the numbers of a picture are for a shader.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -30,7 +31,15 @@ pub struct SlotKind {
     pub sampler: wgpu::SamplerBindingType,
 }
 
-/// The layouts for a program and the kinds of its samplers.
+/// What a layout depends on besides the program.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Kinds {
+    pub slots: Vec<SlotKind>,
+    /// As in [`Options`](crate::glsl::lower::Options).
+    pub images: Vec<(u32, naga::StorageFormat)>,
+}
+
+/// The layouts for a program and the kinds of its samplers and images.
 pub struct Layouts {
     pub groups: [Option<wgpu::BindGroupLayout>; 3],
     pub pipeline: wgpu::PipelineLayout,
@@ -74,7 +83,7 @@ fn storage(binding: u32, visibility: wgpu::ShaderStages, read_only: bool) -> wgp
 }
 
 impl Layouts {
-    pub fn new(gpu: &Gpu, linked: &Linked, slots: &[SlotKind]) -> Self {
+    pub fn new(gpu: &Gpu, linked: &Linked, kinds: &Kinds) -> Self {
         let compute = linked.shader(Stage::Compute).is_some();
         let all = if compute { wgpu::ShaderStages::COMPUTE } else { wgpu::ShaderStages::VERTEX_FRAGMENT };
         let mut uniforms = vec![uniform(DEFAULT_BLOCK, all, true, 0), uniform(DRIVER_BLOCK, all, true, 0)];
@@ -82,7 +91,7 @@ impl Layouts {
             uniforms.push(uniform(FIRST_BLOCK + i as u32, visible(b.stages), false, 0));
         }
         let mut textures = Vec::new();
-        for (i, (kind, slot)) in slots.iter().zip(&linked.samplers).enumerate() {
+        for (i, (kind, slot)) in kinds.slots.iter().zip(&linked.samplers).enumerate() {
             let visibility = visible(slot.stages);
             let sample_type = match kind.sample {
                 Sample::Smooth => wgpu::TextureSampleType::Float { filterable: true },
@@ -110,8 +119,8 @@ impl Layouts {
             stores.push(storage(COUNTERS + first.binding, visible(stages), false));
         }
         for (i, image) in linked.images.iter().enumerate().filter(|(_, image)| image.block.is_none()) {
-            let wanted = if image.format == 0 { default_format(image.ty.scalar) } else { image.format };
-            let Some(format) = storage_format(wanted).and_then(card_format) else { continue };
+            let other = kinds.images.iter().find(|(n, _)| *n == i as u32).map(|(_, format)| *format);
+            let Some(format) = other.or_else(|| format_of(image)).and_then(card_format) else { continue };
             let ty = wgpu::BindingType::StorageTexture {
                 access: match (image.readonly, image.writeonly) {
                     // Such an image has a size only.
@@ -150,12 +159,29 @@ impl Layouts {
     }
 }
 
-fn default_format(scalar: crate::glsl::types::Scalar) -> u32 {
-    match scalar {
-        crate::glsl::types::Scalar::Int => crate::gl::RGBA32I,
-        crate::glsl::types::Scalar::Uint => crate::gl::RGBA32UI,
-        _ => crate::gl::RGBA8,
-    }
+/// The format that a shader needs for the images of a texture. None when the card has no images of it.
+pub fn image_format(f: Format) -> Option<naga::StorageFormat> {
+    use naga::StorageFormat as N;
+    Some(match f {
+        Format::Rgba32Float => N::Rgba32Float,
+        Format::Rgba16Float => N::Rgba16Float,
+        Format::R32Float => N::R32Float,
+        Format::Rgba8 => N::Rgba8Unorm,
+        Format::Rgba8Snorm => N::Rgba8Snorm,
+        Format::Rgba32Sint => N::Rgba32Sint,
+        Format::Rgba16Sint => N::Rgba16Sint,
+        Format::Rgba8Sint => N::Rgba8Sint,
+        Format::R32Sint => N::R32Sint,
+        Format::Rgba32Uint => N::Rgba32Uint,
+        Format::Rgba16Uint => N::Rgba16Uint,
+        Format::Rgba8Uint => N::Rgba8Uint,
+        Format::R32Uint => N::R32Uint,
+        Format::Rg32Float => N::Rg32Float,
+        Format::Rg16Float => N::Rg16Float,
+        Format::R16Float => N::R16Float,
+        Format::R8 => N::R8Unorm,
+        _ => return None,
+    })
 }
 
 /// The format of `wgpu` for one of a shader.

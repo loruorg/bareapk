@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use bareapk_apk::res::Config;
 use bareapk_control::{Failure, FailureKind};
 use bareapk_os::{HostFolder, Mount, Os, patiently};
+use parking_lot::Mutex;
 
 use crate::app::{Chosen, InstalledApp};
+use crate::engine::copies::refusal;
 use crate::image::{Image, Library};
 use crate::made::Made;
 
@@ -41,8 +43,11 @@ pub(crate) fn keep(profile: &Path, package: &str, files: &[PathBuf], grant: bool
     if !is_name(package) {
         return Err(format!("INSTALL_PARSE_FAILED_BAD_PACKAGE_NAME: {package:?} is no name of a package"));
     }
+    /// Two versions of one package can come at the same time.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
     let own = folder_of(profile, package);
-    let no_room = |e: std::io::Error| format!("INSTALL_FAILED_INSUFFICIENT_STORAGE: {e}");
+    let no_room = |e: std::io::Error| refusal(&own, &e);
     // Only a complete folder gets the name that the next start looks for.
     let partial = own.join("partial");
     if partial.exists() {
@@ -51,7 +56,7 @@ pub(crate) fn keep(profile: &Path, package: &str, files: &[PathBuf], grant: bool
     std::fs::create_dir_all(&partial).map_err(no_room)?;
     for file in files {
         let name = file.file_name().ok_or("INSTALL_FAILED_INVALID_APK: a file has no name")?;
-        std::fs::copy(file, partial.join(name)).map_err(no_room)?;
+        std::fs::copy(file, partial.join(name)).map_err(|e| refusal(file, &e))?;
     }
     let done = own.join(FILES);
     if done.exists() {

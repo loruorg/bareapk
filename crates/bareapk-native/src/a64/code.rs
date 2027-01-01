@@ -20,7 +20,7 @@ use super::region::Region;
 pub(crate) use super::x64::run as host;
 use crate::abi::Abi;
 use crate::front;
-use crate::functions::Function;
+use crate::functions::Shortcut;
 
 #[cfg(target_arch = "x86_64")]
 mod kept;
@@ -378,17 +378,22 @@ impl Code {
         &self,
         pc: u64,
         tagging: [u64; 2],
-        function: Option<Function>,
+        function: Option<Shortcut>,
         runnable: impl Fn(u64) -> bool,
     ) -> Option<u64> {
         let loose = |at: u64| self.loose.read().contains(&at);
         let known = |at: u64| self.find(at).is_some();
         let base = bareapk_os::window::base();
         let mut region = Box::new(match (function, self.options.guest) {
-            (Some(f), Abi::Arm32) => {
+            (Some(Shortcut::Division(d)), _) => {
+                front::region::of_items::<crate::a32::op::Line>(pc, base, &crate::a32::division::items(d, pc))
+            }
+            (Some(Shortcut::Function(f)), Abi::Arm32) => {
                 front::region::of_function::<crate::a32::op::Line>(pc, base, Abi::Arm32, f)
             }
-            (Some(f), abi) => front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f),
+            (Some(Shortcut::Function(f)), abi) => {
+                front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f)
+            }
             (None, Abi::Arm64) => Region::build(pc, tagging, runnable, &known),
             (None, Abi::Arm32) => {
                 front::region::build::<crate::a32::op::Line>(pc, base, runnable, &known, &loose)

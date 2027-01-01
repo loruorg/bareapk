@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use objc2::runtime::ProtocolObject;
+use objc2::{msg_send, runtime::ProtocolObject};
 use objc2_metal::{
     MTLCommandBuffer, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat,
     MTLRegion, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
@@ -201,4 +201,23 @@ fn a_picture_is_upright_and_has_its_colours() {
         check(&layer, &colors);
         layer.rest();
     }
+}
+
+#[test]
+fn the_window_keeps_no_layer_of_a_card() {
+    let root = CALayer::new();
+    // SAFETY: nobody else knows the layer.
+    let count = || unsafe { root.sublayers() }.map_or(0, |l| l.len());
+    drop(Layer::inside(&root, 1.0));
+    assert_eq!(count(), 0, "a layer stays when the card takes its place");
+
+    let other = CALayer::new();
+    let class = AnyClass::get(c"CAMetalLayer").expect("Core Animation has it");
+    // SAFETY: `new` gives an object of this class, which is a kind of layer.
+    let card: Retained<CALayer> = unsafe { msg_send![class, new] };
+    root.addSublayer(&other);
+    root.addSublayer(&card);
+    let _own = Layer::inside(&root, 1.0);
+    assert!(card.superlayer().is_none() && other.superlayer().is_some());
+    assert_eq!(count(), 2);
 }

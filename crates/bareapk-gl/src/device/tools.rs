@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::{
     Attachment, Attribute, Blend, BlendFactor, Blit, Channel, Clear, Compare, Device, Draw, Filter, Kind,
-    Program, Raster, Rect, Resources, Sampled, SamplerState, StencilOp, StencilSide, Target, Texture,
+    Program, Range, Raster, Rect, Resources, Sampled, SamplerState, StencilOp, StencilSide, Target, Texture,
     Topology, Vertices, Wrap,
 };
 use crate::glsl::link::{Wishes, link};
@@ -47,9 +47,11 @@ enum Kernel {
     HalveDeep,
     /// A picture with a transparency for all of it. The second number is 1 when the picture itself has none.
     Show,
+    /// Texels into a buffer. Each pixel of the target stands for four by four of them.
+    Pack,
 }
 
-const COUNT: usize = 17;
+const COUNT: usize = 18;
 
 impl Kernel {
     fn text(self) -> String {
@@ -102,6 +104,18 @@ impl Kernel {
                 format!("{array} uniform vec4 value; out vec4 c;"),
                 "vec4 p = textureLod(t, vec3(at, layer), 0.0); p.a = max(p.a, value.y); c = p * value.x;",
             ),
+            Self::Pack => (
+                format!(
+                    "{array} layout(std430, binding = 0) writeonly buffer Out {{ uint texels[]; }}; out vec4 c;"
+                ),
+                "ivec2 size = textureSize(t, 0).xy, first = ivec2(gl_FragCoord.xy) * 4;
+                for (int i = 0; i < 16; i++) {
+                    ivec2 p = first + ivec2(i & 3, i >> 2);
+                    if (p.x < size.x && p.y < size.y)
+                        texels[p.y * size.x + p.x] = packUnorm4x8(texelFetch(t, ivec3(p, layer), 0));
+                }
+                c = vec4(0.0);",
+            ),
             Self::HalveDeep => (
                 "layout(binding = 0) uniform highp sampler3D t; uniform float layer; out vec4 c;".into(),
                 "c = textureLod(t, vec3(at, layer), 0.0);",
@@ -146,6 +160,8 @@ struct Job<'a> {
     bit: u32,
     /// The layer of the source as a number for the shader.
     layer: f32,
+    /// Buffers that the shader writes.
+    storage: &'a [Range],
 }
 
 impl Default for Job<'_> {
@@ -159,6 +175,7 @@ impl Default for Job<'_> {
             value: [0; 4],
             bit: 0,
             layer: 0.0,
+            storage: &[],
         }
     }
 }
@@ -183,6 +200,7 @@ pub(super) fn rectangle(
     program: &Arc<dyn Program>,
     values: &[(&str, &[u32])],
     samplers: &[Sampled],
+    storage: &[Range],
     target: &Target,
     raster: &Raster,
     scissor: Rect,
@@ -207,7 +225,7 @@ pub(super) fn rectangle(
             uniforms: &uniforms,
             uniforms_number: 0,
             blocks: &[],
-            storage: &[],
+            storage,
             counters: &[],
             samplers,
             images: &[],
@@ -285,7 +303,7 @@ impl Tools {
                 texels: 0,
             })
             .collect();
-        rectangle(device, &program, &values, &samplers, target, raster, scissor, reference);
+        rectangle(device, &program, &values, &samplers, job.storage, target, raster, scissor, reference);
     }
 
     /// Clears a part of a target, or some components.
@@ -425,6 +443,17 @@ impl Tools {
             ..Job::default()
         };
         self.run(device, target, &over(), scissor, 0, &job);
+    }
+
+    /// Writes the texels of a picture into a buffer, row after row without gaps. A quarter of the width and the height is enough
+    /// for the target, whose own pixels stay as they are.
+    pub fn pack(&self, device: &dyn Device, target: &Target, picture: &Arc<dyn Texture>, to: &Range) {
+        let source = Source { texture: picture, level: 0, layer: 0, opaque: false };
+        let storage = std::slice::from_ref(to);
+        let source = Some((source, Filter::Nearest));
+        let job = Job { kernel: Kernel::Pack, source, storage, ..Job::default() };
+        let raster = Raster { color_mask: [0; 8], ..Raster::default() };
+        self.run(device, target, &raster, whole(target), 0, &job);
     }
 
     /// Makes a part of a target darker. 1 is black.

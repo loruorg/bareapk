@@ -19,7 +19,7 @@ pub struct Shader {
     #[serde(skip)]
     pub code: Kept,
     pub main: FunctionId,
-    /// Sizes of a group of a compute shader.
+    /// Sizes of a group of a compute shader. Zeros without a layout for them.
     pub local_size: [u32; 3],
     /// `layout(early_fragment_tests) in`
     pub early_tests: bool,

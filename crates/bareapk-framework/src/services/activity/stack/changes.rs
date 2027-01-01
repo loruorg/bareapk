@@ -162,7 +162,7 @@ impl Stack {
     pub(super) fn follow_orientation(&self, env: &Env) -> Result<(), Thrown> {
         let wanted = self.top().and_then(|id| self.with(id, |r| (!r.translucent).then_some(r.orientation)));
         match wanted.flatten().filter(|w| *w != self.session.device.state().requested) {
-            Some(wanted) => self.change_device(env, |state| state.requested = wanted),
+            Some(wanted) => self.change_device(env, |state| state.request(wanted)),
             None => Ok(()),
         }
     }

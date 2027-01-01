@@ -36,6 +36,8 @@ impl Code {
         Err(format!("{path} has machine code, and this build of BareAPK runs apps without it"))
     }
 
+    pub fn forget(&self, _: impl Fn(&str) -> bool) {}
+
     pub fn variable_changed(&self, _: &Env, _: &str, _: Option<&str>) {}
 
     pub fn missing(&self) -> Vec<(String, u64)> {

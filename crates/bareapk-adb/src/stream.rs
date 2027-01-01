@@ -80,11 +80,12 @@ impl Stream {
         state.is_closed
     }
 
-    /// Waits for the answer to a stream that this side has opened.
+    /// Waits for the answer to a stream that this side has opened. The other side can have sent all its data and ended the stream
+    /// since then.
     pub fn is_accepted(&self, patience: Duration) -> bool {
         let mut state = self.state.lock();
         self.changed.wait_while_for(&mut state, |s| s.remote == 0 && !s.is_closed, patience);
-        state.remote != 0 && !state.is_closed
+        state.remote != 0
     }
 
     /// Ends the stream. Doing it twice is allowed.
@@ -166,5 +167,34 @@ impl Write for Writer {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened() -> Arc<Stream> {
+        let (state, changed, whole) = Default::default();
+        Arc::new(Stream { link: Weak::new(), local: 1, state, changed, whole })
+    }
+
+    #[test]
+    fn a_short_answer_is_not_lost_when_the_stream_ends_with_it() {
+        let stream = opened();
+        stream.on_okay(7);
+        stream.on_data(b"all of it");
+        stream.on_close();
+        assert!(stream.is_accepted(Duration::ZERO));
+        let mut all = Vec::new();
+        Reader(stream).read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"all of it");
+    }
+
+    #[test]
+    fn a_refused_stream_was_not_accepted() {
+        let stream = opened();
+        stream.on_close();
+        assert!(!stream.is_accepted(Duration::from_secs(5)));
     }
 }

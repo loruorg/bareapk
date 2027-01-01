@@ -139,6 +139,16 @@ jobs:
           await runtime.close();
           END
           node try.mjs && npx bareapk --version
+      # GitHub's Linux machines have an Android SDK with adb.
+      - name: A session of Appium
+        if: always() && env.PROGRAM != '' && inputs.target == 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 5
+        run: |
+          apk=com.mablanco.pricegrab_18.apk
+          curl -fsS --retry 2 --retry-delay 20 -o "try/apks/$apk" "https://f-droid.org/repo/$apk"
+          echo "$(sed -n 's/^sha256 //p' tests/apps/com.mablanco.pricegrab.txt)  try/apks/$apk" | sha256sum --check --quiet
+          (cd tests/appium && npm ci --silent --ignore-scripts)
+          node tests/appium/session.mjs "$PROGRAM" "try/apks/$apk" try/out --image "$BAREAPK_IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "try-${{ inputs.target }}", path: try/out/* }

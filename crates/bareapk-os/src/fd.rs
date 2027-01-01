@@ -1,11 +1,10 @@
 //! The descriptor table and the calls that work on any descriptor.
 
-use std::collections::HashMap;
 use std::io::{IoSlice, IoSliceMut};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 
 use crate::Os;
 use crate::abi::*;
@@ -13,7 +12,6 @@ use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, OpenFile, Stat};
 use crate::fs::host::HostFile;
-use crate::wait::{Attempt, WaitQueue, wait_for};
 
 pub type Fd = i32;
 
@@ -93,52 +91,6 @@ impl FdTable {
     }
 }
 
-/// One lock of `flock` or of an open file description.
-struct Lock {
-    owner: u64,
-    exclusive: bool,
-    start: i64,
-    /// First byte after the range.
-    end: i64,
-}
-
-/// Locks between open files of the session, by device and inode. Locks of `F_SETLK` belong to a process. They always
-/// succeed, because the programs that an app starts almost never share a file with it in this way.
-#[derive(Default)]
-pub(crate) struct LockTable {
-    whole: Mutex<HashMap<(u64, u64), Vec<Lock>>>,
-    ranges: Mutex<HashMap<(u64, u64), Vec<Lock>>>,
-    queue: WaitQueue,
-}
-
-fn try_lock(table: &Mutex<HashMap<(u64, u64), Vec<Lock>>>, key: (u64, u64), new: Lock) -> bool {
-    let mut table = table.lock();
-    let locks = table.entry(key).or_default();
-    let meets = |l: &Lock| l.start < new.end && new.start < l.end;
-    if locks.iter().any(|l| l.owner != new.owner && meets(l) && (l.exclusive || new.exclusive)) {
-        return false;
-    }
-    cut(locks, new.owner, new.start, new.end);
-    locks.push(new);
-    true
-}
-
-/// Removes a range from the locks of one owner.
-fn cut(locks: &mut Vec<Lock>, owner: u64, start: i64, end: i64) {
-    let mut rest = vec![];
-    locks.retain_mut(|l| {
-        if l.owner != owner || l.end <= start || end <= l.start {
-            return true;
-        }
-        if l.end > end {
-            rest.push(Lock { owner, exclusive: l.exclusive, start: end, end: l.end });
-        }
-        l.end = start;
-        l.start < l.end
-    });
-    locks.append(&mut rest);
-}
-
 impl Os {
     pub fn file(&self, fd: Fd) -> Result<Arc<OpenFile>> {
         self.fds.get(fd)
@@ -154,12 +106,14 @@ impl Os {
     }
 
     pub fn close(&self, fd: Fd) -> Result<()> {
-        self.fds.take(fd).map(drop).ok_or(Errno::EBADF)
+        let slot = self.fds.take(fd).ok_or(Errno::EBADF)?;
+        self.unlock_closed(&slot.file);
+        Ok(())
     }
 
     /// Called when the last reference to an open file goes away.
     pub(crate) fn file_closed(&self, file: &OpenFile) {
-        self.unlock_all(file);
+        self.unlock_file(file);
         self.watched_file_closed(file);
     }
 
@@ -199,7 +153,9 @@ impl Os {
             }
             slots[index].replace(Slot { file, cloexec })
         };
-        drop(old);
+        if let Some(old) = old {
+            self.unlock_closed(&old.file);
+        }
         Ok(to)
     }
 
@@ -477,73 +433,6 @@ impl Os {
         Ok(done)
     }
 
-    /// `flock`.
-    pub fn flock(&self, fd: Fd, operation: i32) -> Result<()> {
-        let file = self.file(fd)?;
-        let stat = file.object.stat()?;
-        let key = (stat.dev, stat.ino);
-        let exclusive = match operation & !LOCK_NB {
-            LOCK_SH => false,
-            LOCK_EX => true,
-            LOCK_UN => {
-                if let Some(locks) = self.locks.whole.lock().get_mut(&key) {
-                    locks.retain(|l| l.owner != file.id);
-                }
-                self.locks.queue.notify();
-                return Ok(());
-            }
-            _ => return Err(Errno::EINVAL),
-        };
-        let attempt = || {
-            let new = Lock { owner: file.id, exclusive, start: 0, end: i64::MAX };
-            if try_lock(&self.locks.whole, key, new) { Attempt::Done(Ok(())) } else { Attempt::Again(None) }
-        };
-        self.lock_wait(operation & LOCK_NB != 0, attempt)
-    }
-
-    /// `F_OFD_SETLK` and `F_OFD_SETLKW`. `len` 0 means up to the end. `kind` is `F_RDLCK`, `F_WRLCK` or `F_UNLCK`.
-    pub fn ofd_lock(&self, fd: Fd, kind: i32, start: i64, len: i64, wait: bool) -> Result<()> {
-        let file = self.file(fd)?;
-        let stat = file.object.stat()?;
-        let key = (stat.dev, stat.ino);
-        let (start, end) = lock_range(start, len)?;
-        if kind == F_UNLCK {
-            if let Some(locks) = self.locks.ranges.lock().get_mut(&key) {
-                cut(locks, file.id, start, end);
-            }
-            self.locks.queue.notify();
-            return Ok(());
-        }
-        let attempt = || {
-            let new = Lock { owner: file.id, exclusive: kind == F_WRLCK, start, end };
-            if try_lock(&self.locks.ranges, key, new) { Attempt::Done(Ok(())) } else { Attempt::Again(None) }
-        };
-        self.lock_wait(!wait, attempt)
-    }
-
-    fn lock_wait(&self, nonblock: bool, mut attempt: impl FnMut() -> Attempt<()>) -> Result<()> {
-        if nonblock {
-            return match attempt() {
-                Attempt::Done(r) => r,
-                Attempt::Again(_) => Err(Errno::EAGAIN),
-            };
-        }
-        wait_for(&self.task(), &[&self.locks.queue], None, attempt)
-    }
-
-    fn unlock_all(&self, file: &OpenFile) {
-        if self.locks.whole.lock().is_empty() && self.locks.ranges.lock().is_empty() {
-            return;
-        }
-        for table in [&self.locks.whole, &self.locks.ranges] {
-            table.lock().retain(|_, locks| {
-                locks.retain(|l| l.owner != file.id);
-                !locks.is_empty()
-            });
-        }
-        self.locks.queue.notify();
-    }
-
     /// Runs a call that may block, and notes the descriptor so that `interrupt_fd` finds the thread.
     pub(crate) fn blocked<T>(&self, fd: Fd, call: impl FnOnce() -> Result<T>) -> Result<T> {
         use std::sync::atomic::Ordering;
@@ -563,13 +452,4 @@ impl Os {
             }
         }
     }
-}
-
-fn lock_range(start: i64, len: i64) -> Result<(i64, i64)> {
-    let (from, to) = match len {
-        0 => (start, i64::MAX),
-        n if n > 0 => (start, start.checked_add(n).ok_or(Errno::EOVERFLOW)?),
-        n => (start.checked_add(n).ok_or(Errno::EINVAL)?, start),
-    };
-    if from < 0 { Err(Errno::EINVAL) } else { Ok((from, to)) }
 }

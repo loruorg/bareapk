@@ -7,6 +7,7 @@ mod arm32;
 mod arm64;
 mod x86_64;
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bareapk_os::Result;
@@ -14,7 +15,8 @@ use bareapk_os::fault::{Fault, Kind};
 use parking_lot::Mutex;
 
 use crate::abi::Abi;
-use crate::thread::{Exit, Thread};
+use crate::process::Process;
+use crate::thread::{Exit, Thread, ThreadLink};
 use crate::user;
 
 pub const SIGILL: i32 = 4;
@@ -133,18 +135,19 @@ pub(crate) const fn bit(signal: i32) -> u64 {
 pub const UNBLOCKABLE: u64 = bit(SIGKILL) | bit(SIGSTOP);
 
 /// Sends a signal to one thread.
-pub fn send(link: &crate::thread::ThreadLink, info: Info) {
+pub fn send(process: &Arc<Process>, link: &Arc<ThreadLink>, info: Info) {
     if info.signal == 0 {
         return;
     }
     let mut queue = link.queued.lock();
-    let known = link.pending.fetch_or(bit(info.signal), Ordering::AcqRel) & bit(info.signal) != 0;
+    let known = link.pending.fetch_or(bit(info.signal), Ordering::SeqCst) & bit(info.signal) != 0;
     // Signals from 32 on are counted, the others are only noted.
     if !known || info.signal >= 32 {
         queue.push(info);
     }
     drop(queue);
     link.poke();
+    process.help(link);
 }
 
 /// Takes the next signal that `mask` lets through.
@@ -168,11 +171,19 @@ pub(crate) fn ignored_by_default(signal: i32) -> bool {
     matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
 }
 
-/// True when a signal that is waiting would run a handler or end the process.
+/// The handler of a signal that is waiting and would run it or end the process.
 pub fn waiting(thread: &Thread) -> Option<Handler> {
-    let ready = thread.link.pending.load(Ordering::Acquire) & !thread.sigmask;
+    effect(thread.process(), &thread.link, thread.sigmask)
+}
+
+/// The same for a thread that somebody else asks about. `mask` has the signals that it has blocked.
+pub fn effect(process: &Process, link: &ThreadLink, mask: u64) -> Option<Handler> {
+    let ready = link.pending.load(Ordering::SeqCst) & !mask;
+    if ready == 0 {
+        return None;
+    }
     (1..=64).filter(|s| ready & bit(*s) != 0).find_map(|s| {
-        let h = thread.process().signals.get(s);
+        let h = process.signals.get(s);
         let nothing = h.function == SIG_IGN || (h.function == SIG_DFL && ignored_by_default(s));
         (!nothing).then_some(h)
     })
@@ -365,11 +376,12 @@ pub fn report(thread: &Thread, info: &Info) -> String {
     let (mut frame, back) = match thread.abi() {
         Abi::Arm64 => (c.x[29], c.x[30]),
         Abi::X86_64 => (c.x[5], user::read(sp).unwrap_or(0)),
-        Abi::Arm32 => (0, c.x[14]),
+        // T32 code keeps its frame in R7, A32 code in R11. The lowest bit of a return address tells which one the caller is.
+        Abi::Arm32 => (if c.x[14] & 1 == 1 { c.x[7] } else { c.x[11] }, c.x[14]),
     };
     let mut all = vec![pc, back];
     while all.len() < 32 {
-        let Ok([next, lr]) = user::read::<[u64; 2]>(frame) else { break };
+        let Some([next, lr]) = frame_at(thread.abi(), frame) else { break };
         if lr == 0 || next <= frame {
             break;
         }
@@ -382,6 +394,15 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         s += &format!("    #{i:02} pc {}\n", place(thread, *at));
     }
     s
+}
+
+/// The frame of the caller and the address to return to, from the frame at this address.
+fn frame_at(abi: Abi, frame: u64) -> Option<[u64; 2]> {
+    if abi.is_wide() {
+        user::read(frame).ok()
+    } else {
+        user::read::<[u32; 2]>(frame as u32 as u64).ok().map(|both| both.map(u64::from))
+    }
 }
 
 fn register_names(abi: Abi) -> &'static [&'static str] {

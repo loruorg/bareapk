@@ -11,6 +11,7 @@ mod code;
 #[cfg(not(target_os = "unknown"))]
 #[cfg_attr(target_os = "wasi", path = "web/cold.rs")]
 mod cold;
+pub mod exit;
 #[cfg_attr(target_os = "wasi", path = "web/file.rs")]
 mod file;
 #[cfg(not(target_os = "unknown"))]

@@ -93,7 +93,7 @@ public sealed class BareApkTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(place, "image.json"), """{"version":1,"rules":1000,"api":34,"release":"14","abis":["arm64-v8a"]}""");
         await using var own = new Runtime(Options(data));
         var notes = new Notes();
-        var status = await own.SetupAsync(true, progress: notes);
+        var status = await own.SetupAsync(true, browser: false, progress: notes);
         Assert.Equal(["prepare", "finished"], notes.Kinds);
         Assert.Equal((true, 34, 0L), (status.Installed, status.Api, status.DownloadSize));
     }

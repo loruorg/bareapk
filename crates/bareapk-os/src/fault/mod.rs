@@ -132,7 +132,8 @@ pub fn install() {
 #[cfg_attr(target_os = "wasi", allow(dead_code))]
 fn dispatch(context: &mut Context<'_>, fault: &Fault) -> bool {
     let point = POINT.get();
-    let mut unwind = !point.is_null();
+    // The wish of another thread can come at any time, and what is guarded has no fault then.
+    let mut unwind = !point.is_null() && fault.kind != Kind::Interrupt;
     let first = FIRST.load(Ordering::Acquire);
     let others = HANDLERS.iter().map(|slot| slot.load(Ordering::Acquire)).take_while(|h| *h != 0);
     for h in std::iter::once(first).filter(|h| *h != 0).chain(others) {
@@ -270,6 +271,32 @@ pub fn copy_text(address: usize, most: usize) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[test]
+    fn an_interrupt_is_no_fault() {
+        use std::sync::atomic::{AtomicBool, AtomicI32};
+        install();
+        let (thread, is_over) = (AtomicI32::new(0), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let copies = s.spawn(|| {
+                install();
+                thread.store(redirect::thread(), Ordering::SeqCst);
+                let (from, mut to) = ([7u8; 4096], [0u8; 4096]);
+                let copy = |_| copy_from(from.as_ptr() as usize, &mut to);
+                let result = (0..300_000).try_for_each(copy);
+                is_over.store(true, Ordering::SeqCst);
+                result
+            });
+            while !is_over.load(Ordering::SeqCst) {
+                let thread = thread.load(Ordering::SeqCst);
+                if thread != 0 {
+                    redirect::interrupt(thread);
+                }
+            }
+            assert_eq!(copies.join().unwrap(), Ok(()));
+        });
+    }
+
     #[test]
     fn bad_addresses_are_errors() {
         install();
@@ -290,6 +317,33 @@ mod tests {
             let f = unsafe { guard(|| (0x5000 as *mut u32).write_volatile(i)) }.unwrap_err();
             assert_eq!((f.address, f.kind), (0x5000, Kind::Unmapped));
         }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    fn an_interruption_is_no_fault_of_guarded_code() {
+        use std::sync::atomic::{AtomicBool, AtomicI32};
+        install();
+        let (thread, is_over) = (AtomicI32::new(0), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let copies = s.spawn(|| {
+                thread.store(redirect::thread(), Ordering::Release);
+                let (from, mut to) = ([7u8; 4096], [0u8; 4096]);
+                let mut lost = 0;
+                while !is_over.load(Ordering::Acquire) {
+                    lost += copy_from(from.as_ptr() as usize, &mut to).is_err() as u32;
+                }
+                lost
+            });
+            while thread.load(Ordering::Acquire) == 0 {
+                std::thread::yield_now();
+            }
+            for _ in 0..20_000 {
+                redirect::interrupt(thread.load(Ordering::Acquire));
+            }
+            is_over.store(true, Ordering::Release);
+            assert_eq!(copies.join().unwrap(), 0);
+        });
     }
 
     #[test]
