@@ -402,7 +402,7 @@ impl Thread {
             Symbol::Indirect(resolver) => {
                 // On arm64 the second argument has the size of itself and both words of the processor's abilities.
                 let place = (self.abi().sp(&self.cpu) - 512) & !15;
-                let able = hwcap(self.abi());
+                let able = hwcap(self.os(), self.abi());
                 user::write(place, [24, able, 0])?;
                 self.call_from(place, resolver, |w| {
                     w.integer(able | 1 << 62);

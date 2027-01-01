@@ -204,7 +204,7 @@ impl App {
 fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
     let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
     let options = &own.session.options;
-    let image = Image::open(&options.image).map_err(fail)?;
+    let image = Image::open(&options.image).map_err(fail)?.for_phone(&own.session.device.phone());
     let config = own.session.device.state().config(image.api);
     let app = beside::read(&options.profile, package, &image, &config, own.vm.os()).map_err(fail)?;
     own.session.add_package(app);

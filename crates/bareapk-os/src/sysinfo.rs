@@ -91,7 +91,13 @@ impl Os {
         self.uname.clone()
     }
 
+    /// The cores that the guest sees.
     pub fn cpu_count(&self) -> usize {
+        self.hardware().and_then(|phone| phone.core_count()).unwrap_or_else(Self::host_cpu_count)
+    }
+
+    /// The cores of the computer.
+    pub fn host_cpu_count() -> usize {
         // Linux answers from several files, and some engines ask for every file of every processor.
         static COUNT: OnceLock<usize> = OnceLock::new();
         *COUNT.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
@@ -106,6 +112,13 @@ impl Os {
         let mut s = host::sysinfo();
         s.uptime = self.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) / crate::clock::NANOS;
         s.procs = self.tasks.list().len().min(u16::MAX as usize) as u16;
+        let phone = self.hardware();
+        s.total_ram = phone.and_then(|phone| phone.total_ram()).unwrap_or(s.total_ram);
+        s.available_ram = phone.and_then(|phone| phone.available_ram()).unwrap_or(s.available_ram);
+        s.free_ram = s.free_ram.min(s.total_ram);
+        if phone.is_some() {
+            s.free_ram = s.free_ram.min(s.available_ram);
+        }
         s.available_ram = s.available_ram.clamp(s.free_ram, s.total_ram);
         s
     }
@@ -122,14 +135,8 @@ impl Os {
 
     /// The text of `/proc/cpuinfo` if nobody has replaced that file.
     pub(crate) fn cpuinfo(&self) -> String {
-        let mut s = String::new();
-        for c in 0..self.cpu_count() {
-            s += &format!(
-                "processor\t: {c}\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics\n\
-                 CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: 0xd05\nCPU revision\t: 0\n\n"
-            );
-        }
-        s
+        let given = self.hardware().and_then(|phone| phone.features()).map(|all| all.join(" "));
+        self.arm_cpuinfo("", given.as_deref().unwrap_or("fp asimd aes pmull sha1 sha2 crc32 atomics"))
     }
 
     /// `(soft, hard)` for one of the `RLIMIT_*` numbers. `u64::MAX` is "unlimited".

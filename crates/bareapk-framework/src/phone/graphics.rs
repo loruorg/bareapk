@@ -1,8 +1,11 @@
 //! What the graphics card says about itself. OpenGL, EGL, the properties, `PackageManager` and the shell all ask [`names`].
 
+use std::sync::Arc;
+
 use bareapk_control::phone::Graphics;
 use bareapk_control::{Failure, FailureKind, Phone};
 use bareapk_gl::names::{Card, Names};
+use bareapk_vm::Vm;
 
 use super::Part;
 use crate::device::Device;
@@ -78,7 +81,7 @@ pub(crate) fn dump(device: &Device) -> String {
     format!("GLES: {vendor}, {renderer}, {version}\n{}\n", names.extensions(names.version()).join(" "))
 }
 
-fn fill(session: &Session, phone: &mut Phone) {
+fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     let (names, own) = (names(&session.device), &mut phone.graphics);
     let version = names.version();
     let texts = [
@@ -97,8 +100,8 @@ fn fill(session: &Session, phone: &mut Phone) {
     }
 }
 
-fn only_shown(session: &Session, _: &Phone) -> Vec<String> {
-    let names = names(&session.device);
+fn only_shown(_: &Arc<Vm>, phone: &Phone) -> Vec<String> {
+    let names = read(phone).unwrap_or_default();
     let in_list = |list: &'static str, all: Vec<(usize, String)>| {
         all.into_iter().map(move |(i, name)| format!("graphics.{list}[{i}]: {name}"))
     };

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bareapk_os::Os;
 use sha2::{Digest, Sha256};
 
 use super::format::Key;
@@ -42,7 +43,7 @@ pub(crate) fn of(options: &Options, natives: &Natives, target: &str) -> std::io:
     // What all apps on one computer have in common. Natives for it have a mark, so it is in the image.
     let (os, image) = (&options.os, &options.image);
     let user = os.identity();
-    for number in [user.uid as u64, user.gid as u64, os.cpu_count() as u64] {
+    for number in [user.uid as u64, user.gid as u64, Os::host_cpu_count() as u64] {
         add(&number.to_le_bytes());
     }
     add(&os.getcwd());

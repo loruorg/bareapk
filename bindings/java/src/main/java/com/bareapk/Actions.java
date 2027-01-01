@@ -509,6 +509,19 @@ public abstract class Actions {
         act("set_battery", arguments);
     }
 
+    /** Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once. */
+    public void setDevice(Map<String, Object> device) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("device", device);
+        act("set_device", arguments);
+    }
+
+    /** The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing. */
+    public void getDevice() {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        act("get_device", arguments);
+    }
+
     /** Grants a permission or takes it back. */
     public void setPermission(String permission, boolean granted) {
         Map<String, Object> arguments = new LinkedHashMap<>();
