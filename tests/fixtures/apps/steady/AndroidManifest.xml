@@ -14,6 +14,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".Endless" android:exported="true" />
+        <activity android:name=".Others" android:exported="true" />
         <activity android:name=".Late512" android:exported="true" />
         <activity android:name=".Late1024" android:exported="true" />
     </application>
