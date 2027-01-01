@@ -8,7 +8,8 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::apart::{self, Part};
-use super::stack::{Stack, to_bytes};
+use super::far;
+use super::stack::Stack;
 use crate::java;
 use crate::processes::{self, Errand};
 use crate::services::notification;
@@ -179,7 +180,7 @@ impl Services {
             return Ok(Ref::NULL);
         }
         if let Some(process) = processes::elsewhere(env, &session(env), info)? {
-            self.send(env, &process, Errand::StartService(to_bytes(env, intent)?));
+            self.send(env, &process, far::intent(env, intent, Errand::StartService)?);
             return info::name_of(env, info);
         }
         let (class, name) = self.create(env, info)?;
@@ -208,7 +209,7 @@ impl Services {
             return Ok(0);
         }
         if let Some(process) = processes::elsewhere(env, &session(env), info)? {
-            self.send(env, &process, Errand::StopService(to_bytes(env, intent)?));
+            self.send(env, &process, far::intent(env, intent, Errand::StopService)?);
             return Ok(1);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -298,6 +299,10 @@ impl Services {
         let info = self.resolve(env, intent, mime)?;
         if info.is_null() {
             return Ok(0);
+        }
+        if let Some(process) = processes::elsewhere(env, &session(env), info)? {
+            self.send(env, &process, far::bind(env, &process, intent, connection, flags)?);
+            return Ok(1);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
         let connection = Connection { object: Arc::new(env.global(connection)), flags };
@@ -416,7 +421,11 @@ impl Services {
         for class in &classes {
             self.end_if_unused(env, class)?;
         }
-        Ok(waited || !classes.is_empty())
+        // Only the end of a connection comes without the name of a class.
+        let others = if only.is_none() { far::unbind(env, connection)? } else { vec![] };
+        let has_others = !others.is_empty();
+        others.into_iter().for_each(|(process, errand)| self.send(env, &process, errand));
+        Ok(waited || has_others || !classes.is_empty())
     }
 
     /// `onUnbind` has answered, and says if it wants `onRebind`.

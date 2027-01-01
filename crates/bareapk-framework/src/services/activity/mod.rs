@@ -4,6 +4,7 @@ pub(crate) mod apart;
 mod boot;
 pub(crate) mod broadcasts;
 mod compat;
+mod far;
 pub(crate) mod loading;
 pub(crate) mod pending;
 pub(crate) mod services;
@@ -34,6 +35,7 @@ use services::services;
 use stack::Stack;
 
 pub(crate) use compat::read_disabled;
+pub(crate) use far::{take_bind, take_unbind};
 pub(crate) use loading::running;
 
 /// `ActivityThread.H.BIND_APPLICATION`.

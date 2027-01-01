@@ -18,7 +18,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::{Fd, Os};
-use state::{Receipt, State, Work};
+use state::{Hold, Item, Receipt, State, Work};
 
 /// Another process's object, as this process names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,6 +104,15 @@ pub trait Side: Send + Sync {
 #[derive(Default)]
 pub(crate) struct Hub(Mutex<State>);
 
+/// A message that no process has at this moment, for one that may not have begun yet. See [`Binder::pack`].
+pub struct Packed {
+    hub: Arc<Hub>,
+    bytes: Vec<u8>,
+    items: Vec<(usize, Item)>,
+    /// Empty when somebody has unpacked it.
+    hold: Hold,
+}
+
 /// One process among those that call each other.
 pub struct Binder {
     hub: Arc<Hub>,
@@ -149,14 +158,10 @@ impl Os {
     }
 }
 
-impl Binder {
-    pub fn pid(&self) -> i32 {
-        self.pid
-    }
-
+impl Hub {
     /// Does something with the state, and then what the state asks for.
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        let result = f(&mut self.hub.0.lock());
+        let result = f(&mut self.0.lock());
         self.follow_up();
         result
     }
@@ -164,7 +169,7 @@ impl Binder {
     /// Starts threads and closes files for the state. Both can call back, so this happens without the lock.
     fn follow_up(&self) {
         loop {
-            let mut state = self.hub.0.lock();
+            let mut state = self.0.lock();
             let (starts, closes) = (std::mem::take(&mut state.starts), std::mem::take(&mut state.closes));
             drop(state);
             if starts.is_empty() && closes.is_empty() {
@@ -176,10 +181,56 @@ impl Binder {
             }
             for binder in starts {
                 if !binder.start_thread() {
-                    self.hub.0.lock().no_thread(binder.pid);
+                    self.0.lock().no_thread(binder.pid);
                 }
             }
         }
+    }
+}
+
+impl Drop for Packed {
+    fn drop(&mut self) {
+        let hold = std::mem::take(&mut self.hold);
+        self.hub.with(|state| state.let_go(hold));
+    }
+}
+
+impl Binder {
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        self.hub.with(f)
+    }
+
+    /// Makes a message independent of this process. Its objects stay as long as it is there, and its files stay with the caller:
+    /// the message has its own.
+    pub fn pack(&self, message: &Message) -> Result<Packed, Failure> {
+        let os = self.os().ok_or(Failure::Dead)?;
+        let hold = self.with(|state| state.hold(self.pid, message))?;
+        hold.fresh.iter().for_each(|object| self.side.keep(*object));
+        let mut packed = Packed { hub: self.hub.clone(), bytes: message.bytes.clone(), items: vec![], hold };
+        let mut nodes = packed.hold.nodes.clone().into_iter();
+        for (at, object) in &message.objects {
+            let item = match object {
+                Object::File(fd) => Item::File(os.file(*fd).map_err(|_| Failure::Unknown)?),
+                // There is a hold for each of the others, in their order.
+                _ => Item::Node(nodes.next().ok_or(Failure::Unknown)?),
+            };
+            packed.items.push((*at, item));
+        }
+        Ok(packed)
+    }
+
+    /// Gives a packed message to this process. Like [`call_then`](Self::call_then), `take` gets it while its objects are sure to
+    /// be there.
+    pub fn unpack<R>(&self, mut packed: Packed, take: impl FnOnce(Message) -> R) -> Result<R, Failure> {
+        let os = self.os().ok_or(Failure::Dead)?;
+        let message = Message { bytes: std::mem::take(&mut packed.bytes), objects: vec![] };
+        let items = std::mem::take(&mut packed.items);
+        let message = self.with(|state| state.unpack(self.pid, &os, message, items))?;
+        Ok(take(message))
     }
 
     /// Keeps the objects of a message while `send` takes it to another process.
@@ -202,17 +253,30 @@ impl Binder {
     /// Calls an object of another process, and waits for the answer unless `flags` has [`ONE_WAY`]. The files in `data` stay
     /// with the caller, and those in the answer belong to it.
     pub fn call(&self, target: Handle, code: u32, flags: u32, data: &Message) -> Result<Message, Failure> {
+        self.call_then(target, code, flags, data, |answer| answer)
+    }
+
+    /// The same for a process that looks for its own objects in the answer: nobody takes them away before `take` is done. A
+    /// call without an answer gives it an empty one.
+    pub fn call_then<R>(
+        &self,
+        target: Handle,
+        code: u32,
+        flags: u32,
+        data: &Message,
+        take: impl FnOnce(Message) -> R,
+    ) -> Result<R, Failure> {
         let parent = WORKS_ON.with_borrow(|all| all.last().copied());
         let sent = self.with_held(data, |state| state.send(self, target, code, flags, data, parent))??;
-        let Some(id) = sent else { return Ok(Message::default()) };
+        let Some(id) = sent else { return Ok(take(Message::default())) };
         let mut state = self.hub.0.lock();
         loop {
             match state.next_for(id) {
-                ControlFlow::Break(answer) => {
+                ControlFlow::Break((answer, hold)) => {
                     drop(state);
-                    // The object can have waited for the end of the call.
-                    self.follow_up();
-                    return answer;
+                    let result = answer.map(take);
+                    self.with(|state| state.let_go(hold));
+                    return result;
                 }
                 ControlFlow::Continue(Ok(work)) => MutexGuard::unlocked(&mut state, || self.work(work)),
                 ControlFlow::Continue(Err(bell)) => bell.wait(&mut state),

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
+use bareapk_os::binder::{self, Message};
 use bareapk_os::{Fd, Os};
 use bareapk_vm::{Elements, Env, Global, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
@@ -141,9 +142,99 @@ impl State {
 }
 
 impl Parcel {
-    fn new(env: &Env) -> Self {
+    pub fn new(env: &Env) -> Self {
         ALLOCATED.fetch_add(1, Relaxed);
         Self { os: env.vm().os().clone(), state: Mutex::default() }
+    }
+
+    /// The content for another process. `name` says what a binder is there. The descriptors still belong to the parcel.
+    pub fn to_message(
+        &self,
+        env: &Env,
+        mut name: impl FnMut(Ref) -> Result<binder::Object, Thrown>,
+    ) -> Result<Message, Thrown> {
+        enum Found {
+            Binder(Arc<Global>),
+            Fd(Fd),
+        }
+        // No lock may be held while the collector could run.
+        let (bytes, found) = {
+            let state = self.state.lock();
+            let found = state.objects.iter().map(|(at, object)| {
+                let object = match object {
+                    Object::Binder(binder) => Found::Binder(binder.clone()),
+                    Object::Fd(fd) => Found::Fd(*fd),
+                };
+                (*at, object)
+            });
+            (state.data.clone(), found.collect::<Vec<_>>())
+        };
+        let mut objects = Vec::with_capacity(found.len());
+        for (at, object) in found {
+            let object = match object {
+                Found::Binder(binder) => name(binder.get(env))?,
+                Found::Fd(fd) => binder::Object::File(fd),
+            };
+            objects.push((at, object));
+        }
+        Ok(Message { bytes, objects })
+    }
+
+    /// The same for the last use of the parcel: the descriptors belong to the message then.
+    pub fn take_message(
+        &self,
+        env: &Env,
+        name: impl FnMut(Ref) -> Result<binder::Object, Thrown>,
+    ) -> Result<Message, Thrown> {
+        let message = self.to_message(env, name)?;
+        let objects = std::mem::take(&mut self.state.lock().objects);
+        drop(objects);
+        Ok(message)
+    }
+
+    /// What another process has sent, to read from its start. `object` gives the binder for a name, and nothing for one that is
+    /// gone. The parcel has the descriptors.
+    pub fn from_message(
+        env: &Env,
+        message: Message,
+        object: impl Fn(binder::Object) -> Result<Option<Arc<Global>>, Thrown>,
+    ) -> Result<Self, Thrown> {
+        let parcel = Self::new(env);
+        // The descriptors first, so that the parcel closes them also when a binder fails.
+        let (files, binders): (Vec<_>, Vec<_>) =
+            message.objects.into_iter().partition(|(_, object)| matches!(object, binder::Object::File(_)));
+        {
+            let mut state = parcel.state.lock();
+            state.data = message.bytes;
+            state.objects.extend(files.into_iter().filter_map(|(at, file)| match file {
+                binder::Object::File(fd) => Some((at, Object::Fd(fd))),
+                _ => None,
+            }));
+        }
+        for (at, name) in binders {
+            if let Some(binder) = object(name)? {
+                parcel.state.lock().objects.insert(at, Object::Binder(binder));
+            }
+        }
+        Ok(parcel)
+    }
+
+    /// Takes over the content of another one, in the place of its own.
+    pub fn replace(&self, by: Self) {
+        let new = std::mem::take(&mut *by.state.lock());
+        let mut state = self.state.lock();
+        state.drop_objects(&self.os, 0);
+        let allow_fds = state.allow_fds;
+        *state = State { allow_fds, ..new };
+    }
+
+    /// How many bytes it has.
+    pub fn len(&self) -> usize {
+        self.state.lock().data.len()
+    }
+
+    pub fn read_text(&self) -> Option<String> {
+        self.state.lock().take_text16().map(|units| String::from_utf16_lossy(&units))
     }
 
     pub fn write_i32(&self, value: i32) {

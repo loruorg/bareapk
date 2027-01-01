@@ -281,6 +281,79 @@ fn an_answer_stays_with_its_process_until_it_is_carried() {
 }
 
 #[test]
+fn an_object_on_its_way_home_stays() {
+    // The second process sends the object back and forgets it, before the first one has read the message.
+    static KEPT: OnceLock<Arc<Objects>> = OnceLock::new();
+    static SEEN: Mutex<Vec<(u32, bool)>> = Mutex::new(vec![]);
+    let (go, goes) = mpsc::channel::<()>();
+    let goes = Mutex::new(goes);
+    let first = vec![
+        (1, function(|_, _| Ok(with(&[Object::Own(2), Object::Own(3)])))),
+        (
+            3,
+            function(move |_, call| {
+                let _ = goes.lock().recv();
+                let is_gone = KEPT.get().unwrap().kept.lock().contains(&("release", 2));
+                assert!(call.code == 0 || call.data.objects[0].1 == Object::Own(2));
+                SEEN.lock().push((call.code, is_gone));
+                Ok(Message::default())
+            }),
+        ),
+    ];
+    let (_app, first, second) = pair(first, vec![]);
+    assert!(KEPT.set(first.objects.clone()).is_ok());
+    let all = second.binder.call(MANAGER, 0, 0, &Message::default()).unwrap();
+    let (two, three) = (handle(&all, 0), handle(&all, 1));
+    // The first call keeps the object busy, so the second one waits.
+    second.binder.call(three, 0, ONE_WAY, &Message::default()).unwrap();
+    second.binder.call(three, 1, ONE_WAY, &with(&[Object::Handle(two)])).unwrap();
+    second.binder.release(two);
+    for _ in 0..2 {
+        go.send(()).unwrap();
+    }
+    first.hears(("release", 2));
+    assert_eq!(*SEEN.lock(), [(0, false), (1, false)]);
+}
+
+#[test]
+fn a_packed_message_waits_for_its_process() {
+    let echo = || (2, function(|_, call| Ok(bytes(&call.code.to_le_bytes()))));
+    let (_app, first, second) = pair(vec![echo()], vec![]);
+    let (read, write) = first.os.pipe2(O_CLOEXEC).unwrap();
+    let message = with(&[Object::Own(2), Object::File(write), Object::Own(2)]);
+    let all: Vec<_> = (0..3).map(|_| first.binder.pack(&message).unwrap()).collect();
+    first.os.close(write).unwrap();
+    assert_eq!(first.binder.pack(&message).err(), Some(Failure::Unknown));
+    let [one, two, three] = <[_; 3]>::try_from(all).unwrap_or_else(|_| panic!("not three"));
+    // A process that has started since then.
+    let third = beside(&first, vec![]);
+    let got = third.binder.unpack(one, |message| message).unwrap();
+    let [(0, Object::Handle(theirs)), (8, Object::File(file)), (16, Object::Handle(again))] = got.objects[..]
+    else {
+        panic!("{:?}", got.objects)
+    };
+    assert_eq!(theirs, again);
+    assert_eq!(third.binder.call(theirs, 9, 0, &Message::default()).unwrap().bytes, 9u32.to_le_bytes());
+    assert_eq!(third.os.write(file, b"rose"), Ok(4));
+    // The process from which it came has its own objects again.
+    let home = first.binder.unpack(two, |message| message).unwrap();
+    let [(_, Object::Own(2)), (_, Object::File(own)), _] = home.objects[..] else { panic!("{home:?}") };
+    first.os.close(own).unwrap();
+    third.os.close(file).unwrap();
+    // One that nobody wants has a file, too.
+    let mut text = [0; 8];
+    assert_eq!(first.os.read(read, &mut text), Ok(4));
+    drop(three);
+    assert_eq!(first.os.read(read, &mut text), Ok(0));
+    for handle in [theirs, again] {
+        assert!(!first.objects.kept.lock().contains(&("release", 2)));
+        third.binder.release(handle);
+    }
+    first.hears(("release", 2));
+    let _ = second;
+}
+
+#[test]
 fn the_thread_that_waits_is_called_back() {
     static SEEN: Mutex<Vec<(i32, ThreadId)>> = Mutex::new(vec![]);
     // Each one calls the other with a number that is one less.
