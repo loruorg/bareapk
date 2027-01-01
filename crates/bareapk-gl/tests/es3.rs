@@ -541,6 +541,42 @@ fn a_draw_reads_its_own_target() {
 }
 
 #[test]
+fn a_vertex_shader_reads_a_storage_block() {
+    everywhere(31, |app| {
+        let mut most = [0i32];
+        gl!(app, glGetIntegerv(0x90d6, &mut most));
+        assert!(most[0] >= 4, "{}: {most:?}", app.name);
+        let vertex = "#version 310 es\nstruct Corner { vec2 at; uint color; };\n\
+            layout(std430, binding = 3) readonly buffer Corners { float scale; Corner list[]; };\n\
+            flat out highp uint color; void main() { Corner c = list[gl_VertexID];\n\
+            color = c.color; gl_Position = vec4(c.at * scale, 0, 1); }";
+        let fragment = "#version 310 es\nprecision highp float; flat in highp uint color; out vec4 result;\n\
+            layout(std430, binding = 5) readonly buffer Colors { vec4 colors[]; };\n\
+            void main() { result = colors[color]; }";
+        app.program(vertex, fragment);
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        // The list begins after 8 bytes, and a corner has 16 with the space behind its number.
+        let corner = |x: f32, y: f32, color: u32| [x.to_bits(), y.to_bits(), color, 0];
+        let mut corners = vec![0.5f32.to_bits(), 0];
+        for (x, y) in [(-2.0, -2.0), (0.0, -2.0), (-2.0, 2.0), (0.0, 2.0)] {
+            corners.extend(corner(x, y, 1));
+        }
+        let buffers = [app.object("glGenBuffers"), app.object("glGenBuffers")];
+        gl!(app, glBindBuffer(SHADER_STORAGE_BUFFER, buffers[0]));
+        gl!(app, glBufferData(SHADER_STORAGE_BUFFER, corners.len() * 4, &corners[..], STATIC_DRAW));
+        gl!(app, glBindBuffer(SHADER_STORAGE_BUFFER, buffers[1]));
+        let colors = [1.0f32, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        gl!(app, glBufferData(SHADER_STORAGE_BUFFER, 32, &colors[..], STATIC_DRAW));
+        gl!(app, glBindBufferBase(SHADER_STORAGE_BUFFER, 3, buffers[0]));
+        gl!(app, glBindBufferBase(SHADER_STORAGE_BUFFER, 5, buffers[1]));
+        draw(app);
+        app.check();
+        app.expect(16, 24, GREEN);
+        app.expect(48, 24, BLACK);
+    });
+}
+
+#[test]
 fn points_know_their_numbers() {
     everywhere(30, |app| {
         let vertex = "in vec2 at; flat out int number; void main() { number = gl_VertexID; gl_PointSize = 8.0;\n\

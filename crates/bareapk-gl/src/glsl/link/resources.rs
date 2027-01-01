@@ -103,9 +103,12 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             }
         }
     }
-    let (count, most) = (linked.blocks.len(), limits::COMBINED_UNIFORM_BLOCKS);
-    if count > most {
-        return Err(format!("the program has {count} uniform blocks, and {most} are possible"));
+    let all = [
+        ("uniform", linked.blocks.len(), limits::COMBINED_UNIFORM_BLOCKS),
+        ("storage", linked.storage.len(), limits::COMBINED_STORAGE_BLOCKS),
+    ];
+    if let Some((kind, count, most)) = all.into_iter().find(|(_, count, most)| count > most) {
+        return Err(format!("the program has {count} {kind} blocks, and {most} are possible"));
     }
     for i in 0..linked.images.len() {
         let slot = &mut linked.images[i];
