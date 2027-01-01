@@ -1,17 +1,17 @@
-//! Programs of Java that a shell starts with `app_process`, each in a process that is a child of the first one.
+//! Programs of Java that a shell starts with `app_process`, each in a process that is a child of the one with the shell.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use bareapk_os::Child;
+use bareapk_os::{Child, Os};
 use bareapk_shell::JavaProgram;
 
 use super::{Kind, NO_MAIN, Process, Processes, can_split, user_for};
 use crate::session::Session;
 
 impl Processes {
-    /// Starts a program of Java as a child of the first process, and gives its number. The caller waits for its end.
-    pub fn run(&self, program: JavaProgram) -> Result<i32, String> {
+    /// Starts a program of Java as a child of a process, which has its files, and gives its number. The caller waits for its end.
+    pub fn run(&self, parent: &Os, program: JavaProgram) -> Result<i32, String> {
         const GONE: &str = "the device has ended";
         let first = self.first.get().filter(|_| !self.is_over.load(Ordering::Relaxed)).ok_or(GONE)?;
         let session = first.session.upgrade().ok_or(GONE)?;
@@ -29,7 +29,7 @@ impl Processes {
         let (name, owner) = (program.process.clone(), session.app.clone());
         let new = Arc::new(self.new_process(name, owner, Kind::Program(Box::new(program)), None));
         self.others.lock().push(new.clone());
-        new.start(&session).inspect_err(|_| self.forget(&new))?;
+        new.start(&session, parent).inspect_err(|_| self.forget(&new))?;
         new.pid.get().copied().ok_or_else(|| NO_MAIN.to_owned())
     }
 }

@@ -22,7 +22,7 @@ use std::time::Duration;
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Actor, ChildEnd, SignalSink};
+use bareapk_os::{Actor, ChildEnd, Os, SignalSink};
 use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
@@ -304,7 +304,7 @@ impl Processes {
         let number = new.number;
         others.push(new.clone());
         let work = move || {
-            if let Err(why) = new.start(&session) {
+            if let Err(why) = new.start(&session, &session.os) {
                 new.end.lock().take();
                 session.processes.forget(&new);
                 session
@@ -647,11 +647,11 @@ fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
 }
 
 impl Process {
-    fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
+    fn start(self: &Arc<Self>, first: &Arc<Session>, parent: &Os) -> Result<(), String> {
         if self.has_package() {
             first.processes.wait_for_files(self.owner.package());
         }
-        let (os, end) = first.os.child(self.child(first)).map_err(|e| e.message().to_owned())?;
+        let (os, end) = parent.child(self.child(first)).map_err(|e| e.message().to_owned())?;
         if self.program().is_none() {
             // Not those of the first process, which the app can have turned into files of its own.
             os.use_null_streams().map_err(|e| e.message().to_owned())?;
