@@ -142,7 +142,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         assert!(clock.time().unwrap() < Duration::from_millis(20), "{:?}", clock.time());
         go.send(()).unwrap();
-        drop(told.recv().unwrap());
+        assert!(told.recv().is_ok());
         assert!(clock.time().unwrap() >= Duration::from_millis(30), "{:?}", clock.time());
         go.send(()).unwrap();
         thread.join().unwrap();
