@@ -31,6 +31,7 @@ impl Core {
             Some("beforeunload") => DialogKind::BeforeUnload,
             _ => DialogKind::Alert,
         };
+        self.state.lock().has_dialog = true;
         let reply = Box::new(move |answer: Option<String>| {
             let params = json!({ "accept": answer.is_some(), "promptText": answer.unwrap_or_default() });
             place.send("Page.handleJavaScriptDialog", params);

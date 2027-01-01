@@ -35,6 +35,8 @@ pub struct Book {
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
     has_refused: AtomicBool,
+    /// Dialogs stay open.
+    pub ignores_dialogs: AtomicBool,
 }
 
 impl Book {
@@ -107,7 +109,9 @@ impl Client for Book {
         match question {
             Question::Dialog { kind, url, text, default, reply } => {
                 self.write(format!("dialog {kind:?} {text} {default} {url}"));
-                reply(Some("typed".into()));
+                if !self.ignores_dialogs.load(Relaxed) {
+                    reply(Some("typed".into()));
+                }
             }
             Question::Login { host, realm, is_first, reply } => {
                 self.write(format!("login {host} {realm} {is_first}"));
