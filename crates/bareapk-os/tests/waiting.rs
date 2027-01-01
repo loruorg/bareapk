@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -264,6 +265,28 @@ fn futex_mutex_under_load() {
         }
     });
     assert_eq!(sum, 80_000);
+}
+
+#[test]
+fn a_long_wait_is_a_rest() {
+    let s = session();
+    let rests = Arc::new(AtomicU32::new(0));
+    let word = AtomicU32::new(0);
+    let at = word.as_ptr() as usize;
+    let wait = |time: Duration| {
+        s.os.task().note_work();
+        // SAFETY: the word lives until the end of the test.
+        assert_eq!(unsafe { s.futex_wait(at, 0, deadline_after(time), u32::MAX) }, Err(Errno::ETIMEDOUT));
+        rests.load(Ordering::SeqCst)
+    };
+    let heard = rests.clone();
+    s.os.task().set_spare(Some(Box::new(move || {
+        heard.fetch_add(1, Ordering::SeqCst);
+    })));
+    assert_eq!(wait(20 * MS), 0);
+    // Only once, however long it is.
+    assert_eq!(wait(4200 * MS), 1);
+    s.os.task().set_spare(None);
 }
 
 /// Two processes have the same memory at different addresses.

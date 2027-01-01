@@ -73,6 +73,7 @@ fn ok(r: Result<impl Into<Answer>>) -> Result<Answer> {
 /// Runs the call that a thread asks for. Returns when the thread or the process ends.
 pub fn enter(t: &mut Thread) -> Option<Exit> {
     t.process().system_calls.fetch_add(1, Ordering::Relaxed);
+    t.link.task.note_work();
     let x = &t.cpu.x;
     let asked = x[x86::RAX];
     let first: Args = [x[0], x[1], x[2], x[3], x[4], x[5]];
