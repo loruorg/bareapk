@@ -1,5 +1,5 @@
 //! The right of a thread to run before others. The host hears only of threads that make sound, because everybody hears when one
-//! of them is late, and of a thread that has stopped all others for a moment. All others share the processors as the host sees fit.
+//! of them is late. All others share the processors as the host sees fit.
 
 use std::cell::RefCell;
 
@@ -36,8 +36,8 @@ pub struct Hurry {
     _stays: std::marker::PhantomData<*const ()>,
 }
 
-/// Takes the right for a short work that all threads of an app wait for. Whoever has it gives it back at once after that work,
-/// so no other program is late. None when the thread has it already, or when it would take long to get it.
+/// Takes the right for a short work that a thread with sound waits for. None when the thread has it already, or when it would
+/// take long to get it.
 pub fn hurry() -> Option<Hurry> {
     let has_it = RIGHT.try_with(|right| right.borrow().is_some()).unwrap_or(true);
     let right = if has_it { None } else { host::Right::take_at_once() };

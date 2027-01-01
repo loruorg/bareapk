@@ -66,6 +66,12 @@ impl Os {
         self.is_heard.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// For a work that all threads wait for: when somebody hears the app, it runs before others of the computer.
+    pub fn hurry(&self) -> Option<crate::priority::Hurry> {
+        let is_heard = self.is_heard.load(std::sync::atomic::Ordering::Relaxed);
+        is_heard.then(crate::priority::hurry).flatten()
+    }
+
     /// Notes the nice value of a thread. The host hears of it when a thread says of itself that it makes sound, in a session that
     /// somebody hears.
     pub fn setpriority(&self, tid: i32, nice: i32) -> Result<()> {

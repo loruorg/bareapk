@@ -222,9 +222,8 @@ impl Vm {
             return None;
         }
         let (start, busy) = (Instant::now(), self.thread_time());
-        // The picture, each touch and the sound wait for this, also in an app that nobody hears. Without the right, other programs
-        // can put this thread aside in the middle of it, and the app stands still until they had their turns.
-        let hurry = bareapk_os::priority::hurry();
+        // The thread that makes the sound waits too.
+        let hurry = self.os().hurry();
         let stopped = self.stop_world(Some(env), world);
         env.set_saved_sp(sp);
         let result = work(&stopped.others);
