@@ -699,6 +699,12 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         let hashes: Vec<String> = hashes.collect();
         out.push(format!("--ignore-certificate-errors-spki-list={}", hashes.join(",")));
     }
+    if options.is_without_card {
+        out.push("--disable-gpu".into());
+    } else if cfg!(target_os = "linux") && has_card() {
+        // Without a window, the browser takes the processor on Linux when nobody names another way. A card is many times faster.
+        out.push("--use-angle=gl-egl".into());
+    }
     // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
     #[cfg(target_os = "linux")]
     {
@@ -708,6 +714,13 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether this user can draw with a graphics card of a Linux computer.
+fn has_card() -> bool {
+    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten();
+    let mut devices = devices.filter(|d| d.file_name().to_string_lossy().starts_with("renderD"));
+    devices.any(|d| std::fs::File::options().read(true).write(true).open(d.path()).is_ok())
 }
 
 /// A search path whose first programs do nothing. With these names, the browser would start others for a link, and that is

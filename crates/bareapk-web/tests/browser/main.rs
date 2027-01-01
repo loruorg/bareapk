@@ -22,6 +22,28 @@ fn pages_have_the_time_of_the_device() {
     assert_eq!(s.evaluate("new Date(Date.UTC(2026, 0, 1)).getHours()"), "14");
 }
 
+/// Without a switch, a browser on Linux draws WebGL with the processor, also beside a fast card.
+#[cfg(target_os = "linux")]
+#[test]
+fn webgl_uses_the_card_of_the_computer() {
+    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut cards = devices.filter(|path| path.to_string_lossy().contains("renderD"));
+    if !cards.any(|card| std::fs::File::options().read(true).write(true).open(card).is_ok()) {
+        eprintln!("skipped: this computer has no graphics card");
+        return;
+    }
+    for is_without_card in [false, true] {
+        let wish = |o: &mut bareapk_web::browser::Options| o.is_without_card = is_without_card;
+        let Some(mut s) = book::open_with(wish, |_| {}) else { return };
+        s.show("<canvas>");
+        let name = s.evaluate(
+            "(gl => gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL))\
+             (document.querySelector('canvas').getContext('webgl'))",
+        );
+        assert_eq!(name.contains("SwiftShader"), is_without_card, "{name}");
+    }
+}
+
 #[test]
 fn sound_waits_for_a_touch_where_the_app_wants_it() {
     for needs_gesture in [true, false] {
