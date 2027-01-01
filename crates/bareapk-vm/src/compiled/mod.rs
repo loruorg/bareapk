@@ -42,6 +42,7 @@ pub use memory::CodeMemory;
 
 use crate::class::{Class, Kind, Method};
 use crate::mem::space::{CODE_RUN, CODE_START, LEAVE};
+use crate::mem::sys;
 use crate::{Env, Vm};
 
 /// Without a compiler, the interpreter looks after so many calls and rounds of loops if there is one.
@@ -177,6 +178,8 @@ pub struct Unit {
     probes_count: AtomicU32,
     /// The word in which the code counts, or zero. See [`feedback`].
     counter: AtomicU32,
+    /// [`MachineCode::has_loop`] as a number.
+    has_loop: AtomicU32,
     /// In the file of an app, the numbers of the app's classes that the code names, see [`kept`].
     names: AtomicU32,
     names_count: AtomicU32,
@@ -198,6 +201,8 @@ pub struct MachineCode<'a> {
     pub probes: &'a [Probe],
     /// Where the code counts, or zero.
     pub counter: u32,
+    /// The code has a loop, so it can stay on the stack for as long as the app runs.
+    pub has_loop: bool,
     /// [`Vm::code_epoch`] from before the direct calls were chosen.
     pub epoch: u32,
 }
@@ -290,6 +295,7 @@ impl Vm {
             probes: zero(),
             probes_count: zero(),
             counter: zero(),
+            has_loop: zero(),
             names: zero(),
             names_count: zero(),
             before,
@@ -339,6 +345,7 @@ impl Vm {
             (&unit.probes, entry + probes),
             (&unit.probes_count, code.probes.len() as u32),
             (&unit.counter, code.counter),
+            (&unit.has_loop, code.has_loop.into()),
             (&unit.entry, entry),
         ] {
             field.store(value, Relaxed);
@@ -366,6 +373,7 @@ impl Vm {
             // The method uses it when the debugger is gone.
             return;
         }
+        method.has_loop.store(unit.has_loop.load(Relaxed) != 0, Relaxed);
         method.compiled.store(unit.entry.load(Relaxed), Release);
         method.kind.store(Kind::Compiled as u8, Release);
     }
@@ -415,6 +423,11 @@ impl Env {
     /// Machine code of a method, called with the arguments in memory.
     #[inline(always)]
     pub(crate) fn run_compiled(&self, m: &'static Method, words: *const u32) -> u64 {
+        // The code has places on the stack that it does not write on each path. Earlier code has left references there, and the
+        // collector would keep what they point to. That only matters for a call that stays.
+        if m.has_loop.load(Relaxed) {
+            sys::clear_for_code();
+        }
         // SAFETY: the kind of the method says that it has machine code. The words are the arguments that it takes.
         unsafe { bridge::call(self, m, words, self.at(m.compiled.load(Acquire))) }
     }
@@ -427,6 +440,8 @@ impl Env {
         unsafe {
             self.frame.set((*frame).prev);
             let entry = self.at(code.entry.load(Relaxed));
+            // As in `run_compiled`.
+            sys::clear_dead_stack();
             bridge::enter_loop(self, crate::interp::frame::Frame::regs(frame), entry)
         }
     }

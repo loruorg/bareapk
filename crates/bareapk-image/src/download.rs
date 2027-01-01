@@ -1,5 +1,7 @@
 //! Downloads a file. A download that stopped goes on where it was, also in the next run of the program.
 
+mod part;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +17,8 @@ use crate::package::PackageFile;
 use crate::progress::report;
 use crate::write::hex;
 use crate::{Error, Event, Progress, Result};
+
+pub use part::Part;
 
 const ATTEMPTS: u32 = 6;
 /// A connection that sends nothing for this time is dead, for example after a change of the Wi-Fi.
@@ -236,13 +240,13 @@ impl Begun<'_> {
         let parts = receive(http, remote, self.have, self.tag.clone());
         while self.have < remote.size {
             match parts.recv_timeout(TICK) {
-                Ok(Ok(Part::Begin { from, tag })) => {
+                Ok(Ok(Piece::Begin { from, tag })) => {
                     if from != self.have {
                         self.restart(remote)?;
                     }
                     self.tag = tag;
                 }
-                Ok(Ok(Part::Data(data))) => {
+                Ok(Ok(Piece::Data(data))) => {
                     let left = usize::try_from(remote.size - self.have).unwrap_or(usize::MAX);
                     let data = &data[..data.len().min(left)];
                     self.file.write_all(data).map_err(Error::io("write", self.path))?;
@@ -278,7 +282,7 @@ fn wait(time: Duration, progress: Progress) -> Result<()> {
 }
 
 /// What a connection gives.
-enum Part {
+enum Piece {
     /// The data begins at this byte.
     Begin {
         from: u64,
@@ -289,7 +293,7 @@ enum Part {
 
 /// Reads the package from a byte on. It has its own thread, because a read from a silent network cannot be cancelled. After a
 /// cancel the thread ends by itself.
-fn receive(http: &Http, remote: &Remote, from: u64, tag: Option<String>) -> Receiver<Result<Part>> {
+fn receive(http: &Http, remote: &Remote, from: u64, tag: Option<String>) -> Receiver<Result<Piece>> {
     let (sender, receiver) = mpsc::sync_channel(4);
     let (agent, url, size) = (http.agent.clone(), remote.url.clone(), remote.size);
     std::thread::spawn(move || {
@@ -307,7 +311,7 @@ fn read(
     from: u64,
     tag: Option<&str>,
     size: u64,
-    sender: &SyncSender<Result<Part>>,
+    sender: &SyncSender<Result<Piece>>,
 ) -> Result<()> {
     let mut request = agent.get(url);
     if from > 0 {
@@ -335,7 +339,7 @@ fn read(
         let detail = format!("{url} has {} bytes, and {size} are right", length.unwrap_or_default());
         return Err(Error::malformed("download", detail));
     }
-    let begin = Part::Begin { from: if is_rest { from } else { 0 }, tag: new_tag };
+    let begin = Piece::Begin { from: if is_rest { from } else { 0 }, tag: new_tag };
     if sender.send(Ok(begin)).is_err() {
         return Ok(());
     }
@@ -346,7 +350,7 @@ fn read(
             std::io::ErrorKind::TimedOut => network(url, &"the network sends nothing"),
             _ => network(url, &error),
         })?;
-        if read == 0 || sender.send(Ok(Part::Data(buffer[..read].to_vec()))).is_err() {
+        if read == 0 || sender.send(Ok(Piece::Data(buffer[..read].to_vec()))).is_err() {
             return Ok(());
         }
     }

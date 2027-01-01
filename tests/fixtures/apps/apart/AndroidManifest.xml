@@ -14,5 +14,6 @@
             </intent-filter>
         </activity>
         <service android:name=".Far" android:process=":far" />
+        <service android:name=".Beside" android:process=":beside" />
     </application>
 </manifest>

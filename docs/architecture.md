@@ -52,8 +52,9 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES: the state, GLSL, a back end for graphics cards and one for processors, scenes for windows | |
+| `bareapk-vulkan` | Vulkan for machine code: calls the Vulkan of the computer, with surfaces and swapchains of its own | |
 | `bareapk-web` | web pages for `WebView`: a small engine for pages without scripts, and a browser of the host for all others | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `vulkan`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 | `bareapk-wasm` | the program for a web page: a session whose controller is the page | `framework`, `vm`, `os`, `control`, `mem` |
@@ -103,7 +104,9 @@ older folders do not have. A start with a smaller number, or without a file or f
   and a bitmap of object starts tells whether a word is an object. So Rust natives keep a `Ref` in a local variable
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
-  object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
+  object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower. Places that a
+  method never writes can also have references from earlier calls. So the stack is cleared before the runtime or the
+  interpreter calls compiled code with a loop (`clear_for_code`), and after each stop for a collection.
 - The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
@@ -440,6 +443,9 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
   a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
   tests.
+- A card can go away with all pictures: its driver starts again, it has no memory left, or somebody pulls it out. `auto` opens
+  the next card at once, and after four such losses the processor draws until the app ends. The app hears of it as on a
+  phone: `eglSwapBuffers` and `eglMakeCurrent` answer `EGL_CONTEXT_LOST` for the contexts from before, and it makes new ones.
 - On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
   draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
   (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
@@ -481,6 +487,25 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
+
+`libvulkan.so` is the Vulkan of the computer, by `bareapk-vulkan`, for 64-bit apps:
+
+- An app with 64-bit code has the same structures as the computer. So a call goes on with its arguments as they are, and the
+  handles are those of the computer. The library of the computer opens at the first call.
+- `functions.rs` names the functions that need more. Lists of extensions lack what shows pictures in the way of other systems
+  or calls functions of the app. No function of the app for memory (`pAllocator`) reaches the computer. A queue has a lock,
+  because the pictures of a swapchain use it too.
+- The pictures of a swapchain are plain ones of the card. `vkQueuePresentKHR` starts a copy into memory that the processor
+  sees, and a thread gives it to the window when the card has finished. So size, screenshots and layers work as for all
+  other pictures.
+- Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries have
+  no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card.
+- Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
+  the app sends the commands that copy them.
+- A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for
+  tests. Without a card, and for 32-bit apps, engines read that there is none and go on with OpenGL ES.
+- macOS has no Vulkan of its own. `bareapk setup` gets the official MoltenVK of Khronos, with a fixed version and checksum
+  (`crates/bareapk/src/vulkan.rs`), and only an app that opens Vulkan loads it.
 
 A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare each one with the interpreter.
 

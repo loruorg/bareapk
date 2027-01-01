@@ -692,6 +692,7 @@ impl Running {
         crate::gl::end(vm, FAREWELL);
         let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
         os.end();
+        remote::end(vm);
         // The runtime goes with the last of its threads.
         drop(self);
         let start = Instant::now();
@@ -712,7 +713,7 @@ impl Running {
 fn can_split(session: &Session) -> bool {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
-    cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
+    cfg!(not(target_os = "wasi")) && !is_small
 }
 
 /// `ServiceInfo.FLAG_ISOLATED_PROCESS`.

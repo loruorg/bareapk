@@ -255,8 +255,10 @@ pub struct Method {
     pub(crate) unit: AtomicU32,
     /// A subclass has another method in its place.
     pub(crate) is_overridden: AtomicBool,
+    /// Of the machine code. Set before the kind says that there is some.
+    pub(crate) has_loop: AtomicBool,
     /// Without a name for these bytes they would have old contents of the stack, also in the start image.
-    pub(crate) zeros: [u8; 3],
+    pub(crate) zeros: [u8; 2],
 }
 
 /// The table of counters has one for this many bytes of class data.
