@@ -309,6 +309,8 @@ impl AppBuilder {
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());
+        let data = std::path::absolute(&self.runtime.data).unwrap_or_else(|_| self.runtime.data.clone());
+        options.links = Some(crate::links::folder(&data));
         options.browser = options.browser.or_else(|| self.runtime.spare_browser());
         options.locale = options.locale.or_else(host::locale);
         options.time_zone = options.time_zone.or_else(host::time_zone);
@@ -351,4 +353,19 @@ impl AppBuilder {
 fn absolute(path: &Path) -> Result<PathBuf> {
     let found = path.is_file().then(|| std::path::absolute(path).ok()).flatten();
     found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("there is no file `{}`", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_can_start_before_there_is_a_data_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let (apk, data) = (folder.path().join("a.apk"), folder.path().join("new"));
+        std::fs::write(&apk, "").unwrap();
+        let runtime = Runtime::in_folder(&data).unwrap().with_image(folder.path());
+        let options = runtime.app(&apk).options().unwrap();
+        assert_eq!(options.links, Some(data.join("links")));
+    }
 }
