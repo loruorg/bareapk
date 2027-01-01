@@ -114,49 +114,70 @@ fn archive(entries: &[(&str, u32, &str)]) -> Vec<u8> {
     out
 }
 
-#[cfg(unix)]
+/// What an archive of this test starts with.
+fn ready(folder: &Path, entries: &[(&str, u32, &str)]) -> (Runtime, PathBuf) {
+    let file = folder.join("a.zip");
+    fs::write(&file, archive(entries)).unwrap();
+    (runtime(folder), file)
+}
+
+fn count(runtime: &Runtime) -> usize {
+    fs::read_dir(runtime.browsers_folder()).unwrap().count()
+}
+
+const SCRIPT: &str = "#!/bin/sh\necho Chrome 1\n";
+
 #[test]
-fn an_archive_keeps_its_links_and_rights() {
-    use std::os::unix::fs::PermissionsExt;
+fn an_archive_is_whole_or_not_there() {
     let folder = tempfile::tempdir().unwrap();
-    let runtime = runtime(folder.path());
-    let file = folder.path().join("a.zip");
-    let script = "#!/bin/sh\necho Chrome 1\n";
     let good = [
         ("chrome-test/", 0o40755, ""),
-        ("chrome-test/a", 0o120755, "b"),
-        ("chrome-test/b/chrome", 0o100755, script),
-        ("chrome-test/b/text", 0o100644, "text"),
+        ("chrome-test/a/chrome", 0o100755, SCRIPT),
+        ("chrome-test/a/text", 0o100644, "text"),
     ];
-    fs::write(&file, archive(&good)).unwrap();
+    let (runtime, file) = ready(folder.path(), &good);
     let mut parts = Vec::new();
     let mut keep = |event| {
         parts.push(event);
         true
     };
     runtime.keep_browser(&file, &TEST, &mut keep).unwrap();
-    let place = runtime.browsers_folder().join(format!("chrome-{VERSION}/chrome-test"));
-    assert_eq!(fs::read_to_string(place.join("a/chrome")).unwrap(), script);
-    let mode = |name: &str| fs::metadata(place.join(name)).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode("b/chrome"), mode("b/text")), (0o755, 0o644));
-    assert!(fs::symlink_metadata(place.join("a")).unwrap().is_symlink());
-    assert_eq!(parts.last(), Some(&SetupEvent::Unpack { name: "browser".into(), done: 3, total: 4 }));
+    assert_eq!(parts.last(), Some(&SetupEvent::Unpack { name: "browser".into(), done: 2, total: 3 }));
+    let program = runtime.browsers_folder().join(format!("chrome-{VERSION}/chrome-test/a/chrome"));
+    assert_eq!(fs::read_to_string(&program).unwrap(), SCRIPT);
 
     // A cancelled one leaves nothing, and the one that is there stays.
     let stopped = runtime.keep_browser(&file, &TEST, &mut |_| false).unwrap_err();
-    assert_eq!(stopped.kind, FailureKind::Ended);
-    let count = || fs::read_dir(runtime.browsers_folder()).unwrap().count();
-    assert!(place.join("a/chrome").exists() && count() == 1);
-
-    let broken = [("chrome-test/a/chrome", 0o100755, "#!/bin/sh\necho no library >&2\nexit 127\n")];
-    fs::write(&file, archive(&broken)).unwrap();
-    let error = runtime.keep_browser(&file, &TEST, &mut |_| true).unwrap_err();
-    assert!(error.message.contains("does not start here: no library") && count() == 1, "{error}");
+    assert_eq!((stopped.kind, program.exists(), count(&runtime)), (FailureKind::Ended, true, 1));
 
     for bad in [("../out", 0o100644, "x"), ("chrome-test/out", 0o120755, "../../out")] {
         fs::write(&file, archive(&[bad])).unwrap();
         let error = runtime.keep_browser(&file, &TEST, &mut |_| true).unwrap_err();
         assert!(error.message.contains("the archive has a file at"), "{error}");
-        assert_eq!(count(), 1);
+        assert_eq!(count(&runtime), 1);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_archive_keeps_its_links_and_rights() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let good = [
+        ("chrome-test/a", 0o120755, "b"),
+        ("chrome-test/b/chrome", 0o100755, SCRIPT),
+        ("chrome-test/b/text", 0o100644, "text"),
+    ];
+    let (runtime, file) = ready(folder.path(), &good);
+    runtime.keep_browser(&file, &TEST, &mut |_| true).unwrap();
+    let place = runtime.browsers_folder().join(format!("chrome-{VERSION}/chrome-test"));
+    assert_eq!(fs::read_to_string(place.join("a/chrome")).unwrap(), SCRIPT);
+    let mode = |name: &str| fs::metadata(place.join(name)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("b/chrome"), mode("b/text")), (0o755, 0o644));
+    assert!(fs::symlink_metadata(place.join("a")).unwrap().is_symlink());
+
+    let broken = [("chrome-test/a/chrome", 0o100755, "#!/bin/sh\necho no library >&2\nexit 127\n")];
+    fs::write(&file, archive(&broken)).unwrap();
+    let error = runtime.keep_browser(&file, &TEST, &mut |_| true).unwrap_err();
+    assert!(error.message.contains("does not start here: no library") && count(&runtime) == 1, "{error}");
 }
