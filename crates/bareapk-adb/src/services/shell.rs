@@ -171,6 +171,10 @@ impl Typed {
 
 impl Read for Typed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            // An install that has all its bytes asks for nothing, and the client waits for the answer.
+            return Ok(0);
+        }
         self.reads.fetch_add(1, Ordering::Relaxed);
         while self.at == self.block.len() && !self.is_over {
             self.block = self.blocks.recv().unwrap_or_default();
@@ -209,6 +213,20 @@ impl Write for Packets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_of_nothing_does_not_wait() {
+        let (typed, input) = channel();
+        let mut input = Typed::new(input);
+        typed.send(vec![1, 2, 3]).unwrap();
+        let mut block = [0; 8];
+        assert_eq!((input.read(&mut block[..2]).unwrap(), input.read(&mut block[..0]).unwrap()), (2, 0));
+        assert_eq!(input.read(&mut block).unwrap(), 1);
+        // The client is still there, and sends nothing.
+        assert_eq!(input.read(&mut block[..0]).unwrap(), 0);
+        drop(typed);
+        assert_eq!(input.read(&mut block).unwrap(), 0);
+    }
 
     #[test]
     fn reads_options_and_sizes() {
