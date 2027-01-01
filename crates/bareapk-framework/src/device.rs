@@ -10,7 +10,7 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::motion::Motion;
-use crate::services::location::Position;
+use crate::phone::battery::Level;
 
 /// Numbers of `android.content.res.Configuration`.
 mod value {
@@ -55,10 +55,6 @@ pub(crate) struct State {
     pub app_locales: String,
     /// How large texts are, as a factor.
     pub font_scale: f32,
-    pub battery_percent: u8,
-    pub charging: bool,
-    /// Where the device is, once a controller has said it.
-    pub position: Option<Position>,
     /// Counts changes, for `Configuration.seq`.
     pub sequence: i32,
     /// If the screen has the bars of a phone.
@@ -79,6 +75,8 @@ pub(crate) struct Device {
     state: RwLock<State>,
     /// What the option `device` and its changes say. Empty without them.
     phone: RwLock<Arc<Phone>>,
+    /// The level of its battery, which can change with the time.
+    pub level: Level,
     /// How somebody tilts it.
     pub motion: Motion,
     /// API level of the platform.
@@ -272,15 +270,13 @@ impl Device {
             locale: options.locale.clone().unwrap_or_else(host_locale),
             app_locales: String::new(),
             font_scale: 1.0,
-            battery_percent: 100,
-            charging: true,
-            position: None,
             sequence: 1,
             system_bars: options.system_bars,
             in_car: false,
         };
         let phone = options.device.clone().map_or_else(Arc::default, Arc::from);
-        Self { state: RwLock::new(state), phone: RwLock::new(phone), motion: Motion::default(), api }
+        let (level, motion) = (Level::new(&phone), Motion::default());
+        Self { state: RwLock::new(state), phone: RwLock::new(phone), level, motion, api }
     }
 
     /// The phone that the app sees now.
@@ -405,9 +401,6 @@ mod tests {
             locale: "en-US".into(),
             app_locales: String::new(),
             font_scale: 1.0,
-            battery_percent: 100,
-            charging: true,
-            position: None,
             sequence: 1,
             system_bars: false,
             in_car: false,

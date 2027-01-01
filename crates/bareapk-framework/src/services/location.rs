@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use super::activity::pending::fire;
 use super::{Context, alarm, satellites};
 use crate::java;
+use crate::phone::place;
 use crate::session::Session;
 
 /// The providers of a phone with satellites and a network.
@@ -45,9 +46,21 @@ pub(crate) struct Position {
     pub altitude: f64,
     /// Radius of the error in metres.
     pub accuracy: f32,
+    pub vertical_accuracy: f32,
+    /// Metres in a second.
+    pub speed: f32,
+    /// Degrees from north, when somebody has said it.
+    pub bearing: Option<f32>,
 }
 
 impl Position {
+    /// A phone that stands still.
+    pub fn new(latitude: f64, longitude: f64, altitude: f64, accuracy: f32) -> Self {
+        // A height is less exact than a place.
+        let vertical_accuracy = accuracy * 1.5;
+        Self { latitude, longitude, altitude, accuracy, vertical_accuracy, speed: 0.0, bearing: None }
+    }
+
     pub fn check(&self) -> Result<(), Failure> {
         let fits = self.latitude.abs() <= 90.0
             && self.longitude.abs() <= 180.0
@@ -163,11 +176,6 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
     all.tell_watchers(env)
 }
 
-fn provider(env: &Env, name: &str) -> Result<&'static str, Thrown> {
-    let known = PROVIDERS.into_iter().find(|p| *p == name);
-    known.ok_or_else(|| env.throw_argument(&format!("provider \"{name}\" does not exist")))
-}
-
 /// Lets an app set the position, if a person has chosen it for that in the options for developers.
 fn check_mock(env: &Env) -> Result<(), Thrown> {
     if super::app_ops::app_ops(env).allows(env, "android:mock_location")? {
@@ -181,12 +189,26 @@ fn check_mock(env: &Env) -> Result<(), Thrown> {
 /// The position of a `Location`.
 fn read(env: &Env, location: Ref) -> Result<Position, Thrown> {
     let number = |name: &str| env.call::<f64>(location, name, "()D", ());
-    Ok(Position {
-        latitude: number("getLatitude")?,
-        longitude: number("getLongitude")?,
-        altitude: number("getAltitude")?,
-        accuracy: env.call(location, "getAccuracy", "()F", ())?,
-    })
+    let accuracy = env.call(location, "getAccuracy", "()F", ())?;
+    Ok(Position::new(number("getLatitude")?, number("getLongitude")?, number("getAltitude")?, accuracy))
+}
+
+/// Tells those who wait for positions that a person has switched the location on or off.
+pub(crate) fn switched(env: &Env) -> Result<(), Thrown> {
+    let all = locations(env);
+    let requests = all.state.lock().requests.clone();
+    for request in requests {
+        let Receiver::Listener(listener) = &request.receiver else { continue };
+        let is_on = all.is_enabled(request.provider);
+        let name = env.new_string(request.provider)?;
+        env.call::<()>(
+            listener.get(env),
+            "onProviderEnabledChanged",
+            "(Ljava/lang/String;Z)V",
+            (name, is_on),
+        )?;
+    }
+    Ok(())
 }
 
 fn nobody(_: &Arc<Locations>, _: &Env) {}
@@ -199,7 +221,26 @@ fn no_places(env: &Env, listener: Ref) -> Result<(), Thrown> {
 
 impl Locations {
     fn position(&self) -> Option<Position> {
-        self.session.device.state().position
+        place::position(&self.session.device)
+    }
+
+    fn is_enabled(&self, provider: &str) -> bool {
+        place::is_on(&self.session.device) && place::has_provider(&self.session.device, provider)
+    }
+
+    /// The name of a way to find the place. Throws when the phone does not have it.
+    fn provider(&self, env: &Env, name: &str) -> Result<&'static str, Thrown> {
+        let known = PROVIDERS.into_iter().find(|p| *p == name);
+        known
+            .filter(|name| place::has_provider(&self.session.device, name) || self.is_tested(name))
+            .ok_or_else(|| env.throw_argument(&format!("provider \"{name}\" does not exist")))
+    }
+
+    /// `LocationManager` leaves out the fused provider in its lists, too.
+    fn names(&self, env: &Env, only_enabled: bool) -> Result<Ref, Thrown> {
+        let device = &self.session.device;
+        let fits = |name: &&str| place::has_provider(device, name) && (!only_enabled || place::is_on(device));
+        java::list(env, [PASSIVE, NETWORK, GPS].into_iter().filter(fits), |name| env.new_string(name))
     }
 
     fn is_tested(&self, provider: &str) -> bool {
@@ -213,8 +254,10 @@ impl Locations {
             return Err(env.throw_argument(&format!("{provider} provider is not a test provider")));
         }
         let position = read(env, location)?;
-        self.session.device.change(|s| s.position = Some(position));
-        alarm::after(env, 0, changed);
+        // An app that gives a place outside of the earth changes nothing.
+        if let Ok(change) = self.session.device.change_phone(&place::simple(&position)) {
+            alarm::after(env, 0, move |env| crate::phone::heard(env, &change));
+        }
         Ok(())
     }
 
@@ -246,6 +289,7 @@ impl Locations {
             at.latitude = (at.latitude / STEP).round() * STEP;
             at.longitude = (at.longitude / STEP).round() * STEP;
             at.accuracy = at.accuracy.max(2000.0);
+            at.vertical_accuracy = at.accuracy * 1.5;
         }
         let out = env.new_object(
             "android/location/Location",
@@ -256,10 +300,13 @@ impl Locations {
         env.call::<()>(out, "setLongitude", "(D)V", (at.longitude,))?;
         env.call::<()>(out, "setAltitude", "(D)V", (at.altitude,))?;
         env.call::<()>(out, "setAccuracy", "(F)V", (at.accuracy,))?;
-        // A receiver gives these with each position. It does not move, and a height is less exact than a place.
-        env.call::<()>(out, "setSpeed", "(F)V", (0f32,))?;
+        // A receiver gives these with each position.
+        env.call::<()>(out, "setSpeed", "(F)V", (at.speed,))?;
+        if let Some(bearing) = at.bearing {
+            env.call::<()>(out, "setBearing", "(F)V", (bearing,))?;
+        }
         env.call::<()>(out, "setSpeedAccuracyMetersPerSecond", "(F)V", (SPEED_ACCURACY,))?;
-        env.call::<()>(out, "setVerticalAccuracyMeters", "(F)V", (at.accuracy * 1.5,))?;
+        env.call::<()>(out, "setVerticalAccuracyMeters", "(F)V", (at.vertical_accuracy,))?;
         env.call::<()>(out, "setTime", "(J)V", (fix.time,))?;
         env.call::<()>(out, "setElapsedRealtimeNanos", "(J)V", (fix.since_start,))?;
         env.call::<()>(out, "setMock", "(Z)V", (self.is_tested(provider),))?;
@@ -268,7 +315,7 @@ impl Locations {
 
     fn request(&self, env: &Env, name: &str, request: Ref, receiver: Receiver) -> Result<(), Thrown> {
         self.check_permission(env)?;
-        let provider = provider(env, name)?;
+        let provider = self.provider(env, name)?;
         let once = matches!(receiver, Receiver::Once(_));
         let interval: i64 = env.call(request, "getIntervalMillis", "()J", ())?;
         self.remove(env, receiver.object().get(env))?;
@@ -454,7 +501,7 @@ impl Locations {
             (before, state.readers.clone())
         };
         if !watchers.is_empty() {
-            let status = satellites::status(env)?;
+            let status = satellites::status(env, place::satellites(&self.session.device))?;
             for (watcher, knows) in watchers {
                 let watcher = watcher.get(env);
                 if !knows {
@@ -464,7 +511,8 @@ impl Locations {
             }
         }
         if !readers.is_empty() {
-            for text in satellites::sentences(&fix.position, fix.time) {
+            let count = place::satellites(&self.session.device);
+            for text in satellites::sentences(&fix.position, fix.time, count) {
                 let text = env.new_string(&text)?;
                 for reader in &readers {
                     let reader = reader.get(env);
@@ -493,25 +541,23 @@ fn properties(env: &Env, name: &str) -> Result<Ref, Thrown> {
 type L = Arc<Locations>;
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    // `LocationManager` leaves out the fused provider in its lists, too.
-    fn names(env: &Env) -> Result<Ref, Thrown> {
-        java::list(env, [PASSIVE, NETWORK, GPS], |name| env.new_string(name))
-    }
-    let is_known = |_: &L, _: &Env, name: String| PROVIDERS.contains(&name.as_str());
     context
         .service(locations(env))
-        .method("getAllProviders", |_: &L, env: &Env| names(env))
-        .method("getProviders", |_: &L, env: &Env, _criteria: Ref, _enabled: bool| names(env))
-        .method("getBestProvider", |_: &L, _: &Env, _criteria: Ref, _enabled: bool| GPS)
-        .method("hasProvider", is_known)
-        .method("isProviderEnabledForUser", is_known)
-        .method("isLocationEnabledForUser", |_: &L, _: &Env, _user: i32| true)
-        .method("getProviderProperties", |_: &L, env: &Env, name: String| {
-            provider(env, &name).and_then(|name| properties(env, name))
+        .method("getAllProviders", |l: &L, env: &Env| l.names(env, false))
+        .method("getProviders", |l: &L, env: &Env, _criteria: Ref, enabled: bool| l.names(env, enabled))
+        .method("getBestProvider", |l: &L, _: &Env, _criteria: Ref, _enabled: bool| {
+            let has = |name: &&str| place::has_provider(&l.session.device, name);
+            [GPS, NETWORK, PASSIVE].into_iter().find(has).map(str::to_owned)
+        })
+        .method("hasProvider", |l: &L, _: &Env, name: String| place::has_provider(&l.session.device, &name))
+        .method("isProviderEnabledForUser", |l: &L, _: &Env, name: String| l.is_enabled(&name))
+        .method("isLocationEnabledForUser", |l: &L, _: &Env, _user: i32| place::is_on(&l.session.device))
+        .method("getProviderProperties", |l: &L, env: &Env, name: String| {
+            l.provider(env, &name).and_then(|name| properties(env, name))
         })
         .method("getLastLocation", |l: &L, env: &Env, name: String, _request: Ref| {
             l.check_permission(env)?;
-            l.location(env, provider(env, &name)?)
+            l.location(env, l.provider(env, &name)?)
         })
         .method("getCurrentLocation", |l: &L, env: &Env, name: String, request: Ref, callback: Ref| {
             l.request(env, &name, request, Receiver::Once(Arc::new(env.global(callback))))?;
@@ -606,7 +652,7 @@ mod tests {
 
     #[test]
     fn all_listeners_get_one_fix() {
-        let here = Position { latitude: 1.0, longitude: 2.0, altitude: 3.0, accuracy: 4.0 };
+        let here = Position::new(1.0, 2.0, 3.0, 4.0);
         let at = |position, millis: i64| Fix { position, time: millis, since_start: millis * 1_000_000 };
         let mut state = State::default();
         let first = at(here, 7);
@@ -622,7 +668,7 @@ mod tests {
 
     #[test]
     fn measures_distances() {
-        let at = |latitude, longitude| Position { latitude, longitude, altitude: 0.0, accuracy: 1.0 };
+        let at = |latitude, longitude| Position::new(latitude, longitude, 0.0, 1.0);
         let paris = at(48.8566, 2.3522);
         let distance = paris.distance(&at(52.52, 13.405));
         assert!((distance - 877_460.0).abs() < 1000.0, "{distance}");

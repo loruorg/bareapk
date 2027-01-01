@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
-use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, Phone, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, MountSource, Os, OsConfig};
 use bareapk_vm::{Env, Natives, Options, Ready, Registry, Thrown, Vm};
 
@@ -328,7 +328,8 @@ pub(crate) fn start(
     if !has_data {
         os.begin_fresh();
     }
-    os.set_network_policy(network);
+    crate::phone::network::apply(&os, &device.phone(), network);
+    crate::services::telephony::write_properties(&os, &Phone::default(), &device.phone());
     os.set_open_ports(crate::services::network::open_ports(options.open_ports));
     timeline.end(Part::Kernel);
 

@@ -73,7 +73,8 @@ pub use fs::synthetic::{Content, Sink};
 pub use locks::Obstacle;
 pub use mem::{Area, Memory, Neighbor, window};
 pub use net::{
-    Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
+    Connection, Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received,
+    Traffic,
 };
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};

@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 
 use crate::device::{Frame, State};
 use crate::java;
+use crate::phone::battery;
 use crate::screen::{self, Picture};
 use crate::services::{alarm, network};
 use crate::session::{Session, session};
@@ -183,6 +184,7 @@ fn draw(frame: Frame, content: impl FnOnce(&mut Painter)) -> Option<Bar> {
 impl Bars {
     fn content(&self, session: &Session) -> Content {
         let state = session.device.state();
+        let (battery, charging) = battery::level(&session.device);
         let look = *self.look.lock();
         Content {
             status: state.status_bar().filter(|_| look.shows_status),
@@ -190,8 +192,8 @@ impl Bars {
             look,
             scale: state.scale(),
             time: self.time.lock().clone(),
-            battery: state.battery_percent,
-            charging: state.charging,
+            battery,
+            charging,
             online: network::is_online(&session.os),
         }
     }

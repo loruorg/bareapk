@@ -31,6 +31,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use bareapk_control::{LogLevel, Need, Network};
+use bareapk_os::NetworkPolicy;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 pub(crate) use bareapk_web::browser::hold as hold_browser;
 use bareapk_web::browser::{Host, Options};
@@ -138,7 +139,9 @@ pub(crate) fn hold_cursors(vm: &Vm) -> Option<bareapk_web::browser::StillCursors
 /// The proxy for pages, and whether they have no network at all.
 fn way_out(session: &Session) -> (Option<String>, bool) {
     // Each request of a page is looked at, but workers in the background have their own way.
-    let is_offline = !session.app.has_permission("android.permission.INTERNET");
+    // A phone without a connection has none for its pages either.
+    let is_offline = !session.app.has_permission("android.permission.INTERNET")
+        || session.os.network_policy() == NetworkPolicy::Off;
     match session.network() {
         Network::Host => (None, is_offline),
         Network::Off => (None, true),

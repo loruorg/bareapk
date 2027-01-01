@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use bareapk_control::phone::{Battery, Plugged};
 use bareapk_control::{
     Failure, FailureKind, Intent, LogLevel, LogLine, NextStart, Orientation, Payload, Reply, Request,
     SessionInfo, ViewNode,
@@ -292,8 +293,8 @@ impl Device for Plain {
         self.log.lock().clear();
     }
 
-    fn battery(&self) -> (u8, bool) {
-        (80, true)
+    fn battery(&self) -> Battery {
+        Battery { percent: Some(80), plugged: Some(Plugged::Ac), ..Battery::default() }
     }
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {

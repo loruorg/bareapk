@@ -5,7 +5,7 @@
 //!
 //! [`Device::phone`]: crate::device::Device::phone
 
-mod battery;
+pub(crate) mod battery;
 mod bluetooth;
 mod build;
 mod files;
@@ -13,9 +13,9 @@ mod graphics;
 mod hardware;
 mod identity;
 mod media;
-mod network;
+pub(crate) mod network;
 mod packages;
-mod place;
+pub(crate) mod place;
 mod region;
 mod screen;
 mod senses;
