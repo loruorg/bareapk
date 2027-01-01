@@ -636,7 +636,15 @@ impl Os {
         let place = self.walk_at(dir, &names::from_bytes(path.as_ref()), false)?;
         match place.fs.find(self, &place.rel)? {
             Found::Link(target) => Ok(names::to_bytes(&target).into_owned()),
-            Found::Magic(file) => Ok(names::to_bytes(&file.path()).into_owned()),
+            Found::Magic(file) => {
+                const GONE: &str = " (deleted)";
+                let mut path = file.path();
+                let is_gone = || file.object.stat().is_ok_and(|stat| stat.nlink == 0);
+                if path.starts_with('/') && !path.ends_with(GONE) && is_gone() {
+                    path += GONE;
+                }
+                Ok(names::to_bytes(&path).into_owned())
+            }
             _ => Err(Errno::EINVAL),
         }
     }
@@ -749,7 +757,7 @@ impl Os {
         }
         // Nobody writes to the parts of a system image.
         own.flags |= u64::from(SYSTEM_PARTS.iter().any(|part| below(&path, part).is_some()));
-        Ok(self.disk_around(&place.path).map_or(own, |disk| self.as_on_phone(&path, disk)))
+        Ok(self.as_on_phone(&path, self.disk_around(&place.path).unwrap_or(own)))
     }
 
     /// The disk behind a folder such as `/data` that is only a name above folders of the host. On a phone they are all on the

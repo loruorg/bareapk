@@ -191,8 +191,13 @@ impl HostFs {
             Err(e) => Err(e),
         };
         if path.is_empty() || !self.folder.private {
-            let mut p = if path.is_empty() { self.folder.path.clone() } else { self.folder.path.join(path) };
+            let signs = cfg!(windows) && self.is_shared();
+            let own = if signs { names::encode_shared(path) } else { path.into() };
+            let mut p = if path.is_empty() { self.folder.path.clone() } else { self.folder.path.join(&*own) };
             let mut found = look(&p)?;
+            if cfg!(windows) && found.is_none() {
+                self.check_above(&p)?;
+            }
             if found.is_none() && case::IS_KEPT && self.is_shared() && !path.is_empty() {
                 p = self.cases.path(&self.folder.path, path);
                 found = look(&p)?;
@@ -222,6 +227,15 @@ impl HostFs {
         if there.is_some() || found.is_some() { Ok((other, there)) } else { Ok((plain, None)) }
     }
 
+    /// Windows does not say that a path goes through a file. To it, such a path is only missing.
+    fn check_above(&self, path: &Path) -> Result<()> {
+        let inside = path.ancestors().skip(1).take_while(|above| above.starts_with(&self.folder.path));
+        match inside.filter_map(|above| self.native_stat(above).ok()).next() {
+            Some(stat) if stat.kind != S_IFDIR => Err(Errno::ENOTDIR),
+            _ => Ok(()),
+        }
+    }
+
     /// As `locate`, for a file that is about to be made.
     fn locate_new(&self, path: &str) -> Result<PathBuf> {
         let (host, found) = self.locate(path)?;
@@ -247,13 +261,14 @@ impl HostFs {
             dev: self.dev,
             ino: h.ino,
             mode: h.kind | mode.unwrap_or(usual),
-            nlink: h.nlink.max(1),
+            // A folder has its name and `.` in itself, and not all systems count that.
+            nlink: h.nlink.max(if dir { 2 } else { 1 }),
             uid: self.folder.uid,
             gid: self.folder.gid,
             rdev: 0,
             size: if dir { 4096 } else { h.size as i64 },
             blksize: 4096,
-            blocks: h.blocks as i64,
+            blocks: if dir { 8 } else { h.blocks as i64 },
             atime: self.folder.modified.unwrap_or(h.atime),
             mtime: self.folder.modified.unwrap_or(h.mtime),
             ctime: self.folder.modified.unwrap_or(h.ctime),
@@ -271,7 +286,7 @@ impl HostFs {
             path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         Stat {
             dev: self.dev,
-            ino: ino | 1 << 63,
+            ino: ino >> 33 | 1 << 31,
             mode: kind | e.mode,
             nlink: 1,
             uid: self.folder.uid,
@@ -321,6 +336,8 @@ impl HostFs {
                     Some(n) => n.into_owned(),
                     None => continue,
                 }
+            } else if cfg!(windows) && self.is_shared() {
+                names::decode_shared(&host).into_owned()
             } else {
                 host.into_owned()
             };

@@ -112,7 +112,9 @@ impl Os {
             path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
         let is_data = DATA.iter().any(|folder| is_in(folder));
-        let Some(phone) = self.hardware().filter(|_| disk.bsize > 0 && disk.blocks > 0) else { return disk };
+        // A partition of which the platform has no files is a disk too.
+        let is_disk = disk.blocks > 0 || crate::source_of(path).starts_with("/dev/");
+        let Some(phone) = self.hardware().filter(|_| disk.bsize > 0 && is_disk) else { return disk };
         if !is_data {
             if phone.total_storage().is_some() {
                 (disk.blocks, disk.bfree, disk.bavail) = (SYSTEM / disk.bsize, 0, 0);
