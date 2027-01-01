@@ -187,14 +187,14 @@ fn plane(g: &Guest, t: &mut Thread, f: impl FnOnce(&Thread, Plane) -> Done) -> A
 fn hardware_buffer(g: &Guest, t: &mut Thread) -> Answer {
     // `USAGE_CPU_READ_OFTEN` and `USAGE_GPU_SAMPLED_IMAGE`.
     const USAGE: i64 = 0x103;
-    with(g, t, |image| {
-        let pixels = image.pixels();
-        let bitmap = Bitmap::from_bytes(ImageInfo::rgba(pixels.width, pixels.height), &pixels.pixels);
-        let buffer = BufferPeer::of(bitmap.ok_or(UNKNOWN)?, USAGE);
-        // The app does not release it, so it stays until the end of the session.
-        let name = g.buffers.lend(Arc::new(buffer));
-        t.write_address(t.argument(1), name).map_err(|_| INVALID_PARAMETER)
-    })
+    let Some(taken) = g.images.get(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
+    let pixels = taken.image.pixels();
+    let bitmap = Bitmap::from_bytes(ImageInfo::rgba(pixels.width, pixels.height), &pixels.pixels);
+    let Some(bitmap) = bitmap else { return Ok(UNKNOWN as u64) };
+    // The app does not release it, so it stays until the end of the session.
+    let name = g.buffers.lend_for_ever(t, Arc::new(BufferPeer::of(bitmap, USAGE)));
+    let written = t.write_address(t.argument(1), name);
+    Ok(if written.is_ok() { OK } else { INVALID_PARAMETER } as u64)
 }
 
 pub(super) fn register(library: Library) -> Library {

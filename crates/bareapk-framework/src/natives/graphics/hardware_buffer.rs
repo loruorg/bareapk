@@ -37,7 +37,7 @@ const CLASS: &str = "android/hardware/HardwareBuffer";
 const BLOB: i32 = 0x21;
 const RGBA_8888: i32 = 1;
 
-fn pixels_of(format: i32) -> Option<PixelFormat> {
+fn format_of(format: i32) -> Option<PixelFormat> {
     Some(match format {
         RGBA_8888 | 2 => PixelFormat::Rgba8888,
         4 => PixelFormat::Rgb565,
@@ -59,11 +59,11 @@ fn number_of(format: PixelFormat) -> i32 {
 }
 
 pub(crate) fn is_known(format: i32) -> bool {
-    pixels_of(format).is_some()
+    format_of(format).is_some()
 }
 
 pub(crate) fn create(width: i32, height: i32, format: i32, layers: i32, usage: i64) -> Option<BufferPeer> {
-    let pixels = pixels_of(format)?;
+    let pixels = format_of(format)?;
     let rows = height.checked_mul(layers).filter(|r| *r > 0)?;
     let size = u32::try_from(width).ok().filter(|w| *w > 0)?;
     let bitmap = Bitmap::new(ImageInfo::rgba(size, rows as u32).with_format(pixels))?;
@@ -215,17 +215,19 @@ fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32
     Ok(0)
 }
 
-/// The pixels of a buffer as a picture for the screen.
+/// The pixels of a buffer as a picture for the screen. None when there is no memory for it.
+pub(crate) fn pixels_of(buffer: &BufferPeer) -> Option<Picture> {
+    let bitmap = buffer.seen();
+    let (width, height) = (bitmap.width(), bitmap.height());
+    let info = ImageInfo { alpha: AlphaType::Premultiplied, ..ImageInfo::rgba(width, height) };
+    let shown = bitmap.converted(info)?;
+    let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
+    Some(Picture { width, height, pixels })
+}
+
 pub(crate) fn picture_of(env: &Env, buffer: &BufferPeer) -> Result<Picture, Thrown> {
-    let size = ImageInfo::rgba(buffer.bitmap.width(), buffer.bitmap.height());
-    let info = ImageInfo { alpha: AlphaType::Premultiplied, ..size };
-    let picture = env.blocking(|| {
-        let bitmap = buffer.seen();
-        let shown = bitmap.converted(info)?;
-        let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
-        Some(Picture { width: info.width, height: info.height, pixels })
-    });
-    picture.ok_or_else(|| no_memory(env, info.width, info.height))
+    let made = env.blocking(|| pixels_of(buffer));
+    made.ok_or_else(|| no_memory(env, buffer.bitmap.width(), buffer.bitmap.height()))
 }
 
 pub(super) fn register(reg: &mut Registry) {
@@ -248,7 +250,7 @@ pub(super) fn register(reg: &mut Registry) {
             "nIsSupported",
             "(IIIIJ)Z",
             |_: &Env, width: i32, height: i32, format: i32, layers: i32, _usage: i64| {
-                width > 0 && height > 0 && layers > 0 && pixels_of(format).is_some()
+                width > 0 && height > 0 && layers > 0 && format_of(format).is_some()
             },
         )
         .method("nGetNativeFinalizer", "()J", |env: &Env| Peer::<BufferPeer>::finalizer(env))

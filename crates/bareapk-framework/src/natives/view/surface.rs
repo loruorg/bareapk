@@ -262,7 +262,7 @@ impl Target {
     }
 
     /// Nanoseconds between two beats of the screen.
-    fn interval(&self) -> i64 {
+    pub(crate) fn interval(&self) -> i64 {
         const SECOND: f64 = 1e9;
         (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64
     }
@@ -432,6 +432,21 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 }
 
 impl Target {
+    /// A new layer inside of this one, on the same screen.
+    #[cfg(feature = "code")]
+    pub(super) fn child(&self) -> Self {
+        let layer = Arc::new(Layer::alone(next_id(), 0, 0));
+        *layer.parent.lock() = Some(self.layer.clone());
+        self.screen.add_layer(&layer);
+        Self { layer, ..self.again() }
+    }
+
+    /// The same with the transactions of its screen.
+    #[cfg(feature = "code")]
+    pub(crate) fn apply(&self, changes: Changes) {
+        changes.apply(&self.screen, &self.session);
+    }
+
     /// Another surface for the same layer, which nobody else holds.
     fn again(&self) -> Self {
         Self { holders: Arc::new(AtomicUsize::new(1)), ..self.clone() }
@@ -568,7 +583,7 @@ pub(super) fn register(reg: &mut Registry) {
 
 fn register_queue(reg: &mut Registry) {
     type Q = Peer<Queue>;
-    type T = Peer<Transaction>;
+    type T = Peer<Arc<Transaction>>;
     const CLASS: &str = "android/graphics/BLASTBufferQueue";
     reg.class(CLASS)
         .method("nativeCreate", "(Ljava/lang/String;Z)J", |env: &Env, _: Option<String>, _: bool| {

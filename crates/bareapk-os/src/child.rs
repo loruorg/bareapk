@@ -274,6 +274,7 @@ impl Os {
             memory: memory.unwrap_or_else(|| Memory::new(&self.uname.machine)),
             futexes: futex::Futexes::new(),
             common_futexes,
+            file_futexes: self.file_futexes.clone(),
             fifos: self.fifos.clone(),
             binders: self.binders.clone(),
             binder: OnceLock::new(),

@@ -318,8 +318,29 @@ fn address(gl: &Gl, t: &mut Thread) -> Answer {
 
 /// `wide` says that the attributes have the size of an address, and `unknown` is the error for another kind.
 fn create_sync(gl: &Gl, t: &Thread, wide: bool, unknown: i32) -> Answer {
-    let made = gl.egl.create_sync(t.argument(0), t.argument(1) as i32, &attributes(t, 2, wide), unknown);
+    let attributes = attributes(t, 2, wide);
+    let made = gl.egl.create_sync(t.argument(0), t.argument(1) as i32, &attributes, unknown);
+    if made.is_ok() {
+        // The file of a fence belongs to the sync object now. What it stands for is done already.
+        let files = attributes.iter().filter(|(name, _)| *name == egl::SYNC_NATIVE_FENCE_FD_ANDROID);
+        files.filter(|(_, file)| *file >= 0).for_each(|(_, file)| _ = t.os().close(*file));
+    }
     Ok(gl.egl.answer(made))
+}
+
+/// A file for a fence. The work before it is with the device, which does all in its order.
+fn fence_file(gl: &Gl, t: &mut Thread) -> Answer {
+    /// `EGL_NO_NATIVE_FENCE_FD_ANDROID`
+    const NONE: u64 = -1i32 as u32 as u64;
+    let made = gl.egl.check_sync(t.argument(0), t.argument(1));
+    let made = made.and_then(|()| t.os().open_fence().map_err(|_| egl::BAD_ALLOC));
+    Ok(match made {
+        Ok(file) => file as u64,
+        Err(e) => {
+            gl.egl.answer(Err::<(), _>(e));
+            NONE
+        }
+    })
 }
 
 fn wait_sync(gl: &Gl, t: &mut Thread) -> Answer {
@@ -440,14 +461,16 @@ fn find(name: &str) -> Option<EglFunction> {
             |gl, t| done(gl, gl.egl.destroy_image(t.argument(0), t.argument(1)))
         }
         // The buffer has the same name on both sides.
-        "eglGetNativeClientBufferANDROID" => |_, t| Ok(t.argument(0)),
+        "eglGetNativeClientBufferANDROID" => |_, t| {
+            let at = t.argument(0);
+            Ok(if at == 0 { 0 } else { at + guest::buffer::head_of(t) })
+        },
         "eglSetDamageRegionKHR" => {
             |gl, t| done(gl, gl.egl.set_damage(t.argument(0), t.argument(1), t.argument(3) as i32))
         }
         // A picture is shown as soon as it is there.
         "eglPresentationTimeANDROID" => |gl, _| done(gl, Ok(())),
-        // `EGL_NO_NATIVE_FENCE_FD_ANDROID`
-        "eglDupNativeFenceFDANDROID" => |_, _| Ok(-1i32 as u32 as u64),
+        "eglDupNativeFenceFDANDROID" => fence_file,
         _ => return None,
     })
 }

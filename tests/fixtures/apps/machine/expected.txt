@@ -7,9 +7,14 @@ Machine: font /system/fonts/Roboto-Regular.ttf weight 700 italic 1 axis 700 for 
 Machine: font /system/fonts/NotoColorEmoji.ttf weight 400 italic 0 axis 0 for 2 of 2
 Machine: many fonts 1, all there 1
 Machine: buffer sent 0, received 0, 8x4 format 1, then !
+Machine: head 5f626672, 1, 8x4, row 1, format 1, can be held 1
 Machine: pixel ff336699, same number 1
 Machine: written there ff010203
 Machine: nobody sends 1
+Machine: name ready 1, code 0, 43 bytes, 1 answers, 127.0.0.1
+Machine: small room -90, bad name 1
+Machine: address 0 127.0.0.1
+Machine: memory of 4096, rights 7 then 1, 0, reads 42, write refused 1
 Machine: files files
 Machine: libraries 6 runtimes 0 1 same 1
 Machine: package com.bareapk.machine
@@ -28,6 +33,9 @@ Machine: window 1080x2400
 Machine: small buffer 270x600 in a window 1080x2400
 Machine: buffer 1080x2400 format 1 wide 1
 Machine: before ff2040c0 at 100,100
+Machine: layer taken, first, in time 1
+Machine: layer shown, first, 1 layers, own 1, fences -1 -1
+Machine: layer shown, second, 2 layers, own 1, fences -1 -1
 Machine: window resized
 Machine: content rect
 Machine: window redraw

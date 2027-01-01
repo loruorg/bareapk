@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
-use bareapk_os::{EpollEvent, Errno, PollFd, deadline_after};
+use bareapk_os::{Child, EpollEvent, Errno, Os, PollFd, deadline_after};
 use common::{APP, session};
 
 const MS: Duration = Duration::from_millis(1);
@@ -264,6 +264,52 @@ fn futex_mutex_under_load() {
         }
     });
     assert_eq!(sum, 80_000);
+}
+
+/// Two processes have the same memory at different addresses.
+#[test]
+fn a_word_in_common_memory_wakes_another_process() {
+    const SIZE: usize = 4096;
+    let s = session();
+    let map = |os: &Os, fd: i32| {
+        // SAFETY: a new mapping changes nothing that exists.
+        let at = unsafe { os.mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) }.unwrap();
+        // SAFETY: the mapping stays until the end of the test, and words in it are only used with atomic operations.
+        (at, unsafe { AtomicU32::from_ptr((at + 64) as *mut u32) })
+    };
+    let ashmem = || {
+        let fd = s.open("/dev/ashmem", O_RDWR, 0).unwrap();
+        s.ioctl(fd, ASHMEM_SET_SIZE, SIZE, &mut []).unwrap();
+        fd
+    };
+    let memory = s.memfd_create("words", 0).unwrap();
+    s.ftruncate(memory, SIZE as i64).unwrap();
+    // The last one is other memory, with words at the same places.
+    let files = [memory, ashmem(), ashmem()];
+    let child = Child { folder: "/".into(), files: files.to_vec(), ..Child::default() };
+    let (other, _end) = s.child(child).unwrap();
+    let (wrong, _) = map(&s.os, files[2]);
+    for (theirs, fd) in (0..2).zip(files) {
+        let ((at, word), (there, same)) = (map(&s.os, fd), map(&other, theirs));
+        assert_ne!(at, there);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                // SAFETY: the word stays mapped.
+                let result = unsafe { other.futex_wait(there + 64, 0, deadline_after(5000 * MS), u32::MAX) };
+                (result, same.load(Ordering::SeqCst))
+            });
+            // A move to the same word only counts those that wait.
+            // SAFETY: as above.
+            while unsafe { s.futex_requeue(at + 64, at + 64, 0, 1, None) }.unwrap() == 0 {
+                assert!(!waiter.is_finished(), "nobody finds the thread that waits");
+                std::thread::sleep(MS);
+            }
+            assert_eq!(s.futex_wake(wrong + 64, 9, u32::MAX), Ok(0));
+            word.store(7, Ordering::SeqCst);
+            assert_eq!(s.futex_wake(at + 64, 9, u32::MAX), Ok(1));
+            assert_eq!(waiter.join().unwrap(), (Ok(()), 7));
+        });
+    }
 }
 
 #[test]

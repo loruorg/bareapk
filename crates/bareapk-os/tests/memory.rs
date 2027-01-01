@@ -132,6 +132,12 @@ fn shared_memory_has_one_content() {
         let at = s.mmap(0, 2 * PAGE, RW, MAP_SHARED, ash, 0).unwrap();
         bytes(at, 2 * PAGE).fill(5);
         s.ioctl(ash, ASHMEM_SET_PROT_MASK, PROT_READ as usize, &mut []).unwrap();
+        // Programs learn from this what kind of memory it is.
+        let [own, device] = [s.fstat(ash), s.stat("/dev/ashmem")].map(|stat| stat.unwrap());
+        assert_eq!(
+            (own.dev, own.ino, own.mode, own.rdev),
+            (device.dev, device.ino, device.mode, device.rdev)
+        );
         assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, ash, 0), Err(Errno::EPERM));
     }
 }
@@ -245,11 +251,18 @@ fn pieces_of_code_lie_near_each_other() {
             s.munmap(others[n], FAR).unwrap();
         }
     }
-    // A free place is used again.
-    let again = map(PIECE, RW, MAP_32BIT);
-    assert!(pieces.contains(&again));
-    // SAFETY: as above.
-    unsafe { s.munmap(again, PIECE) }.unwrap();
+    // Free places are used again, so an app that makes new code all the time stays there. Another test can take one of them in
+    // the meantime, and then the next one is good too.
+    const ROUNDS: usize = 100;
+    let mut places = std::collections::BTreeSet::new();
+    for _ in 0..ROUNDS {
+        let again = map(PIECE, RW, MAP_32BIT);
+        assert!(again.abs_diff(*first) < 1 << 31, "{again:x} {pieces:x?}");
+        places.insert(again);
+        // SAFETY: as above.
+        unsafe { s.munmap(again, PIECE) }.unwrap();
+    }
+    assert!(places.len() < ROUNDS / 4, "{places:x?}");
 }
 
 #[cfg(target_os = "linux")]

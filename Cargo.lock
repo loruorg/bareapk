@@ -659,6 +659,7 @@ name = "bareapk-os"
 version = "0.1.5"
 dependencies = [
  "bareapk-mem",
+ "base64 0.22.1",
  "libc",
  "parking_lot 0.13.0",
  "polling",

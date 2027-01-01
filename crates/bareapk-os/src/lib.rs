@@ -27,6 +27,7 @@ mod errno;
 mod event;
 pub mod fault;
 mod fd;
+mod fence;
 mod file;
 pub mod fs;
 mod futex;
@@ -120,6 +121,8 @@ pub struct Os {
     pub(crate) futexes: futex::Futexes,
     /// For words in memory that the process has in common with its copies.
     pub(crate) common_futexes: OnceLock<Arc<futex::Futexes>>,
+    /// For words in files that related processes have mapped, each at an address of its own.
+    pub(crate) file_futexes: Arc<futex::Futexes>,
     pub(crate) fifos: Arc<pipe::Fifos>,
     /// The calls between the processes of an app, and the part of this one.
     pub(crate) binders: Arc<binder::Hub>,
@@ -192,6 +195,7 @@ impl Os {
             memory: Memory::new(&config.uname.machine),
             futexes: futex::Futexes::new(),
             common_futexes: OnceLock::new(),
+            file_futexes: Arc::new(futex::Futexes::new()),
             fifos: Arc::default(),
             binders: Arc::default(),
             binder: OnceLock::new(),
