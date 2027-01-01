@@ -129,8 +129,17 @@ impl Env {
     /// The same for Java code. A thread that ends while it waits does not enter, and throws what ends it.
     #[inline]
     pub(crate) fn enter_block(&self, o: Ref) -> Result<(), Thrown> {
-        let is_free = self.lock_word(o).compare_exchange(0, self.tid(), Acquire, Relaxed).is_ok();
-        if is_free || self.enter_slow(o, true) {
+        if self.lock_word(o).compare_exchange(0, self.tid(), Acquire, Relaxed).is_ok() {
+            return Ok(());
+        }
+        self.enter_or_leave(o)
+    }
+
+    /// Apart from the code around it, which the interpreter has in its loop.
+    #[cold]
+    #[inline(never)]
+    fn enter_or_leave(&self, o: Ref) -> Result<(), Thrown> {
+        if self.enter_slow(o, true) {
             return Ok(());
         }
         self.stop_here();

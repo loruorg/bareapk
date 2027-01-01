@@ -100,7 +100,7 @@ fn swap(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
     let mut c = Call::new(env, gl, words);
     let (display, surface) = (c.display()?, c.surface()?);
     let r = env.blocking(|| gl.egl.swap_buffers(display, surface));
-    gl.log_frame();
+    gl.end_frame(&r);
     c.done(r)
 }
 

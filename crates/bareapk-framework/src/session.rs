@@ -104,6 +104,8 @@ pub(crate) struct Session {
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
+    /// The version of Vulkan that apps get, once somebody has asked.
+    vulkan: OnceLock<Option<u32>>,
 }
 
 impl Deref for Session {
@@ -186,6 +188,31 @@ impl Session {
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
+            vulkan: OnceLock::new(),
+        })
+    }
+
+    /// Whether the app says that it needs Vulkan. Others read nothing about it in a list, because a look for the card takes time.
+    pub fn requires_vulkan(&self) -> bool {
+        #[cfg(feature = "code")]
+        return crate::guest::requires_vulkan(&self.app.manifest);
+        #[cfg(not(feature = "code"))]
+        false
+    }
+
+    /// The version of Vulkan of the graphics card, for an app that gets it.
+    pub fn vulkan(self: &Arc<Self>) -> Option<u32> {
+        *self.vulkan.get_or_init(|| {
+            #[cfg(feature = "code")]
+            {
+                let version = crate::guest::vulkan_version(self);
+                if version.is_none() && self.requires_vulkan() {
+                    crate::guest::note_no_vulkan(self);
+                }
+                version
+            }
+            #[cfg(not(feature = "code"))]
+            None
         })
     }
 
@@ -215,6 +242,7 @@ impl Session {
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
+            vulkan: OnceLock::new(),
         })
     }
 

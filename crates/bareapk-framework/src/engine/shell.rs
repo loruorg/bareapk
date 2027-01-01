@@ -398,7 +398,9 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::features().map(str::to_owned).collect()
+        let text =
+            |(name, version)| if version > 0 { format!("{name}={version}") } else { String::from(name) };
+        package::features(&self.session).map(text).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {

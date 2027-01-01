@@ -41,7 +41,7 @@ use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -140,6 +140,8 @@ pub struct Piece {
     pub probes: Vec<Probe>,
     /// Where the code counts, or zero.
     pub counter: u32,
+    /// See [`MachineCode::has_loop`](super::MachineCode::has_loop).
+    pub has_loop: bool,
     /// What the code builds on, by the numbers of the classes. None if no earlier code of the method has run often.
     pub seen: Option<Vec<(Calls, Vec<u32>)>>,
     /// The app's classes that the code names, by their numbers.
@@ -193,7 +195,7 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
         let (at, size) = (first + entry as u32, p.bytes.len() as u32);
         let counts = (p.inlined.len() as u32, p.calls.len() as u32);
         // The order of the fields of `Unit`.
-        let probes = [probes, p.probes.len() as u32, p.counter];
+        let probes = [probes, p.probes.len() as u32, p.counter, p.has_loop.into()];
         words(&mut out, &[p.method.id, at, size, inlined, counts.0, calls, counts.1]);
         words(&mut out, &probes);
         words(&mut out, &[names, p.names.len() as u32]);

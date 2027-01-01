@@ -132,6 +132,7 @@ impl Vm {
     /// The first stop collects new objects. So all others are old, and the marks of this collection go to a second table. An
     /// object that becomes alive again while this thread works is on a stack, or in an object that got a note for the new
     /// reference. The second stop looks there, and at what is new. What dies in between is found next time.
+    #[inline(never)]
     pub(crate) fn collect_beside(&self, env: &Env, seen: Option<u64>) {
         from_here(|sp| self.collect_beside_from(env, sp, seen));
         self.tell_queues(env);

@@ -310,7 +310,7 @@ pub trait Device: Send + Sync {
     /// Forgets the modes that somebody has set, for one package or for all.
     fn reset_app_ops(&self, _package: Option<&str>) {}
 
-    /// What the device can do, by the names that apps ask for.
+    /// What the device can do, by the names that apps ask for. One with a version is `name=version`.
     fn features(&self) -> Vec<String> {
         Vec::new()
     }
