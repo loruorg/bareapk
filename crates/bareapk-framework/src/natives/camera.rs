@@ -83,18 +83,6 @@ fn info(env: &Env, id: i32, _portrait: bool, out: Ref) -> Result<(), Thrown> {
     env.set_field(out, "canDisableShutterSound", true)
 }
 
-/// `-EACCES`: no camera lets the app in.
-const REFUSED: i32 = -13;
-
-/// Apps with an old minimum version ask for camera 0 before they ask how many there are.
-fn info(env: &Env, _number: i32, _to_portrait: bool, _info: Ref) -> Result<(), Thrown> {
-    Err(env.throw("java/lang/RuntimeException", "Unknown camera ID"))
-}
-
-fn connect(_: &Env, _: Ref, _me: Ref, _number: i32, _package: Ref, _to_portrait: bool, _slow: bool) -> i32 {
-    REFUSED
-}
-
 pub(super) fn register(reg: &mut Registry) {
     reg.class(CAMERA)
         .method("getNumberOfCameras", "()I", |env: &Env| camera::lenses(&session(env)).len() as i32)

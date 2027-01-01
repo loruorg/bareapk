@@ -6,7 +6,7 @@ use bareapk_control::phone::{Camera, CameraLevel, Facing};
 use super::data::Data;
 
 /// Formats of pictures, as `HAL_PIXEL_FORMAT_*`: one that only the screen and a film need to read, a JPEG file, and brightness with
-/// two parts of colour.
+/// two parts of color.
 pub(crate) const PRIVATE: i32 = 0x22;
 pub(crate) const JPEG: i32 = 0x21;
 pub(crate) const YUV: i32 = 0x23;
@@ -51,7 +51,7 @@ pub(crate) struct Lens {
     pub view: Option<String>,
     focal_lengths: Vec<f32>,
     apertures: Vec<f32>,
-    /// Millimetres.
+    /// Millimeters.
     sensor: (f32, f32),
 }
 
@@ -65,7 +65,7 @@ impl Lens {
         let usual = if is_front { (3264, 2448) } else { (4000, 3000) };
         let pixels = |own: Option<u64>, usual: i32| own.and_then(|v| i32::try_from(v).ok()).unwrap_or(usual);
         let size = (pixels(camera.width, usual.0), pixels(camera.height, usual.1));
-        // One micrometre for each pixel, unless the sensor says its size.
+        // One micrometer for each pixel, unless the sensor says its size.
         let wide = camera.sensor_width.map_or(size.0 as f32 / 1000.0, |v| v as f32);
         let high = camera.sensor_height.map_or(wide * size.1 as f32 / size.0 as f32, |v| v as f32);
         let list = |own: &Option<Vec<f64>>, usual: f32| match own {
@@ -148,7 +148,7 @@ impl Lens {
             .set("lens.info.availableOpticalStabilization", &[0u8])
             .set("lens.info.focusDistanceCalibration", &[1u8])
             .set("lens.info.hyperfocalDistance", &[0.2f32])
-            // Dioptres, and 0 for a lens that cannot move.
+            // Diopters, and 0 for a lens that cannot move.
             .set("lens.info.minimumFocusDistance", &[if has_focus { 10.0f32 } else { 0.0 }])
             .set("noiseReduction.availableNoiseReductionModes", &[0u8, 1, 2])
             .set("scaler.availableMaxDigitalZoom", &[zoom])
@@ -180,7 +180,7 @@ impl Lens {
             CameraLevel::Level3 => 3,
             CameraLevel::External => 4,
         };
-        // Pictures for all apps. A better one also takes wishes for the sensor and the colours, and many pictures in a row.
+        // Pictures for all apps. A better one also takes wishes for the sensor and the colors, and many pictures in a row.
         let abilities: &[u8] = if self.is_full() { &[0, 1, 2, 5, 6] } else { &[0] };
         d.set("info.supportedHardwareLevel", &[level])
             .set("request.availableCapabilities", abilities)
@@ -213,7 +213,7 @@ impl Lens {
             .set("scaler.availableStallDurations", &stalls);
     }
 
-    /// The millimetres and the aperture that the lens has without another wish.
+    /// The millimeters and the aperture that the lens has without another wish.
     pub fn usual_lens(&self) -> (f32, f32) {
         (self.focal_lengths[0], self.apertures[0])
     }
