@@ -316,7 +316,11 @@ impl Stack {
         }
         let mut flags: i32 = env.field(intent, "mFlags")?;
         let mode: i32 = env.field(info, "launchMode")?;
-        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        // Another name of an activity (`activity-alias`) leads to the same one.
+        let class = match java::text_field(env, info, "targetActivity")? {
+            Some(target) => target,
+            None => java::text_field(env, info, "name")?.unwrap_or_default(),
+        };
         let single_task = mode >= LAUNCH_SINGLE_TASK;
         if single_task {
             flags |= FLAG_NEW_TASK | FLAG_CLEAR_TOP | FLAG_SINGLE_TOP;

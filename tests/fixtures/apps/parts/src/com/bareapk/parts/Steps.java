@@ -95,7 +95,8 @@ public final class Steps extends Activity {
         if (resumed == 1) {
             startActivityForResult(new Intent(this, Answer.class).putExtra("question", 21), 7);
         } else if (resumed == 2) {
-            startActivity(new Intent(this, Single.class));
+            // By its other name. It starts itself again by its own one.
+            startActivity(new Intent().setClassName(this, "com.bareapk.parts.Also"));
         } else if (resumed == 3) {
             handler.post(this::services);
         } else if (resumed == 5) {
