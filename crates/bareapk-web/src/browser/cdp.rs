@@ -13,6 +13,8 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 /// A browser that is silent for so long has hung.
+/// The answer to a command when nobody is there to answer it.
+pub(super) const ENDED: &str = "the browser has ended";
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 /// The buffer for messages is given back above this size.
 const KEPT: usize = 256 << 10;
@@ -71,7 +73,7 @@ impl Connection {
             let waiting = me.waiting.lock().take().unwrap_or_default();
             me.writer.lock().take();
             for (_, waiter) in waiting {
-                waiter(Err("the browser has ended".into()));
+                waiter(Err(ENDED.into()));
             }
             if let Some(listener) = listener.upgrade() {
                 listener.closed();
@@ -147,7 +149,7 @@ impl Connection {
             let mut waiting = self.waiting.lock();
             let Some(waiting) = waiting.as_mut() else {
                 drop(waiting);
-                return waiter(Err("the browser has ended".into()));
+                return waiter(Err(ENDED.into()));
             };
             waiting.insert(id, Box::new(waiter));
         }
@@ -155,7 +157,7 @@ impl Connection {
         if !matches!(sent, Some(Ok(()))) {
             let waiter = self.waiting.lock().as_mut().and_then(|w| w.remove(&id));
             if let Some(waiter) = waiter {
-                waiter(Err("the browser has ended".into()));
+                waiter(Err(ENDED.into()));
             }
         }
     }

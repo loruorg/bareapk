@@ -55,6 +55,13 @@ pub struct Flow {
     is_fast: bool,
     /// When the browser took the newest picture.
     last: Option<Instant>,
+    /// The same for the newest one that was no cursor.
+    moved: Option<Instant>,
+    /// The same for the newest one that changed only a cursor, for the newest one that changed something else, and for the
+    /// newest one that differs from the one before it at all. A browser also sends some that differ in nothing.
+    blinked: Option<Instant>,
+    changed: Option<Instant>,
+    differed: Option<Instant>,
     /// When the picture before was read here. Until then the browser leaves others out.
     read: Option<Instant>,
     close_ones: u32,
@@ -89,12 +96,16 @@ impl Flow {
     /// question. True if the page needs fast pictures from now on.
     pub fn came(&mut self, taken: Instant, now: Instant, is_new: bool) -> bool {
         self.has_looked &= !is_new;
+        if is_new {
+            self.changed = self.changed.max(Some(taken));
+        }
         let was_asked_for = self.asked.take_if(|asked| *asked <= taken).is_some();
         self.starts = 0;
         // Three can be on their way at the same time.
         self.pause = (now.saturating_duration_since(taken) * FEW).clamp(MOVEMENT, LONGEST);
         let gap = self.last.map(|last| taken.saturating_duration_since(last));
         self.last = self.last.max(Some(taken));
+        self.moved = self.last;
         let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
         let is_alone = !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause));
         // Without this, each question about a still page would lead to the next one.
@@ -109,6 +120,30 @@ impl Flow {
             self.wish = Some(Wish { since: taken, due: taken + self.pause });
         }
         turns
+    }
+
+    /// Counts a picture of a cursor that blinks. It ends no movement and makes none.
+    pub fn blinked(&mut self, taken: Instant, now: Instant) {
+        self.asked.take_if(|asked| *asked <= taken);
+        (self.starts, self.close_ones, self.read) = (0, 0, Some(now));
+        self.last = self.last.max(Some(taken));
+        self.blinked = self.blinked.max(Some(taken));
+    }
+
+    /// Whether only a cursor has changed after this time. Then the page looks as it did, and a question about it that has no
+    /// answer yet tells nothing new. On a busy computer a browser can leave one open for many seconds.
+    pub fn rests_since(&self, asked: Instant) -> bool {
+        self.blinked.is_some_and(|at| at >= asked && self.changed.is_none_or(|changed| changed <= at))
+    }
+
+    /// Notes a picture that is not the same as the one before it.
+    pub fn differs(&mut self, taken: Instant) {
+        self.differed = self.differed.max(Some(taken));
+    }
+
+    /// Whether pictures have been the same for this time.
+    pub fn was_still(&self, taken: Instant, time: Duration) -> bool {
+        self.differed.is_some_and(|last| taken >= last + time)
     }
 
     /// If no picture that was taken later has come.
@@ -162,12 +197,13 @@ impl Flow {
                 return Step::Start;
             }
         }
-        match self.last {
-            Some(last) if self.is_fast => {
-                if now < last + self.pause {
-                    return Step::Wait(last + self.pause);
+        match self.moved {
+            Some(moved) if self.is_fast => {
+                if now < moved + self.pause {
+                    return Step::Wait(moved + self.pause);
                 }
-                *self = Flow { last: self.last, ..Flow::default() };
+                let Flow { last, blinked, changed, differed, .. } = *self;
+                *self = Flow { last, blinked, changed, differed, ..Flow::default() };
                 Step::Start
             }
             _ => Step::Nothing,
@@ -251,6 +287,42 @@ mod tests {
         assert_eq!(flow.next(at(106)), Step::Wait(at(216)));
         assert_eq!(flow.next(at(216)), Step::Start);
         assert!(!flow.is_fast());
+    }
+
+    #[test]
+    fn a_cursor_is_no_movement() {
+        let at = times();
+        // The computer needs 200 ms for a picture, which is long for two that are 500 ms apart.
+        let blinks = |flow: &mut Flow, from: u64| {
+            (0..20)
+                .filter(|i| {
+                    let taken = from + i * 500;
+                    flow.blinked(at(taken), at(taken + 200));
+                    (taken + 200..taken + 700).step_by(20).any(|ms| flow.next(at(ms)) == Step::Ask)
+                })
+                .count()
+        };
+        let mut flow = Flow::default();
+        assert!(!flow.came(at(0), at(200), true) && !flow.came(at(500), at(700), true));
+        // What has changed before is asked for once.
+        assert!(flow.is_awaited());
+        assert_eq!(flow.next(at(1100)), Step::Ask);
+        flow.answered(at(1100));
+        assert!(!flow.rests_since(at(1100)));
+        assert_eq!(blinks(&mut flow, 1500), 0);
+        assert!(flow.rests_since(at(1100)) && !flow.rests_since(at(11_001)));
+        flow.came(at(11_016), at(11_200), false);
+        assert!(flow.rests_since(at(1100)), "this picture is the same as the one before it");
+        flow.came(at(11_500), at(11_700), true);
+        assert!(!flow.rests_since(at(1100)), "something else has changed");
+        flow.differs(at(11_500));
+        let time = Duration::from_millis(250);
+        assert!(!flow.was_still(at(11_600), time) && flow.was_still(at(11_750), time));
+        // A movement ends, although the cursor goes on.
+        let turns = (0..6).any(|i| flow.came(at(20_000 + i * 16), at(20_010 + i * 16), true));
+        assert!(turns && flow.is_fast());
+        assert_eq!(blinks(&mut flow, 20_400), 0);
+        assert!(!flow.is_fast() && !flow.is_awaited());
     }
 
     #[test]

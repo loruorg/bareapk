@@ -54,7 +54,7 @@ pub(crate) fn properties(
 ) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
-    let abis = processor::own_first(&image.abis, own);
+    let abis = processor::family(&image.abis, own);
     let list = |wide: Option<bool>| {
         let abis = abis.iter().map(String::as_str);
         let mut names: Vec<_> =
@@ -480,5 +480,5 @@ fn prepare(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
-    processor::name_own_first(env, session)
+    processor::name_family(env, session)
 }

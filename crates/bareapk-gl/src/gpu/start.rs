@@ -68,6 +68,9 @@ const WANTED: [wgpu::Features; 14] = [
     wgpu::Features::VERTEX_WRITABLE_STORAGE,
 ];
 
+/// The number of this company for cards.
+const QUALCOMM: u32 = 0x5143;
+
 /// The systems to ask, the best first. `BAREAPK_GL` can name one, for tests.
 fn backends(wish: Option<&str>) -> Vec<wgpu::Backends> {
     match wish {
@@ -108,6 +111,11 @@ fn open_with(backends: wgpu::Backends, takes_all: bool, shares_all: bool) -> Opt
     let adapter = wait_for(instance.request_adapter(&options)).ok()?;
     let info = adapter.get_info();
     if info.device_type == wgpu::DeviceType::Cpu && !takes_all {
+        return None;
+    }
+    // Its driver for Vulkan on Windows shows plain ASTC textures in black and gives wrong results of atomic operations. That for
+    // Direct3D 12, which is next in the list, has neither fault.
+    if cfg!(windows) && info.vendor == QUALCOMM && info.backend == wgpu::Backend::Vulkan && !takes_all {
         return None;
     }
     let there = adapter.features();
