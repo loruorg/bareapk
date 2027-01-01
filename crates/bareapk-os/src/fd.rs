@@ -290,7 +290,7 @@ impl Os {
     }
 
     pub fn fstat(&self, fd: Fd) -> Result<Stat> {
-        self.file(fd)?.object.stat()
+        self.file(fd)?.object.stat().map(|stat| self.by_clock(stat))
     }
 
     pub fn ftruncate(&self, fd: Fd, len: i64) -> Result<()> {
@@ -367,7 +367,7 @@ impl Os {
     }
 
     pub fn futimens(&self, fd: Fd, atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
-        self.file(fd)?.object.set_times(atime, mtime)
+        self.file(fd)?.object.set_times(self.by_host(atime), self.by_host(mtime))
     }
 
     pub fn ioctl(&self, fd: Fd, request: u32, value: usize, data: &mut [u8]) -> Result<i32> {

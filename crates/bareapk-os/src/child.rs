@@ -10,7 +10,7 @@ use crate::errno::{Errno, Result};
 use crate::fd::{Fd, Slots};
 use crate::fs::MountPoint;
 use crate::wait::{Attempt, Task, Tasks, WaitQueue, wait_for};
-use crate::{Actor, Identity, Memory, Neighbor, Os, clock, fd, fs, futex, proc};
+use crate::{Actor, Identity, Memory, Neighbor, Os, fd, fs, futex, proc};
 
 /// `wait4` comes back at once when no child has ended.
 pub const WNOHANG: i32 = 1;
@@ -254,7 +254,7 @@ impl Os {
             fresh: OnceLock::new(),
             limits: Mutex::new(*self.limits.lock()),
             tasks: own.tasks,
-            clocks: clock::Clocks::new(),
+            clocks: self.clocks.of_child(),
             mounts: fs::Mounts::default(),
             root_fs: self.root_fs.clone(),
             // The program and its files stay the same in a copy.

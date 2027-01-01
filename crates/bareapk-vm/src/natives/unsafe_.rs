@@ -1,7 +1,7 @@
 //! `Unsafe` in both packages: memory of objects by offset, and memory of the host by address.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, Ordering::*, fence};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::class::flag;
 use crate::mem::space::COUNT_SIZE;
@@ -239,8 +239,7 @@ fn park(env: &Env, _: Ref, absolute: bool, time: i64) -> Result<(), Thrown> {
         return Ok(());
     }
     let until = if absolute {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let left = Duration::from_millis(time as u64).saturating_sub(now);
+        let left = Duration::from_millis(time.saturating_sub(env.vm().os().wall_millis()).max(0) as u64);
         if left.is_zero() {
             return Ok(());
         }

@@ -14,13 +14,16 @@ use crate::page::{Location, Network, Phone, Settings};
 
 /// A function that takes the facts and gives back one for changes.
 const SCRIPT: &str = include_str!("phone.js");
+/// A function for the clock, which the first one calls.
+const CLOCK: &str = include_str!("clock.js");
 
 /// Orders for a page or a worker, before its first script.
 pub(super) type Orders = Vec<(&'static str, Value)>;
 
 /// The expression for the scripts of a page, whose value is the function for changes.
 pub(super) fn script(phone: &Phone) -> String {
-    format!("{}({})", SCRIPT.trim_end(), facts(phone))
+    // The comments before the function would end the argument.
+    format!("{}({}, (\n{}\n))", SCRIPT.trim_end(), facts(phone), CLOCK.trim_end())
 }
 
 fn facts(phone: &Phone) -> Value {
@@ -29,7 +32,7 @@ fn facts(phone: &Phone) -> Value {
             "limits": graphics.limits })
     });
     json!({ "platform": phone.platform, "memory": memory(phone.memory), "battery": battery(phone),
-        "graphics": graphics })
+        "graphics": graphics, "clock": phone.clock_offset })
 }
 
 /// The kind of connection, the milliseconds to a server and the limit in megabits per second that pages see with it.
@@ -67,14 +70,18 @@ fn memory(bytes: u64) -> f64 {
     (nearest as f64 / 1024.0).clamp(1.0, 8.0)
 }
 
-/// What a worker needs. It does not hear the orders of its page.
-pub(super) fn for_worker(settings: &Settings, version: &str, languages: Option<&str>) -> Orders {
+/// What a worker needs. It does not hear the orders of its page. `key` leads to the function for changes.
+pub(super) fn for_worker(settings: &Settings, version: &str, languages: Option<&str>, key: &str) -> Orders {
     let mut out = Vec::new();
     if let Some(agent) = &settings.user_agent {
         out.push(("Emulation.setUserAgentOverride", agent_override(agent, version, languages, settings)));
     }
     out.extend(processors(&settings.phone));
-    let expression = script(&settings.phone);
+    let expression = format!(
+        "Object.defineProperty(globalThis, {}, {{ value: {{ phone: {} }} }})",
+        json!(key),
+        script(&settings.phone)
+    );
     out.push(("Runtime.evaluate", json!({ "expression": expression, "silent": true })));
     out
 }
@@ -161,11 +168,13 @@ impl Core {
             let state = self.state.lock();
             (state.key.clone(), state.worlds.clone())
         };
-        let script = format!("globalThis[{}]?.phone({})", json!(key), json!({ "battery": battery(phone) }));
+        let change = json!({ "battery": battery(phone), "clock": phone.clock_offset });
+        let script = format!("globalThis[{}]?.phone({change})", json!(key));
         for world in worlds {
             let run = json!({ "expression": script, "contextId": world, "silent": true });
             place.send("Runtime.evaluate", run);
         }
+        place.link.tell_workers(&self.me, &script);
     }
 
     /// From here on the page may know where the phone is, and the browser tells it each change.
@@ -197,9 +206,12 @@ impl Core {
     }
 
     fn orders_for_worker(&self, link: &Link) -> Orders {
-        let settings = self.state.lock().settings.clone();
+        let (settings, key) = {
+            let state = self.state.lock();
+            (state.settings.clone(), state.key.clone())
+        };
         let version = link.version.get().cloned().unwrap_or_default();
-        for_worker(&settings, &version, link.other_languages(&settings.languages))
+        for_worker(&settings, &version, link.other_languages(&settings.languages), &key)
     }
 }
 
@@ -243,6 +255,21 @@ impl Link {
         }
         place.send("Target.setAutoAttach", attach_workers());
         place.send("Runtime.runIfWaitingForDebugger", json!({}));
+    }
+
+    /// Runs a script in the workers of a page, and in those that belong to no page.
+    fn tell_workers(self: &Arc<Self>, page: &Weak<Core>, script: &str) {
+        let of_page = self
+            .workers
+            .lock()
+            .iter()
+            .filter(|(_, own)| own.ptr_eq(page))
+            .map(|(s, _)| s.clone())
+            .collect::<Vec<_>>();
+        let of_nobody = self.services.lock().iter().cloned().collect::<Vec<_>>();
+        for session in of_page.into_iter().chain(of_nobody) {
+            self.service(&session).send("Runtime.evaluate", json!({ "expression": script, "silent": true }));
+        }
     }
 
     /// What a service worker hears. It belongs to no page, and all pages of an app have most in common.

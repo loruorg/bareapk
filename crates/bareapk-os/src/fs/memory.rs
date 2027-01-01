@@ -48,6 +48,15 @@ struct Info {
     gid: u32,
     nlink: u32,
     mtime: Time,
+    /// Nobody has changed the file since the phone got it with a time by its own clock.
+    is_phone_time: bool,
+}
+
+impl Info {
+    /// By the clock of the host.
+    fn changes(&mut self, at: Time) {
+        (self.mtime, self.is_phone_time) = (at, false);
+    }
 }
 
 struct Node {
@@ -57,7 +66,7 @@ struct Node {
 
 impl Node {
     fn new(body: Body, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
-        let info = Info { body, mode, uid, gid, nlink: 1, mtime: Time::now() };
+        let info = Info { body, mode, uid, gid, nlink: 1, mtime: Time::now(), is_phone_time: false };
         Arc::new(Node { ino: next_inode(), info: RwLock::new(info) })
     }
 
@@ -108,6 +117,7 @@ impl Node {
             atime: i.mtime,
             mtime: i.mtime,
             ctime: i.mtime,
+            is_phone_time: i.is_phone_time,
             ..Stat::default()
         }
     }
@@ -185,7 +195,7 @@ impl MemoryFs {
             Body::Dir(names) => f(names, name)?,
             _ => return Err(Errno::ENOTDIR),
         };
-        info.mtime = Time::now();
+        info.changes(Time::now());
         Ok(result)
     }
 
@@ -230,7 +240,8 @@ impl MemoryFs {
         self.make_dirs(dir, 0o755, 0, 0)?;
         let node = Node::new(Body::File(Arc::new(contents)), mode, owner.0, owner.1);
         if let Some(modified) = modified {
-            node.info.write().mtime = modified;
+            let mut info = node.info.write();
+            (info.mtime, info.is_phone_time) = (modified, true);
         }
         self.insert(dir, name, node)
     }
@@ -380,7 +391,7 @@ impl FileSystem for MemoryFs {
 
     fn utimens(&self, path: &str, _atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
         if let Some(t) = mtime {
-            self.node(path)?.info.write().mtime = t;
+            self.node(path)?.info.write().changes(t);
         }
         Ok(())
     }
@@ -425,7 +436,7 @@ impl FileObject for MemoryFile {
 
     fn write_at(&self, buf: &[u8], at: u64, append: bool) -> Result<(usize, u64)> {
         let mut info = self.node.info.write();
-        info.mtime = Time::now();
+        info.changes(Time::now());
         let bytes = match &mut info.body {
             Body::File(bytes) => Arc::make_mut(bytes),
             Body::Hidden(f, len) => {
@@ -469,7 +480,7 @@ impl FileObject for MemoryFile {
         };
         Arc::make_mut(bytes)
             .resize(usize::try_from(len).ok().filter(|&l| l <= 1 << 31).ok_or(Errno::EFBIG)?, 0);
-        info.mtime = Time::now();
+        info.changes(Time::now());
         Ok(())
     }
 
@@ -508,7 +519,7 @@ impl FileObject for MemoryFile {
 
     fn set_times(&self, _atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
         if let Some(t) = mtime {
-            self.node.info.write().mtime = t;
+            self.node.info.write().changes(t);
         }
         Ok(())
     }

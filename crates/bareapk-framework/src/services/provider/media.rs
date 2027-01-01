@@ -181,7 +181,7 @@ impl Media {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
         let file = session.options.profile.join("media.db");
         let open = |path: &str| -> bareapk_sql::Result<Connection> {
-            let mut base = open_base(path)?;
+            let mut base = open_base(env.vm().os(), path)?;
             let mut number =
                 |sql: &str| -> bareapk_sql::Result<i64> { Ok(base.query(sql, &[])?[0][0].to_int()) };
             let layout = number("PRAGMA user_version")?;
@@ -521,8 +521,11 @@ impl Media {
                 _ => 0,
             };
             if days > 0 {
-                let ends =
-                    if value.to_int() == 0 { "NULL".to_owned() } else { (now() + days * DAY).to_string() };
+                let ends = if value.to_int() == 0 {
+                    "NULL".to_owned()
+                } else {
+                    (env.vm().os().wall().sec + days * DAY).to_string()
+                };
                 self.sql(
                     env,
                     &format!("UPDATE files SET date_expires = {ends} WHERE _id = ?"),
@@ -573,11 +576,6 @@ impl Media {
 }
 
 const DAY: i64 = 86_400;
-
-/// The time in seconds since 1970.
-fn now() -> i64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() as i64)
-}
 
 /// `String.hashCode`, from which the number of a folder is made.
 fn java_hash(text: &str) -> i64 {

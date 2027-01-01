@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::UNIX_EPOCH;
 
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
@@ -115,8 +114,8 @@ pub(super) struct Syncs {
     plan: Mutex<HashMap<Pair, u64>>,
 }
 
-fn now() -> i64 {
-    UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64)
+fn now(env: &Env) -> i64 {
+    env.vm().os().wall_millis()
 }
 
 fn new_bundle(env: &Env) -> Result<Ref, Thrown> {
@@ -343,7 +342,7 @@ impl Syncs {
             }
             runs.push(Run {
                 pair: pair.clone(),
-                since: now(),
+                since: now(env),
                 extras: Arc::new(env.global(extras)),
                 context: Arc::new(env.global(context)),
                 adapter: None,
@@ -419,12 +418,14 @@ impl Syncs {
         let next = match run.next {
             Some(next) => Some((0, next)),
             None if is_busy => Some((BUSY, run.extras)),
-            None if may_help => Some((self.wait(pair, env.field::<i64>(result, "delayUntil")?), run.extras)),
+            None if may_help => {
+                Some((self.wait(env, pair, env.field::<i64>(result, "delayUntil")?), run.extras))
+            }
             None => None,
         };
         if !failed {
             self.waits.lock().remove(pair);
-            self.change(|s| s.rule(pair).done = now());
+            self.change(|s| s.rule(pair).done = now(env));
         }
         if let Some((wait, extras)) = next {
             let (own, pair) = (self.clone(), pair.clone());
@@ -438,11 +439,11 @@ impl Syncs {
     }
 
     /// How long to wait after an error. `until` is a time in seconds that the adapter may give.
-    fn wait(&self, pair: &Pair, until: i64) -> i64 {
+    fn wait(&self, env: &Env, pair: &Pair, until: i64) -> i64 {
         let mut waits = self.waits.lock();
         let wait = waits.entry(pair.clone()).or_insert(FIRST_RETRY / 2);
         *wait = (*wait * 2).min(LONGEST_RETRY);
-        (*wait).max(until.saturating_mul(1000).saturating_sub(now()))
+        (*wait).max(until.saturating_mul(1000).saturating_sub(now(env)))
     }
 
     /// Something local has changed that the adapter sends.
@@ -468,7 +469,7 @@ impl Syncs {
         };
         let next = self.look(pair, |r| {
             let due =
-                |p: &Period| p.last.saturating_add(p.seconds.saturating_mul(1000)).saturating_sub(now());
+                |p: &Period| p.last.saturating_add(p.seconds.saturating_mul(1000)).saturating_sub(now(env));
             r.periods.iter().map(due).min()
         });
         let Some(wait) = next.flatten() else { return };
@@ -486,7 +487,7 @@ impl Syncs {
             self.change(|s| s.rules.retain(|r| r.pair != *pair));
             return Ok(());
         }
-        let now = now();
+        let now = now(env);
         let due: Vec<Vec<u8>> = self.change(|s| {
             let periods = s.rule(pair).periods.iter_mut();
             let due = periods.filter(|p| p.last.saturating_add(p.seconds.saturating_mul(1000)) <= now);
@@ -554,7 +555,8 @@ pub(super) fn add_period(
     seconds: i64,
 ) -> Result<(), Thrown> {
     let pair = Pair::read(env, account, &authority)?;
-    let new = Period { seconds: seconds.max(SHORTEST), extras: java::to_parcel(env, extras)?, last: now() };
+    let new =
+        Period { seconds: seconds.max(SHORTEST), extras: java::to_parcel(env, extras)?, last: now(env) };
     s.change(|saved| {
         let periods = &mut saved.rule(&pair).periods;
         match periods.iter_mut().find(|p| p.extras == new.extras) {

@@ -58,6 +58,7 @@ fn kernel(
     config.properties = phone::properties(options, image, device, app.abi.as_deref());
     phone::name_kernel(&device.phone(), &mut config.uname);
     config.hardware = phone::of_kernel(&device.store);
+    config.clock = phone::of_kernel_clock(&device.phone());
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
         match &begin.cause {

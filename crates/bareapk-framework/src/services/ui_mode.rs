@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bareapk_control::Theme;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
@@ -97,6 +96,12 @@ pub(super) struct UiMode {
 
 #[derive(Default)]
 struct Slot(OnceLock<Arc<UiMode>>);
+
+/// The clock on the wall shows another time, and night can begin or end with it.
+pub(crate) fn time_changed(env: &Env) -> Result<(), Thrown> {
+    let known = env.vm().extension::<Slot>().0.get().cloned();
+    known.map_or(Ok(()), |mode| mode.plan_changed(env))
+}
 
 fn ui_mode(env: &Env) -> Arc<UiMode> {
     let make = || {
@@ -196,7 +201,7 @@ impl UiMode {
     /// If it is night after the plan, and comes back when that changes.
     fn follow_plan(&self, env: &Env) -> Result<bool, Thrown> {
         const DAY_LENGTH: i64 = 24 * HOUR;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
+        let now = env.vm().os().wall_millis();
         let zone: Ref = env.call_static("java/util/TimeZone", "getDefault", "()Ljava/util/TimeZone;", ())?;
         let now =
             (now + i64::from(env.call::<i32>(zone, "getOffset", "(J)I", (now,))?)).rem_euclid(DAY_LENGTH);

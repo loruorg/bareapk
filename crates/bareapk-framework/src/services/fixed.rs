@@ -1,5 +1,6 @@
 //! Services whose answers never change on this device, because it has nothing behind them.
 
+use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use crate::java;
@@ -61,10 +62,21 @@ fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Re
 
 /// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.
 const NO_HARDWARE: i32 = 12;
+/// The time that the network has told the phone, or null without a network. Its clock is right by that.
+fn network_time(env: &Env) -> Result<Ref, Thrown> {
+    let os = env.vm().os();
+    if !super::network::is_online(os) {
+        return Ok(Ref::NULL);
+    }
+    let since_start = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
+    env.new_object("android/app/time/UnixEpochTime", "(JJ)V", (since_start, os.wall_millis()))
+}
+
 /// Gives a service its fixed answers. All its other calls are counted as missing.
 pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
+        "time_detector" => service.method("latestNetworkTime", |_: &(), env: &Env| network_time(env)),
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "textclassification" => service
             .method("onSuggestSelection", no_idea)

@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
@@ -56,8 +55,8 @@ pub(super) struct Keys {
     content: Mutex<Content>,
 }
 
-pub(super) fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64)
+pub(super) fn now_ms(env: &Env) -> i64 {
+    env.vm().os().wall_millis()
 }
 
 impl Keys {
@@ -96,7 +95,7 @@ impl Keys {
                 content.last += 1;
                 entry.number = content.last;
             }
-            entry.changed_ms = now_ms();
+            entry.changed_ms = now_ms(env);
             content.entries.insert(alias, entry.clone());
             Some(entry)
         })?
@@ -173,7 +172,7 @@ fn lasting(env: &Env, parameters: &[Parameter], origin: i32) -> Vec<Parameter> {
         Parameter::new(tag::ORIGIN, Value::Int(origin)),
         Parameter::new(tag::OS_VERSION, Value::Int(version)),
         Parameter::new(tag::OS_PATCH_LEVEL, Value::Int(patch)),
-        Parameter::new(tag::CREATION_DATE, Value::Long(now_ms())),
+        Parameter::new(tag::CREATION_DATE, Value::Long(now_ms(env))),
     ]);
     out
 }
@@ -372,7 +371,7 @@ fn public_of(
 
 /// Whether the time allows an operation. Making signatures and secret texts can end earlier than reading them.
 pub(super) fn check_dates(env: &Env, entry: &Entry, makes: bool) -> Result<(), Thrown> {
-    let now = now_ms();
+    let now = now_ms(env);
     if entry.parameters.long(tag::ACTIVE_DATE).is_some_and(|d| d > now) {
         return Err(refuse(env, code::KEY_NOT_YET_VALID, "the key is not valid yet"));
     }

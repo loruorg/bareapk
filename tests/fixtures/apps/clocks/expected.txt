@@ -1,0 +1,13 @@
+Clocks: after the start true, before 2026 true
+Clocks: on since the given time 0 s
+Clocks: 18 on the wall, 0 wrong
+Clocks: 13 since the start, 0 wrong
+Clocks: 9 waits, 0 wrong
+Clocks: waits for a change
+> {"request":"set_device","device":{"clock":{"offset_ms":-315356400000}}}
+Clocks: heard [alarm, time]
+Clocks: after the start true, before 2026 true
+Clocks: on since the given time 3600 s
+Clocks: 18 on the wall, 0 wrong
+Clocks: 13 since the start, 0 wrong
+Clocks: 9 waits, 0 wrong

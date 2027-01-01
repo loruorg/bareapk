@@ -651,6 +651,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addGnssAntennaInfoListener", nobody)
         .method("removeGnssAntennaInfoListener", nobody)
         .method("getGnssAntennaInfos", |_: &L, _: &Env| Ref::NULL)
+        // The time of the satellites is that of the last place.
+        .method("getGnssTimeMillis", |l: &L, env: &Env| match l.fix(env)? {
+            None => Ok(Ref::NULL),
+            Some(fix) => {
+                env.new_object("android/location/LocationTime", "(JJ)V", (fix.time, fix.since_start))
+            }
+        })
         .method("getGnssYearOfHardware", |_: &L, _: &Env| 2024)
         .method("getGnssCapabilities", |_: &L, env: &Env| {
             let builder = env.new_object("android/location/GnssCapabilities$Builder", "()V", ())?;
