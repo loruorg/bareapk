@@ -331,7 +331,7 @@ class Methods:
         return License._read(self._ask("license", {}))
 
     def setup(self, accept_license: bool, *, abi: Optional[Literal["arm64-v8a", "x86_64", "armeabi-v7a"]] = None, browser: Optional[bool] = None, on_event: Optional[OnEvent] = None) -> PlatformStatus:
-        """Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
+        """Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub.
 
         ``accept_license``: The user has read the text of `license` and accepts it.
         ``abi``: Get also the libraries for this processor type.

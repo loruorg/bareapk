@@ -75,6 +75,8 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Icrates/bareapk-ffi/include bindings/c/test.c -Ltarget/debug -lbareapk_ffi -o target/c-test
-          mkdir -p target/c-data/platforms/android-34 && touch target/c-data/test.apk
+          mkdir -p target/c-data/platforms/android-34 target/c-data/vulkan
+          # On a Mac, a setup also looks for Vulkan.
+          touch target/c-data/test.apk target/c-data/vulkan/libMoltenVK.dylib
           echo '{"version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"]}' > target/c-data/platforms/android-34/image.json
           LD_LIBRARY_PATH=target/debug DYLD_LIBRARY_PATH=target/debug target/c-test "$PWD/target/debug" "$PWD/target/c-data" ""

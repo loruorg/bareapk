@@ -127,7 +127,8 @@ the app runs, `forget` fails with `invalid_request`. Without `forget`, these fil
 Apps need the platform files of Android, which Google licenses. A program can ask for them in its own window:
 
 1. `platform` tells whether they are there. If `installed` is false, `reason` is `missing`, `incomplete`, `outdated` or `missing_abi`,
-   and `download_size` has the bytes to download.
+   and `download_size` has the bytes to download. On a Mac it also counts Vulkan for games, 5 MB from GitHub, while that is missing.
+   Apps start without it, so `installed` does not depend on it.
 2. Show the text of `license`.
 3. When the user agrees, call `setup` with `accept_license` as true.
 
@@ -158,11 +159,11 @@ Apps with web pages also need [a browser](web.md). `browser` in the answer of `p
 | `version`, `path` | of the browser, or null |
 | `reason` | `missing`: `setup` gets one. `outdated`: the one of an earlier `setup` still works, and `setup` gets a newer one. `unsupported`: only the user can install one. Otherwise null |
 | `message` | the same for people |
-| `download_size` | bytes that `setup` downloads for it. The field with this name beside `browser` counts only the platform files |
+| `download_size` | bytes that `setup` downloads for it. The field with this name beside `browser` does not count it |
 | `terms` | address of Google's terms for it, which are also in the `text` of `license` |
 
 `setup` gets only what is missing, so a user who has the platform files already waits only for the browser. With `browser` as false it
-gets none. When the browser fails and the platform files are right, `setup` ends with a `warning`.
+gets none. When the browser or Vulkan fails and the platform files are right, `setup` ends with a `warning`.
 
 `bareapk setup --json --accept-license` prints the same events as lines of JSON. When it fails, the last line is
 `{"event": "failed", "error": {"kind": "...", "message": "..."}}`.

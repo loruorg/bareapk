@@ -305,7 +305,13 @@ impl Runtime {
             problem = Some((SetupReason::MissingAbi, text));
         }
         let plan = Plan::new(&Setup { abi, ..Setup::default() }, installed.as_ref());
-        let download_size = if given.is_some() { None } else { plan.download_size() };
+        let download_size = match &problem {
+            None => Some(0),
+            Some(_) if given.is_some() => None,
+            Some(_) => plan.download_size(),
+        };
+        // A setup does nothing for a folder that somebody has given.
+        let vulkan = if given.is_some() { 0 } else { self.missing_vulkan() };
         let (reason, message) = problem.unzip();
         PlatformStatus {
             installed: reason.is_none(),
@@ -313,7 +319,7 @@ impl Runtime {
             abis,
             reason,
             message,
-            download_size: if reason.is_none() { Some(0) } else { download_size },
+            download_size: download_size.map(|size| size + vulkan),
             setup: self.last_setup_event(),
             browser: self.browser_status(),
         }
@@ -351,8 +357,8 @@ impl Runtime {
 
     /// Gets what is missing of the platform, and returns when apps can start. The whole platform is a download of about 700 MB,
     /// and takes about 230 MB. The libraries for one more processor type are a download of 300 to 700 MB and take up to 16 MB.
-    /// A browser for web pages is a download of about 200 MB and takes about 400 MB. When only the browser fails, the last event
-    /// has a warning.
+    /// A browser for web pages is a download of about 200 MB and takes about 400 MB. Vulkan for games is one of 5 MB, on a Mac only.
+    /// When only one of these two fails, the last event has a warning.
     ///
     /// `accept` gets the license of each package. It returns true when the user has read the text and agrees. When another setup
     /// runs on this computer, this one waits for it.
@@ -397,36 +403,40 @@ impl Runtime {
         let is_wanted = !what.without_browser
             && matches!(browser.reason, Some(BrowserReason::Missing | BrowserReason::Outdated));
         let browser = is_wanted.then_some(browser.download_size);
+        let vulkan = if what.vulkan { self.missing_vulkan() } else { 0 };
         let mut before = 0;
         let installed = self.installed(what.api);
         // The other setup has made the files, so they are new.
         let what = Setup { again: what.again && !has_waited, ..what.clone() };
         let platform = if what.packages.is_empty() {
             let plan = Plan::new(&what, installed.as_ref());
-            self.follow(&plan, installed, (&mut before, browser.unwrap_or_default()), accept, report)?
+            let later = browser.unwrap_or_default() + vulkan;
+            self.follow(&plan, installed, (&mut before, later), accept, report)?
         } else {
             self.install_platform_from(&what.packages, &mut |event| forward(event, 0, 0, report))?
         };
         let mut warnings = Vec::new();
-        if let Some(size) = browser
-            && let Err(failure) = self.get_browser(before, before + size, accept, report)
-        {
-            if failure.kind == FailureKind::Ended {
-                return Err(failure);
+        if let Some(size) = browser {
+            if let Err(failure) = self.get_browser(before, before + size + vulkan, accept, report) {
+                if failure.kind == FailureKind::Ended {
+                    return Err(failure);
+                }
+                warnings.push(format!("Apps show no web pages: {failure}"));
             }
-            warnings.push(format!("Apps show no web pages: {failure}"));
+            before += size;
+        }
+        // Only some games need it, so all other apps start without it.
+        let total = before + vulkan;
+        match what.vulkan.then(|| self.install_vulkan(&mut |event| forward(event, before, total, report))) {
+            Some(Err(bareapk_image::Error::Cancelled)) => return Err(cancelled()),
+            Some(Err(error)) => warnings.push(vulkan::warning(&error)),
+            _ => {}
         }
         if !report(SetupEvent::Prepare) {
             return Err(cancelled());
         }
         let made = prepare::after_setup(self.program(), &platform.folder);
         warnings.extend(made.err().map(|failure| failure.message));
-        // Only some games need it, so all other apps start without it.
-        match what.vulkan.then(|| self.install_vulkan(&mut |event| forward(event, 0, 0, report))) {
-            Some(Err(bareapk_image::Error::Cancelled)) => return Err(cancelled()),
-            Some(Err(error)) => warnings.push(vulkan::warning(&error)),
-            _ => {}
-        }
         report(SetupEvent::Finished { warning: (!warnings.is_empty()).then(|| warnings.join("\n")) });
         Ok(platform)
     }
@@ -579,6 +589,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let runtime = runtime(folder.path());
         let place = install(&runtime, 34, bareapk_image::RULES, r#"["arm64-v8a"]"#);
+        // On a Mac, Vulkan is missing until it is there.
+        assert_eq!(runtime.platform_status(None).download_size, Some(runtime.missing_vulkan()));
+        fs::create_dir(folder.path().join("vulkan")).unwrap();
+        fs::write(folder.path().join("vulkan/libMoltenVK.dylib"), "").unwrap();
         let status = runtime.platform_status(None);
         assert_eq!(
             (status.installed, status.api, status.reason, status.download_size),

@@ -87,6 +87,9 @@ func TestEventsOfASetup(t *testing.T) {
 	must(t, os.MkdirAll(place, 0o700))
 	info := `{"version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"]}`
 	must(t, os.WriteFile(filepath.Join(place, "image.json"), []byte(info), 0o600))
+	// On a Mac, a setup also looks for Vulkan.
+	must(t, os.MkdirAll(filepath.Join(data, "vulkan"), 0o700))
+	must(t, os.WriteFile(filepath.Join(data, "vulkan", "libMoltenVK.dylib"), nil, 0o600))
 	options := programs(data)
 	options.Image = ""
 	runtime, err := Open(options)
